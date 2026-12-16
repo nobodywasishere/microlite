@@ -362,3 +362,36 @@ end"#;
     );
     assert_eq!(target(&mut s, MAIN, 0), sdk);
 }
+
+#[test]
+fn superclass_and_extension_hooks_generate_in_the_new_type() {
+    let lib = r#"module Records
+  class Root
+    macro inherited
+      def self.{{ @type.name.split("::").last.underscore.id }}_root : String; ""; end
+    end
+  end
+  class Base < Root
+    macro inherited
+      def self.from_base : Bool; true; end
+    end
+  end
+  module Methods
+    macro extended
+      def self.extra : Int32; 1; end
+    end
+  end
+end"#;
+    let model = "require \"./lib\"\nclass Record < Records::Base\n  extend Records::Methods\nend";
+    let mut s = workspace(
+        lib,
+        model,
+        "Record.record_root\nRecord.from_base\nRecord.extra\nRecords::Root.from_base",
+    );
+    for (line, target) in [(1, 1), (2, 1), (3, 2)] {
+        let hit = def(&mut s, line, 9);
+        assert_eq!(hit[0]["uri"], MODEL, "{line} {hit}");
+        assert_eq!(hit[0]["range"]["start"]["line"], target);
+    }
+    assert_eq!(def(&mut s, 4, 17), json!([]));
+}

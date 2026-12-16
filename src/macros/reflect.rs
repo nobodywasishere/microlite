@@ -186,7 +186,7 @@ impl Context<'_> {
         })
     }
 
-    fn superclass(&self, owner: &str) -> Option<String> {
+    pub(super) fn superclass(&self, owner: &str) -> Option<String> {
         if let Some(d) = self.definitions(owner).find(|d| d.superclass.is_some()) {
             return self.lookup(&d.owner, d.superclass.as_deref()?);
         }

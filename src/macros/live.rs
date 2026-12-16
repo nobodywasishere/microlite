@@ -22,6 +22,8 @@ impl Site {
 
     pub(crate) fn collect(doc: &Document, node: Node, owner: &str) -> Option<Self> {
         let mut hook = None;
+        let child;
+        let mut owner = owner;
         let (anchor, name) = match node.kind() {
             "identifier" => (node, Some(doc.source(node))),
             "call" => {
@@ -35,6 +37,19 @@ impl Site {
             }
             "macro_if" | "macro_unless" | "macro_for" | "macro_begin" | "macro_expression" => {
                 (node.child(0)?, None)
+            }
+            "class_def" | "struct_def" => {
+                let parent = node.child_by_field_name("superclass")?;
+                let name = node.child_by_field_name("name")?;
+                let id = if name.kind() == "generic_type" {
+                    name.named_child(0)?
+                } else {
+                    name
+                };
+                child = crate::index::qualify(owner, doc.source(id));
+                owner = &child;
+                hook = Some(doc.source(parent).into());
+                (id, Some("inherited"))
             }
             "include" | "extend" => {
                 let target = node.named_child(0)?;
@@ -58,10 +73,11 @@ impl Site {
             }
             _ => return None,
         };
-        if node.has_error()
-            || node.is_missing()
-            || node.byte_range().len() > MAX_SOURCE
-            || doc.code_end(node.start_byte())? < node.end_byte()
+        let checked = if hook.is_some() { anchor } else { node };
+        if checked.has_error()
+            || checked.is_missing()
+            || checked.byte_range().len() > MAX_SOURCE
+            || doc.code_end(checked.start_byte())? < checked.end_byte()
             || node
                 .next_named_sibling()
                 .is_some_and(|s| s.is_error() && s.start_position().row == node.end_position().row)
@@ -110,7 +126,18 @@ impl Site {
         let mut owner = ctx.owner.to_owned();
         let mut explicit = false;
         let scopes = if let Some(target) = &self.hook {
-            if self.finished() {
+            if name == "inherited" {
+                // The hook runs on a new subclass and is inherited along
+                // the superclass chain. Includes have their own hooks.
+                let mut scopes = vec![ctx.type_name(target)?];
+                while let Some(next) = ctx.superclass(scopes.last()?) {
+                    if scopes.len() == 64 || scopes.contains(&next) {
+                        return None;
+                    }
+                    scopes.push(next);
+                }
+                scopes
+            } else if self.finished() {
                 vec![target.clone()]
             } else {
                 vec![ctx.type_name(target)?]
@@ -131,6 +158,7 @@ impl Site {
             scopes.push(String::new());
             scopes
         };
+        let mut hooks = String::new();
         for scope in scopes {
             for candidate in candidates.iter().rev() {
                 let d = &ctx.files[candidate.file].1.declarations[candidate.index];
@@ -151,11 +179,18 @@ impl Site {
                     ..*ctx
                 };
                 if let Some(text) = super::expand(&local, template, &doc, call) {
-                    return Some(text);
+                    if self.hook.is_none() || self.finished() {
+                        return Some(text);
+                    }
+                    if hooks.len() + text.len() >= MAX_SOURCE {
+                        return None;
+                    }
+                    hooks.push_str(&text);
+                    hooks.push('\n');
                 }
             }
         }
-        None
+        (!hooks.is_empty()).then_some(hooks)
     }
 }
 
@@ -266,6 +301,8 @@ impl Live {
                 flags,
                 before: if site.finished() {
                     usize::MAX
+                } else if site.name.as_deref() == Some("inherited") {
+                    site.start + 1
                 } else {
                     site.start
                 },
