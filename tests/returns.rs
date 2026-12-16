@@ -270,3 +270,42 @@ fn delegated_factories_need_a_compatible_constructor_and_cannot_assume_arbitrary
         "class Entry; def initialize(x); end; def self.build(x); ::new(x); end; def own; end; end";
     assert_eq!(query(lib, "Entry.build(1).o¦wn", "definition"), json!([]));
 }
+
+#[test]
+fn complete_static_conditional_factory_branches_must_agree_without_executing_them() {
+    let lib = r#"class Element
+  def initialize(name, args : Array); end
+  def self.new(name, *args : Int32)
+    {% if flag?(:target) %}
+      new name, [*args] of Int32
+    {% else %}
+      new name, args.to_a
+    {% end %}
+  end
+  def self.create(*args)
+    new "tag", *args
+  end
+  def mark; self; end
+end"#;
+    for expr in ["Element.new(\"x\", 1, 2).ma¦rk", "Element.create(1).ma¦rk"] {
+        assert_eq!(
+            query(lib, expr, "definition")[0]["range"]["start"]["line"],
+            12,
+            "{expr}"
+        );
+    }
+    for changed in [
+        lib.replace("new name, args.to_a", "Other.new(name, args.to_a)"),
+        lib.replace("new name, args.to_a", "new name, {{ thing }}"),
+        lib.replace("{% else %}\n      new name, args.to_a", ""),
+        lib.replace("new name, args.to_a", "new name, args.to_a; nil"),
+        lib.replace("new name, args.to_a", "new name, args.to_a, false"),
+        lib.replace("new name, args.to_a", "new(name,"),
+    ] {
+        assert_eq!(
+            query(&changed, "Element.new(\"x\", 1, 2).ma¦rk", "definition"),
+            json!([]),
+            "{changed}"
+        );
+    }
+}

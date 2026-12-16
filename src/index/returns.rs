@@ -43,6 +43,14 @@ impl Constructor {
 
 pub(super) fn constructor(doc: &Document, expr: Node) -> Option<Constructor> {
     let name = match expr.kind() {
+        "macro_if" | "macro_unless" => {
+            let yes = expr.child_by_field_name("then")?;
+            let no = expr
+                .child_by_field_name("else")?
+                .child_by_field_name("body")?;
+            let first = static_constructor(doc.source(yes))?;
+            return (first == static_constructor(doc.source(no))?).then_some(first);
+        }
         "identifier" => expr,
         "call"
             if expr
@@ -74,6 +82,22 @@ pub(super) fn constructor(doc: &Document, expr: Node) -> Option<Constructor> {
         }
     }
     Some(call)
+}
+
+// A version or platform check can wrap two equivalent constructor calls.
+// Only reparse one ordinary call per complete, interpolation-free branch.
+fn static_constructor(text: &str) -> Option<Constructor> {
+    let text = text.trim();
+    if text.len() > 2048 || !text.contains("new") || text.contains("{{") || text.contains("{%") {
+        return None;
+    }
+    let branch = Document::new(&mut crate::parser(), text.to_owned(), 0);
+    let node = branch.tree.root_node();
+    if node.has_error() || !branch.recovered_dots.is_empty() || node.named_child_count() != 1 {
+        return None;
+    }
+    let expr = node.named_child(0).filter(|n| n.kind() == "call")?;
+    constructor(&branch, expr)
 }
 
 pub(super) fn collect(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
