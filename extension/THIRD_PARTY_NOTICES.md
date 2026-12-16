@@ -4,6 +4,10 @@
 
 This package includes all unmodified `.cr` files from the [Crystal 1.22.3 source directory](https://github.com/crystal-lang/crystal/tree/1.22.3/src). Copyright 2012–2026 Manas Technology Solutions. The Apache License 2.0 with Swift exception applies except as specified in the [original notices](stdlib/NOTICE.md). The [license](stdlib/LICENSE) and [list of bundled files](stdlib/index.txt) accompany the sources.
 
+## Crystal macro interpreter
+
+Uvite adapts behavior from the [Crystal macro interpreter and methods](https://github.com/crystal-lang/crystal/tree/1.22.3/src/compiler/crystal/macros) to Rust. The implementation uses tree-sitter nodes and Uvite’s declaration index, limits evaluation and omits access to the host. The [Crystal license](stdlib/LICENSE) and [notices](stdlib/NOTICE.md) accompany the package.
+
 ## Crystal grammar and scanner
 
 The parser and scanner use [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/8ba1681adf69b79c39fd60f65468bb8ea25ab64b), MIT, Copyright (c) 2021 Gabriel Holodak.

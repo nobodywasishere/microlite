@@ -16,7 +16,7 @@ Hover, Go to Definition and completion follow namespace aliases, typed block par
 
 Even in an uncalled method, Uvite follows a single expression through forwarded positional or named arguments, a yielded block result, literals, tuples, zero-argument calls and simple fallbacks. For example, `{{ item }}.title` calls `title` on the argument at runtime. The compile-time operation `{{ item.title }}` can remain unknown. Bare calls inside instance methods also find macros on the surrounding class, included modules and parent classes.
 
-While you type, Uvite recognizes common accessors, records, simple literal loops and macro loop variables. In a trusted local workspace, save a Crystal or ECR file to also pick up declarations from user-defined macros using the installed Crystal compiler. This uses the same check, entrypoint and flags as [build diagnostics](#build-checks-on-save). No generated files are written into the project.
+The WASM worker evaluates user-defined macros as you type, including in other open files. It uses the current declaration index for type, method and annotation reflection. There’s no need to install Crystal, save the file or configure a target to try the following example.
 
 ```crystal
 class Catalog
@@ -35,9 +35,11 @@ def preview
 end
 ```
 
-After saving, hover over `journal_score` in the uncalled method or press F12 to reach `expose :book, :journal`. Completion also works after `Catalog.`. Uvite refuses rename on generated declarations. Editing a macro or its invocation can require a fresh save.
+Before saving, hover over `journal_score` in the uncalled method or press F12 to reach `expose :book, :journal`. Change `:journal` to `:news` and request completion after `Catalog.`. The list should now contain `news_score` and `book_score`. Rename is disabled for generated declarations.
 
-The compiler supplies generated method declarations and selected literal constants. Types without source coordinates use their first generated method as an anchor. Empty generated types, some constants, local variables inside macro expansions and arbitrary expressions within method bodies can still be unresolved. For a file outside the selected target, only static analysis is available.
+Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved. It never runs external commands or reads project files from inside a macro.
+
+In trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"uvite.checkOnSave": false` to disable it. The live interpreter keeps working.
 
 ## Live diagnostics and quick fixes
 
