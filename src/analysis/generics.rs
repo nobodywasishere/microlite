@@ -32,6 +32,13 @@ impl Analysis<'_> {
             }
             return Some(name);
         }
+        if let Some(members) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            let parts = types(members)?
+                .into_iter()
+                .map(|arg| self.substitute(concrete, scope, arg, depth + 1))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(format!("{{{}}}", parts.join(", ")));
+        }
         if let Some((base, args)) = applied(ty) {
             let args = args
                 .into_iter()
@@ -45,9 +52,9 @@ impl Analysis<'_> {
         }
         let actual = if ty == "self" {
             concrete.to_owned()
-        } else if let Some((base, args)) = applied(concrete)
-            && let Some(i) = self.type_parameter(base, ty)
-        {
+        } else if let Some(i) = self.type_parameter(concrete.split('(').next()?, ty) {
+            // A bare generic supplies no evidence for its parameters.
+            let (_, args) = applied(concrete)?;
             args.get(i)?.to_string()
         } else {
             self.resolve_in(scope, ty)
@@ -57,7 +64,7 @@ impl Analysis<'_> {
 
     pub(super) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
         if owner.is_empty()
-            || (!ty.contains('(')
+            || (!ty.contains(['(', '{'])
                 && !ty.starts_with("self")
                 && self
                     .type_parameter(owner, ty.trim_end_matches('?'))

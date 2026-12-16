@@ -32,7 +32,26 @@ impl<'a> Call<'a> {
     }
 
     fn from_expr(doc: &'a Document, expr: Node<'a>) -> Option<Self> {
-        if expr.kind() != "call" || expr.has_error() {
+        if expr.has_error() {
+            return None;
+        }
+        // Bracket arguments use the same parameter mapping, without
+        // turning [] into a normal call for signature or parameter hints.
+        if expr.kind() == "index_call" {
+            let list = expr.child_by_field_name("arguments")?;
+            let args = list
+                .named_children(&mut list.walk())
+                .filter(|n| !n.is_extra())
+                .map(|node| Argument { node, name: None })
+                .collect();
+            return Some(Self {
+                method: expr.child_by_field_name("method")?,
+                args,
+                active: 0,
+                block: None,
+            });
+        }
+        if expr.kind() != "call" {
             return None;
         }
         // While typing "foo(1) {" the unfinished block can be a sibling.
@@ -280,6 +299,7 @@ impl<'a> Analysis<'a> {
         &self,
         expr: Node<'a>,
         targets: Vec<(&'b str, &'b Declaration)>,
+        depth: u8,
     ) -> Vec<(&'b str, &'b Declaration)> {
         if targets.len() < 2 || targets.iter().any(|(_, d)| !d.callable()) {
             return targets;
@@ -291,7 +311,21 @@ impl<'a> Analysis<'a> {
         let Some(call) = Call::from_expr(self.doc, expr) else {
             return targets;
         };
-        let matches = call.matching(self.doc, targets.iter().copied());
+        let mut matches = call.matching(self.doc, targets.iter().copied());
+        // Array#[](range) and Indexable#[](index) have the same arity.
+        // A variable index is common in loops. Keep both when its type
+        // is unknown, and don't treat any user-defined index as an Int.
+        if expr.kind() == "index_call"
+            && matches.len() > 1
+            && let [arg] = call.args.as_slice()
+            && let Some(range) = self.range_or_integer(arg.node, depth + 1)
+        {
+            matches.retain(|(_, d, map)| match d.parameters[map[0]].ty.as_deref() {
+                Some("Range") => range,
+                Some("Int") => !range,
+                _ => true,
+            });
+        }
         if matches.is_empty() {
             targets
         } else {

@@ -1,6 +1,7 @@
 mod blocks;
 mod collections;
 mod conditions;
+mod forall;
 mod generics;
 mod hint_params;
 mod hints;
@@ -547,6 +548,54 @@ impl<'a> Analysis<'a> {
             .collect()
     }
 
+    fn assignment_type(
+        &self,
+        assign: Node<'a>,
+        id: Node<'a>,
+        infer: impl Fn(Node<'a>) -> Option<Receiver>,
+    ) -> Option<Receiver> {
+        let lhs = assign
+            .children_by_field_name("lhs", &mut assign.walk())
+            .filter(Node::is_named)
+            .collect::<Vec<_>>();
+        let pos = lhs.iter().position(|n| *n == id)?;
+        let rhs = assign
+            .children_by_field_name("rhs", &mut assign.walk())
+            .filter(Node::is_named)
+            .collect::<Vec<_>>();
+        if lhs.len() == rhs.len() {
+            return infer(rhs[pos]);
+        }
+        if let [tuple] = rhs.as_slice()
+            && matches!(tuple.kind(), "tuple" | "array")
+            && tuple.named_child_count() == lhs.len()
+        {
+            return infer(tuple.named_child(pos)?);
+        }
+        // Either a tuple literal or a call returning a tuple can supply
+        // several targets. Both hover and hints must select the same slot.
+        let [source] = rhs.as_slice() else {
+            return None;
+        };
+        if lhs.iter().any(|n| n.kind() == "splat") {
+            return None;
+        }
+        let ty = infer(*source)?;
+        let fields = ty
+            .name
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .or_else(|| ty.name.strip_prefix("Tuple(")?.strip_suffix(')'))?;
+        let fields = blocks::types(fields)?;
+        if ty.class || fields.len() != lhs.len() || fields.iter().any(|s| s.contains(": ")) {
+            return None;
+        }
+        Some(Receiver {
+            name: fields[pos].to_string(),
+            class: false,
+        })
+    }
+
     pub(crate) fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         if depth >= 24 {
             return None;
@@ -614,16 +663,14 @@ impl<'a> Analysis<'a> {
                     let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
                     return value(self.common_type(types)?);
                 }
-                let index = def
-                    .children_by_field_name("lhs", &mut def.walk())
-                    .filter(Node::is_named)
-                    .position(|n| n == id)?;
-                let rhs = def
-                    .children_by_field_name("rhs", &mut def.walk())
-                    .filter(Node::is_named)
-                    .nth(index)?;
-                self.receiver(rhs, depth + 1).map(narrow)
+                self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1))
+                    .map(narrow)
             }
+            // Reuse the same bounded element inference as the type label.
+            // A mixed literal still has a base class for method completion.
+            "array" | "hash" | "tuple" | "named_tuple" => self
+                .hint_type(node)
+                .or_else(|| value(literal_type(self.doc, node)?.into())),
             "call" | "index_call" => self.call_result(node, depth),
             _ => value(literal_type(self.doc, node)?.into()),
         }
@@ -640,7 +687,7 @@ impl<'a> Analysis<'a> {
                 class: false,
             });
         }
-        let matches = self.narrow_overloads(node, self.lookup(&target, &name, external));
+        let matches = self.narrow_overloads(node, self.lookup(&target, &name, external), depth);
         if target.class
             && name == "new"
             && matches.iter().all(|(_, d)| {
@@ -653,8 +700,21 @@ impl<'a> Analysis<'a> {
             });
         }
         let method = Self::unique_result(&matches)?;
+        if method
+            .signature
+            .split_whitespace()
+            .any(|word| word == "forall")
+        {
+            if matches.len() != 1 {
+                return None;
+            }
+            return self.forall_result(node, &target, method, depth + 1);
+        }
         if method.ty.is_none() && !method.generated {
-            // Only an inlay request retains body results. Reuse the exact
+            if let Some(ty) = self.collection_result(node, &target, method, depth + 1) {
+                return Some(ty);
+            }
+            // During type inference, reuse the exact
             // resolved definition even if its signature is outside the viewport.
             if self.hint_depth.get() > 0
                 && matches.len() == 1
@@ -665,7 +725,7 @@ impl<'a> Analysis<'a> {
             {
                 return Some(ty);
             }
-            return self.collection_result(node, &target, method, depth + 1);
+            return None;
         }
         match &method.ty {
             Some(Summary::Argument { index, arity }) => {
@@ -808,7 +868,7 @@ impl<'a> Analysis<'a> {
             return Value::Array(sites);
         }
         Value::Array(
-            self.narrow_overloads(node, self.targets(node, byte))
+            self.narrow_overloads(node, self.targets(node, byte), 0)
                 .into_iter()
                 .map(|(uri, d)| json!({"uri":uri,"range":d.selection.json()}))
                 .collect(),
@@ -832,7 +892,7 @@ impl<'a> Analysis<'a> {
                     if recv.class { ".class" } else { "" }
                 )
             } else {
-                let targets = self.narrow_overloads(node, self.targets(node, byte));
+                let targets = self.narrow_overloads(node, self.targets(node, byte), 0);
                 docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
                 targets
                     .iter()

@@ -62,7 +62,8 @@ impl<'a> Analysis<'a> {
             .collect::<Vec<_>>();
         let pos = params.iter().position(|n| *n == param)?;
         let (recv, name, external) = self.dispatch(call, depth)?;
-        let mut candidates = self.narrow_overloads(call, self.lookup(&recv, &name, external));
+        let mut candidates =
+            self.narrow_overloads(call, self.lookup(&recv, &name, external), depth);
         // An abstract requirement on an included module (e.g. Enumerable(T))
         // can have a less specific block restriction than its implementation.
         if candidates
@@ -101,6 +102,29 @@ impl<'a> Analysis<'a> {
                     self.resolve_type(call, &actual)
                 } else {
                     self.resolve_in(&method.owner, ty)
+                }
+            } else if method.owner == "Enumerable" && method.name == "each_with_index" {
+                // The SDK yields T and a counter starting at offset = 0
+                // through an unrestricted block.
+                match pos {
+                    0 => {
+                        let element = self.specialize(&recv, "Enumerable", "T")?;
+                        if element == "T" {
+                            return None;
+                        }
+                        element
+                    }
+                    1 => match call
+                        .child_by_field_name("arguments")
+                        .and_then(|a| a.named_child(0))
+                    {
+                        None => "Int32".into(),
+                        Some(offset) if self.range_or_integer(offset, depth + 1) == Some(false) => {
+                            self.receiver(offset, depth + 1)?.name
+                        }
+                        _ => return None,
+                    },
+                    _ => return None,
                 }
             } else if recv.class
                 && method.name == "build"

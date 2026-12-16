@@ -15,6 +15,7 @@ float.cr
 class.cr
 enumerable.cr
 indexable.cr
+indexable/mutable.cr
 range.cr
 tuple.cr
 named_tuple.cr

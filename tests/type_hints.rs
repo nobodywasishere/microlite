@@ -214,3 +214,97 @@ end
 "#,
     );
 }
+
+const ARRAYS: &str = r#"module Enumerable(T)
+  def minmax : {T, T}; end
+  def minmax? : {T?, T?}; end
+  def each_with_index(offset = 0, &)
+    each { |e| yield e, offset }
+  end
+end
+module Indexable(T)
+  include Enumerable(T)
+  def [](index : Int); fetch(index) { raise IndexError.new }; end
+  def []?(index : Int); fetch(index, nil); end
+end
+module Indexable::Mutable(T)
+  include Indexable(T)
+end
+class Array(T)
+  include Indexable::Mutable(T)
+  def map(& : T -> U) : Array(U) forall U; end
+  def [](range : Range) : Array(T); end
+  def []?(range : Range) : Array(T)?; end
+  def [](start : Int, count : Int) : Array(T); end
+  def []?(start : Int, count : Int) : Array(T)?; end
+end
+"#;
+
+#[test]
+fn generic_indexing_distinguishes_element_slice_and_ambiguous_calls() {
+    check(&format!(
+        "{ARRAYS}¦{}¦",
+        r#"
+def read(items : Array(String?), i : Int32, r : Range(Int32, Int32), unknown«?») : Nil
+  single«String?» = items[0]
+  optional«String?» = items[i]?
+  slice«Array(String?)» = items[0..2]
+  part«Array(String?)?» = items[r]?
+  chunk«Array(String?)» = items[i, 1]
+  unclear«?» = items[unknown]
+end
+def nested(items : Array(Array(Int32))) : Nil
+  n«Int32» = items[0][1]
+  m«Int32?» = items[1][0]?
+end
+"#
+    ));
+}
+
+#[test]
+fn record_accessors_and_enumerable_index_keep_concrete_types() {
+    check(&format!(
+        "{ARRAYS}¦{}¦",
+        r#"
+module Forecast
+  record Hour, time : Time, temperature : Float64 do
+    def stamp«Time»
+      time
+    end
+  end
+end
+def render(hours : Array(Forecast::Hour), attrs : Array(String?)) : Nil
+  readings«Array(Float64)» = hours.map(&.temperature)
+  low«Float64», high«Float64» = readings.minmax
+  missing«?» = hours.map(&.unknown)
+  readings.each_with_index do |reading«Float64», i«Int32»|
+    current«Time» = hours[i].time
+    attr«String?» = attrs[i]
+  end
+  hours.each_with_index(1_i64) { |_, offset«Int64»| offset }
+end
+"#
+    ));
+}
+
+#[test]
+fn tuples_specialize_before_destructuring_and_literal_arrays_retain_their_elements() {
+    check(&format!(
+        "{ARRAYS}¦{}¦",
+        r#"
+values«Array(Int32)» = [1, 2]
+first«Int32» = values[0]
+mixed«?» = [1, "two"]
+uncertain«?» = mixed[0]
+uncertain_slice«?» = mixed[0..1]
+small«Int32», large«Int32» = values.minmax
+both«{Int32?, Int32?}» = values.minmax?
+left«Int32?», right«Int32?» = both
+x«?», y«?», z«?» = both
+def limits(rows : Array(Array(String?))) : Nil
+  low«Array(String?)», high«Array(String?)» = rows.minmax
+  label«String?» = high[0]
+end
+"#
+    ));
+}

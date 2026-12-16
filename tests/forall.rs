@@ -1,0 +1,98 @@
+use serde_json::json;
+use uvite::Server;
+
+const LIB: &str = r#"class Array(T)
+  def map(& : T -> U) : Array(U) forall U; end
+  def extract(& : T -> U) : U? forall U; end
+  def keep(& : T -> U) : Array(T) forall U; end
+  def sample(seed : U, & : T -> U) : U forall U; end
+  def group(& : T -> U) : Hash(U, T) forall U; end
+end
+class Station::Sample
+  getter reading : Float64
+  getter label : String?
+  getter detail : Detail
+  private def hidden : Int32; 1; end
+  def needs(arg : String) : String; arg; end
+end
+class Station::Detail
+  getter title : String
+end
+def identity(value : T) : T forall T; value; end
+def wrap(value : Item) : Array(Item) forall Item; [value]; end
+def choose(one : T, two : T) : T forall T; one; end
+def pair(a : T, b : U) : Hash(T, U) forall T, U; end
+def unrelated(x : T) : Text forall T; end
+"#;
+
+fn check(expression: &str, expected: Option<&str>) {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":LIB}}));
+    let uri = "file:///use.cr";
+    let text = format!(
+        "require \"./model\"\ndef show(samples : Array(Station::Sample))\n  data = {expression}\n  data\nend\n"
+    );
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":text}
+    }}));
+    let reply = server
+        .request(json!({"id":1,"method":"textDocument/hover","params":{
+            "textDocument":{"uri":uri},"position":{"line":3,"character":3}
+        }}))
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    let expected = expected.map(|name| format!("data : {name}"));
+    assert_eq!(
+        reply["result"]["contents"]["value"].as_str(),
+        expected.as_deref(),
+        "{expression}\n{reply}"
+    );
+}
+
+#[test]
+fn forwarded_getters_instantiate_the_declared_result() {
+    for (call, ty) in [
+        ("samples.map(&.reading)", "Array(Float64)"),
+        ("samples.sample(1.5, &.reading)", "Float64"),
+        ("samples.map &.reading", "Array(Float64)"),
+        ("samples.map(&.detail.title)", "Array(String)"),
+        ("samples.map(&.detail).map(&.title)", "Array(String)"),
+        ("samples.map(&.label)", "Array(String?)"),
+        ("samples.extract(&.label)", "String?"),
+        ("samples.group(&.reading)", "Hash(Float64, Station::Sample)"),
+        ("samples.keep(&.reading)", "Array(Station::Sample)"),
+    ] {
+        check(call, Some(ty));
+    }
+}
+
+#[test]
+fn direct_restrictions_bind_whole_type_names_and_require_agreement() {
+    for (call, ty) in [
+        ("identity(32)", "Int32"),
+        ("identity(value: samples)", "Array(Station::Sample)"),
+        ("wrap(Station::Sample.new)", "Array(Station::Sample)"),
+        ("choose(1, 2)", "Int32"),
+        ("unrelated(1)", "Text"),
+    ] {
+        check(call, Some(ty));
+    }
+}
+
+#[test]
+fn missing_or_ambiguous_evidence_never_displays_the_placeholder() {
+    for call in [
+        "samples.map(&.missing)",
+        "samples.map(&.hidden)",
+        "samples.map(1, &.reading)",
+        "samples.sample(false, &.reading)",
+        "samples.map(&.needs)",
+        "samples.map(&unknown)",
+        "samples.map { |x| mystery(x) }",
+        "identity(unknown)",
+        "choose(1, true)",
+        "pair(1, true)",
+    ] {
+        check(call, None);
+    }
+}

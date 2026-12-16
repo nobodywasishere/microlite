@@ -132,6 +132,8 @@ impl<'a> Analysis<'a> {
         let mut result = Vec::new();
         for (i, host) in std::mem::take(&mut self.hosts).into_iter().enumerate() {
             self.hosts.push(host);
+            // A literal may contain a captured variable from this renderer.
+            self.hint_types.get_mut().clear();
             let Value::Array(items) = query(&self) else {
                 return Value::Null;
             };

@@ -13,6 +13,22 @@ fn exits_early(node: Node, budget: &mut usize) -> bool {
 }
 
 impl<'a> Analysis<'a> {
+    pub(crate) fn range_or_integer(&self, node: Node<'a>, depth: u8) -> Option<bool> {
+        if node.kind() == "range" {
+            return Some(true);
+        }
+        let ty = self.receiver(node, depth)?;
+        if ty.class || ty.name.ends_with('?') {
+            return None;
+        }
+        match ty.name.split('(').next()? {
+            "Range" => Some(true),
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "Int128" | "UInt8" | "UInt16"
+            | "UInt32" | "UInt64" | "UInt128" => Some(false),
+            _ => None,
+        }
+    }
+
     pub(super) fn collection_result(
         &self,
         node: Node<'a>,
@@ -20,7 +36,26 @@ impl<'a> Analysis<'a> {
         method: &Declaration,
         depth: u8,
     ) -> Option<Receiver> {
-        if method.owner != "Hash" || node.has_error() || depth >= 24 {
+        if node.has_error() || depth >= 24 {
+            return None;
+        }
+        // The standard Indexable(T) delegates [] to fetch, which is
+        // unannotated. Use its type parameter only for the index overload.
+        if method.owner == "Indexable"
+            && matches!(method.name.as_str(), "[]" | "[]?")
+            && method.parameters.len() == 1
+            && method.parameters[0].ty.as_deref() == Some("Int")
+        {
+            let mut name = self.specialize(target, &method.owner, "T")?;
+            if name == "T" {
+                return None;
+            }
+            if method.name == "[]?" && !name.ends_with('?') {
+                name.push('?');
+            }
+            return Some(Receiver { name, class: false });
+        }
+        if method.owner != "Hash" {
             return None;
         }
         let args = node.child_by_field_name("arguments")?;

@@ -137,7 +137,7 @@ impl<'a> Analysis<'a> {
                     let ty = if node.kind() == "op_assign" || lhs.kind() == "splat" {
                         None
                     } else {
-                        self.assignment_hint(node, lhs)
+                        self.assignment_type(node, lhs, |rhs| self.hint_type(rhs))
                     };
                     add(id, ty);
                 }
@@ -182,28 +182,6 @@ impl<'a> Analysis<'a> {
         fields.contains(&(self.owner(id).as_str(), self.doc.source(id)))
     }
 
-    fn assignment_hint(&self, assign: Node<'a>, id: Node<'a>) -> Option<Receiver> {
-        let lhs = assign
-            .children_by_field_name("lhs", &mut assign.walk())
-            .filter(Node::is_named)
-            .collect::<Vec<_>>();
-        let pos = lhs.iter().position(|n| *n == id)?;
-        let rhs = assign
-            .children_by_field_name("rhs", &mut assign.walk())
-            .filter(Node::is_named)
-            .collect::<Vec<_>>();
-        if lhs.len() == rhs.len() {
-            return self.hint_type(rhs[pos]);
-        }
-        if let [tuple] = rhs.as_slice()
-            && matches!(tuple.kind(), "tuple" | "array")
-            && tuple.named_child_count() == lhs.len()
-        {
-            return self.hint_type(tuple.named_child(pos)?);
-        }
-        None
-    }
-
     pub(super) fn hint_type(&self, expr: Node<'a>) -> Option<Receiver> {
         let depth = self.hint_depth.get();
         if depth >= 24 || expr.is_missing() || expr.has_error() {
@@ -214,7 +192,11 @@ impl<'a> Analysis<'a> {
         }
         self.hint_types.borrow_mut().insert(expr.id(), None);
         self.hint_depth.set(depth + 1);
-        let ty = self.expression_hint(expr, depth);
+        // A tuple referencing the previous binding twice can double the
+        // label size on every line. Bound expansion as well as recursion.
+        let ty = self
+            .expression_hint(expr, depth)
+            .filter(|ty| ty.name.len() <= 4096);
         self.hint_depth.set(depth);
         self.hint_types.borrow_mut().insert(expr.id(), ty.clone());
         ty
@@ -237,7 +219,7 @@ impl<'a> Analysis<'a> {
                     let def = id.parent()?;
                     let mut ty = match def.kind() {
                         kind if parameter(kind) => infer(def)?,
-                        "assign" => self.assignment_hint(def, id)?,
+                        "assign" => self.assignment_type(def, id, infer)?,
                         "rescue" if declared_type(self.doc, def).is_none() => {
                             return value("Exception".into());
                         }
