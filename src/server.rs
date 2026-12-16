@@ -1,11 +1,13 @@
-use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
+use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Parser;
 
 pub(crate) struct OpenFile {
     doc: Document,
     index: Index,
+    tokens: OnceCell<Vec<u32>>,
 }
 
 pub struct Server {
@@ -50,6 +52,7 @@ impl Server {
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"hoverProvider":true,
                         "documentSymbolProvider":true,"inlayHintProvider":true,
+                        "semanticTokensProvider":{"legend":syntax::legend(),"full":true},
                         "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/"]}},
                     "serverInfo":{"name":"Uvite","version":env!("CARGO_PKG_VERSION")}
                 }));
@@ -98,6 +101,7 @@ impl Server {
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
+                        tokens: OnceCell::new(),
                         index: Project::collect(&self.projects, uri, &doc),
                         doc,
                     },
@@ -120,10 +124,16 @@ impl Server {
                         version,
                     );
                     f.index = Project::collect(&self.projects, uri, &f.doc);
+                    f.tokens.take();
                 }
             }
             "textDocument/didClose" => {
                 self.open.remove(uri);
+            }
+            "textDocument/semanticTokens/full" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                let data = f.tokens.get_or_init(|| syntax::tokens(&f.doc, &f.index));
+                return Ok(json!({"data":data}));
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

@@ -36,6 +36,7 @@ mod parameters;
 mod project;
 mod requires;
 mod server;
+mod syntax;
 pub use server::Server;
 
 #[cfg(target_arch = "wasm32")]

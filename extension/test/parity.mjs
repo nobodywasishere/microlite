@@ -91,7 +91,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   assert.deepEqual(messages.map(fresh).at(-1), replies[5]);
 });
 
-test("all six providers agree across native stdio and the WASM worker as the cursor moves", {
+test("all seven providers agree across native stdio and the WASM worker as the cursor moves", {
   skip: !process.env.UVITE, timeout: 15000,
 }, async t => {
   const worker = new Worker(new URL("../worker.js", import.meta.url));
@@ -123,7 +123,7 @@ test("all six providers agree across native stdio and the WASM worker as the cur
   }, true);
 
   const init = await send("initialize", isolated, true);
-  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint"]) {
+  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint", "semanticTokens"]) {
     assert.ok(init.capabilities[provider + "Provider"]);
   }
   await send("initialized", {});
@@ -141,6 +141,8 @@ test("all six providers agree across native stdio and the WASM worker as the cur
     await send("textDocument/didChange", {
       textDocument: { uri: main, version: ++version }, contentChanges: [{ text }]
     });
+    const highlights = await at("semanticTokens/full", 0, 0);
+    assert.ok(highlights.data.length && highlights.data.length % 5 === 0);
     const names = await at("documentSymbol", 0, 0);
     assert.deepEqual(names.map(s => s.name), ["draft", "after"], expr);
     const start = 2 + expr.lastIndexOf(".") + 1;
