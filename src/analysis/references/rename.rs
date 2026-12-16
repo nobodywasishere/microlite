@@ -2,12 +2,13 @@
 //! one editable declaration and one unambiguous answer at every affected use.
 use super::{Analysis, Server, Symbol, in_text, named_key};
 use crate::{
-    analysis::{ancestors, constant, unions},
+    analysis::{Receiver, ancestors, constant, unions},
     document::Document,
+    index::Declaration,
     project::Project,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type Checked<T> = Result<T, &'static str>;
 const AMBIGUOUS: &str = "Rename requires one unambiguous workspace declaration";
@@ -43,6 +44,73 @@ impl Server {
             .is_some_and(|root| uri.starts_with(root))
             && (self.projects.is_empty() || Project::find(&self.projects, uri).is_some())
             && self.source(uri).is_some()
+    }
+
+    // A rename must never split a reopened type, an overload or an
+    // override. In particular, a super call has no literal name to edit,
+    // and compound assignment invokes both the getter and its writer.
+    fn check_declarations(
+        &self,
+        analysis: &Analysis<'_>,
+        path: &str,
+        target: &Declaration,
+        new: Option<&str>,
+    ) -> Checked<()> {
+        let is_type = constant(target);
+        let relevant = |d: &Declaration| {
+            let base = d.name.strip_suffix('=').unwrap_or(&d.name);
+            (base == target.name || Some(base) == new)
+                && !std::ptr::eq(d, target)
+                && constant(d) == is_type
+                && (is_type || d.class_method == target.class_method)
+        };
+        let check = |scope: &Analysis<'_>, d: &Declaration| {
+            let inherits = |child: &Declaration, parent: &Declaration| {
+                scope
+                    .lineage(&Receiver {
+                        name: child.owner.clone(),
+                        class: child.class_method,
+                    })
+                    .contains(&parent.owner)
+            };
+            let related = d.owner == target.owner
+                || (!is_type && (inherits(target, d) || inherits(d, target)));
+            if d.name.strip_suffix('=').unwrap_or(&d.name) == target.name {
+                if related {
+                    return Err(AMBIGUOUS);
+                }
+            } else if is_type || related {
+                return Err(CONFLICT);
+            }
+            Ok(())
+        };
+        for (_, d) in analysis.declarations().filter(|(_, d)| relevant(d)) {
+            check(analysis, d)?;
+        }
+
+        // A library cannot see all programs that require it. Only inspect
+        // additional import graphs when an indexed declaration might clash.
+        let mut checked: BTreeSet<_> = analysis.files.iter().map(|(uri, _)| uri.as_str()).collect();
+        for uri in self.sources.keys().chain(self.open.keys()) {
+            if !checked.insert(uri.as_str()) {
+                continue;
+            }
+            let Some(index) = self.index(uri) else {
+                continue;
+            };
+            let mut candidates = index.declarations.iter().filter(|d| relevant(d)).peekable();
+            if candidates.peek().is_none() {
+                continue;
+            }
+            let context = self.reachable(uri);
+            if context.iter().any(|(source, _)| source == path) {
+                let scope = Analysis::new(analysis.uri, analysis.doc, context);
+                for d in candidates {
+                    check(&scope, d)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn rename(
@@ -99,25 +167,7 @@ impl Server {
             {
                 return Err("Cannot rename a generated or special declaration");
             }
-            // A single edit must never split a type reopening or an overload set.
-            for (_, other) in analysis.declarations() {
-                if std::ptr::eq(declaration, other) {
-                    continue;
-                }
-                if constant(other) != is_constant
-                    || (!is_constant && other.class_method != declaration.class_method)
-                {
-                    continue;
-                }
-                if other.owner == declaration.owner && other.name == symbol.name {
-                    return Err(AMBIGUOUS);
-                }
-                if name == Some(other.name.as_str())
-                    && (is_constant || other.owner == declaration.owner)
-                {
-                    return Err(CONFLICT);
-                }
-            }
+            self.check_declarations(&analysis, path, declaration, name)?;
         }
         let method = !symbol.local && !is_constant;
         if !valid(&symbol.name, is_constant, method) {

@@ -69,3 +69,93 @@ fn only_callable_parameter_lists_can_have_external_labels() {
         assert_eq!(actual, expected);
     }
 }
+
+fn refused(source: &str, importer: &str, name: &str) {
+    let reply = rename(source, importer, name);
+    assert_eq!(
+        reply["error"]["code"], -32803,
+        "{source} {importer} => {name}: {reply}"
+    );
+    assert!(reply.get("result").is_none());
+}
+
+#[test]
+fn refuse_to_split_overrides_and_mixed_in_methods_even_without_direct_calls() {
+    for (source, importer) in [
+        (
+            "class Base; def wo¦rk; 1; end; end\nclass Child < Base; def work; super; end; end",
+            "",
+        ),
+        (
+            "class Base; def work; 1; end; end\nclass Child < Base; def wo¦rk; super; end; end",
+            "",
+        ),
+        (
+            "class Base; def wo¦rk; 1; end; end",
+            "class Child < Base; def work; super; end; end",
+        ),
+        (
+            "module M; def wo¦rk; 1; end; end",
+            "class Child; include M; def work; super; end; end",
+        ),
+        (
+            "class Base; def self.wo¦rk; end; end",
+            "class Child < Base; def self.work; super; end; end",
+        ),
+        (
+            "class Base; def wo¦rk; 1; end; end",
+            "class Child < Base; def task; 2; end; end",
+        ),
+        (
+            "class Base; def task; 2; end; end\nclass Child < Base; def wo¦rk; 1; end; end",
+            "",
+        ),
+    ] {
+        refused(source, importer, "task");
+    }
+}
+
+#[test]
+fn refuse_getter_only_renames_that_can_break_compound_assignment() {
+    refused(
+        "class Item; def cost¦; 1; end; def cost=(value); end; end\nx = Item.new\nx.cost += 1",
+        "",
+        "price",
+    );
+    refused(
+        "class Item; def cost¦; 1; end; end",
+        "class Item; def cost=(value); end; end",
+        "price",
+    );
+}
+
+#[test]
+fn downstream_declarations_cannot_capture_a_renamed_symbol() {
+    refused("class Fo¦o; end", "class Bar; end\nFoo.new", "Bar");
+    refused(
+        "class A; def run¦; end; end",
+        "class A; def run(name); end; end",
+        "execute",
+    );
+    refused(
+        "class A; def run¦; end; end",
+        "class A; def execute; end; end",
+        "execute",
+    );
+}
+
+#[test]
+fn inherited_calls_without_overrides_and_unrelated_names_are_safe() {
+    let result = rename(
+        "class Base; def wo¦rk; end; end",
+        "class Child < Base; end\nclass Other; def work; 1; end; def task; 2; end; end\nChild.new.work\nOther.new.work",
+        "task",
+    );
+    let changes = result["result"]["documentChanges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(changes.len(), 2);
+    for change in changes {
+        assert_eq!(change["edits"].as_array().unwrap().len(), 1);
+    }
+}
