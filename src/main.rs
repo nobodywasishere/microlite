@@ -234,30 +234,54 @@ fn stdlib_root(setting: &Value, workspaces: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.join("string.cr").is_file())
 }
 
-fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
-    // Defer even directory checks until after the initialize response.
-    std::iter::once_with(move || stdlib_root(&setting, &workspaces))
-        .flatten()
-        .flat_map(|root| {
-            include_str!("../stdlib.txt")
-                .lines()
-                .map(move |name| root.join(name))
-        })
-        .filter(|path| path.is_file())
+fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item = (Url, PathBuf)> {
+    // Defer discovery until after initialize. Yield the prelude and common
+    // types first, then walk the rest of this SDK lazily without a file cap.
+    std::iter::once_with(move || {
+        let root = stdlib_root(&setting, &workspaces)?;
+        let uri = Url::from_file_path(&root).ok()?;
+        root.is_dir().then_some((root, uri))
+    })
+    .flatten()
+    .flat_map(|(root, uri)| {
+        let priority: Vec<_> = include_str!("../stdlib.txt")
+            .lines()
+            .map(|name| root.join(name))
+            .collect();
+        let rest = walk(vec![root.clone()], true);
+        priority
+            .clone()
+            .into_iter()
+            .filter(move |path| {
+                path.is_file()
+                    && !path
+                        .ancestors()
+                        .take_while(|p| *p != root)
+                        .any(Path::is_symlink)
+            })
+            .chain(rest.filter(move |path| !priority.contains(path)))
+            .map(move |path| (uri.clone(), path))
+    })
 }
 
-fn disk_file(server: &mut Server, uri: &str, path: &Path, method: &str, deleted: bool) {
+fn disk_file(server: &mut Server, uri: &str, path: &Path, sdk: Option<&Url>, deleted: bool) {
     // Missing, non-regular and unreadable files must not retain stale declarations.
     let text = if !deleted && path.is_file() {
         fs::read_to_string(path).ok()
     } else {
         None
     };
-    server.request(json!({"method":method, "params":{"uri":uri, "text":text}}));
+    let message = match sdk {
+        Some(root) => {
+            json!({"method":"uvite/stdlib", "params":{"rootUri":root.as_str(), "uri":uri, "text":text}})
+        }
+        None => json!({"method":"uvite/file", "params":{"uri":uri, "text":text}}),
+    };
+    server.request(message);
 }
 
 // Own the directory stack here. No symlink traversal or queue of file contents.
-fn files(mut roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
+fn walk(mut roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = PathBuf> {
     std::iter::from_fn(move || {
         while let Some(dir) = roots.pop() {
             if dir.is_file() {
@@ -270,7 +294,9 @@ fn files(mut roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
                     };
                     let path = entry.path();
                     if kind.is_dir() {
-                        if !matches!(entry.file_name().to_str(), Some(".git" | "node_modules")) {
+                        if sdk
+                            || !matches!(entry.file_name().to_str(), Some(".git" | "node_modules"))
+                        {
                             roots.push(path);
                         }
                     } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "cr") {
@@ -281,12 +307,15 @@ fn files(mut roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
         }
         None
     })
-    .take(10_000)
 }
 
-fn index(server: &mut Server, path: &Path, method: &str) {
+fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
+    walk(roots, false).take(10_000)
+}
+
+fn index(server: &mut Server, path: &Path, sdk: Option<&Url>) {
     if let Ok(uri) = Url::from_file_path(path) {
-        disk_file(server, uri.as_str(), path, method, false);
+        disk_file(server, uri.as_str(), path, sdk, false);
     }
 }
 
@@ -297,7 +326,7 @@ fn update(server: &mut Server, message: &Value) {
             && let Some(path) = file_path(uri)
             && path.extension().is_some_and(|ext| ext == "cr")
         {
-            disk_file(server, uri, &path, "uvite/file", deleted);
+            disk_file(server, uri, &path, None, deleted);
         }
     };
     match message["method"].as_str() {
@@ -350,11 +379,11 @@ fn serve() -> io::Result<()> {
     let mut pending = files(Vec::new()).peekable();
     let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
     loop {
-        for path in stdlib.by_ref().take(2) {
-            index(&mut server, &path, "uvite/stdlib");
+        for (root, path) in stdlib.by_ref().take(2) {
+            index(&mut server, &path, Some(&root));
         }
         for path in pending.by_ref().take(8) {
-            index(&mut server, &path, "uvite/file");
+            index(&mut server, &path, None);
         }
         let bytes = if stdlib.peek().is_some() || pending.peek().is_some() {
             match rx.try_recv() {
@@ -448,12 +477,12 @@ fn inspect(location: &str) -> io::Result<()> {
     let mut params = json!({"rootUri":root_uri.as_str()});
     let (roots, setting) = workspace(&mut params);
     server.request(json!({"id":0,"method":"initialize","params":params}));
-    for file in stdlib_files(setting, roots.clone()) {
-        index(&mut server, &file, "uvite/stdlib");
+    for (root, file) in stdlib_files(setting, roots.clone()) {
+        index(&mut server, &file, Some(&root));
     }
     for file in files(roots) {
         if file != path {
-            index(&mut server, &file, "uvite/file");
+            index(&mut server, &file, None);
         }
     }
     server.request(

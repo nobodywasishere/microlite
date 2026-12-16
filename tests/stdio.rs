@@ -557,6 +557,50 @@ fn native_and_inspect_resolve_the_selected_standard_library_without_a_require() 
 }
 
 #[test]
+fn nested_sdk_sources_are_importable_from_the_project_and_the_prelude() {
+    let project = Project::new();
+    let sdk = Project::new();
+    let platform = sdk.write("lib_c/fake/c/system.cr", USER.replace("User", "Platform"));
+    let bridge = sdk.write("compiler/bridge.cr", "require \"./detail/tool\"\n");
+    let tool = sdk.write("compiler/detail/tool.cr", USER);
+    sdk.write("compiler/bridge.cr.bak", USER);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&sdk.0, sdk.0.join("compiler/loop")).unwrap();
+
+    let source =
+        "require \"compiler/bridge\"\ndef show(x : User, y : Platform)\n  x.name\n  y.name\nend\n";
+    let main = project.write("main.cr", source);
+    // No priority files yet. The explicit SDK URI must suffice to find imports.
+    let inspected = project.inspect_with(
+        "main.cr:3:6",
+        Command::new(UVITE).env("UVITE_STDLIB_PATH", &sdk.0),
+    );
+    assert_eq!(inspected["definition"][0]["uri"], tool);
+
+    sdk.write("prelude.cr", "require \"./lib_c/fake/c/system\"\n");
+    sdk.write("string.cr", STRING);
+    let mut client = Client::init(json!({
+        "rootUri":project.uri(""), "initializationOptions":{"stdlibPath":sdk.0}
+    }));
+    client.open(&main, source);
+    assert_eq!(client.at(&main, "definition", 0, 20)[0]["uri"], bridge);
+    assert_eq!(
+        client.at(&main, "definition", 2, 5),
+        inspected["definition"]
+    );
+    assert_eq!(client.at(&main, "definition", 3, 5)[0]["uri"], platform);
+    let choices = client.at(&main, "completion", 0, 18);
+    let labels: Vec<_> = choices
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["compiler/bridge", "compiler/detail/tool"]);
+    client.finish();
+}
+
+#[test]
 fn stdio_prefers_absolute_crystal_path_entries_and_respects_overrides_and_opt_out() {
     let sdk = Project::new();
     let automatic = sdk.write("automatic/string.cr", STRING);
