@@ -1,0 +1,300 @@
+use crate::{
+    analysis::{Analysis, ancestors},
+    document::Document,
+    index::{Declaration, ParameterKind},
+};
+use serde_json::{Value, json};
+use tree_sitter::Node;
+
+struct Argument<'a> {
+    node: Node<'a>,
+    name: Option<&'a str>,
+}
+
+struct Call<'a> {
+    method: Node<'a>,
+    args: Vec<Argument<'a>>,
+    active: usize,
+}
+
+impl<'a> Call<'a> {
+    // Only direct commas count. Commas inside a nested call, literal or
+    // block belong to the expression tree under one argument.
+    fn from_list(doc: &'a Document, list: Node<'a>, byte: usize) -> Option<Self> {
+        let (method, start) = if list.is_error() {
+            // An unfinished "fetch(" often leaves a bare identifier followed
+            // by an ERROR sibling. Use its open delimiter, never a text scan.
+            let open = list
+                .children(&mut list.walk())
+                .take_while(|n| n.end_byte() <= byte)
+                .filter(|n| matches!(n.kind(), "(" | ")"))
+                .last()
+                .filter(|n| n.kind() == "(")?;
+            let at = open.start_byte();
+            let id = doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(at.checked_sub(1)?, at)?;
+            if id
+                .parent()
+                .is_some_and(|n| n.child_by_field_name("name") == Some(id))
+                || id
+                    .prev_sibling()
+                    .is_some_and(|n| matches!(n.kind(), "def" | "macro" | "fun"))
+            {
+                return None;
+            }
+            (id, open.end_byte())
+        } else {
+            let call = list.parent().filter(|n| n.kind() == "call")?;
+            (call.child_by_field_name("method")?, list.start_byte())
+        };
+        if method.kind() != "identifier" || method.is_missing() {
+            return None;
+        }
+        let mut active = 0;
+        let mut args = vec![];
+        for n in list.children(&mut list.walk()) {
+            if n.start_byte() < start || (list.is_error() && n.start_byte() >= byte) {
+                continue;
+            }
+            if n.kind() == "," && n.end_byte() <= byte {
+                active += 1;
+            }
+            if !n.is_named() || n.is_missing() || matches!(n.kind(), "comment" | "ERROR") {
+                continue;
+            }
+            let name = match n.kind() {
+                "named_expr" => n.child_by_field_name("name").map(|id| doc.source(id)),
+                // While typing "fetch(limit: )" the colon is an ERROR node.
+                "identifier" if list.has_error() && doc.text[n.end_byte()..].starts_with(':') => {
+                    Some(doc.source(n))
+                }
+                _ => None,
+            };
+            args.push(Argument { node: n, name });
+        }
+        Some(Self {
+            method,
+            args,
+            active,
+        })
+    }
+
+    fn at(doc: &'a Document, byte: usize) -> Option<Self> {
+        let before = doc.text[..byte].trim_end().len();
+        let leaf = doc
+            .tree
+            .root_node()
+            .descendant_for_byte_range(before.checked_sub(1)?, before)?;
+        if leaf.kind() == "comment" && !doc.text[before..byte].contains('\n') {
+            return None;
+        }
+        for list in ancestors(leaf) {
+            if list.kind() == "argument_list" {
+                if list.end_byte() <= byte {
+                    let closed = list
+                        .child(list.child_count().saturating_sub(1))
+                        .is_some_and(|n| n.kind() == ")" && !n.is_missing());
+                    let bare = list.child(0).is_some_and(|n| n.kind() != "(");
+                    if closed || (bare && doc.text[before..byte].contains('\n')) {
+                        continue;
+                    }
+                }
+                if let Some(call) = Self::from_list(doc, list, byte) {
+                    return Some(call);
+                }
+            } else if list.is_error()
+                && let Some(call) = Self::from_list(doc, list, byte)
+            {
+                return Some(call);
+            }
+        }
+        None
+    }
+
+    // Match shape, not types. An unknown expansion makes later positions
+    // uncertain; treat the entire mapping as unavailable in that case.
+    fn mapping(&self, d: &Declaration, complete: bool) -> Option<Vec<usize>> {
+        use ParameterKind::*;
+        let params = &d.parameters;
+        let mut result = Vec::with_capacity(self.args.len());
+        let mut pos = 0;
+        for arg in &self.args {
+            let i = if let Some(name) = arg.name {
+                params
+                    .iter()
+                    .position(|p| {
+                        matches!(p.kind, Positional | Named) && p.name == name && p.name != "_"
+                    })
+                    .or_else(|| params.iter().position(|p| p.kind == Keywords))?
+            } else {
+                match arg.node.kind() {
+                    "splat" | "double_splat" => return None,
+                    "block_argument" => params.iter().position(|p| p.kind == Block)?,
+                    _ => match params.get(pos)?.kind {
+                        Positional => {
+                            pos += 1;
+                            pos - 1
+                        }
+                        Splat => pos,
+                        _ => return None,
+                    },
+                }
+            };
+            if !matches!(params[i].kind, Splat | Keywords) && result.contains(&i) {
+                return None;
+            }
+            result.push(i);
+        }
+        if complete
+            && params
+                .iter()
+                .enumerate()
+                .any(|(i, p)| p.required && !result.contains(&i))
+        {
+            return None;
+        }
+        Some(result)
+    }
+
+    fn active_parameter(&self, d: &Declaration) -> Option<usize> {
+        let mapped = self.mapping(d, false)?;
+        mapped.get(self.active).copied().or_else(|| {
+            d.parameters
+                .iter()
+                .enumerate()
+                .position(|(i, p)| p.kind == ParameterKind::Splat || !mapped.contains(&i))
+        })
+    }
+}
+
+impl<'a> Analysis<'a> {
+    fn candidates(&self, call: &Call<'a>) -> impl Iterator<Item = &Declaration> {
+        // A missing ')' can flatten "user.search(" into ERROR children.
+        // The field names vanish but the dot still identifies the receiver.
+        let method = call.method;
+        let targets = if method.parent().is_some_and(|p| p.is_error())
+            && let Some(dot) = method.prev_sibling().filter(|n| n.kind() == ".")
+        {
+            dot.prev_named_sibling()
+                .and_then(|obj| {
+                    Some(self.lookup(
+                        &self.receiver(obj, 0)?,
+                        self.doc.source(method),
+                        obj.kind() != "self",
+                    ))
+                })
+                .unwrap_or_default()
+        } else {
+            self.targets(method, method.start_byte())
+        };
+        targets.into_iter().map(|(_, d)| d).filter(|d| d.kind == 6)
+    }
+
+    pub fn signature_help(&self, byte: usize) -> Value {
+        let Some(call) = Call::at(self.doc, byte) else {
+            return Value::Null;
+        };
+        let mut signatures = Vec::new();
+        let mut best: Option<(usize, usize, bool)> = None;
+        for d in self.candidates(&call) {
+            let parameters: Vec<_> = d
+                .parameters
+                .iter()
+                .map(|p| json!({"label":p.label}))
+                .collect();
+            let mut signature = json!({"label":d.signature,"parameters":parameters});
+            if let Some(docs) = &d.documentation {
+                signature["documentation"] = json!({"kind":"markdown","value":docs});
+            }
+            if let Some(i) = call.active_parameter(d) {
+                signature["activeParameter"] = json!(i);
+                let complete = call.mapping(d, true).is_some();
+                if best.is_none() || (complete && best.is_some_and(|(_, _, old)| !old)) {
+                    best = Some((signatures.len(), i, complete));
+                }
+            }
+            signatures.push(signature);
+        }
+        if signatures.is_empty() {
+            return Value::Null;
+        }
+        let mut result = json!({"signatures":signatures,"activeSignature":0});
+        if let Some((index, active, _)) = best {
+            result["activeSignature"] = json!(index);
+            result["activeParameter"] = json!(active);
+        }
+        result
+    }
+
+    pub fn inlay_hints(&self, start: usize, end: usize) -> Value {
+        let mut hints = Vec::new();
+        let mut cursor = self.doc.tree.walk();
+        loop {
+            let node = cursor.node();
+            if node.start_byte() < end && node.end_byte() > start {
+                if node.kind() == "argument_list"
+                    && !node.has_error()
+                    && let Some(call) = Call::from_list(self.doc, node, 0)
+                    && call.args.iter().any(|arg| arg.name.is_none())
+                {
+                    self.hints_for_call(&call, start, end, &mut hints);
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    // The outer call can contribute hints on both sides of a nested call.
+                    hints.sort_by_key(|(byte, _)| *byte);
+                    return Value::Array(hints.into_iter().map(|(_, hint)| hint).collect());
+                }
+            }
+        }
+    }
+
+    fn hints_for_call(
+        &self,
+        call: &Call<'a>,
+        start: usize,
+        end: usize,
+        hints: &mut Vec<(usize, Value)>,
+    ) {
+        let matches: Vec<_> = self
+            .candidates(call)
+            .filter_map(|d| Some((d, call.mapping(d, true)?)))
+            .collect();
+        let Some((first, indices)) = matches.first() else {
+            return;
+        };
+        for (i, arg) in call.args.iter().enumerate() {
+            let byte = arg.node.start_byte();
+            if !(start..end).contains(&byte) || arg.name.is_some() {
+                continue;
+            }
+            let param = &first.parameters[indices[i]];
+            if param.kind != ParameterKind::Positional
+                || matches!(param.name.as_str(), "" | "_")
+                || matches.iter().any(|(d, map)| {
+                    let p = &d.parameters[map[i]];
+                    p.kind != param.kind || p.name != param.name
+                })
+            {
+                continue;
+            }
+            let expr = arg.node.child_by_field_name("method").unwrap_or(arg.node);
+            if self.doc.source(expr).trim_start_matches('@') == param.name {
+                continue;
+            }
+            hints.push((
+                byte,
+                json!({
+                    "kind":2, "label":format!("{}:",param.name), "paddingRight":true,
+                    "position":self.doc.range(arg.node)["start"]
+                }),
+            ));
+        }
+    }
+}

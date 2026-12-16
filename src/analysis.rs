@@ -15,12 +15,12 @@ pub struct Analysis<'a> {
 }
 
 #[derive(Clone)]
-struct Receiver {
+pub(crate) struct Receiver {
     name: String,
     class: bool,
 }
 
-fn ancestors(node: Node) -> impl Iterator<Item = Node> {
+pub(crate) fn ancestors(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(Some(node), |n| n.parent())
 }
 
@@ -42,7 +42,7 @@ fn named_key(node: Node) -> bool {
 }
 
 // Interpolation re-enters Crystal even though it has a string ancestor.
-fn in_text(node: Node) -> bool {
+pub(crate) fn in_text(node: Node) -> bool {
     for n in ancestors(node) {
         match n.kind() {
             "interpolation" => return false,
@@ -235,7 +235,7 @@ impl<'a> Analysis<'a> {
         Some((target, name, obj.is_some_and(|o| o.kind() != "self")))
     }
 
-    fn lookup(&self, recv: &Receiver, name: &str, external: bool) -> Vec<(&str, &Declaration)> {
+    pub(crate) fn lookup(&self, recv: &Receiver, name: &str, external: bool) -> Vec<(&str, &Declaration)> {
         let methods: Vec<_> = self.methods(recv).filter(|(_, d)| d.name == name).collect();
         if !methods.is_empty() {
             return methods
@@ -273,7 +273,7 @@ impl<'a> Analysis<'a> {
         vec![]
     }
 
-    fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
+    pub(crate) fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         if depth >= 24 {
             return None;
         }
@@ -395,7 +395,7 @@ impl<'a> Analysis<'a> {
         &name[..end]
     }
 
-    fn targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
+    pub(crate) fn targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
         if !matches!(
             node.kind(),
             "constant" | "identifier" | "instance_var" | "operator" | "class_var"
@@ -478,6 +478,7 @@ impl<'a> Analysis<'a> {
         let Some(node) = self.token(byte) else {
             return Value::Null;
         };
+        let mut docs = None;
         let content = if self.local(node).is_some() {
             let Some(recv) = self.receiver(node, 0) else {
                 return Value::Null;
@@ -489,7 +490,9 @@ impl<'a> Analysis<'a> {
                 if recv.class { ".class" } else { "" }
             )
         } else {
-            self.targets(node, byte)
+            let targets = self.targets(node, byte);
+            docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
+            targets
                 .iter()
                 .map(|(_, d)| d.signature.as_str())
                 .collect::<Vec<_>>()
@@ -506,7 +509,16 @@ impl<'a> Analysis<'a> {
         } else {
             self.doc.range(node)
         };
-        json!({"contents":{"kind":"plaintext","value":content},"range":range})
+        let contents = if let Some(docs) = docs {
+            json!({"kind":"markdown", "value":format!("```crystal
+{content}
+```
+
+{docs}")})
+        } else {
+            json!({"kind":"plaintext","value":content})
+        };
+        json!({"contents":contents,"range":range})
     }
 
     pub fn completion(&self, byte: usize) -> Value {
@@ -532,9 +544,14 @@ impl<'a> Analysis<'a> {
         let prefix = &before[start..];
         let mut items = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut add = |name: &str, kind: u8, detail: &str| {
+        let mut add = |name: &str, kind: u8, detail: &str, docs: Option<&str>| {
             if name.starts_with(prefix) && seen.insert(name.to_owned()) {
-                items.push(json!({"label":name,"kind":kind,"detail":detail,"textEdit":{"newText":name,"range":range}}));
+                let mut item = json!({"label":name,"kind":kind,"detail":detail,
+                    "textEdit":{"newText":name,"range":range}});
+                if let Some(docs) = docs {
+                    item["documentation"] = json!({"kind":"markdown","value":docs});
+                }
+                items.push(item);
             }
         };
         if let Some(left) = before[..start].strip_suffix('.') {
@@ -580,14 +597,14 @@ impl<'a> Analysis<'a> {
             if let Some(recv) = self.receiver(obj, 0) {
                 for (_, d) in self.methods(&recv) {
                     if d.name != "initialize" && (!d.private || obj.kind() == "self") {
-                        add(&d.name, 2, &d.signature);
+                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
                     }
                 }
                 if recv.class
                     && !self.methods(&recv).any(|(_, d)| d.name == "new")
                     && let Some((_, ctor)) = self.lookup(&recv, "new", true).first()
                 {
-                    add("new", 4, &ctor.signature);
+                    add("new", 4, &ctor.signature, ctor.documentation.as_deref());
                 }
             }
         } else {
@@ -621,10 +638,15 @@ impl<'a> Analysis<'a> {
                     context.map_or_else(|| scope.to_string(), |n| self.resolve_type(n, scope))
                 }
             });
+            if namespace.is_none() && !prefix.is_empty() {
+                for (literal, ty) in [("true", "Bool"), ("false", "Bool"), ("nil", "Nil")] {
+                    add(literal, 12, ty, Some("Crystal literal"));
+                }
+            }
             let owner = context.map(|node| {
                 if namespace.is_none() {
                     for id in self.bindings(node, byte) {
-                        add(self.doc.source(id), 6, "local");
+                        add(self.doc.source(id), 6, "local", None);
                     }
                 }
                 self.implicit(node)
@@ -653,7 +675,7 @@ impl<'a> Analysis<'a> {
                             23 => 22,
                             _ => 7,
                         };
-                        add(leaf, kind, &d.signature);
+                        add(leaf, kind, &d.signature, d.documentation.as_deref());
                     }
                 } else if namespace.is_some() {
                     continue;
@@ -662,13 +684,13 @@ impl<'a> Analysis<'a> {
                         .as_ref()
                         .is_some_and(|r| !r.class && r.name == d.owner)
                 {
-                    add(&d.name, 5, &d.signature);
+                    add(&d.name, 5, &d.signature, d.documentation.as_deref());
                 } else if d.kind == 6
                     && owner.as_ref().is_some_and(|r| {
                         d.owner.is_empty() || (d.owner == r.name && d.class_method == r.class)
                     })
                 {
-                    add(&d.name, 2, &d.signature);
+                    add(&d.name, 2, &d.signature, d.documentation.as_deref());
                 }
             }
         }

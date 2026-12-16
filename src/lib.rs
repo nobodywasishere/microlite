@@ -31,6 +31,8 @@ pub mod document;
 pub mod index;
 
 mod analysis;
+mod parameters;
+mod project;
 mod server;
 pub use server::Server;
 

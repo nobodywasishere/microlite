@@ -1,0 +1,377 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const URI: &str = "file:///src/main.cr";
+const SERVICE: &str = "# Parse a lucky query.\n#\n# Returns *text* and a flag.\ndef detect_feeling_lucky(q : String) : {String, Bool}\n  {q, false}\nend\n";
+
+fn position(text: &str) -> Value {
+    json!({"line":text.matches('\n').count(),"character":text.rsplit('\n').next().unwrap().encode_utf16().count()})
+}
+
+fn run(server: &mut Server, method: &str, source: &str) -> Value {
+    let clean = source.replace(['¦', '«', '»'], "");
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":URI,"version":1,"text":clean
+        }}}),
+    );
+    let mut params = json!({"textDocument":{"uri":URI}});
+    if let Some((left, _)) = source.split_once('¦') {
+        params["position"] = position(left);
+    } else {
+        let (begin, end) = if let Some((before, marked)) = source.split_once('«') {
+            (
+                position(before),
+                position(&format!("{before}{}", marked.split_once('»').unwrap().0)),
+            )
+        } else {
+            (position(""), position(source))
+        };
+        params["range"] = json!({"start":begin,"end":end});
+    }
+    let reply = server
+        .request(json!({"id":1,"method":format!("textDocument/{method}"),"params":params}))
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{source}\n{reply}");
+    reply["result"].clone()
+}
+
+fn signature(source: &str) -> Value {
+    run(&mut Server::default(), "signatureHelp", source)
+}
+
+fn hints(source: &str) -> Value {
+    run(&mut Server::default(), "inlayHint", source)
+}
+
+fn labels(items: &Value) -> Vec<&str> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["label"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn help_is_available_immediately_and_while_typing_the_first_argument() {
+    for call in [
+        "detect_feeling_lucky(¦)",
+        "detect_feeling_lucky(¦",
+        "detect_feeling_lucky(  ¦",
+        "detect_feeling_lucky(\"ka¦gi\")",
+        "detect_feeling_lucky(query¦",
+        "detect_feeling_lucky query¦",
+    ] {
+        let result = signature(&format!("{SERVICE}{call}"));
+        assert_eq!(result["activeSignature"], 0, "{call}: {result}");
+        assert_eq!(result["activeParameter"], 0, "{call}: {result}");
+        let first = &result["signatures"][0];
+        assert_eq!(
+            first["label"],
+            "def detect_feeling_lucky(q : String) : {String, Bool}"
+        );
+        assert_eq!(first["parameters"], json!([{"label":"q : String"}]));
+        assert_eq!(
+            first["documentation"],
+            json!({"kind":"markdown","value":"Parse a lucky query.\n\nReturns *text* and a flag."})
+        );
+    }
+}
+
+#[test]
+fn nested_calls_containers_quoted_commas_and_multiline_arguments() {
+    let defs = "def outer(a, b, c); end\ndef inner(x, y); end\n";
+    for (call, name, i) in [
+        ("outer(inner(1, ¦2), 3, 4)", "inner", 1),
+        ("outer(inner(1, 2)¦, 3, 4)", "outer", 0),
+        ("outer(inner(1, 2), ¦3, 4)", "outer", 1),
+        ("outer([1,2], {1,2}, ¦3)", "outer", 2),
+        ("outer(\"a, b\", # note\n  inner(1, 2),\n  ¦)", "outer", 2),
+        ("outer(1, ¦", "outer", 1),
+        ("outer(1, inner(¦", "inner", 0),
+        ("outer(1, inner(1, ¦), 2)", "inner", 1),
+        ("outer \"ab\", ¦true, 3", "outer", 1),
+    ] {
+        let result = signature(&format!("{defs}{call}"));
+        assert_eq!(result["activeParameter"], i, "{call} {result}");
+        assert!(
+            result["signatures"][0]["label"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("def {name}(")),
+            "{call}: {result}"
+        );
+    }
+}
+
+#[test]
+fn named_arguments_select_by_external_name_not_position() {
+    let header =
+        "def search(from site : String, limit : Int32 = 10, *, exact : Bool = false); end\n";
+    for (call, i) in [
+        ("search(exact: ¦true, from: \"kagi\")", 2),
+        ("search(from: \"x\", exact: ¦)", 2),
+        ("search(exact: ¦", 2),
+        ("search(limit: 1, from: ¦\"x\")", 0),
+        ("search(\"x\", ¦2)", 1),
+    ] {
+        let result = signature(&format!("{header}{call}"));
+        assert_eq!(result["activeParameter"], i, "{call}: {result}");
+        assert_eq!(
+            labels(&result["signatures"][0]["parameters"]),
+            [
+                "from site : String",
+                "limit : Int32 = 10",
+                "exact : Bool = false"
+            ]
+        );
+    }
+}
+
+#[test]
+fn constructor_instance_and_class_method_signatures_are_resolved_separately() {
+    let header = "class Client
+  # Create a client.
+  @[Deprecated]
+  def initialize(@host : String); end
+  def self.fetch(url : String); end
+  def fetch(id : Int32); end
+  private def reset(token : String); end
+end
+client = Client.new(\"localhost\")
+";
+    for (call, label) in [
+        ("Client.new(¦)", "def initialize(@host : String)"),
+        ("Client.new(¦", "def initialize(@host : String)"),
+        ("Client.fetch(¦)", "def self.fetch(url : String)"),
+        ("client.fetch(¦)", "def fetch(id : Int32)"),
+        ("client.fetch(¦", "def fetch(id : Int32)"),
+        ("Client.new(\"x\").fetch(¦)", "def fetch(id : Int32)"),
+    ] {
+        let result = signature(&format!("{header}{call}"));
+        assert_eq!(labels(&result["signatures"]), [label], "{call}: {result}");
+        if call.starts_with("Client.new(¦") {
+            assert_eq!(
+                result["signatures"][0]["documentation"]["value"],
+                "Create a client."
+            );
+        }
+    }
+    assert!(signature(&format!("{header}client.reset(¦)")).is_null());
+    assert_eq!(
+        labels(&hints(&format!(
+            "{header}client.fetch(1)\nClient.fetch(\"url\")\nclient.reset(\"test\")"
+        ))),
+        ["host:", "id:", "url:"]
+    );
+}
+
+#[test]
+fn overloads_are_shown_and_arity_selects_the_active_signature() {
+    let defs = "def read(path : String); end\ndef read(offset : Int32, count : Int32); end\n";
+    let result = signature(&format!("{defs}read(1, ¦)"));
+    assert_eq!(result["signatures"].as_array().unwrap().len(), 2);
+    assert_eq!(result["activeSignature"], 1);
+    assert_eq!(result["activeParameter"], 1);
+    assert_eq!(
+        labels(&hints(&format!("{defs}read(1, 2)\nread(\"data\")"))),
+        ["offset:", "count:", "path:"]
+    );
+}
+
+#[test]
+fn no_help_outside_calls_or_inside_definition_headers_and_comments() {
+    for fragment in [
+        "detect_feeling_lucky¦()",
+        "detect_feeling_lucky()¦",
+        "unknown(¦)",
+        "# detect_feeling_lucky(¦",
+        "\"detect_feeling_lucky(¦)\"",
+        "def detect_feeling_lucky(¦q); end",
+        "def detect_feeling_lucky(¦",
+        "detect_feeling_lucky(1 # test¦\n)",
+    ] {
+        assert_eq!(
+            signature(&format!("{SERVICE}{fragment}")),
+            Value::Null,
+            "{fragment}"
+        );
+    }
+}
+
+#[test]
+fn parameter_hints_have_exact_utf16_positions_and_use_requested_range() {
+    let prefix = format!("{SERVICE}\"🚀\"; detect_feeling_lucky(");
+    let expected =
+        json!([{"label":"q:","kind":2,"paddingRight":true,"position":position(&prefix)}]);
+    assert_eq!(hints(&format!("{prefix}\"test\")")), expected);
+    assert_eq!(
+        hints(&format!(
+            "{prefix}«\"test\"»)\ndetect_feeling_lucky(\"outside\")"
+        )),
+        expected
+    );
+    assert_eq!(hints(&format!("{prefix}\"«test\"»)")), json!([]));
+    assert_eq!(hints(&format!("«{prefix}»\"test\")")), json!([]));
+    let crlf = prefix.replace('\n', "\r\n");
+    assert_eq!(hints(&format!("{crlf}\"test\")")), expected);
+}
+
+#[test]
+fn hints_skip_named_redundant_and_unknown_arguments() {
+    let source = format!(
+        "{SERVICE}detect_feeling_lucky(q)
+detect_feeling_lucky(@q)
+detect_feeling_lucky(input.q)
+detect_feeling_lucky(q: \"name\")
+detect_feeling_lucky(*args)
+detect_feeling_lucky 1
+detect_feeling_lucky(other)
+unknown(\"test\")"
+    );
+    assert_eq!(labels(&hints(&source)), ["q:", "q:"]);
+}
+
+#[test]
+fn nested_hints_in_source_order_ignore_comments_and_macro_text() {
+    let source = "def check(message, strict); end
+def format(value, base = 10); end
+# check(\"ignored\", true)
+\"check(ignored, true)\"
+macro generate
+  check(1, false)
+end
+check(
+  format(3, 16), # reason
+  true
+)";
+    assert_eq!(
+        labels(&hints(source)),
+        ["message:", "value:", "base:", "strict:"]
+    );
+}
+
+#[test]
+fn ambiguous_overloads_emit_only_parameter_names_that_agree() {
+    let source = "def load(path : String, count : Int32); end
+def load(io : IO, count : Int32); end
+load(value, 2)";
+    assert_eq!(labels(&hints(source)), ["count:"]);
+}
+
+#[test]
+fn splats_blocks_and_external_names_keep_their_own_slots() {
+    let defs = "def send(to receiver, *messages, urgent = false, **kwargs, &block); end\n";
+    let result = signature(&format!("{defs}send(user, \"a\", ¦\"b\", urgent: true)"));
+    assert_eq!(result["activeParameter"], 1);
+    assert_eq!(
+        labels(&result["signatures"][0]["parameters"]),
+        [
+            "to receiver",
+            "*messages",
+            "urgent = false",
+            "**kwargs",
+            "&block"
+        ]
+    );
+    assert_eq!(
+        labels(&hints(&format!(
+            "{defs}send(user, \"a\", \"b\", urgent: true) {{ 1 }}"
+        ))),
+        ["to:"]
+    );
+    assert_eq!(hints(&format!("{defs}send(*items)")), json!([]));
+}
+
+#[test]
+fn cross_file_docs_and_hints_refresh_with_the_declaration_index() {
+    let mut server = Server::default();
+    let caller = "require \"./api\"\ndetect_feeling_lucky(\"x\")";
+    for (text, name) in [
+        (SERVICE.to_owned(), "q"),
+        (SERVICE.replace("q : String", "query : String"), "query"),
+    ] {
+        server.request(
+            json!({"method":"uvite/file","params":{"uri":"file:///src/api.cr","text":text}}),
+        );
+        let result = run(&mut server, "signatureHelp", &caller.replace("\"x\"", "¦"));
+        assert_eq!(
+            result["signatures"][0]["documentation"]["value"],
+            "Parse a lucky query.\n\nReturns *text* and a flag."
+        );
+        assert_eq!(
+            labels(&run(&mut server, "inlayHint", caller)),
+            [format!("{name}:")]
+        );
+    }
+}
+
+#[test]
+fn docs_do_not_cross_blank_lines_or_pick_up_trailing_comments() {
+    let source = "# unrelated\n\ndef test(x); end\none = 1 # trailing\ndef test(y); end\ntest(¦)";
+    let result = signature(source);
+    assert_eq!(result["signatures"].as_array().unwrap().len(), 2);
+    for sig in result["signatures"].as_array().unwrap() {
+        assert!(sig.get("documentation").is_none());
+    }
+}
+
+#[test]
+fn partial_receiver_call_immediately_before_end_survives_a_deleted_argument() {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{
+        "uri":"file:///src/user.cr","text":"class User\n  def search(q : String, limit : Int32); end\nend"
+    }}));
+    let prefix = "require \"./user\"\r\ndef greet(user : User)\r\n  user.search(\"🔍\", ";
+    let source = format!("{prefix}7)\r\nend\r\n");
+    let original = run(&mut server, "signatureHelp", &source.replace("7)", "¦7)"));
+    assert_eq!(original["activeParameter"], 1);
+    server.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":URI,"version":2},
+        "contentChanges":[{"text":source.replace("7)","")}]
+    }}));
+    let result = server
+        .request(
+            json!({"id":2,"method":"textDocument/signatureHelp","params":{
+                "textDocument":{"uri":URI}, "position":position(prefix)
+            }}),
+        )
+        .unwrap();
+    assert_eq!(result["result"], original);
+}
+
+#[test]
+fn receiver_argument_positions_before_an_end_without_a_closing_paren() {
+    let header =
+        "class User\n def search(q, limit); end\nend\ndef greet(user : User)\n user.search(";
+    for (args, active) in [("", 0), ("\"XX\", ", 1), ("\"🔍\", 7", 1)] {
+        let result = signature(&format!("{header}{args}¦\nend"));
+        assert_eq!(result["activeParameter"], active, "{args} {result}");
+    }
+}
+
+#[test]
+fn crystal_ditto_reuses_the_original_docs_and_nodoc_remains_hidden() {
+    let defs = "# Parse a number.\ndef to_f(strict = true); end\n# :ditto:\n#\n# Also accepts a default.\ndef to_f64(strict = true); end\n# :ditto:\ndef to_f32(strict = true); end\n# :nodoc:\n# Internal.\ndef hidden(x); end\n";
+    for (name, value) in [
+        ("to_f64", "Parse a number.\n\nAlso accepts a default."),
+        ("to_f32", "Parse a number."),
+    ] {
+        let result = signature(&format!("{defs}{name}(¦)"));
+        assert_eq!(result["signatures"][0]["documentation"]["value"], value);
+    }
+    assert!(
+        signature(&format!("{defs}hidden(¦)"))["signatures"][0]
+            .get("documentation")
+            .is_none()
+    );
+}
+
+#[test]
+fn an_inner_closing_parenthesis_cannot_close_an_unfinished_outer_call() {
+    let defs = "def outer(item); end\ndef inner(value); end\n";
+    let result = signature(&format!("{defs}outer(inner(1)¦"));
+    assert_eq!(result["signatures"][0]["label"], "def outer(item)");
+    assert!(signature(&format!("{defs}outer 1\n¦")).is_null());
+}

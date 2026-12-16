@@ -1,4 +1,4 @@
-use crate::{analysis::Analysis, document::Document, index::Index};
+use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +11,9 @@ struct OpenFile {
 
 pub struct Server {
     parser: Parser,
+    projects: Vec<Project>,
     disk: BTreeMap<String, Index>,
+    stdlib: BTreeSet<String>,
     open: BTreeMap<String, OpenFile>,
 }
 
@@ -19,7 +21,9 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             parser: crate::parser(),
+            projects: vec![],
             disk: BTreeMap::new(),
+            stdlib: BTreeSet::new(),
             open: BTreeMap::new(),
         }
     }
@@ -43,22 +47,29 @@ impl Server {
         let invalid = (-32602, "Invalid parameters");
         match method {
             "initialize" => {
+                self.projects = Project::folders(params);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"hoverProvider":true,
-                        "documentSymbolProvider":true,"completionProvider":{"triggerCharacters":[".",":"]}},
+                        "documentSymbolProvider":true,"inlayHintProvider":true,
+                        "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":"]}},
                     "serverInfo":{"name":"Uvite","version":env!("CARGO_PKG_VERSION")}
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
-            "uvite/file" => {
+            "uvite/file" | "uvite/stdlib" => {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
                 match params.get("text") {
                     Some(Value::String(text)) => {
                         let doc = Document::new(&mut self.parser, text.clone(), 0);
-                        self.disk.insert(uri.into(), Index::collect(&doc));
+                        self.disk
+                            .insert(uri.into(), Project::collect(&self.projects, uri, &doc));
+                        if method == "uvite/stdlib" {
+                            self.stdlib.insert(uri.into());
+                        }
                     }
                     Some(Value::Null) => {
                         self.disk.remove(uri);
+                        self.stdlib.remove(uri);
                     }
                     _ => return Err(invalid),
                 }
@@ -81,7 +92,7 @@ impl Server {
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
-                        index: Index::collect(&doc),
+                        index: Project::collect(&self.projects, uri, &doc),
                         doc,
                     },
                 );
@@ -102,7 +113,7 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    f.index = Index::collect(&f.doc);
+                    f.index = Project::collect(&self.projects, uri, &f.doc);
                 }
             }
             "textDocument/didClose" => {
@@ -112,16 +123,29 @@ impl Server {
                 let f = self.open.get(uri).ok_or(invalid)?;
                 return Ok(f.index.symbols());
             }
-            "textDocument/hover" | "textDocument/definition" | "textDocument/completion" => {
+            "textDocument/hover"
+            | "textDocument/definition"
+            | "textDocument/completion"
+            | "textDocument/signatureHelp"
+            | "textDocument/inlayHint" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
                 let analysis = Analysis {
                     doc: &f.doc,
                     workspace: self,
                     uri,
                     files: self.reachable(uri),
                 };
+                if method == "textDocument/inlayHint" {
+                    let start = f.doc.offset(&params["range"]["start"]).ok_or(invalid)?;
+                    let end = f.doc.offset(&params["range"]["end"]).ok_or(invalid)?;
+                    if start > end {
+                        return Err(invalid);
+                    }
+                    return Ok(analysis.inlay_hints(start, end));
+                }
+                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
                 return Ok(match method {
+                    "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),
                     "textDocument/definition" => analysis.definition(byte),
                     _ => analysis.completion(byte),
@@ -218,8 +242,7 @@ impl Server {
             .collect()
     }
 
-    // Keep app and spec roots separate. Walk only the current file's require graph.
-    fn reachable(&self, root: &str) -> Vec<(String, &Index)> {
+    fn graph(&self, root: &str) -> Vec<(String, &Index)> {
         let mut files = Vec::new();
         let mut seen = BTreeSet::new();
         let mut pending = vec![root.to_owned()];
@@ -234,6 +257,29 @@ impl Server {
                 pending.extend(self.imports(&uri, path).into_iter().rev());
             }
             files.push((uri, index));
+        }
+        files
+    }
+
+    fn reachable(&self, uri: &str) -> Vec<(String, &Index)> {
+        // A leaf file such as a view can use siblings imported by its program.
+        // Never merge a different target just because it shares the workspace.
+        let mut files = Project::find(&self.projects, uri)
+            .and_then(|project| {
+                project
+                    .entries
+                    .iter()
+                    .filter(|entry| self.index(entry).is_some())
+                    .map(|entry| self.graph(entry))
+                    .find(|files| files.iter().any(|(path, _)| path == uri))
+            })
+            .unwrap_or_else(|| self.graph(uri));
+        for uri in &self.stdlib {
+            if !files.iter().any(|(path, _)| path == uri)
+                && let Some(index) = self.index(uri)
+            {
+                files.push((uri.clone(), index));
+            }
         }
         files
     }

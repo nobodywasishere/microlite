@@ -6,6 +6,7 @@ use tree_sitter::Node;
 pub struct Index {
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
+    last_doc: Option<usize>,
 }
 
 // Closed files retain only the evidence needed to answer a call.
@@ -16,6 +17,23 @@ pub enum Summary {
     Argument { index: usize, arity: usize },
 }
 
+#[derive(PartialEq, Eq)]
+pub enum ParameterKind {
+    Positional,
+    Named,
+    Splat,
+    Keywords,
+    Block,
+}
+
+pub struct Parameter {
+    pub name: String,
+    pub label: String,
+    pub ty: Option<String>,
+    pub kind: ParameterKind,
+    pub required: bool,
+}
+
 pub struct Declaration {
     pub name: String,
     pub owner: String,
@@ -24,6 +42,10 @@ pub struct Declaration {
     pub private: bool,
     descendants: usize,
     pub signature: String,
+    pub documentation: Option<String>,
+    pub parameters: Vec<Parameter>,
+    pub superclass: Option<String>,
+    pub includes: Vec<String>,
     pub ty: Option<Summary>,
     pub range: Value,
     pub selection: Value,
@@ -65,6 +87,68 @@ pub fn declared_type<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     let first = types.next()?;
     let end = types.last().unwrap_or(first);
     Some(&doc.text[first.start_byte()..end.end_byte()])
+}
+
+// A comment on the first member can sit outside its body node. Read the
+// adjacent source lines so the same rule works for first and later members.
+fn documentation(doc: &Document, mut node: Node) -> Option<String> {
+    while let Some(annotation) = node.prev_named_sibling().filter(|n| {
+        n.kind() == "annotation" && n.end_position().row + 1 >= node.start_position().row
+    }) {
+        node = annotation;
+    }
+    let (before, prefix) = doc.text[..node.start_byte()].rsplit_once('\n')?;
+    if !prefix.trim().is_empty() {
+        return None;
+    }
+    let mut comments = Vec::new();
+    for line in before.split('\n').rev() {
+        let Some(content) = line.trim().strip_prefix('#') else {
+            break;
+        };
+        comments.push(content.strip_prefix(' ').unwrap_or(content));
+    }
+    comments.reverse();
+    let text = comments.join("\n");
+    (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
+}
+
+fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
+    use ParameterKind::*;
+    let Some(params) = method.child_by_field_name("params") else {
+        return vec![];
+    };
+    let mut after_splat = false;
+    let mut result = Vec::new();
+    for param in params.named_children(&mut params.walk()) {
+        let kind = match param.kind() {
+            "param" if after_splat => Named,
+            "param" | "fun_param" => Positional,
+            "splat_param" => {
+                after_splat = true;
+                if param.child_by_field_name("name").is_none() {
+                    continue;
+                }
+                Splat
+            }
+            "double_splat_param" => Keywords,
+            "block_param" => Block,
+            _ => continue,
+        };
+        let name = param
+            .child_by_field_name("extern_name")
+            .or_else(|| param.child_by_field_name("name"))
+            .map_or("", |id| doc.source(id).trim_start_matches('@'));
+        result.push(Parameter {
+            name: name.into(),
+            label: doc.source(param).into(),
+            ty: declared_type(doc, param).map(str::to_owned),
+            required: matches!(kind, Positional | Named)
+                && param.child_by_field_name("default").is_none(),
+            kind,
+        });
+    }
+    result
 }
 
 fn integer_type(source: &str) -> Option<&'static str> {
@@ -293,7 +377,41 @@ impl Index {
         } else {
             (doc.source(id), doc.range(id))
         };
+        let base_name = |ty: Node| doc.source(ty).split('(').next().unwrap().to_owned();
+        let mut includes = Vec::new();
+        if matches!(node.kind(), "class_def" | "struct_def" | "module_def")
+            && let Some(body) = body
+        {
+            for include in body
+                .named_children(&mut body.walk())
+                .filter(|n| n.kind() == "include")
+            {
+                if let Some(ty) = include.named_child(0)
+                    && matches!(ty.kind(), "constant" | "generic_instance_type")
+                {
+                    includes.push(base_name(ty));
+                }
+            }
+        }
+        // Crystal's :ditto: copies the preceding documentation, optionally
+        // appending a paragraph. A copied comment does not replace the original.
+        let mut docs = documentation(doc, full);
+        if let Some(text) = docs.as_deref().map(str::trim)
+            && (text == ":ditto:" || text.starts_with(":ditto:\n"))
+        {
+            let previous = self
+                .last_doc
+                .and_then(|i| self.declarations[i].documentation.as_deref())
+                .unwrap_or("");
+            let extra = text[":ditto:".len()..].trim_start_matches('\n');
+            let combined = format!("{previous}\n\n{extra}");
+            docs = (!combined.trim().is_empty()).then(|| combined.trim_matches('\n').to_owned());
+        } else if matches!(kind, 6 | 12 | 14 | 22) || node.kind() == "type_declaration" {
+            self.last_doc = Some(self.declarations.len());
+        }
         let declaration = Declaration {
+            superclass: node.child_by_field_name("superclass").map(base_name),
+            includes,
             name: name.to_string(),
             owner: match class.map(|n| doc.source(n)) {
                 Some(target) if target != "self" => qualify(owner, target),
@@ -304,6 +422,12 @@ impl Index {
             descendants: 0,
             class_method: class.is_some(),
             signature: signature.to_string(),
+            documentation: docs,
+            parameters: if matches!(kind, 6 | 12) {
+                parameters(doc, node)
+            } else {
+                vec![]
+            },
             ty,
             range: doc.range(full),
             selection,
