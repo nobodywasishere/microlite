@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.2.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.3.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -31,16 +31,24 @@ For a different target, put an optional `.uvite.json` in the workspace folder an
 * `flags` lists names or `name=value` strings without `-D`. Uvite can select top-level `if`, `unless`, `elsif` and `else` macro branches containing literal requires and comments. It recognizes a single `flag?(:name)` or `flag?("name")` with optional `!`. Missing flags are false, including platform flags. Compound conditions and general macro expansion are unsupported.
 * `stdlibPath` can point to a Crystal source directory containing `string.cr`, using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
-VS Code looks for local Crystal sources on trusted desktop workspaces. It falls back to 39 bundled core files, including `String`, `Bool`, `Array` and `Hash`. Untrusted workspaces always use the bundle. The native server looks for installed sources via `UVITE_STDLIB_PATH`, absolute `CRYSTAL_PATH` entries and common installation paths. Both hosts index the same list of core files. Neither runs the Crystal compiler.
+The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
+
+Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerable`. VS Code includes a fallback copy for machines without Crystal. Untrusted workspaces always use the bundle.
+
+## Requires and templates
+
+* Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected core library. It does not index every directory on a custom compiler search path.
+* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored. VS Code uses the `source.crystal` grammar when installed for Crystal keyword highlighting.
+* For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## How it works
 
 * The pinned [Crystal grammar](grammar/README.md) generates a C parser in Cargo's build directory. Each open file retains a tree. A text update becomes one UTF-8 edit and an incremental parse. Uvite rebuilds the changed file's index and discards closed files' trees.
 * Requests walk relative requires in the selected program, including `/*` and `/**`. Open documents override disk entries. Background discovery stops at 10,000 Crystal files. Results can be partial while indexing.
-* Definition, hover, documented completion, signature help, parameter hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Directly forwarded parameters can inherit a common type from same-file callers. Known literal arguments help select overloads. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
+* Definition, hover, documented completion, signature help, parameter hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Directly forwarded parameters can inherit a common type from same-file callers. Literal arguments and the presence of a block help select overloads. Uvite recognizes core getter, setter and property macros, including their predicate and bang variants. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
 * The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Neither host executes project code.
 
-This is an early preview. There is no full standard library index, shard search path, general macro expansion, complete constraint solver, full overload resolution, diagnostics, references or rename yet.
+This is an early preview. There is no full standard library index, general macro expansion, complete constraint solver, full overload resolution, diagnostics, references or rename yet.
 
 ## Build
 
@@ -78,6 +86,8 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Cursor queries](tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
 | [Workspace](tests/workspace.rs) and [navigation](tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
 | [Edit replay](tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
+| [Requires](tests/requires.rs) | A suggested path fails to resolve, uses the wrong shard name, shadows another import or overwrites the surrounding quotes. |
+| [ECR](tests/ecr.rs) | Coordinate drift, treating markup as code, stale renderer bindings and ambiguous template callers. |
 | [Call sites](tests/parameters.rs) | Wrong overload, parameter label, active argument, documentation, or placement around nested calls and incomplete argument lists. |
 | [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |

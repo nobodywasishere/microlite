@@ -49,10 +49,18 @@ For a different target, put an optional `.uvite.json` in the workspace folder an
 * `flags` lists names or `name=value` strings without `-D`. Uvite can select top-level `if`, `unless`, `elsif` and `else` macro branches containing literal requires and comments. It recognizes a single `flag?(:name)` or `flag?("name")` with optional `!`. Missing flags are false, including platform flags. Compound conditions and general macro expansion are unsupported.
 * `stdlibPath` can point to a Crystal source directory containing `string.cr`, using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
-VS Code looks for local Crystal sources on trusted desktop workspaces. It falls back to 39 bundled core files, including `String`, `Bool`, `Array` and `Hash`. Untrusted workspaces always use the bundle.
+The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
+
+Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerable`. VS Code includes a fallback copy for machines without Crystal. Untrusted workspaces always use the bundle.
+
+## Requires and templates
+
+* Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected core library. It does not index every directory on a custom compiler search path.
+* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored. VS Code uses the `source.crystal` grammar when installed for Crystal keyword highlighting.
+* For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## Scope
 
 This preview provides definition, hover, completion, signature help, parameter inlays and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
-Type inference and overload selection are partial. Shard discovery, general macro expansion, diagnostics and rename are still ahead. Uvite never runs project code. Other installed Crystal language servers can supply additional or duplicate results.
+Type inference and overload selection are partial. General macro expansion, diagnostics and rename are still ahead. Uvite never runs project code. Other installed Crystal language servers can supply additional or duplicate results.
