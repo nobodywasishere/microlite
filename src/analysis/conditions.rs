@@ -110,7 +110,7 @@ impl<'a> Analysis<'a> {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let name = self.doc.source(use_site);
+        let name = self.doc.source(id.unwrap_or(use_site));
         let same = |mut test: Node<'a>| {
             while test.kind() == "expressions" && test.named_child_count() == 1 {
                 test = test.named_child(0).unwrap();
@@ -121,12 +121,26 @@ impl<'a> Analysis<'a> {
                 _ => false,
             }
         };
+        // At a join we are narrowing the incoming binding only. A branch
+        // that always replaces it has the same effect as an early exit.
+        if let Some((test, yes)) = Self::continuation(use_site, |arm| {
+            self.doc
+                .reaching_writes(arm, name)
+                .is_some_and(|writes| !writes.contains(&None))
+        }) {
+            self.restrict(test, yes, &same, &mut values, 0);
+            if values.is_empty() {
+                return Some(Receiver::from_member("NoReturn"));
+            }
+        }
         let byte = use_site.start_byte();
         for node in ancestors(use_site) {
             if is_scope(node.kind()) && node.kind() != "block" {
                 break;
             }
-            if let Some((test, yes)) = condition(node, byte) {
+            if node != use_site
+                && let Some((test, yes)) = condition(node, byte)
+            {
                 self.restrict(test, yes, &same, &mut values, 0);
             }
             if node.kind() == "case" {
@@ -148,7 +162,8 @@ impl<'a> Analysis<'a> {
                         break;
                     }
                     if self.doc.source(stmt).contains(name)
-                        && let Some((test, yes)) = self.continuation(stmt)
+                        && let Some((test, yes)) =
+                            Self::continuation(stmt, |arm| Flow::exits(self.doc, arm))
                     {
                         self.restrict(test, yes, &same, &mut values, 0);
                     }
@@ -161,11 +176,10 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    fn continuation(&self, stmt: Node<'a>) -> Option<(Node<'a>, bool)> {
-        let exits = |branch| Flow::exits(self.doc, branch);
+    fn continuation(stmt: Node<'a>, exits: impl Fn(Node<'a>) -> bool) -> Option<(Node<'a>, bool)> {
         match stmt.kind() {
             "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
-                let yes = stmt.child_by_field_name("then").is_some_and(exits);
+                let yes = stmt.child_by_field_name("then").is_some_and(&exits);
                 let no = stmt.child_by_field_name("else").is_some_and(exits);
                 let unless = matches!(stmt.kind(), "unless" | "modifier_unless");
                 (yes != no).then_some((stmt.child_by_field_name("cond")?, no != unless))
@@ -444,10 +458,11 @@ impl<'a> Analysis<'a> {
                         result.add("Nil", false)?;
                         continue;
                     };
-                    match joined_at(prev, root) {
+                    let incoming = match joined_at(prev, root) {
                         Some(earlier) => self.joined_type(earlier, prev, depth + 1),
                         None => self.hint_type(prev),
-                    }
+                    };
+                    self.narrow(Some(prev), root, incoming)
                 }
             };
             result.add_type(ty)?;

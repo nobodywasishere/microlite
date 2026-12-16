@@ -184,3 +184,69 @@ fn fallback_values_preserve_agreeing_types_and_remove_only_the_left_nil() {
         "file:///lib.cr"
     );
 }
+
+#[test]
+fn a_replaced_nullable_value_only_survives_on_the_guarded_path() {
+    for branch in [
+        "if user; user.ready?; else; user = User.new; end",
+        "if user.nil?; user = User.new; end",
+        "unless user; user = User.new; end",
+        "user = User.new unless user",
+        "user = User.new if user.nil?",
+        "user || (user = User.new)",
+        "user.nil? && (user = User.new)",
+        "user ? notify : (user = User.new)",
+        "if user; notify; elsif flag; user = User.new; else; return; end",
+    ] {
+        let source =
+            format!("def read(ctx : Context)\n user = ctx[\"id\"]\n {branch}\n user.re¦ady?\nend");
+        assert_eq!(
+            query("definition", &source)[0]["uri"],
+            "file:///lib.cr",
+            "{branch}"
+        );
+        assert_eq!(
+            query("hover", &source.replace("user.re¦ady?", "¦user"))["contents"]["value"],
+            "user : User",
+            "{branch}"
+        );
+    }
+}
+
+#[test]
+fn a_conditional_write_only_refines_the_unchanged_alternative() {
+    for (initial, branch, expected) in [
+        ("find", "user = 1 unless user", "Int32 | User"),
+        ("find", "user = 1 if user", "Int32?"),
+        ("find", "user = find unless user", "User?"),
+        ("find", "user = User.new if flag", "User?"),
+        (
+            "find",
+            "if user; notify; else; user = User.new if flag; end",
+            "User?",
+        ),
+        ("find", "user = User.new if user.nil? && flag", "User?"),
+        ("find", "user = User.new unless user || flag", "User?"),
+        ("find", "user = User.new if user.nil? || flag", "User"),
+        ("nil", "user = User.new unless user", "User"),
+        (
+            "flag ? 1 : find",
+            "user = User.new if user.is_a?(Int32)",
+            "User?",
+        ),
+        (
+            "flag ? false : find",
+            "user = 1 unless user",
+            "Bool | Int32 | User",
+        ),
+        ("unknown", "user = User.new unless user", "User | ?"),
+        ("unknown", "user = User.new unless user.is_a?(User)", "User"),
+    ] {
+        let source = format!("def read(flag : Bool)\n user = {initial}\n {branch}\n ¦user\nend");
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            format!("user : {expected}"),
+            "{source}"
+        );
+    }
+}
