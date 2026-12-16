@@ -115,12 +115,17 @@ impl Server {
         if !prefix.starts_with('.') {
             // A shard's src directory can sit between the first and second
             // path segments. Narrow by the shard name, then check the alias.
-            let shard = prefix.split('/').next().unwrap();
-            for root in self.search_roots(uri) {
+            for (root, alias) in self.search_roots(uri, Project::find(&self.projects, uri)) {
+                let shard = prefix
+                    .strip_prefix(alias)
+                    .unwrap_or("")
+                    .split('/')
+                    .next()
+                    .unwrap();
                 for head in spellings(shard) {
                     for key in self.under(&format!("{root}{head}")) {
                         if let Some(path) = decoded(&key[root.len()..]) {
-                            add(package_name(&path), key);
+                            add(format!("{alias}{}", package_name(&path)), key);
                         }
                     }
                 }
@@ -143,18 +148,31 @@ impl Server {
     }
 
     // Search the current project's lib before the SDK selected by the host.
-    fn search_roots(&self, uri: &str) -> impl Iterator<Item = String> {
-        let project = Project::find(&self.projects, uri)
-            .map(|p| p.root.trim_end_matches('/'))
-            .or_else(|| {
-                uri.split_once("/src/")
-                    .or_else(|| uri.rsplit_once('/'))
-                    .map(|(dir, _)| dir)
-            });
-        project
-            .map(|root| format!("{root}/lib/"))
-            .into_iter()
-            .chain(self.stdlib_root.clone())
+    fn search_roots(
+        &self,
+        uri: &str,
+        project: Option<&Project>,
+    ) -> impl Iterator<Item = (String, &'static str)> {
+        let workspace = project.map(|p| p.root.trim_end_matches('/')).or_else(|| {
+            uri.split_once("/src/")
+                .or_else(|| uri.rsplit_once('/'))
+                .map(|(dir, _)| dir)
+        });
+        let target = project
+            .and_then(|p| p.libc_target.as_deref())
+            .or(self.libc_target.as_deref());
+        let sdk = self.stdlib_root.as_deref();
+        let libc = sdk.zip(target);
+        // On Linux, c/linux is a symlink to lib_c/linux shared by all architectures.
+        [
+            workspace.map(|root| (format!("{root}/lib/"), "")),
+            sdk.map(|root| (root.to_owned(), "")),
+            libc.map(|(root, target)| (format!("{root}lib_c/{target}/"), "")),
+            libc.filter(|(_, target)| target.contains("-linux-"))
+                .map(|(root, _)| (format!("{root}lib_c/linux/"), "c/linux/")),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a String> {
@@ -171,6 +189,15 @@ impl Server {
     }
 
     pub(crate) fn imports(&self, uri: &str, path: &str) -> Vec<String> {
+        self.project_imports(uri, path, Project::find(&self.projects, uri))
+    }
+
+    pub(crate) fn project_imports(
+        &self,
+        uri: &str,
+        path: &str,
+        project: Option<&Project>,
+    ) -> Vec<String> {
         if path.starts_with('.') {
             for name in spellings(path) {
                 let Some(base) = relative(uri, &name) else {
@@ -182,8 +209,11 @@ impl Server {
                 }
             }
         } else if !path.split('/').any(|s| matches!(s, "" | "." | "..")) {
-            for root in self.search_roots(uri) {
-                for name in spellings(path) {
+            for (root, alias) in self.search_roots(uri, project) {
+                let Some(name) = path.strip_prefix(alias) else {
+                    continue;
+                };
+                for name in spellings(name) {
                     let files = self.files_at(&format!("{root}{name}"), Some(&name));
                     if !files.is_empty() {
                         return files;

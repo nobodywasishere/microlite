@@ -14,6 +14,7 @@ impl Index {
 pub struct Project {
     pub root: String,
     pub entries: Vec<String>,
+    pub libc_target: Option<String>,
     // Only explicit project flags count. The editor's host need not be the
     // compilation target, so platform flags such as unix must be configured.
     flags: Vec<String>,
@@ -32,7 +33,7 @@ impl Project {
                     .get(key)
                     .unwrap_or(&folder["uvite"][key])
             };
-            let flags = option("flags")
+            let flags: Vec<_> = option("flags")
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -55,6 +56,7 @@ impl Project {
             folders.push(Project {
                 root,
                 entries,
+                libc_target: libc_target(params, &flags),
                 flags,
             });
         }
@@ -181,4 +183,45 @@ fn literal_imports(body: &str) -> Option<Vec<String>> {
         paths.push(path.to_owned());
     }
     Some(paths)
+}
+
+// CrystalPath adds lib_c/<architecture>-<os> after the SDK. Use the host
+// only to choose this directory, never to inject flags into project macros.
+// WASM runs inside an editor, so its own wasm32-wasi triple is irrelevant.
+pub(crate) fn libc_target(params: &Value, flags: &[String]) -> Option<String> {
+    let choices = |key: &str, default: &'static str| {
+        flags
+            .iter()
+            .map(String::as_str)
+            .chain(params["uviteHost"][key].as_str())
+            .chain((!cfg!(target_arch = "wasm32")).then_some(default))
+    };
+    let arch = choices("arch", std::env::consts::ARCH).find_map(|name| {
+        Some(match name {
+            "x64" | "x86_64" => "x86_64",
+            "arm64" | "aarch64" => "aarch64",
+            "x86" | "ia32" | "i386" => "i386",
+            "arm" => "arm",
+            _ => return None,
+        })
+    });
+    let musl = flags.iter().any(|f| f == "musl")
+        || (cfg!(target_env = "musl") && !flags.iter().any(|f| f == "gnu"));
+    // Use the canonical directories behind Crystal's platform aliases.
+    for platform in choices("platform", std::env::consts::OS) {
+        let os = match platform {
+            "wasi" => return Some("wasm32-wasi".into()),
+            "win32" | "windows" => return Some("x86_64-windows-msvc".into()),
+            "android" => return Some("aarch64-linux-android".into()),
+            "macos" | "darwin" => "darwin",
+            "linux" if arch == Some("arm") => "linux-gnueabihf",
+            "linux" if musl => "linux-musl",
+            "linux" => "linux-gnu",
+            "sunos" => "solaris",
+            "solaris" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => platform,
+            _ => continue,
+        };
+        return Some(format!("{}-{os}", arch?));
+    }
+    None
 }

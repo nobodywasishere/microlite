@@ -15,6 +15,7 @@ pub struct Server {
     pub(crate) projects: Vec<Project>,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
+    pub(crate) libc_target: Option<String>,
     pub(crate) open: BTreeMap<String, OpenFile>,
 }
 
@@ -25,6 +26,7 @@ impl Default for Server {
             projects: vec![],
             disk: BTreeMap::new(),
             stdlib_root: None,
+            libc_target: None,
             open: BTreeMap::new(),
         }
     }
@@ -49,6 +51,7 @@ impl Server {
         match method {
             "initialize" => {
                 self.projects = Project::folders(params);
+                self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"hoverProvider":true,
                         "documentSymbolProvider":true,"inlayHintProvider":true,
@@ -212,7 +215,7 @@ impl Server {
                 continue;
             };
             for path in index.imports_for(project).iter().rev() {
-                pending.extend(self.imports(&uri, path).into_iter().rev());
+                pending.extend(self.project_imports(&uri, path, project).into_iter().rev());
             }
             files.push((uri, index));
         }

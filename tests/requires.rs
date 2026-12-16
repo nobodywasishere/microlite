@@ -392,3 +392,67 @@ require "./prelude""#,
         "file:///SDK%20root/src/unix.cr"
     );
 }
+
+#[test]
+fn c_imports_use_one_target_per_project_including_in_the_prelude() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{
+        "uviteHost":{"platform":"darwin","arch":"arm64"},
+        "workspaceFolders":[
+            {"uri":"file:///app","uvite":{"flags":["linux","x86_64","musl"]}},
+            {"uri":"file:///windows","uvite":{"flags":["win32"]}},
+            {"uri":"file:///mac"}
+        ]
+    }}));
+    sdk(&mut s, "prelude", "require \"c/string\"");
+    sdk(&mut s, "lib_c/linux/tls", "class TLS; end");
+    for target in [
+        "aarch64-darwin",
+        "x86_64-linux-gnu",
+        "x86_64-linux-musl",
+        "x86_64-windows-msvc",
+    ] {
+        sdk(
+            &mut s,
+            &format!("lib_c/{target}/c/string"),
+            "class Platform; end",
+        );
+    }
+    for (uri, target) in [
+        (MAIN, "x86_64-linux-musl"),
+        ("file:///windows/main.cr", "x86_64-windows-msvc"),
+        ("file:///mac/main.cr", "aarch64-darwin"),
+    ] {
+        let key = format!("file:///SDK%20root/src/lib_c/{target}/c/string.cr");
+        for source in ["Plat¦form", "require \"c/st¦ring\""] {
+            let defs = query(&mut s, uri, source, "definition");
+            assert_eq!(defs.as_array().unwrap().len(), 1, "{defs}");
+            assert_eq!(defs[0]["uri"], key);
+        }
+        assert_eq!(
+            labels(&query(&mut s, uri, "require \"c/st¦\"", "completion")),
+            ["c/string"]
+        );
+    }
+    assert_eq!(
+        labels(&complete(&mut s, "require \"c/lin¦\"")),
+        ["c/linux/tls"]
+    );
+    resolves(
+        &mut s,
+        "c/linux/tls",
+        "file:///SDK%20root/src/lib_c/linux/tls.cr",
+    );
+    assert_eq!(
+        query(
+            &mut s,
+            "file:///mac/main.cr",
+            "require \"c/lin¦\"",
+            "completion"
+        ),
+        json!([])
+    );
+    let local = "file:///app/lib/c/string.cr";
+    add(&mut s, local);
+    resolves(&mut s, "c/string", local);
+}

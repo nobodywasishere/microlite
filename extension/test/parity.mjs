@@ -202,7 +202,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
     replies.push(reply);
     return reply.result;
   }
-  send("initialize", isolated, true);
+  send("initialize", { ...isolated, uviteHost: { platform: "darwin", arch: "arm64" } }, true);
   send("initialized", {});
   const index = await readFile(new URL("index.txt", library), "utf8");
   const files = new Map();
@@ -235,6 +235,13 @@ test("bundled standard library imports and navigation agree across WASM and nati
   // Deque is pulled in by the prelude. Indexed optional libraries still need a require.
   assert.deepEqual(at("definition", 4, 10).map(d => d.uri), [file("deque").uri]);
   assert.deepEqual(at("definition", 5, 9), []);
+
+  const c = { uri: "file:///workspace/binding.cr", text: 'require "c/string"\n' };
+  open(c);
+  const binding = send("textDocument/definition", {
+    textDocument: { uri: c.uri }, position: { line: 0, character: 12 }
+  }, true);
+  assert.deepEqual(binding.map(d => d.uri), [file("lib_c/aarch64-darwin/c/string").uri]);
 
   const examples = [
     ["http/client", "HTTP::Client", 'client.basic_auth("u", "p")', /def basic_auth\(username, password\)/],
