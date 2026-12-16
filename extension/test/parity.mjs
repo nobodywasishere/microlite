@@ -133,8 +133,8 @@ test("type and argument hints agree on UTF-16 positions and unsaved changes acro
       type(12, lines[12].indexOf(")"), "?"),
       type(12, lines[12].length, "?"),
       type(13, lines[13].indexOf(" ="), "?"),
-      type(16, lines[16].length, "?"),
-      type(17, lines[17].indexOf(" ="), "?")
+      type(16, lines[16].length, "Int32 | String"),
+      type(17, lines[17].indexOf(" ="), "Int32 | String")
     ]);
   }
 });
@@ -283,6 +283,21 @@ test("bundled standard library imports and navigation agree across WASM and nati
   // Deque is pulled in by the prelude. Indexed optional libraries still need a require.
   assert.deepEqual(at("definition", 4, 10).map(d => d.uri), [file("deque").uri]);
   assert.deepEqual(at("definition", 5, 9), []);
+
+  const mixed = { uri: "file:///workspace/mixed.cr" };
+  open({ ...mixed, text: [
+    "def report(flag : Bool) : Nil", '  values = [1, "ok"]',
+    "  short = values.map(&.to_s)", "  long = values.map { |v| v.to_s }",
+    "  partial = flag ? 1 : unknown", "  text = partial.to_s",
+    "  item = values[0]", "  size = item.is_a?(String) ? item.size : item", "end", ""
+  ].join("\n") });
+  const joined = send("textDocument/inlayHint", { textDocument: mixed, range: {
+    start: { line: 0, character: 0 }, end: { line: 9, character: 0 }
+  } }, true);
+  assert.deepEqual(joined.filter(h => h.kind === 1).map(h => h.label), [
+    ": Array(Int32 | String)", ": Array(String)", ": Array(String)", ": Int32 | String",
+    ": Int32 | ?", ": String | ?", ": Int32 | String", ": Int32"
+  ]);
 
   const c = { uri: "file:///workspace/binding.cr", text: 'require "c/string"\n' };
   open(c);
@@ -439,4 +454,34 @@ test("macro block bindings follow unsaved library edits and undo in native and W
   assert.equal(results[2][0].label, "render");
   assert.deepEqual(results.slice(3, 6), [[], null, []]);
   assert.deepEqual(results.slice(6), results.slice(0, 3));
+});
+
+test("early return unions keep known paths through edits and undo", async () => {
+  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const uri = "file:///workspace/unused.cr";
+  const messages = [];
+  const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
+  send("initialize", isolated, 0);
+  send("initialized", {});
+  const edits = [
+    ['""', "Int32 | String"], ["pending", "Int32 | ?"], ["nil", "Int32?"],
+    ["2", "Int32"], ["item.", "Int32 | ?"], ["foo(", "Int32 | ?"], ['""', "Int32 | String"]
+  ];
+  for (const [i, [last]] of edits.entries()) {
+    const text = ["def unused(a : Bool)", "  if a", "    return 1", "  end", "", "  " + last, "end", ""].join("\n");
+    const textDocument = { uri, version: i + 1 };
+    if (i === 0) send("textDocument/didOpen", { textDocument: { ...textDocument, text, languageId: "crystal" } });
+    else send("textDocument/didChange", { textDocument, contentChanges: [{ text }] });
+    send("textDocument/inlayHint", {
+      textDocument: { uri }, range: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } }
+    }, i + 1);
+  }
+  send("shutdown", null, edits.length + 1);
+  send("exit", {});
+  const replies = messages.map(run).filter(Boolean);
+  if (process.env.UVITE) assert.deepEqual(native(messages), replies);
+  for (const [i, [last, expected]] of edits.entries()) {
+    assert.deepEqual(replies[i + 1].result.map(h => [h.position.line, h.position.character, h.label]),
+      [[0, "def unused(a : Bool)".length, ": " + expected]], last);
+  }
 });
