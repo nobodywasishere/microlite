@@ -111,9 +111,18 @@ Use `::` for names inside a module or type and `.` for methods on a receiver. Su
 Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see inferred types and argument names. Hints never edit the file.
 
 * In the original example, `greet` shows `: String` after the closing parenthesis. Uvite also labels untyped method and block parameters, variables, fields and constants. It skips explicit types and repeated assignments.
-* A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Uvite keeps the known result and shows `: Int32 | _`. A standalone `: _` means there is no known type. A suffix like `: String?` means `String` or `nil`.
+* A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Uvite shows `: ~Int32`, short for `: Int32 | _`. A standalone `: _` means there is no known type. A suffix like `: String?` means `String` or `nil`.
 * Completion offers methods shared by the known types. Inside `if value.is_a?(String)`, Uvite can suggest string methods and follow them to their definitions. Guards and early returns also narrow the types visible on later lines.
 * At a call site, `greet(User.new)` shows `user:` before the argument. Uvite skips named arguments, matching names, splats and ambiguous argument names.
+
+A `~` prefix means Uvite knows some possible types and could not infer the rest. Its position shows which part of the type is incomplete.
+
+| Default display | With `"compactUnknowns": false` |
+| --- | --- |
+| `~Int32` | `Int32 \| _` |
+| `~(Int32 \| String)` | `Int32 \| String \| _` |
+| `~Int32?` | `Int32 \| Nil \| _` |
+| `Array(~Int32)` | `Array(Int32 \| _)` |
 
 ## Project settings
 
@@ -129,7 +138,8 @@ Put `.uvite.json` in each workspace folder. Give each entrypoint a unique name t
     { "name": "next", "path": "src/cli.cr", "crystalVersion": "1.23.0-dev", "flags": ["preview"] },
     { "name": "schema", "path": "src/json-schema-builder.cr", "crystalVersion": "1.22.3" }
   ],
-  "activeEntrypoint": "stable"
+  "activeEntrypoint": "stable",
+  "compactUnknowns": true
 }
 ```
 
@@ -138,6 +148,7 @@ Run **Uvite: Select Entrypoint** in VS Code to switch programs without saving yo
 * `entrypoints` replaces the old top-level `entrypoint`, `flags` and `crystalVersion` settings. Each entry needs a workspace-relative `path`. Its `name` defaults to that path. Without `activeEntrypoint`, the first entry is active. Omit the entire list for automatic discovery.
 * `crystalVersion` sets `Crystal::VERSION` in the live interpreter. Use a full semantic version, including a prerelease suffix if needed. The default is `1.22.3`, matching the bundled SDK. For example, `compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0` selects only the `next` entry’s newer code in this example.
 * `flags` accepts names or `name=value` strings without `-D`. Missing flags are false, including platform flags. Conditions can combine literal version comparisons and `flag?` checks with `!`, `&&`, `||` and parentheses. Uvite follows literal requires in the selected arm and resolves calls inside ordinary guarded Crystal code. Dynamic imports and mixed template splices can remain unresolved.
+* `compactUnknowns` applies to every entrypoint in the folder. By default, `~A` means `A | _`. Set `"compactUnknowns": false` at the top level to show the full union. This changes only how Uvite displays types.
 * `stdlibPath` stays at the top level. It can point to a Crystal source directory containing `string.cr` using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
 A pin controls analysis only. It does not install or switch compilers or change the SDK sources. Save checks use the installed Crystal compiler with the selected path and custom flags. Pinned programs skip compiler reflection so a different installed version cannot add declarations from the wrong branch.

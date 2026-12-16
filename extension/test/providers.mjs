@@ -387,6 +387,38 @@ for (const browser of [true, false]) {
   });
 }
 
+test("compactUnknowns controls partial types separately for each workspace folder", async t => {
+  const source = [
+    "def report(flag : Bool, pair : Int32 | String, maybe : Int32?) : Nil",
+    "  partial = flag ? 1 : missing",
+    "  many = flag ? pair : missing",
+    "  some = flag ? maybe : missing",
+    "  items = [1, missing]",
+    "  unknown = missing",
+    "  nullable = maybe",
+    "  partial",
+    "end", ""
+  ].join("\n");
+  const folders = ["default", "compact", "verbose"].map(name => "memfs://editor/" + name);
+  const documents = folders.map(folder => doc(folder + "/main.cr", source));
+  const files = new Map([
+    [folders[1] + "/.uvite.json", '{"compactUnknowns":true,"entrypoints":[{"path":"main.cr"}]}'],
+    [folders[2] + "/.uvite.json", '{"compactUnknowns":false}']
+  ]);
+  const host = await activate(t, { folders, files, documents });
+  const sent = host.sent[0].params.workspaceFolders;
+  assert.deepEqual(sent.map(folder => folder.uvite?.compactUnknowns), [undefined, true, false]);
+  for (const [i, document] of documents.entries()) {
+    const expected = i === 2
+      ? ["Int32 | _", "Int32 | String | _", "Int32 | Nil | _", "Array(Int32 | _)"]
+      : ["~Int32", "~(Int32 | String)", "~Int32?", "Array(~Int32)"];
+    const hints = await host.providers.get("hints")(document, { start: pos(0, 0), end: pos(9, 0) }, {});
+    assert.deepEqual(hints.map(h => h.label), [...expected, "_", "Int32?"].map(type => ": " + type));
+    const hover = await host.providers.get("hover")(document, pos(7, 4), {});
+    assert.equal(hover.contents.value, "partial : " + expected[0]);
+  }
+});
+
 test("plain documentation stays literal and signature offsets survive conversion", async t => {
   const a = doc(sourceUri, caller);
   const host = await activate(t, { documents: [a] });
@@ -1236,6 +1268,7 @@ test("invalid configuration disables discovery and builds and reports the offend
     ["{", /JSON|property name/],
     ...[{ entrypoint: "old.cr" }, { flags: [] }, { crystalVersion: "1.16.0", entrypoints: [{ path: "app.cr" }] }]
       .map(value => [JSON.stringify(value), /Move .*entrypoints/]),
+    ...["false", 0, null].map(compactUnknowns => [JSON.stringify({ compactUnknowns }), /compactUnknowns/]),
     ...[{ entrypoints: [] }, { entrypoints: {} }, { activeEntrypoint: "missing" }]
       .map(value => [JSON.stringify(value), /entrypoints/]),
     [JSON.stringify({ entrypoints: [{ path: "cli.cr" }], activeEntrypoint: "missing" }), /activeEntrypoint/],

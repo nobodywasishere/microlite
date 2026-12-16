@@ -194,7 +194,7 @@ exports.run = async function () {
   assert.ok(hinted.isDirty);
   await checkHints(": Int32");
   await edit(hinted.uri, hinted.lineAt(17).range, "  item.");
-  await checkHints(": Int32", ": Int32 | _");
+  await checkHints(": Int32", ": ~Int32");
   await edit(hinted.uri, hinted.lineAt(17).range, "  nil");
   await checkHints(": Int32", ": Int32?");
 

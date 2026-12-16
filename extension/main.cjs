@@ -26,6 +26,10 @@ function settingsForProject(config) {
     if (!nonempty(config.stdlibPath)) throw new Error("Expected a standard library path.");
     settings.stdlibPath = config.stdlibPath;
   }
+  if (config.compactUnknowns !== undefined) {
+    if (typeof config.compactUnknowns !== "boolean") throw new Error("compactUnknowns must be true or false.");
+    settings.compactUnknowns = config.compactUnknowns;
+  }
   if (config.entrypoints === undefined && config.activeEntrypoint === undefined) return settings;
   if (!Array.isArray(config.entrypoints) || !config.entrypoints.length) {
     throw new Error("Expected a non-empty entrypoints array.");
