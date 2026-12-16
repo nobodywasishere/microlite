@@ -1,4 +1,5 @@
 use super::{Analysis, Receiver, unions};
+use crate::analysis::unions::UNKNOWN;
 use crate::{index::Declaration, parameters::argument_for};
 use tree_sitter::Node;
 
@@ -34,9 +35,9 @@ pub(crate) fn collection_literal<'a>(
             values.add_type(infer(child))?;
         }
     }
-    let values = values.name().unwrap_or_else(|| "?".into());
+    let values = values.name().unwrap_or_else(|| UNKNOWN.into());
     if expr.kind() == "hash" {
-        let keys = keys.name().unwrap_or_else(|| "?".into());
+        let keys = keys.name().unwrap_or_else(|| UNKNOWN.into());
         Some(format!("Hash({keys}, {values})"))
     } else {
         Some(format!("Array({values})"))

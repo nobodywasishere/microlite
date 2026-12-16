@@ -17,6 +17,7 @@ mod returns;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
 pub(crate) mod unions;
+use crate::analysis::unions::UNKNOWN;
 use crate::{
     document::Document,
     index::{Declaration, Summary, declared_type, literal_type, qualify},
@@ -737,7 +738,7 @@ impl<'a> Analysis<'a> {
                 let inner = match self.hint_type(var) {
                     Some(ty) if ty.class => return None,
                     Some(ty) => ty.name,
-                    None => "?".into(),
+                    None => UNKNOWN.into(),
                 };
                 value(format!("Pointer({inner})"))
             }
@@ -778,7 +779,7 @@ impl<'a> Analysis<'a> {
                     return narrow(self.joined_type(root, id, depth));
                 }
                 let def = id.parent()?;
-                if let Some(ty) = declared_type(self.doc, def) {
+                if let Some(ty) = declared_type(self.doc, def).filter(|&ty| ty != UNKNOWN) {
                     return narrow(value(self.resolve_type(node, ty)));
                 }
                 if matches!(def.kind(), "param" | "block_body_param")
@@ -900,7 +901,7 @@ impl<'a> Analysis<'a> {
         if dispatch.distributed {
             let mut result = unions::Results::default();
             if dispatch.partial {
-                result.add("?", false)?;
+                result.add(UNKNOWN, false)?;
             }
             for method in &matches {
                 result.add_type(self.selected_result(

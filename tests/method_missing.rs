@@ -215,7 +215,7 @@ fn union_arms_resolve_independently_with_missing_information_preserved() {
     assert_eq!(targets.as_array().unwrap().len(), 2, "{targets}");
     let hover = run(&lib, "hover", &code("Empty", "res¦ult"));
     let value = hover["contents"]["value"].as_str().unwrap();
-    assert!(value.contains("Row") && value.contains('?'), "{value}");
+    assert_eq!(value, "result : Row | _");
     assert_eq!(
         run(&lib, "definition", &code("Empty", "proxy.fet¦ch(1)")),
         json!([])

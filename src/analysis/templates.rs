@@ -1,6 +1,7 @@
 //! A literal render call provides lexical context for a template. Keep only
 //! names, source locations and type evidence, never a second copy of its tree.
 use super::{Analysis, Receiver, ancestors, in_text, named_key};
+use crate::analysis::unions::UNKNOWN;
 use crate::{document::Document, index::Index};
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
@@ -199,7 +200,7 @@ impl<'a> Analysis<'a> {
     pub(super) fn capture_type(&self, name: &str) -> Option<String> {
         let mut types = super::unions::Results::default();
         for (_, site) in &self.hosts {
-            let ty = site.locals.get(name)?.ty.as_deref().unwrap_or("?");
+            let ty = site.locals.get(name)?.ty.as_deref().unwrap_or(UNKNOWN);
             types.add(&self.resolve_in(&site.owner.name, ty), false)?;
         }
         types.name()

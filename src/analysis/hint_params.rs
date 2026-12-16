@@ -1,4 +1,5 @@
 use super::{Analysis, Node, Receiver, returns::Results, unions};
+use crate::analysis::unions::UNKNOWN;
 use crate::{
     document::Document,
     index::{ParameterKind, declared_type},
@@ -185,6 +186,9 @@ impl<'a> Analysis<'a> {
                 else {
                     continue;
                 };
+                if actual == UNKNOWN || wanted == UNKNOWN {
+                    continue;
+                }
                 let actual = self.resolve_type(node, actual);
                 let arms = unions::members(&actual);
                 if arms.len() > 64 {
@@ -212,7 +216,7 @@ impl<'a> Analysis<'a> {
         }
         let mut result = Results::default();
         result.add(&evidence?, false)?;
-        result.add("?", false)?;
+        result.add(UNKNOWN, false)?;
         result.finish()
     }
 

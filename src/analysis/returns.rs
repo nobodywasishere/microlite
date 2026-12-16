@@ -1,4 +1,5 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
+use crate::analysis::unions::UNKNOWN;
 use crate::index::returns::{Constructor, Exit, Source};
 use tree_sitter::Node;
 
@@ -172,7 +173,7 @@ impl<'a> Analysis<'a> {
                     names.push(match value {
                         Some(ty) if ty.class => format!("{}.class", ty.name),
                         Some(ty) => ty.name,
-                        None => "?".into(),
+                        None => UNKNOWN.into(),
                     });
                 }
                 let name = format!("{{{}}}", names.join(", "));
@@ -322,7 +323,7 @@ impl<'a> Analysis<'a> {
         let mut result = Results::default();
         for path in paths {
             let ty = self.source_result(target, method, &path.source, budget);
-            result.add(ty.as_deref().unwrap_or("?"), path.discard_nil)?;
+            result.add(ty.as_deref().unwrap_or(UNKNOWN), path.discard_nil)?;
         }
         result.finish()
     }

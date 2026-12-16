@@ -2,6 +2,7 @@
 //! A field restriction constrains every constructor. Without one, compatible
 //! constructor paths contribute their evidence independently.
 use super::{Analysis, Declaration, Receiver, Summary, unions::Results};
+use crate::analysis::unions::UNKNOWN;
 
 impl Analysis<'_> {
     pub(super) fn field_targets(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
@@ -36,7 +37,7 @@ impl Analysis<'_> {
                 Some(Summary::Named(ty)) => self.specialize(target, &field.owner, ty),
                 _ => None,
             };
-            result.add(ty.as_deref().unwrap_or("?"), false)?;
+            result.add(ty.as_deref().unwrap_or(UNKNOWN), false)?;
         }
         result.finish()
     }

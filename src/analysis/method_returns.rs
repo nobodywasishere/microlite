@@ -1,4 +1,5 @@
 use super::{Analysis, Receiver, Summary, returns::Results};
+use crate::analysis::unions::UNKNOWN;
 use crate::index::flow::Flow;
 use tree_sitter::Node;
 
@@ -75,7 +76,7 @@ impl<'a> Analysis<'a> {
         let flow = Flow::collect(self.doc, node, 256)?;
         let mut result = Results::default();
         if flow.incomplete {
-            result.add("?", false)?;
+            result.add(UNKNOWN, false)?;
         } else if flow.values.is_empty() {
             result.add("NoReturn", false)?;
         }

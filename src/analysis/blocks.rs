@@ -1,4 +1,5 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
+use crate::analysis::unions::UNKNOWN;
 use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
@@ -12,8 +13,8 @@ pub(super) fn types(text: &str) -> Option<Vec<&str>> {
 pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
     let mut result = unions::Results::default();
     for tuple in unions::members(name) {
-        if tuple == "?" {
-            result.add("?", false)?;
+        if tuple == UNKNOWN {
+            result.add(UNKNOWN, false)?;
             continue;
         }
         let fields = tuple
@@ -276,7 +277,7 @@ impl<'a> Analysis<'a> {
             );
             if unpack {
                 let field = value.and_then(|ty| tuple_field(&ty.name, pos, count));
-                result.add(field.as_deref().unwrap_or("?"), false)?;
+                result.add(field.as_deref().unwrap_or(UNKNOWN), false)?;
             } else {
                 result.add_type(value)?;
             }

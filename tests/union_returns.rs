@@ -360,3 +360,19 @@ end"#;
     returned(lib, "Wrapper.new.unchecked", "String | _");
     returned(lib, "Wrapper.new.after_guard", "String | _");
 }
+
+#[test]
+fn explicit_underscores_do_not_erase_other_type_arguments_or_nil() {
+    returned(
+        "def pick : String | Nil | _; end",
+        "pick",
+        "String | Nil | _",
+    );
+    returned(
+        "def pick : Array(String | _); end",
+        "pick",
+        "Array(String | _)",
+    );
+    returned("def pick : {String?, _}; end", "pick", "{String?, _}");
+    returned("def pick(value : _); value; end", "pick(1)", "Int32");
+}

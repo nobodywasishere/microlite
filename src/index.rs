@@ -7,6 +7,7 @@ pub(crate) mod macros;
 mod record;
 pub(crate) use record::record_name;
 pub mod returns;
+use crate::analysis::unions::UNKNOWN;
 use crate::document::{Document, Span};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1012,7 +1013,7 @@ impl Index {
                 field.generated = true;
                 field.field_restriction = arg.kind() == "type_declaration";
                 field.name = format!("@{base}");
-                field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or("?"));
+                field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or(UNKNOWN));
                 field.ty = storage.map(Summary::Named);
             }
             for suffix in suffixes {
@@ -1116,6 +1117,7 @@ impl Index {
             signature = &doc.text[full.start_byte()..id.end_byte()];
         }
         let ty = declared_type(doc, node)
+            .filter(|&name| name != UNKNOWN)
             .map(|name| Summary::Named(name.to_owned()))
             .or_else(|| {
                 if kind == 6 {

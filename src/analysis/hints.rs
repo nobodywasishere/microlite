@@ -2,15 +2,16 @@
 //! Keep inference local to the visible request and share results between
 //! labels (a method's tail often points back to a parameter or assignment).
 use super::{Analysis, Node, Receiver, ancestors, declared_type, in_text};
+use crate::analysis::unions::UNKNOWN;
 use serde_json::{Value, json};
 
 pub(super) fn display(ty: Option<Receiver>) -> String {
     match ty {
-        Some(Receiver { name, class }) if !name.is_empty() && name != "_" => {
+        Some(Receiver { name, class }) if !name.is_empty() && name != UNKNOWN => {
             let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
             if class { format!("{name}.class") } else { name }
         }
-        _ => "?".into(),
+        _ => UNKNOWN.into(),
     }
 }
 
@@ -225,7 +226,7 @@ impl<'a> Analysis<'a> {
         match expr.kind() {
             "method_def" => self.inferred_return(expr),
             kind if parameter(kind) => {
-                if let Some(ty) = declared_type(self.doc, expr) {
+                if let Some(ty) = declared_type(self.doc, expr).filter(|&ty| ty != UNKNOWN) {
                     return value(self.resolve_type(expr, ty));
                 }
                 self.hint_parameter(expr)

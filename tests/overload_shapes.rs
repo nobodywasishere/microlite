@@ -324,3 +324,37 @@ def show(value : String | Int32, writer : Writer)
         [1]
     );
 }
+
+#[test]
+fn explicit_wildcards_preserve_call_site_evidence_and_unknown_branches() {
+    let source = r#"class Book
+  def title : String; ""; end
+end
+def preview(item : _)
+  item.ti¦tle
+end
+preview(Book.new)"#;
+    assert_eq!(definitions(source), [1]);
+    assert_eq!(
+        ask(&source.replace("item.ti¦tle", "it¦em.title"), "hover")["contents"]["value"],
+        "item : Book"
+    );
+
+    let source = r#"def preview(item : _, ok : Bool)
+  result = ok ? item : 42
+  res¦ult
+end"#;
+    assert_eq!(
+        ask(source, "hover")["contents"]["value"],
+        "result : Int32 | _"
+    );
+    let hints = ask(source, "inlayHint");
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["label"] == ": Int32 | _"),
+        "{hints}"
+    );
+}

@@ -1,6 +1,7 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
 use super::{Analysis, Receiver, blocks::types, numbers, unions};
+use crate::analysis::unions::UNKNOWN;
 use tree_sitter::Node;
 
 // Crystal displays tuples with braces but resolves their methods through
@@ -26,11 +27,11 @@ impl Receiver {
         }
         let mut result = fields(&self.name)?;
         let inferred = fields(&local.name)?;
-        if result.len() != inferred.len() || !result.contains(&"?") {
+        if result.len() != inferred.len() || !result.contains(&UNKNOWN) {
             return None;
         }
         for (slot, value) in result.iter_mut().zip(inferred) {
-            if *slot == "?" {
+            if *slot == UNKNOWN {
                 *slot = value;
             }
         }
@@ -40,7 +41,7 @@ impl Receiver {
 
     pub(super) fn refines(&self, other: &Self) -> bool {
         let known = unions::members(&other.name);
-        known.contains(&"?")
+        known.contains(&UNKNOWN)
             || unions::members(&self.name)
                 .into_iter()
                 .all(|ty| known.contains(&ty) || known.contains(&base(ty)))
@@ -84,7 +85,7 @@ impl Analysis<'_> {
                 let mut result = unions::Results::default();
                 for arm in arms {
                     let name = self.substitute(concrete, scope, arm, depth + 1);
-                    result.add(name.as_deref().unwrap_or("?"), false)?;
+                    result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
                 }
                 return result.name();
             }
@@ -246,7 +247,7 @@ fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
 impl<'a> Analysis<'a> {
     pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
         let ty = self.receiver(node, depth)?;
-        if ty.class {
+        if ty.class || ty.name == UNKNOWN {
             return None;
         }
         if let Some(parts) = ty.name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))

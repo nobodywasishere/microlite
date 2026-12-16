@@ -1,6 +1,7 @@
 //! Crystal gives method_missing a call on implicit self. Its arguments are
 //! names of generated parameters, never the caller's source expressions.
 use super::{Analysis, Declaration, Document, Node, Receiver, in_text, named_key, super_calls};
+use crate::analysis::unions::UNKNOWN;
 use crate::{index::Index, macros, parameters::Call};
 
 type Bindings<'a> = Vec<(String, Node<'a>)>;
@@ -114,7 +115,7 @@ impl<'a> Analysis<'a> {
         } else {
             target.clone()
         };
-        if owner.class || owner.name.is_empty() || owner.name == "?" {
+        if owner.class || owner.name.is_empty() || owner.name == UNKNOWN {
             return None;
         }
         let hook = self.missing_hook(&owner)?;

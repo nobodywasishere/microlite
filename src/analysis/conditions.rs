@@ -1,4 +1,5 @@
 use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
+use crate::analysis::unions::UNKNOWN;
 use crate::index::flow::Flow;
 
 pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
@@ -105,7 +106,7 @@ impl<'a> Analysis<'a> {
         }
         // A positive guard can supply the first known type of a local,
         // or refine a single declared base class to a subtype.
-        let initial = ty.as_ref().map_or("?", |ty| ty.name.as_str());
+        let initial = ty.as_ref().map_or(UNKNOWN, |ty| ty.name.as_str());
         let mut values = unions::members(initial)
             .into_iter()
             .map(str::to_owned)
@@ -240,7 +241,7 @@ impl<'a> Analysis<'a> {
                 }
             }
             "identifier" | "assign" if same(test) => {
-                values.retain(|ty| matches!(ty.as_str(), "Bool" | "?") || (ty != "Nil") == yes);
+                values.retain(|ty| matches!(ty.as_str(), "Bool" | UNKNOWN) || (ty != "Nil") == yes);
             }
             "call" if test.child_by_field_name("receiver").is_some_and(same) => {
                 let Some(method) = test.child_by_field_name("method") else {
@@ -284,12 +285,12 @@ impl<'a> Analysis<'a> {
         if yes {
             let arms = values.iter().map(String::as_str).collect::<Vec<_>>();
             for &target in &targets {
-                if !arms.contains(&target) && (arms.contains(&"?") || covered(target, &arms)) {
+                if !arms.contains(&target) && (arms.contains(&UNKNOWN) || covered(target, &arms)) {
                     narrower.push(target.to_owned());
                 }
             }
         }
-        values.retain(|name| (name != "?" && covered(name, &targets)) == yes);
+        values.retain(|name| (name != UNKNOWN && covered(name, &targets)) == yes);
         values.extend(narrower);
     }
 

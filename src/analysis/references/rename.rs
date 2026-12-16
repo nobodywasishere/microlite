@@ -1,6 +1,7 @@
 //! Guarded rename. A reference result may be partial. An edit must have
 //! one editable declaration and one unambiguous answer at every affected use.
 use super::{Analysis, Server, Symbol, in_text, named_key};
+use crate::analysis::unions::UNKNOWN;
 use crate::{
     analysis::{Receiver, ancestors, constant, unions},
     document::Document,
@@ -275,7 +276,7 @@ impl Analysis<'_> {
                 .filter(|p| p.child_by_field_name("method") == Some(node))
                 .unwrap_or(node);
             if let Some((recv, _, external)) = self.dispatch(call, 0) {
-                if unions::members(&recv.name).contains(&"?") {
+                if unions::members(&recv.name).contains(&UNKNOWN) {
                     return Err(INCOMPLETE);
                 }
                 if !self.lookup(&recv, new, external).is_empty() {

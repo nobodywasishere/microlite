@@ -3,6 +3,10 @@
 use super::Receiver;
 use std::collections::BTreeSet;
 
+// A missing type has no dispatch target. Preserve it in partial unions
+// and generic slots. A trailing '?' still means the type includes Nil.
+pub(crate) const UNKNOWN: &str = "_";
+
 pub(crate) fn split(text: &str, sep: char) -> Option<Vec<&str>> {
     let mut depth = 0usize;
     let mut args = vec![];
@@ -33,10 +37,12 @@ pub(crate) fn members(name: &str) -> Vec<&str> {
             && parts.len() > 1
         {
             pending.extend(parts.into_iter().rev());
-        } else if ty != "?"
-            && let Some(base) = ty.strip_suffix('?')
-        {
-            pending.extend(["Nil", base.trim()]);
+        } else if let Some(base) = ty.strip_suffix('?') {
+            if base.is_empty() {
+                result.push(UNKNOWN);
+            } else {
+                pending.extend(["Nil", base.trim()]);
+            }
         } else if let Some(body) = ty.strip_prefix("Union(").and_then(|s| s.strip_suffix(')'))
             && !body.starts_with('*')
             && let Some(parts) = split(body, ',')
@@ -70,8 +76,8 @@ impl Results {
         }
         for member in members(ty) {
             match member {
-                "" | "_" => return None,
-                "?" => self.unknown = true,
+                "" => return None,
+                UNKNOWN => self.unknown = true,
                 "NoReturn" => self.bottom = true,
                 "Nil" => self.nil |= !discard_nil,
                 _ => {
@@ -99,7 +105,7 @@ impl Results {
             return (self.bottom && !self.unknown).then(|| "NoReturn".into());
         }
         if self.unknown {
-            names.push("?".into());
+            names.push(UNKNOWN.into());
         }
         let name = names.join(" | ");
         (name.len() <= 4096).then_some(name)
@@ -107,7 +113,7 @@ impl Results {
 
     pub(super) fn add_type(&mut self, ty: Option<Receiver>) -> Option<()> {
         match ty {
-            None => self.add("?", false),
+            None => self.add(UNKNOWN, false),
             Some(ty) if ty.class => self.add(&format!("{}.class", ty.name), false),
             Some(ty) => self.add(&ty.name, false),
         }
@@ -133,12 +139,12 @@ pub(super) fn logical(
     }
     let mut result = Results::default();
     let mut rhs = false;
-    for arm in members(lhs.as_ref().map_or("?", |t| &t.name)) {
+    for arm in members(lhs.as_ref().map_or(UNKNOWN, |t| &t.name)) {
         if arm == "NoReturn" {
             result.add(arm, false)?;
             continue;
         }
-        let either = matches!(arm, "Bool" | "?");
+        let either = matches!(arm, "Bool" | UNKNOWN);
         if either || and == (arm == "Nil") {
             result.add(arm, false)?;
         }
@@ -189,7 +195,7 @@ impl Receiver {
         let arms = members(&self.name);
         (arms.len() > 1).then(|| {
             arms.into_iter()
-                .filter(|t| *t != "?")
+                .filter(|t| *t != UNKNOWN)
                 .map(Self::from_member)
                 .collect()
         })
@@ -201,6 +207,9 @@ impl Receiver {
         &self,
         mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
+        if self.name == UNKNOWN {
+            return None;
+        }
         if self.class || !self.name.contains(['|', '?']) {
             return infer(self);
         }
@@ -210,7 +219,7 @@ impl Receiver {
         }
         let mut result = Results::default();
         for arm in arms {
-            result.add_type(if arm == "?" {
+            result.add_type(if arm == UNKNOWN {
                 None
             } else {
                 infer(&Receiver::from_member(arm))
@@ -226,13 +235,13 @@ mod tests {
 
     #[test]
     fn unknown_is_distinct_from_nil_and_survives_repeated_joins() {
-        assert_eq!(members("?"), ["?"]);
-        assert_eq!(join(["?", "A", "A | ?"]).unwrap(), "A | ?");
-        assert_eq!(join(["Nil", "?"]).unwrap(), "Nil | ?");
-        assert_eq!(join(["A?", "B | ?"]).unwrap(), "A | B | Nil | ?");
-        assert_eq!(non_nil("X | Nil | ?").unwrap(), "X | ?");
-        assert_eq!(join(["Array(A | ?)", "B"]).unwrap(), "Array(A | ?) | B");
-        assert!(join(["?", "NoReturn"]).is_none());
+        assert_eq!(members("_"), ["_"]);
+        assert_eq!(join(["_", "A", "A | _"]).unwrap(), "A | _");
+        assert_eq!(join(["Nil", "_"]).unwrap(), "Nil | _");
+        assert_eq!(join(["A?", "B | _"]).unwrap(), "A | B | Nil | _");
+        assert_eq!(non_nil("X | Nil | _").unwrap(), "X | _");
+        assert_eq!(join(["Array(A | _)", "B"]).unwrap(), "Array(A | _) | B");
+        assert!(join(["_", "NoReturn"]).is_none());
     }
 
     #[test]
@@ -254,7 +263,8 @@ mod tests {
         assert_eq!(join(["NoReturn"]).unwrap(), "NoReturn");
         assert_eq!(optional("A | B").unwrap(), "A | B | Nil");
         assert_eq!(non_nil("A | B | Nil").unwrap(), "A | B");
-        assert!(join(["A", "_"]).is_none());
+        assert_eq!(join(["A", "_"]).unwrap(), "A | _");
+        assert!(join(["_"]).is_none());
         assert!(join((0..65).map(|i| format!("A{i}"))).is_none());
     }
 }

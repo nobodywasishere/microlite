@@ -1,3 +1,4 @@
+use crate::analysis::unions::UNKNOWN;
 use crate::{
     analysis::{Analysis, ancestors, unions},
     document::Document,
@@ -49,11 +50,11 @@ impl Dispatch<'_> {
             if rows.len() * arms.len() > 64 {
                 return None;
             }
-            self.partial |= arms.contains(&"?");
+            self.partial |= arms.contains(&UNKNOWN);
             let mut next = vec![];
             for row in rows {
                 for &arm in &arms {
-                    if arm == "?" {
+                    if arm == UNKNOWN {
                         continue;
                     }
                     let mut new = row.clone();
@@ -70,7 +71,7 @@ impl Dispatch<'_> {
 // Crystal's standalone underscore imposes no type restriction. Retain
 // the written type in the index for signatures and macro reflection.
 fn restriction(param: &Parameter) -> Option<&str> {
-    param.ty.as_deref().filter(|&ty| ty != "_")
+    param.ty.as_deref().filter(|&ty| ty != UNKNOWN)
 }
 
 pub(crate) struct Argument<'a> {

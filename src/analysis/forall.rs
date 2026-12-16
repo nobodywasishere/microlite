@@ -1,4 +1,5 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
+use crate::analysis::unions::UNKNOWN;
 use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
@@ -140,9 +141,9 @@ impl<'a> Analysis<'a> {
         }
         // Keep the declared container even if the block's result is unknown.
         let actual = match (binding, unknown) {
-            (Some(ty), true) => unions::join([ty.as_str(), "?"])?,
+            (Some(ty), true) => unions::join([ty.as_str(), UNKNOWN])?,
             (Some(ty), false) => ty,
-            (None, true) => "?".into(),
+            (None, true) => UNKNOWN.into(),
             (None, false) => return None,
         };
         let mut name = String::new();
@@ -164,7 +165,7 @@ impl<'a> Analysis<'a> {
             }
         }
         result.name = self.resolve_in("", &name);
-        (result.name != "?").then_some(result)
+        (result.name != UNKNOWN).then_some(result)
     }
 
     // &.field is a call on the element yielded to the block. Only follow
