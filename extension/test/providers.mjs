@@ -44,10 +44,10 @@ const Uri = {
 // VS Code's event/registration surface so we can control read and reply order.
 async function activate(t, {
   browser = true, documents = [], files = new Map(), wasm, folders = [workspaceUri],
-  trusted = false, manifest = [], env = {}, remoteName,
+  trusted = false, manifest = [], tree = new Map(), env = {}, remoteName,
   links = new Map(), compilerOutput = "", compilerError, onFormat
 } = {}) {
-  const reads = [], probes = [], executions = [];
+  const reads = [], probes = [], directories = [], executions = [];
   const missing = () => Object.assign(new Error("missing"), { code: "FileNotFound" });
   const events = new Map(), providers = new Map(), sent = [], replies = [];
   const watch = key => handler => {
@@ -75,6 +75,11 @@ async function activate(t, {
         if (!files.has(resource.toString())) throw missing();
         return { type: 1 };
       },
+      async readDirectory(resource) {
+        const key = resource.toString();
+        directories.push(key);
+        return tree.get(key) || [];
+      },
       async readFile(resource) {
         const key = resource.toString();
         reads.push(key);
@@ -83,7 +88,7 @@ async function activate(t, {
         if (manifest && key === new URL("stdlib/index.txt", root).href) {
           return new TextEncoder().encode(manifest.join("\n"));
         }
-        if (key.startsWith(root.href)) return readFile(new URL(key));
+        if (key.startsWith(root.href) && !files.has(key)) return readFile(new URL(key));
         const value = await files.get(key);
         if (value === undefined) throw missing();
         return new TextEncoder().encode(value);
@@ -125,7 +130,7 @@ async function activate(t, {
     },
     EndOfLine: { LF: 1, CRLF: 2 }, TextEdit: { replace: (range, newText) => ({ range, newText }) },
     SemanticTokens: args("data"), SemanticTokensLegend: args("tokenTypes", "tokenModifiers"),
-    Uri, FileType: { File: 1 }, env: { remoteName },
+    Uri, FileType: { File: 1, Directory: 2, SymbolicLink: 64 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
     EventEmitter: class {
       event = listener => { this.listener = listener; };
@@ -143,7 +148,7 @@ async function activate(t, {
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, probes, reads, executions, delay: false, stopped: false, refreshes: 0,
+    files, events, providers, sent, replies, probes, reads, directories, executions, delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -505,25 +510,94 @@ test("only .uvite.json in each workspace root supplies entrypoint and build flag
 
 const checkString = 'def check(q : String)\n  q.starts_with?("abc")\nend\n';
 
-test("a trusted workspace uses one configured source tree and only manifest entries", async t => {
+test("a trusted workspace walks one configured SDK including compiler and platform sources", async t => {
   const sdk = workspaceUri + "/crystal%20sdk/src";
+  const tree = new Map([
+    [sdk, [["string.cr", 1], ["string", 2], ["compiler", 2], ["lib_c", 2], ["new.cr", 1],
+      ["loop", 66], ["link.cr", 65], ["ignored.md", 1]]],
+    [sdk + "/string", [["builder.cr", 1]]],
+    [sdk + "/compiler", [["ast.cr", 1]]],
+    [sdk + "/lib_c", [["windows", 2]]],
+    [sdk + "/lib_c/windows", [["sys.cr", 1]]]
+  ]);
   const files = new Map([
     [workspaceUri + "/.uvite.json", '{"stdlibPath":"crystal sdk/src"}'],
     ["memfs://editor/second/.uvite.json", '{"stdlibPath":"/other"}'],
     [sdk + "/string.cr", "class String\n  def starts_with?(value); end\nend\n"],
     [sdk + "/string/builder.cr", "class String::Builder\nend\n"],
-    [sdk + "/unlisted.cr", "raise 1"]
+    [sdk + "/compiler/ast.cr", "class AST\nend\n"],
+    [sdk + "/lib_c/windows/sys.cr", "lib LibC\nend\n"],
+    [sdk + "/new.cr", "class New\nend\n"]
   ]);
   const main = doc(sourceUri, checkString);
   const host = await activate(t, {
-    folders: [workspaceUri, "memfs://editor/second"], trusted: true, files, documents: [main],
-    manifest: ["string.cr", "missing.cr", "string/builder.cr"]
+    folders: [workspaceUri, "memfs://editor/second"], trusted: true, files, tree, documents: [main],
+    manifest: ["string.cr", "missing.cr", "string/builder.cr", "", "bundle-only.cr"]
   });
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(host.probes, [sdk + "/string.cr"]);
-  assert.deepEqual(host.sent.filter(m => m.method === "uvite/stdlib").map(m => m.params.uri).sort(),
-    [sdk + "/string.cr", sdk + "/string/builder.cr"]);
+  assert.deepEqual(host.directories.sort(), [...tree.keys()].sort());
+  const sources = host.sent.filter(m => m.method === "uvite/stdlib");
+  assert.ok(sources.every(m => m.params.rootUri === sdk));
+  assert.deepEqual(sources.map(m => m.params.uri).sort(), [...files.keys()].filter(f => f.endsWith(".cr")).sort());
+  assert.ok(!host.reads.some(f => /link\.cr|ignored\.md|bundle-only\.cr/.test(f)));
+  assert.ok(!host.sent.some(m => m.method === "uvite/file"), "duplicate workspace scan of SDK");
   const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
   assert.equal(definition.uri.toString(), sdk + "/string.cr");
+});
+
+test("the bundle prioritizes core sources and waits for the worker between background batches", async t => {
+  const sdk = new URL("stdlib", root).href;
+  const slow = Promise.withResolvers();
+  const rest = Array.from({ length: 17 }, (_, i) => "lib/" + i + ".cr");
+  const files = new Map(rest.map(name => [sdk + "/" + name, slow.promise]));
+  files.set(sdk + "/core.cr", "class Core\nend\n");
+  const a = doc(sourceUri, caller);
+  const host = await activate(t, {
+    files, manifest: ["core.cr", "", ...rest], documents: [a, doc(userUri, user)]
+  });
+  const indexed = () => host.sent.filter(m => m.method === "uvite/stdlib");
+  assert.deepEqual(indexed().map(m => m.params.uri), [sdk + "/core.cr"]);
+  assert.ok(host.sent.indexOf(indexed()[0]) < host.sent.findIndex(m => m.method === "textDocument/didOpen"));
+  const before = host.refreshes;
+  host.delay = true;
+  const hover = host.providers.get("hover")(a, pos(2, 8), {});
+  slow.resolve("class Lib\nend\n");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(indexed().length, 9);
+  assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 8);
+  assert.equal(host.sent.at(-1).method, "uvite/barrier");
+  host.replies.shift()();
+  assert.equal((await hover).contents.value, "def ready?");
+  assert.equal(host.refreshes, before);
+  host.delay = false;
+  host.replies.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(indexed().length, 18);
+  assert.ok(indexed().every(m => m.params.rootUri === sdk));
+  assert.equal(host.sent.filter(m => m.method === "uvite/barrier").length, 3);
+  assert.equal(host.refreshes, before + 1);
+  assert.deepEqual(host.directories, []);
+});
+
+test("disposal cancels SDK traversal even with a directory read outstanding", async t => {
+  const sdk = workspaceUri + "/sdk";
+  const slow = Promise.withResolvers();
+  const files = new Map([
+    [workspaceUri + "/.uvite.json", '{"stdlibPath":"sdk"}'],
+    [sdk + "/string.cr", "class String\nend\n"]
+  ]);
+  const host = await activate(t, {
+    trusted: true, files, manifest: ["string.cr"], tree: new Map([[sdk, slow.promise]])
+  });
+  assert.deepEqual(host.directories, [sdk]);
+  const count = host.sent.length;
+  host.dispose();
+  slow.resolve([["late.cr", 1], ["nested", 2]]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(host.directories, [sdk]);
+  assert.ok(!host.reads.includes(sdk + "/late.cr"));
+  assert.equal(host.sent.length, count);
 });
 
 test("only a trusted local desktop host probes installed Crystal paths", async t => {

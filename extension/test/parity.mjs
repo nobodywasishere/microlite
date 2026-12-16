@@ -187,38 +187,95 @@ test("all seven providers agree across native stdio and the WASM worker as the c
   assert.deepEqual(native(messages), replies);
 });
 
-test("core library queries have identical results with the same sources", { skip: !process.env.UVITE }, async () => {
+test("bundled standard library imports and navigation agree across WASM and native", async () => {
   const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
   const library = new URL("../stdlib/", import.meta.url);
-  const messages = [];
-  const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
-  send("initialize", isolated, 0);
-  send("initialized", {});
-  for (const file of ["string.cr", "object.cr", "reference.cr", "bool.cr", "value.cr"]) {
-    const uri = new URL(file, library);
-    send("uvite/stdlib", { uri: uri.href, text: await readFile(uri, "utf8") });
+  const rootUri = library.href.slice(0, -1);
+  const messages = [], replies = [];
+  function send(method, params, query = false) {
+    const message = { jsonrpc: "2.0", method, params };
+    if (query) message.id = replies.length;
+    messages.push(message);
+    const reply = run(message);
+    if (!query) return;
+    assert.ifError(reply.error);
+    replies.push(reply);
+    return reply.result;
   }
+  send("initialize", isolated, true);
+  send("initialized", {});
+  const index = await readFile(new URL("index.txt", library), "utf8");
+  const files = new Map();
+  for (const name of index.split(/\r?\n/).filter(Boolean)) {
+    const url = new URL(name, library);
+    const source = { uri: url.href, text: await readFile(url, "utf8") };
+    files.set(name, source);
+    send("uvite/stdlib", { ...source, rootUri });
+  }
+  const file = name => files.get(name + ".cr");
   const textDocument = { uri: "file:///workspace/client.cr" };
-  const text = "def search(q : String)\n  lucky = false\n  lucky.a\n  q.starts_with?('x')\nend\n";
-  send("textDocument/didOpen", { textDocument: { ...textDocument, text, version: 1 } });
-  for (const [id, method, line, character] of [
-    [1, "completion", 2, 9], [2, "completion", 3, 7], [3, "definition", 3, 7],
-    [4, "hover", 3, 7], [5, "signatureHelp", 3, 18]
-  ]) send("textDocument/" + method, { textDocument, position: { line, character } }, id);
-  send("textDocument/inlayHint", { textDocument, range: {
-    start: { line: 3, character: 0 }, end: { line: 4, character: 0 }
-  } }, 6);
-  send("shutdown", null, 7);
-  send("exit");
-  const replies = messages.map(run).filter(Boolean);
-  assert.deepEqual(native(messages), replies);
-  const [, casts, items, definition, hover, help, hints] = replies.map(reply => reply.result);
-  assert.deepEqual(casts.map(i => i.label), ["as", "as?"]);
-  assert.ok(items.find(i => i.label === "starts_with?").documentation.value);
-  assert.deepEqual(definition.map(d => d.uri), [new URL("string.cr", library).href]);
-  assert.match(hover.contents.value, /char : Char/);
+  const open = source => send("textDocument/didOpen", { textDocument: { ...source, version: 1 } });
+  const at = (method, line, character) => send("textDocument/" + method, {
+    textDocument, position: { line, character }
+  }, true);
+  open({ ...textDocument, text: [
+    "def search(q : String, queue : Deque(Int32))", "  lucky = false", "  lucky.a",
+    "  q.starts_with?('x')", "  queue.rotate!", '  JSON.parse("{}")', "end", ""
+  ].join("\n") });
+  assert.deepEqual(at("completion", 2, 9).map(i => i.label), ["as", "as?"]);
+  assert.ok(at("completion", 3, 7).find(i => i.label === "starts_with?").documentation.value);
+  assert.deepEqual(at("definition", 3, 7).map(d => d.uri), [file("string").uri]);
+  assert.match(at("hover", 3, 7).contents.value, /char : Char/);
+  const help = at("signatureHelp", 3, 18);
   assert.match(help.signatures[help.activeSignature].label, /char : Char/);
+  const hints = send("textDocument/inlayHint", { textDocument, range: {
+    start: { line: 3, character: 0 }, end: { line: 4, character: 0 }
+  } }, true);
   assert.deepEqual(hints.map(h => h.label), ["char:"]);
+  // Deque is pulled in by the prelude. Indexed optional libraries still need a require.
+  assert.deepEqual(at("definition", 4, 10).map(d => d.uri), [file("deque").uri]);
+  assert.deepEqual(at("definition", 5, 9), []);
+
+  const examples = [
+    ["http/client", "HTTP::Client", 'client.basic_auth("u", "p")', /def basic_auth\(username, password\)/],
+    ["json", "JSON", 'JSON.parse("{}")', /def self.parse\(input : String \| IO\)/],
+    ["xml", "XML", 'XML.parse("<a/>")', /def self.parse\(string : String/],
+    ["digest/sha256", "Digest::SHA256", "sha.dup", /def dup/],
+    ["spec", "Spec", "Spec.to_human(1.second)", /def self.to_human\(span : Time::Span\)/, "spec/dsl"],
+    ["compress/gzip/reader", "Compress::Gzip::Reader", "reader.unbuffered_rewind", /def unbuffered_rewind : Nil/],
+  ];
+  const text = [
+    ...examples.map(([name]) => 'require "' + name + '"'),
+    "def check(client : HTTP::Client, sha : Digest::SHA256, reader : Compress::Gzip::Reader)",
+    ...examples.map(([, , call]) => call), "end", ""
+  ].join("\n");
+  send("textDocument/didChange", { textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text }] });
+  for (const [i, [name, owner, call, signature, target = name]] of examples.entries()) {
+    const cursor = 'require "'.length + name.length - 1;
+    const path = at("completion", i, cursor).find(item => item.label === name);
+    assert.equal(path?.textEdit.newText, name);
+    assert.deepEqual(at("definition", i, cursor).map(d => d.uri), [file(name).uri]);
+
+    const member = call.split(".")[1].split("(")[0];
+    const line = examples.length + 1 + i, character = call.indexOf(".") + 3;
+    assert.ok(at("completion", line, character).some(item => item.label === member), call);
+    assert.match(at("hover", line, character).contents.value, signature);
+    const locations = at("definition", line, character);
+    const source = file(target);
+    assert.deepEqual(locations.map(d => d.uri), [source.uri], call);
+
+    // Follow F12 into the shipped file and check that the outline selects the same method.
+    open(source);
+    const symbols = send("textDocument/documentSymbol", { textDocument: { uri: source.uri } }, true);
+    const type = symbols.find(symbol => symbol.name === owner);
+    const method = type?.children.find(child => child.name === member &&
+      child.selectionRange.start.line === locations[0].range.start.line);
+    assert.deepEqual(method?.selectionRange, locations[0].range, call);
+    send("textDocument/didClose", { textDocument: { uri: source.uri } });
+  }
+  send("shutdown", null, true);
+  send("exit");
+  if (process.env.UVITE) assert.deepEqual(native(messages), replies);
 });
 
 test("Path.each_parent chooses the non-block String overload and Tuple's Enumerable method", async () => {
@@ -229,7 +286,7 @@ test("Path.each_parent chooses the non-block String overload and Tuple's Enumera
     const uri = new URL(name + ".cr", root).href;
     const text = await readFile(new URL(uri), "utf8");
     lines.set(uri, text.split("\n"));
-    run({ method: "uvite/stdlib", params: { uri, text } });
+    run({ method: "uvite/stdlib", params: { uri, rootUri: root.href.slice(0, -1), text } });
   }
   const uri = new URL("path.cr", root).href;
   const text = lines.get(uri).join("\n");

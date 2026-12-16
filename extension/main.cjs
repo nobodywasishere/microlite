@@ -126,11 +126,36 @@ async function libraryCandidates(folders) {
   return [...new Set(roots.filter(path.isAbsolute))].map(root => Uri.file(root));
 }
 
-async function loadLibrary(context, folders, notify) {
+// A local SDK can contain files that are absent from the bundled version.
+// Traverse it lazily. Exact file types exclude symlinked files and directories.
+async function* installedFiles(root, client) {
+  const directories = [""];
+  for (const dir of directories) {
+    if (client.stopped) return;
+    const uri = dir ? Uri.joinPath(root, dir) : root;
+    let entries;
+    try {
+      entries = await workspace.fs.readDirectory(uri);
+    } catch (error) {
+      if (!client.stopped) console.warn("Uvite:", uri.toString(), error);
+      continue;
+    }
+    for (const [name, type] of entries) {
+      if (client.stopped) return;
+      const path = dir ? dir + "/" + name : name;
+      if (type === vscode.FileType.Directory) directories.push(path);
+      else if (type === vscode.FileType.File && name.endsWith(".cr")) yield path;
+    }
+  }
+}
+
+async function loadLibrary(context, client) {
   const bundled = Uri.joinPath(context.extensionUri, "stdlib");
-  const names = (await read(Uri.joinPath(bundled, "index.txt"))).split(/\r?\n/).filter(Boolean);
+  const manifest = await read(Uri.joinPath(bundled, "index.txt"));
+  const [first, rest = ""] = manifest.split(/\r?\n\r?\n/);
+  const priority = first.split(/\r?\n/).filter(Boolean);
   let root = bundled;
-  for (const candidate of await libraryCandidates(folders)) {
+  for (const candidate of await libraryCandidates(client.workspaceFolders)) {
     try {
       const stat = await workspace.fs.stat(Uri.joinPath(candidate, "string.cr"));
       if (stat.type & vscode.FileType.File) {
@@ -139,17 +164,43 @@ async function loadLibrary(context, folders, notify) {
       }
     } catch { /* Installation not present. */ }
   }
-  // Keep a single source tree so go-to-definition always opens the chosen version.
-  for (let i = 0; i < names.length; i += 8) {
-    await Promise.all(names.slice(i, i + 8).map(async name => {
-      const uri = Uri.joinPath(root, name);
-      try {
-        notify("uvite/stdlib", { uri: uri.toString(), text: await read(uri) }, true);
-      } catch (error) {
-        if (error.code !== "FileNotFound") console.warn("Uvite:", uri.toString(), error);
-      }
-    }));
+
+  const rootUri = root.toString();
+  async function send(name) {
+    const uri = Uri.joinPath(root, name);
+    try {
+      const text = await read(uri);
+      client.notify("uvite/stdlib", { rootUri, uri: uri.toString(), text }, true);
+    } catch (error) {
+      if (!client.stopped && error.code !== "FileNotFound") console.warn("Uvite:", uri.toString(), error);
+    }
   }
+  for (let i = 0; i < priority.length && !client.stopped; i += 8) {
+    await Promise.all(priority.slice(i, i + 8).map(send));
+  }
+
+  // Only the small priority set precedes the first editor request. Then wait
+  // for the worker after each batch so interactive requests can pass through.
+  async function index() {
+    const files = root === bundled ? rest.split(/\r?\n/) : installedFiles(root, client);
+    const seen = new Set(priority);
+    const batch = [];
+    async function flush() {
+      await Promise.all(batch.map(send));
+      batch.length = 0;
+      if (!client.stopped) await client.request("uvite/barrier");
+    }
+    for await (const name of files) {
+      if (client.stopped) return;
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      batch.push(name);
+      if (batch.length === 8) await flush();
+    }
+    if (batch.length && !client.stopped) await flush();
+    if (seen.size > priority.length && !client.stopped) client.hints.fire();
+  }
+  return { rootUri, index };
 }
 
 async function connect(context) {
@@ -228,11 +279,14 @@ async function connect(context) {
     const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders });
     legend = capabilities.semanticTokensProvider.legend;
     notify("initialized", {});
-    await loadLibrary(context, workspaceFolders, notify).catch(error => console.warn("Uvite:", error));
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
-  return { notify, request, hints, legend, workspaceFolders, get revision() { return revision; } };
+  return {
+    notify, request, hints, legend, workspaceFolders,
+    get revision() { return revision; },
+    get stopped() { return !!failure; }
+  };
 }
 
 const selector = ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }];
@@ -244,7 +298,7 @@ function languageId(doc) {
   if (doc.languageId === "crystal") return "crystal";
 }
 
-function syncFiles(context, client) {
+function syncFiles(context, client, library) {
   const pattern = "**/*.cr";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
@@ -284,7 +338,8 @@ function syncFiles(context, client) {
 
   async function index() {
     const limit = 10000;
-    const files = await workspace.findFiles(pattern, "**/{.git,node_modules}/**", limit + 1);
+    const found = await workspace.findFiles(pattern, "**/{.git,node_modules}/**", limit + 1);
+    const files = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;
     if (files.length > limit) console.warn("Uvite: indexing the first " + limit + " files");
     for (let i = 0; i < Math.min(limit, files.length) && !stopped; i += 8) {
       await Promise.all(files.slice(i, i + 8).map(uri => refresh(uri, false, true)));
@@ -314,6 +369,8 @@ function symbol(item) {
 
 exports.activate = async context => {
   const client = await connect(context);
+  const library = await loadLibrary(context, client).catch(error => console.warn("Uvite:", error));
+  if (client.stopped) return;
   const documentId = doc => ({ uri: doc.uri.toString() });
   const opened = doc => {
     const id = languageId(doc);
@@ -423,7 +480,8 @@ exports.activate = async context => {
     })
   );
   workspace.textDocuments.forEach(opened);
-  syncFiles(context, client);
+  syncFiles(context, client, library);
+  library?.index().catch(error => { if (!client.stopped) console.error(error); });
   if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
       client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
     context.subscriptions.push(formatter(client.workspaceFolders));
