@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -84,4 +86,78 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   query(5, "completion", 9);
   const fresh = await createEngine(bytes);
   assert.deepEqual(messages.map(fresh).at(-1), replies[5]);
+});
+
+test("all four providers agree across native stdio and the WASM worker as the cursor moves", {
+  skip: !process.env.UVITE, timeout: 15000,
+}, async t => {
+  const worker = new Worker(new URL("../worker.js", import.meta.url));
+  t.after(() => worker.terminate());
+  const bytes = await readFile(new URL("../uvite.wasm", import.meta.url));
+  const url = new URL("../engine.js", import.meta.url).href;
+  const messages = [], replies = [];
+  const main = "file:///workspace/caller.cr";
+  const model = "file:///workspace/records%20%F0%9F%92%8E.cr";
+  let id = 0;
+  async function send(method, params, query = false) {
+    const message = { jsonrpc: "2.0", method, params };
+    if (query) message.id = ++id;
+    messages.push(message);
+    worker.postMessage(method === "initialize" ? { bytes, url, request: message } : message);
+    if (!query) return;
+    const [reply] = await once(worker, "message");
+    assert.ifError(reply.fatal);
+    assert.ifError(reply.error);
+    assert.equal(reply.id, id);
+    replies.push(reply);
+    return reply.result;
+  }
+  const open = (uri, text) => send("textDocument/didOpen", {
+    textDocument: { uri, text, version: 1, languageId: "crystal" }
+  });
+  const at = (method, line, character) => send("textDocument/" + method, {
+    textDocument: { uri: main }, position: { line, character }
+  }, true);
+
+  const init = await send("initialize", { capabilities: {} }, true);
+  for (const provider of ["definition", "hover", "completion", "documentSymbol"]) {
+    assert.ok(init.capabilities[provider + "Provider"]);
+  }
+  await send("initialized", {});
+  await open(model, "module Data\n  class User\n    def ready? : Bool\n      true\n    end\n  end\nend\n");
+  await open(main, "");
+  let version = 1;
+  for (const expr of [
+    "user.ready?", "user.", "user.re", "puts user.ready?", "puts user.",
+    "Data::User.new.ready?", "(user).ready?", 'puts "💎 #{user.ready?}"',
+    'puts "💎 #{user.}"', "if true; copy = user; copy.ready?; end",
+    "items.map { |x| user.ready? }", "user.ready?",
+  ]) {
+    const text = ['require "./records 💎"', "def draft(user : Data::User)", "  " + expr,
+      "end", "def after", "end", ""].join(version % 2 ? "\r\n" : "\n");
+    await send("textDocument/didChange", {
+      textDocument: { uri: main, version: ++version }, contentChanges: [{ text }]
+    });
+    const names = await at("documentSymbol", 0, 0);
+    assert.deepEqual(names.map(s => s.name), ["draft", "after"], expr);
+    const start = 2 + expr.lastIndexOf(".") + 1;
+    const end = start + (expr.includes("ready?") ? 6 : expr.endsWith(".re") ? 2 : 0);
+    const items = await at("completion", 2, Math.min(start + 2, end));
+    assert.deepEqual(items.map(i => i.label), ["ready?"], expr);
+    assert.deepEqual(items[0].textEdit, { newText: "ready?", range: {
+      start: { line: 2, character: start }, end: { line: 2, character: end }
+    } }, expr);
+    if (expr.includes("ready?")) {
+      const def = await at("definition", 2, start + 1);
+      assert.equal(def.length, 1, expr);
+      assert.equal(def[0].uri, model);
+      assert.deepEqual(def[0].range.start, { line: 2, character: 8 });
+      const hover = await at("hover", 2, start + 1);
+      assert.equal(hover.contents.value, "def ready? : Bool");
+      assert.deepEqual(hover.range, items[0].textEdit.range);
+    }
+  }
+  await send("shutdown", null, true);
+  await send("exit");
+  assert.deepEqual(native(messages), replies);
 });
