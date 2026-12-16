@@ -191,7 +191,7 @@ impl<'a> Analysis<'a> {
             self.files
                 .iter()
                 .flat_map(|(_, index)| &index.declarations)
-                .filter(|d| matches!(d.kind, 8 | 13) && !d.generated && d.ty.is_some())
+                .filter(|d| d.field_restriction || d.kind == 13 && d.ty.is_some())
                 .map(|d| (d.owner.as_str(), d.name.as_str()))
                 .collect()
         });

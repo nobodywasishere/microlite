@@ -1,6 +1,7 @@
 mod blocks;
 pub(crate) mod collections;
 mod conditions;
+mod fields;
 mod forall;
 mod generics;
 mod hint_params;
@@ -589,15 +590,11 @@ impl<'a> Analysis<'a> {
                         }
                         return self.call_result(node, depth);
                     }
-                    let fields = self.targets(node, node.start_byte());
-                    let field = fields.first()?.1;
-                    if fields.iter().any(|(_, d)| d.ty != field.ty) {
+                    let owner = self.implicit(node);
+                    if owner.class {
                         return None;
                     }
-                    let Summary::Named(ty) = field.ty.as_ref()? else {
-                        return None;
-                    };
-                    return value(self.resolve_in(&field.owner, ty));
+                    return self.field_type(&owner, self.doc.source(node));
                 };
                 if let Some(root) = conditions::joined_at(id, node) {
                     return self.joined_type(root, id, depth).and_then(narrow);
@@ -836,12 +833,11 @@ impl<'a> Analysis<'a> {
         let name = self.doc.source(node);
         if node.kind() == "instance_var" {
             let owner = self.implicit(node);
-            return self
-                .declarations()
-                .filter(|(_, d)| {
-                    !owner.class && d.kind == 8 && d.owner == owner.name && d.name == name
-                })
-                .collect();
+            return if owner.class {
+                vec![]
+            } else {
+                self.field_targets(&owner, name)
+            };
         }
         if node.kind() == "constant" {
             let path = self.resolve_leaf(&self.owner(node), self.path_at(node, byte));
@@ -928,26 +924,30 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         };
         let mut docs = None;
-        let content =
-            if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some() {
-                let Some(recv) = self.receiver(node, 0) else {
-                    return Value::Null;
-                };
-                format!(
-                    "{} : {}{}",
-                    self.doc.source(node),
-                    recv.name,
-                    if recv.class { ".class" } else { "" }
-                )
-            } else {
-                let targets = self.narrow_overloads(node, self.targets(node, byte), 0);
-                docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
-                targets
-                    .iter()
-                    .map(|(_, d)| d.signature.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
+        let content = if node.kind() == "instance_var"
+            && let Some(ty) = self.receiver(node, 0)
+        {
+            format!("{} : {}", self.doc.source(node), ty.name)
+        } else if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
+        {
+            let Some(recv) = self.receiver(node, 0) else {
+                return Value::Null;
             };
+            format!(
+                "{} : {}{}",
+                self.doc.source(node),
+                recv.name,
+                if recv.class { ".class" } else { "" }
+            )
+        } else {
+            let targets = self.narrow_overloads(node, self.targets(node, byte), 0);
+            docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
+            targets
+                .iter()
+                .map(|(_, d)| d.signature.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         if content.is_empty() {
             return Value::Null;
         }

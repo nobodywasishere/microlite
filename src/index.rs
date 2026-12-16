@@ -21,6 +21,7 @@ pub struct Index {
     // visited by a query. Method bodies are not retained here.
     pub constants: BTreeMap<String, Vec<usize>>,
     pub methods: BTreeMap<String, Vec<usize>>,
+    pub(crate) fields: BTreeMap<String, Vec<usize>>,
 }
 
 // Closed files retain only the evidence needed to answer a call.
@@ -62,6 +63,7 @@ pub struct Declaration {
     pub private: bool,
     descendants: usize,
     pub(crate) generated: bool,
+    pub(crate) field_restriction: bool,
     pub(crate) enum_predicate: bool,
     pub(crate) extends_self: bool,
     pub signature: String,
@@ -477,6 +479,16 @@ fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {
     }
 }
 
+fn initializer_type(doc: &Document, expr: Node) -> Option<String> {
+    if expr.kind() == "call" && doc.source(expr.child_by_field_name("method")?) == "new" {
+        let receiver = expr.child_by_field_name("receiver")?;
+        if matches!(receiver.kind(), "constant" | "generic_instance_type") {
+            return Some(doc.source(receiver).to_owned());
+        }
+    }
+    literal_summary(doc, expr, 0)
+}
+
 impl Index {
     pub fn collect(doc: &Document) -> Self {
         let mut index = Self::default();
@@ -657,8 +669,27 @@ impl Index {
                 continue;
             };
             let ty = declared_type(doc, arg)
-                .or_else(|| literal_type(doc, arg.child_by_field_name("rhs")?));
+                .map(str::to_owned)
+                .or_else(|| initializer_type(doc, arg.child_by_field_name("rhs")?));
             let base = doc.source(id);
+            // Crystal's instance accessors declare backing storage for typed
+            // arguments and assignments. Lazy and bang getters keep nilable
+            // storage even when the public method guarantees a value.
+            if !class && let Some(ty) = &ty {
+                let storage = if name.ends_with('!') || call.child_by_field_name("block").is_some()
+                {
+                    crate::analysis::unions::join([ty.as_str(), "Nil"])
+                } else {
+                    Some(ty.clone())
+                };
+                self.declare(doc, call, id, owner, 8);
+                let field = self.declarations.last_mut().unwrap();
+                field.generated = true;
+                field.field_restriction = arg.kind() == "type_declaration";
+                field.name = format!("@{base}");
+                field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or("?"));
+                field.ty = storage.map(Summary::Named);
+            }
             for suffix in suffixes {
                 self.declare(doc, call, id, owner, 6);
                 let d = self.declarations.last_mut().unwrap();
@@ -666,7 +697,7 @@ impl Index {
                 d.class_method = class;
                 d.name = format!("{base}{suffix}");
                 let receiver = if class { "self." } else { "" };
-                let ty = ty.map(|ty| {
+                let ty = ty.as_deref().map(|ty| {
                     if *suffix == "?" && name.ends_with('!') && !ty.ends_with('?') {
                         format!("{ty}?")
                     } else {
@@ -797,6 +828,7 @@ impl Index {
             private,
             descendants: 0,
             generated: false,
+            field_restriction: kind == 8 && node.kind() == "type_declaration",
             enum_predicate: false,
             extends_self: node.kind() == "module_def"
                 && body.is_some_and(|b| {
@@ -825,6 +857,11 @@ impl Index {
         if declaration.is_type() || matches!(kind, 14 | 22) {
             self.constants
                 .entry(declaration.qualified())
+                .or_default()
+                .push(pos);
+        } else if kind == 8 {
+            self.fields
+                .entry(declaration.owner.clone())
                 .or_default()
                 .push(pos);
         } else if kind == 6 || is_macro {

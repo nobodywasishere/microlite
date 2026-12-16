@@ -5,24 +5,6 @@ use tree_sitter::Node;
 pub(super) use super::unions::Results;
 
 impl<'a> Analysis<'a> {
-    pub(super) fn field_type(&self, target: &Receiver, name: &str) -> Option<Receiver> {
-        let owners = self.lineage(target);
-        let fields: Vec<_> = self
-            .declarations()
-            .filter(|(_, d)| {
-                d.kind == 8 && d.name == name && d.ty.is_some() && owners.contains(&d.owner)
-            })
-            .collect();
-        let field = Self::unique_result(&fields)?;
-        let Summary::Named(ty) = field.ty.as_ref()? else {
-            return None;
-        };
-        Some(Receiver {
-            name: self.specialize(target, &field.owner, ty)?,
-            class: false,
-        })
-    }
-
     fn member_type(&self, target: &Receiver, name: &str, budget: &mut u8) -> Option<Receiver> {
         if name.starts_with('@') {
             return self.field_type(target, name);
