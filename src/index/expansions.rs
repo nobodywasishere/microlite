@@ -165,6 +165,16 @@ impl Index {
         start: usize,
         known_types: &std::collections::HashSet<&str>,
     ) -> bool {
+        self.merge_fragment(generated, start, known_types, |_| span)
+    }
+
+    pub(crate) fn merge_fragment(
+        &mut self,
+        generated: Index,
+        start: usize,
+        known_types: &std::collections::HashSet<&str>,
+        map: impl Fn(super::Span) -> super::Span,
+    ) -> bool {
         let before = self.declarations.len();
         for mut d in generated.declarations {
             if (d.is_type() && known_types.contains(d.qualified().as_str()))
@@ -175,11 +185,11 @@ impl Index {
             d.generated = true;
             d.descendants = 0;
             d.start = start;
-            d.range = span;
-            d.selection = span;
+            d.range = map(d.range);
+            d.selection = map(d.selection);
             if let Some(scope) = &mut d.macro_scope {
                 for local in &mut scope.locals {
-                    local.span = span;
+                    local.span = map(local.span);
                 }
             }
             self.push(d);

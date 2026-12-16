@@ -18,6 +18,23 @@ struct Position {
 }
 
 impl Span {
+    // Only the first line of a verbatim fragment shares its parent's column.
+    pub(crate) fn shifted(self, origin: Self) -> Self {
+        let at = |pos: Position| Position {
+            line: origin.start.line + pos.line,
+            character: pos.character
+                + if pos.line == 0 {
+                    origin.start.character
+                } else {
+                    0
+                },
+        };
+        Self {
+            start: at(self.start),
+            end: at(self.end),
+        }
+    }
+
     pub fn json(&self) -> Value {
         json!({
             "start":{"line":self.start.line, "character":self.start.character},

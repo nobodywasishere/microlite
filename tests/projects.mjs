@@ -181,6 +181,11 @@ class Ameba::GuardedRule
   def check_argument(node)
     legacy_argument?(node)
     preview_argument?(node)
+    {% if compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0 %}
+      return preview_argument?(node)
+    {% else %}
+      return legacy_argument?(node)
+    {% end %}
   end
 end
 `;
@@ -193,19 +198,23 @@ end
       assert.ifError(reply.error);
       assert.equal(reply.result, true);
     }
-    const lookup = name => definition(lines, name, l => l.trim() === name + "(node)");
-    function expectGuards(active, inactive, guard) {
+    const lookup = (name, prefix = "") =>
+      definition(lines, name, l => l.trim() === prefix + name + "(node)");
+    function expectGuards(active, inactive) {
       const targets = lookup(active);
       assert.equal(targets.length, 1, active);
       assert.equal(targets[0].uri, uri);
-      assert.ok(lines[targets[0].range.start.line].includes(guard), active);
+      assert.equal(selected(lines, targets[0].range), active);
+      assert.ok(lines[targets[0].range.start.line].includes("private def " + active));
+      assert.deepEqual(lookup(active, "return "), targets);
       assert.deepEqual(lookup(inactive), []);
+      assert.deepEqual(lookup(inactive, "return "), []);
       check(text, "custom_names");
     }
-    expectGuards("legacy_argument?", "preview_argument?", "compare_versions");
+    expectGuards("legacy_argument?", "preview_argument?");
     select("next");
-    expectGuards("preview_argument?", "legacy_argument?", "flag?(:preview)");
+    expectGuards("preview_argument?", "legacy_argument?");
     select("stable");
-    expectGuards("legacy_argument?", "preview_argument?", "compare_versions");
+    expectGuards("legacy_argument?", "preview_argument?");
   });
 });

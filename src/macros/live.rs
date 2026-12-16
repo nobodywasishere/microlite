@@ -1,6 +1,7 @@
 //! Expand declaration-level macros against one reachable program. Only
 //! files receiving new declarations need a second index. A fragment never
-//! replaces source text, changes imports or contributes editor positions.
+//! replaces source text or changes imports. Only verbatim guard arms
+//! preserve their own declaration positions.
 use super::{Context, Document, Index, MAX_SOURCE, Node, Value};
 use crate::document::Span;
 use std::collections::{BTreeMap, HashMap};
@@ -121,7 +122,8 @@ impl Site {
         ctx: &Context,
         parser: &mut tree_sitter::Parser,
         macros: &Macros,
-    ) -> Option<String> {
+        depth: u8,
+    ) -> Option<(String, Option<Span>)> {
         let doc = Document::new(parser, self.code.to_string(), 0);
         let root = doc.tree.root_node();
         if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
@@ -129,7 +131,19 @@ impl Site {
         }
         let call = root.named_child(0)?;
         let Some(name) = self.name.as_deref() else {
-            return super::inline(ctx, &doc, call);
+            let source = super::inline(ctx, &doc, call)?;
+            // Nested expansions have already lost their original offsets.
+            // Never project rewritten or interpolated text onto the source.
+            let origin = if depth == 0 {
+                ctx.target
+                    .selected_arm(&doc, call)
+                    .flatten()
+                    .filter(|&arm| doc.source(arm) == source)
+                    .map(|arm| doc.span(arm).shifted(self.anchor))
+            } else {
+                None
+            };
+            return Some((source, origin));
         };
         let candidates = macros.get(name)?;
         let mut owner = ctx.owner.to_owned();
@@ -197,7 +211,7 @@ impl Site {
                     .get_or_init(|| Document::new(parser, template.to_string(), 0));
                 if let Some(text) = super::expand_parsed(&local, parsed, &doc, call) {
                     if self.hook.is_none() || self.finished() {
-                        return Some(text);
+                        return Some((text, None));
                     }
                     if hooks.len() + text.len() >= MAX_SOURCE {
                         return None;
@@ -214,7 +228,7 @@ impl Site {
                 return None;
             }
         }
-        (!hooks.is_empty()).then_some(hooks)
+        (!hooks.is_empty()).then_some((hooks, None))
     }
 }
 
@@ -357,7 +371,7 @@ impl Live {
                     site.start
                 },
             };
-            let Some(source) = site.expand(&ctx, &mut parser, &macros) else {
+            let Some((source, origin)) = site.expand(&ctx, &mut parser, &macros, depth) else {
                 continue;
             };
             if source.trim().is_empty() || source.trim() == site.code.trim() || source.len() > bytes
@@ -385,7 +399,9 @@ impl Live {
             }
             let index = overlays[i].get_or_insert_with(|| original.clone());
             let from = index.declarations.len();
-            if index.merge_generated(fragment, site.anchor, site.start, &Default::default()) {
+            if index.merge_fragment(fragment, site.start, &Default::default(), |span| {
+                origin.map_or(site.anchor, |arm| span.shifted(arm))
+            }) {
                 register(&mut macros, i, index, from);
                 owners.register(i, index, from);
             }

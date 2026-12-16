@@ -109,6 +109,53 @@ fn generated_members_use_the_real_utf16_call_and_normal_editor_queries() {
 }
 
 #[test]
+fn verbatim_guard_arms_preserve_definition_spans_but_still_reject_rename() {
+    let model = r#"class Scores
+  {% unless compare_versions(Crystal::VERSION, "2.0.0") >= 0 %}
+    def self.first; end
+    def self.second; end
+  {% end %}
+  "💎"; {% if flag?(:skip) %}def self.hidden; end{% else %}def self.third; end{% end %}
+  {% if flag?(:preview) %}def self.{{ :fourth.id }}; end{% end %}
+end"#
+        .replace('\n', "\r\n");
+    let mut s = workspace(
+        "",
+        &model,
+        "Scores.first\nScores.second\nScores.third\nScores.fourth",
+    );
+    for (call, line, token) in [
+        (1, 2, "first"),
+        (2, 3, "second"),
+        (3, 5, "third"),
+        (4, 6, "{%"),
+    ] {
+        let source = model.lines().nth(line).unwrap();
+        let start = source.split_once(token).unwrap().0.encode_utf16().count();
+        assert_eq!(
+            def(&mut s, call, 9),
+            json!([{"uri":MODEL,"range":{
+                "start":{"line":line,"character":start},
+                "end":{"line":line,"character":start + token.len()}
+            }}]),
+            "{token}"
+        );
+    }
+    let rename = s
+        .request(json!({"id":2,"method":"textDocument/rename","params":{
+            "textDocument":{"uri":MAIN},"position":{"line":1,"character":9},"newName":"cost"
+        }}))
+        .unwrap();
+    assert!(
+        rename["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("generated"),
+        "{rename}"
+    );
+}
+
+#[test]
 fn changing_dependencies_and_broken_invocations_never_leave_stale_declarations() {
     let mut s = workspace(
         EMIT,
