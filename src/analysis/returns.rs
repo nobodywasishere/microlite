@@ -107,6 +107,13 @@ impl<'a> Analysis<'a> {
                 let candidates = self.lookup(&class, name, true);
                 self.method_result(&class, Self::unique_result(&candidates)?, budget)
             }
+            Summary::Recursion => {
+                let candidates = self.lookup(target, &method.name, false);
+                let [(_, only)] = candidates.as_slice() else {
+                    return None;
+                };
+                std::ptr::eq(*only, method).then(|| Receiver::from_member("NoReturn"))
+            }
             Summary::Unknown => None,
             Summary::Argument { index, .. } => {
                 // An argument may supply just one branch of a result. Keep

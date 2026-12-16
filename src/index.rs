@@ -31,6 +31,7 @@ pub enum Summary {
     NonNilGetter(String),
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
+    Recursion,
     Unknown,
     ClassCall { owner: String, name: String },
     Argument { index: usize, arity: usize },
@@ -284,47 +285,76 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     {
         return Some(getter);
     }
-    // Keep only the reachable alternatives. A recursive path contributes
-    // no further values; the remaining arms supply its base case.
     let mut arms = Vec::new();
     for exit in paths.values {
         let Some(expr) = exit else {
             arms.push(Summary::Named("Nil".into()));
             continue;
         };
-        let name = method.child_by_field_name("name")?;
-        if expr.kind() == "call"
-            && expr.child_by_field_name("receiver").is_none()
-            && expr
-                .child_by_field_name("method")
-                .is_some_and(|m| doc.source(m) == doc.source(name))
-            && expr
-                .child_by_field_name("arguments")
-                .map_or(0, |a| a.named_child_count())
-                == method
-                    .child_by_field_name("params")
-                    .map_or(0, |p| p.named_child_count())
-        {
-            continue;
-        }
+        // Resolve assignments to a local before discarding the tree.
         let local = expr.kind() == "identifier"
             && paths.writes.iter().any(|n| {
                 n.start_byte() < expr.start_byte()
                     && n.child_by_field_name("lhs")
                         .is_some_and(|lhs| doc.source(lhs) == doc.source(expr))
             });
-        let summary = if local {
-            None
+        if local && expr.parent() == Some(body) {
+            summarize_local(doc, method, body, expr, &mut arms)?;
+        } else if local {
+            arms.push(Summary::Unknown);
         } else {
-            summarize_expr(doc, method, expr).or_else(|| returns::collect(doc, method, expr))
-        };
-        arms.push(summary.unwrap_or(Summary::Unknown));
+            let summary =
+                summarize_expr(doc, method, expr).or_else(|| returns::collect(doc, method, expr));
+            arms.push(summary.unwrap_or(Summary::Unknown));
+        }
+    }
+    if arms.len() > 8 {
+        return None;
     }
     let first = arms.first()?;
     if arms.iter().all(|arm| arm == first) {
-        return (*first != Summary::Unknown).then(|| arms.remove(0));
+        return (!matches!(first, Summary::Unknown | Summary::Recursion)).then(|| arms.remove(0));
     }
     Some(Summary::Alternatives(arms.into_boxed_slice()))
+}
+
+fn summarize_local(
+    doc: &Document,
+    method: Node,
+    body: Node,
+    expr: Node,
+    arms: &mut Vec<Summary>,
+) -> Option<()> {
+    let writes = doc.reaching_writes(body, doc.source(expr))?;
+    if writes.iter().all(Option::is_none) {
+        return None;
+    }
+    for write in writes {
+        let Some(id) = write else {
+            // A conditional write may leave an incoming argument unchanged,
+            // or leave a newly introduced variable nil.
+            arms.push(
+                summarize_expr(doc, method, expr).unwrap_or_else(|| Summary::Named("Nil".into())),
+            );
+            continue;
+        };
+        let assign = id.parent()?;
+        if assign
+            .children_by_field_name("lhs", &mut assign.walk())
+            .filter(Node::is_named)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        for rhs in flow::Flow::collect(doc, assign, 32)?.values {
+            arms.push(match rhs {
+                Some(n) => summarize_expr(doc, method, n).unwrap_or(Summary::Unknown),
+                None => Summary::Named("Nil".into()),
+            });
+        }
+    }
+    Some(())
 }
 
 // A common unannotated bang getter returns the non-nil value of another
@@ -354,6 +384,21 @@ fn checked_getter(doc: &Document, expr: Node) -> Option<Summary> {
 }
 
 fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+    // Resolve overloads against the complete index before treating a call
+    // as recursive. A same-name overload can have a different result.
+    if expr.kind() == "call"
+        && expr.child_by_field_name("receiver").is_none()
+        && doc.source(expr.child_by_field_name("method")?)
+            == doc.source(method.child_by_field_name("name")?)
+        && expr
+            .child_by_field_name("arguments")
+            .map_or(0, |a| a.named_child_count())
+            == method
+                .child_by_field_name("params")
+                .map_or(0, |p| p.named_child_count())
+    {
+        return Some(Summary::Recursion);
+    }
     match expr.kind() {
         "call"
             if method.child_by_field_name("class").is_none()

@@ -384,8 +384,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let name = self.doc.source(id);
-        let mut writes = vec![None];
-        self.follow(root, name, &mut writes, &mut vec![], &mut 128)?;
+        let writes = self.doc.reaching_writes(root, name)?;
         let mut result = unions::Results::default();
         for write in writes {
             let ty = match write {
@@ -405,10 +404,20 @@ impl<'a> Analysis<'a> {
         }
         result.finish()
     }
+}
+
+impl super::Document {
+    // Live queries and closed-file summaries must agree on which
+    // assignments can still reach a read after a branch.
+    pub(crate) fn reaching_writes<'a>(&self, root: Node<'a>, name: &str) -> Option<Writes<'a>> {
+        let mut writes = vec![None];
+        self.follow(root, name, &mut writes, &mut vec![], &mut 128)?;
+        Some(writes)
+    }
 
     // Follow only the requested local through a bounded statement tree.
     // An unconditional loop reaches its successor solely through breaks.
-    fn follow(
+    fn follow<'a>(
         &self,
         node: Node<'a>,
         name: &str,
@@ -433,7 +442,7 @@ impl<'a> Analysis<'a> {
             "assign" => {
                 if let Some(id) = node
                     .children_by_field_name("lhs", &mut node.walk())
-                    .find(|id| id.kind() == "identifier" && self.doc.source(*id) == name)
+                    .find(|id| id.kind() == "identifier" && self.source(*id) == name)
                 {
                     live.clear();
                     live.push(Some(id));
@@ -514,9 +523,41 @@ impl<'a> Analysis<'a> {
                 if node.child_by_field_name("receiver").is_none()
                     && node
                         .child_by_field_name("method")
-                        .is_some_and(|id| self.doc.source(id) == "raise") =>
+                        .is_some_and(|id| self.source(id) == "raise") =>
             {
                 live.clear()
+            }
+            "call" => {
+                // A yielding call can run its block zero or more times.
+                // Assignments to shadowing parameters stay inside the block.
+                if let Some(block) = node.child_by_field_name("block")
+                    && self.source(block).contains('=')
+                    && !block.child_by_field_name("params").is_some_and(|params| {
+                        params.named_children(&mut params.walk()).any(|p| {
+                            p.child_by_field_name("name")
+                                .is_some_and(|id| self.source(id) == name)
+                        })
+                    })
+                {
+                    let mut body = live.clone();
+                    let mut exits = Vec::new();
+                    self.follow(
+                        block.child_by_field_name("body")?,
+                        name,
+                        &mut body,
+                        &mut exits,
+                        budget,
+                    )?;
+                    merge(live, body);
+                    merge(live, exits);
+                }
+            }
+            "op_assign"
+                if node
+                    .child_by_field_name("lhs")
+                    .is_some_and(|id| self.source(id) == name) =>
+            {
+                return None;
             }
             "return" => live.clear(),
             "break" => merge(breaks, std::mem::take(live)),

@@ -85,6 +85,42 @@ fn callers_see_all_reachable_return_types_from_closed_files() {
 }
 
 #[test]
+fn closed_file_local_results_join_only_the_writes_that_can_reach_them() {
+    for (body, expected) in [
+        ("value = 1; value = :ok if a; value", "Int32 | Symbol"),
+        ("value = 1; value = missing if a; value", "Int32 | ?"),
+        ("value = 1 if a; value", "Int32?"),
+        ("value = a ? 1 : :ok; value", "Int32 | Symbol"),
+        (
+            "value = 1; if a; value = :ok; else; value = false; end; value",
+            "Bool | Symbol",
+        ),
+        ("value = 1; value = :ok if a; value = false; value", "Bool"),
+        ("a = 1 if a; a", "Bool | Int32"),
+        (
+            "value = 1; items.each { value = false }; value",
+            "Bool | Int32",
+        ),
+        (
+            "value = 1; items.each { |value| value = false }; value",
+            "Int32",
+        ),
+    ] {
+        returned(
+            &format!("def pick(a : Bool)\n{body}\nend"),
+            "pick(true)",
+            expected,
+        );
+    }
+}
+
+#[test]
+fn an_overload_with_the_same_arity_is_not_assumed_to_be_recursive() {
+    let source = "def pick(a : Bool); return 1 if a; pick(2); end\ndef pick(a : Int32); :ok; end";
+    returned(source, "pick(true)", "Int32 | ?");
+}
+
+#[test]
 fn returned_parameters_are_bound_at_the_call_site_even_in_alternatives() {
     let source = "def choose(a : Bool, left, right)\n  return left if a\n  right\nend";
     returned(source, "choose(true, :ok, 1)", "Int32 | Symbol");
