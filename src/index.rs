@@ -1,3 +1,4 @@
+mod begin;
 use crate::document::{Document, Span};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -330,6 +331,10 @@ impl Index {
                 .is_some_and(|n| n.kind() == "enum_def")
         };
         let (kind, field) = match node.kind() {
+            "macro_begin" => {
+                self.macro_begin(doc, node, owner);
+                return;
+            }
             "call" => {
                 self.accessors(doc, node, owner);
                 return;
