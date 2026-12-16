@@ -1,12 +1,12 @@
 # Uvite
 
-Crystal highlighting and navigation for VS Code. Uvite includes its own grammars and a WebAssembly worker. Highlighting and navigation work without an installed compiler or another Crystal extension.
+Crystal highlighting and navigation for VS Code. Uvite bundles the Crystal extension’s TextMate grammar and a WebAssembly worker. Highlighting and navigation work without an installed compiler or another Crystal extension.
 
 ## Highlighting
 
 Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
 
-TextMate handles signatures, generics, block parameters, named arguments, foreign functions, macros, regexes and interpolated literals. Some cases depend on parser context. In particular, division and regex literals can look alike, and three or more heredocs on one line or complex expressions between two heredocs can confuse the highlighter.
+Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Uvite supplies the ECR, Slang and Markdown wrappers.
 
 ## Macros and blocks
 

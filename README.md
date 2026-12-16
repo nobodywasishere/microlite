@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.7.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.7.1.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -16,7 +16,7 @@ uvite inspect src/main.cr:12:5
 
 ## Highlighting and formatting
 
-The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. The Crystal grammar covers declarations, block arguments, FFI, macros, literals and operators from the pinned [parser grammar](grammar/grammar.js). TextMate supplies syntax highlighting. Optional semantic tokens distinguish roles such as a parameter and a property in Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
+The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. Crystal syntax highlighting uses the unmodified TextMate grammar from [vscode-crystal-lang 0.10.0-alpha15](extension/THIRD_PARTY_NOTICES.md#crystal-textmate-grammar). Optional semantic tokens distinguish roles such as a parameter and a property in Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
 
 ## Build checks on save
 
@@ -60,6 +60,7 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 * The pinned [Crystal grammar](grammar/README.md) generates a C parser in Cargo's build directory. Each open file retains a tree. A text update becomes one UTF-8 edit and an incremental parse. Uvite rebuilds the changed file's index and discards closed files' trees.
 * Requests walk relative requires in the selected program, including `/*` and `/**`. Open documents override disk entries. Background discovery stops at 10,000 Crystal files. Results can be partial while indexing.
 * Definition, hover, documented completion, signature help, parameter hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Directly forwarded parameters can inherit a common type from same-file callers. Literal arguments and the presence of a block help select overloads. Uvite recognizes core getter, setter and property macros, including their predicate and bang variants. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
+* Conditions track assignments through short-circuit operators and narrow nullable locals on paths where they must be truthy. Type queries follow simple inherited generic restrictions, typed hash reads and `fetch` defaults or blocks. Uvite combines simple early returns with the final expression, including calls to overridden getters and fallback methods. Conflicting return types can leave a lookup unresolved.
 * Block parameters use the selected method's block restriction. Uvite can substitute simple generic arguments, unpack tuple pairs, follow small homogeneous collection literals and recognize the standard String and JSON builders.
 * Uvite follows namespace aliases, indexes macros as callable declarations and recognizes literal declarations in unconditional `{% begin %}` blocks. A local type macro can supply a name from its first literal argument. For a single unconditional `{{ yield }}` or `{{ block.body }}`, Uvite can follow wrappers and collect typed proc parameters and simple assignments before the splice. It preserves source locations in the macro definition. Conditional splices, generated member names and arbitrary compile-time expressions can remain unknown.
 * The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Interactive analysis runs without executing project code.
@@ -108,11 +109,12 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [ECR](tests/ecr.rs) | Coordinate drift, treating markup as code, stale renderer bindings and ambiguous template callers. |
 | [Call sites](tests/parameters.rs) | Wrong overload, parameter label, active argument, documentation, or placement around nested calls and incomplete argument lists. |
 | [Blocks](tests/blocks.rs), [macros](tests/macros.rs) and [unconditional declarations](tests/macro_begin.rs) | Wrong block parameter type, leaked locals, cycles in macro forwarding, generated type names and incorrect source positions. |
+| [Conditions](tests/conditions.rs), [collections](tests/collections.rs) and [returns](tests/returns.rs) | Short-circuit visibility, nullable locals, hash defaults, indexed reads, inherited return types and ambiguous branches. |
 | [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
 | [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode, unsaved edits and full standard library navigation. Set `UVITE` as above to enable the native comparisons. |
-| [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. TextMate tests check operator lists directly against the parser grammar and scan every bundled Crystal file for unclosed scopes. Install the optional test dependencies described in the test file. |
+| [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. TextMate tests check the upstream file digest, representative scopes and embedded languages, then scan every bundled Crystal file for changes in end-of-file scopes. Install the optional test dependencies described in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [Save checks](extension/test/checks.mjs) and [compiler process](extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
 | [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion ranges, unsaved edits and compiler errors that should appear and clear on save. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
