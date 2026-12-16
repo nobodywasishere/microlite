@@ -12,9 +12,19 @@ Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crys
 
 ## Macros and blocks
 
-Hover, Go to Definition and completion follow namespace aliases and typed block parameters. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source.
+Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source.
 
-Uvite reads macro definitions without running them. Arbitrary generated members, conditional expansions and untyped yields can remain unresolved. No special flags are required for this analysis.
+Uvite reads macro definitions without running them. Arbitrary generated members, conditional expansions and indirect yields can remain unresolved. No special flags are required for this analysis.
+
+## Live diagnostics and quick fixes
+
+While you edit Crystal or ECR, Uvite checks the current buffer for syntax errors, incomplete expressions, unclosed tags and duplicate names. In VS Code these appear in **Problems** after a short pause. Try typing `foo(1` and open **Quick Fix** to insert the missing delimiter. Uvite checks the proposed edit against the current buffer before offering it. Compiler diagnostics from saved files are tracked separately.
+
+## References and rename
+
+Use **Shift+F12** to find uses across workspace files, including embedded Crystal in ECR. Uvite resolves each occurrence against its declaration and prefers unsaved text. Results can be partial where types or macro expansions are unknown.
+
+After indexing, use **F2** on a local variable, parameter, method or constant. Renaming a method parameter preserves its external named-argument label. Uvite refuses edits when it detects ambiguous uses, unsafe overrides, conflicts, generated declarations or targets outside the workspace. Review the preview before applying a project-wide change. Dynamic references and generated code can escape static analysis.
 
 ## Formatting
 
@@ -111,6 +121,6 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 
 ## Scope
 
-This preview provides highlighting, formatting, compiler checks on save, definition, hover, completion, signature help, type and argument hints and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
+This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
-Type inference and overload selection are partial. Interactive analysis lacks general macro expansion, live diagnostics and rename. Other installed Crystal language servers can supply additional or duplicate results.
+Type inference and overload selection are partial. Interactive analysis lacks general macro expansion. Other installed Crystal language servers can supply additional or duplicate results.

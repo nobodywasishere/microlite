@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.9.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.10.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -13,6 +13,30 @@ uvite inspect src/main.cr:12:5
 ```
 
 `inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.uvite.json` or the source file's directory.
+
+## Coding agents
+
+Run `uvite --mcp [ROOT]` over stdio. The root defaults to the working directory. For example, use this configuration with a client that reads `mcpServers`.
+
+```json
+{
+  "mcpServers": {
+    "uvite": { "command": "uvite", "args": ["--mcp", "/absolute/path/to/project"] }
+  }
+}
+```
+
+The eight read-only tools are `definition`, `hover`, `completion`, `references`, `signature_help`, `symbols`, `inlay_hints` and `diagnostics`. Pass a project-relative `.cr` or `.ecr` path. Cursor tools also take a one-based line and UTF-16 column. Responses use zero-based LSP coordinates. Tools read saved files, reject symlink paths and never start a build.
+
+## Live diagnostics and quick fixes
+
+While you edit Crystal or ECR, Uvite checks the current buffer for syntax errors, incomplete expressions, unclosed tags and duplicate names. In VS Code these appear in **Problems** after a short pause. Try typing `foo(1` and open **Quick Fix** to insert the missing delimiter. Uvite checks the proposed edit against the current buffer before offering it. Compiler diagnostics from saved files are tracked separately.
+
+## References and rename
+
+Use **Shift+F12** to find uses across workspace files, including embedded Crystal in ECR. Uvite resolves each occurrence against its declaration and prefers unsaved text. Results can be partial where types or macro expansions are unknown.
+
+After indexing, use **F2** on a local variable, parameter, method or constant. Renaming a method parameter preserves its external named-argument label. Uvite refuses edits when it detects ambiguous uses, unsafe overrides, conflicts, generated declarations or targets outside the workspace. Review the preview before applying a project-wide change. Dynamic references and generated code can escape static analysis.
 
 ## Highlighting and formatting
 
@@ -59,7 +83,7 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 
 ## How it works
 
-* The pinned [Crystal grammar](grammar/README.md) generates a C parser in Cargo's build directory. Each open file retains a tree. A text update becomes one UTF-8 edit and an incremental parse. Uvite rebuilds the changed file's index and discards closed files' trees.
+* The pinned [Crystal grammar](grammar/README.md) generates a C parser in Cargo's build directory. Each open file retains a tree. A text update becomes one UTF-8 edit and an incremental parse. Uvite rebuilds the changed file's index and discards closed files' trees. It retains workspace source text for references and rename, reparsing candidate files one at a time. Up to 32 recent reference results of at most 64 KiB each are cached until a change. Rename rechecks the workspace.
 * Requests walk relative requires in the selected program, including `/*` and `/**`. Open documents override disk entries. Background discovery stops at 10,000 Crystal files. Results can be partial while indexing.
 * Definition, hover, documented completion, signature help, type and argument hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Parameters combine types from same-file callers, including forwarded arguments and defaults. Overload selection uses the types of literals and variables, generic restrictions, block presence and the assigned value of an indexed write. Uvite recognizes core getter, setter and property macros, including their predicate and bang variants. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
 * Type hints appear at unannotated method returns, method and block parameters, and the first binding of variables, fields and constants. Inference uses defaults, local expressions, indexed declarations and a bounded set of same-file calls. A standalone `: ?` means that Uvite could not infer a type. Call-site argument names remain a separate hint kind.
@@ -67,11 +91,11 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 * Enum predicates such as `status.not_found?` navigate to the matching member. An explicit implementation takes precedence. Numeric lookup follows Crystal's built-in integer and float inheritance. Argument types distinguish `n.round` from `n.round(2)`. For conversions and binary operators generated from literal loops, F12 selects the SDK table key or the original operator declaration.
 * Uvite combines reachable returns, fallthrough values, rescue arms and local writes across branches. A method that returns `1` on one path and `""` on another shows `: Int32 | String`, even with no callers. An unresolved path stays visible as `: Int32 | ?`. The standalone `?` is a display convention. A suffix like `Int32?` means that the value can be nil.
 * Truthiness, `nil?`, `is_a?`, `case` and early exits can narrow a union. Completion offers methods shared by the known members. Navigation retains distinct definitions and chained calls combine their results. Uvite limits overload matching to 64 argument combinations. Large methods, complex generic constraints and incomplete code can still produce partial results.
-* Mixed literals keep their type arguments. For example, `[1, "x"]` gives `Array(Int32 | String)`, while choosing between `[1]` and `["x"]` gives `Array(Int32) | Array(String)`. Block parameters use the selected method's restriction. Uvite can unpack tuple pairs, infer results from `next` and `break`, and follow the standard String and JSON builders.
+* Mixed literals keep their type arguments. For example, `[1, "x"]` gives `Array(Int32 | String)`, while choosing between `[1]` and `["x"]` gives `Array(Int32) | Array(String)`. Block parameters use the selected method's restriction or values passed to `yield`. Tuple elements retain separate types even if one is unknown. Uvite can unpack tuple pairs, infer results from `next` and `break`, and follow the standard String and JSON builders.
 * Uvite follows namespace aliases, indexes macros as callable declarations and recognizes literal declarations in unconditional `{% begin %}` blocks. A local type macro can supply a name from its first literal argument. For a single unconditional `{{ yield }}` or `{{ block.body }}`, Uvite can follow wrappers and collect typed proc parameters and simple assignments before the splice. It preserves source locations in the macro definition. Conditional splices, generated member names and arbitrary compile-time expressions can remain unknown.
 * The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Interactive analysis runs without executing project code.
 
-This is an early preview. General macro expansion, type inference and overload resolution remain partial. Live diagnostics, references and rename are still ahead.
+This is an early preview. General macro expansion, type inference and overload resolution remain partial.
 
 ## Build
 
@@ -122,8 +146,10 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Conditions](tests/conditions.rs), [collections](tests/collections.rs) and [returns](tests/returns.rs) | Short-circuit visibility, nullable locals, hash defaults, indexed reads, inherited return types and ambiguous branches. |
 | [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
+| [References](tests/references.rs) and [rename](tests/rename_safety.rs) | Shadowing, cross-file edits, changed overlays, conflicting declarations and unsafe overrides. |
+| [Live analysis](tests/diagnostics.rs) and [MCP](tests/mcp.rs) | Invalid edit ranges, incomplete documents, read-only tools and workspace boundaries. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
-| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode, unsaved edits and full standard library navigation. Set `UVITE` as above to enable the native comparisons. |
+| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, Unicode, unsaved edits and full standard library navigation. Set `UVITE` as above to enable the native comparisons. |
 | [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. TextMate tests check the upstream file digest, representative scopes and embedded languages, then scan every bundled Crystal file for changes in end-of-file scopes. Install the optional test dependencies described in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [Save checks](extension/test/checks.mjs) and [compiler process](extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
@@ -136,6 +162,8 @@ node tests/projects.mjs ../crystal ../ameba
 ```
 
 ## Measure
+
+The [comparison guide](bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
 
 `bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.
 
