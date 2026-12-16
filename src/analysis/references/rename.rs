@@ -73,6 +73,10 @@ impl Server {
                 .ok_or(AMBIGUOUS)?;
             if let Some(param) = node.parent()
                 && param.kind() == "param"
+                && param
+                    .parent()
+                    .and_then(|list| list.parent())
+                    .is_some_and(|n| matches!(n.kind(), "method_def" | "macro_def"))
                 && param.child_by_field_name("extern_name").is_none()
                 && let Some(new) = name
             {
