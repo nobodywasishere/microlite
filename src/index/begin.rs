@@ -1,4 +1,4 @@
-use super::{Document, Index, Node};
+use super::{Document, Index, Node, Summary};
 use tree_sitter::{Parser, Range};
 
 impl Index {
@@ -14,6 +14,12 @@ impl Index {
                 .is_none_or(|end| end < body.end_byte())
         {
             return;
+        }
+
+        if owner.is_empty() && doc.source(body).contains("@[::Primitive(:convert)]") {
+            let previous = self.last_doc;
+            self.primitive_conversions(doc, body);
+            self.last_doc = previous;
         }
 
         let mut parser = crate::parser();
@@ -64,6 +70,88 @@ impl Index {
         let requires = self.requires.len();
         self.visit(doc, tree.root_node(), owner);
         self.requires.truncate(requires);
+    }
+
+    // The SDK generates both conversion methods from the same literal key.
+    // Recognize just the two nested loops, without evaluating macro code.
+    fn primitive_conversions(&mut self, doc: &Document, body: Node) -> Option<()> {
+        let mut cursor = body.walk();
+        let mut parts = body.named_children(&mut cursor);
+        let numbers = parts.find_map(|n| {
+            if n.kind() != "macro_statement" {
+                return None;
+            }
+            let assign = n.named_child(0)?.named_child(0)?;
+            let rhs = assign.child_by_field_name("rhs")?;
+            (doc.source(assign.child_by_field_name("lhs")?) == "nums"
+                && rhs.kind() == "array"
+                && doc.source(rhs).starts_with("%w("))
+            .then_some(rhs)
+        })?;
+        let outer = parts.find(|n| n.kind() == "macro_for")?;
+        let methods = outer.child_by_field_name("body")?;
+        if !doc.source(outer).starts_with("{% for num in nums %}")
+            || !doc
+                .source(methods)
+                .trim_start()
+                .starts_with("struct {{num.id}}")
+        {
+            return None;
+        }
+        let inner = methods
+            .named_children(&mut methods.walk())
+            .find(|n| n.kind() == "macro_for")?;
+        let table = inner.child_by_field_name("cond")?;
+        let template = doc.source(inner.child_by_field_name("body")?);
+        if table.kind() != "named_tuple"
+            || table.named_child_count() > 24
+            || numbers.named_child_count() > 16
+            || numbers.byte_range().len() + table.byte_range().len() > 2048
+            || !doc.source(inner).starts_with("{% for name, type in ")
+            || !template
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .eq([
+                    "@[::Primitive(:convert)]",
+                    "@[Raises]",
+                    "def {{name.id}} : {{type}}",
+                    "end",
+                    "@[::Primitive(:unchecked_convert)]",
+                    "def {{name.id}}! : {{type}}",
+                    "end",
+                ])
+        {
+            return None;
+        }
+
+        let owners = numbers
+            .named_children(&mut numbers.walk())
+            .map(|n| doc.source(n))
+            .collect::<Vec<_>>();
+        for field in table.named_children(&mut table.walk()) {
+            let Some(key) = field.child_by_field_name("name") else {
+                continue;
+            };
+            let Some(ty) = field.named_child(1).filter(|n| n.kind() == "constant") else {
+                continue;
+            };
+            let ty = doc.source(ty);
+            if !doc.source(key).starts_with("to_") || !owners.contains(&ty) {
+                continue;
+            }
+            for suffix in ["", "!"] {
+                let name = format!("{}{suffix}", doc.source(key));
+                for owner in &owners {
+                    self.declare_as(doc, field, key, owner, 6, Some(&name));
+                    let method = self.declarations.last_mut()?;
+                    method.generated = true;
+                    method.signature = format!("def {name} : {ty}");
+                    method.ty = Some(Summary::Named(ty.into()));
+                }
+            }
+        }
+        Some(())
     }
 }
 
