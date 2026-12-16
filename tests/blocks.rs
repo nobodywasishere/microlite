@@ -497,3 +497,86 @@ end"#;
         );
     }
 }
+
+const FILTERED: &str = r#"module Shop
+  class Product
+    def listed? : Bool; true; end
+    def price : Int32; 5; end
+  end
+  module Query(T)
+    def convert(& : T -> U) : Array(U) forall U; end
+    def choose : Symbol; :none; end
+    def choose(limit : Int32, & : T ->) : Bool; false; end
+    def choose(& : T ->)
+      picked = [] of T
+      each { |item| picked << item if yield item }
+      picked
+    end
+  end
+  module Products
+    getter products = [] of Product
+
+    def listed
+      products.choose(&.listed?)
+    end
+
+    def filtered(items)
+      items.choose { |item| item.listed? }
+    end
+  end
+  class Store
+    include Products
+  end
+end
+class Array(T)
+  include Shop::Query(T)
+  def each(& : T ->); end
+end"#;
+
+#[test]
+fn block_only_calls_keep_the_yielded_element_type_across_closed_file_wrappers() {
+    for collection in ["store.listed", "store.filtered(store.products)"] {
+        let src = format!(
+            "def preview(store : Shop::Store)\n {collection}.each do |product|\n  product.pr¦ice\n end\nend"
+        );
+        let target = query_with(FILTERED, "definition", &src);
+        assert_eq!(target[0]["uri"], "file:///lib.cr", "{src}: {target}");
+        assert_eq!(target[0]["range"]["start"], json!({"line":3,"character":8}));
+        let hover = query_with(
+            FILTERED,
+            "hover",
+            &src.replace("product.pr¦ice", "pro¦duct"),
+        );
+        assert_eq!(
+            hover["contents"]["value"], "product : Shop::Product",
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn closed_file_block_calls_do_not_borrow_other_overloads_or_ignore_break() {
+    for (expression, expected) in [
+        ("products.choose", Some("result : Symbol")),
+        (
+            "products.choose { |item| item.listed? }",
+            Some("result : Array(Shop::Product)"),
+        ),
+        (
+            "@products.choose(&.listed?)",
+            Some("result : Array(Shop::Product)"),
+        ),
+        ("products.choose(3, &.listed?)", None),
+        ("products.choose(limit: 1, &.listed?)", None),
+        ("products.choose { break 1 }", None),
+        ("products.convert(&.price)", None),
+    ] {
+        let lib = FILTERED.replace("products.choose(&.listed?)", expression);
+        let value = query_with(&lib, "hover", "result = Shop::Store.new.listed\nres¦ult");
+        assert_eq!(
+            value["contents"]["value"].as_str(),
+            expected,
+            "{expression}: {value}"
+        );
+    }
+}

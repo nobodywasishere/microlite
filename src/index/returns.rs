@@ -16,6 +16,7 @@ pub enum Source {
         member: String,
         name: String,
         guarded: bool,
+        block: bool,
     },
     Index {
         member: String,
@@ -181,6 +182,28 @@ fn collect_expr(
     Some(())
 }
 
+// Keep the call shape for a projection taking no value arguments. The
+// member's own return summary can resolve a block-independent result even
+// without the caller's tree. A break could instead supply that result.
+pub(super) fn projection_block(doc: &Document, expr: Node) -> Option<bool> {
+    let block = expr.child_by_field_name("block");
+    if let Some(node) = block
+        && doc.source(node).contains("break")
+        && !super::flow::Flow::collect(doc, node, 32)?.breaks.is_empty()
+    {
+        return None;
+    }
+    if let Some(args) = expr.child_by_field_name("arguments") {
+        let mut cursor = args.walk();
+        let mut values = args.named_children(&mut cursor).filter(|n| !n.is_extra());
+        if let Some(arg) = values.next() {
+            return (block.is_none() && arg.kind() == "block_argument" && values.next().is_none())
+                .then_some(true);
+        }
+    }
+    Some(block.is_some())
+}
+
 fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
     let member = |id: Node| {
         if !matches!(id.kind(), "identifier" | "instance_var") {
@@ -221,10 +244,8 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
                 optional: true,
             }
         }
-        "call"
-            if expr.child_by_field_name("arguments").is_none()
-                && expr.child_by_field_name("block").is_none() =>
-        {
+        "call" => {
+            let block = projection_block(doc, expr)?;
             let accessor = expr
                 .child_by_field_name("method")
                 .filter(|n| n.kind() == "identifier")?;
@@ -234,6 +255,7 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
                 member: member(recv)?,
                 name: doc.source(accessor).into(),
                 guarded,
+                block,
             }
         }
         _ => Source::Literal(literal_type(doc, expr)?),

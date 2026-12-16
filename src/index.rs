@@ -40,6 +40,7 @@ pub enum Summary {
     Projection {
         source: Box<Summary>,
         name: String,
+        block: bool,
     },
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
@@ -559,13 +560,7 @@ fn projection<'a>(
     expr: Node<'a>,
     source: impl FnOnce(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
-    if expr.child_by_field_name("block").is_some()
-        || expr
-            .child_by_field_name("arguments")
-            .is_some_and(|a| a.named_child_count() != 0)
-    {
-        return None;
-    }
+    let block = returns::projection_block(doc, expr)?;
     let receiver = expr.child_by_field_name("receiver")?;
     let method = expr
         .child_by_field_name("method")
@@ -575,12 +570,13 @@ fn projection<'a>(
         return Some(Summary::ClassCall {
             owner: doc.source(receiver).into(),
             name,
-            block: false,
+            block,
         });
     }
     Some(Summary::Projection {
         source: Box::new(source(receiver)?),
         name,
+        block,
     })
 }
 

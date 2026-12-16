@@ -307,7 +307,7 @@ end"#;
         ("from_alias", "Int32"),
         ("choose", "Int32 | ?"),
         ("with_arg", "?"),
-        ("with_block", "?"),
+        ("with_block", "Bool"),
         ("shadow(something)", "?"),
         ("changed", "?"),
         ("ambiguous", "?"),
