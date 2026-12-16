@@ -1,0 +1,31 @@
+name: Native Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: tree-sitter/setup-action/cli@v1
+        with:
+          tree-sitter-ref: v0.27.2
+      - name: Run the native suite including stdio LSP and MCP
+        run: cargo +stable test --locked --all-targets --target x86_64-pc-windows-msvc
+      - name: Build the release executable
+        run: cargo +stable build --locked --release --target x86_64-pc-windows-msvc
+      - name: Run the release executable
+        run: .\target\x86_64-pc-windows-msvc\release\uvite.exe --help
