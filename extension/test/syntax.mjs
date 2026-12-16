@@ -423,6 +423,57 @@ test("macro evaluation, generated identifiers and location pragmas stay in their
   check(15, ":🧊", "constant.other.symbol.crystal");
 });
 
+test("symbol arguments keep their preceding keyword or function scope", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "  delegate :size, to: @items", "case action", "when :save", "  return :ok",
+    "else", "  yield :other", "end", "type : String = value", "send(type: :sample)"
+  ]);
+  check(0, "delegate", "support.function.crystal");
+  check(0, ":size", "constant.other.symbol.crystal");
+  check(0, "to", "variable.parameter.crystal");
+  check(2, "when", "keyword.control.crystal");
+  check(3, "return", "keyword.control.crystal");
+  check(5, "yield", "keyword.control.crystal");
+  check(7, "type", "variable.other.readwrite.crystal");
+  check(8, "type", "variable.parameter.crystal");
+});
+
+test("generated instance and class variables preserve their macro boundaries", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "@{{field.id}}.clear", "@@{{key.id}} = 1", "other.@\\{{field.id}}"
+  ]);
+  check(0, "@", "variable.other.instance.crystal");
+  check(0, "field", "meta.macro.expression.crystal");
+  check(0, "clear", "entity.name.function.call.crystal");
+  check(1, "@@", "variable.other.class.crystal");
+  check(1, "key", "meta.macro.expression.crystal");
+  check(2, "@", "variable.other.instance.crystal");
+  check(2, "\\{{", "constant.character.escape.macro.crystal");
+});
+
+test("paired heredoc bodies close in order even with duplicate tags and embedded source", options, async () => {
+  const check = await tokenize("source.crystal", [
+    'compare <<-TEXT, "filter", <<-TEXT', "  first", "  TEXT",
+    '  return "unfinished #{value}', "  TEXT", "return true",
+    "compare(<<-ONE.lines, <<-'TWO')", "  #{first}", "  ONE",
+    "  #{literal} \\n", "  TWO", "class Example", "end",
+    'read(<<-DOC, "<<-not_a_tag")', "  plain", "  DOC", "return false"
+  ]);
+  check(0, "filter", "string.quoted.double.crystal");
+  check(1, "first", "string.unquoted.heredoc.crystal");
+  check(2, "TEXT", "entity.name.tag.heredoc.crystal");
+  check(3, "return", "string.unquoted.heredoc.crystal");
+  check(3, "value", "meta.interpolation.crystal");
+  check(4, "TEXT", "entity.name.tag.heredoc.crystal");
+  check(5, "return", "keyword.control.crystal");
+  check(7, "first", "meta.interpolation.crystal");
+  check(9, "literal", "string.unquoted.heredoc.raw.crystal");
+  check(9, "literal", "meta.interpolation.crystal", false);
+  check(9, "\\n", "constant.character.escape.crystal", false);
+  check(11, "Example", "entity.name.type.crystal");
+  check(16, "return", "keyword.control.crystal");
+});
+
 test("every bundled Crystal file returns to the top-level grammar scope", options, async t => {
   const grammar = await registry.loadGrammar("source.crystal");
   const sdk = new URL("stdlib/", root);

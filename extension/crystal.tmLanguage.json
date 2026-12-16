@@ -96,7 +96,7 @@
         }
       ]
     },
-    "literals": {
+    "heredoc": {
       "patterns": [
         {
           "name": "meta.heredoc.crystal",
@@ -122,7 +122,37 @@
           },
           "endCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } },
           "patterns": [{ "include": "#quoted" }]
+        }
+      ]
+    },
+    "literals": {
+      "patterns": [
+        {
+          "comment": "A pair of heredocs closes in source order. Nest the first heredoc inside a rule waiting for the second tag.",
+          "name": "meta.heredoc.crystal",
+          "begin": "(?<![\\w)\\]])(?=<<-(?:'[^\\n']+'|[\\w\\x{A0}-\\x{10FFFF}]+)(?:\\.\\w+)?[ \\t]*,[ \\t]*(?:\"(?:\\\\.|[^\"\\\\])*\"[ \\t]*,[ \\t]*)?<<-'([^\\n']+)')",
+          "end": "^[ \\t]*(\\1)\\r?$",
+          "endCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } },
+          "patterns": [
+            { "include": "#heredoc" },
+            { "name": "string.unquoted.heredoc.raw.crystal", "match": "^.+$" }
+          ]
         },
+        {
+          "name": "meta.heredoc.crystal",
+          "begin": "(?<![\\w)\\]])(?=<<-(?:'[^\\n']+'|[\\w\\x{A0}-\\x{10FFFF}]+)(?:\\.\\w+)?[ \\t]*,[ \\t]*(?:\"(?:\\\\.|[^\"\\\\])*\"[ \\t]*,[ \\t]*)?<<-([\\w\\x{A0}-\\x{10FFFF}]+))",
+          "end": "^[ \\t]*(\\1)\\r?$",
+          "endCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } },
+          "patterns": [
+            { "include": "#heredoc" },
+            {
+              "name": "string.unquoted.heredoc.crystal",
+              "match": "^.+$",
+              "captures": { "0": { "patterns": [{ "include": "#quoted" }] } }
+            }
+          ]
+        },
+        { "include": "#heredoc" },
         {
           "name": "string.quoted.double.crystal",
           "begin": "\"",
@@ -222,7 +252,7 @@
         },
         {
           "name": "variable.other.readwrite.crystal",
-          "match": "(?:^|(?<=[(,;{]))[ \\t]*\\K[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?=[ \\t]+:(?!:))"
+          "match": "(?:^|(?<=[(,;{]))[ \\t]*\\K[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?=[ \\t]+:\\s)"
         }
       ]
     },
@@ -349,11 +379,11 @@
         },
         {
           "name": "variable.other.class.crystal",
-          "match": "@@[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+          "match": "@@(?:[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*|(?=\\\\?\\{\\{))"
         },
         {
           "name": "variable.other.instance.crystal",
-          "match": "@[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+          "match": "@(?:[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*|(?=\\\\?\\{\\{))"
         },
         {
           "name": "variable.other.global.crystal",
