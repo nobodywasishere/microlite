@@ -351,6 +351,16 @@ impl Context<'_> {
         Some(ordered)
     }
 
+    pub(super) fn defines_class_method(&self, owner: &str, name: &str) -> bool {
+        let owner = base(owner);
+        self.files_for(owner).any(|(_, uri, index)| {
+            index.methods.get(owner).into_iter().flatten().any(|&id| {
+                let d = &index.declarations[id];
+                d.kind == 6 && d.class_method && d.name == name && self.visible(uri, d)
+            })
+        })
+    }
+
     fn members(&self, ty: &str, name: &str, args: &[Value]) -> Option<Value> {
         let class = ty.ends_with(".class");
         let path = base(ty);

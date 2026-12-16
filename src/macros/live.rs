@@ -157,13 +157,18 @@ impl Site {
                 owner = ctx.type_name(doc.source(receiver))?;
             }
             ctx.hierarchy(&owner)?
-        } else if ctx.owner.is_empty()
-            || call.child(0).is_some_and(|c| c.kind() == "::")
-            || candidates.iter().all(|c| c.owner.is_empty())
-        {
+        } else if ctx.owner.is_empty() || call.child(0).is_some_and(|c| c.kind() == "::") {
             vec![String::new()]
         } else {
             let mut scopes = ctx.hierarchy(ctx.owner)?;
+            // Crystal's implicit module lookup tries Object before the
+            // top level. Object is not a superclass of the module.
+            if candidates.iter().any(|c| c.owner == "Object")
+                && ctx.reflect(&Value::Type(owner.clone()), "module?", &[])
+                    == Some(Value::Bool(true))
+            {
+                scopes.push("Object".into());
+            }
             scopes.push(String::new());
             scopes
         };
@@ -199,7 +204,14 @@ impl Site {
                     }
                     hooks.push_str(&text);
                     hooks.push('\n');
+                } else if self.hook.is_none() && crate::parameters::accepts_call(&doc, call, d) {
+                    // This macro matched but could not be evaluated. Trying
+                    // another scope would invent a different expansion.
+                    return None;
                 }
+            }
+            if self.hook.is_none() && ctx.defines_class_method(&scope, name) {
+                return None;
             }
         }
         (!hooks.is_empty()).then_some(hooks)
