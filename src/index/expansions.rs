@@ -1,0 +1,236 @@
+//! Import declarations emitted by a host compiler. The generated text is
+//! transient. All editor locations point into the original document.
+use super::{Declaration, Document, Index, ParameterKind};
+use tree_sitter::{Node, Parser};
+
+fn invocation(doc: &Document, line: usize, column: usize) -> Option<Node<'_>> {
+    // Crystal counts code points, tree-sitter bytes, and LSP UTF-16 units.
+    let start = *doc.line_starts().get(line.checked_sub(1)?)?;
+    let text = doc.text[start..].split(['\r', '\n']).next()?;
+    let (offset, ch) = text.char_indices().nth(column.checked_sub(1)?)?;
+    let at = start + offset;
+    if ch.is_whitespace() || !doc.in_code(at) {
+        return None;
+    }
+    let token = doc
+        .tree
+        .root_node()
+        .descendant_for_byte_range(at, at + ch.len_utf8())?;
+    (!token.is_error() && !crate::analysis::in_text(token)).then_some(token)
+}
+
+impl Declaration {
+    fn same_signature(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.name == other.name
+            && self.owner == other.owner
+            && self.class_method == other.class_method
+            && self.accepts_block() == other.accepts_block()
+            && self.parameters.len() == other.parameters.len()
+            && self.parameters.iter().zip(&other.parameters).all(|(a, b)| {
+                // A setter's synthetic 'value' and the compiler's '@field'
+                // are the same positional argument. Named-only labels matter.
+                a.kind == b.kind
+                    && a.ty == b.ty
+                    && a.required == b.required
+                    && (a.kind != ParameterKind::Named || a.name == b.name)
+            })
+    }
+}
+
+impl Index {
+    fn contains_expansion(&self, d: &Declaration) -> bool {
+        let ids = if d.callable() {
+            self.methods.get(&d.owner)
+        } else if d.kind == 8 {
+            self.fields.get(&d.owner)
+        } else if d.kind == 13 {
+            // Class variables are kept only in the source-order list.
+            return self.declarations.iter().any(|old| old.same_signature(d));
+        } else {
+            self.constants.get(&d.qualified())
+        };
+        ids.is_some_and(|ids| {
+            ids.iter().any(|&i| {
+                let old = &self.declarations[i];
+                // A type shell can spell the same qualified path as either
+                // "class A::B" at top level or "class B" inside A.
+                (d.is_type() && old.is_type()) || old.same_signature(d)
+            })
+        })
+    }
+
+    pub(crate) fn add_expansion(
+        &mut self,
+        doc: &Document,
+        parser: &mut Parser,
+        line: usize,
+        column: usize,
+        owner: &str,
+        source: &str,
+    ) -> bool {
+        let Some(anchor) = invocation(doc, line, column) else {
+            return false;
+        };
+        let fragment = Document::new(parser, source.to_owned(), 0);
+        let root = fragment.tree.root_node();
+        if root.has_error() || !fragment.recovered_dots.is_empty() {
+            return false;
+        }
+        // Visit in isolation so imports, render sites and :ditto: history
+        // cannot escape. Merge children even when their type already exists.
+        let mut generated = Self::default();
+        generated.visit(&fragment, root, owner.trim_start_matches("::"));
+        let before = self.declarations.len();
+        for mut d in generated.declarations {
+            if self.contains_expansion(&d) {
+                continue;
+            }
+            d.generated = true;
+            d.descendants = 0;
+            d.range = doc.span(anchor);
+            d.selection = doc.span(anchor);
+            if let Some(scope) = &mut d.macro_scope {
+                for local in &mut scope.locals {
+                    local.span = doc.span(anchor);
+                }
+            }
+            self.push(d);
+        }
+        self.declarations.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::Summary;
+    use serde_json::json;
+
+    #[test]
+    fn declarations_keep_their_owner_but_point_to_the_real_utf16_invocation() {
+        let mut parser = crate::parser();
+        let doc = Document::new(
+            &mut parser,
+            "module Shop\r\n  \"💎\"; build :item\r\nend".into(),
+            0,
+        );
+        let mut index = Index::collect(&doc);
+        let start = index.declarations.len();
+        let symbols = index.symbols();
+        let fragment = r#"class Item
+  @number : Int32
+  CODE = "item"
+  def number : Int32; @number; end
+  def self.create(n : Int32) : Item; new; end
+end"#;
+        assert!(index.add_expansion(&doc, &mut parser, 2, 8, "::Shop", fragment));
+        let methods = &index.methods["Shop::Item"];
+        assert_eq!(methods.len(), 2);
+        let create = &index.declarations[methods[1]];
+        assert!(create.class_method);
+        assert_eq!(create.name, "create");
+        assert_eq!(create.parameters[0].ty.as_deref(), Some("Int32"));
+        assert_eq!(create.ty, Some(Summary::Named("Item".into())));
+        assert_eq!(index.constants["Shop::Item"].len(), 1);
+        assert_eq!(index.constants["Shop::Item::CODE"].len(), 1);
+        let field = &index.declarations[index.fields["Shop::Item"][0]];
+        assert_eq!(field.name, "@number");
+        assert!(field.field_restriction);
+        for d in &index.declarations[start..] {
+            assert!(d.generated);
+            let span = json!({"start":{"line":1,"character":8},"end":{"line":1,"character":13}});
+            assert_eq!(d.selection.json(), span, "{}", d.signature);
+            assert_eq!(d.range.json(), span, "{}", d.signature);
+        }
+        assert_eq!(index.symbols(), symbols);
+        assert!(!index.add_expansion(&doc, &mut parser, 2, 8, "Shop", fragment));
+    }
+
+    #[test]
+    fn skip_existing_accessors_methods_and_type_shells_but_keep_overloads() {
+        let mut parser = crate::parser();
+        let doc = Document::new(
+            &mut parser,
+            r#"class Shop::Item
+  property title : String
+  def price(currency : String); end
+  generate
+end"#
+                .into(),
+            0,
+        );
+        let mut index = Index::collect(&doc);
+        let old_count = index.declarations.len();
+        let mut add = |owner, source| index.add_expansion(&doc, &mut parser, 4, 3, owner, source);
+        assert!(!add("Shop::Item", "def title; @title; end"));
+        assert!(!add("Shop::Item", "def title=(@title : String); end"));
+        assert!(!add(
+            "Shop::Item",
+            "def price(currency : String) : Float64; 1.0; end"
+        ));
+        assert!(!add("Shop", "class Item; end"));
+        assert!(add(
+            "Shop",
+            "class Item; def price(currency : Symbol); end; end"
+        ));
+        assert!(add("Shop::Item", "def self.price(currency : Symbol); end"));
+        assert!(add("Shop::Item", "def price(currency : Symbol, &); end"));
+        assert!(add("Shop::Item", "def price(*, unit : Symbol); end"));
+        assert!(add("Shop::Item", "def price(*, market : Symbol); end"));
+        assert_eq!(index.constants["Shop::Item"].len(), 1);
+        assert_eq!(index.fields["Shop::Item"].len(), 1);
+        assert_eq!(index.declarations.len(), old_count + 5);
+        let original = &index.declarations[index.methods["Shop::Item"][2]];
+        assert!(!original.generated);
+        assert_eq!(original.selection.json()["start"]["line"], 2);
+    }
+
+    #[test]
+    fn generated_declarations_cannot_change_project_inputs_or_documentation_history() {
+        let mut parser = crate::parser();
+        let doc = Document::new(
+            &mut parser,
+            "require \"./real\"\n# Documented\ndef existing; end\nemit\n".into(),
+            0,
+        );
+        let mut index = Index::collect(&doc);
+        let previous = index.last_doc;
+        let source =
+            "require \"./other\"\n# :ditto:\ndef nested; ECR.render(\"generated.ecr\"); end";
+        assert!(index.add_expansion(&doc, &mut parser, 4, 1, "", source));
+        assert_eq!(index.last_doc, previous);
+        assert_eq!(index.requires, ["./real"]);
+        assert!(index.templates.is_empty());
+        assert!(index.declarations.last().unwrap().documentation.is_none());
+    }
+
+    #[test]
+    fn reject_invalid_positions_and_incomplete_output_without_partial_insertion() {
+        let mut parser = crate::parser();
+        let doc = Document::new(&mut parser, " emit\n# ignored\n".into(), 0);
+        let mut index = Index::collect(&doc);
+        for (line, column) in [
+            (0, 1),
+            (1, 0),
+            (1, 1),
+            (1, 6),
+            (2, 3),
+            (3, 1),
+            (4, 1),
+            (1, usize::MAX),
+        ] {
+            assert!(!index.add_expansion(&doc, &mut parser, line, column, "", "def bad; end"));
+        }
+        assert!(!index.add_expansion(
+            &doc,
+            &mut parser,
+            1,
+            2,
+            "",
+            "def first; end\ndef incomplete("
+        ));
+        assert!(index.declarations.is_empty());
+        assert!(index.methods.is_empty());
+    }
+}

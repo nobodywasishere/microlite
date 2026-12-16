@@ -1,5 +1,6 @@
 mod begin;
 mod enums;
+mod expansions;
 pub(crate) mod flow;
 mod loops;
 pub(crate) mod macros;
@@ -977,6 +978,27 @@ impl Index {
         }
     }
 
+    fn push(&mut self, declaration: Declaration) {
+        let pos = self.declarations.len();
+        if declaration.is_type() || matches!(declaration.kind, 14 | 22) {
+            self.constants
+                .entry(declaration.qualified())
+                .or_default()
+                .push(pos);
+        } else if declaration.kind == 8 {
+            self.fields
+                .entry(declaration.owner.clone())
+                .or_default()
+                .push(pos);
+        } else if declaration.callable() {
+            self.methods
+                .entry(declaration.owner.clone())
+                .or_default()
+                .push(pos);
+        }
+        self.declarations.push(declaration);
+    }
+
     fn declare(&mut self, doc: &Document, node: Node, id: Node, owner: &str, kind: u8) {
         self.declare_as(doc, node, id, owner, kind, None);
     }
@@ -1117,23 +1139,7 @@ impl Index {
         };
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
-        if declaration.is_type() || matches!(kind, 14 | 22) {
-            self.constants
-                .entry(declaration.qualified())
-                .or_default()
-                .push(pos);
-        } else if kind == 8 {
-            self.fields
-                .entry(declaration.owner.clone())
-                .or_default()
-                .push(pos);
-        } else if kind == 6 || is_macro {
-            self.methods
-                .entry(declaration.owner.clone())
-                .or_default()
-                .push(pos);
-        }
-        self.declarations.push(declaration);
+        self.push(declaration);
         if kind == 6
             && class.is_none()
             && let Some(params) = node.child_by_field_name("params")
