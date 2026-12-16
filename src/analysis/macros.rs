@@ -181,11 +181,13 @@ impl<'a> Analysis<'a> {
             owners: None,
             files: &self.files,
             owner,
-            flags: self
+            target: self
                 .files
                 .iter()
                 .find(|(uri, _)| *uri == self.uri)
-                .map_or(&[], |(_, index)| index.macro_flags.as_slice()),
+                .map_or(&crate::project::DEFAULT_TARGET, |(_, index)| {
+                    &index.macro_target
+                }),
             uri: self.uri,
             before,
         };

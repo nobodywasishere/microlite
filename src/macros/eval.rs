@@ -252,11 +252,9 @@ impl Eval<'_> {
         let Some(recv) = receiver else {
             // No commands, reads or process environment in editor queries.
             return match (name, args.as_slice()) {
-                ("flag?", [Str(key) | Symbol(key)]) => Some(Bool(
-                    self.ctx
-                        .flags
-                        .iter()
-                        .any(|flag| flag.split('=').next() == Some(key.as_str())),
+                ("flag?", [Str(key) | Symbol(key)]) => Some(Bool(self.ctx.target.flag(key))),
+                ("compare_versions", [Str(first), Str(second)]) => Some(Int(
+                    super::version(first)?.cmp_precedence(&super::version(second)?) as i64,
                 )),
                 ("parse_type", [Str(ty)]) => {
                     let doc = Document::new(&mut crate::parser(), format!("value : {ty}"), 0);

@@ -16,7 +16,7 @@ use tree_sitter::Node;
 pub struct Index {
     pub(crate) sites: Vec<crate::macros::Site>,
     site_bytes: usize,
-    pub(crate) macro_flags: Vec<String>,
+    pub(crate) macro_target: crate::project::Target,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
     pub(crate) project_requires: BTreeMap<String, Vec<String>>,

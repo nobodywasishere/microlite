@@ -14,7 +14,7 @@ pub(crate) struct Context<'a> {
     pub(super) owners: Option<&'a reflect::Owners>,
     pub files: &'a [(&'a str, &'a Index)],
     pub owner: &'a str,
-    pub flags: &'a [String],
+    pub target: &'a crate::project::Target,
     pub uri: &'a str,
     pub before: usize,
 }
@@ -23,6 +23,65 @@ use std::collections::BTreeMap;
 const MAX_SOURCE: usize = 64 * 1024;
 const MAX_ITEMS: usize = 512;
 const DEPTH: usize = 32;
+
+// Crystal parses SemanticVersion components as signed 32-bit integers.
+// Build metadata never affects compare_versions.
+pub(crate) fn version(raw: &str) -> Option<semver::Version> {
+    let version = semver::Version::parse(raw).ok()?;
+    [version.major, version.minor, version.patch]
+        .iter()
+        .all(|&v| v <= i32::MAX as u64)
+        .then_some(version)
+}
+
+// Require resolution happens before we have a declaration graph. Only allow
+// a literal version comparison here, with no dependency on any project code.
+pub(crate) fn version_guard(
+    target: &crate::project::Target,
+    doc: &Document,
+    node: Node,
+) -> Option<bool> {
+    let call = node.child_by_field_name("receiver")?;
+    if call.kind() != "call"
+        || call.child_by_field_name("receiver").is_some()
+        || doc.source(call.child_by_field_name("method")?) != "compare_versions"
+        || !matches!(
+            doc.source(node.child_by_field_name("method")?),
+            "<" | ">" | "==" | "!=" | "<=" | ">="
+        )
+        || node
+            .child_by_field_name("arguments")?
+            .named_child(0)?
+            .kind()
+            != "integer"
+        || node.byte_range().len() > MAX_SOURCE
+    {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    if !args
+        .named_children(&mut args.walk())
+        .all(|a| match a.kind() {
+            "constant" => matches!(doc.source(a), "::Crystal::VERSION" | "Crystal::VERSION"),
+            "string" => !doc.source(a).contains("#{"),
+            _ => false,
+        })
+    {
+        return None;
+    }
+    let ctx = Context {
+        owners: None,
+        files: &[],
+        owner: "",
+        uri: "",
+        target,
+        before: 0,
+    };
+    match Eval::new(&ctx, doc, node).eval(doc, node, DEPTH)? {
+        Value::Bool(b) => Some(b),
+        _ => None,
+    }
+}
 
 pub(crate) fn expand(
     ctx: &Context<'_>,
@@ -326,7 +385,10 @@ mod tests {
             owners: None,
             files: &[],
             owner: "Box",
-            flags: &["preview=on".into()],
+            target: &crate::project::Target {
+                flags: vec!["preview=on".into()],
+                ..Default::default()
+            },
             uri: "main.cr",
             before: 0,
         };

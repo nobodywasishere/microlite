@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 percent-encoding = "2"
 regex = { version = "1", default-features = false }
+semver = "1.0.28"
 serde_json = "1"
 tree-sitter = "0.23.2"
 tree-sitter-language = "0.1.7"

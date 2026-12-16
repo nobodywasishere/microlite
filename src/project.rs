@@ -10,6 +10,30 @@ impl Index {
     }
 }
 
+// These are analysis inputs. Crystal derives its own platform and version
+// when the optional build check runs.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub flags: Vec<String>,
+    pub crystal_version: Option<Box<str>>,
+}
+
+pub(crate) static DEFAULT_TARGET: Target = Target {
+    flags: Vec::new(),
+    crystal_version: None,
+};
+
+impl Target {
+    pub(crate) fn version(&self) -> &str {
+        // Default language level follows the bundled SDK.
+        self.crystal_version.as_deref().unwrap_or("1.22.3")
+    }
+
+    pub(crate) fn flag(&self, key: &str) -> bool {
+        self.flags.iter().any(|f| f.split('=').next() == Some(key))
+    }
+}
+
 #[derive(Default)]
 pub struct Project {
     pub root: String,
@@ -17,7 +41,7 @@ pub struct Project {
     pub libc_target: Option<String>,
     // Only explicit project flags count. The editor's host need not be the
     // compilation target, so platform flags such as unix must be configured.
-    pub(crate) flags: Vec<String>,
+    pub(crate) target: Target,
 }
 
 impl Project {
@@ -57,7 +81,13 @@ impl Project {
                 root,
                 entries,
                 libc_target: libc_target(params, &flags),
-                flags,
+                target: Target {
+                    flags,
+                    crystal_version: option("crystalVersion")
+                        .as_str()
+                        .filter(|v| crate::macros::version(v).is_some())
+                        .map(Into::into),
+                },
             });
         }
         // A nested workspace folder owns its own targets.
@@ -72,19 +102,21 @@ impl Project {
     pub fn collect_for(projects: &[Self], uri: &str, doc: &Document) -> Index {
         let mut index = Self::collect(projects, doc);
         if let Some(project) = Self::find(projects, uri) {
-            index.macro_flags.clone_from(&project.flags);
+            index.macro_target.clone_from(&project.target);
         }
         index
     }
 
     pub fn collect(projects: &[Self], doc: &Document) -> Index {
         let mut index = Index::collect(doc);
-        if !doc.text.contains("flag?(") || !doc.text.contains("require") {
+        if !doc.text.contains("require")
+            || !(doc.text.contains("flag?(") || doc.text.contains("compare_versions"))
+        {
             return index;
         }
         // An SDK source can be shared by workspaces with different flags.
         // Keep one set of declarations and only store differing import lists.
-        for project in projects.iter().filter(|p| !p.flags.is_empty()) {
+        for project in projects.iter().filter(|p| p.target != DEFAULT_TARGET) {
             let mut paths = index.requires.clone();
             project.add_imports(doc, &mut paths);
             index.project_requires.insert(project.root.clone(), paths);
@@ -173,7 +205,9 @@ impl Project {
         let depth = depth.checked_sub(1)?;
         let child = |i| self.condition(doc, node.named_child(i)?, depth);
         match (node.kind(), node.named_child_count()) {
-            ("call", _) => self.flag(doc.source(node)),
+            ("call", _) => self
+                .flag(doc.source(node))
+                .or_else(|| crate::macros::version_guard(&self.target, doc, node)),
             ("expressions", 1) => child(0),
             ("not", 2) => Some(!child(1)?),
             ("and", 3) => Some(child(0)? & child(2)?),
@@ -203,11 +237,7 @@ impl Project {
             return None;
         }
         // Crystal treats a configured name=value flag as truthy for flag?(:name).
-        let set = self
-            .flags
-            .iter()
-            .any(|f| f == flag || f.split_once('=').is_some_and(|(key, _)| key == flag));
-        Some(set)
+        Some(self.target.flag(flag))
     }
 }
 

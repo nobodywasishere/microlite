@@ -10,13 +10,14 @@ const absolute = path => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
 async function projectSettings(root, strict = false) {
   const file = Uri.joinPath(root, ".uvite.json");
   try {
-    const { entrypoint, flags, stdlibPath } = JSON.parse(await read(file));
+    const { entrypoint, flags, stdlibPath, crystalVersion } = JSON.parse(await read(file));
     const settings = {};
     if (typeof entrypoint === "string" && !absolute(entrypoint)) settings.entrypoint = entrypoint;
     else if (strict && entrypoint !== undefined) throw new Error("Expected a workspace-relative entrypoint.");
     if (Array.isArray(flags) && flags.every(f => typeof f === "string")) settings.flags = flags;
     else if (strict && flags !== undefined) throw new Error("Expected an array of Crystal flag names.");
     if (typeof stdlibPath === "string") settings.stdlibPath = stdlibPath;
+    if (typeof crystalVersion === "string") settings.crystalVersion = crystalVersion;
     return settings;
   } catch (error) {
     if (error.code === "FileNotFound") return;

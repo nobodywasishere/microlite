@@ -1318,7 +1318,7 @@ mod tests {
             owners: None,
             files: &[],
             owner: "Example",
-            flags: &[],
+            target: &crate::project::DEFAULT_TARGET,
             uri: "main.cr",
             before: 0,
         };

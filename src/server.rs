@@ -379,8 +379,9 @@ impl Server {
     }
 
     fn prepare_live(&mut self, uri: &str) {
-        let flags = Project::find(&self.projects, uri).map_or(&[][..], |p| &p.flags);
-        if self.live.matches(&self.reachable(uri), flags) {
+        let target = Project::find(&self.projects, uri)
+            .map_or(&crate::project::DEFAULT_TARGET, |p| &p.target);
+        if self.live.matches(&self.reachable(uri), target) {
             return;
         }
         self.live = Default::default();
@@ -389,13 +390,13 @@ impl Server {
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
         if let Some(root) = sdk
-            && !self.sdk.matches(&self.sdk_files(uri, root), flags)
+            && !self.sdk.matches(&self.sdk_files(uri, root), target)
         {
             self.sdk = Default::default();
             let files = self.sdk_files(uri, root);
-            self.sdk = crate::macros::Live::collect(&files, flags, None);
+            self.sdk = crate::macros::Live::collect(&files, target, None);
         }
-        self.live = crate::macros::Live::collect(&self.reachable(uri), flags, sdk);
+        self.live = crate::macros::Live::collect(&self.reachable(uri), target, sdk);
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {

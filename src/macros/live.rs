@@ -240,7 +240,7 @@ fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) {
 #[derive(Default)]
 pub(crate) struct Live {
     paths: Vec<String>,
-    flags: Vec<String>,
+    target: crate::project::Target,
     indexes: BTreeMap<String, Index>,
 }
 
@@ -260,8 +260,12 @@ impl Live {
         }
     }
 
-    pub(crate) fn matches(&self, files: &[(&str, &Index)], flags: &[String]) -> bool {
-        self.flags == flags
+    pub(crate) fn matches(
+        &self,
+        files: &[(&str, &Index)],
+        target: &crate::project::Target,
+    ) -> bool {
+        self.target == *target
             && self
                 .paths
                 .iter()
@@ -277,11 +281,11 @@ impl Live {
 
     pub(crate) fn collect(
         files: &[(&str, &Index)],
-        flags: &[String],
+        target: &crate::project::Target,
         cached: Option<&str>,
     ) -> Self {
         let mut live = Self {
-            flags: flags.to_vec(),
+            target: target.clone(),
             paths: files.iter().map(|f| f.0.to_owned()).collect(),
             ..Self::default()
         };
@@ -332,7 +336,7 @@ impl Live {
                 files: &view,
                 uri,
                 owner: &site.owner,
-                flags,
+                target,
                 before: if site.finished() {
                     usize::MAX
                 } else if site.name.as_deref() == Some("inherited") {

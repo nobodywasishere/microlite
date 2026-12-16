@@ -132,7 +132,7 @@ fn config(root: &Path) -> Option<Value> {
     settings
         .as_object_mut()?
         .retain(|key, value| match key.as_str() {
-            "entrypoint" | "stdlibPath" => value.is_string(),
+            "entrypoint" | "stdlibPath" | "crystalVersion" => value.is_string(),
             "flags" => value
                 .as_array()
                 .is_some_and(|flags| flags.iter().all(Value::is_string)),

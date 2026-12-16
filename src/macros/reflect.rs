@@ -174,7 +174,9 @@ impl Context<'_> {
     }
 
     fn lookup(&self, scope: &str, path: &str) -> Option<String> {
-        Self::lookup_with(scope, path, |name| self.definitions(name).next().is_some())
+        Self::lookup_with(scope, path, |name| {
+            name == "Crystal::VERSION" || self.definitions(name).next().is_some()
+        })
     }
 
     pub(super) fn resolve(&self, path: &str) -> Option<Value> {
@@ -204,6 +206,9 @@ impl Context<'_> {
         for _ in 0..16 {
             let next = {
                 let Some(d) = self.definitions(base(&path)).next() else {
+                    if path == "Crystal::VERSION" {
+                        return Some(Value::Str(self.target.version().into()));
+                    }
                     return Some(Value::Type(path.clone()));
                 };
                 if !d.is_type() {
@@ -400,6 +405,10 @@ impl Context<'_> {
     fn constants(&self, owner: &str) -> Option<Value> {
         let mut seen = BTreeSet::new();
         let mut out = vec![];
+        if owner == "Crystal" {
+            seen.insert("VERSION".to_string());
+            out.push(Value::Id("VERSION".into()));
+        }
         for (_, uri, index) in self.files_for(owner) {
             for d in &index.declarations {
                 if !(d.is_type() || matches!(d.kind, 14 | 22)) || !self.visible(uri, d) {
@@ -492,7 +501,9 @@ impl Context<'_> {
             ("constants", []) => return self.constants(path),
             ("has_constant?" | "constant", [key_arg]) => {
                 let full = qualify(path, key(key_arg)?);
-                let exists = self.definitions(&full).next().is_some() || builtin(&full).is_some();
+                let exists = full == "Crystal::VERSION"
+                    || self.definitions(&full).next().is_some()
+                    || builtin(&full).is_some();
                 if name == "has_constant?" {
                     Bool(exists)
                 } else if exists {
@@ -792,7 +803,7 @@ mod tests {
             owner: "App::Child",
             uri: "app.cr",
             before: usize::MAX,
-            flags: &[],
+            target: &crate::project::DEFAULT_TARGET,
         }
     }
 
