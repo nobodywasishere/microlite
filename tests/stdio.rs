@@ -919,3 +919,112 @@ fn encoded_windows_drives_share_the_native_disk_and_open_document_index() {
     assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "saved");
     c.finish();
 }
+
+#[test]
+fn references_and_rename_follow_versioned_overlays_and_closed_template_edits() {
+    let project = Project::new();
+    let caller = SOURCE.replace("  x.name", "  x.name\r\n  ECR.render(\"profile.ecr\")");
+    let main = project.write("main.cr", &caller);
+    let user = project.write("user.cr", USER);
+    let view = project.write("profile.ecr", "💎 <%= x.name %>");
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    c.open(&main, &caller);
+    c.change(&main, 3, &format!("# draft\r\n{caller}"));
+    c.change(&main, 2, &caller);
+    let at = json!({"textDocument":{"uri":main}, "position":{"line":3,"character":5}});
+    let mut refs = at.clone();
+    refs["context"] = json!({"includeDeclaration":false});
+    let sites = c.call("textDocument/references", refs.clone());
+    let range = |line: u32, start: u32| {
+        json!({
+            "start":{"line":line,"character":start}, "end":{"line":line,"character":start+4}
+        })
+    };
+    assert_eq!(
+        sites,
+        json!([
+            {"uri":main,"range":range(3,4)},
+            {"uri":view,"range":range(0,9)}
+        ])
+    );
+    assert_eq!(
+        c.call("textDocument/prepareRename", at.clone()),
+        json!({"range":range(3,4),"placeholder":"name"})
+    );
+    let mut rename = at;
+    rename["newName"] = json!("display_name");
+    let result = c.call("textDocument/rename", rename.clone());
+    let edit = |uri: &str, version: Option<u32>, span: Value| {
+        json!({
+            "textDocument":{"uri":uri,"version":version},
+            "edits":[{"range":span,"newText":"display_name"}]
+        })
+    };
+    assert_eq!(
+        result["documentChanges"],
+        json!([
+            edit(&main, Some(3), range(3, 4)),
+            edit(&view, None, range(0, 9)),
+            edit(&user, None, range(1, 6))
+        ])
+    );
+    // A plan must never write to disk or retain stale uses after a watcher event.
+    assert_eq!(fs::read_to_string(project.0.join("user.cr")).unwrap(), USER);
+    project.write("profile.ecr", "<p>x.name</p>");
+    c.watched(&view, 2);
+    refs["context"]["includeDeclaration"] = json!(true);
+    assert_eq!(
+        c.call("textDocument/references", refs),
+        json!([
+            {"uri":main,"range":range(3,4)}, {"uri":user,"range":range(1,6)}
+        ])
+    );
+    assert_eq!(
+        c.call("textDocument/rename", rename)["documentChanges"],
+        json!([
+            edit(&main, Some(3), range(3, 4)),
+            edit(&user, None, range(1, 6))
+        ])
+    );
+    c.finish();
+}
+
+#[test]
+fn unreadable_sources_prevent_partial_rename_plans_on_startup_and_after_prepare() {
+    for at_start in [true, false] {
+        let project = Project::new();
+        let main = project.write("main.cr", SOURCE);
+        project.write("user.cr", USER);
+        let bad = project.write("unreadable.ecr", "");
+        if at_start {
+            project.write("unreadable.ecr", [0xff]);
+        }
+        let mut c = Client::init(json!({"rootUri":project.uri("")}));
+        c.open(&main, SOURCE);
+        if !at_start {
+            assert_eq!(c.at(&main, "prepareRename", 2, 5)["placeholder"], "name");
+            project.write("unreadable.ecr", [0xff]);
+            c.watched(&bad, 2);
+        }
+        for method in ["textDocument/prepareRename", "textDocument/rename"] {
+            c.frame(&json!({"jsonrpc":"2.0","id":"unsafe","method":method,"params":{
+                "textDocument":{"uri":main},"position":{"line":2,"character":5},"newName":"label"
+            }}).to_string());
+            let error = c.recv();
+            assert_eq!(error["id"], "unsafe");
+            assert!(error.get("result").is_none(), "{error}");
+            assert_eq!(error["error"]["code"], -32803);
+            assert!(
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("index")
+            );
+        }
+        assert_eq!(
+            c.at(&main, "hover", 2, 5)["contents"]["value"],
+            "def name : String"
+        );
+        c.finish();
+    }
+}
