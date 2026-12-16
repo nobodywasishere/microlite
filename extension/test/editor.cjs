@@ -124,11 +124,12 @@ exports.run = async function () {
   const sample = [
     "def label_for(item)", '  title = "ready"', "  mark(7)", "  title", "end",
     "def mark(code : Int32) : Int32", "  count : Int32 = code", "  count", "end",
-    "def enabled?", "  true", "end", ""
+    "def enabled?", "  true", "end",
+    "def unused(a : Bool)", "  if a", "    return 1", "  end", "", '  ""', "end", ""
   ];
   const hinted = await vscode.workspace.openTextDocument({ language: "crystal", content: sample.join("\n") });
-  const checkHints = async type => {
-    const result = await run("vscode.executeInlayHintProvider", hinted.uri, new vscode.Range(0, 0, 12, 0));
+  const checkHints = async (type, union = ": Int32 | String") => {
+    const result = await run("vscode.executeInlayHintProvider", hinted.uri, new vscode.Range(0, 0, sample.length - 1, 0));
     const { Type, Parameter } = vscode.InlayHintKind;
     assert.deepEqual(result.map(h => [
       h.position.line, h.position.character, h.label, h.kind, !!h.paddingLeft, !!h.paddingRight
@@ -137,13 +138,18 @@ exports.run = async function () {
       [0, sample[0].length, type, Type, true, false],
       [1, sample[1].indexOf(" ="), type, Type, true, false],
       [2, sample[2].indexOf("7"), "code:", Parameter, false, true],
-      [9, sample[9].length, ": Bool", Type, true, false]
+      [9, sample[9].length, ": Bool", Type, true, false],
+      [12, sample[12].length, union, Type, true, false]
     ]);
   };
   await checkHints(": String");
   await edit(hinted.uri, hinted.lineAt(1).range, "  title = 42");
   assert.ok(hinted.isDirty);
   await checkHints(": Int32");
+  await edit(hinted.uri, hinted.lineAt(17).range, "  item.");
+  await checkHints(": Int32", ": Int32 | ?");
+  await edit(hinted.uri, hinted.lineAt(17).range, "  nil");
+  await checkHints(": Int32", ": Int32?");
 
   await edit(main, new vscode.Range(8, 20, 8, 22), "");
   assert.equal((await at("SignatureHelp", 20, 8))?.activeParameter, 1, "unfinished call");
