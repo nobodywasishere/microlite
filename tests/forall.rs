@@ -143,7 +143,7 @@ fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
             "Array(Float64?)",
         ),
         ("samples.map { |s| next 1; false }", "Array(Int32)"),
-        ("samples.sample(1) { |s| unknown }", "Int32 | _"),
+        ("samples.sample(1) { |s| unknown }", "~Int32"),
         (
             "samples.map { |s| break if stop; s.reading }",
             "Array(Float64)?",
@@ -154,7 +154,7 @@ fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
         ),
         (
             "samples.map { |s| next unknown if stop; s.reading }",
-            "Array(Float64 | _)",
+            "Array(~Float64)",
         ),
         (
             "samples.map { |s| stop ? 1 : s.reading }",

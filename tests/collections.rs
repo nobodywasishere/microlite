@@ -147,7 +147,7 @@ fn optional_reads_and_nil_fallbacks_need_narrowing_before_member_lookup() {
 fn a_miss_contributes_all_reachable_values_to_the_result() {
     for (expression, ty) in [
         ("@cache.fetch(key, false)", "App::Loader::Entry | Bool"),
-        ("@cache.fetch(key) { unknown }", "App::Loader::Entry | _"),
+        ("@cache.fetch(key) { unknown }", "~App::Loader::Entry"),
         (
             "@cache.fetch(key) { break 0 if stop; Entry.new(key) }",
             "App::Loader::Entry | Int32",
@@ -156,10 +156,7 @@ fn a_miss_contributes_all_reachable_values_to_the_result() {
             "@cache.fetch(key) { Entry }",
             "App::Loader::Entry | App::Loader::Entry.class",
         ),
-        (
-            "@cache.fetch(key) { error.raise }",
-            "App::Loader::Entry | _",
-        ),
+        ("@cache.fetch(key) { error.raise }", "~App::Loader::Entry"),
         (
             "@cache.fetch(key) { next nil if stop; Entry.new(key) }",
             "App::Loader::Entry?",

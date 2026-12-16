@@ -732,7 +732,7 @@ fn forwarding_uses_known_callers_and_keeps_unrelated_members_separate() {
     query(&partial).completion("one");
     assert_eq!(
         query(&partial.replace("value.¦", "¦value")).hover["contents"]["value"],
-        "value : One | _"
+        "value : ~One"
     );
     let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
     assert!(query(&cycle).items.is_empty());
@@ -1012,12 +1012,12 @@ fn incomplete_alternatives_preserve_navigation_and_uncertainty_across_calls() {
                 "{CHOICES}def read(flag : Bool)\n x = {value}\n {expr}\nend"
             ))
         };
-        assert_eq!(at("¦x").hover["contents"]["value"], "x : A | _", "{value}");
+        assert_eq!(at("¦x").hover["contents"]["value"], "x : ~A", "{value}");
         at("x.¦").completion("a_only");
         assert_eq!(at("x.la¦bel").definition.as_array().unwrap().len(), 1);
         assert_eq!(
             at("s = x.label\n ¦s").hover["contents"]["value"],
-            "s : String | _"
+            "s : ~String"
         );
     }
 }
@@ -1055,11 +1055,11 @@ fn callers_reuse_locally_narrowed_exits_and_calculated_results() {
         ("x.is_a?(String)", "Bool"),
         ("x.nil?", "Bool"),
         ("x.responds_to?(:size)", "Bool"),
-        ("x.is_a?(String) ? 1 : unknown", "Int32 | _"),
-        ("x.is_a?(String) ? unknown : x", "Int32 | _"),
+        ("x.is_a?(String) ? 1 : unknown", "~Int32"),
+        ("x.is_a?(String) ? unknown : x", "~Int32"),
         (
             "v = x.is_a?(String) ? 1 : unknown\n  {v, 1}",
-            "{Int32 | _, Int32}",
+            "{~Int32, Int32}",
         ),
     ] {
         let src =

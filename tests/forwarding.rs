@@ -163,5 +163,5 @@ fn unions_distribute_over_the_forwarded_receiver_and_arguments() {
         "@reader : Reader(Book)",
         "@reader : Reader(Book) | UnknownReader",
     );
-    check(&lib, "shelf.fetch(1)", Some("Book | _"));
+    check(&lib, "shelf.fetch(1)", Some("~Book"));
 }

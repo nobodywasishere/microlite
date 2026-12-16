@@ -344,17 +344,14 @@ preview(Book.new)"#;
   result = ok ? item : 42
   res¦ult
 end"#;
-    assert_eq!(
-        ask(source, "hover")["contents"]["value"],
-        "result : Int32 | _"
-    );
+    assert_eq!(ask(source, "hover")["contents"]["value"], "result : ~Int32");
     let hints = ask(source, "inlayHint");
     assert!(
         hints
             .as_array()
             .unwrap()
             .iter()
-            .any(|h| h["label"] == ": Int32 | _"),
+            .any(|h| h["label"] == ": ~Int32"),
         "{hints}"
     );
 }

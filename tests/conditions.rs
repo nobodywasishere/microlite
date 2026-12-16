@@ -239,7 +239,7 @@ fn a_conditional_write_only_refines_the_unchanged_alternative() {
             "user = 1 unless user",
             "Bool | Int32 | User",
         ),
-        ("unknown", "user = User.new unless user", "User | _"),
+        ("unknown", "user = User.new unless user", "~User"),
         ("unknown", "user = User.new unless user.is_a?(User)", "User"),
     ] {
         let source = format!("def read(flag : Bool)\n user = {initial}\n {branch}\n ¦user\nend");

@@ -241,7 +241,7 @@ fn untyped_yields_follow_receivers_literals_fields_and_named_call_arguments() {
     );
     hover(
         "def twice; yield 1; yield unknown; end\ntwice { |value| va¦lue }",
-        "value : Int32 | _",
+        "value : ~Int32",
     );
 }
 
@@ -262,7 +262,7 @@ fn a_non_yielding_overload_does_not_add_an_unknown_block_input() {
     );
     hover(
         &format!("{unknown}p.pass {{ |item| ite¦m }}\nend"),
-        "item : Person | _",
+        "item : ~Person",
     );
 }
 
@@ -325,8 +325,8 @@ fn yielded_variables_use_the_assignments_reaching_each_site() {
         ),
         ("item = 1; item = :ok if flag; yield item", "Int32 | Symbol"),
         ("item = 1 if flag; yield item", "Int32?"),
-        ("item = flag ? 1 : missing; yield item", "Int32 | _"),
-        ("item = 1; item = missing if flag; yield item", "Int32 | _"),
+        ("item = flag ? 1 : missing; yield item", "~Int32"),
+        ("item = 1; item = missing if flag; yield item", "~Int32"),
         (
             "item = 1; if flag; item = :no; return; end; yield item",
             "Int32",
@@ -344,9 +344,9 @@ fn yielded_variables_use_the_assignments_reaching_each_site() {
         ),
         (
             "item = 1; items.each { |item| yield item }; yield item",
-            "Int32 | _",
+            "~Int32",
         ),
-        ("item = 1; yield item; item += 1; yield item", "Int32 | _"),
+        ("item = 1; yield item; item += 1; yield item", "~Int32"),
         (
             "item = 1; yield item; return; item = true; yield item",
             "Int32",
@@ -392,7 +392,7 @@ fn unknown_branch_and_budget_limits_do_not_discard_independent_yield_sites() {
     ] {
         let lib = format!("def visit(&); {body}; end");
         let hover = query_with(&lib, "hover", "visit { |value| va¦lue }");
-        assert_eq!(hover["contents"]["value"], "value : Int32 | _", "{body}");
+        assert_eq!(hover["contents"]["value"], "value : ~Int32", "{body}");
     }
 }
 
@@ -422,7 +422,7 @@ fn a_whole_block_forwarded_by_an_inherited_macro_uses_the_callers_receiver() {
     };
     for (params, expected) in [
         ("feed : Shop::Catalog, key", "item : Shop::Page"),
-        ("feed, key, optional", "item : Shop::Page | _"),
+        ("feed, key, optional", "item : ~Shop::Page"),
     ] {
         let hint = query_with(FORWARD, "hover", &code(params, "it¦em"));
         assert_eq!(hint["contents"]["value"], expected, "{params}: {hint}");
@@ -462,7 +462,7 @@ end"#;
     let code =
         |params: &str| format!("class Child < Parent\n def handle({params})\n po¦rt\n end\nend");
     let item = query_with(lib, "hover", &code("port, tag : Int32"));
-    assert_eq!(item["contents"]["value"], "port : String | _");
+    assert_eq!(item["contents"]["value"], "port : ~String");
     for params in ["port, tag", "port, tag : Char", "port, tag, other"] {
         assert!(
             query_with(lib, "hover", &code(params)).is_null(),

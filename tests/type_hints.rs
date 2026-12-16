@@ -117,7 +117,7 @@ flags«Hash(String, Bool)» = {} of String => Bool
 mixed«Array(Int32 | String)» = [1, "two"]
 nullable«Array(String?)» = ["x", nil, "x"]
 mapping«Hash(Int32 | String, Bool | Symbol)» = {1 => true, "two" => :maybe}
-unresolved«Array(Int32 | _)» = [1, unknown]
+unresolved«Array(~Int32)» = [1, unknown]
 choice«Int32 | String» = x > 0 ? 1 : "missing"
 typed«Int32?» = nil.as(Int32?)
 xs«Range(Int32, Int32)» = 1..2
@@ -332,7 +332,7 @@ class Scope
   class Book
     def title : String; "book"; end
   end
-  def preview(item : Book, flag : Bool)«String | _»
+  def preview(item : Book, flag : Bool)«~String»
     a«Scope::Book» = pick(b: item, a: 0)
     b«String» = title(a)
     c«Scope::Book» = Templates.make
@@ -342,8 +342,8 @@ class Scope
     g«String» = raw
     h«Int32» = spliced
     i«_» = unknown(item)
-    j«Scope::Book | _» = flag ? item : missing
-    k«String | _» = title(j)
+    j«~Scope::Book» = flag ? item : missing
+    k«~String» = title(j)
     k
   end
 end"#,

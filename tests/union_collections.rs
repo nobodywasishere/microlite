@@ -148,30 +148,27 @@ fn yielded_tuples_and_generic_block_results_preserve_each_slot() {
 #[test]
 fn partial_types_keep_known_members_and_outer_shape() {
     for (expr, ty) in [
-        ("items.map(&.pages)", "Array(Int32 | _)"),
-        ("items.map { |i| i.pages }", "Array(Int32 | _)"),
+        ("items.map(&.pages)", "Array(~Int32)"),
+        ("items.map { |i| i.pages }", "Array(~Int32)"),
         ("[unknown]", "Array(_)"),
         (
             "[{1, :ok}, unknown].map { |k, v| {k, v} }",
-            "Array({Int32 | _, Symbol | _})",
+            "Array({~Int32, ~Symbol})",
         ),
         (
             "begin\n k, v = flag ? {1, :ok} : unknown\n {k, v}\nend",
-            "{Int32 | _, Symbol | _}",
+            "{~Int32, ~Symbol}",
         ),
         ("[{1, :ok}, {true, :no}].map { |_, v| v }", "Array(Symbol)"),
-        ("[unknown, true, missing]", "Array(Bool | _)"),
-        ("[unknown, 1, nil][0]", "Int32 | Nil | _"),
-        ("[1, 2].fetch(5, unknown)", "Int32 | _"),
+        ("[unknown, true, missing]", "Array(~Bool)"),
+        ("[unknown, 1, nil][0]", "~Int32?"),
+        ("[1, 2].fetch(5, unknown)", "~Int32"),
         ("{1 => unknown}", "Hash(Int32, _)"),
-        (
-            "{1 => unknown, missing => true}",
-            "Hash(Int32 | _, Bool | _)",
-        ),
-        ("{1 => unknown, missing => true}[1]?", "Bool | Nil | _"),
+        ("{1 => unknown, missing => true}", "Hash(~Int32, ~Bool)"),
+        ("{1 => unknown, missing => true}[1]?", "~Bool?"),
         (
             "items.map { |v| flag ? v.code : unknown }",
-            "Array(Int32 | String | _)",
+            "Array(~(Int32 | String))",
         ),
     ] {
         check(expr, ty);

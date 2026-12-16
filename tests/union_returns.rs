@@ -68,10 +68,10 @@ fn callers_see_all_reachable_return_types_from_closed_files() {
             "return 1 if a; :done\nrescue\nfalse",
             "Bool | Int32 | Symbol",
         ),
-        ("a ? 1 : unknown", "Int32 | _"),
-        ("return unknown if a; nil", "Nil | _"),
-        ("1\nrescue\nunknown", "Int32 | _"),
-        ("return unknown(a) if a; :ok", "Symbol | _"),
+        ("a ? 1 : unknown", "~Int32"),
+        ("return unknown if a; nil", "~Nil"),
+        ("1\nrescue\nunknown", "~Int32"),
+        ("return unknown(a) if a; :ok", "~Symbol"),
         ("a ? missing(a) : unknown", "_"),
         ("return 1 if a; pick(true)", "Int32"),
         ("pick(true)", "_"),
@@ -88,7 +88,7 @@ fn callers_see_all_reachable_return_types_from_closed_files() {
 fn closed_file_local_results_join_only_the_writes_that_can_reach_them() {
     for (body, expected) in [
         ("value = 1; value = :ok if a; value", "Int32 | Symbol"),
-        ("value = 1; value = missing if a; value", "Int32 | _"),
+        ("value = 1; value = missing if a; value", "~Int32"),
         ("value = 1 if a; value", "Int32?"),
         ("value = a ? 1 : :ok; value", "Int32 | Symbol"),
         (
@@ -117,7 +117,7 @@ fn closed_file_local_results_join_only_the_writes_that_can_reach_them() {
 #[test]
 fn an_overload_with_the_same_arity_is_not_assumed_to_be_recursive() {
     let source = "def pick(a : Bool); return 1 if a; pick(2); end\ndef pick(a : Int32); :ok; end";
-    returned(source, "pick(true)", "Int32 | _");
+    returned(source, "pick(true)", "~Int32");
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn returned_parameters_are_bound_at_the_call_site_even_in_alternatives() {
         "choose(right: 1, a: false, left: :ok)",
         "Int32 | Symbol",
     );
-    returned(source, "choose(false, 3, unknown)", "Int32 | _");
+    returned(source, "choose(false, 3, unknown)", "~Int32");
     returned(source, "choose(false, 3, 5)", "Int32");
     returned(source, "choose(false, nil, :ok)", "Symbol?");
 }
@@ -207,11 +207,7 @@ end
     returned(library, "monitor { missing }", "_");
     returned(library, "choose(false) { :ok }", "Symbol?");
     returned(library, "visit(42) { |n| n }", "Int32");
-    returned(
-        library,
-        "visit(42) { |n| check ? n : missing }",
-        "Int32 | _",
-    );
+    returned(library, "visit(42) { |n| check ? n : missing }", "~Int32");
 }
 
 #[test]
@@ -305,7 +301,7 @@ end"#;
         ("read", "Int32"),
         ("from_getter", "Int32"),
         ("from_alias", "Int32"),
-        ("choose", "Int32 | _"),
+        ("choose", "~Int32"),
         ("with_arg", "_"),
         ("with_block", "Bool"),
         ("shadow(something)", "_"),
@@ -357,21 +353,17 @@ class Wrapper
 end"#;
     returned(lib, "Wrapper.new.read", "String");
     returned(lib, "Wrapper.new.read?", "String?");
-    returned(lib, "Wrapper.new.unchecked", "String | _");
-    returned(lib, "Wrapper.new.after_guard", "String | _");
+    returned(lib, "Wrapper.new.unchecked", "~String");
+    returned(lib, "Wrapper.new.after_guard", "~String");
 }
 
 #[test]
 fn explicit_underscores_do_not_erase_other_type_arguments_or_nil() {
-    returned(
-        "def pick : String | Nil | _; end",
-        "pick",
-        "String | Nil | _",
-    );
+    returned("def pick : String | Nil | _; end", "pick", "~String?");
     returned(
         "def pick : Array(String | _); end",
         "pick",
-        "Array(String | _)",
+        "Array(~String)",
     );
     returned("def pick : {String?, _}; end", "pick", "{String?, _}");
     returned("def pick(value : _); value; end", "pick(1)", "Int32");

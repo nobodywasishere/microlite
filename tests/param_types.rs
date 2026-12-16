@@ -106,11 +106,11 @@ fn propagate_restrictions_and_forwarded_arguments() {
 #[test]
 fn partial_or_mixed_arguments_retain_all_known_types() {
     check("def run(n¦); end\nrun(1)\nrun(false)", "Bool | Int32");
-    check("def run(n¦); end\nrun(1)\nrun(unknown)", "Int32 | _");
-    check("def run(n¦ = nil); end\nrun(unknown)", "Nil | _");
+    check("def run(n¦); end\nrun(1)\nrun(unknown)", "~Int32");
+    check("def run(n¦ = nil); end\nrun(unknown)", "~Nil");
     check(
         "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
-        "Int32 | Nil | _",
+        "~Int32?",
     );
 }
 

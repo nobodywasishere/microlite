@@ -170,17 +170,14 @@ end"#,
 #[test]
 fn unresolved_alternatives_keep_known_information() {
     for (body, expected) in [
-        (
-            "value = 1; items.each { value = missing }; value",
-            "Int32 | _",
-        ),
-        ("x = 1; x = unresolved if ready; x", "Int32 | _"),
-        ("if ready; 1; else; unknown; end", "Int32 | _"),
-        ("return unknown if ready; false", "Bool | _"),
-        ("return nil if ready; unresolved", "Nil | _"),
+        ("value = 1; items.each { value = missing }; value", "~Int32"),
+        ("x = 1; x = unresolved if ready; x", "~Int32"),
+        ("if ready; 1; else; unknown; end", "~Int32"),
+        ("return unknown if ready; false", "~Bool"),
+        ("return nil if ready; unresolved", "~Nil"),
         (
             "return 1 if ready; unknown rescue :failed",
-            "Int32 | Symbol | _",
+            "~(Int32 | Symbol)",
         ),
         ("if ready; unknown; else; other; end", "_"),
     ] {
@@ -242,12 +239,12 @@ fn caller_and_copy_use_the_types_reaching_the_end_of_a_branch_or_loop() {
 #[test]
 fn a_half_typed_exit_does_not_hide_other_reachable_values() {
     for (body, expected) in [
-        ("return 1 if flag\n  item.", "Int32 | _"),
-        ("name = \"hello\"\n if flag\n name.\nend", "Nil | _"),
-        ("if flag\n    item.\n  else\n    :ok\n  end", "Symbol | _"),
-        ("if flag\n    return 5\n  end\n  item.", "Int32 | _"),
-        ("return 1 if flag\n  2 +", "Int32 | _"),
-        ("return :ok if flag\n  foo(", "Symbol | _"),
+        ("return 1 if flag\n  item.", "~Int32"),
+        ("name = \"hello\"\n if flag\n name.\nend", "~Nil"),
+        ("if flag\n    item.\n  else\n    :ok\n  end", "~Symbol"),
+        ("if flag\n    return 5\n  end\n  item.", "~Int32"),
+        ("return 1 if flag\n  2 +", "~Int32"),
+        ("return :ok if flag\n  foo(", "~Symbol"),
     ] {
         hint(&format!("def pick(flag : Bool)¦\n  {body}\nend"), expected);
     }
@@ -257,7 +254,7 @@ fn a_half_typed_exit_does_not_hide_other_reachable_values() {
 fn logical_assignment_tails_use_the_same_truthiness_rules_as_boolean_operators() {
     for (body, expected) in [
         ("@value ||= String.new", "String"),
-        ("@value ||= missing", "String | _"),
+        ("@value ||= missing", "~String"),
         ("@value &&= 2", "Int32?"),
         ("@value += 1", "_"),
         ("x = nil; x ||= 2", "Int32"),
