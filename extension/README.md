@@ -14,7 +14,28 @@ Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crys
 
 Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
 
-Uvite reads macro definitions without running them. It recognizes declarations in simple loops over literal tables and follows local assignments passed to `yield`. F12 on a generated method opens its template. Arbitrary generated members, conditional expansions and indirect yields can remain unresolved. No special flags are required for this analysis.
+While you type, Uvite recognizes common accessors, records, simple literal loops and macro loop variables. In a trusted local workspace, save a Crystal or ECR file to also pick up declarations from user-defined macros using the installed Crystal compiler. This uses the same check, entrypoint and flags as [build diagnostics](#build-checks-on-save). No generated files are written into the project.
+
+```crystal
+class Catalog
+  macro expose(*keys)
+    {% for key in keys %}
+      def self.{{key.id}}_score(value : Int32) : Int32
+        value + 1
+      end
+    {% end %}
+  end
+  expose :book, :journal
+end
+
+def preview
+  Catalog.journal_score(4)
+end
+```
+
+After saving, hover over `journal_score` in the uncalled method or press F12 to reach `expose :book, :journal`. Completion also works after `Catalog.`. Uvite refuses rename on generated declarations. Editing a macro or its invocation can require a fresh save.
+
+The compiler supplies generated method declarations and selected literal constants. Types without source coordinates use their first generated method as an anchor. Empty generated types, some constants, local variables inside macro expansions and arbitrary expressions within method bodies can still be unresolved. For a file outside the selected target, only static analysis is available.
 
 ## Live diagnostics and quick fixes
 
@@ -123,4 +144,4 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 
 This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
-Type inference and overload selection are partial. Interactive analysis lacks general macro expansion. Other installed Crystal language servers can supply additional or duplicate results.
+Type inference and overload selection are partial. Compiler-assisted macro analysis requires trusted local save checks and a working Crystal installation. Other installed Crystal language servers can supply additional or duplicate results.
