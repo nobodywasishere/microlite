@@ -4,7 +4,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { connect } from "./lsp.mjs";
 import { probes } from "./probes.mjs";
 
-const modes = [true, false];
+const modes = process.env.CALLERS_ONLY === "1" ? [false] : [true, false];
 function summarize(label, rows) {
   const times = rows.map(row => row.ms).sort((a, b) => a - b);
   const p = q => times[Math.ceil(times.length * q) - 1].toFixed(2);

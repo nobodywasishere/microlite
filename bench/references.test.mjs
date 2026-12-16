@@ -34,6 +34,11 @@ test("first pass opens the source in both fresh servers and records exact ranges
     uri: pathToFileURL(join(root, "model.cr")).href,
     range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }
   };
+  const callers = JSON.parse(execFileSync(process.execPath, [script, root, probes, process.env.UVITE, "--stdio"], {
+    env: { ...process.env, CALLERS_ONLY: "1" }, encoding: "utf8", stdio: "pipe"
+  }));
+  assert.equal(callers.includeDeclaration, false);
+  assert.deepEqual(callers.locations, [call]);
   assert.deepEqual(rows[1].locations, [call]);
   assert.deepEqual(rows[0].locations.sort((a, b) => a.uri.localeCompare(b.uri)), [call, declaration]);
   assert.ok(rows.every(row => row.ms >= 0));
