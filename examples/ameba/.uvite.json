@@ -1,0 +1,9 @@
+{
+  "entrypoints": [
+    { "name": "oldest", "path": "src/cli.cr", "crystalVersion": "1.19.0", "flags": [] },
+    { "name": "stable", "path": "src/cli.cr", "crystalVersion": "1.22.3", "flags": [] },
+    { "name": "next", "path": "src/cli.cr", "crystalVersion": "1.23.0-dev", "flags": ["preview"] },
+    { "name": "schema", "path": "src/json-schema-builder.cr", "crystalVersion": "1.22.3" }
+  ],
+  "activeEntrypoint": "stable"
+}

@@ -66,15 +66,13 @@ With Crystal on PATH, trusted local VS Code workspaces check saved Crystal and E
 
 Open the project root. For navigation, Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
 
-Put `.uvite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. For example, this configuration covers Ameba’s CLI and schema builder.
+Put `.uvite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. The [Ameba example](examples/ameba/.uvite.json) covers its CLI and schema builder. For just the two CLI versions on either side of the `1.23.0-dev` guard, use the following settings.
 
 ```json
 {
   "entrypoints": [
-    { "name": "oldest", "path": "src/cli.cr", "crystalVersion": "1.19.0", "flags": [] },
     { "name": "stable", "path": "src/cli.cr", "crystalVersion": "1.22.3", "flags": [] },
-    { "name": "next", "path": "src/cli.cr", "crystalVersion": "1.23.0-dev", "flags": ["preview"] },
-    { "name": "schema", "path": "src/json-schema-builder.cr", "crystalVersion": "1.22.3" }
+    { "name": "next", "path": "src/cli.cr", "crystalVersion": "1.23.0-dev", "flags": ["preview"] }
   ],
   "activeEntrypoint": "stable"
 }
