@@ -43,7 +43,14 @@ impl Project {
     }
 
     fn inspect(&self, pos: &str) -> Value {
-        let output = Command::new(UVITE)
+        self.inspect_with(
+            pos,
+            Command::new(UVITE).env("UVITE_STDLIB_PATH", self.0.join("absent")),
+        )
+    }
+
+    fn inspect_with(&self, pos: &str, command: &mut Command) -> Value {
+        let output = command
             .current_dir(&self.0)
             .args(["inspect", pos])
             .output()
@@ -67,7 +74,11 @@ struct Client {
 
 impl Client {
     fn start() -> Self {
-        let mut child = Command::new(UVITE)
+        Self::start_with(&mut Command::new(UVITE))
+    }
+
+    fn start_with(command: &mut Command) -> Self {
+        let mut child = command
             .arg("--stdio")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -132,7 +143,10 @@ impl Client {
         reply["result"].take()
     }
 
-    fn init(params: Value) -> Self {
+    fn init(mut params: Value) -> Self {
+        if params.get("initializationOptions").is_none() {
+            params["initializationOptions"] = json!({"stdlibPath":false});
+        }
         let mut c = Self::start();
         let result = c.call("initialize", params);
         let capabilities = &result["capabilities"];
@@ -295,6 +309,7 @@ fn inspect_rejects_bad_locations_and_missing_files() {
         "missing.cr:1:1",
     ] {
         let output = Command::new(UVITE)
+            .env("UVITE_STDLIB_PATH", project.0.join("absent"))
             .current_dir(&project.0)
             .args(["inspect", arg])
             .output()
@@ -483,7 +498,10 @@ fn only_running_sessions_accept_edits_and_queries() {
     c.open(uri, USER);
     c.frame(&query);
     assert_eq!(c.recv()["error"]["code"], -32002);
-    c.call("initialize", json!({}));
+    c.call(
+        "initialize",
+        json!({"initializationOptions":{"stdlibPath":false}}),
+    );
     c.notify("initialized", json!({}));
     c.frame(&query);
     assert_eq!(c.recv()["error"]["code"], -32602);
@@ -497,4 +515,192 @@ fn only_running_sessions_accept_edits_and_queries() {
     assert_eq!(c.recv()["error"]["code"], -32600);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
+}
+
+const STRING: &str = "class String\n  def sparkle : String\n    self\n  end\nend\n";
+const STRING_CALL: &str = "\"hi\".sparkle\n";
+
+#[test]
+fn native_and_inspect_resolve_the_selected_standard_library_without_a_require() {
+    let project = Project::new();
+    let sdk = Project::new();
+    let source = sdk.write("string.cr", STRING);
+    sdk.write("unlisted.cr", STRING.replace("sparkle", "ghost"));
+    let main = project.write("main.cr", STRING_CALL);
+    let result = project.inspect_with(
+        "main.cr:1:8",
+        Command::new(UVITE).env("UVITE_STDLIB_PATH", &sdk.0),
+    );
+    assert_eq!(
+        result["definition"],
+        json!([{
+            "uri":source,"range":{"start":{"line":1,"character":6},"end":{"line":1,"character":13}}
+        }])
+    );
+    assert_eq!(result["hover"]["contents"]["value"], "def sparkle : String");
+
+    let mut client = Client::init(json!({"initializationOptions":{"stdlibPath":sdk.0}}));
+    client.open(&main, STRING_CALL);
+    for method in ["definition", "hover"] {
+        assert_eq!(client.at(&main, method, 0, 7), result[method]);
+    }
+    let completions = client.at(&main, "completion", 0, 5);
+    assert_eq!(completions.as_array().unwrap().len(), 1);
+    assert_eq!(completions[0]["label"], "sparkle");
+
+    client.open(&source, &STRING.replace("sparkle", "glow"));
+    assert_eq!(client.at(&main, "definition", 0, 7), json!([]));
+    assert_eq!(client.at(&main, "completion", 0, 5)[0]["label"], "glow");
+    client.close(&source);
+    assert_eq!(client.at(&main, "definition", 0, 7), result["definition"]);
+    client.finish();
+}
+
+#[test]
+fn stdio_prefers_absolute_crystal_path_entries_and_respects_overrides_and_opt_out() {
+    let sdk = Project::new();
+    let automatic = sdk.write("automatic/string.cr", STRING);
+    let configured = sdk.write("configured/string.cr", STRING);
+    sdk.write("lib/string.cr", STRING);
+    let paths = std::env::join_paths([
+        PathBuf::from("./lib"),
+        sdk.0.join("absent"),
+        sdk.0.join("automatic"),
+    ])
+    .unwrap();
+    for (options, expected) in [
+        (json!({}), json!(automatic)),
+        (json!({"stdlibPath":""}), json!(automatic)),
+        (
+            json!({"stdlibPath":sdk.0.join("configured")}),
+            json!(configured),
+        ),
+        (json!({"stdlibPath":false}), Value::Null),
+        (json!({"stdlibPath":"./lib"}), Value::Null),
+        (json!({"stdlibPath":sdk.0.join("absent")}), Value::Null),
+    ] {
+        let mut client = Client::start_with(
+            Command::new(UVITE)
+                .current_dir(&sdk.0)
+                .env_remove("UVITE_STDLIB_PATH")
+                .env("CRYSTAL_PATH", &paths),
+        );
+        client.call("initialize", json!({"initializationOptions":options}));
+        client.notify("initialized", json!({}));
+        client.open("untitled:main", STRING_CALL);
+        let defs = client.at("untitled:main", "definition", 0, 7);
+        assert_eq!(defs[0]["uri"], expected, "{options}");
+        if expected.is_null() {
+            assert_eq!(defs, json!([]));
+            assert_eq!(client.at("untitled:main", "completion", 0, 5), json!([]));
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn inspect_finds_an_installation_under_a_custom_homebrew_prefix() {
+    let project = Project::new();
+    let sdk = Project::new();
+    let source = sdk.write("share/crystal/src/string.cr", STRING);
+    project.write("main.cr", STRING_CALL);
+    let result = project.inspect_with(
+        "main.cr:1:8",
+        Command::new(UVITE)
+            .env_remove("UVITE_STDLIB_PATH")
+            .env_remove("CRYSTAL_PATH")
+            .env("HOMEBREW_PREFIX", &sdk.0),
+    );
+    assert_eq!(result["definition"][0]["uri"], source);
+}
+
+#[test]
+fn project_entrypoint_connects_sibling_files_in_inspect_and_both_stdio_root_forms() {
+    let project = Project::new();
+    project.write(
+        ".uvite.json",
+        r#"{"entrypoint":"boot/app.cr","flags":["custom"],"unknown":true}"#,
+    );
+    project.write(
+        "boot/app.cr",
+        r#"{% if flag?(:custom) %}
+  require "../models/user"
+{% else %}
+  require "../spec/user"
+{% end %}
+require "../views/card"
+"#,
+    );
+    project.write(
+        "boot/other.cr",
+        "require \"../spec/user\"\nrequire \"../views/card\"\n",
+    );
+    let model = project.write("models/user.cr", USER);
+    let other = project.write("spec/user.cr", USER);
+    let caller = "def card(x : User)\n  x.name\nend\n";
+    let main = project.write("views/card.cr", caller);
+    let result = project.inspect("views/card.cr:2:6");
+    assert_eq!(
+        result["definition"].as_array().unwrap().len(),
+        1,
+        "{result}"
+    );
+    assert_eq!(result["definition"][0]["uri"], model);
+    assert_eq!(result["hover"]["contents"]["value"], "def name : String");
+
+    for params in [
+        json!({"rootUri":project.uri("")}),
+        json!({"workspaceFolders":[{"uri":project.uri(""),"name":"example"}]}),
+    ] {
+        let mut client = Client::init(params);
+        client.open(&main, caller);
+        assert_eq!(client.at(&main, "definition", 1, 5), result["definition"]);
+        assert_eq!(client.at(&main, "completion", 1, 4)[0]["label"], "name");
+        client.finish();
+    }
+
+    for options in [
+        json!({"entrypoint":"boot/other.cr", "stdlibPath":false}),
+        json!({"flags":[], "stdlibPath":false}),
+    ] {
+        let mut client =
+            Client::init(json!({"rootUri":project.uri(""), "initializationOptions":options}));
+        client.open(&main, caller);
+        let targets = client.at(&main, "definition", 1, 5);
+        assert_eq!(targets.as_array().unwrap().len(), 1);
+        assert_eq!(targets[0]["uri"], other);
+        client.finish();
+    }
+
+    fs::remove_file(project.0.join(".uvite.json")).unwrap();
+    assert_eq!(
+        project.inspect("views/card.cr:2:6")["definition"],
+        json!([])
+    );
+}
+
+#[test]
+fn project_stdlib_paths_are_folder_relative_and_initialization_options_take_priority() {
+    let project = Project::new();
+    let override_sdk = Project::new();
+    project.write(
+        ".uvite.json",
+        r#"{"stdlibPath":"toolchain/src","flags":"invalid"}"#,
+    );
+    let local = project.write("toolchain/src/string.cr", STRING);
+    let external = override_sdk.write("string.cr", STRING);
+    let main = project.write("app/main.cr", STRING_CALL);
+    let inspected = project.inspect("app/main.cr:1:8");
+    assert_eq!(inspected["definition"][0]["uri"], local);
+    for (options, expected) in [
+        (json!({}), json!(local)),
+        (json!({"stdlibPath":override_sdk.0}), json!(external)),
+        (json!({"stdlibPath":false}), Value::Null),
+    ] {
+        let mut client =
+            Client::init(json!({"rootUri":project.uri(""),"initializationOptions":options}));
+        client.open(&main, STRING_CALL);
+        assert_eq!(client.at(&main, "definition", 0, 7)[0]["uri"], expected);
+        client.finish();
+    }
 }

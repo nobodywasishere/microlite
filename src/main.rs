@@ -78,27 +78,122 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     Url::parse(uri).ok()?.to_file_path().ok()
 }
 
-fn roots(params: &Value) -> Vec<PathBuf> {
-    let mut roots: Vec<_> = params["workspaceFolders"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|folder| file_path(folder["uri"].as_str()?))
-        .collect();
-    if roots.is_empty() {
-        roots.extend(params["rootUri"].as_str().and_then(file_path));
+fn config(root: &Path) -> Option<Value> {
+    let bytes = fs::read(root.join(".uvite.json")).ok()?;
+    let mut settings: Value = serde_json::from_slice(&bytes).ok()?;
+    settings
+        .as_object_mut()?
+        .retain(|key, value| match key.as_str() {
+            "entrypoint" | "stdlibPath" => value.is_string(),
+            "flags" => value
+                .as_array()
+                .is_some_and(|flags| flags.iter().all(Value::is_string)),
+            _ => false,
+        });
+    if let Some(path) = settings["stdlibPath"].as_str().filter(|p| !p.is_empty()) {
+        settings["stdlibPath"] = json!(root.join(path).to_str());
     }
-    roots
+    Some(settings)
 }
 
-fn disk_file(server: &mut Server, uri: &str, path: &Path, deleted: bool) {
+// The engine receives per-folder project settings. The native process shares
+// one standard library, with explicit initialization options taking priority.
+fn workspace(params: &mut Value) -> (Vec<PathBuf>, Value) {
+    if params["workspaceFolders"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+        && let Some(uri) = params["rootUri"].as_str()
+    {
+        params["workspaceFolders"] = json!([{"uri":uri}]);
+    }
+    let mut roots = Vec::new();
+    let mut stdlib = params["initializationOptions"]["stdlibPath"].clone();
+    if let Some(folders) = params
+        .get_mut("workspaceFolders")
+        .and_then(Value::as_array_mut)
+    {
+        for folder in folders {
+            let Some(root) = folder["uri"].as_str().and_then(file_path) else {
+                continue;
+            };
+            if let Some(options) = config(&root) {
+                if stdlib.is_null() {
+                    stdlib = options["stdlibPath"].clone();
+                }
+                folder["uvite"] = options;
+            }
+            roots.push(root);
+        }
+    }
+    (roots, stdlib)
+}
+
+fn stdlib_root(setting: &Value) -> Option<PathBuf> {
+    if setting == false {
+        return None;
+    }
+    if let Some(root) = setting
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("UVITE_STDLIB_PATH")
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        })
+    {
+        return root.is_absolute().then_some(root);
+    }
+
+    // CRYSTAL_PATH usually includes ./lib. Never treat a relative project
+    // directory as the installed standard library.
+    let mut roots: Vec<_> =
+        env::split_paths(&env::var_os("CRYSTAL_PATH").unwrap_or_default()).collect();
+    if let Some(prefix) = env::var_os("HOMEBREW_PREFIX").map(PathBuf::from) {
+        roots.push(prefix.join("share/crystal/src"));
+        roots.push(prefix.join("opt/crystal/share/crystal/src"));
+    }
+    roots.extend(
+        [
+            "/opt/homebrew/share/crystal/src",
+            "/opt/homebrew/opt/crystal/share/crystal/src",
+            "/usr/local/share/crystal/src",
+            "/usr/local/opt/crystal/share/crystal/src",
+            "/usr/share/crystal/src",
+            "/usr/lib/crystal/lib",
+            "/usr/lib/crystal/src",
+            "/usr/lib/crystal",
+            "/opt/crystal/share/crystal/src",
+            "/opt/crystal/src",
+            r"C:\Program Files\Crystal\src",
+        ]
+        .map(PathBuf::from),
+    );
+    roots
+        .into_iter()
+        .find(|p| p.is_absolute() && p.join("string.cr").is_file())
+}
+
+fn stdlib_files(setting: Value) -> impl Iterator<Item = PathBuf> {
+    // Defer even directory checks until after the initialize response.
+    std::iter::once_with(move || stdlib_root(&setting))
+        .flatten()
+        .flat_map(|root| {
+            include_str!("../stdlib.txt")
+                .lines()
+                .map(move |name| root.join(name))
+        })
+        .filter(|path| path.is_file())
+}
+
+fn disk_file(server: &mut Server, uri: &str, path: &Path, method: &str, deleted: bool) {
     // Missing, non-regular and unreadable files must not retain stale declarations.
     let text = if !deleted && path.is_file() {
         fs::read_to_string(path).ok()
     } else {
         None
     };
-    server.request(json!({"method":"uvite/file", "params":{"uri":uri, "text":text}}));
+    server.request(json!({"method":method, "params":{"uri":uri, "text":text}}));
 }
 
 // Own the directory stack here. No symlink traversal or queue of file contents.
@@ -129,9 +224,9 @@ fn files(mut roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
     .take(10_000)
 }
 
-fn index(server: &mut Server, path: &Path) {
+fn index(server: &mut Server, path: &Path, method: &str) {
     if let Ok(uri) = Url::from_file_path(path) {
-        disk_file(server, uri.as_str(), path, false);
+        disk_file(server, uri.as_str(), path, method, false);
     }
 }
 
@@ -142,7 +237,7 @@ fn update(server: &mut Server, message: &Value) {
             && let Some(path) = file_path(uri)
             && path.extension().is_some_and(|ext| ext == "cr")
         {
-            disk_file(server, uri, &path, deleted);
+            disk_file(server, uri, &path, "uvite/file", deleted);
         }
     };
     match message["method"].as_str() {
@@ -193,11 +288,15 @@ fn serve() -> io::Result<()> {
     let mut server = Server::default();
     let mut output = io::stdout().lock();
     let mut pending = files(Vec::new()).peekable();
+    let mut stdlib = stdlib_files(Value::Bool(false)).peekable();
     loop {
-        for path in pending.by_ref().take(8) {
-            index(&mut server, &path);
+        for path in stdlib.by_ref().take(2) {
+            index(&mut server, &path, "uvite/stdlib");
         }
-        let bytes = if pending.peek().is_some() {
+        for path in pending.by_ref().take(8) {
+            index(&mut server, &path, "uvite/file");
+        }
+        let bytes = if stdlib.peek().is_some() || pending.peek().is_some() {
             match rx.try_recv() {
                 Ok(message) => message?,
                 Err(mpsc::TryRecvError::Empty) => continue,
@@ -207,7 +306,7 @@ fn serve() -> io::Result<()> {
             let Ok(message) = rx.recv() else { break };
             message?
         };
-        let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+        let Ok(mut message) = serde_json::from_slice::<Value>(&bytes) else {
             write_message(&mut output, &rpc_error(&Value::Null, -32700, "Parse error"))?;
             continue;
         };
@@ -222,7 +321,9 @@ fn serve() -> io::Result<()> {
             (State::Shutdown, "exit") => break,
             (_, "exit") => return Err(io::Error::other("exit before shutdown")),
             (State::Starting, "initialize") if message.get("id").is_some() => {
-                pending = files(roots(&message["params"])).peekable();
+                let (roots, setting) = workspace(&mut message["params"]);
+                pending = files(roots).peekable();
+                stdlib = stdlib_files(setting).peekable();
                 state = State::Running;
             }
             (State::Starting, _) => {
@@ -243,6 +344,7 @@ fn serve() -> io::Result<()> {
             (_, "shutdown") if message.get("id").is_some() => {
                 state = State::Shutdown;
                 pending = files(Vec::new()).peekable();
+                stdlib = stdlib_files(Value::Bool(false)).peekable();
             }
             _ => update(&mut server, &message),
         }
@@ -275,12 +377,23 @@ fn inspect(location: &str) -> io::Result<()> {
     let root = parent
         .ancestors()
         .find(|dir| dir.join("shard.yml").is_file())
+        .or_else(|| {
+            parent
+                .ancestors()
+                .find(|dir| dir.join(".uvite.json").is_file())
+        })
         .unwrap_or(parent);
     let mut server = Server::default();
-    server.request(json!({"id":0,"method":"initialize","params":{}}));
-    for file in files(vec![root.to_owned()]) {
+    let root_uri = Url::from_file_path(root).map_err(|_| io::Error::other("invalid root path"))?;
+    let mut params = json!({"rootUri":root_uri.as_str()});
+    let (roots, setting) = workspace(&mut params);
+    server.request(json!({"id":0,"method":"initialize","params":params}));
+    for file in stdlib_files(setting) {
+        index(&mut server, &file, "uvite/stdlib");
+    }
+    for file in files(roots) {
         if file != path {
-            index(&mut server, &file);
+            index(&mut server, &file, "uvite/file");
         }
     }
     server.request(
