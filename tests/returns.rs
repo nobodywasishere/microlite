@@ -126,3 +126,20 @@ fn direct_instance_variable_and_modifier_guard_share_the_same_return_rules() {
         "file:///shop.cr"
     );
 }
+
+#[test]
+fn closed_file_return_summaries_include_rescue_alternatives() {
+    let source = "class Input; def self.read : String; raise \"error\"; end; end\ndef load; Input.read; rescue; nil; end";
+    assert_eq!(
+        query(source, "copy = load\nc¦opy", "hover")["contents"]["value"],
+        "copy : String?"
+    );
+    assert!(
+        query(
+            "def load; 1; rescue; false; end",
+            "copy = load\nc¦opy",
+            "hover"
+        )
+        .is_null()
+    );
+}

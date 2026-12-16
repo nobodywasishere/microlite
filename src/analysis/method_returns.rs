@@ -24,10 +24,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn inferred_return(&self, method: Node<'a>) -> Option<Receiver> {
-        if method.has_error()
-            || method.child_by_field_name("rescue").is_some()
-            || method.child_by_field_name("ensure").is_some()
-        {
+        if method.has_error() || method.child_by_field_name("ensure").is_some() {
             return None;
         }
         let body = method.child_by_field_name("body");
@@ -57,7 +54,7 @@ impl<'a> Analysis<'a> {
         }
 
         let mut exits = Flow::default();
-        if self.return_paths(body, true, &mut exits).is_some() {
+        if self.protected_paths(method, true, &mut exits).is_some() {
             let mut ty = exits.values.finish().unwrap_or_else(|| Receiver {
                 name: "NoReturn".into(),
                 class: false,
@@ -87,6 +84,24 @@ impl<'a> Analysis<'a> {
                     && d.selection.json() == self.doc.range(id)
             })?;
         self.method_result(&recv, declaration, &mut 24)
+    }
+
+    // An else replaces the success value; every rescue contributes its own
+    // exit (including Nil for an empty arm). A returning ensure is opaque.
+    fn protected_paths(&self, node: Node<'a>, tail: bool, out: &mut Flow<'a>) -> Option<bool> {
+        let otherwise = node.child_by_field_name("else");
+        let mut continues = self.return_paths(
+            node.child_by_field_name("body"),
+            tail && otherwise.is_none(),
+            out,
+        )?;
+        if continues && otherwise.is_some() {
+            continues = self.return_paths(otherwise, tail, out)?;
+        }
+        for arm in node.children_by_field_name("rescue", &mut node.walk()) {
+            continues |= self.return_paths(arm.child_by_field_name("body"), tail, out)?;
+        }
+        Some(continues)
     }
 
     // Add every explicit return plus any reachable tail values. The boolean
@@ -155,11 +170,9 @@ impl<'a> Analysis<'a> {
                 }
                 Some(!complete || continues)
             }
-            "else" | "begin"
-                if node.child_by_field_name("rescue").is_none()
-                    && node.child_by_field_name("ensure").is_none() =>
-            {
-                self.return_paths(node.child_by_field_name("body"), tail, out)
+            "else" => self.return_paths(node.child_by_field_name("body"), tail, out),
+            "begin" if node.child_by_field_name("ensure").is_none() => {
+                self.protected_paths(node, tail, out)
             }
             "begin" | "rescue" | "modifier_rescue" => None,
             "assign" if tail => {

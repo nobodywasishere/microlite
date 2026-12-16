@@ -123,3 +123,19 @@ fn unresolved_and_conflicting_paths_do_not_claim_a_type() {
         hint(&format!("def parse(ready : Bool)¦\n {body}\nend"), "?");
     }
 }
+
+#[test]
+fn rescue_arms_are_part_of_the_method_and_caller_result() {
+    let read = "class Input; def self.read : String; raise \"error\"; end; end";
+    let load = "def load; Input.read; rescue; nil; end";
+    hint(
+        &format!("{read}\n{}", load.replace("load", "load¦")),
+        "String?",
+    );
+    hint(&format!("{read}\n{load}\ncopy¦ = load"), "String?");
+    hint("def read¦; 1; rescue IO::Error; 2; rescue; end", "Int32?");
+    hint("def read¦; 1; rescue; nil; else; true; end", "Bool?");
+    hint("def read¦; begin; 1; rescue; nil; end; end", "Int32?");
+    hint("def read; 1; rescue; false; end\ncopy¦ = read", "?");
+    hint("def read; 1; ensure; cleanup; end\ncopy¦ = read", "?");
+}

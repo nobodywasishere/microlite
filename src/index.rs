@@ -29,6 +29,7 @@ pub enum Summary {
     Receiver,
     NonNilGetter(String),
     Paths(Box<[returns::Exit]>),
+    Rescued(Box<[Summary]>),
     ClassCall { owner: String, name: String },
     Argument { index: usize, arity: usize },
 }
@@ -265,11 +266,33 @@ fn yields(doc: &Document, body: Node) -> bool {
 
 fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     let body = method.child_by_field_name("body")?;
-    if body.has_error() || body.named_child_count() != 1 {
+    if body.has_error()
+        || body.named_child_count() != 1
+        || method.child_by_field_name("ensure").is_some()
+        || method.child_by_field_name("else").is_some()
+    {
         return None;
     }
     let expr = body.named_child(0)?;
-    summarize_expr(doc, method, expr, 0).or_else(|| checked_getter(doc, expr))
+    let primary = summarize_expr(doc, method, expr, 0).or_else(|| checked_getter(doc, expr))?;
+    if method.child_by_field_name("rescue").is_none() {
+        return Some(primary);
+    }
+    // Keep only small, fully understood alternatives in a closed file.
+    let mut paths = vec![primary];
+    for arm in method.children_by_field_name("rescue", &mut method.walk()) {
+        if arm.has_error() || paths.len() >= 8 {
+            return None;
+        }
+        paths.push(match arm.child_by_field_name("body") {
+            None => Summary::Named("Nil".into()),
+            Some(body) if body.named_child_count() == 1 => {
+                summarize_expr(doc, method, body.named_child(0)?, 0)?
+            }
+            _ => return None,
+        });
+    }
+    Some(Summary::Rescued(paths.into_boxed_slice()))
 }
 
 // A common unannotated bang getter returns the non-nil value of another

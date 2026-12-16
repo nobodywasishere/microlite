@@ -21,6 +21,7 @@ pub(super) fn collect(doc: &Document, method: Node) -> Option<Summary> {
     if body.has_error()
         || body.named_child_count() > 8
         || method.child_by_field_name("rescue").is_some()
+        || method.child_by_field_name("ensure").is_some()
     {
         return None;
     }
@@ -39,7 +40,6 @@ pub(super) fn collect(doc: &Document, method: Node) -> Option<Summary> {
             .child_by_field_name("receiver")
             .is_some_and(|r| doc.source(r) == "self.class")
         && !doc.source(body).contains("return")
-        && method.child_by_field_name("ensure").is_none()
     {
         return Some(Summary::Receiver);
     }

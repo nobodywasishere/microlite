@@ -75,7 +75,28 @@ impl Analysis<'_> {
             let field = format!("@{}", method.name.trim_end_matches('?'));
             return self.field_type(target, &field);
         }
-        match method.ty.as_ref()? {
+        self.summary_result(target, method, method.ty.as_ref()?, budget)
+    }
+
+    fn summary_result(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        summary: &Summary,
+        budget: &mut u8,
+    ) -> Option<Receiver> {
+        match summary {
+            Summary::Rescued(arms) => {
+                let mut result = Results::default();
+                for arm in arms {
+                    let ty = self.summary_result(target, method, arm, budget)?;
+                    if ty.class {
+                        return None;
+                    }
+                    result.add(&ty.name, false)?;
+                }
+                result.finish()
+            }
             Summary::Receiver => Some(target.clone()),
             Summary::Named(ty) => Some(Receiver {
                 name: self.specialize(target, &method.owner, ty)?,
