@@ -51,6 +51,25 @@ cd extension
 vsce package --no-dependencies --allow-missing-repository --skip-license
 ```
 
+## Feature specs
+
+| Check | What fails the test |
+|---|---|
+| [Cursor queries](tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
+| [Workspace](tests/workspace.rs) and [navigation](tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
+| [Edit replay](tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
+| [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
+| [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
+| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, the four providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
+| [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
+| [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion replacement ranges and changes to unsaved files. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
+
+For a read-only check against local Crystal and Ameba checkouts, build the WASM module and run the command below. The two paths are repository roots. The test verifies the names and ranges of every emitted symbol and follows a known call in each repository through an in-memory rename and discard. If an upstream anchor moves, check the new declaration before changing the expectation.
+
+```sh
+node tests/projects.mjs ../crystal ../ameba
+```
+
 ## Measure
 
 `bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.
