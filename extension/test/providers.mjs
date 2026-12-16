@@ -1,0 +1,313 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const root = new URL("../", import.meta.url);
+const main = await readFile(new URL("main.cjs", root), "utf8");
+const worker = await readFile(new URL("worker.js", root), "utf8");
+const workspaceUri = "memfs://editor/project%20files";
+const sourceUri = workspaceUri + "/main.cr";
+const userUri = workspaceUri + "/user.cr";
+const caller = 'require "./user"\r\ndef greet(user : User)\r\n  user.ready?\r\nend\r\n';
+const user = "class User\n  @name : String\n  def ready?\n    true\n  end\n  def debug\n    @na\n  end\nend\n";
+const other = user.replace("ready?", "other?");
+const doc = (uri, text) => ({ uri, languageId: "crystal", version: 1, getText: () => text });
+const pos = (line, character) => ({ line, character });
+const span = (line, a, b) => ({ start: pos(line, a), end: pos(line, b) });
+const args = (...names) => function (...values) {
+  for (const [i, name] of names.entries()) this[name] = values[i];
+};
+
+// Exercise the actual activation module, worker and WebAssembly. Substitute
+// VS Code's event/registration surface so we can control read and reply order.
+async function activate(t, { browser = true, documents = [], files = new Map(), wasm } = {}) {
+  const events = new Map(), providers = new Map(), sent = [], replies = [];
+  const watch = key => handler => {
+    events.set(key, handler);
+    return { dispose: () => events.delete(key) };
+  };
+  const register = key => (selector, provider, ...triggers) => {
+    assert.equal(selector, "crystal");
+    if (key === "completion") assert.deepEqual(triggers, [".", ":"]);
+    assert.ok(!providers.has(key));
+    providers.set(key, Object.values(provider)[0]);
+    return { dispose: () => providers.delete(key) };
+  };
+  const ws = {
+    workspaceFolders: [{ uri: workspaceUri, name: "files" }],
+    textDocuments: documents,
+    fs: { async readFile(uri) {
+      if (wasm && uri.href === new URL("uvite.wasm", root).href) return wasm;
+      if (uri instanceof URL) return readFile(uri);
+      const value = await files.get(uri);
+      if (value === undefined) throw Object.assign(new Error("missing"), { code: "FileNotFound" });
+      return new TextEncoder().encode(value);
+    } },
+    async findFiles() { return [...files.keys()]; },
+    createFileSystemWatcher: () => ({
+      onDidCreate: watch("create"), onDidChange: watch("disk"), onDidDelete: watch("delete"),
+      dispose() {}
+    }),
+    onDidOpenTextDocument: watch("open"),
+    onDidChangeTextDocument: watch("change"),
+    onDidCloseTextDocument: watch("close"),
+    onDidSaveTextDocument: watch("save")
+  };
+  const vscode = {
+    workspace: ws,
+    languages: {
+      registerDefinitionProvider: register("definition"),
+      registerHoverProvider: register("hover"),
+      registerDocumentSymbolProvider: register("symbols"),
+      registerCompletionItemProvider: register("completion")
+    },
+    Uri: { joinPath: (base, name) => new URL(name, base), parse: uri => uri },
+    Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
+    MarkdownString: class { appendCodeblock(value, language) { return { value, language }; } },
+    Hover: args("contents", "range"), CompletionItem: args("label", "kind"),
+    DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
+  };
+  const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
+  const host = {
+    files, events, providers, sent, replies, delay: false, stopped: false,
+    edit(document, text) {
+      document.version++;
+      document.getText = () => text;
+      events.get("change")({ document, contentChanges: [{ text }] });
+    },
+    labels: async (d, p = pos(2, 7)) => (await providers.get("completion")(d, p, {})).map(i => i.label),
+    dispose() { context.subscriptions.splice(0).forEach(d => d.dispose()); }
+  };
+  // Exercise the classic worker script with a browser-style self and MessagePort.
+  // Node can create Blob URLs but import() needs their contents as a data URL.
+  class BrowserWorker {
+    constructor(url) {
+      assert.equal(url, new URL("worker.js", root).href);
+      this.port = { postMessage: data => {
+        const deliver = () => this.onmessage({ data });
+        if (host.delay) replies.push(deliver);
+        else deliver();
+      } };
+      new Function("self", worker)(this.port);
+    }
+    async postMessage(data) {
+      assert.ok(!host.stopped);
+      if (data.bytes) {
+        host.url = data.url;
+        const source = await resolveObjectURL(data.url).text();
+        data = { ...data, url: "data:text/javascript," + encodeURIComponent(source) };
+      }
+      sent.push(data.request || data);
+      this.port.onmessage({ data });
+    }
+    terminate() { host.stopped = true; }
+  }
+  const nodeRequire = createRequire(import.meta.url);
+  const extension = {};
+  new Function("exports", "require", "Worker", main)(
+    extension, name => name === "vscode" ? vscode : nodeRequire(name),
+    browser ? BrowserWorker : undefined
+  );
+  t.after(() => host.dispose());
+  try {
+    await extension.activate(context);
+  } catch (error) {
+    assert.ok(host.stopped);
+    assert.equal(providers.size, 0);
+    assert.equal(events.size, 0);
+    throw error;
+  } finally {
+    if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
+  }
+  assert.equal(providers.size, 4);
+  return host;
+}
+
+for (const browser of [true, false]) {
+  test(`${browser ? "web" : "desktop"} binds all four providers to already-open unsaved virtual files`, async t => {
+    const a = doc(sourceUri, caller), b = doc(userUri, user);
+    const host = await activate(t, { browser, documents: [a, b] });
+    const { providers } = host;
+    const targets = await providers.get("definition")(a, pos(2, 9), {});
+    assert.deepEqual(structuredClone(targets), [{ uri: userUri, range: span(2, 6, 12) }]);
+    const hover = await providers.get("hover")(a, pos(2, 9), {});
+    assert.deepEqual(hover.contents, { value: "def ready?", language: "crystal" });
+    assert.deepEqual(structuredClone(hover.range), span(2, 7, 13));
+    const completions = await providers.get("completion")(a, pos(2, 7), {});
+    const method = completions.find(i => i.label === "ready?");
+    assert.equal(method.kind, 1);
+    assert.equal(method.detail, "def ready?");
+    const symbols = await providers.get("symbols")(b, {});
+    assert.deepEqual(symbols.map(i => i.name), ["User"]);
+    assert.equal(symbols[0].kind, 4);
+    assert.deepEqual(symbols[0].children.map(i => i.name), ["@name", "ready?", "debug"]);
+    const field = symbols[0].children[0];
+    assert.equal(field.kind, 7);
+    assert.deepEqual(structuredClone(field.selectionRange), span(1, 2, 7));
+    host.edit(a, caller.replace("user.ready?", '"🌒"; user.ready?'));
+    const moved = await providers.get("hover")(a, pos(2, 15), {});
+    assert.deepEqual(structuredClone(moved.range), span(2, 13, 19));
+    host.edit(a, caller.replace("ready?", ""));
+    host.edit(b, other);
+    assert.ok((await host.labels(a)).includes("other?"));
+    host.events.get("close")(b);
+    assert.ok(!(await host.labels(a)).includes("other?"));
+    host.dispose();
+    assert.equal(host.events.size, 0);
+    assert.equal(host.providers.size, 0);
+  });
+}
+
+test("applying completion edits cannot duplicate Crystal @ or ? punctuation", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const { providers } = await activate(t, { documents: [a, b] });
+  for (const [document, cursor, label, expected] of [
+    [a, pos(2, 12), "ready?", "  user.ready?"], [b, pos(6, 7), "@name", "    @name"]
+  ]) {
+    const items = await providers.get("completion")(document, cursor, {});
+    const item = items.find(i => i.label === label);
+    const line = document.getText().split(/\r?\n/)[cursor.line];
+    assert.equal(item.range.start.line, cursor.line);
+    assert.equal(item.range.end.line, cursor.line);
+    assert.equal(line.slice(0, item.range.start.character) + item.insertText +
+      line.slice(item.range.end.character), expected);
+  }
+});
+
+test("an old disk read cannot replace a newer read or resurrect a deleted file", async t => {
+  const a = doc(sourceUri, caller);
+  const { events, files, labels } = await activate(t, { documents: [a] });
+  for (const deleted of [false, true]) {
+    const slow = Promise.withResolvers();
+    files.set(userUri, slow.promise);
+    const first = events.get("create")(userUri);
+    files.set(userUri, other);
+    await events.get(deleted ? "delete" : "disk")(userUri);
+    slow.resolve(user);
+    await first;
+    const after = await labels(a);
+    assert.equal(after.includes("other?"), !deleted);
+    assert.ok(!after.includes("ready?"));
+  }
+});
+
+test("open overlays win over indexing, save before close updates disk, deletion is deferred until close", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, other);
+  const host = await activate(t, { documents: [a, b], files: new Map([[userUri, user]]) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok((await host.labels(a)).includes("other?"));
+  const slow = Promise.withResolvers();
+  host.files.set(userUri, slow.promise);
+  const reading = host.events.get("disk")(userUri);
+  host.events.get("save")(b);
+  slow.resolve(user);
+  await reading;
+  host.events.get("close")(b);
+  assert.ok((await host.labels(a)).includes("other?"));
+  host.events.get("open")(b);
+  await host.events.get("delete")(userUri);
+  assert.ok((await host.labels(a)).includes("other?"));
+  host.events.get("close")(b);
+  assert.ok(!(await host.labels(a)).includes("other?"));
+});
+
+test("discard results invalidated by edits, dependency changes or a closed document", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b] });
+  host.delay = true;
+  for (const [name, invalidate] of [
+    ["hover", () => host.edit(a, caller + "\n")],
+    ["definition", () => host.edit(b, other)],
+    ["completion", () => { a.isClosed = true; host.events.get("close")(a); }]
+  ]) {
+    const pending = host.providers.get(name)(a, pos(2, 7), {});
+    await new Promise(resolve => setImmediate(resolve));
+    invalidate();
+    host.replies.shift()();
+    assert.equal(await pending, undefined);
+  }
+});
+
+test("cancellation releases a request immediately, even with no worker reply", async t => {
+  const a = doc(sourceUri, caller);
+  const host = await activate(t, { documents: [a] });
+  const symbols = host.providers.get("symbols");
+  const before = host.sent.length;
+  assert.equal(await symbols(a, { isCancellationRequested: true }), undefined);
+  assert.equal(host.sent.length, before);
+  host.delay = true;
+  let cancel, disposed = false;
+  const token = { onCancellationRequested(f) {
+    cancel = f;
+    return { dispose() { disposed = true; } };
+  } };
+  const pending = symbols(a, token);
+  token.isCancellationRequested = true;
+  cancel?.();
+  const wait = new Promise(resolve => setImmediate(() => resolve("waiting")));
+  assert.equal(await Promise.race([pending, wait]), undefined);
+  assert.ok(disposed);
+  host.replies.shift()();
+  host.delay = false;
+  assert.equal((await symbols(a, {}))[0].name, "greet");
+});
+
+test("non-Crystal documents, empty changes and reads after disposal have no side effects", async t => {
+  const slow = Promise.withResolvers();
+  const host = await activate(t, { files: new Map([[userUri, slow.promise]]) });
+  const bad = { languageId: "other", getText: () => assert.fail("non-Crystal read") };
+  host.events.get("open")(bad);
+  host.events.get("change")({ document: bad, contentChanges: [{}] });
+  host.events.get("close")(bad);
+  host.events.get("save")(bad);
+  host.events.get("change")({ document: doc(sourceUri, caller), contentChanges: [] });
+  host.dispose();
+  slow.resolve(user);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(host.stopped);
+  assert.deepEqual(host.sent.map(m => m.method), ["initialize", "initialized"]);
+});
+
+test("a failed WASM boot releases the worker and registers no providers", async t => {
+  await assert.rejects(activate(t, { wasm: Uint8Array.of(0) }), /WebAssembly/);
+});
+
+test("concurrent replies are matched by ID, and disposal releases outstanding requests", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b] });
+  host.delay = true;
+  const targets = host.providers.get("definition")(a, pos(2, 8), {});
+  const hover = host.providers.get("hover")(a, pos(2, 8), {});
+  const symbols = host.providers.get("symbols")(b, {});
+  await new Promise(resolve => setImmediate(resolve));
+  host.replies[1]();
+  assert.equal((await hover).contents.value, "def ready?");
+  host.replies[0]();
+  assert.equal((await targets)[0].uri, userUri);
+  host.dispose();
+  await assert.rejects(symbols, /Uvite stopped/);
+  host.replies[2]();
+});
+
+test("a slow scan pauses between batches and does not invalidate interactive queries", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const slow = Promise.withResolvers();
+  const files = new Map(Array.from({ length: 9 }, (_, i) => [workspaceUri + "/lib/" + i + ".cr", slow.promise]));
+  const host = await activate(t, { documents: [a, b], files });
+  host.delay = true;
+  const query = host.providers.get("hover")(a, pos(2, 8), {});
+  const indexed = () => host.sent.filter(m => m.method === "uvite/file").length;
+  slow.resolve("class Dependency\nend");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(indexed(), 8);
+  assert.equal(host.sent.at(-1).method, "uvite/barrier");
+  host.replies.shift()();
+  assert.equal((await query).contents.value, "def ready?");
+  host.delay = false;
+  host.replies.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(indexed(), 9);
+});

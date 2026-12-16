@@ -2,9 +2,23 @@
 # Use an isolated extension host. The VS Code CLI can exit 0 even on a failed assertion.
 set -eu
 cd "$(dirname "$0")/../.."
+mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
 mkdir "$dir/sample"
-printf 'class User\n  def name : String\n    "hello"\n  end\nend\n' >"$dir/sample/user.cr"
+cat >"$dir/sample/user.cr" <<'CR'
+class User
+  def name : String
+    "hello"
+  end
+  @status : String
+  def ready?
+    true
+  end
+  def complete
+    @sta
+  end
+end
+CR
 printf 'require "./user"\ndef greet(user : User)\n  user.name\nend\ndef next_method\n  User.new\nend\n' >"$dir/sample/main.cr"
 "${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \
   --extensionTestsPath="$PWD/extension/test/editor.cjs" \

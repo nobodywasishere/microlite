@@ -5,7 +5,7 @@ async function connect(context) {
   const resource = name => Uri.joinPath(context.extensionUri, name);
   const bytes = await workspace.fs.readFile(resource("uvite.wasm"));
   const pending = new Map();
-  let worker, url, failure, id = 0;
+  let worker, url, failure, id = 0, revision = 0;
 
   function fail(error) {
     if (failure) return;
@@ -41,17 +41,28 @@ async function connect(context) {
   }
   context.subscriptions.push({ dispose: () => fail(new Error("Uvite stopped")) });
 
-  function notify(method, params) {
+  // A reply may refer to a different document than the one under the cursor.
+  // Don't invalidate requests merely because the initial scan is progressing.
+  function notify(method, params, indexing = false) {
+    if (!indexing) revision++;
     if (!failure) worker.postMessage({ jsonrpc: "2.0", method, params });
   }
 
-  function request(method, params) {
+  function request(method, params, token) {
     if (failure) return Promise.reject(failure);
     const message = { jsonrpc: "2.0", id: ++id, method, params };
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+    const response = new Promise((resolve, reject) => {
+      pending.set(message.id, { resolve, reject });
       if (method === "initialize") worker.postMessage({ request: message, bytes, url });
       else worker.postMessage(message);
+    });
+    const cancellation = token?.onCancellationRequested?.(() => {
+      pending.get(message.id)?.resolve(undefined);
+      pending.delete(message.id);
+    });
+    return response.finally(() => {
+      pending.delete(message.id);
+      cancellation?.dispose();
     });
   }
 
@@ -64,7 +75,7 @@ async function connect(context) {
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
-  return { notify, request };
+  return { notify, request, get revision() { return revision; } };
 }
 
 function syncFiles(context, client) {
@@ -74,7 +85,7 @@ function syncFiles(context, client) {
   const decoder = new TextDecoder();
   let stopped = false;
 
-  async function refresh(uri, deleted = false) {
+  async function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
     const ticket = {};
     reading.set(key, ticket);
@@ -88,11 +99,19 @@ function syncFiles(context, client) {
     }
     if (stopped || reading.get(key) !== ticket) return;
     reading.delete(key);
-    client.notify("uvite/file", { uri: key, text });
+    client.notify("uvite/file", { uri: key, text }, indexing);
   }
 
   context.subscriptions.push(watcher,
     { dispose: () => { stopped = true; } },
+    workspace.onDidSaveTextDocument(doc => {
+      if (doc.languageId !== "crystal") return;
+      if (doc.isDirty) return refresh(doc.uri);
+      const uri = doc.uri.toString();
+      // A close can arrive before the disk watcher's change event.
+      reading.delete(uri);
+      client.notify("uvite/file", { uri, text: doc.getText() });
+    }),
     watcher.onDidCreate(uri => refresh(uri)),
     watcher.onDidChange(uri => refresh(uri)),
     watcher.onDidDelete(uri => refresh(uri, true))
@@ -103,7 +122,7 @@ function syncFiles(context, client) {
     const files = await workspace.findFiles(pattern, "**/{.git,node_modules}/**", limit + 1);
     if (files.length > limit) console.warn("Uvite: indexing the first " + limit + " files");
     for (let i = 0; i < Math.min(limit, files.length) && !stopped; i += 8) {
-      await Promise.all(files.slice(i, i + 8).map(uri => refresh(uri)));
+      await Promise.all(files.slice(i, i + 8).map(uri => refresh(uri, false, true)));
       await client.request("uvite/barrier");
     }
   }
@@ -132,12 +151,13 @@ exports.activate = async context => {
   };
   const request = async (method, doc, token, cursor) => {
     if (token.isCancellationRequested) return;
-    const version = doc.version;
+    const revision = client.revision, version = doc.version;
     const result = await client.request("textDocument/" + method, {
       textDocument: documentId(doc),
       position: cursor && { line: cursor.line, character: cursor.character }
-    });
-    if (!token.isCancellationRequested && !doc.isClosed && version === doc.version) return result;
+    }, token);
+    if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
+    if (revision === client.revision) return result;
   };
 
   context.subscriptions.push(
@@ -176,6 +196,10 @@ exports.activate = async context => {
         return items?.map(item => {
           const result = new vscode.CompletionItem(item.label, item.kind - 1);
           result.detail = item.detail;
+          if (item.textEdit) {
+            result.range = range(item.textEdit.range);
+            result.insertText = item.textEdit.newText;
+          }
           return result;
         });
       }
