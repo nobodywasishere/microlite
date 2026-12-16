@@ -300,6 +300,7 @@ impl<'a> Eval<'a> {
 
 fn rows(value: Value) -> Option<Vec<Vec<Value>>> {
     match value {
+        Value::Typed(items, _) => rows(*items),
         Value::Tuple(items) | Value::Array(items) if items.len() <= MAX_ITEMS => {
             Some(items.into_iter().map(|item| vec![item]).collect())
         }
@@ -374,6 +375,61 @@ mod tests {
         assert_eq!(
             render(template, "make :a, 3, :b").as_deref(),
             Some("A = 1 B = 2 done")
+        );
+    }
+
+    #[test]
+    fn continued_strings_and_typed_defaults_expand_through_block_calls() {
+        let def = r#"macro fields(&block)
+          {% for call in block.body.expressions %}
+            property {{call.name}} = {{call.args.first}}
+          {% end %}
+        end"#;
+        let call = r#"fields do
+          description "two " \
+                      "lines"
+          words %w[]
+          tags %i[]
+          index({} of String => Array(Int32))
+        end"#;
+        let expanded = render(def, call).unwrap();
+        assert_eq!(
+            expanded,
+            r#"property description = "two lines" property words = [] of ::String property tags = [] of ::Symbol property index = {} of String => Array(Int32)"#
+        );
+        let def = r##"macro combine(name)
+          {% prefix = "line\n" \
+                      "#{name.id}" %}
+          {{ prefix }}
+        end"##;
+        assert_eq!(
+            render(def, "combine(:two)").as_deref(),
+            Some(r#""line\ntwo""#)
+        );
+    }
+
+    #[test]
+    fn typed_collections_keep_their_annotations_across_mutation_and_iteration() {
+        let def = r#"macro build(names, tags)
+          {% values = [] of Int32 %}
+          {% index = {} of Symbol => Int32 %}
+          {% names << "first" %}
+          {% tags.unshift(:one) %}
+          {% values.push(1) %}
+          {% values[-1] = 2 %}
+          {% index[tags.first] = values[0] %}
+          {{names}} {{tags}} {{values}} {{index}}
+          {% for name in names %} {{name.id}} {% end %}
+          {% for key, value in index %} {{key.id}} {{value}} {% end %}
+          {{ index[:one] }} {{ values.map { |n| n + 1 }.first }}
+          {% values.clear %}
+          {{ values }}
+        end"#;
+        assert_eq!(
+            render(def, "build(%w[], %i[])").as_deref(),
+            Some(
+                r#"["first"] of ::String [:one] of ::Symbol [2] of Int32 {:one => 2} of Symbol => Int32 first one 2 2 3 [] of Int32"#
+            )
         );
     }
 

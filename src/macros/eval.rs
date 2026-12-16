@@ -49,7 +49,11 @@ impl Eval<'_> {
                         .filter(|n| n.named_child_count() == 1)?;
                     let key = self.eval(doc, args.named_child(0)?, depth)?;
                     let value = self.eval(doc, node.child_by_field_name("rhs")?, depth)?;
-                    match self.vars.get_mut(doc.source(target))? {
+                    let mut target = self.vars.get_mut(doc.source(target))?;
+                    if let Typed(items, _) = target {
+                        target = items;
+                    }
+                    match target {
                         Pairs(entries, false) => {
                             if let Some((_, old)) = entries.iter_mut().find(|(k, _)| *k == key) {
                                 *old = value.clone();
@@ -133,45 +137,8 @@ impl Eval<'_> {
                 }
             }
             "call" | "index_call" | "implicit_object_call" => self.call_value(doc, node, depth)?,
-            "array" | "tuple" => {
-                if node.named_child_count() > MAX_ITEMS {
-                    return None;
-                }
-                let mut items = Vec::new();
-                for item in node
-                    .named_children(&mut node.walk())
-                    .filter(|n| !n.is_extra())
-                {
-                    if item == node.child_by_field_name("of").unwrap_or(node) {
-                        continue;
-                    }
-                    items.push(self.eval(doc, item, depth)?);
-                }
-                if node.kind() == "array" {
-                    Array(items)
-                } else {
-                    Tuple(items)
-                }
-            }
-            "hash" | "named_tuple" => {
-                if node.named_child_count() > MAX_ITEMS {
-                    return None;
-                }
-                let named = node.kind() == "named_tuple";
-                let mut entries = Vec::new();
-                for entry in node
-                    .named_children(&mut node.walk())
-                    .filter(|n| matches!(n.kind(), "hash_entry" | "named_expr"))
-                {
-                    let key = entry.named_child(0)?;
-                    let key = if named {
-                        Id(doc.source(key).to_owned())
-                    } else {
-                        self.eval(doc, key, depth)?
-                    };
-                    entries.push((key, self.eval(doc, entry.named_child(1)?, depth)?));
-                }
-                Pairs(entries, named)
+            "array" | "tuple" | "hash" | "named_tuple" | "chained_string" => {
+                Value::literal(doc, node, |part| self.eval(doc, part, depth))?
             }
             "range" => {
                 let Int(first) = self.eval(doc, node.child_by_field_name("begin")?, depth)? else {
@@ -192,6 +159,7 @@ impl Eval<'_> {
                 for part in node.named_children(&mut node.walk()) {
                     match part.kind() {
                         "literal_content" => s.push_str(doc.source(part)),
+                        "escape_sequence" => s.push(super::value::escape(doc.source(part))?),
                         "interpolation" if part.named_child_count() == 1 => {
                             let value = self.eval(doc, part.named_child(0)?, depth)?;
                             s.push_str(&self.ctx.render(&value)?);
@@ -206,7 +174,7 @@ impl Eval<'_> {
             }
             "splat" | "double_splat" => self
                 .eval(doc, node.named_child(0)?, depth)?
-                .intrinsic("splat", &[])?,
+                .intrinsic(node.kind(), &[])?,
             "yield" => self.yield_value(doc, node, depth)?,
             "integer" | "float" | "true" | "false" | "boolean" | "nil" | "char" | "symbol"
             | "string" | "regex" => Value::syntax(doc, node)?,
@@ -309,15 +277,13 @@ impl Eval<'_> {
             }
             return self.collection(doc, recv, name, b, depth);
         }
-        if let ("<<" | "push", Array(original), [item]) = (name, &recv, args.as_slice()) {
-            let mut values = original.clone();
-            if values.len() >= MAX_ITEMS {
-                return None;
+        if matches!(name, "<<" | "push" | "unshift" | "clear")
+            && recv.class_name() == "ArrayLiteral"
+        {
+            let value = recv.intrinsic(name, &args)?;
+            if let Some(binding) = object.filter(|n| n.kind() == "identifier") {
+                self.vars.insert(doc.source(binding).into(), value.clone());
             }
-            values.push(item.clone());
-            let value = Array(values);
-            let binding = object.filter(|n| n.kind() == "identifier")?;
-            self.vars.insert(doc.source(binding).into(), value.clone());
             return Some(value);
         }
         if let Ast(kind, text) = &recv {

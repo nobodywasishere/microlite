@@ -20,6 +20,8 @@ pub(crate) enum Value {
     Array(Vec<Value>),
     Tuple(Vec<Value>),
     Pairs(Vec<(Value, Value)>, bool),
+    // A literal's "of" clause belongs to the container, not its elements.
+    Typed(Box<Value>, Vec<Value>),
     Type(String),
     Method(usize, usize),
     Arg(usize, usize, usize),
@@ -73,31 +75,8 @@ impl Value {
                     Str(s)
                 }
             }
-            "array" | "tuple" => {
-                let of = node.child_by_field_name("of");
-                let items = children
-                    .filter(|n| Some(*n) != of)
-                    .map(read)
-                    .collect::<Option<_>>()?;
-                if node.kind() == "array" {
-                    Array(items)
-                } else {
-                    Tuple(items)
-                }
-            }
-            "named_tuple" | "hash" => {
-                let named = node.kind() == "named_tuple";
-                let mut entries = Vec::new();
-                for n in children.filter(|n| matches!(n.kind(), "named_expr" | "hash_entry")) {
-                    let key = n.named_child(0)?;
-                    let key = if named {
-                        Id(key_name(doc, key)?)
-                    } else {
-                        read(key)?
-                    };
-                    entries.push((key, read(n.named_child(1)?)?));
-                }
-                Pairs(entries, named)
+            "chained_string" | "array" | "tuple" | "named_tuple" | "hash" => {
+                Self::literal(doc, node, read)?
             }
             "expressions" if node.named_child_count() == 1 => read(node.named_child(0)?)?,
             "parenthesized_statements" if node.named_child_count() == 1 => {
@@ -112,12 +91,20 @@ impl Value {
                 "constant" => "Path",
                 "type_declaration" => "TypeDeclaration",
                 "assign" => "Assign",
-                "generic_instance_type" | "tuple_type" | "named_tuple_type" => "Generic",
+                "generic_instance_type"
+                | "tuple_type"
+                | "named_tuple_type"
+                | "pointer_type"
+                | "static_array_type" => "Generic",
+                "class_type" => "Metaclass",
+                "proc_type" => "ProcNotation",
+                "typeof" => "TypeOf",
+                "underscore" => "Underscore",
                 "union_type" | "nilable_type" | "nilable_constant" => "Union",
                 "range" => "RangeLiteral",
                 "named_expr" => "NamedArgument",
-                "splat" => "Splat",
-                "double_splat" => "DoubleSplat",
+                "splat" | "splat_type" => "Splat",
+                "double_splat" | "double_splat_type" => "DoubleSplat",
                 "macro_expression" => "MacroExpression",
                 "method_def" => "Def",
                 "macro_def" => "Macro",
@@ -144,6 +131,90 @@ impl Value {
         })
     }
 
+    // Both quoted arguments and evaluated macro literals share the same
+    // container syntax. Only their elements are evaluated differently.
+    pub(super) fn literal<'a>(
+        doc: &Document,
+        node: Node<'a>,
+        mut read: impl FnMut(Node<'a>) -> Option<Self>,
+    ) -> Option<Self> {
+        if node.named_child_count() > MAX_ITEMS {
+            return None;
+        }
+        let mut cursor = node.walk();
+        let children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
+        // The "of" field also contains the anonymous keyword itself.
+        let field = |name: &str| {
+            node.children_by_field_name(name, &mut node.walk())
+                .find(|n| n.is_named())
+        };
+        let text = doc.source(node);
+        match node.kind() {
+            "chained_string" => {
+                let mut joined = String::new();
+                for part in children {
+                    match read(part)? {
+                        Str(piece) => joined.push_str(&piece),
+                        Ast(class, _) if class == "StringInterpolation" => {
+                            return Some(Ast(class, text.into()));
+                        }
+                        _ => return None,
+                    }
+                    if joined.len() > MAX_BYTES {
+                        return None;
+                    }
+                }
+                Some(Str(joined))
+            }
+            "array" | "tuple" => {
+                let of = field("of");
+                let items = children
+                    .filter(|n| Some(*n) != of)
+                    .map(read)
+                    .collect::<Option<_>>()?;
+                if node.kind() == "tuple" {
+                    return Some(Tuple(items));
+                }
+                let element = if let Some(ty) = of {
+                    Self::syntax(doc, ty)?
+                } else if text.starts_with("%w") {
+                    Ast("Path".into(), "::String".into())
+                } else if text.starts_with("%i") {
+                    Ast("Path".into(), "::Symbol".into())
+                } else {
+                    return Some(Array(items));
+                };
+                Some(Typed(Box::new(Array(items)), vec![element]))
+            }
+            "named_tuple" | "hash" => {
+                let named = node.kind() == "named_tuple";
+                let mut entries = Vec::new();
+                for n in children.filter(|n| matches!(n.kind(), "named_expr" | "hash_entry")) {
+                    let key = n.named_child(0)?;
+                    let key = if named {
+                        Id(key_name(doc, key)?)
+                    } else {
+                        read(key)?
+                    };
+                    entries.push((key, read(n.named_child(1)?)?));
+                }
+                let pairs = Pairs(entries, named);
+                if let Some(key) = field("of_key") {
+                    Some(Typed(
+                        Box::new(pairs),
+                        vec![
+                            Self::syntax(doc, key)?,
+                            Self::syntax(doc, field("of_value")?)?,
+                        ],
+                    ))
+                } else {
+                    Some(pairs)
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn truthy(&self) -> bool {
         !matches!(self, Nil | Nop | Bool(false))
     }
@@ -158,6 +229,7 @@ impl Value {
             Symbol(_) => "SymbolLiteral",
             Id(_) => "MacroId",
             Ast(class, _) => class,
+            Typed(items, _) => items.class_name(),
             Array(_) => "ArrayLiteral",
             Tuple(_) => "TupleLiteral",
             Pairs(_, true) => "NamedTupleLiteral",
@@ -208,6 +280,13 @@ impl Value {
                     out.push_str(s);
                 } else {
                     out.push_str(&quote(s)?);
+                }
+            }
+            Typed(items, types) => {
+                items.write(out, depth - 1)?;
+                for (i, ty) in types.iter().enumerate() {
+                    out.push_str(if i == 0 { " of " } else { " => " });
+                    ty.write(out, depth - 1)?;
                 }
             }
             Array(_) | Tuple(_) | Pairs(..) => {
@@ -321,6 +400,15 @@ impl Value {
                     Str(result) if matches!(self, Id(_)) => Id(result),
                     result => result,
                 },
+                Typed(items, types) => match (name, args, types.as_slice()) {
+                    ("of", [], [element])
+                    | ("of_key", [], [element, _])
+                    | ("of_value", [], [_, element]) => element.clone(),
+                    ("push" | "<<" | "unshift" | "clear", _, _) => {
+                        Typed(Box::new(items.intrinsic(name, args)?), types.clone())
+                    }
+                    _ => items.intrinsic(name, args)?,
+                },
                 Array(xs) | Tuple(xs) => self.sequence(xs, name, args)?,
                 Pairs(xs, named) => pairs(xs, *named, name, args)?,
                 Ast(class, raw) if args.is_empty() => self.property(class, raw, name)?,
@@ -340,6 +428,13 @@ impl Value {
         }
         let bytes = match self {
             Id(s) | Symbol(s) | Str(s) | Ast(_, s) | Type(s) => s.len(),
+            Typed(items, types) => {
+                items.charge(remaining, depth - 1)?;
+                for ty in types {
+                    ty.charge(remaining, depth - 1)?;
+                }
+                0
+            }
             Array(xs) | Tuple(xs) => {
                 if xs.len() > MAX_ITEMS {
                     return None;
@@ -401,7 +496,7 @@ fn integer(s: &str) -> Option<i64> {
     s.parse().ok()
 }
 
-fn escape(s: &str) -> Option<char> {
+pub(super) fn escape(s: &str) -> Option<char> {
     Some(match s.strip_prefix('\\')? {
         "n" => '\n',
         "t" => '\t',
@@ -865,6 +960,9 @@ impl Value {
                 }
                 Str(out)
             }
+            ("+" | "-", [Typed(other, _)]) => {
+                self.sequence(xs, name, std::slice::from_ref(other.as_ref()))?
+            }
             ("+" | "-", [Array(rhs) | Tuple(rhs)]) => {
                 if name == "+" {
                     list([xs, rhs].concat())
@@ -1085,6 +1183,8 @@ impl Value {
             ("Arg", "default_value") => optional(field("default")),
             ("Arg", "restriction") => optional(field("type")),
             ("Generic", "name") => match node.kind() {
+                "pointer_type" => Some(Ast("Path".into(), "::Pointer".into())),
+                "static_array_type" => Some(Ast("Path".into(), "::StaticArray".into())),
                 "tuple_type" => Some(Ast("Path".into(), "::Tuple".into())),
                 "named_tuple_type" => Some(Ast("Path".into(), "::NamedTuple".into())),
                 _ => read(node.named_child(0)?),
@@ -1344,14 +1444,52 @@ mod tests {
     }
 
     #[test]
+    fn continued_strings_keep_runtime_interpolation_as_syntax() {
+        let text = r#""part 1\n" \
+                  "part 2" \
+                  "!" "#;
+        assert_eq!(parse(text), Str("part 1\npart 2!".into()));
+        let dynamic = r##""hello " \
+                     "#{user.name}""##;
+        let value = parse(dynamic);
+        assert_eq!(value.class_name(), "StringInterpolation");
+        assert_eq!(value.render().as_deref(), Some(dynamic));
+    }
+
+    #[test]
+    fn typed_literals_render_valid_source_and_expose_their_element_types() {
+        let a = parse("%w[]");
+        assert_eq!(a.class_name(), "ArrayLiteral");
+        assert_eq!(prop(&a, "of"), parse("::String"));
+        assert_eq!(prop(&a, "empty?"), Bool(true));
+        assert_eq!(a.render().as_deref(), Some("[] of ::String"));
+        assert_eq!(parse("%i()").render().as_deref(), Some("[] of ::Symbol"));
+        let h = parse("{} of String => Array(Int32?)");
+        assert_eq!(h.class_name(), "HashLiteral");
+        assert_eq!(prop(&h, "of_key"), parse("String"));
+        assert_eq!(prop(&h, "of_value"), parse("Array(Int32?)"));
+        for source in [
+            "[] of String?",
+            "[] of Int32 -> String",
+            "[1] of Int32 | Nil",
+            "{} of String => Array(Int32?)",
+            "{:first => 1} of Symbol => Int32",
+            "[[] of String, [] of String]",
+            "[] of Foo.class",
+            "[] of Int32[4]",
+        ] {
+            let value = parse(source);
+            assert_eq!(value.render().as_deref(), Some(source));
+            assert_eq!(parse(&value.render().unwrap()), value);
+        }
+    }
+
+    #[test]
     fn splats_render_source_while_join_uses_macro_ids() {
         let symbols = parse("%i(one two)");
         let words = parse("%w(one two)");
-        assert_eq!(
-            symbols,
-            Array(vec![Symbol("one".into()), Symbol("two".into())])
-        );
-        assert_eq!(words, Array(vec![Str("one".into()), Str("two".into())]));
+        assert_eq!(symbols, parse("[:one, :two] of ::Symbol"));
+        assert_eq!(words, parse(r#"["one", "two"] of ::String"#));
         assert_eq!(
             symbols.intrinsic("join", &[Str("_".into())]),
             Some(Str("one_two".into()))
