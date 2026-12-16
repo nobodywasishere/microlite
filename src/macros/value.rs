@@ -27,10 +27,13 @@ pub(crate) enum Value {
 
 impl Value {
     pub(crate) fn syntax(doc: &Document, node: Node) -> Option<Self> {
-        Self::read(doc, node, MAX_DEPTH)
+        let mut remaining = MAX_ITEMS + 1;
+        Self::read(doc, node, MAX_DEPTH, &mut remaining)
     }
 
-    fn read(doc: &Document, node: Node, depth: usize) -> Option<Self> {
+    fn read(doc: &Document, node: Node, depth: usize, remaining: &mut usize) -> Option<Self> {
+        // Share the node limit across nested literals before cloning their contents.
+        *remaining = remaining.checked_sub(1)?;
         if depth == 0
             || node.is_missing()
             || node.has_error()
@@ -40,7 +43,7 @@ impl Value {
             return None;
         }
         let text = doc.source(node);
-        let read = |n| Self::read(doc, n, depth - 1);
+        let mut read = |n| Self::read(doc, n, depth - 1, remaining);
         let ast = |class: &str| Ast(class.into(), text.into());
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
@@ -337,12 +340,18 @@ impl Value {
         let bytes = match self {
             Id(s) | Symbol(s) | Str(s) | Ast(_, s) | Type(s) => s.len(),
             Array(xs) | Tuple(xs) => {
+                if xs.len() > MAX_ITEMS {
+                    return None;
+                }
                 for x in xs {
                     x.charge(remaining, depth - 1)?;
                 }
                 0
             }
             Pairs(xs, _) => {
+                if xs.len() > MAX_ITEMS {
+                    return None;
+                }
                 for (k, v) in xs {
                     k.charge(remaining, depth - 1)?;
                     v.charge(remaining, depth - 1)?;
@@ -572,13 +581,21 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
         }
         ("lines", []) => strings(s.lines().take(MAX_ITEMS + 1).collect())?,
         ("split", []) => strings(s.split_whitespace().take(MAX_ITEMS + 1).collect())?,
+        ("gsub", [Ast(class, raw), Str(replacement)]) if class == "RegexLiteral" => {
+            Str(substitute(s, raw, replacement)?)
+        }
+        ("split", [Ast(class, raw)]) if class == "RegexLiteral" => {
+            let pattern = literal(raw.strip_prefix('/')?.strip_suffix('/')?)?;
+            strings(s.split(&pattern).take(MAX_ITEMS + 1).collect())?
+        }
+        ("split", [Str(x)]) if x.is_empty() && s.is_empty() => Array(vec![Str(String::new())]),
         ("split", [Str(x)]) if x.is_empty() && s.chars().count() <= MAX_ITEMS => {
             Array(s.chars().map(|c| Str(c.into())).collect())
         }
         ("split", [v]) => strings(s.split(&piece(v)?).take(MAX_ITEMS + 1).collect())?,
         ("to_i", []) => Int(s.trim().parse().ok()?),
         ("to_i", [Int(base @ 2..=36)]) => Int(i64::from_str_radix(s.trim(), *base as u32).ok()?),
-        ("tr", [Str(from), Str(to)]) if from.len() <= MAX_ITEMS && !from.contains('-') => {
+        ("tr", [Str(from), Str(to)]) if from.len() <= MAX_ITEMS => {
             let mut map = std::collections::BTreeMap::new();
             let mut replacements = to.chars();
             let last = to.chars().next_back();
@@ -591,11 +608,85 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
                 .collect())
         }
         ("[]", [range]) => {
-            let chars = s.chars().collect::<Vec<_>>();
-            Str(chars.get(slice(range, chars.len())?)?.iter().collect())
+            let len = s.chars().count();
+            let span = slice(range, len)?;
+            if span.start > len {
+                return None;
+            }
+            Str(s.chars().skip(span.start).take(span.len()).collect())
         }
         _ => return None,
     })
+}
+
+// Crystal's macro gsub takes a RegexLiteral. Recognize only patterns with
+// literal semantics. Unsupported regex features must abort the expansion.
+fn literal(pattern: &str) -> Option<String> {
+    if pattern.is_empty() || pattern.contains("#{") {
+        return None;
+    }
+    let mut chars = pattern.chars();
+    let mut text = String::new();
+    while let Some(c) = chars.next() {
+        text.push(match c {
+            '\\' => match chars.next()? {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                c if c.is_ascii_punctuation() => c,
+                _ => return None,
+            },
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                return None;
+            }
+            c => c,
+        });
+    }
+    Some(text)
+}
+
+fn substitute(s: &str, raw: &str, replacement: &str) -> Option<String> {
+    let pattern = raw.strip_prefix('/')?.strip_suffix('/')?;
+    // A replacement can contain backreferences, which require captures.
+    if replacement.contains('\\') {
+        return None;
+    }
+    if let Some(prefix) = pattern.strip_prefix('^') {
+        let prefix = literal(prefix)?;
+        return Some(match s.strip_prefix(&prefix) {
+            Some(tail) => format!("{replacement}{tail}"),
+            None => s.to_owned(),
+        });
+    }
+
+    // Join split parts incrementally so a large replacement repeated many
+    // times cannot allocate an unbounded intermediate string.
+    fn join<'a>(parts: impl Iterator<Item = &'a str>, replacement: &str) -> Option<String> {
+        let mut out = String::new();
+        for (i, part) in parts.enumerate() {
+            let sep = if i == 0 { "" } else { replacement };
+            if out.len() + sep.len() + part.len() > MAX_BYTES {
+                return None;
+            }
+            out.push_str(sep);
+            out.push_str(part);
+        }
+        Some(out)
+    }
+    if pattern.contains('|') && !pattern.contains('\\') {
+        // Matching a list of characters scans the list at each input character.
+        let mut choices = Vec::new();
+        for choice in pattern.split('|') {
+            let text = literal(choice)?;
+            if choices.len() >= 16 || text.chars().count() != 1 {
+                return None;
+            }
+            choices.push(text.chars().next()?);
+        }
+        join(s.split(choices.as_slice()), replacement)
+    } else {
+        join(s.split(&literal(pattern)?), replacement)
+    }
 }
 
 fn convert_case(s: &str, name: &str, lower: bool) -> String {
@@ -793,6 +884,7 @@ impl Value {
                 return Some(Array(
                     raw.trim_start_matches("::")
                         .split("::")
+                        .take(MAX_ITEMS + 1)
                         .map(|s| Id(s.into()))
                         .collect(),
                 ));
@@ -1044,6 +1136,67 @@ mod tests {
         assert_eq!(
             Str("åßç".into()).intrinsic("[]", &[parse("1..-1")]),
             Some(Str("ßç".into()))
+        );
+    }
+
+    #[test]
+    fn literal_patterns_in_macro_string_transformations() {
+        let sub = |s: &str, pattern: &str, to: &str| {
+            Str(s.into()).intrinsic("gsub", &[parse(pattern), Str(to.into())])
+        };
+        assert_eq!(sub("a\nb", r"/\n/", "\n# "), Some(Str("a\n# b".into())));
+        assert_eq!(sub("hello", "/e|o/", "a"), Some(Str("halla".into())));
+        assert_eq!(sub("android-21", "/^android-/", ""), Some(Str("21".into())));
+        assert_eq!(
+            sub("a.android-21", "/^android-/", ""),
+            Some(Str("a.android-21".into()))
+        );
+        assert_eq!(
+            Id("Net::Host".into()).intrinsic("gsub", &[parse("/:/"), Str("_".into())]),
+            Some(Id("Net__Host".into()))
+        );
+        for pattern in [r"/\w+/", "/./", "/a/i", "/(a)/", "/#{x}/", "/a|/"] {
+            assert_eq!(sub("aaa", pattern, "x"), None);
+        }
+        assert_eq!(sub("a", "/a/", r"\1"), None);
+        assert_eq!(sub(&"a".repeat(4096), "/a/", &"b".repeat(4096)), None);
+    }
+
+    #[test]
+    fn trimming_splitting_and_translating_literal_separators() {
+        let name = prop(&Id("  lib-xml\r\n".into()), "strip");
+        assert_eq!(name, Id("lib-xml".into()));
+        assert_eq!(
+            name.intrinsic("tr", &[Str("-".into()), Str("_".into())]),
+            Some(Id("lib_xml".into()))
+        );
+        assert_eq!(prop(&Str("a\r\n".into()), "chomp"), Str("a".into()));
+        assert_eq!(
+            Str("1.2.".into()).intrinsic("split", &[parse(r"/\./")]),
+            Some(parse(r#"["1", "2", ""]"#))
+        );
+        assert_eq!(
+            Str(String::new()).intrinsic("split", &[Str(String::new())]),
+            Some(parse(r#"[""]"#))
+        );
+        assert_eq!(Str("x:y".into()).intrinsic("split", &[parse("/./")]), None);
+    }
+
+    #[test]
+    fn collection_limits_apply_before_and_after_evaluation() {
+        let source = format!("[{}]", vec!["[1, 2]"; MAX_ITEMS / 2].join(","));
+        let doc = Document::new(&mut crate::parser(), source, 0);
+        assert_eq!(
+            Value::syntax(&doc, doc.tree.root_node().named_child(0).unwrap()),
+            None
+        );
+        assert_eq!(
+            Array(vec![Int(1); MAX_ITEMS]).intrinsic("+", &[Array(vec![Int(2)])]),
+            None
+        );
+        assert_eq!(
+            Str(".".repeat(MAX_ITEMS)).intrinsic("split", &[Str(".".into())]),
+            None
         );
     }
 
