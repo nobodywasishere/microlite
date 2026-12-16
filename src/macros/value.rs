@@ -2,6 +2,7 @@
 //! and a MacroId can have identical text and still interpolate differently.
 use crate::document::Document;
 use Value::*;
+use regex::{Captures, Regex, RegexBuilder};
 use tree_sitter::Node;
 
 use super::{DEPTH as MAX_DEPTH, MAX_ITEMS, MAX_SOURCE as MAX_BYTES};
@@ -581,12 +582,15 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
         }
         ("lines", []) => strings(s.lines().take(MAX_ITEMS + 1).collect())?,
         ("split", []) => strings(s.split_whitespace().take(MAX_ITEMS + 1).collect())?,
-        ("gsub", [Ast(class, raw), Str(replacement)]) if class == "RegexLiteral" => {
-            Str(substitute(s, raw, replacement)?)
+        ("=~", [Ast(class, raw)]) if class == "RegexLiteral" => {
+            Bool(compile_regex(raw)?.is_match(s))
         }
-        ("split", [Ast(class, raw)]) if class == "RegexLiteral" => {
-            let pattern = literal(raw.strip_prefix('/')?.strip_suffix('/')?)?;
-            strings(s.split(&pattern).take(MAX_ITEMS + 1).collect())?
+        ("=~", [_]) => Bool(false),
+        ("gsub", [Ast(class, raw), Str(replacement)]) if class == "RegexLiteral" => {
+            regex_transform(s, name, raw, replacement)?
+        }
+        ("split" | "match" | "scan", [Ast(class, raw)]) if class == "RegexLiteral" => {
+            regex_transform(s, name, raw, "")?
         }
         ("split", [Str(x)]) if x.is_empty() && s.is_empty() => Array(vec![Str(String::new())]),
         ("split", [Str(x)]) if x.is_empty() && s.chars().count() <= MAX_ITEMS => {
@@ -619,74 +623,143 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
     })
 }
 
-// Crystal's macro gsub takes a RegexLiteral. Recognize only patterns with
-// literal semantics. Unsupported regex features must abort the expansion.
-fn literal(pattern: &str) -> Option<String> {
-    if pattern.is_empty() || pattern.contains("#{") {
+// Crystal accepts slash and %r literals. Keep one compiled pattern for
+// repeated checks in loops. Unsupported PCRE features abort the expansion.
+fn compile_regex(raw: &str) -> Option<Regex> {
+    if raw.len() > 512 || raw.contains("#{") {
         return None;
     }
-    let mut chars = pattern.chars();
-    let mut text = String::new();
-    while let Some(c) = chars.next() {
-        text.push(match c {
-            '\\' => match chars.next()? {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                c if c.is_ascii_punctuation() => c,
-                _ => return None,
-            },
-            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
-                return None;
-            }
-            c => c,
-        });
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, Regex)>> = const { std::cell::RefCell::new(None) };
     }
-    Some(text)
+    LAST.with_borrow_mut(|last| {
+        if let Some((key, regex)) = last
+            && key == raw
+        {
+            return Some(regex.clone());
+        }
+        let body = raw.trim_end_matches(['i', 'm', 'x']);
+        let flags = &raw[body.len()..];
+        let delimited = body.strip_prefix("%r").unwrap_or(body);
+        let pattern = delimited.get(1..delimited.len().checked_sub(1)?)?;
+        let regex = RegexBuilder::new(pattern)
+            .case_insensitive(flags.contains('i'))
+            .multi_line(flags.contains('m'))
+            .dot_matches_new_line(flags.contains('m'))
+            .ignore_whitespace(flags.contains('x'))
+            .nest_limit(MAX_DEPTH as u32)
+            .size_limit(256 * 1024)
+            .dfa_size_limit(128 * 1024)
+            .build()
+            .ok()?;
+        *last = Some((raw.to_owned(), regex.clone()));
+        Some(regex)
+    })
 }
 
-fn substitute(s: &str, raw: &str, replacement: &str) -> Option<String> {
-    let pattern = raw.strip_prefix('/')?.strip_suffix('/')?;
-    // A replacement can contain backreferences, which require captures.
-    if replacement.contains('\\') {
-        return None;
+fn regex_transform(s: &str, name: &str, raw: &str, replacement: &str) -> Option<Value> {
+    let re = compile_regex(raw)?;
+    if name == "split" && re.as_str().is_empty() {
+        return string(s, "split", &[Str(String::new())]);
     }
-    if let Some(prefix) = pattern.strip_prefix('^') {
-        let prefix = literal(prefix)?;
-        return Some(match s.strip_prefix(&prefix) {
-            Some(tail) => format!("{replacement}{tail}"),
-            None => s.to_owned(),
-        });
+    let mut parts = Vec::new();
+    let mut bytes = MAX_BYTES;
+    let mut push = |v: Value| {
+        if parts.len() >= MAX_ITEMS {
+            return None;
+        }
+        v.charge(&mut bytes, MAX_DEPTH)?;
+        parts.push(v);
+        Some(())
+    };
+    let mut output = String::new();
+    let mut start = 0;
+    // Iterating captures can rescan the remaining input at every match.
+    let mut work = MAX_BYTES * 8;
+    for (i, caps) in re.captures_iter(s).enumerate() {
+        if i >= MAX_ITEMS {
+            return None;
+        }
+        work = work.checked_sub(s.len() - start + replacement.len())?;
+        let m = caps.get(0)?;
+        match name {
+            "gsub" => {
+                output.push_str(&s[start..m.start()]);
+                replace_captures(&mut output, replacement, &caps)?;
+            }
+            "split" => {
+                if m.end() == start {
+                    continue;
+                }
+                push(Str(s[start..m.start()].into()))?;
+                for group in caps.iter().skip(1).flatten() {
+                    push(Str(group.as_str().into()))?;
+                }
+            }
+            "match" | "scan" => {
+                // Nested captures can duplicate the entire input.
+                let mut kept = MAX_BYTES;
+                let mut entries = Vec::new();
+                for (i, (key, group)) in re.capture_names().zip(caps.iter()).enumerate() {
+                    kept = kept.checked_sub(group.map_or(0, |m| m.len()))?;
+                    let key = key.map_or(Int(i as i64), |k| Str(k.into()));
+                    let value = group.map_or(Nil, |m| Str(m.as_str().into()));
+                    entries.push((key, value));
+                }
+                let captures = Pairs(entries, false);
+                if name == "match" {
+                    return Some(captures);
+                }
+                push(captures)?;
+            }
+            _ => return None,
+        }
+        start = m.end();
     }
+    match name {
+        "gsub" => {
+            output.push_str(&s[start..]);
+            Some(Str(output))
+        }
+        "match" => Some(Nil),
+        "split" => {
+            push(Str(s[start..].into()))?;
+            Some(Array(parts))
+        }
+        _ => Some(Array(parts)),
+    }
+}
 
-    // Join split parts incrementally so a large replacement repeated many
-    // times cannot allocate an unbounded intermediate string.
-    fn join<'a>(parts: impl Iterator<Item = &'a str>, replacement: &str) -> Option<String> {
-        let mut out = String::new();
-        for (i, part) in parts.enumerate() {
-            let sep = if i == 0 { "" } else { replacement };
-            if out.len() + sep.len() + part.len() > MAX_BYTES {
-                return None;
+// Crystal uses \1 and \k<name> for captures. Dollar signs are literal.
+// Expand each reference separately to bound even a repeated large capture.
+fn replace_captures(out: &mut String, mut rest: &str, caps: &Captures) -> Option<()> {
+    while let Some((literal, next)) = rest.split_once('\\') {
+        out.push_str(literal);
+        rest = next;
+        match next.as_bytes().first() {
+            Some(b'\\') => {
+                out.push('\\');
+                rest = &next[1..];
             }
-            out.push_str(sep);
-            out.push_str(part);
-        }
-        Some(out)
-    }
-    if pattern.contains('|') && !pattern.contains('\\') {
-        // Matching a list of characters scans the list at each input character.
-        let mut choices = Vec::new();
-        for choice in pattern.split('|') {
-            let text = literal(choice)?;
-            if choices.len() >= 16 || text.chars().count() != 1 {
-                return None;
+            Some(d @ b'0'..=b'9') => {
+                if let Some(m) = caps.get((d - b'0') as usize) {
+                    out.push_str(m.as_str());
+                }
+                rest = &next[1..];
             }
-            choices.push(text.chars().next()?);
+            _ if next.starts_with("k<") => {
+                let (key, tail) = next[2..].split_once('>')?;
+                out.push_str(caps.name(key)?.as_str());
+                rest = tail;
+            }
+            _ => out.push('\\'),
         }
-        join(s.split(choices.as_slice()), replacement)
-    } else {
-        join(s.split(&literal(pattern)?), replacement)
+        if out.len() > MAX_BYTES {
+            return None;
+        }
     }
+    out.push_str(rest);
+    (out.len() <= MAX_BYTES).then_some(())
 }
 
 fn convert_case(s: &str, name: &str, lower: bool) -> String {
@@ -1140,7 +1213,63 @@ mod tests {
     }
 
     #[test]
-    fn literal_patterns_in_macro_string_transformations() {
+    fn macro_ids_match_anchored_patterns_inside_the_interpreter() {
+        let ctx = crate::macros::Context {
+            files: &[],
+            owner: "Example",
+            flags: &[],
+            uri: "main.cr",
+            before: 0,
+        };
+        for (id, expected) in [
+            ("rule_4", "true"),
+            ("_first", "true"),
+            ("2bad", "false"),
+            ("name?", "false"),
+            ("Rule", "false"),
+        ] {
+            let code = r#"{{ "NAME".id =~ /\A[a-z_][a-z0-9_]*\z/ }}"#.replace("NAME", id);
+            let doc = Document::new(&mut crate::parser(), code, 0);
+            let node = doc.tree.root_node().named_child(0).unwrap();
+            assert_eq!(
+                crate::macros::inline(&ctx, &doc, node).as_deref(),
+                Some(expected)
+            );
+        }
+        let sym = Symbol("hello".into());
+        assert_eq!(sym.intrinsic("=~", &[parse("/ell/")]), Some(Bool(true)));
+        assert_eq!(sym.intrinsic("=~", &[Str("ell".into())]), Some(Bool(false)));
+        assert_eq!(sym.intrinsic("=~", &[parse("/(?=h)/")]), None);
+        assert_eq!(
+            sym.intrinsic("=~", &[parse(&format!("/{}/", "h".repeat(513)))]),
+            None
+        );
+    }
+
+    #[test]
+    fn macro_matches_preserve_named_numbered_and_unmatched_groups() {
+        let s = Str("hello world".into());
+        assert_eq!(s.intrinsic("match", &[parse("/x/")]), Some(Nil));
+        assert_eq!(
+            Str("x".repeat(MAX_BYTES / 2)).intrinsic("match", &[parse("/((x+))/")]),
+            None
+        );
+        assert_eq!(
+            s.intrinsic("match", &[parse(r"/(?:(x)|e)(?<name>\S+)/")]),
+            Some(parse(r#"{0 => "ello", 1 => nil, "name" => "llo"}"#))
+        );
+        assert_eq!(
+            s.intrinsic("scan", &[parse(r"/\w+/")]),
+            Some(parse(r#"[{0 => "hello"}, {0 => "world"}]"#))
+        );
+        assert_eq!(
+            Str("x".repeat(MAX_ITEMS + 1)).intrinsic("scan", &[parse("/x/")]),
+            None
+        );
+    }
+
+    #[test]
+    fn macro_string_substitutions_follow_crystal_capture_syntax() {
         let sub = |s: &str, pattern: &str, to: &str| {
             Str(s.into()).intrinsic("gsub", &[parse(pattern), Str(to.into())])
         };
@@ -1155,10 +1284,21 @@ mod tests {
             Id("Net::Host".into()).intrinsic("gsub", &[parse("/:/"), Str("_".into())]),
             Some(Id("Net__Host".into()))
         );
-        for pattern in [r"/\w+/", "/./", "/a/i", "/(a)/", "/#{x}/", "/a|/"] {
+        assert_eq!(
+            sub("UInt64", r"/^.*?(\d+)$/", r"\1"),
+            Some(Str("64".into()))
+        );
+        assert_eq!(
+            sub("aBC", "/(?<letter>b)/i", r"$1-\k<letter>-\0"),
+            Some(Str("a$1-B-BC".into()))
+        );
+        assert_eq!(sub("a", "/a/", r"\1"), Some(Str(String::new())));
+        assert_eq!(sub("a\nb", r"%r{A.B}mi", "x"), Some(Str("x".into())));
+        for pattern in ["/(?=a)/", "/#{x}/", "/a{100000000}/"] {
             assert_eq!(sub("aaa", pattern, "x"), None);
         }
-        assert_eq!(sub("a", "/a/", r"\1"), None);
+        assert_eq!(sub("a", "/a/", r"\k<missing>"), None);
+        assert_eq!(sub(&"a".repeat(4096), "/(a+)/", &r"\1".repeat(4096)), None);
         assert_eq!(sub(&"a".repeat(4096), "/a/", &"b".repeat(4096)), None);
     }
 
@@ -1179,7 +1319,10 @@ mod tests {
             Str(String::new()).intrinsic("split", &[Str(String::new())]),
             Some(parse(r#"[""]"#))
         );
-        assert_eq!(Str("x:y".into()).intrinsic("split", &[parse("/./")]), None);
+        assert_eq!(
+            Str("123-456-789".into()).intrinsic("split", &[parse("/-(.)/")]),
+            Some(parse(r#"["123", "4", "56", "7", "89"]"#))
+        );
     }
 
     #[test]
