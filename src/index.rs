@@ -1180,7 +1180,8 @@ impl Index {
             });
         let value = node
             .child_by_field_name("rhs")
-            .filter(|rhs| node.kind() == "const_assign" && rhs.byte_range().len() <= 16384)
+            .or_else(|| node.child_by_field_name("value"))
+            .filter(|rhs| matches!(kind, 8 | 13 | 14 | 22) && rhs.byte_range().len() <= 16384)
             .map(|rhs| doc.source(rhs).into());
         let declaration = Declaration {
             start: full.start_byte(),

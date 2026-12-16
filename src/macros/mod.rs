@@ -1,0 +1,416 @@
+//! Pure compile-time evaluation over the editor's current declaration index.
+//! No host calls. Missing syntax, unknown operations and exhausted budgets
+//! discard the invocation, including any text already produced.
+mod reflect;
+mod value;
+
+use crate::{document::Document, index::Index};
+use tree_sitter::Node;
+pub(crate) use value::Value;
+
+pub(crate) struct Context<'a> {
+    pub files: &'a [(&'a str, &'a Index)],
+    pub owner: &'a str,
+    pub flags: &'a [String],
+    pub uri: &'a str,
+    pub before: usize,
+}
+use std::collections::BTreeMap;
+
+const MAX_SOURCE: usize = 64 * 1024;
+const MAX_ITEMS: usize = 512;
+const DEPTH: usize = 32;
+
+pub(crate) fn expand(
+    ctx: &Context<'_>,
+    template: &str,
+    doc: &Document,
+    call: Node,
+) -> Option<String> {
+    if call.has_error() || call.byte_range().len() > MAX_SOURCE || template.len() > MAX_SOURCE {
+        return None;
+    }
+    let def = Document::new(&mut crate::parser(), template.into(), 0);
+    let root = def.tree.root_node();
+    if root.has_error() || root.named_child_count() != 1 || !def.recovered_dots.is_empty() {
+        return None;
+    }
+    let node = root.named_child(0).filter(|n| n.kind() == "macro_def")?;
+    let mut eval = Eval::new(ctx, doc, call);
+    eval.bind(&def, node)?;
+    if let Some(body) = node.child_by_field_name("body") {
+        eval.emit(&def, body, DEPTH)?;
+    }
+    Some(eval.output)
+}
+
+pub(crate) fn inline(ctx: &Context<'_>, doc: &Document, node: Node) -> Option<String> {
+    if node.has_error() || node.byte_range().len() > MAX_SOURCE {
+        return None;
+    }
+    let mut eval = Eval::new(ctx, doc, node);
+    eval.emit(doc, node, DEPTH)?;
+    Some(eval.output)
+}
+
+struct Eval<'a> {
+    ctx: &'a Context<'a>,
+    call: Node<'a>,
+    caller: &'a Document,
+    vars: BTreeMap<String, Value>,
+    temps: BTreeMap<String, usize>,
+    output: String,
+    steps: usize,
+    remaining: usize,
+}
+
+impl<'a> Eval<'a> {
+    fn new(ctx: &'a Context<'a>, caller: &'a Document, call: Node<'a>) -> Self {
+        Self {
+            ctx,
+            caller,
+            call,
+            vars: BTreeMap::new(),
+            temps: BTreeMap::new(),
+            output: String::new(),
+            steps: 8192,
+            remaining: 2 * 1024 * 1024,
+        }
+    }
+    fn write(&mut self, text: &str) -> Option<()> {
+        if self.output.len() + text.len() > MAX_SOURCE {
+            return None;
+        }
+        self.output.push_str(text);
+        Some(())
+    }
+    fn tick(&mut self, depth: usize) -> Option<usize> {
+        self.steps = self.steps.checked_sub(1)?;
+        depth.checked_sub(1)
+    }
+
+    // Macro args are syntax, not inferred runtime values. Use the external
+    // label to bind a named argument and the internal name inside the macro.
+    fn bind(&mut self, def: &Document, node: Node) -> Option<()> {
+        let mut positional = Vec::new();
+        let mut named = Vec::new();
+        if let Some(args) = self.call.child_by_field_name("arguments") {
+            if args.named_child_count() > MAX_ITEMS {
+                return None;
+            }
+            for arg in args
+                .named_children(&mut args.walk())
+                .filter(|n| !n.is_extra())
+            {
+                match arg.kind() {
+                    "named_expr" => {
+                        let key = self.caller.source(arg.child_by_field_name("name")?);
+                        if named.iter().any(|(k, _)| *k == key) {
+                            return None;
+                        }
+                        named.push((key, Value::syntax(self.caller, arg.named_child(1)?)?));
+                    }
+                    "splat" | "double_splat" | "block_argument" => return None,
+                    _ => positional.push(Value::syntax(self.caller, arg)?),
+                }
+            }
+        }
+        let mut args = positional.into_iter();
+        let mut rest = None;
+        let mut keyword = false;
+        if let Some(params) = node.child_by_field_name("params") {
+            for param in params
+                .named_children(&mut params.walk())
+                .filter(|p| !p.is_extra())
+            {
+                let id = param.child_by_field_name("name").map(|n| def.source(n));
+                let val = match param.kind() {
+                    "splat_param" => {
+                        keyword = true;
+                        if id.is_none() {
+                            continue;
+                        }
+                        Value::Tuple(args.by_ref().collect())
+                    }
+                    "double_splat_param" => {
+                        rest = Some(id?);
+                        continue;
+                    }
+                    "block_param" => self
+                        .call
+                        .child_by_field_name("block")
+                        .map(|b| Value::Ast("Block".into(), self.caller.source(b).into()))
+                        .unwrap_or(Value::Nop),
+                    "param" => {
+                        let label = param
+                            .child_by_field_name("extern_name")
+                            .map(|n| def.source(n))
+                            .unwrap_or(id?);
+                        if let Some(v) = (!keyword).then(|| args.next()).flatten() {
+                            v
+                        } else if let Some(i) = named.iter().position(|(k, _)| *k == label) {
+                            named.remove(i).1
+                        } else {
+                            let default = param
+                                .children_by_field_name("default", &mut param.walk())
+                                .find(Node::is_named)?;
+                            Value::syntax(def, default)?
+                        }
+                    }
+                    _ => return None,
+                };
+                self.vars.insert(id?.into(), val);
+            }
+        }
+        if args.next().is_some() {
+            return None;
+        }
+        if let Some(key) = rest {
+            self.vars.insert(
+                key.into(),
+                Value::Pairs(
+                    named
+                        .into_iter()
+                        .map(|(k, v)| (Value::Id(k.into()), v))
+                        .collect(),
+                    true,
+                ),
+            );
+        } else if !named.is_empty() {
+            return None;
+        }
+        Some(())
+    }
+
+    fn emit(&mut self, doc: &Document, node: Node, depth: usize) -> Option<()> {
+        let depth = self.tick(depth)?;
+        match node.kind() {
+            "expressions" => {
+                let mut start = node.start_byte();
+                for child in node.named_children(&mut node.walk()) {
+                    if child.kind() == "macro_content" {
+                        continue;
+                    }
+                    self.write(&doc.text[start..child.start_byte()])?;
+                    self.emit(doc, child, depth)?;
+                    start = child.end_byte();
+                    if let Some(rest) = doc.text[start..node.end_byte()].strip_prefix('\\') {
+                        start = node.end_byte() - rest.trim_start().len();
+                    }
+                }
+                self.write(&doc.text[start..node.end_byte()])?;
+            }
+            "macro_expression" => {
+                let value = self.eval(doc, node.named_child(0)?, depth)?;
+                self.write(&self.ctx.render(&value)?)?;
+            }
+            "macro_statement" => {
+                if let Some(stmt) = node.named_child(0) {
+                    self.eval(doc, stmt, depth)?;
+                }
+            }
+            "macro_begin" | "macro_else" | "macro_verbatim" => {
+                if let Some(body) = node.child_by_field_name("body") {
+                    if node.kind() == "macro_verbatim" {
+                        self.write(doc.source(body))?;
+                    } else {
+                        self.emit(doc, body, depth)?;
+                    }
+                }
+            }
+            "macro_if" | "macro_unless" | "macro_elsif" => {
+                let yes = self
+                    .eval(doc, node.child_by_field_name("cond")?, depth)?
+                    .truthy();
+                let arm = if yes != (node.kind() == "macro_unless") {
+                    "then"
+                } else {
+                    "else"
+                };
+                if let Some(body) = node.child_by_field_name(arm) {
+                    self.emit(doc, body, depth)?;
+                }
+            }
+            "macro_for" => {
+                let vars: Vec<_> = node
+                    .children_by_field_name("var", &mut node.walk())
+                    .map(|n| doc.source(n))
+                    .collect();
+                let items = self.eval(doc, node.child_by_field_name("cond")?, depth)?;
+                let rows = rows(items)?;
+                for (i, mut row) in rows.into_iter().enumerate() {
+                    row.push(Value::Int(i as i64));
+                    if vars.len() > row.len() {
+                        return None;
+                    }
+                    let old = self.push(&vars, row);
+                    if let Some(body) = node.child_by_field_name("body") {
+                        self.emit(doc, body, depth)?;
+                    }
+                    self.restore(old);
+                }
+            }
+            "macro_var" => {
+                let name = node.child_by_field_name("name")?;
+                let mut key = doc.source(name).to_owned();
+                for part in node.named_children(&mut node.walk()).filter(|n| *n != name) {
+                    let val = self.eval(doc, part, depth)?;
+                    let text = self.ctx.render(&val)?;
+                    key.push_str(&format!(":{}:{text}", text.len()));
+                }
+                let n = self.temps.len();
+                let id = *self.temps.entry(key).or_insert(n);
+                self.write(&format!("__uvite_macro_{}_{id}", self.ctx.before))?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn push<'b>(&mut self, keys: &[&'b str], values: Vec<Value>) -> Vec<(&'b str, Option<Value>)> {
+        keys.iter()
+            .copied()
+            .zip(values)
+            .filter(|(k, _)| *k != "_")
+            .map(|(k, v)| (k, self.vars.insert(k.to_owned(), v)))
+            .collect()
+    }
+    fn restore(&mut self, old: Vec<(&str, Option<Value>)>) {
+        for (key, val) in old.into_iter().rev() {
+            if let Some(v) = val {
+                self.vars.insert(key.into(), v);
+            } else {
+                self.vars.remove(key);
+            }
+        }
+    }
+}
+
+fn rows(value: Value) -> Option<Vec<Vec<Value>>> {
+    match value {
+        Value::Tuple(items) | Value::Array(items) if items.len() <= MAX_ITEMS => {
+            Some(items.into_iter().map(|item| vec![item]).collect())
+        }
+        Value::Pairs(items, _) if items.len() <= MAX_ITEMS => {
+            Some(items.into_iter().map(|(k, v)| vec![k, v]).collect())
+        }
+        _ => None,
+    }
+}
+
+mod eval;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn render(def: &str, invocation: &str) -> Option<String> {
+        let doc = Document::new(&mut crate::parser(), invocation.into(), 0);
+        let ctx = Context {
+            files: &[],
+            owner: "Box",
+            flags: &["preview=on".into()],
+            uri: "main.cr",
+            before: 0,
+        };
+        let call = doc.tree.root_node().named_child(0)?;
+        let text = expand(&ctx, def, &doc, call)?;
+        Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    #[test]
+    fn splats_defaults_labels_keywords_and_nested_control_flow() {
+        let def = r#"macro emit(first, *rest, prefix stem = "get", **opts)
+          {% if flag?(:preview) && first.is_a?(SymbolLiteral) %}
+            {% for name, i in rest %}
+              {% label = name.id.upcase %}
+              def {{ stem.id }}_{{label}}; {{i}}; end
+            {% end %}
+            {% for key, val in opts %}
+              {{key.upcase}} = {{val}}
+            {% end %}
+          {% elsif first %}
+            ignored
+          {% else %}
+            other
+          {% end %}
+        end"#;
+        assert_eq!(
+            render(def, "emit :a, :foo, :bar, prefix: :read, count: 5").as_deref(),
+            Some("def read_FOO; 0; end def read_BAR; 1; end COUNT = 5")
+        );
+        assert_eq!(
+            render(def, "emit :x, :y").as_deref(),
+            Some("def get_Y; 0; end")
+        );
+        assert_eq!(render(def, "emit false").as_deref(), Some("other"));
+        assert_eq!(render(def, "emit 1").as_deref(), Some("ignored"));
+        assert!(render(def, "emit()").is_none());
+    }
+
+    #[test]
+    fn collection_methods_assignment_range_and_short_circuit() {
+        let template = r#"macro make(*args)
+          {% names = args.select { |x| x.is_a?(SymbolLiteral) }.map(&.id.upcase) %}
+          {% count = 0 %}
+          {% for i in 0...names.size %}
+            {% count += 1 %}
+            {{ names[i] }} = {{ count }}
+          {% end %}
+          {% if true || env("UNAVAILABLE") %}
+            done
+          {% end %}
+        end"#;
+        assert_eq!(
+            render(template, "make :a, 3, :b").as_deref(),
+            Some("A = 1 B = 2 done")
+        );
+    }
+
+    #[test]
+    fn unknowns_and_limits_abort_the_entire_expansion() {
+        for exp in [
+            "system(\"false\")",
+            "run(\"file\")",
+            "env(\"USER\")",
+            "read_file(\"file\")",
+            "unknown",
+            "1 // 0",
+        ] {
+            let template = format!(
+                "macro test\n def before; end\n{{% if {exp} %}}def first;end{{% else %}}def second;end{{% end %}}\nend"
+            );
+            assert_eq!(render(&template, "test"), None, "{template}");
+        }
+        assert!(
+            render(
+                "macro huge\n{% for n in 0..100000000 %} hello {% end %}\nend",
+                "huge"
+            )
+            .is_none()
+        );
+        assert!(
+            render(
+                "macro huge(x)\n{% for n in 0..64 %}{% x = {x,x} %}{% end %}{{x}}\nend",
+                "huge(1)"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn macro_temporaries_and_yield_references_are_lexical() {
+        let template = r#"macro each(*args)
+        {% for k in args %}
+           %item{k} = {{ k }}
+           show %item{k}
+           {{ yield k }}
+        {% end %}
+        end"#;
+        let text = render(template, "each(:a, :b) { |x| use({{x}}) }").unwrap();
+        assert_eq!(text.matches("__uvite_macro_0_0").count(), 2, "{text}");
+        assert_eq!(text.matches("__uvite_macro_0_1").count(), 2, "{text}");
+        assert!(
+            text.contains("use(:a)") && text.contains("use(:b)"),
+            "{text}"
+        );
+    }
+}

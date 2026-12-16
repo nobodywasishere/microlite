@@ -1,0 +1,401 @@
+//! Evaluate Crystal macro syntax. An unsupported operation propagates None
+//! to the expansion boundary. In particular it cannot select an else arm.
+use super::{Document, Eval, MAX_ITEMS, MAX_SOURCE, Node, Value, rows};
+use Value::*;
+
+impl Eval<'_> {
+    pub(super) fn eval(&mut self, doc: &Document, node: Node, depth: usize) -> Option<Value> {
+        let depth = self.tick(depth)?;
+        let word = doc.source(node);
+        let value = match node.kind() {
+            "expressions" | "then" | "else" => {
+                let mut last = Nop;
+                for child in node
+                    .named_children(&mut node.walk())
+                    .filter(|n| !n.is_extra())
+                {
+                    last = self.eval(doc, child, depth)?;
+                }
+                last
+            }
+            "identifier" => self.vars.get(word)?.clone(),
+            "constant" | "generic_instance_type" => self.ctx.resolve(word)?,
+            "instance_var" => match word {
+                "@top_level" => Type("::".into()),
+                "@type" => Type(
+                    if self.ctx.owner.is_empty() {
+                        "::"
+                    } else {
+                        self.ctx.owner
+                    }
+                    .into(),
+                ),
+                "@caller" if self.call.kind().starts_with("macro_") => Nil,
+                "@caller" => Array(vec![Ast(
+                    "Call".into(),
+                    self.caller.source(self.call).into(),
+                )]),
+                "@def" => self.current_def()?,
+                _ => return None,
+            },
+            "assign" | "op_assign" => {
+                let lhs = node.child_by_field_name("lhs")?;
+                if !matches!(lhs.kind(), "identifier" | "underscore") {
+                    return None;
+                }
+                let name = doc.source(lhs);
+                let rhs = node.child_by_field_name("rhs")?;
+                let v = if node.kind() == "op_assign" {
+                    let op = node
+                        .named_children(&mut node.walk())
+                        .find(|n| n.kind() == "operator")?;
+                    let op = doc.source(op).strip_suffix('=')?;
+                    let prev = self.vars.get(name)?.clone();
+                    if matches!(op, "||" | "&&") {
+                        if prev.truthy() == (op == "&&") {
+                            self.eval(doc, rhs, depth)?
+                        } else {
+                            prev
+                        }
+                    } else {
+                        prev.intrinsic(op, &[self.eval(doc, rhs, depth)?])?
+                    }
+                } else {
+                    self.eval(doc, rhs, depth)?
+                };
+                if name != "_" {
+                    self.vars.insert(name.to_owned(), v.clone());
+                }
+                v
+            }
+            "not" => {
+                let expr = node
+                    .named_children(&mut node.walk())
+                    .find(|n| !n.is_extra() && n.kind() != "operator")?;
+                Bool(!self.eval(doc, expr, depth)?.truthy())
+            }
+            "and" | "or" => {
+                let mut cursor = node.walk();
+                let mut parts = node
+                    .named_children(&mut cursor)
+                    .filter(|n| !n.is_extra() && n.kind() != "operator");
+                let first = self.eval(doc, parts.next()?, depth)?;
+                if first.truthy() == (node.kind() == "and") {
+                    self.eval(doc, parts.next()?, depth)?
+                } else {
+                    first
+                }
+            }
+            "if" | "elsif" | "unless" | "conditional" => {
+                let yes = self
+                    .eval(doc, node.child_by_field_name("cond")?, depth)?
+                    .truthy();
+                let arm = if yes != (node.kind() == "unless") {
+                    "then"
+                } else {
+                    "else"
+                };
+                if let Some(child) = node.child_by_field_name(arm) {
+                    self.eval(doc, child, depth)?
+                } else {
+                    Nop
+                }
+            }
+            "call" | "index_call" | "implicit_object_call" => self.call_value(doc, node, depth)?,
+            "array" | "tuple" => {
+                if node.named_child_count() > MAX_ITEMS {
+                    return None;
+                }
+                let mut items = Vec::new();
+                for item in node
+                    .named_children(&mut node.walk())
+                    .filter(|n| !n.is_extra())
+                {
+                    if item == node.child_by_field_name("of").unwrap_or(node) {
+                        continue;
+                    }
+                    items.push(self.eval(doc, item, depth)?);
+                }
+                if node.kind() == "array" {
+                    Array(items)
+                } else {
+                    Tuple(items)
+                }
+            }
+            "hash" | "named_tuple" => {
+                if node.named_child_count() > MAX_ITEMS {
+                    return None;
+                }
+                let named = node.kind() == "named_tuple";
+                let mut entries = Vec::new();
+                for entry in node
+                    .named_children(&mut node.walk())
+                    .filter(|n| matches!(n.kind(), "hash_entry" | "named_expr"))
+                {
+                    let key = entry.named_child(0)?;
+                    let key = if named {
+                        Id(doc.source(key).to_owned())
+                    } else {
+                        self.eval(doc, key, depth)?
+                    };
+                    entries.push((key, self.eval(doc, entry.named_child(1)?, depth)?));
+                }
+                Pairs(entries, named)
+            }
+            "range" => {
+                let Int(first) = self.eval(doc, node.child_by_field_name("begin")?, depth)? else {
+                    return None;
+                };
+                let Int(last) = self.eval(doc, node.child_by_field_name("end")?, depth)? else {
+                    return None;
+                };
+                let exclusive = doc.source(node.child_by_field_name("operator")?) == "...";
+                let end = last.checked_add(i64::from(!exclusive))?;
+                if end.checked_sub(first)? > MAX_ITEMS as i64 {
+                    return None;
+                }
+                Array((first..end).map(Int).collect())
+            }
+            "string" if word.contains("#{") => {
+                let mut s = String::new();
+                for part in node.named_children(&mut node.walk()) {
+                    match part.kind() {
+                        "literal_content" => s.push_str(doc.source(part)),
+                        "interpolation" if part.named_child_count() == 1 => {
+                            let value = self.eval(doc, part.named_child(0)?, depth)?;
+                            s.push_str(&self.ctx.render(&value)?);
+                        }
+                        _ => return None,
+                    }
+                    if s.len() > MAX_SOURCE {
+                        return None;
+                    }
+                }
+                Str(s)
+            }
+            "splat" | "double_splat" => self
+                .eval(doc, node.named_child(0)?, depth)?
+                .intrinsic("splat", &[])?,
+            "yield" => self.yield_value(doc, node, depth)?,
+            "integer" | "float" | "true" | "false" | "boolean" | "nil" | "char" | "symbol"
+            | "string" | "regex" => Value::syntax(doc, node)?,
+            _ => return None,
+        };
+        value.charge(&mut self.remaining, super::DEPTH)?;
+        Some(value)
+    }
+
+    fn current_def(&self) -> Option<Value> {
+        let Some(def) = crate::analysis::ancestors(self.call).find(|n| n.kind() == "method_def")
+        else {
+            return Some(Nil);
+        };
+        let id = def.child_by_field_name("name")?;
+        let (f, (_, index)) = self
+            .ctx
+            .files
+            .iter()
+            .enumerate()
+            .find(|(_, (uri, _))| *uri == self.ctx.uri)?;
+        let span = self.caller.range(id);
+        let i = index.declarations.iter().position(|d| {
+            d.kind == 6 && d.name == self.caller.source(id) && d.selection.json() == span
+        })?;
+        Some(Method(f, i))
+    }
+
+    fn call_value(&mut self, doc: &Document, node: Node, depth: usize) -> Option<Value> {
+        let object = node.child_by_field_name("receiver");
+        let name = match node.kind() {
+            "index_call" if doc.source(node).ends_with('?') => "[]?",
+            "index_call" => "[]",
+            _ => doc
+                .source(node.child_by_field_name("method")?)
+                .trim_start_matches('.')
+                .trim_start(),
+        };
+        let receiver = match object {
+            Some(obj) => Some(self.eval(doc, obj, depth)?),
+            None if node.kind() == "implicit_object_call" => Some(self.vars.get("&")?.clone()),
+            None => None,
+        };
+        let mut block = node.child_by_field_name("block");
+        let mut args = Vec::new();
+        if let Some(list) = node.child_by_field_name("arguments") {
+            for arg in list
+                .named_children(&mut list.walk())
+                .filter(|n| !n.is_extra())
+            {
+                if args.len() >= MAX_ITEMS {
+                    return None;
+                }
+                match arg.kind() {
+                    "block_argument" if block.is_none() => block = Some(arg.named_child(0)?),
+                    "constant" if name == "is_a?" => args.push(Id(doc.source(arg).to_owned())),
+                    "named_expr"
+                        if matches!(
+                            (name, doc.source(arg.named_child(0)?)),
+                            ("name" | "stringify", "generic_args") | ("camelcase", "lower")
+                        ) =>
+                    {
+                        args.push(self.eval(doc, arg.named_child(1)?, depth)?)
+                    }
+                    _ => args.push(self.eval(doc, arg, depth)?),
+                }
+            }
+        }
+        let Some(recv) = receiver else {
+            // No commands, reads or process environment in editor queries.
+            return match (name, args.as_slice()) {
+                ("flag?", [Str(key) | Symbol(key)]) => Some(Bool(
+                    self.ctx
+                        .flags
+                        .iter()
+                        .any(|flag| flag.split('=').next() == Some(key.as_str())),
+                )),
+                ("parse_type", [Str(ty)]) => self.ctx.resolve(ty),
+                ("puts" | "p" | "pp" | "print" | "debug" | "warning", _) => Some(Nop),
+                _ => None,
+            };
+        };
+        if let Some(b) = block {
+            if !args.is_empty() {
+                return None;
+            }
+            return self.collection(doc, recv, name, b, depth);
+        }
+        if let ("<<" | "push", Array(original), [item]) = (name, &recv, args.as_slice()) {
+            let mut values = original.clone();
+            if values.len() >= MAX_ITEMS {
+                return None;
+            }
+            values.push(item.clone());
+            let value = Array(values);
+            let binding = object.filter(|n| n.kind() == "identifier")?;
+            self.vars.insert(doc.source(binding).into(), value.clone());
+            return Some(value);
+        }
+        if let Ast(kind, text) = &recv {
+            if kind == "Block" && name == "body" && args.is_empty() {
+                let body = self
+                    .call
+                    .child_by_field_name("block")?
+                    .child_by_field_name("body");
+                return Some(body.map_or(Nop, |b| Id(self.caller.source(b).to_owned())));
+            }
+            if matches!(name, "resolve" | "resolve?")
+                && args.is_empty()
+                && matches!(kind.as_str(), "Path" | "Generic" | "Union")
+            {
+                return self.ctx.resolve(text);
+            }
+        }
+        self.ctx
+            .reflect(&recv, name, &args)
+            .or_else(|| recv.intrinsic(name, &args))
+    }
+
+    fn collection(
+        &mut self,
+        doc: &Document,
+        items: Value,
+        name: &str,
+        block: Node,
+        depth: usize,
+    ) -> Option<Value> {
+        let shorthand = block.kind() == "implicit_object_call";
+        let params = if shorthand {
+            vec!["&"]
+        } else if let Some(params) = block.child_by_field_name("params") {
+            params
+                .named_children(&mut params.walk())
+                .map(|p| Some(doc.source(p.child_by_field_name("name")?)))
+                .collect::<Option<Vec<_>>>()?
+        } else {
+            vec![]
+        };
+        let body = if shorthand {
+            block
+        } else {
+            block.child_by_field_name("body")?
+        };
+        let tuple = matches!(items, Tuple(_));
+        let rows = rows(items)?;
+        let mut result = Vec::new();
+        for (i, row) in rows.into_iter().enumerate() {
+            if params.len() > row.len() {
+                return None;
+            }
+            let old = self.push(&params, row.clone());
+            let value = self.eval(doc, body, depth)?;
+            self.restore(old);
+            let first = || row.first().cloned();
+            match name {
+                "map" => result.push(value),
+                "select" | "reject" => {
+                    if value.truthy() == (name == "select") {
+                        result.push(first()?);
+                    }
+                }
+                "find" if value.truthy() => return first(),
+                "index" if value.truthy() => return Some(Int(i as i64)),
+                "any?" if value.truthy() => return Some(Bool(true)),
+                "all?" if !value.truthy() => return Some(Bool(false)),
+                "find" | "index" | "any?" | "all?" | "each" => {}
+                _ => return None,
+            }
+        }
+        Some(match name {
+            "any?" => Bool(false),
+            "all?" => Bool(true),
+            "find" | "index" | "each" => Nil,
+            "map" | "select" | "reject" if tuple => Tuple(result),
+            "map" | "select" | "reject" => Array(result),
+            _ => return None,
+        })
+    }
+
+    fn yield_value(&mut self, doc: &Document, node: Node, depth: usize) -> Option<Value> {
+        let Some(block) = self.call.child_by_field_name("block") else {
+            return Some(Nop);
+        };
+        let Some(body) = block.child_by_field_name("body") else {
+            return Some(Nop);
+        };
+        let mut text = self.caller.source(body).to_owned();
+        // Crystal substitutes {{param}} nodes only. Bare runtime identifiers
+        // with the same spelling belong to the caller.
+        if let Some(args) = node.named_child(0) {
+            let params = block.child_by_field_name("params")?;
+            let mut values = std::collections::BTreeMap::new();
+            for (param, arg) in params
+                .named_children(&mut params.walk())
+                .zip(args.named_children(&mut args.walk()))
+            {
+                let val = self.eval(doc, arg, depth)?;
+                values.insert(
+                    self.caller.source(param.child_by_field_name("name")?),
+                    self.ctx.render(&val)?,
+                );
+            }
+            let mut pending = vec![body];
+            while let Some(n) = pending.pop() {
+                self.tick(depth)?;
+                if n.kind() == "macro_expression" {
+                    let key = self.caller.source(n.named_child(0)?);
+                    let value = values.get(key)?;
+                    if text.len() + value.len() > MAX_SOURCE {
+                        return None;
+                    }
+                    text.replace_range(
+                        n.start_byte() - body.start_byte()..n.end_byte() - body.start_byte(),
+                        value,
+                    );
+                } else {
+                    pending.extend(n.named_children(&mut n.walk()));
+                }
+            }
+        }
+        Some(Id(format!("begin\n{text}\nend")))
+    }
+}
