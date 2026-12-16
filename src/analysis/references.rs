@@ -150,9 +150,11 @@ impl Server {
             if symbol.local && symbol.targets[0]["uri"] != *uri && !uri.ends_with(".ecr") {
                 continue;
             }
-            let Some(text) = self.source(uri).filter(|s| s.contains(&symbol.name)) else {
+            let Some(text) = self.source(uri) else {
                 continue;
             };
+            // Renaming a method can flip a responds_to? test on either spelling.
+            let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
             // Ignore substrings of longer names before parsing a closed file.
             let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
             let mut candidates = text
@@ -163,7 +165,7 @@ impl Server {
                             && !text[byte + name.len()..].starts_with(word))
                 })
                 .peekable();
-            if candidates.peek().is_none() {
+            if candidates.peek().is_none() && !predicate.is_some_and(|new| text.contains(new)) {
                 continue;
             }
             let context = self.reachable(uri);
@@ -185,6 +187,9 @@ impl Server {
                 &parsed
             };
             let analysis = Analysis::new(uri, doc, context);
+            if let Some(new) = predicate {
+                analysis.check_predicates(&symbol.name, new)?;
+            }
             for (byte, _) in candidates {
                 let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
                     if new_name.is_some()

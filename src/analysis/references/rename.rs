@@ -208,6 +208,29 @@ impl Server {
 }
 
 impl Analysis<'_> {
+    pub(super) fn check_predicates(&self, old: &str, new: &str) -> Checked<()> {
+        for (byte, _) in self.doc.text.match_indices("responds_to?") {
+            let Some(call) = self.token(byte).and_then(|n| n.parent()) else {
+                continue;
+            };
+            if call.kind() == "call"
+                && let Some(args) = call.child_by_field_name("arguments")
+                && let Some(arg) = args.named_child(0)
+                && arg.kind() == "symbol"
+            {
+                let name = self
+                    .doc
+                    .source(arg)
+                    .trim_start_matches(':')
+                    .trim_matches('"');
+                if name == old || name == new {
+                    return Err("Rename may change the result of responds_to?");
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_use(
         &self,
         selected: &Symbol,

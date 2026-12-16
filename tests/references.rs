@@ -434,3 +434,27 @@ fn never_leave_hidden_references_behind_in_opaque_macro_bodies() {
         );
     }
 }
+
+#[test]
+fn rename_checks_both_spellings_in_responds_to_predicates() {
+    for probe in [":title", ":\"title\"", ":caption"] {
+        let mut server = Server::default();
+        open(&mut server, MODEL, TYPES);
+        disk(
+            &mut server,
+            ENTRY,
+            &format!("require \"./model\"\nPost.new.responds_to?({probe})"),
+        );
+        let reply = rename(&mut server, MODEL, 1, 7, Some("caption"));
+        assert_eq!(reply["error"]["code"], -32803, "{probe}: {reply}");
+    }
+    let mut server = Server::default();
+    open(&mut server, MODEL, TYPES);
+    disk(
+        &mut server,
+        ENTRY,
+        "require \"./model\"\nPost.new.responds_to?(:title?)\nlog(:title)\n# responds_to?(:caption)",
+    );
+    let reply = rename(&mut server, MODEL, 1, 7, Some("caption"));
+    assert!(reply["result"].is_object(), "{reply}");
+}
