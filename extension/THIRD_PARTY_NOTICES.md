@@ -2,7 +2,7 @@
 
 ## Crystal standard library
 
-This package includes selected unmodified sources from the [Crystal standard library](https://github.com/crystal-lang/crystal/tree/1.22.3/src). Copyright 2012–2026 Manas Technology Solutions. The Apache License 2.0 with Swift exception applies except as specified in the [original notices](stdlib/NOTICE.md). The [license](stdlib/LICENSE) and [list of bundled files](stdlib/index.txt) accompany the sources.
+This package includes all unmodified `.cr` files from the [Crystal 1.22.3 source directory](https://github.com/crystal-lang/crystal/tree/1.22.3/src). Copyright 2012–2026 Manas Technology Solutions. The Apache License 2.0 with Swift exception applies except as specified in the [original notices](stdlib/NOTICE.md). The [license](stdlib/LICENSE) and [list of bundled files](stdlib/index.txt) accompany the sources.
 
 ## Crystal grammar and scanner
 

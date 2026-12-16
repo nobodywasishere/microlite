@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.5.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.6.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -41,11 +41,17 @@ Put `.uvite.json` in the workspace folder. Reload the VS Code window or restart 
 
 The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
 
-Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerable`. VS Code includes a fallback copy for machines without Crystal. Untrusted workspaces always use the bundle.
+## Standard library
+
+Uvite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy. The prelude and common types load first. Other results become available as background indexing progresses.
+
+The prelude supplies types such as `String` and `Deque`. Add `require "http/client"` or `require "json"` to bring optional APIs into scope. Completion inside a require string searches the whole index. F12 opens the matching source in that same installation. Local shards take precedence.
+
+For paths such as `c/string`, Uvite uses the project's architecture and platform flags, falling back to the desktop host. Specify `musl` for a musl target on a GNU/Linux host. This lookup leaves the configured analysis flags and compiler arguments unchanged.
 
 ## Requires and templates
 
-* Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected core library. It does not index every directory on a custom compiler search path.
+* Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
 * Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
 * For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
@@ -56,7 +62,7 @@ Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerab
 * Definition, hover, documented completion, signature help, parameter hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Directly forwarded parameters can inherit a common type from same-file callers. Literal arguments and the presence of a block help select overloads. Uvite recognizes core getter, setter and property macros, including their predicate and bang variants. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
 * The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Interactive analysis runs without executing project code.
 
-This is an early preview. There is no full standard library index, general macro expansion, complete constraint solver, full overload resolution, live diagnostics, references or rename yet.
+This is an early preview. General macro expansion, type inference and overload resolution remain partial. Live diagnostics, references and rename are still ahead.
 
 ## Build
 
@@ -73,10 +79,12 @@ For the extension, use LLVM with WebAssembly support (`clang` and `llvm-ar`) and
 ```sh
 rustup target add wasm32-wasip1
 WASI_SYSROOT=/path/to/wasi-sdk/share/wasi-sysroot ./wasm.sh
-./bundle-stdlib.sh /path/to/crystal-1.22.3
+node bundle-stdlib.mjs /path/to/crystal-1.22.3
 UVITE="$PWD/target/release/uvite" node --test extension/test/*.mjs
 sh extension/test/editor.sh
 ```
+
+The bundle script copies regular `.cr` files and notices from a Crystal distribution or source checkout. The paths in `stdlib.txt` set the initial load order. Regenerate the bundle after changing SDK versions.
 
 The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test uses `crystal tool format` and `crystal build` from PATH and runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
 
@@ -100,7 +108,7 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
-| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
+| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode, unsaved edits and full standard library navigation. Set `UVITE` as above to enable the native comparisons. |
 | [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. The TextMate tests use the optional test dependencies documented in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [Save checks](extension/test/checks.mjs) and [compiler process](extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
