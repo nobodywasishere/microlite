@@ -149,3 +149,186 @@ fn unopened_dependencies_are_resolved_per_program_and_stdlib_is_searchable_from_
         ]
     );
 }
+
+fn rename(server: &mut Server, uri: &str, line: usize, column: usize, new: Option<&str>) -> Value {
+    let method = if new.is_some() {
+        "rename"
+    } else {
+        "prepareRename"
+    };
+    server.request(json!({"id":3,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":{"line":line,"character":column},"newName":new}})).unwrap()
+}
+
+#[test]
+fn rename_returns_one_versioned_edit_for_every_certain_reference_including_ecr() {
+    let mut server = workspace();
+    open(&mut server, ENTRY, CALLER);
+    let prep = rename(&mut server, ENTRY, 2, 6, None);
+    assert_eq!(
+        prep["result"],
+        json!({"placeholder":"title","range":location(ENTRY,2,4,9)["range"]})
+    );
+    let reply = rename(&mut server, ENTRY, 2, 6, Some("caption"));
+    let edits = reply["result"]["documentChanges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"));
+    assert_eq!(edits.len(), 3);
+    for (edit, (uri, version, line, col)) in edits.iter().zip([
+        (ENTRY, Some(7), 2, 4),
+        (MODEL, None, 1, 6),
+        (VIEW, None, 0, 29),
+    ]) {
+        assert_eq!(
+            *edit,
+            json!({
+                "textDocument":{"uri":uri,"version":version},
+                "edits":[{"range":location(uri,line,col,col+5)["range"],"newText":"caption"}]
+            })
+        );
+    }
+    // Planning a rename is read-only.
+    assert_eq!(refs(&mut server, ENTRY, 2, 6, true).len(), 3);
+}
+
+#[test]
+fn rename_rechecks_a_changed_workspace_and_never_returns_a_partial_edit() {
+    let mut server = workspace();
+    open(&mut server, MODEL, TYPES);
+    assert!(rename(&mut server, MODEL, 1, 7, None)["result"].is_object());
+    server.request(json!({"method":"uvite/indexing","params":{"active":true}}));
+    assert_eq!(
+        rename(&mut server, MODEL, 1, 7, Some("caption"))["error"]["code"],
+        -32803
+    );
+    server.request(json!({"method":"uvite/indexing","params":{"active":false}}));
+    for bad in [
+        "def render(p)\n  p.title\nend",
+        "def render(p : Post | Other)\n  p.title\nend",
+        "Post.new.title(",
+    ] {
+        open(&mut server, ENTRY, &format!("{CALLER}{bad}\n"));
+        let reply = rename(&mut server, MODEL, 1, 7, Some("caption"));
+        assert!(
+            reply.get("result").is_none() && reply["error"]["code"] == -32803,
+            "{bad}: {reply}"
+        );
+    }
+    open(&mut server, ENTRY, CALLER);
+    assert!(rename(&mut server, MODEL, 1, 7, Some("heading"))["result"].is_object());
+}
+
+#[test]
+fn rename_local_leaves_named_arguments_stable_and_refuses_capture() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        "def show(item : String)\n  count = 1\n  item\nend\nshow(item: \"hi\")",
+    );
+    let reply = rename(&mut server, ENTRY, 2, 4, Some("value"));
+    let edits = reply["result"]["documentChanges"][0]["edits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"));
+    assert_eq!(edits.len(), 2);
+    assert!(
+        edits.contains(&json!({"range":location(ENTRY,0,9,13)["range"],"newText":"item value"}))
+    );
+    assert!(edits.contains(&json!({"range":location(ENTRY,2,2,6)["range"],"newText":"value"})));
+    for name in [
+        "count",
+        "item",
+        "Value",
+        "end",
+        "false",
+        "it?",
+        "@new",
+        "two words",
+        "1foo",
+        "",
+        ")\nend",
+        "_",
+    ] {
+        let reply = rename(&mut server, ENTRY, 2, 2, Some(name));
+        assert_eq!(reply["error"]["code"], -32803, "{name}: {reply}");
+    }
+}
+
+#[test]
+fn rename_respects_constant_paths_and_only_replaces_the_selected_segment() {
+    let mut server = Server::default();
+    disk(
+        &mut server,
+        MODEL,
+        "module Catalog\n  class Post\n  end\nend",
+    );
+    open(
+        &mut server,
+        ENTRY,
+        "require \"./model\"\nCatalog::Post.new\n# Catalog::Post",
+    );
+    for (column, name, start, end) in [(2, "Library", 0, 7), (10, "Item", 9, 13)] {
+        let reply = rename(&mut server, ENTRY, 1, column, Some(name));
+        let changes = &reply["result"]["documentChanges"];
+        assert_eq!(
+            changes[0]["edits"],
+            json!([{"range":location(ENTRY,1,start,end)["range"],"newText":name}]),
+            "{reply}"
+        );
+        assert_eq!(changes[1]["textDocument"]["uri"], MODEL);
+        assert_eq!(
+            rename(&mut server, ENTRY, 1, column, Some("lower"))["error"]["code"],
+            -32803
+        );
+    }
+}
+
+#[test]
+fn reject_generated_ambiguous_conflicting_and_stdlib_targets() {
+    for (source, line, column, new) in [
+        (
+            "class User\n  getter title : String\nend\nUser.new.title",
+            3,
+            10,
+            "name",
+        ),
+        (
+            "def f(x : Int32)\nend\ndef f(x : String)\nend\nf(2)",
+            4,
+            0,
+            "g",
+        ),
+        ("class A\nend\nclass A\nend\nA.new", 0, 6, "B"),
+        ("def old\nend\ndef taken\nend", 0, 5, "taken"),
+        (
+            "def old\nend\ndef test\n  local = 1\n  old\nend",
+            0,
+            5,
+            "local",
+        ),
+        (
+            "class User\n  def initialize\n  end\nend\nUser.new",
+            4,
+            6,
+            "build",
+        ),
+        ("class User\nend\nUser.new", 2, 6, "build"),
+        ("class A\nend\nclass B\nend", 0, 6, "B"),
+        ("# old", 0, 2, "updated"),
+    ] {
+        let mut server = Server::default();
+        open(&mut server, ENTRY, source);
+        let reply = rename(&mut server, ENTRY, line, column, Some(new));
+        assert_eq!(reply["error"]["code"], -32803, "{source}: {reply}");
+    }
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
+    open(&mut server, ENTRY, "\"abc\".ready?");
+    assert_eq!(
+        rename(&mut server, ENTRY, 0, 7, None)["error"]["code"],
+        -32803
+    );
+    assert_eq!(
+        rename(&mut server, ENTRY, 0, 7, Some("ok?"))["error"]["code"],
+        -32803
+    );
+}

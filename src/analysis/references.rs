@@ -1,5 +1,6 @@
 //! Resolve occurrences against the same declarations as F12. Only workspace
 //! sources containing the spelling need a tree, and only one tree at a time.
+mod rename;
 use super::{Analysis, Node, in_text, named_key};
 use crate::{document::Document, server::Server};
 use serde_json::{Value, json};
@@ -114,10 +115,15 @@ impl Server {
             .or_else(|| self.sources.get(uri).map(String::as_str))
     }
 
-    fn search(&self, symbol: &Symbol, include_declaration: bool) -> Vec<Value> {
+    fn search(
+        &self,
+        symbol: &Symbol,
+        include_declaration: bool,
+        new_name: Option<&str>,
+    ) -> rename::Checked<Vec<Value>> {
         let mut hits = Vec::new();
         if symbol.targets.is_empty() {
-            return hits;
+            return Ok(hits);
         }
         let mut parser = crate::parser();
         let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
@@ -164,6 +170,9 @@ impl Server {
                 let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
                     continue;
                 };
+                if let Some(new) = new_name {
+                    analysis.check_use(symbol, &found, byte, new)?;
+                }
                 if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
                     continue;
                 }
@@ -180,7 +189,7 @@ impl Server {
                 }
             }
         }
-        hits
+        Ok(hits)
     }
 
     pub(crate) fn references(
@@ -194,6 +203,6 @@ impl Server {
         let Some(symbol) = analysis.symbol(byte, self, None) else {
             return json!([]);
         };
-        Value::Array(self.search(&symbol, include))
+        Value::Array(self.search(&symbol, include, None).unwrap_or_default())
     }
 }

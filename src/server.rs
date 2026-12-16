@@ -63,7 +63,8 @@ impl Server {
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
-                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,
+                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"referencesProvider":true,
+                        "renameProvider":{"prepareProvider":true},"hoverProvider":true,
                         "documentSymbolProvider":true,"inlayHintProvider":true,
                         "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
@@ -199,6 +200,18 @@ impl Server {
                 let f = self.open.get(uri).ok_or(invalid)?;
                 let data = f.tokens.get_or_init(|| syntax::tokens(&f.doc, &f.index));
                 return Ok(json!({"data":data}));
+            }
+            "textDocument/prepareRename" | "textDocument/rename" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
+                let new_name = if method == "textDocument/rename" {
+                    Some(params["newName"].as_str().ok_or(invalid)?)
+                } else {
+                    None
+                };
+                return self
+                    .rename(uri, &f.doc, byte, new_name)
+                    .map_err(|reason| (-32803, reason));
             }
             "textDocument/references" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
