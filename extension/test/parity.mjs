@@ -6,6 +6,9 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createEngine } from "../engine.js";
 
+// Supply identical library inputs, independent of Crystal on the test machine.
+const isolated = { capabilities: {}, initializationOptions: { stdlibPath: false } };
+
 function native(messages) {
   const input = messages.map(message => {
     const body = JSON.stringify(message);
@@ -43,7 +46,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
     textDocument: { uri: main }, position: { line: 2, character }
   }, id);
 
-  send("initialize", { capabilities: {} }, 0);
+  send("initialize", isolated, 0);
   send("initialized", {});
   open(main, caller);
   open(user, source);
@@ -79,7 +82,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
 
   // A fresh parse of the incomplete source should agree with the edit sequence.
   messages.length = 0;
-  send("initialize", { capabilities: {} }, 0);
+  send("initialize", isolated, 0);
   send("initialized", {});
   open(main, broken);
   open(user, edited);
@@ -119,7 +122,7 @@ test("all six providers agree across native stdio and the WASM worker as the cur
     textDocument: { uri: main }, position: { line, character }
   }, true);
 
-  const init = await send("initialize", { capabilities: {} }, true);
+  const init = await send("initialize", isolated, true);
   for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint"]) {
     assert.ok(init.capabilities[provider + "Provider"]);
   }
@@ -180,4 +183,38 @@ test("all six providers agree across native stdio and the WASM worker as the cur
   await send("shutdown", null, true);
   await send("exit");
   assert.deepEqual(native(messages), replies);
+});
+
+test("core library queries have identical results with the same sources", { skip: !process.env.UVITE }, async () => {
+  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const library = new URL("../stdlib/", import.meta.url);
+  const messages = [];
+  const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
+  send("initialize", isolated, 0);
+  send("initialized", {});
+  for (const file of ["string.cr", "object.cr", "reference.cr", "bool.cr", "value.cr"]) {
+    const uri = new URL(file, library);
+    send("uvite/stdlib", { uri: uri.href, text: await readFile(uri, "utf8") });
+  }
+  const textDocument = { uri: "file:///workspace/client.cr" };
+  const text = "def search(q : String)\n  lucky = false\n  lucky.a\n  q.starts_with?('x')\nend\n";
+  send("textDocument/didOpen", { textDocument: { ...textDocument, text, version: 1 } });
+  for (const [id, method, line, character] of [
+    [1, "completion", 2, 9], [2, "completion", 3, 7], [3, "definition", 3, 7],
+    [4, "hover", 3, 7], [5, "signatureHelp", 3, 18]
+  ]) send("textDocument/" + method, { textDocument, position: { line, character } }, id);
+  send("textDocument/inlayHint", { textDocument, range: {
+    start: { line: 3, character: 0 }, end: { line: 4, character: 0 }
+  } }, 6);
+  send("shutdown", null, 7);
+  send("exit");
+  const replies = messages.map(run).filter(Boolean);
+  assert.deepEqual(native(messages), replies);
+  const [, casts, items, definition, hover, help, hints] = replies.map(reply => reply.result);
+  assert.deepEqual(casts.map(i => i.label), ["as", "as?"]);
+  assert.ok(items.find(i => i.label === "starts_with?").documentation.value);
+  assert.deepEqual(definition.map(d => d.uri), [new URL("string.cr", library).href]);
+  assert.match(hover.contents.value, /char : Char/);
+  assert.match(help.signatures[help.activeSignature].label, /char : Char/);
+  assert.deepEqual(hints.map(h => h.label), ["char:"]);
 });

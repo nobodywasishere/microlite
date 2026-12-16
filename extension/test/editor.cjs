@@ -117,6 +117,24 @@ exports.run = async function () {
   const [updated] = await at("Hover", 9);
   assert.match(updated.contents[0].value, /def nickname : String/);
   assert.equal(doc.getText(updated.range), "nickname");
+  // Exercise actual unsaved punctuation and literal edits, including the
+  // empty prefix immediately after a trigger character.
+  const cursor = doc.positionAt(doc.getText().length);
+  const line = cursor.line + 1;
+  await edit(main, new vscode.Range(cursor, cursor), [
+    "", "module Sample", "  class Item; end", "end",
+    "def example(q : String)", "  lucky = fal", "  lucky.",
+    "  if q.starts_with?('x')", "    Sample::", "  end", "end", ""
+  ].join("\n"));
+  await checkEdit(doc, line + 4, 13, "false", "fal");
+  await edit(main, new vscode.Range(line + 4, 13, line + 4, 13), "se");
+  await checkEdit(doc, line + 5, 8, "to_s", "");
+  await edit(main, new vscode.Range(line + 5, 8, line + 5, 8), "a");
+  await checkEdit(doc, line + 5, 9, "as?", "a");
+  await checkEdit(doc, line + 7, 12, "Item", "");
+  const [char] = await at("Definition", 11, line + 6);
+  assert.equal(char.uri.toString(), library.toString());
+  assert.match(source[char.range.start.line], /char : Char/);
   assert.ok(doc.isDirty && other.isDirty);
   assert.deepEqual(await Promise.all([main, user].map(uri => vscode.workspace.fs.readFile(uri))), original);
   require("node:fs").writeFileSync(vscode.Uri.joinPath(root, "passed").fsPath, "Editor checks passed\n");
