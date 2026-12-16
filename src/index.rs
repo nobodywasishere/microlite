@@ -316,12 +316,7 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
                 if arg.kind() == "splat" {
                     return (true, BlockInputs::Unknown);
                 }
-                let summary = summarize_expr(doc, method, arg)
-                    .or_else(|| {
-                        (arg.kind() == "instance_var")
-                            .then(|| returns::collect(doc, method, arg))
-                            .flatten()
-                    })
+                let summary = summarize_yield(doc, method, body, arg, 0, &mut 128)
                     .unwrap_or(Summary::Unknown);
                 values.push(summary);
             }
@@ -339,6 +334,45 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
                 };
             }
         }
+    }
+}
+
+// Resolve local copies at their reads while the syntax tree is available.
+// Alias chains and branches share one statement budget per yielded slot.
+fn summarize_yield<'a>(
+    doc: &'a Document,
+    method: Node<'a>,
+    body: Node<'a>,
+    expr: Node<'a>,
+    depth: u8,
+    budget: &mut usize,
+) -> Option<Summary> {
+    if depth > 8 {
+        return None;
+    }
+    *budget = budget.checked_sub(1)?;
+    match expr.kind() {
+        "identifier" => {
+            let writes = doc.writes_before(body, expr, budget)?;
+            if writes.is_empty() {
+                return Some(Summary::Named("NoReturn".into()));
+            }
+            if writes.as_slice() == [None] {
+                return summarize_expr(doc, method, expr);
+            }
+            let mut arms = Vec::new();
+            summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
+                summarize_yield(doc, method, body, rhs, depth + 1, budget)
+            })?;
+            alternatives(arms)
+        }
+        "tuple" => summarize_tuple(expr, |field| {
+            summarize_yield(doc, method, body, field, depth + 1, budget)
+        }),
+        "instance_var" => returns::collect(doc, method, expr),
+        // The same block's result cannot establish its input.
+        "yield" => None,
+        _ => summarize_expr(doc, method, expr),
     }
 }
 
@@ -377,7 +411,13 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
                         .is_some_and(|lhs| doc.source(lhs) == doc.source(expr))
             });
         if local && expr.parent() == Some(body) {
-            summarize_local(doc, method, body, expr, &mut arms)?;
+            let writes = doc.reaching_writes(body, doc.source(expr))?;
+            if writes.iter().all(Option::is_none) {
+                return None;
+            }
+            summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
+                summarize_expr(doc, method, rhs)
+            })?;
         } else if local {
             arms.push(Summary::Unknown);
         } else {
@@ -386,6 +426,10 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
             arms.push(summary.unwrap_or(Summary::Unknown));
         }
     }
+    alternatives(arms)
+}
+
+fn alternatives(mut arms: Vec<Summary>) -> Option<Summary> {
     if arms.len() > 8 {
         return None;
     }
@@ -396,18 +440,18 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     Some(Summary::Alternatives(arms.into_boxed_slice()))
 }
 
-fn summarize_local(
-    doc: &Document,
-    method: Node,
-    body: Node,
-    expr: Node,
+fn summarize_writes<'a>(
+    doc: &'a Document,
+    method: Node<'a>,
+    expr: Node<'a>,
+    writes: Vec<Option<Node<'a>>>,
     arms: &mut Vec<Summary>,
+    mut summarize_rhs: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<()> {
-    let writes = doc.reaching_writes(body, doc.source(expr))?;
-    if writes.iter().all(Option::is_none) {
-        return None;
-    }
     for write in writes {
+        if arms.len() >= 8 {
+            return None;
+        }
         let Some(id) = write else {
             // A conditional write may leave an incoming argument unchanged,
             // or leave a newly introduced variable nil.
@@ -423,15 +467,19 @@ fn summarize_local(
             .count()
             != 1
         {
-            return None;
+            arms.push(Summary::Unknown);
+            continue;
         }
-        let flow = flow::Flow::collect(doc, assign, 32)?;
+        let Some(flow) = flow::Flow::collect(doc, assign, 32) else {
+            arms.push(Summary::Unknown);
+            continue;
+        };
         if flow.incomplete {
             arms.push(Summary::Unknown);
         }
         for rhs in flow.values {
             arms.push(match rhs {
-                Some(n) => summarize_expr(doc, method, n).unwrap_or(Summary::Unknown),
+                Some(n) => summarize_rhs(n).unwrap_or(Summary::Unknown),
                 None => Summary::Named("Nil".into()),
             });
         }
@@ -521,43 +569,54 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
         }
         "self" => Some(Summary::Receiver),
         "yield" => Some(Summary::BlockResult),
-        "tuple" if expr.named_child_count() <= 32 => {
-            let mut fields = Vec::new();
-            for field in expr
-                .named_children(&mut expr.walk())
-                .filter(|n| !n.is_extra())
-            {
-                if field.kind() == "splat" {
-                    return None;
-                }
-                fields.push(
-                    summarize_value(doc, method, field, depth + 1).unwrap_or(Summary::Unknown),
-                );
-            }
-            Some(Summary::Tuple(fields.into_boxed_slice()))
-        }
+        "tuple" => summarize_tuple(expr, |field| summarize_value(doc, method, field, depth + 1)),
         "identifier" => {
             let params = method.child_by_field_name("params")?;
-            let mut cursor = params.walk();
             let mut index = None;
-            for (i, param) in params.named_children(&mut cursor).enumerate() {
-                if param.kind() == "block_param" {
+            let mut arity = 0;
+            for param in params.named_children(&mut params.walk()) {
+                // Match the declaration's parameter slots. A bare * separates
+                // named arguments but takes no slot of its own.
+                if param.is_extra()
+                    || (param.kind() == "splat_param"
+                        && param.child_by_field_name("name").is_none())
+                {
                     continue;
                 }
-                if param.kind() != "param" {
-                    return None;
+                if param.kind() == "param"
+                    && doc.source(param.child_by_field_name("name")?) == doc.source(expr)
+                {
+                    index = Some(arity);
                 }
-                if doc.source(param.child_by_field_name("name")?) == doc.source(expr) {
-                    index = Some(i);
-                }
+                arity += 1;
             }
             Some(Summary::Argument {
                 index: index?,
-                arity: params.named_child_count(),
+                arity,
             })
         }
         _ => literal_summary(doc, expr, 0).map(Summary::Named),
     }
+}
+
+fn summarize_tuple<'a>(
+    expr: Node<'a>,
+    mut summarize_field: impl FnMut(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    if expr.named_child_count() > 32 {
+        return None;
+    }
+    let mut fields = Vec::new();
+    for field in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if field.kind() == "splat" {
+            return None;
+        }
+        fields.push(summarize_field(field).unwrap_or(Summary::Unknown));
+    }
+    Some(Summary::Tuple(fields.into_boxed_slice()))
 }
 
 fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {

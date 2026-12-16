@@ -458,6 +458,65 @@ impl super::Document {
         Some(writes)
     }
 
+    // Walk to this particular read. Only completed siblings and the
+    // enclosing conditions run before it, never a sibling branch.
+    pub(crate) fn writes_before<'a>(
+        &self,
+        mut scope: Node<'a>,
+        read: Node<'a>,
+        budget: &mut usize,
+    ) -> Option<Writes<'a>> {
+        let name = self.source(read);
+        let mut live = vec![None];
+        while scope != read && !live.is_empty() {
+            *budget = budget.checked_sub(1)?;
+            // Tree-sitter returns None for an immediate child.
+            let next = scope.child_containing_descendant(read).unwrap_or(read);
+            if let Some(cond) = scope.child_by_field_name("cond").filter(|n| *n != next) {
+                self.follow(cond, name, &mut live, &mut vec![], budget)?;
+            }
+            match scope.kind() {
+                "expressions" | "then" | "else" => {
+                    for stmt in scope
+                        .named_children(&mut scope.walk())
+                        .take_while(|n| *n != next)
+                        .filter(|n| !n.is_extra())
+                    {
+                        self.follow(stmt, name, &mut live, &mut vec![], budget)?;
+                    }
+                }
+                "block" | "while" | "until" => {
+                    if self.shadows(scope, name) {
+                        return None;
+                    }
+                    // A previous iteration may have changed this local.
+                    let mut prior = live.clone();
+                    self.follow(
+                        scope.child_by_field_name("body")?,
+                        name,
+                        &mut prior,
+                        &mut vec![],
+                        budget,
+                    )?;
+                    merge(&mut live, prior);
+                }
+                "proc" | "rescue" | "ensure" => return None,
+                _ => {}
+            }
+            scope = next;
+        }
+        Some(live)
+    }
+
+    fn shadows(&self, block: Node, name: &str) -> bool {
+        block.child_by_field_name("params").is_some_and(|params| {
+            params.named_children(&mut params.walk()).any(|p| {
+                p.child_by_field_name("name")
+                    .is_some_and(|id| self.source(id) == name)
+            })
+        })
+    }
+
     // Follow only the requested local through a bounded statement tree.
     // An unconditional loop reaches its successor solely through breaks.
     fn follow<'a>(
@@ -575,12 +634,7 @@ impl super::Document {
                 // Assignments to shadowing parameters stay inside the block.
                 if let Some(block) = node.child_by_field_name("block")
                     && self.source(block).contains('=')
-                    && !block.child_by_field_name("params").is_some_and(|params| {
-                        params.named_children(&mut params.walk()).any(|p| {
-                            p.child_by_field_name("name")
-                                .is_some_and(|id| self.source(id) == name)
-                        })
-                    })
+                    && !self.shadows(block, name)
                 {
                     let mut body = live.clone();
                     let mut exits = Vec::new();

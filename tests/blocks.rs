@@ -27,9 +27,13 @@ end
 "#;
 
 fn query(method: &str, marked: &str) -> Value {
+    query_with(LIB, method, marked)
+}
+
+fn query_with(lib: &str, method: &str, marked: &str) -> Value {
     let mut server = Server::default();
     server.request(json!({"method":"uvite/file","params":{
-        "uri":"file:///lib.cr", "text": LIB
+        "uri":"file:///lib.cr", "text": lib
     }}));
     let uri = "file:///client.cr";
     let text = format!("require \"./lib\"\n{marked}\n");
@@ -268,4 +272,126 @@ fn class_receiver_and_inferred_yield_forward_into_an_untyped_class_method() {
         "class Person\n def pass(&); yield self; end\n def show\n pass { |obj| self.class.format(obj) }\n end\n def self.format(row)\n ro¦w\n end\nend",
         "row : Person",
     );
+}
+
+#[test]
+fn a_yielded_local_constructor_drives_navigation_from_a_closed_library() {
+    let lib = r#"module Feed
+  class Reader
+    def initialize(*, strict : Bool = false); end
+    def self.new(*, strict : Bool = false, &); new(strict: strict).tap { |r| yield r }; end
+    def read : String; ""; end
+  end
+  def self.open(*, strict : Bool = false, &)
+    file = Reader.new(strict: strict)
+    yield file
+    file = nil
+  end
+end"#;
+    for src in [
+        "Feed.open { |file| file.re¦ad }",
+        "Feed.open(strict: true, &.re¦ad)",
+    ] {
+        let got = query_with(lib, "definition", src);
+        assert_eq!(got[0]["uri"], "file:///lib.cr", "{src}: {got}");
+        assert_eq!(got[0]["range"]["start"], json!({"line":4,"character":8}));
+    }
+    let items = query_with(lib, "completion", "Feed.open do |file|\n file.¦\nend");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["label"] == "read"),
+        "{items}"
+    );
+}
+
+#[test]
+fn yielded_variables_use_the_assignments_reaching_each_site() {
+    for (body, expected) in [
+        ("item = 1; yield item; item = :late", "Int32"),
+        (
+            "item = 1; yield item; item = \"x\"; yield item; item = :late",
+            "Int32 | String",
+        ),
+        (
+            "item = 1; if flag; item = :ok; else; yield item; end",
+            "Int32",
+        ),
+        (
+            "if flag; item = :ok; yield item; else; item = true; end",
+            "Symbol",
+        ),
+        ("item = 1; item = :ok if flag; yield item", "Int32 | Symbol"),
+        ("item = 1 if flag; yield item", "Int32?"),
+        ("item = flag ? 1 : missing; yield item", "Int32 | ?"),
+        ("item = 1; item = missing if flag; yield item", "Int32 | ?"),
+        (
+            "item = 1; if flag; item = :no; return; end; yield item",
+            "Int32",
+        ),
+        ("flag = :ok if flag; yield flag", "Bool | Symbol"),
+        ("flag = 1; copy = flag; flag = :later; yield copy", "Int32"),
+        ("copy = flag; yield copy", "Bool"),
+        (
+            "item = 1; items.each { |item| item = :inner }; yield item",
+            "Int32",
+        ),
+        (
+            "item = 1; items.each { item = :inner }; yield item",
+            "Int32 | Symbol",
+        ),
+        (
+            "item = 1; items.each { |item| yield item }; yield item",
+            "Int32 | ?",
+        ),
+        ("item = 1; yield item; item += 1; yield item", "Int32 | ?"),
+        (
+            "item = 1; yield item; return; item = true; yield item",
+            "Int32",
+        ),
+    ] {
+        let lib = format!("def visit(flag, &); {body}; end");
+        let hover = query_with(&lib, "hover", "visit(true) { |value| va¦lue }");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("value : {expected}"),
+            "{body}\n{hover}"
+        );
+    }
+}
+
+#[test]
+fn assigned_tuple_inputs_keep_named_arguments_and_field_types_in_their_own_slots() {
+    let lib = r#"class Box(T)
+  @item : T
+  def visit(*, count, &)
+    copy = @item
+    slots = {copy, count}
+    yield slots
+  end
+end"#;
+    for (name, ty) in [("item", "String"), ("n", "Int32")] {
+        let src = format!("Box(String).new.visit(count: 1) {{ |item, n| ¦{name} }}");
+        let hover = query_with(lib, "hover", &src);
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("{name} : {ty}"),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn unknown_branch_and_budget_limits_do_not_discard_independent_yield_sites() {
+    for body in [
+        "item = yield 1; yield item".to_owned(),
+        "yield 1; item = 0; ".to_owned() + &"item = item; ".repeat(140) + "yield item",
+        "yield 1; item = 0; while flag; item = item; yield item; end".to_owned(),
+    ] {
+        let lib = format!("def visit(&); {body}; end");
+        let hover = query_with(&lib, "hover", "visit { |value| va¦lue }");
+        assert_eq!(hover["contents"]["value"], "value : Int32 | ?", "{body}");
+    }
 }

@@ -365,3 +365,23 @@ end
         );
     }
 }
+
+#[test]
+fn yielded_local_types_track_unsaved_library_edits_and_restore_on_close() {
+    let mut server = Server::default();
+    let lib = "def visit(&); item = 1; yield item; end";
+    let hover = |server: &mut Server| at(server, "hover", 1, 12)["contents"]["value"].clone();
+    disk(&mut server, USER, lib);
+    open(&mut server, MAIN, "require \"../user\"\nvisit { |v| v }\n");
+    assert_eq!(hover(&mut server), "v : Int32");
+    open(&mut server, USER, &lib.replace('1', ":ok"));
+    assert_eq!(hover(&mut server), "v : Symbol");
+    server.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":USER,"version":2},
+        "contentChanges":[{"text":lib.replace('1',"missing")}]
+    }}));
+    assert!(hover(&mut server).is_null());
+    server
+        .request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":USER}}}));
+    assert_eq!(hover(&mut server), "v : Int32");
+}
