@@ -200,9 +200,8 @@ impl Drop for Client {
 fn inspect_matches_stdio_across_a_shard_root_and_utf16_columns() {
     let project = Project::new();
     project.write("shard.yml", "name: example");
-    let user = project.write("models/user name 🚀.cr", USER);
-    let source =
-        "require \"../models/user name 🚀\"\r\ndef unused(x : User)\r\n  \"💎\"; x.name\r\nend\r\n";
+    let user = project.write("models/user+name @🚀.cr", USER);
+    let source = "require \"../models/user+name @🚀\"\r\ndef unused(x : User)\r\n  \"💎\"; x.name\r\nend\r\n";
     let main = project.write("src/main.cr", source);
     let result = project.inspect("src/main.cr:3:11");
     assert_eq!(result["definition"][0]["uri"], user);

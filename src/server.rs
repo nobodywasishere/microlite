@@ -1,4 +1,5 @@
 use crate::{analysis::Analysis, document::Document, index::Index};
+use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Parser;
@@ -139,12 +140,48 @@ impl Server {
     }
 
     pub(crate) fn imports(&self, uri: &str, path: &str) -> Vec<String> {
-        let Some(base) = relative(uri, path) else {
+        if !path.starts_with('.') {
+            return vec![];
+        }
+        // VS Code escapes "+" and "@" in file paths. Standard file URLs
+        // can leave them literal. Return the spelling used by the host.
+        const EDITOR: &AsciiSet = &NON_ALPHANUMERIC
+            .remove(b'/')
+            .remove(b'.')
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'~')
+            .remove(b'*');
+        const FILE: &AsciiSet = &CONTROLS
+            .add(b' ')
+            .add(b'"')
+            .add(b'<')
+            .add(b'>')
+            .add(b'`')
+            .add(b'#')
+            .add(b'?')
+            .add(b'{')
+            .add(b'}')
+            .add(b'%')
+            .add(b'\\');
+        let Some(base) = relative(uri, path, EDITOR) else {
             return vec![];
         };
-        if path.ends_with("/*") || path.ends_with("/**") {
+        let files = self.files_at(&base);
+        if files.is_empty()
+            && base.contains('%')
+            && let Some(alt) = relative(uri, path, FILE)
+            && alt != base
+        {
+            return self.files_at(&alt);
+        }
+        files
+    }
+
+    fn files_at(&self, base: &str) -> Vec<String> {
+        if base.ends_with("/*") || base.ends_with("/**") {
             let prefix = base.trim_end_matches('*').to_string();
-            let recursive = path.ends_with("/**");
+            let recursive = base.ends_with("/**");
             let mut paths = Vec::new();
             for key in self
                 .disk
@@ -169,7 +206,7 @@ impl Server {
         }
         let name = base.rsplit('/').next().unwrap();
         let file = if base.ends_with(".cr") {
-            base.clone()
+            base.to_owned()
         } else {
             format!("{base}.cr")
         };
@@ -202,13 +239,9 @@ impl Server {
     }
 }
 
-fn relative(uri: &str, path: &str) -> Option<String> {
-    if !path.starts_with('.') {
-        return None;
-    }
+fn relative(uri: &str, path: &str, escapes: &'static AsciiSet) -> Option<String> {
     // Source paths are literal UTF-8, while the editor sends escaped URIs.
     // Preserve the existing directory, including escaped drives and authorities.
-    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     let (scheme, rest) = uri.split_once(':')?;
     let (authority, file) = if let Some(rest) = rest.strip_prefix("//") {
         let (host, file) = rest.split_once('/')?;
@@ -216,14 +249,7 @@ fn relative(uri: &str, path: &str) -> Option<String> {
     } else {
         (String::new(), rest.strip_prefix('/')?)
     };
-    const ESCAPES: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
-        .remove(b'/')
-        .remove(b'.')
-        .remove(b'-')
-        .remove(b'_')
-        .remove(b'~')
-        .remove(b'*');
-    let encoded = utf8_percent_encode(path, ESCAPES).to_string();
+    let encoded = utf8_percent_encode(path, escapes).to_string();
     let mut parts: Vec<_> = file.split('/').collect();
     parts.pop();
     for component in encoded.split('/') {

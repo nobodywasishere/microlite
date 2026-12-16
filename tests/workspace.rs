@@ -34,6 +34,8 @@ fn require_links_and_semantic_queries_agree_on_uri_encoding() {
         for (path, file) in [
             ("./user", "user.cr"),
             ("././user.cr", "user.cr"),
+            ("./foo+bar", "foo%2Bbar.cr"),
+            ("./foo@bar", "foo@bar.cr"),
             ("./a/../user", "user.cr"),
             ("./words and 空白", "words%20and%20%E7%A9%BA%E7%99%BD.cr"),
             ("./#what?", "%23what%3F.cr"),
