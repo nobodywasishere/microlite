@@ -173,3 +173,67 @@ fn incompatible_unknown_and_union_inputs_preserve_possible_variadic_targets() {
         [1, 4]
     );
 }
+
+#[test]
+fn an_implementation_hides_its_specialized_abstract_contract_only() {
+    let source = r#"module Writer(T)
+  abstract def put(index : Int, value : T)
+  abstract def put(index : Int, value : Bool)
+  abstract def each(& : T ->)
+end
+struct Storage(N)
+  include Writer(String)
+  def put(index : Int, value : String); end
+  def each(& : String ->); yield "item"; end
+  def each; end
+end
+"#;
+    for (call, lines) in [
+        ("p¦ut(0, unknown)", vec![7, 2]),
+        ("p¦ut(0, true)", vec![2]),
+        ("p¦ut(0, \"value\")", vec![7]),
+        ("e¦ach { |s| puts s }", vec![8]),
+        ("e¦ach", vec![9]),
+    ] {
+        assert_eq!(
+            definitions(&format!("{source}Storage(128).new.{call}")),
+            lines,
+            "{call}"
+        );
+    }
+    assert_eq!(
+        definitions(&format!(
+            "{source}def send(w : Writer(String))\n  w.p¦ut(0, \"s\")\nend"
+        )),
+        [1]
+    );
+}
+
+#[test]
+fn aliases_to_generic_instances_keep_arguments_during_dispatch() {
+    let defs = r#"struct Table(V)
+  def value : V; end
+end
+module App
+  class User
+    def key; end
+  end
+  alias Users = Table(User)
+  alias Rows = Users
+end
+def choose(item : App::User); end
+def choose(item : String); end
+"#;
+    for alias in ["Users", "Rows"] {
+        let head = format!("{defs}def demo(rows : App::{alias})\n");
+        assert_eq!(definitions(&format!("{head}  rows.value.k¦ey\nend")), [5]);
+        assert_eq!(
+            definitions(&format!("{head}  ch¦oose(rows.value)\nend")),
+            [10]
+        );
+    }
+    assert_eq!(
+        definitions(&format!("{defs}def demo(rows : App::Us¦ers)\nend")),
+        [7]
+    );
+}

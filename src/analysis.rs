@@ -437,6 +437,38 @@ impl<'a> Analysis<'a> {
         Some((target, name, obj.is_some_and(|o| o.kind() != "self")))
     }
 
+    fn overrides(&self, recv: &Receiver, local: &Declaration, inherited: &Declaration) -> bool {
+        use crate::index::ParameterKind::Block;
+        if local.owner == inherited.owner || local.accepts_block() != inherited.accepts_block() {
+            return false;
+        }
+        // An abstract block contract describes the values yielded by the
+        // implementation. The block's annotation isn't a dispatch argument.
+        let contract = inherited.signature.starts_with("abstract def ");
+        let arguments = |d: &Declaration| {
+            d.parameters.len()
+                - usize::from(contract && d.parameters.last().is_some_and(|p| p.kind == Block))
+        };
+        arguments(local) == arguments(inherited)
+            && local
+                .parameters
+                .iter()
+                .zip(&inherited.parameters)
+                .take(arguments(local))
+                .all(|(a, b)| {
+                    a.kind == b.kind
+                        && (!a.required || b.required)
+                        && (a.ty == b.ty
+                            || match (&a.ty, &b.ty) {
+                                (Some(lhs), Some(rhs)) if contract => self
+                                    .specialize(recv, &local.owner, lhs)
+                                    .zip(self.specialize(recv, &inherited.owner, rhs))
+                                    .is_some_and(|(left, right)| left == right),
+                                _ => false,
+                            })
+                })
+    }
+
     pub(crate) fn lookup(
         &self,
         recv: &Receiver,
@@ -465,13 +497,10 @@ impl<'a> Analysis<'a> {
         for (uri, d) in self.methods(recv).filter(|(_, d)| d.name == name) {
             // A local override hides its inherited signature, but distinct
             // overloads on ancestors remain candidates.
-            if !methods.iter().any(|(_, earlier)| {
-                earlier.owner != d.owner
-                    && earlier.parameters.len() == d.parameters.len()
-                    && earlier.parameters.iter().zip(&d.parameters).all(|(a, b)| {
-                        a.ty == b.ty && a.kind == b.kind && (!a.required || b.required)
-                    })
-            }) {
+            if !methods
+                .iter()
+                .any(|(_, earlier)| self.overrides(recv, earlier, d))
+            {
                 methods.push((uri, d));
             }
         }

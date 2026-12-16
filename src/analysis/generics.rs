@@ -133,11 +133,13 @@ impl Analysis<'_> {
             return Some(cached.clone().unwrap_or(path));
         }
         // Leave a recursive reference spelled as the alias. Only type
-        // inference expands unions; navigation still targets the declaration.
+        // inference expands unions and instantiated types. Navigation still targets the alias.
         self.aliases.borrow_mut().insert(path.clone(), None);
         if let Some((owner, target)) = self.alias_target(&path)
             && let Some(expanded) = self.substitute(None, owner, target, depth + 1)
-            && (expanded.contains(['|', '?']) || target.contains(['*', '[']))
+            && (expanded.contains(['|', '?'])
+                || applied(&expanded).is_some()
+                || target.contains(['*', '[']))
         {
             self.aliases
                 .borrow_mut()
