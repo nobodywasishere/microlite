@@ -1,0 +1,276 @@
+//! Exercise pull diagnostics and quick fixes over the same protocol as the editor.
+use serde_json::{Value, json};
+use uvite::{Server, document::Document};
+
+const CR: &str = "file:///app/example.cr";
+const ECR: &str = "file:///app/example.html.ecr";
+
+fn open(uri: &str, source: &str) -> Server {
+    let mut s = Server::default();
+    s.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri, "version":1, "text":source
+        }}}),
+    );
+    s
+}
+
+fn change(s: &mut Server, uri: &str, version: u32, source: &str) {
+    s.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":uri,"version":version}, "contentChanges":[{"text":source}]
+    }}));
+}
+
+fn range(line: u32, start: u32, end: u32) -> Value {
+    json!({"start":{"line":line, "character":start},"end":{"line":line, "character":end}})
+}
+
+fn query(s: &mut Server, uri: &str, method: &str, mut params: Value) -> Value {
+    params["textDocument"] = json!({"uri":uri});
+    let mut reply = s
+        .request(json!({"id":1,"method":format!("textDocument/{method}"),"params":params}))
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].take()
+}
+
+fn report(s: &mut Server, uri: &str) -> Vec<Value> {
+    let r = query(s, uri, "diagnostic", json!({}));
+    assert_eq!(r["kind"], "full");
+    r["items"].as_array().unwrap().clone()
+}
+
+fn actions(s: &mut Server, uri: &str, diagnostic: &Value) -> Value {
+    query(
+        s,
+        uri,
+        "codeAction",
+        json!({"range":diagnostic["range"],"context":{"diagnostics":[diagnostic],"only":["quickfix"]}}),
+    )
+}
+
+#[test]
+fn advertises_pull_reports_and_quick_fixes() {
+    let mut s = Server::default();
+    let response = s
+        .request(json!({"id":1, "method":"initialize", "params":{}}))
+        .unwrap();
+    let capabilities = &response["result"]["capabilities"];
+    assert_eq!(
+        capabilities["diagnosticProvider"]["workspaceDiagnostics"],
+        false
+    );
+    assert_eq!(
+        capabilities["codeActionProvider"]["codeActionKinds"],
+        json!(["quickfix"])
+    );
+}
+
+#[test]
+fn recovered_dots_stay_visible_and_edits_clear_them_without_saving() {
+    let mut s = open(CR, "def f\r\n  \"🤩\".\r\nend\r\n");
+    let first = report(&mut s, CR);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["range"], range(1, 6, 7));
+    assert_eq!(first[0]["severity"], 1);
+    assert_eq!(first[0]["source"], "Uvite");
+    assert_eq!(first[0]["code"], "missing-method");
+    assert_eq!(actions(&mut s, CR, &first[0]), json!([]));
+
+    // Before recovery the trailing dot consumes the next keyword as a call.
+    change(&mut s, CR, 2, "if ok\n  item.\nelse\n  other\nend");
+    assert_eq!(report(&mut s, CR)[0]["range"], range(1, 6, 7));
+    change(&mut s, CR, 3, "if ok\n  item.name\nelse\n  other\nend");
+    change(&mut s, CR, 2, "item.");
+    assert!(report(&mut s, CR).is_empty());
+    change(&mut s, CR, 4, "item.");
+    assert_eq!(report(&mut s, CR)[0]["range"], range(0, 4, 5));
+}
+
+#[test]
+fn incomplete_expressions_and_collections_never_offer_guessed_values_or_types() {
+    for (source, code) in [
+        ("Foo::", "missing-constant"),
+        ("1 +", "missing-expression"),
+        ("x =", "missing-expression"),
+        ("def f\n  x =\nend", "missing-expression"),
+        ("if ok\n  x +\nend", "missing-expression"),
+        ("foo do |x|\n  a =\nend", "missing-expression"),
+        ("x = []", "empty-collection"),
+        ("{}", "empty-collection"),
+        ("end", "unexpected-end"),
+        ("def foo(x", "missing-token"), // Inserting ')' alone still leaves a broken block.
+    ] {
+        let mut s = open(CR, source);
+        let items = report(&mut s, CR);
+        assert_eq!(items.len(), 1, "{source}: {items:?}");
+        assert_eq!(items[0]["code"], code, "{source}: {items:?}");
+        assert_eq!(actions(&mut s, CR, &items[0]), json!([]), "{source}");
+    }
+}
+
+#[test]
+fn duplicate_names_are_local_to_their_list_and_pinpoint_the_second_occurrence() {
+    for (source, name) in [
+        ("def f(x, x); end", "x"),
+        ("def f(@x, x); end", "x"),
+        ("def f(left x, right x); end", "x"),
+        ("def f(public_name x, public_name y); end", "public_name"),
+        ("def f(x, *x); end", "x"),
+        ("def f(x, &x); end", "x"),
+        ("items.each { |x, x| 0 }", "x"),
+        ("->(x : String, x : Int32) { 1 }", "x"),
+        ("call(\"x\": 1, x: 2)", "x"),
+        ("{x: 1, x: 2}", "x"),
+    ] {
+        let mut s = open(CR, source);
+        let items = report(&mut s, CR);
+        assert_eq!(items.len(), 1, "{source}: {items:?}");
+        let start = source.rfind(name).unwrap() as u32;
+        assert_eq!(items[0]["code"], "duplicate-name");
+        assert_eq!(
+            items[0]["range"],
+            range(0, start, start + name.len() as u32),
+            "{source}"
+        );
+        assert_eq!(actions(&mut s, CR, &items[0]), json!([]));
+    }
+}
+
+#[test]
+fn valid_crystal_dynamic_calls_and_template_text_stay_quiet() {
+    for (uri, source) in [
+        (CR, "x = [] of String\ny = {} of String => Int32"),
+        (CR, "value.\n  transform(1)"),
+        (CR, "def end; end\nself.end"),
+        (CR, "x = \"foo.\" # Foo::\n1.."),
+        (CR, "def f(a x, x y); end\ndef f(x); end"),
+        (CR, "f(x: g(x: 1), y: 2)"),
+        (CR, "items.each { |_, _| next }"),
+        (CR, "def uncalled(x)\n  x.macro_generated(foo: 1)\nend"),
+        (ECR, "🍋 <p>foo.</p> <%% bad( %><%# bad( %><% # x. %>"),
+        (ECR, "<% case x %><% when 1 %>a<% else %>b<% end %>"),
+        (
+            ECR,
+            "<% select %><% when ch.receive %><%= channel %><% end %>",
+        ),
+        (ECR, "<% if x %>🤩<%-= x.name -%><% end %>"),
+    ] {
+        assert_eq!(
+            report(&mut open(uri, source), uri),
+            Vec::<Value>::new(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn quick_fixes_round_trip_in_utf16_without_mutating_the_buffer() {
+    for (uri, source, expected) in [
+        (CR, "foo(", "foo()"),
+        (CR, "foo(1", "foo(1)"),
+        (CR, "def f\n  foo(1\nend", "def f\n  foo(1)\nend"),
+        (CR, "foo(\"🤩\"\r\n", "foo(\"🤩\")\r\n"),
+        (CR, "foo(1]", "foo(1)"),
+        (CR, "foo(1))", "foo(1)"),
+        (CR, "[1, 2", "[1, 2]"),
+        (CR, "{:a => 1", "{:a => 1}"),
+        (CR, "v = \"yes", "v = \"yes\""),
+        (CR, "def unused\n  1", "def unused\n  1\nend"),
+        (CR, "  if ok\r\n    x\r\n", "  if ok\r\n    x\r\n  end\r\n"),
+        (
+            CR,
+            "class Test\n  def f; end\n",
+            "class Test\n  def f; end\nend\n",
+        ),
+        (ECR, "🌈 <%= value", "🌈 <%= value%>"),
+        (ECR, "🌍 <%-= f(1 -%>✨", "🌍 <%-= f(1) -%>✨"),
+        (ECR, "<%= \"😄%>🌈", "<%= \"😄\"%>🌈"),
+        (ECR, "<% if x %>ok", "<% if x %>ok<% end %>"),
+    ] {
+        let mut s = open(uri, "");
+        change(&mut s, uri, 12, source);
+        let items = report(&mut s, uri);
+        assert_eq!(items.len(), 1, "{source}: {items:?}");
+        let choices = actions(&mut s, uri, &items[0]);
+        assert_eq!(choices.as_array().unwrap().len(), 1, "{source}: {items:?}");
+        let choice = &choices[0];
+        assert_eq!(choice["kind"], "quickfix");
+        assert_eq!(choice["diagnostics"], json!(items));
+        let changes = &choice["edit"]["documentChanges"];
+        assert_eq!(changes.as_array().unwrap().len(), 1);
+        assert_eq!(changes[0]["textDocument"], json!({"uri":uri,"version":12}));
+        let edits = changes[0]["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 1);
+        let edit = &edits[0];
+        let doc = Document::new(&mut uvite::parser(), source.into(), 12);
+        let start = doc.offset(&edit["range"]["start"]).unwrap();
+        let end = doc.offset(&edit["range"]["end"]).unwrap();
+        let mut patched = source.to_owned();
+        patched.replace_range(start..end, edit["newText"].as_str().unwrap());
+        assert_eq!(patched, expected, "{source}");
+        assert_eq!(report(&mut s, uri), items);
+        change(&mut s, uri, 13, &patched);
+        assert!(report(&mut s, uri).is_empty(), "{patched}");
+        let params = json!({"range":range(0,0,0),"context":{"diagnostics":items}});
+        assert_eq!(query(&mut s, uri, "codeAction", params), json!([]));
+    }
+}
+
+#[test]
+fn fixes_are_range_scoped_and_never_cross_template_boundaries() {
+    let mut s = open(ECR, "🌍<%= a(1 %> <%= b(2 %>");
+    let items = report(&mut s, ECR);
+    assert_eq!(items.len(), 2);
+    for (i, col) in [9, 20].into_iter().enumerate() {
+        let region = range(0, col, col);
+        assert_eq!(items[i]["range"], region);
+        let choices = actions(&mut s, ECR, &items[i]);
+        assert_eq!(choices.as_array().unwrap().len(), 1);
+        assert_eq!(
+            choices[0]["edit"]["documentChanges"][0]["edits"][0]["range"],
+            region
+        );
+    }
+    for (region, only) in [(range(0, 0, 2), "quickfix"), (range(0, 9, 9), "refactor")] {
+        let params = json!({"range":region, "context":{"diagnostics":[], "only":[only]}});
+        assert_eq!(query(&mut s, ECR, "codeAction", params), json!([]));
+    }
+    change(&mut s, ECR, 2, "🌍<%= a. %><%= K:: %>");
+    let items = report(&mut s, ECR);
+    assert_eq!(items[0]["code"], "missing-method");
+    assert_eq!(items[0]["range"], range(0, 7, 8));
+    assert_eq!(items[1]["code"], "missing-constant");
+}
+
+#[test]
+fn invalid_ranges_and_closed_buffers_do_not_produce_edits() {
+    let mut s = open(CR, "foo(\"🦊\"");
+    for region in [range(0, 6, 7), range(0, 7, 1), range(0, 10, 11)] {
+        let reply = s
+            .request(json!({"id":1,"method":"textDocument/codeAction","params":{
+                "textDocument":{"uri":CR},"range":region, "context":{"diagnostics":[]}
+            }}))
+            .unwrap();
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":CR}}}));
+    for method in ["diagnostic", "codeAction"] {
+        let reply = s
+            .request(
+                json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+                    "textDocument":{"uri":CR},"range":range(0, 0, 1)
+                }}),
+            )
+            .unwrap();
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+}
+
+#[test]
+fn diagnostics_are_bounded_on_repeated_errors() {
+    let mut s = open(ECR, &"<%= x. %>".repeat(200));
+    let items = report(&mut s, ECR);
+    assert_eq!(items.len(), 64);
+    assert!(items.iter().all(|item| item["code"] == "missing-method"));
+}
