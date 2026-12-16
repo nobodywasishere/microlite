@@ -9,14 +9,26 @@ printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.uvite","
 printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 printf '\n' >"$dir/sample/format.cr"
 # Exercise the bundled fallback by default or verify automatic discovery.
-if [ -n "${UVITE_TEST_SDK:-}" ]; then
-  printf '%s\n' '{"entrypoints":[{"path":"boot.cr","flags":["editor","unix","darwin","win32"]}]}' >"$dir/sample/.uvite.json"
-else
-  printf '%s\n' '{"entrypoints":[{"path":"boot.cr","flags":["editor","unix","darwin","win32"]}],"stdlibPath":"missing-sdk"}' >"$dir/sample/.uvite.json"
-fi
+sdk=''
+if [ -z "${UVITE_TEST_SDK:-}" ]; then sdk='"stdlibPath":"missing-sdk",'; fi
+cat >"$dir/sample/.uvite.json" <<JSON
+{
+  $sdk
+  "entrypoints": [
+    {"name":"stable","path":"boot.cr","crystalVersion":"1.22.3","flags":["editor"]},
+    {"name":"preview","path":"boot.cr","crystalVersion":"1.23.0-dev","flags":["preview","editor","unix","darwin","win32"]}
+  ],
+  "activeEntrypoint": "preview"
+}
+JSON
 printf '%s\n' '<p><%= "hello".size %></p>' >"$dir/sample/saved.ecr"
 cat >"$dir/sample/boot.cr" <<'CR'
 require "ecr"
+{% if flag?(:preview) && compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0 %}
+  require "./preview"
+{% else %}
+  require "./stable"
+{% end %}
 {% if flag?(:editor) %}
   require "./model"
   require "./saved"
@@ -27,6 +39,15 @@ require "ecr"
 {% end %}
 require "./main"
 CR
+for edition in stable preview; do
+  cat >"$dir/sample/$edition.cr" <<CR
+class Edition
+  def label
+    "$edition"
+  end
+end
+CR
+done
 cat >"$dir/sample/saved.cr" <<'CR'
 def editor_check
   "🌗".size
@@ -99,6 +120,9 @@ def assigned(model : Imported)
 end
 def check(q : String)
   q.starts_with?("foo")
+end
+def label_for(model : Edition)
+  model.label
 end
 CR
 "${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \

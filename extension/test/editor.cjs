@@ -25,6 +25,7 @@ exports.run = async function () {
   assert.ok(!vscode.extensions.getExtension("crystal-lang-tools.crystal-lang"), "companion extension present");
   assert.equal(extension.packageJSON.contributes.snippets, undefined);
   const run = vscode.commands.executeCommand;
+  assert.ok((await vscode.commands.getCommands(true)).includes("uvite.selectEntrypoint"));
   const legend = await run("vscode.provideDocumentSemanticTokensLegend", main);
   const tokens = await run("vscode.provideDocumentSemanticTokens", main);
   const kinds = [...tokens.data].filter((_, i) => i % 5 === 3).map(k => legend.tokenTypes[k]);
@@ -76,6 +77,13 @@ exports.run = async function () {
   assert.ok((await labels()).includes("name"), "no name completion");
   assert.ok(selected, "configured entrypoint did not import model.cr");
   assert.equal(selected.uri.toString(), vscode.Uri.joinPath(root, "model.cr").toString());
+  // Both programs start at boot.cr and define the same method in different
+  // files. Only the selected program has the preview flag and language level.
+  const edition = await waitFor(async () => {
+    const definitions = await at("Definition", 10, 17);
+    return definitions.length && definitions;
+  }, "No definition for Edition#label");
+  assert.deepEqual(edition.map(d => d.uri.toString()), [vscode.Uri.joinPath(root, "preview.cr").toString()]);
   const sdk = process.env.UVITE_TEST_SDK ? vscode.Uri.file(process.env.UVITE_TEST_SDK)
     : vscode.Uri.joinPath(extension.extensionUri, "stdlib");
   const library = vscode.Uri.joinPath(sdk, "string.cr");
@@ -297,7 +305,7 @@ exports.run = async function () {
   const generated = await waitFor(async () => {
     const items = await run("vscode.executeDefinitionProvider", model.uri, call);
     return items.find(item => item.uri.toString() === model.uri.toString() && model.getText(item.range) === "expose");
-  }, "Missing compiler-generated method");
+  }, "Missing macro-generated method");
   assert.match(model.lineAt(generated.range.start.line).text, /expose :book, :journal/);
   const [generatedHover] = await run("vscode.executeHoverProvider", model.uri, call);
   assert.match(generatedHover.contents[0].value, /journal_score\(value : Int32\) : Int32/);
@@ -322,8 +330,8 @@ exports.run = async function () {
   }, `Expected Imported. to offer ${present} without ${absent}`);
   await expectGenerated("journal_score", "journal_rating");
 
-  // The saved compiler snapshot still says _score. Only the live template
-  // changes, leaving the invocation and the completion cursor untouched.
+  // Only the live template changes. The invocation, saved file and
+  // completion cursor stay untouched.
   const suffix = originalModel.indexOf("_score(value");
   assert.ok(suffix >= 0);
   const suffixRange = text => new vscode.Range(model.positionAt(suffix), model.positionAt(suffix + text.length));
