@@ -7,6 +7,7 @@ mod hint_params;
 mod hints;
 mod macros;
 mod method_returns;
+pub(crate) mod numbers;
 mod returns;
 pub(crate) mod templates;
 use crate::{
@@ -334,8 +335,9 @@ impl<'a> Analysis<'a> {
                     }
                 }
             }
+            let builtin = numbers::parent(&name).or(fallback);
             owners.push(name);
-            if let Some(parent) = parent.or_else(|| fallback.map(str::to_owned)) {
+            if let Some(parent) = parent.or_else(|| builtin.map(str::to_owned)) {
                 pending.push(parent);
             }
             pending.extend(includes);
@@ -349,6 +351,13 @@ impl<'a> Analysis<'a> {
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
         let class = recv.class;
         self.lineage(recv).into_iter().flat_map(move |name| {
+            let extended = class
+                && self.files.iter().any(|(_, index)| {
+                    index
+                        .constants
+                        .get(&name)
+                        .is_some_and(|ids| ids.iter().any(|&i| index.declarations[i].extends_self))
+                });
             self.files.iter().flat_map(move |(uri, index)| {
                 index
                     .methods
@@ -356,7 +365,7 @@ impl<'a> Analysis<'a> {
                     .into_iter()
                     .flatten()
                     .map(move |i| (uri.as_str(), &index.declarations[*i]))
-                    .filter(move |(_, d)| d.class_method == class)
+                    .filter(move |(_, d)| d.class_method == class || extended)
             })
         })
     }
@@ -511,11 +520,9 @@ impl<'a> Analysis<'a> {
             if !methods.iter().any(|(_, earlier)| {
                 earlier.owner != d.owner
                     && earlier.parameters.len() == d.parameters.len()
-                    && earlier
-                        .parameters
-                        .iter()
-                        .zip(&d.parameters)
-                        .all(|(a, b)| a.ty == b.ty && a.kind == b.kind)
+                    && earlier.parameters.iter().zip(&d.parameters).all(|(a, b)| {
+                        a.ty == b.ty && a.kind == b.kind && (!a.required || b.required)
+                    })
             }) {
                 methods.push((uri, d));
             }
@@ -710,6 +717,24 @@ impl<'a> Analysis<'a> {
         if name == "not_nil!"
             && !target.class
             && let Some(ty) = target.name.strip_suffix('?')
+        {
+            return Some(Receiver {
+                name: ty.into(),
+                class: false,
+            });
+        }
+        // Primitive arithmetic is more specific than e.g. a Number
+        // overload accepting a BigFloat, even if only the latter is indexed.
+        if !target.class
+            && numbers::parent(&target.name).is_some()
+            && node
+                .child_by_field_name("method")
+                .is_some_and(|m| m.kind() == "operator")
+            && let Some(args) = node.child_by_field_name("arguments")
+            && args.named_child_count() == 1
+            && let Some(rhs) = self.receiver(args.named_child(0)?, depth + 1)
+            && !rhs.class
+            && let Some(ty) = numbers::arithmetic(&target.name, &name, &rhs.name)
         {
             return Some(Receiver {
                 name: ty.into(),

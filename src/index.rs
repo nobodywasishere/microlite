@@ -59,6 +59,7 @@ pub struct Declaration {
     descendants: usize,
     pub(crate) generated: bool,
     pub(crate) enum_predicate: bool,
+    pub(crate) extends_self: bool,
     pub signature: String,
     pub documentation: Option<String>,
     pub yields: bool,
@@ -663,6 +664,13 @@ impl Index {
             descendants: 0,
             generated: false,
             enum_predicate: false,
+            extends_self: node.kind() == "module_def"
+                && body.is_some_and(|b| {
+                    b.named_children(&mut b.walk()).any(|child| {
+                        child.kind() == "extend"
+                            && child.named_child(0).is_some_and(|t| t.kind() == "self")
+                    })
+                }),
             class_method: class.is_some() || (is_macro && !owner.is_empty()),
             signature: signature.to_string(),
             documentation: docs,

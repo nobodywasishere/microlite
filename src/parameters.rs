@@ -1,5 +1,5 @@
 use crate::{
-    analysis::{Analysis, ancestors},
+    analysis::{Analysis, ancestors, numbers},
     document::Document,
     index::{Declaration, ParameterKind, literal_type},
 };
@@ -212,44 +212,63 @@ impl<'a> Call<'a> {
         Some(result)
     }
 
-    // Only prefer exact restrictions when every supplied value is a known
-    // literal. Unknowns, aliases and conversions need more evidence.
-    fn exact_literals(&self, doc: &Document, d: &Declaration, map: &[usize]) -> bool {
-        !map.is_empty()
-            && self.args.iter().zip(map).all(|(arg, &index)| {
-                let value = if arg.node.kind() == "named_expr" {
-                    arg.node.named_child(1)
+    // Resolve arguments once per overloaded call. Without evidence for
+    // every argument, leave all shape-compatible overloads in play.
+    fn evidence(&self, analysis: &Analysis<'a>, depth: u8) -> Option<Vec<String>> {
+        self.args
+            .iter()
+            .map(|arg| {
+                let node = if arg.node.kind() == "named_expr" {
+                    arg.node.named_child(1)?
                 } else {
-                    Some(arg.node)
+                    arg.node
                 };
-                value.and_then(|n| literal_type(doc, n)).is_some_and(|ty| {
-                    d.parameters[index]
-                        .ty
-                        .as_deref()
-                        .is_some_and(|restriction| restriction.trim_start_matches("::") == ty)
-                })
+                if let Some(ty) = literal_type(analysis.doc, node) {
+                    return Some(ty.into());
+                }
+                analysis.receiver(node, depth + 1)?.numeric_name()
             })
+            .collect()
+    }
+
+    fn rank(types: Option<&[String]>, d: &Declaration, map: &[usize]) -> u8 {
+        let Some(types) = types else { return 0 };
+        types
+            .iter()
+            .zip(map)
+            .map(|(ty, &slot)| {
+                let Some(wanted) = d.parameters[slot].ty.as_deref() else {
+                    return 0;
+                };
+                let wanted = wanted.trim_start_matches("::");
+                if ty == wanted {
+                    return 3;
+                }
+                let parent = numbers::parent(ty);
+                if parent == Some(wanted) {
+                    return 2;
+                }
+                u8::from(parent.and_then(numbers::parent) == Some(wanted))
+            })
+            .min()
+            .unwrap_or(0)
     }
 
     fn matching<'b>(
         &self,
-        doc: &Document,
+        analysis: &Analysis<'a>,
         candidates: impl Iterator<Item = (&'b str, &'b Declaration)>,
+        depth: u8,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
-        let mut result = Vec::new();
-        let mut exact = false;
-        for (uri, d) in candidates {
-            let Some(map) = self.mapping(d, true) else {
-                continue;
-            };
-            let matches = self.exact_literals(doc, d, &map);
-            if matches && !exact {
-                result.clear();
-                exact = true;
-            }
-            if matches == exact {
-                result.push((uri, d, map));
-            }
+        let mut result: Vec<_> = candidates
+            .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
+            .collect();
+        if result.len() > 1
+            && let Some(types) = self.evidence(analysis, depth)
+        {
+            let rank = |d: &Declaration, map: &[usize]| Self::rank(Some(&types), d, map);
+            let best = result.iter().map(|(_, d, map)| rank(d, map)).max().unwrap();
+            result.retain(|(_, d, map)| rank(d, map) == best);
         }
         result
     }
@@ -311,7 +330,7 @@ impl<'a> Analysis<'a> {
         let Some(call) = Call::from_expr(self.doc, expr) else {
             return targets;
         };
-        let mut matches = call.matching(self.doc, targets.iter().copied());
+        let mut matches = call.matching(self, targets.iter().copied(), depth);
         // Array#[](range) and Indexable#[](index) have the same arity.
         // A variable index is common in loops. Keep both when its type
         // is unknown, and don't treat any user-defined index as an Int.
@@ -361,6 +380,7 @@ impl<'a> Analysis<'a> {
         };
         let mut signatures = Vec::new();
         let mut best: Option<(usize, u8)> = None;
+        let types = call.evidence(self, 0);
         for (_, d) in self.candidates(&call) {
             let parameters: Vec<_> = d
                 .parameters
@@ -378,7 +398,7 @@ impl<'a> Analysis<'a> {
             if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
                 let rank = call.mapping(d, true).map_or_else(
                     || u8::from(call.block_matches(d)),
-                    |map| 2 + u8::from(call.exact_literals(self.doc, d, &map)),
+                    |map| 2 + Call::rank(types.as_deref(), d, &map),
                 );
                 if best.is_none_or(|(_, old)| rank > old) {
                     best = Some((signatures.len(), rank));
@@ -436,7 +456,7 @@ impl<'a> Analysis<'a> {
         end: usize,
         hints: &mut Vec<(usize, Value)>,
     ) {
-        let matches = call.matching(self.doc, self.candidates(call));
+        let matches = call.matching(self, self.candidates(call), 0);
         let Some((_, first, indices)) = matches.first() else {
             return;
         };

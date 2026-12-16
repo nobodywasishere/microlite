@@ -382,33 +382,14 @@ impl<'a> Analysis<'a> {
                 }
                 let obj = expr.child_by_field_name("receiver")?;
                 let arg = expr.child_by_field_name("arguments")?.named_child(0)?;
-                let lhs = next(obj)?;
-                if matches!(method, "==" | "!=" | "<" | "<=" | ">" | ">=") && lhs == next(arg)? {
+                let (lhs, rhs) = (next(obj)?, next(arg)?);
+                if matches!(method, "==" | "!=" | "<" | "<=" | ">" | ">=") && lhs == rhs {
                     return value("Bool".into());
                 }
-                if matches!(method, "+" | "-" | "*" | "%" | "//")
-                    && matches!(
-                        lhs.as_str(),
-                        "Int8"
-                            | "Int16"
-                            | "Int32"
-                            | "Int64"
-                            | "Int128"
-                            | "UInt8"
-                            | "UInt16"
-                            | "UInt32"
-                            | "UInt64"
-                            | "UInt128"
-                            | "Float32"
-                            | "Float64"
-                            | "String"
-                    )
-                    && lhs == next(arg)?
-                    && (lhs != "String" || method == "+")
-                {
+                if method == "+" && lhs == "String" && lhs == rhs {
                     return value(lhs);
                 }
-                None
+                value(super::numbers::arithmetic(&lhs, method, &rhs)?.into())
             }
             _ => self.receiver(expr, depth),
         }

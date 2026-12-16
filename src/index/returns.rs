@@ -24,6 +24,25 @@ pub(super) fn collect(doc: &Document, method: Node) -> Option<Summary> {
     {
         return None;
     }
+    // Reconstructing the receiver with self.class.new preserves its
+    // concrete type even when the defining method is inherited.
+    if method.child_by_field_name("class").is_none()
+        && let Some(last) = body
+            .named_children(&mut body.walk())
+            .filter(|n| !n.is_extra())
+            .last()
+        && last.kind() == "call"
+        && last
+            .child_by_field_name("method")
+            .is_some_and(|m| doc.source(m) == "new")
+        && last
+            .child_by_field_name("receiver")
+            .is_some_and(|r| doc.source(r) == "self.class")
+        && !doc.source(body).contains("return")
+        && method.child_by_field_name("ensure").is_none()
+    {
+        return Some(Summary::Receiver);
+    }
     let mut cursor = body.walk();
     let mut statements = body
         .named_children(&mut cursor)
