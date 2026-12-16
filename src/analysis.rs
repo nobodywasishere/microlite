@@ -118,18 +118,8 @@ impl<'a> Analysis<'a> {
     fn bindings(&self, node: Node<'a>, byte: usize) -> Vec<Node<'a>> {
         let mut visible = Vec::new();
         for outer in ancestors(node) {
-            // On an empty line after the last statement, tree-sitter gives
-            // the enclosing method/block rather than its expressions node.
-            let body = if matches!(outer.kind(), "expressions" | "then" | "ERROR") {
-                Some(outer)
-            } else if outer == node {
-                outer
-                    .child_by_field_name("body")
-                    .filter(|body| body.end_byte() <= byte)
-            } else {
-                None
-            };
-            if let Some(body) = body {
+            if matches!(outer.kind(), "expressions" | "then" | "ERROR") {
+                let body = outer;
                 let start = visible.len();
                 let mut cursor = body.walk();
                 for statement in body.named_children(&mut cursor) {
@@ -522,13 +512,6 @@ impl<'a> Analysis<'a> {
     pub fn completion(&self, byte: usize) -> Value {
         let before = &self.doc.text[..byte];
         let root = self.doc.tree.root_node();
-        if byte > 0
-            && root
-                .named_descendant_for_byte_range(byte - 1, byte)
-                .is_some_and(in_text)
-        {
-            return json!([]);
-        }
         // Editors disagree on whether @, ? and ! belong to a word. Supply
         // the full replacement, including any suffix to the right of the caret.
         let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -569,7 +552,9 @@ impl<'a> Analysis<'a> {
             else {
                 return json!([]);
             };
+            // Do not absorb the surrounding call in a bare argument (puts user.).
             let Some(obj) = ancestors(leaf)
+                .take_while(|n| n.kind() != "argument_list" || n.end_byte() != end || self.doc.source(*n).ends_with(')'))
                 .filter(|n| {
                     n.end_byte() == end
                         && matches!(
@@ -606,7 +591,27 @@ impl<'a> Analysis<'a> {
                 }
             }
         } else {
-            let context = self.token(byte);
+            if byte > 0
+                && root
+                    .named_descendant_for_byte_range(byte - 1, byte)
+                    .is_some_and(in_text)
+            {
+                return json!([]);
+            }
+            // Trailing whitespace belongs to the outer syntax node. Anchor
+            // completion to the preceding statement list when still inside it.
+            let last = before.trim_end().len();
+            let context = last
+                .checked_sub(1)
+                .filter(|_| last < byte)
+                .and_then(|i| root.named_descendant_for_byte_range(i, last))
+                .and_then(|prev| {
+                    ancestors(prev).find(|n| {
+                        matches!(n.kind(), "expressions" | "then")
+                            && (last..=byte).contains(&n.end_byte())
+                    })
+                })
+                .or_else(|| self.token(byte));
             let namespace = before[..start].strip_suffix("::").map(|left| {
                 let offset = left.trim_end_matches(|c| word(c) || c == ':').len();
                 let scope = &left[offset..];

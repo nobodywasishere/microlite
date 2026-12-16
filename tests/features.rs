@@ -523,3 +523,71 @@ fn parallel_bindings_keep_their_own_sources_and_positions() {
         "error : Exception",
     );
 }
+
+#[test]
+fn member_completion_works_during_typing_in_expression_positions() {
+    for expr in [
+        "person.¦",
+        "person.¦ # comment",
+        "person\n  .¦",
+        "puts person.¦",
+        "puts(person.¦)",
+        "f(person.¦, 2)",
+        "[person.¦]",
+        "{key: person.¦}",
+        "person.¦title",
+        "person.ti¦tle",
+        "person.¦\n  title",
+        "value = \"hi #{person.¦}\"",
+        "\"#{person.¦",
+        "\"#{person.t¦}\"",
+        "if true\n  person.¦\nelse\n  nil\nend",
+        "person.¦\n  after = 1",
+    ] {
+        let answer = query(&format!("{MODEL}def draft(person : User)\n  {expr}\nend\n"));
+        answer.completion("title");
+        assert!(!answer.labels().contains(&"person"), "{}", answer.source);
+    }
+    for expr in [
+        "# person.¦",
+        "\"person.¦\"",
+        "person..¦",
+        "unknown.¦",
+        "1..¦",
+        "\"#{person.title} person.¦\"",
+    ] {
+        let answer = query(&format!("{MODEL}person = User.new\n{expr}"));
+        assert!(
+            answer.items.is_empty(),
+            "{}: {:?}",
+            answer.source,
+            answer.labels()
+        );
+    }
+}
+
+#[test]
+fn blank_lines_at_the_end_of_branch_bodies_keep_only_live_bindings() {
+    for code in [
+        "if true\n  HERE\nend",
+        "unless x\n  HERE\nend",
+        "if x\n  hidden = 2\nelse\n  HERE\nend",
+        "if true\n  HERE\nelse\n  hidden = 1\nend",
+        "case x\nwhen 1\n  HERE\nend",
+        "while x\n  HERE\nend",
+        "begin\n  HERE\nend",
+        "items.each do |i|\n  HERE\nend",
+        "items.each { |i| HERE }",
+    ] {
+        let answer = query(&code.replace("HERE", "visible = 42\n  ¦"));
+        answer.completion("visible");
+        assert!(!answer.labels().contains(&"hidden"), "{code}");
+    }
+    for code in [
+        "if x\n  hidden = 1\nelse\n  ¦\nend",
+        "items.each do |hidden|\nend\n¦",
+        "def foo(hidden : User)\nend\n¦",
+    ] {
+        assert!(!query(code).labels().contains(&"hidden"), "{code}");
+    }
+}
