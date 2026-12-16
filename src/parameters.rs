@@ -1,7 +1,7 @@
 use crate::{
     analysis::{Analysis, ancestors, unions},
     document::Document,
-    index::{Declaration, ParameterKind},
+    index::{Declaration, Parameter, ParameterKind},
 };
 use serde_json::{Value, json};
 use tree_sitter::Node;
@@ -65,6 +65,12 @@ impl Dispatch<'_> {
         }
         Some(rows)
     }
+}
+
+// Crystal's standalone underscore imposes no type restriction. Retain
+// the written type in the index for signatures and macro reflection.
+fn restriction(param: &Parameter) -> Option<&str> {
+    param.ty.as_deref().filter(|&ty| ty != "_")
 }
 
 pub(crate) struct Argument<'a> {
@@ -368,7 +374,7 @@ impl<'a> Call<'a> {
                 let ty = (*ty)?;
                 // Direct matches (including unrestricted arguments) precede
                 // Crystal's implicit casts, which only apply to literals.
-                Some(match d.parameters[slot].ty.as_deref() {
+                Some(match restriction(&d.parameters[slot]) {
                     None => 2,
                     Some(restriction)
                         if d.signature.rsplit_once("forall").is_some_and(|(_, vars)| {
@@ -401,7 +407,7 @@ impl<'a> Call<'a> {
         let Some(map) = self.mapping(d, true) else {
             return false;
         };
-        if map.iter().all(|&i| d.parameters[i].ty.is_none()) {
+        if map.iter().all(|&i| restriction(&d.parameters[i]).is_none()) {
             return true;
         }
         let types = self.evidence(analysis, depth);
@@ -431,7 +437,9 @@ impl<'a> Call<'a> {
             let compare_shapes = result.iter().skip(1).all(|(_, d, map)| {
                 d.owner == first.owner
                     && types.iter().enumerate().all(|(i, ty)| {
-                        ty.is_some() || first.parameters[slots[i]].ty == d.parameters[map[i]].ty
+                        ty.is_some()
+                            || restriction(&first.parameters[slots[i]])
+                                == restriction(&d.parameters[map[i]])
                     })
             });
             let Some(rows) = dispatch.combinations(&types) else {
@@ -445,7 +453,7 @@ impl<'a> Call<'a> {
                 .filter(|&i| {
                     result
                         .iter()
-                        .all(|(_, d, map)| d.parameters[map[i]].ty.is_none())
+                        .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
                 })
                 .collect();
             let mut keep = vec![false; result.len()];

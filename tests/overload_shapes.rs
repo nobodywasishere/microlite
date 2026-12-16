@@ -286,3 +286,41 @@ end
         assert_eq!(definitions(&with_direct), [14]);
     }
 }
+
+#[test]
+fn wildcard_parameters_accept_union_arms_and_yield_to_more_specific_overloads() {
+    let defs = r#"class Writer
+  def emit(obj : _) : Int32; 1; end
+  def emit(*objects : _) : Bool; false; end
+end
+def show(value : String | Int32, writer : Writer)
+"#;
+    for (expr, expected) in [
+        ("writer.em¦it(value)", 1),
+        ("writer.em¦it(value, value)", 2),
+    ] {
+        assert_eq!(definitions(&format!("{defs}  {expr}\nend")), [expected]);
+    }
+    let hover = ask(
+        &format!("{defs}  answer = writer.emit(value)\n  ans¦wer\nend"),
+        "hover",
+    );
+    assert_eq!(hover["contents"]["value"], "answer : Int32");
+
+    let specific = defs.replace(
+        "  def emit(*objects : _) : Bool; false; end",
+        "  def emit(obj : String) : Bool; false; end",
+    );
+    assert_eq!(
+        definitions(&format!("{specific}  writer.em¦it(value)\nend")),
+        [1, 2]
+    );
+    assert_eq!(
+        definitions(&format!("{specific}  writer.em¦it(\"ok\")\nend")),
+        [2]
+    );
+    assert_eq!(
+        definitions(&format!("{specific}  writer.em¦it(1)\nend")),
+        [1]
+    );
+}
