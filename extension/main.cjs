@@ -1,6 +1,78 @@
 const vscode = require("vscode");
 const { workspace, languages, Uri } = vscode;
 
+const decoder = new TextDecoder();
+const read = async uri => decoder.decode(await workspace.fs.readFile(uri));
+const absolute = path => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
+
+async function project(folder) {
+  const result = { uri: folder.uri.toString(), name: folder.name };
+  const file = Uri.joinPath(folder.uri, ".uvite.json");
+  try {
+    const { entrypoint, flags, stdlibPath } = JSON.parse(await read(file));
+    const settings = {};
+    if (typeof entrypoint === "string" && !absolute(entrypoint)) settings.entrypoint = entrypoint;
+    if (Array.isArray(flags) && flags.every(f => typeof f === "string")) settings.flags = flags;
+    if (typeof stdlibPath === "string") settings.stdlibPath = stdlibPath;
+    result.uvite = settings;
+  } catch (error) {
+    if (error.code !== "FileNotFound") console.warn("Uvite:", file.toString(), error);
+  }
+  return result;
+}
+
+function libraryCandidates(folders) {
+  if (!workspace.isTrusted) return [];
+  const configured = folders.find(f => f.uvite?.stdlibPath);
+  if (configured) {
+    const folder = Uri.parse(configured.uri);
+    const path = configured.uvite.stdlibPath;
+    if (!absolute(path)) return [Uri.joinPath(folder, path)];
+    return [folder.scheme === "file" ? Uri.file(path) : folder.with({ path })];
+  }
+  if (typeof Worker !== "undefined" || vscode.env.remoteName ||
+      folders.some(f => Uri.parse(f.uri).scheme !== "file")) return [];
+
+  const path = require("node:path");
+  const { CRYSTAL_PATH = "", HOMEBREW_PREFIX } = process.env;
+  const roots = CRYSTAL_PATH.split(path.delimiter);
+  if (HOMEBREW_PREFIX) roots.push(HOMEBREW_PREFIX + "/share/crystal/src", HOMEBREW_PREFIX + "/opt/crystal/share/crystal/src");
+  if (process.platform === "win32") roots.push("C:\\Program Files\\Crystal\\src");
+  else roots.push(
+    "/opt/homebrew/share/crystal/src", "/opt/homebrew/opt/crystal/share/crystal/src",
+    "/usr/local/share/crystal/src", "/usr/local/opt/crystal/share/crystal/src",
+    "/usr/share/crystal/src", "/usr/lib/crystal/lib", "/usr/lib/crystal/src", "/usr/lib/crystal",
+    "/opt/crystal/share/crystal/src", "/opt/crystal/src"
+  );
+  return roots.filter(path.isAbsolute).map(root => Uri.file(root));
+}
+
+async function loadLibrary(context, folders, notify) {
+  const bundled = Uri.joinPath(context.extensionUri, "stdlib");
+  const names = (await read(Uri.joinPath(bundled, "index.txt"))).split(/\r?\n/).filter(Boolean);
+  let root = bundled;
+  for (const candidate of libraryCandidates(folders)) {
+    try {
+      const stat = await workspace.fs.stat(Uri.joinPath(candidate, "string.cr"));
+      if (stat.type & vscode.FileType.File) {
+        root = candidate;
+        break;
+      }
+    } catch { /* Installation not present. */ }
+  }
+  // Keep a single source tree so go-to-definition always opens the chosen version.
+  for (let i = 0; i < names.length; i += 8) {
+    await Promise.all(names.slice(i, i + 8).map(async name => {
+      const uri = Uri.joinPath(root, name);
+      try {
+        notify("uvite/stdlib", { uri: uri.toString(), text: await read(uri) }, true);
+      } catch (error) {
+        if (error.code !== "FileNotFound") console.warn("Uvite:", uri.toString(), error);
+      }
+    }));
+  }
+}
+
 async function connect(context) {
   const resource = name => Uri.joinPath(context.extensionUri, name);
   const bytes = await workspace.fs.readFile(resource("uvite.wasm"));
@@ -72,11 +144,10 @@ async function connect(context) {
   }
 
   try {
-    const workspaceFolders = workspace.workspaceFolders?.map(f => ({
-      uri: f.uri.toString(), name: f.name
-    }));
+    const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
     await request("initialize", { processId: null, capabilities: {}, workspaceFolders });
     notify("initialized", {});
+    await loadLibrary(context, workspaceFolders, notify).catch(error => console.warn("Uvite:", error));
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
@@ -87,7 +158,6 @@ function syncFiles(context, client) {
   const pattern = "**/*.cr";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
-  const decoder = new TextDecoder();
   let stopped = false;
 
   async function refresh(uri, deleted = false, indexing = false) {
@@ -97,7 +167,7 @@ function syncFiles(context, client) {
     let text = null;
     if (!deleted) {
       try {
-        text = decoder.decode(await workspace.fs.readFile(uri));
+        text = await read(uri);
       } catch (error) {
         if (error.code !== "FileNotFound") console.warn("Uvite:", key, error);
       }

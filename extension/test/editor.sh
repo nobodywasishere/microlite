@@ -5,6 +5,22 @@ cd "$(dirname "$0")/../.."
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
 mkdir "$dir/sample"
+# A missing explicit SDK makes this independent of Crystal installations on the host.
+cat >"$dir/sample/.uvite.json" <<'JSON'
+{"entrypoint":"boot.cr","flags":["editor"],"stdlibPath":"missing-sdk"}
+JSON
+cat >"$dir/sample/boot.cr" <<'CR'
+{% if flag?(:editor) %}
+  require "./model"
+{% end %}
+require "./main"
+CR
+cat >"$dir/sample/model.cr" <<'CR'
+class Imported
+  def selected
+  end
+end
+CR
 cat >"$dir/sample/user.cr" <<'CR'
 class User
   def name : String
@@ -32,6 +48,12 @@ def next_method
 end
 def query(user : User)
   user.search("🔍", 7)
+end
+def assigned(model : Imported)
+  model.selected
+end
+def check(q : String)
+  q.starts_with?("foo")
 end
 CR
 "${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \

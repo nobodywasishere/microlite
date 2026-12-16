@@ -11,6 +11,9 @@
   "browser": "./main.cjs",
   "activationEvents": ["onLanguage:crystal"],
   "contributes": {
+    "configurationDefaults": {
+      "[crystal]": { "editor.wordBasedSuggestions": "off" }
+    },
     "languages": [
       { "id": "crystal", "aliases": ["Crystal"], "extensions": [".cr"] }
     ]

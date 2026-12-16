@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { delimiter, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const main = await readFile(new URL("main.cjs", root), "utf8");
@@ -21,9 +22,30 @@ const args = (...names) => function (...values) {
   for (const [i, name] of names.entries()) this[name] = values[i];
 };
 
+function uri(value) {
+  const url = new URL(value);
+  url.scheme = url.protocol.slice(0, -1);
+  url.with = ({ path }) => {
+    const copy = new URL(url);
+    copy.pathname = path;
+    return uri(copy);
+  };
+  return url;
+}
+
+const Uri = {
+  parse: uri, file: path => uri(pathToFileURL(path)),
+  joinPath: (base, name) => uri(new URL(name, base.toString().replace(/\/?$/, "/")))
+};
+
 // Exercise the actual activation module, worker and WebAssembly. Substitute
 // VS Code's event/registration surface so we can control read and reply order.
-async function activate(t, { browser = true, documents = [], files = new Map(), wasm } = {}) {
+async function activate(t, {
+  browser = true, documents = [], files = new Map(), wasm, folders = [workspaceUri],
+  trusted = false, manifest = [], env = {}, remoteName
+} = {}) {
+  const reads = [], probes = [];
+  const missing = () => Object.assign(new Error("missing"), { code: "FileNotFound" });
   const events = new Map(), providers = new Map(), sent = [], replies = [];
   const watch = key => handler => {
     events.set(key, handler);
@@ -41,16 +63,32 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
     return { dispose: () => providers.delete(key) };
   };
   const ws = {
-    workspaceFolders: [{ uri: workspaceUri, name: "files" }],
+    isTrusted: trusted,
+    workspaceFolders: folders.map((folder, i) => ({ uri: Uri.parse(folder), name: "files" + i })),
     textDocuments: documents,
-    fs: { async readFile(uri) {
-      if (wasm && uri.href === new URL("uvite.wasm", root).href) return wasm;
-      if (uri instanceof URL) return readFile(uri);
-      const value = await files.get(uri);
-      if (value === undefined) throw Object.assign(new Error("missing"), { code: "FileNotFound" });
-      return new TextEncoder().encode(value);
-    } },
-    async findFiles() { return [...files.keys()]; },
+    fs: {
+      async stat(resource) {
+        probes.push(resource.toString());
+        if (!files.has(resource.toString())) throw missing();
+        return { type: 1 };
+      },
+      async readFile(resource) {
+        const key = resource.toString();
+        reads.push(key);
+        if (wasm && key === new URL("uvite.wasm", root).href) return wasm;
+        // Synthetic fixtures have an empty manifest. Pass null to use the actual bundle.
+        if (manifest && key === new URL("stdlib/index.txt", root).href) {
+          return new TextEncoder().encode(manifest.join("\n"));
+        }
+        if (key.startsWith(root.href)) return readFile(new URL(key));
+        const value = await files.get(key);
+        if (value === undefined) throw missing();
+        return new TextEncoder().encode(value);
+      }
+    },
+    async findFiles() {
+      return [...files.keys()].filter(f => f.endsWith(".cr") && folders.some(dir => f.startsWith(dir + "/")));
+    },
     createFileSystemWatcher: () => ({
       onDidCreate: watch("create"), onDidChange: watch("disk"), onDidDelete: watch("delete"),
       dispose() {}
@@ -70,7 +108,7 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
       registerSignatureHelpProvider: register("signature"),
       registerInlayHintsProvider: register("hints")
     },
-    Uri: { joinPath: (base, name) => new URL(name, base), parse: uri => uri },
+    Uri, FileType: { File: 1 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
     EventEmitter: class {
       event = listener => { this.listener = listener; };
@@ -88,7 +126,7 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, delay: false, stopped: false, refreshes: 0,
+    files, events, providers, sent, replies, probes, reads, delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -125,9 +163,9 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
   }
   const nodeRequire = createRequire(import.meta.url);
   const extension = {};
-  new Function("exports", "require", "Worker", main)(
+  new Function("exports", "require", "Worker", "process", main)(
     extension, name => name === "vscode" ? vscode : nodeRequire(name),
-    browser ? BrowserWorker : undefined
+    browser ? BrowserWorker : undefined, browser ? undefined : { env, platform: process.platform }
   );
   t.after(() => host.dispose());
   try {
@@ -150,7 +188,9 @@ for (const browser of [true, false]) {
     const host = await activate(t, { browser, documents: [a, b] });
     const { providers } = host;
     const targets = await providers.get("definition")(a, pos(2, 9), {});
-    assert.deepEqual(structuredClone(targets), [{ uri: userUri, range: span(2, 6, 12) }]);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].uri.toString(), userUri);
+    assert.deepEqual(structuredClone(targets[0].range), span(2, 6, 12));
     const hover = await providers.get("hover")(a, pos(2, 9), {});
     assert.deepEqual(hover.contents, { value: "def ready?", language: "crystal" });
     assert.deepEqual(structuredClone(hover.range), span(2, 7, 13));
@@ -375,7 +415,7 @@ test("concurrent replies are matched by ID, and disposal releases outstanding re
   host.replies[1]();
   assert.equal((await hover).contents.value, "def ready?");
   host.replies[0]();
-  assert.equal((await targets)[0].uri, userUri);
+  assert.equal((await targets)[0].uri.toString(), userUri);
   host.dispose();
   await assert.rejects(symbols, /Uvite stopped/);
   host.replies[2]();
@@ -402,3 +442,91 @@ test("a slow scan pauses between batches and does not invalidate interactive que
   assert.equal(indexed(), 9);
   assert.equal(host.refreshes, before + 1);
 });
+
+test("only .uvite.json in each workspace root supplies entrypoint and build flags", async t => {
+  const otherRoot = "memfs://editor/alternate";
+  const config = { entrypoint: "boot/custom.cr", flags: ["editor"] };
+  const files = new Map([
+    [workspaceUri + "/.uvite.json", JSON.stringify({ ...config, ignored: true })],
+    [workspaceUri + "/uvite.json", '{"entrypoint":"wrong.cr"}'],
+    [otherRoot + "/.uvite.json", '{"entrypoint":"other.cr","flags":[1],"stdlibPath":false}']
+  ]);
+  const main = doc(sourceUri, "def greet(user : User)\n  user.ready?\nend\n");
+  const entry = doc(workspaceUri + "/boot/custom.cr",
+    '{% if flag?(:editor) %}\n  require "../user"\n{% end %}\nrequire "../main"\n');
+  const host = await activate(t, {
+    folders: [workspaceUri, otherRoot], files, documents: [main, entry, doc(userUri, user)]
+  });
+  assert.deepEqual(host.sent[0].params.workspaceFolders, [
+    { name: "files0", uri: workspaceUri, uvite: config },
+    { name: "files1", uri: otherRoot, uvite: { entrypoint: "other.cr" } }
+  ]);
+  assert.ok(!host.reads.includes(workspaceUri + "/uvite.json"));
+  const [definition] = await host.providers.get("definition")(main, pos(1, 9), {});
+  assert.equal(definition.uri.toString(), userUri);
+});
+
+const checkString = 'def check(q : String)\n  q.starts_with?("abc")\nend\n';
+
+test("a trusted workspace uses one configured source tree and only manifest entries", async t => {
+  const sdk = workspaceUri + "/crystal%20sdk/src";
+  const files = new Map([
+    [workspaceUri + "/.uvite.json", '{"stdlibPath":"crystal sdk/src"}'],
+    ["memfs://editor/second/.uvite.json", '{"stdlibPath":"/other"}'],
+    [sdk + "/string.cr", "class String\n  def starts_with?(value); end\nend\n"],
+    [sdk + "/string/builder.cr", "class String::Builder\nend\n"],
+    [sdk + "/unlisted.cr", "raise 1"]
+  ]);
+  const main = doc(sourceUri, checkString);
+  const host = await activate(t, {
+    folders: [workspaceUri, "memfs://editor/second"], trusted: true, files, documents: [main],
+    manifest: ["string.cr", "missing.cr", "string/builder.cr"]
+  });
+  assert.deepEqual(host.probes, [sdk + "/string.cr"]);
+  assert.deepEqual(host.sent.filter(m => m.method === "uvite/stdlib").map(m => m.params.uri).sort(),
+    [sdk + "/string.cr", sdk + "/string/builder.cr"]);
+  const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
+  assert.equal(definition.uri.toString(), sdk + "/string.cr");
+});
+
+test("only a trusted local desktop host probes installed Crystal paths", async t => {
+  const directory = resolve("/local/crystal/src");
+  const sdk = pathToFileURL(resolve(directory, "string.cr")).href;
+  const options = {
+    browser: false, trusted: true, folders: ["file:///workspace"],
+    env: { CRYSTAL_PATH: "./lib" + delimiter + directory }, manifest: ["string.cr"],
+    files: new Map([[sdk, "class String\n  def starts_with?(str); end\nend\n"]])
+  };
+  const main = doc("file:///workspace/main.cr", checkString);
+  const host = await activate(t, { ...options, documents: [main] });
+  assert.deepEqual(host.probes, [sdk]);
+  const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
+  assert.equal(definition.uri.toString(), sdk);
+  for (const overrides of [{ trusted: false }, { browser: true }, { remoteName: "ssh-remote" }]) {
+    const isolated = await activate(t, { ...options, ...overrides, manifest: [] });
+    assert.deepEqual(isolated.probes, []);
+  }
+});
+
+for (const browser of [true, false]) {
+  test((browser ? "untrusted web" : "desktop with a missing SDK") + " navigates to packaged String", async t => {
+    const folder = browser ? workspaceUri : "file:///workspace";
+    const main = doc(folder + "/main.cr", checkString);
+    const files = new Map([[folder + "/.uvite.json", '{"stdlibPath":"/missing-sdk"}']]);
+    const host = await activate(t, {
+      browser, trusted: !browser, folders: [folder], documents: [main], files, manifest: null
+    });
+    assert.deepEqual(host.probes, browser ? [] : [pathToFileURL("/missing-sdk/string.cr").href]);
+    const location = new URL("stdlib/string.cr", root).href;
+    assert.ok(host.reads.includes(location));
+    const defs = await host.providers.get("definition")(main, pos(1, 7), {});
+    assert.equal(defs.length, 1);
+    const lines = (await readFile(new URL(location), "utf8")).split("\n");
+    for (const d of defs) {
+      assert.equal(d.uri.toString(), location);
+      const { start, end } = d.range;
+      assert.equal(lines[start.line].slice(start.character, end.character), "starts_with?");
+    }
+    assert.ok((await host.labels(main, pos(1, 8))).includes("starts_with?"));
+  });
+}

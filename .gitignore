@@ -1,3 +1,4 @@
 /target/
 /extension/uvite.wasm
 /extension/*.vsix
+/extension/stdlib/

@@ -9,7 +9,9 @@ exports.run = async function () {
   const doc = await vscode.workspace.openTextDocument(main);
   assert.equal(doc.languageId, "crystal");
   await vscode.window.showTextDocument(doc);
-  await vscode.extensions.getExtension("nobodywasishere.uvite").activate();
+  const extension = vscode.extensions.getExtension("nobodywasishere.uvite");
+  await extension.activate();
+  assert.equal(vscode.workspace.getConfiguration("editor", doc).get("wordBasedSuggestions"), "off");
 
   const at = (cmd, col, line = 2) => vscode.commands.executeCommand(
     "vscode.execute" + cmd + "Provider", main, new vscode.Position(line, col)
@@ -22,10 +24,26 @@ exports.run = async function () {
   };
 
   // The workspace scan runs independently of activation.
-  for (let i = 0; i < 50 && !(await labels()).includes("name"); i++) {
+  let selected;
+  for (let i = 0; i < 50; i++) {
+    [selected] = await at("Definition", 10, 11);
+    if (selected && (await labels()).includes("name")) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.ok((await labels()).includes("name"), "no name completion");
+  assert.ok(selected, "configured entrypoint did not import model.cr");
+  assert.equal(selected.uri.toString(), vscode.Uri.joinPath(root, "model.cr").toString());
+  const library = vscode.Uri.joinPath(extension.extensionUri, "stdlib", "string.cr");
+  const overloads = await at("Definition", 7, 14);
+  assert.equal(overloads.length, 1, "select the matching String#starts_with? overload");
+  const source = new TextDecoder().decode(await vscode.workspace.fs.readFile(library)).split("\n");
+  for (const target of overloads) {
+    assert.equal(target.uri.toString(), library.toString());
+    const { start, end } = target.range;
+    assert.equal(source[start.line].slice(start.character, end.character), "starts_with?");
+    assert.match(source[start.line], /str : String/);
+  }
+  assert.ok((await at("CompletionItem", 8, 14)).items.some(i => i.label === "starts_with?"));
   const [required] = await vscode.commands.executeCommand(
     "vscode.executeDefinitionProvider", main, new vscode.Position(0, 13)
   );
