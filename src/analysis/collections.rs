@@ -1,12 +1,6 @@
-use super::{Analysis, Receiver};
+use super::{Analysis, Receiver, returns::Results};
 use crate::index::Declaration;
 use tree_sitter::Node;
-
-fn optional(value: &mut Receiver) {
-    if value.name != "Nil" && !value.name.ends_with('?') {
-        value.name.push('?');
-    }
-}
 
 // A next or break can supply a different value before the last expression.
 fn exits_early(node: Node, budget: &mut usize) -> bool {
@@ -54,17 +48,15 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let ty = self.collection_element(target)?;
-        let mut value = Receiver {
-            name: self.resolve_type(node, &ty),
-            class: false,
-        };
+        let mut value = Results::default();
+        value.add(&self.resolve_type(node, &ty), false)?;
         match (
             method.name.as_str(),
             default,
             node.child_by_field_name("block"),
         ) {
             ("[]", None, None) => {}
-            ("[]?", None, None) => optional(&mut value),
+            ("[]?", None, None) => value.add("Nil", false)?,
             ("fetch", Some(fallback), None) => self.hash_miss(&mut value, fallback, depth)?,
             ("fetch", None, Some(block)) if block.kind() == "block" => {
                 if exits_early(block, &mut 256) {
@@ -84,12 +76,12 @@ impl<'a> Analysis<'a> {
             }
             _ => return None,
         }
-        Some(value)
+        value.finish()
     }
 
     // A miss can return something unrelated to V. Keep the common type only
     // when the hit and every returning alternative agree, modulo nilability.
-    fn hash_miss(&self, value: &mut Receiver, expr: Node<'a>, depth: u8) -> Option<()> {
+    fn hash_miss(&self, value: &mut Results, expr: Node<'a>, depth: u8) -> Option<()> {
         let expr = if expr.kind() == "assign" {
             let mut cursor = expr.walk();
             let mut rhs = expr
@@ -118,17 +110,6 @@ impl<'a> Analysis<'a> {
         if other.class {
             return None;
         }
-        if value.name == "Nil" {
-            *value = other;
-            optional(value);
-        } else if other.name == "Nil" {
-            optional(value);
-        } else if value.name != other.name {
-            if value.name.trim_end_matches('?') != other.name.trim_end_matches('?') {
-                return None;
-            }
-            optional(value);
-        }
-        Some(())
+        value.add(&other.name, false)
     }
 }

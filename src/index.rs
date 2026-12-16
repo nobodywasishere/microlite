@@ -1,5 +1,6 @@
 mod begin;
 pub(crate) mod macros;
+pub mod returns;
 use crate::document::{Document, Span};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ pub enum Summary {
     Named(String),
     Receiver,
     NonNilGetter(String),
+    Paths(Box<[returns::Exit]>),
     ClassCall { owner: String, name: String },
     Argument { index: usize, arity: usize },
 }
@@ -574,7 +576,9 @@ impl Index {
             .map(|name| Summary::Named(name.to_owned()))
             .or_else(|| {
                 if kind == 6 {
-                    summarize(doc, node)
+                    summarize(doc, node).or_else(|| returns::collect(doc, node))
+                } else if node.kind() == "const_assign" {
+                    returns::constant(doc, node, owner)
                 } else {
                     None
                 }

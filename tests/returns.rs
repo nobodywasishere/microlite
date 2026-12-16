@@ -1,0 +1,128 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const LIB: &str = r#"module Shop
+  class Product
+    EMPTY = new
+    def available? : Bool; true; end
+  end
+
+  class Table(Key, Item)
+    @items : Hash(Key, Item)
+    getter items
+    getter outer : self?
+
+    def [](key : Key)
+      if items.has_key?(key)
+        return items[key]
+      end
+      outer.try(&.[key]) || missing
+    end
+
+    def missing
+      nil
+    end
+  end
+
+  class Catalog < Table(String, Product)
+    def missing
+      Product::EMPTY
+    end
+  end
+end
+"#;
+
+fn query(lib: &str, main: &str, method: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{"uri":"file:///shop.cr","text":lib}}));
+    let uri = "file:///app.cr";
+    let (left, right) = main.split_once('¦').unwrap();
+    let pos = json!({"line":1+left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
+    server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":format!("require \"./shop\"\n{left}{right}\n"),"version":1}}}));
+    let reply = server.request(json!({"id":1,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":pos}})).unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn inherited_indexer_joins_guarded_reads_recursive_parents_and_overridden_defaults() {
+    let src = "if (item = Shop::Catalog.new[\"abc\"]) && !item.avail¦able?\n  item.available?\nend";
+    let target = query(LIB, src, "definition");
+    assert_eq!(target[0]["uri"], "file:///shop.cr");
+    assert_eq!(target[0]["range"]["start"], json!({"line":3,"character":8}));
+    assert_eq!(
+        query(LIB, src, "hover")["contents"]["value"],
+        "def available? : Bool"
+    );
+    let inside = src
+        .replace("avail¦able?", "available?")
+        .replace("  item.available?", "  it¦em.available?");
+    assert_eq!(
+        query(LIB, &inside, "hover")["contents"]["value"],
+        "item : Shop::Product"
+    );
+    let items = query(LIB, &src.replace("avail¦able?", "¦"), "completion");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "available?"),
+        "{items}"
+    );
+    let direct = "product = Shop::Catalog.new[\"abc\"]\npro¦duct";
+    assert_eq!(
+        query(LIB, direct, "hover")["contents"]["value"],
+        "product : Shop::Product"
+    );
+}
+
+#[test]
+fn nullable_missing_path_requires_a_guard_or_explicit_narrowing() {
+    let src = "product = Shop::Table(String, Shop::Product).new[\"abc\"]\npro¦duct";
+    assert_eq!(
+        query(LIB, src, "hover")["contents"]["value"],
+        "product : Shop::Product?"
+    );
+    let member = src.replace("pro¦duct", "product.avail¦able?");
+    assert_eq!(query(LIB, &member, "definition"), json!([]));
+    let guard = src.replace("pro¦duct", "if product\n  product.avail¦able?\nend");
+    assert_eq!(
+        query(LIB, &guard, "definition")[0]["uri"],
+        "file:///shop.cr"
+    );
+}
+
+#[test]
+fn a_guard_clause_with_a_different_fallback_or_unknown_read_cannot_invent_a_type() {
+    let src = "Shop::Catalog.new[\"abc\"].avail¦able?";
+    for lib in [
+        LIB.replace("Product::EMPTY", "\"unavailable\""),
+        LIB.replace("Product::EMPTY", "absent"),
+        LIB.replace("Product::EMPTY", "missing"),
+        LIB.replace("Hash(Key, Item)", "Other(Key, Item)"),
+        LIB.replace("getter outer : self?", "getter outer : Other?"),
+        LIB.replace("return items[key]", "return 17"),
+        LIB.replace("outer.try(&.[key]) || missing", "outer.try(&.[key])"),
+        LIB.replace(
+            "def [](key : Key)",
+            "def [](key : Key)\n      return 0 if key.empty?",
+        ),
+    ] {
+        assert_eq!(query(&lib, src, "definition"), json!([]), "{lib}");
+    }
+}
+
+#[test]
+fn direct_instance_variable_and_modifier_guard_share_the_same_return_rules() {
+    let lib = LIB
+        .replace(
+            "if items.has_key?(key)\n        return items[key]\n      end",
+            "return @items[key] if @items.has_key?(key)",
+        )
+        .replace("outer.try(&.[key]) || missing", "missing");
+    assert_eq!(
+        query(&lib, "Shop::Catalog.new[\"abc\"].avail¦able?", "definition")[0]["uri"],
+        "file:///shop.cr"
+    );
+}

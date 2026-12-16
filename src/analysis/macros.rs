@@ -91,7 +91,7 @@ impl Analysis<'_> {
                             };
                             let matches = self.lookup(recv, method, true);
                             Self::unique_result(&matches)
-                                .and_then(|method| self.result_type(method, 0))
+                                .and_then(|method| self.method_result(recv, method, &mut 24))
                         }
                     };
                     locals.insert(

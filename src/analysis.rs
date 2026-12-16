@@ -3,6 +3,7 @@ mod collections;
 mod conditions;
 mod generics;
 mod macros;
+mod returns;
 pub(crate) mod templates;
 use crate::{
     document::Document,
@@ -634,37 +635,11 @@ impl<'a> Analysis<'a> {
             });
         }
         let method = Self::unique_result(&matches)?;
-        // A plain getter may be declared in a mixin while the concrete
-        // receiver's constructor supplies the field restriction.
-        if method.generated && method.ty.is_none() && !target.class && !name.ends_with('=') {
-            let field = format!("@{}", name.trim_end_matches('?'));
-            let owners = self.lineage(&target);
-            let fields: Vec<_> = self
-                .declarations()
-                .filter(|(_, d)| {
-                    d.kind == 8 && d.name == field && d.ty.is_some() && owners.contains(&d.owner)
-                })
-                .collect();
-            let field = Self::unique_result(&fields)?;
-            let Summary::Named(ty) = field.ty.as_ref()? else {
-                return None;
-            };
-            return Some(Receiver {
-                name: self.specialize(&target, &field.owner, ty)?,
-                class: false,
-            });
-        }
-        if method.ty.is_none() {
+        if method.ty.is_none() && !method.generated {
             return self.collection_result(node, &target, method, depth + 1);
         }
-        match method.ty.as_ref()? {
-            Summary::Named(ty) => Some(Receiver {
-                name: self.specialize(&target, &method.owner, ty)?,
-                class: false,
-            }),
-            Summary::NonNilGetter(_) | Summary::ClassCall { .. } => self.result_type(method, depth),
-            Summary::Receiver => Some(target.clone()),
-            Summary::Argument { index, arity } => {
+        match &method.ty {
+            Some(Summary::Argument { index, arity }) => {
                 let args = node.child_by_field_name("arguments")?;
                 let mut cursor = args.walk();
                 if args.named_child_count() != *arity
@@ -679,6 +654,7 @@ impl<'a> Analysis<'a> {
                 }
                 self.receiver(args.named_child(*index)?, depth + 1)
             }
+            _ => self.method_result(&target, method, &mut (24 - depth)),
         }
     }
 
@@ -688,45 +664,6 @@ impl<'a> Analysis<'a> {
             .iter()
             .all(|(_, d)| d.ty == first.ty)
             .then_some(first)
-    }
-
-    // Following calls in a closed file needs only the declaration summaries.
-    // Stop on recursive forwarding or disagreeing overloads.
-    fn result_type(&self, method: &Declaration, depth: u8) -> Option<Receiver> {
-        if depth >= 24 {
-            return None;
-        }
-        match method.ty.as_ref()? {
-            Summary::Named(name) => Some(Receiver {
-                name: self.resolve_in(&method.owner, name),
-                class: false,
-            }),
-            Summary::NonNilGetter(name) => {
-                let recv = Receiver {
-                    name: method.owner.clone(),
-                    class: method.class_method,
-                };
-                let methods = self.lookup(&recv, name, false);
-                let mut result = self.result_type(Self::unique_result(&methods)?, depth + 1)?;
-                result.name = result.name.strip_suffix('?')?.into();
-                Some(result)
-            }
-            Summary::ClassCall { owner, name } => {
-                let class = Receiver {
-                    name: self.resolve_in(&method.owner, owner),
-                    class: true,
-                };
-                if name == "new" && !self.methods(&class).any(|(_, d)| d.name == "new") {
-                    return Some(Receiver {
-                        name: class.name,
-                        class: false,
-                    });
-                }
-                let candidates = self.lookup(&class, name, true);
-                self.result_type(Self::unique_result(&candidates)?, depth + 1)
-            }
-            _ => None,
-        }
     }
 
     fn implicit(&self, node: Node) -> Receiver {
