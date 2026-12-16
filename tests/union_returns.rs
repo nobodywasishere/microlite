@@ -1,0 +1,146 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn returned(source: &str, call: &str, expected: &str) {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{
+        "uri":"file:///lib.cr","text":source
+    }}));
+    let uri = "file:///demo.cr";
+    let text = format!("require \"./lib\"\nresult = {call}\nresult\n");
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":text}
+    }}));
+    let answer = |method: &str, params: Value| {
+        json!({"id":1,
+            "method": format!("textDocument/{method}"), "params":params
+        })
+    };
+    let hover = server
+        .request(answer(
+            "hover",
+            json!({
+                "textDocument":{"uri":uri}, "position":{"line":2,"character":2}
+            }),
+        ))
+        .unwrap();
+    let label = if expected == "?" {
+        Value::Null
+    } else {
+        json!(format!("result : {expected}"))
+    };
+    assert_eq!(
+        hover["result"]["contents"]["value"], label,
+        "{source}\n{call}\n{hover}"
+    );
+    let hints = server.request(answer("inlayHint", json!({
+        "textDocument":{"uri":uri}, "range":{"start":{"line":1,"character":0},"end":{"line":1,"character":7}}
+    }))).unwrap();
+    assert_eq!(
+        hints["result"][0]["label"],
+        format!(": {expected}"),
+        "{source}\n{call}\n{hints}"
+    );
+}
+
+#[test]
+fn callers_see_all_reachable_return_types_from_closed_files() {
+    for (body, expected) in [
+        ("if a\n return 1\nend\n\"\"", "Int32 | String"),
+        ("return :yes unless a\ntrue", "Bool | Symbol"),
+        ("if a; 1; else; \"two\"; end", "Int32 | String"),
+        (
+            "return 1 if a; return :two unless a; nil",
+            "Int32 | Symbol | Nil",
+        ),
+        ("a ? :yes : 1.5", "Float64 | Symbol"),
+        ("return if a; 2", "Int32?"),
+        (
+            "case a\nwhen true\n 1\nwhen false\n :two\nend",
+            "Int32 | Symbol | Nil",
+        ),
+        ("return :done; unknown", "Symbol"),
+        ("raise \"error\" if a; 2", "Int32"),
+        ("raise \"error\"", "NoReturn"),
+        ("1 rescue false", "Bool | Int32"),
+        ("1\nrescue\n:failed\nelse\ntrue", "Bool | Symbol"),
+        (
+            "return 1 if a; :done\nrescue\nfalse",
+            "Bool | Int32 | Symbol",
+        ),
+        ("a ? 1 : unknown", "Int32 | ?"),
+        ("return unknown if a; nil", "Nil | ?"),
+        ("1\nrescue\nunknown", "Int32 | ?"),
+        ("return unknown(a) if a; :ok", "Symbol | ?"),
+        ("a ? missing(a) : unknown", "?"),
+        ("return 1 if a; pick(true)", "Int32"),
+        ("pick(true)", "?"),
+    ] {
+        returned(
+            &format!("def pick(a : Bool)\n{body}\nend"),
+            "pick(true)",
+            expected,
+        );
+    }
+}
+
+#[test]
+fn returned_parameters_are_bound_at_the_call_site_even_in_alternatives() {
+    let source = "def choose(a : Bool, left, right)\n  return left if a\n  right\nend";
+    returned(source, "choose(true, :ok, 1)", "Int32 | Symbol");
+    returned(
+        source,
+        "choose(right: 1, a: false, left: :ok)",
+        "Int32 | Symbol",
+    );
+    returned(source, "choose(false, 3, unknown)", "Int32 | ?");
+    returned(source, "choose(false, 3, 5)", "Int32");
+    returned(source, "choose(false, nil, :ok)", "Symbol?");
+}
+
+#[test]
+fn union_members_keep_their_namespace_generic_arguments_and_nilability() {
+    let source = r#"module Data
+  class User; end
+  class Guest; end
+  alias Viewer = User | Guest
+  class Container(T)
+    getter item : T
+    def read(flag : Bool)
+      return item if flag
+      User.new
+    end
+  end
+  def self.viewer : Viewer; end
+end"#;
+    returned(source, "Data.viewer", "Data::Guest | Data::User");
+    returned(
+        source,
+        "Data::Container(Data::Guest?).new.read(true)",
+        "Data::Guest | Data::User | Nil",
+    );
+}
+
+#[test]
+fn collection_literal_elements_are_joined_before_return_alternatives() {
+    returned(
+        "def rows; [1, :ok, nil]; end",
+        "rows",
+        "Array(Int32 | Symbol | Nil)",
+    );
+    returned(
+        "def rows; {1 => :ok, 2 => false}; end",
+        "rows",
+        "Hash(Int32, Bool | Symbol)",
+    );
+    returned(
+        "def rows; [] of String | Int32; end",
+        "rows",
+        "Array(Int32 | String)",
+    );
+    returned(
+        "def rows(a); a ? [:one] : [2]; end",
+        "rows(true)",
+        "Array(Int32) | Array(Symbol)",
+    );
+}

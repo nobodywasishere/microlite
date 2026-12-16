@@ -168,14 +168,31 @@ end"#,
 }
 
 #[test]
+fn unresolved_alternatives_keep_known_information() {
+    for (body, expected) in [
+        (
+            "value = 1; items.each { value = missing }; value",
+            "Int32 | ?",
+        ),
+        ("x = 1; x = unresolved if ready; x", "Int32 | ?"),
+        ("if ready; 1; else; unknown; end", "Int32 | ?"),
+        ("return unknown if ready; false", "Bool | ?"),
+        ("return nil if ready; unresolved", "Nil | ?"),
+        (
+            "return 1 if ready; unknown rescue :failed",
+            "Int32 | Symbol | ?",
+        ),
+        ("if ready; unknown; else; other; end", "?"),
+    ] {
+        hint(&format!("def parse(ready : Bool)¦\n {body}\nend"), expected);
+    }
+}
+
+#[test]
 fn unresolved_paths_do_not_claim_a_type() {
     for body in [
         "unresolved",
-        "value = 1; items.each { value = missing }; value",
-        "x = 1; x = unresolved if ready; x",
         "name = \"hello\"\n if ready\n name.\nend",
-        "if ready; 1; else; unknown; end",
-        "return unknown if ready; false",
         "1 +",
         "name = \"hello\"\n name.",
     ] {

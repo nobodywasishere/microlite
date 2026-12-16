@@ -94,14 +94,10 @@ fn nullable_missing_path_requires_a_guard_or_explicit_narrowing() {
 }
 
 #[test]
-fn a_guard_clause_with_a_different_fallback_or_unknown_read_cannot_invent_a_type() {
+fn a_concrete_alternative_without_the_member_blocks_navigation() {
     let src = "Shop::Catalog.new[\"abc\"].avail¦able?";
     for lib in [
         LIB.replace("Product::EMPTY", "\"unavailable\""),
-        LIB.replace("Product::EMPTY", "absent"),
-        LIB.replace("Product::EMPTY", "missing"),
-        LIB.replace("Hash(Key, Item)", "Other(Key, Item)"),
-        LIB.replace("getter outer : self?", "getter outer : Other?"),
         LIB.replace("return items[key]", "return 17"),
         LIB.replace("outer.try(&.[key]) || missing", "outer.try(&.[key])"),
         LIB.replace(
@@ -110,6 +106,33 @@ fn a_guard_clause_with_a_different_fallback_or_unknown_read_cannot_invent_a_type
         ),
     ] {
         assert_eq!(query(&lib, src, "definition"), json!([]), "{lib}");
+    }
+}
+
+#[test]
+fn an_unresolved_indexer_path_preserves_known_members_and_uncertainty() {
+    for lib in [
+        LIB.replace("Product::EMPTY", "absent"),
+        LIB.replace("Product::EMPTY", "missing"),
+        LIB.replace("Hash(Key, Item)", "Other(Key, Item)"),
+        LIB.replace("getter outer : self?", "getter outer : Other?"),
+    ] {
+        let src = "item = Shop::Catalog.new[\"abc\"]\n";
+        assert_eq!(
+            query(&lib, &format!("{src}i¦tem"), "hover")["contents"]["value"],
+            "item : Shop::Product | ?",
+            "{lib}"
+        );
+        assert_eq!(
+            query(&lib, &format!("{src}item.avail¦able?"), "definition")[0]["uri"],
+            "file:///shop.cr",
+            "{lib}"
+        );
+        assert_eq!(
+            query(&lib, &format!("{src}ok = item.available?\n¦ok"), "hover")["contents"]["value"],
+            "ok : Bool | ?",
+            "{lib}"
+        );
     }
 }
 
