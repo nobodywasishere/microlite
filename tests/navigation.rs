@@ -108,3 +108,37 @@ fn nested_names_and_unicode_offsets() {
     let target = at(&mut server, "definition", 3, 7);
     assert_eq!(target[0]["range"]["start"], json!({"line":1,"character":6}));
 }
+
+#[test]
+fn completion_in_unfinished_method_preserves_the_next_definition() {
+    let mut server = Server::default();
+    disk(&mut server, USER, LIB);
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\ndef show(x : User)\n  x.\nend\ndef after\n  User.fetch\nend\n",
+    );
+    assert_eq!(at(&mut server, "completion", 2, 4)[0]["label"], "name");
+    assert_eq!(at(&mut server, "definition", 5, 8)[0]["uri"], USER);
+}
+
+#[test]
+fn local_completion_respects_declaration_order_and_method_boundaries() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        MAIN,
+        "other = 0\ndef show(person : User)\n  prior = person\n  p\n  post = 2\nend\n",
+    );
+    let items = at(&mut server, "completion", 3, 3);
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["label"], "prior");
+    assert_eq!(items[1]["label"], "person");
+    let all = at(&mut server, "completion", 3, 2);
+    assert!(
+        !all.as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "other")
+    );
+}

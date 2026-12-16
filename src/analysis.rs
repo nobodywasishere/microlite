@@ -82,14 +82,16 @@ impl<'a> Analysis<'a> {
         name.to_owned()
     }
 
-    // Look backward through enclosing bodies, stopping at lexical boundaries.
-    fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
+    // Tree-sitter can keep the parameters and statements of an unfinished
+    // method directly under ERROR. Respect their scope just like a method.
+    fn bindings(&self, node: Node<'a>, byte: usize) -> Vec<Node<'a>> {
+        let mut visible = Vec::new();
         for outer in ancestors(node) {
-            if outer.kind() == "expressions" {
+            if matches!(outer.kind(), "expressions" | "ERROR") {
+                let start = visible.len();
                 let mut cursor = outer.walk();
-                let mut best = None;
                 for statement in outer.named_children(&mut cursor) {
-                    if statement.end_byte() > node.start_byte() {
+                    if statement.end_byte() > byte {
                         break;
                     }
                     let target = match statement.kind() {
@@ -97,22 +99,29 @@ impl<'a> Analysis<'a> {
                         "type_declaration" => statement.child_by_field_name("var"),
                         _ => None,
                     };
-                    if target.is_some_and(|t| self.doc.source(t) == name) {
-                        best = target;
+                    if let Some(id) =
+                        target.filter(|t| matches!(t.kind(), "identifier" | "instance_var"))
+                    {
+                        visible.push(id);
                     }
                 }
-                if best.is_some() {
-                    return best;
-                }
+                // The most recent assignment in this scope shadows earlier ones.
+                visible[start..].reverse();
             }
-            if is_scope(outer.kind()) {
-                if let Some(params) = outer.child_by_field_name("params") {
+            let params = if outer.is_error() {
+                let mut cursor = outer.walk();
+                outer
+                    .named_children(&mut cursor)
+                    .find(|n| n.kind() == "param_list" && n.end_byte() <= byte)
+            } else {
+                outer.child_by_field_name("params")
+            };
+            if is_scope(outer.kind()) || (outer.is_error() && params.is_some()) {
+                if let Some(params) = params {
                     let mut cursor = params.walk();
                     for param in params.named_children(&mut cursor) {
-                        if let Some(id) = param.child_by_field_name("name")
-                            && self.doc.source(id) == name
-                        {
-                            return Some(id);
+                        if let Some(id) = param.child_by_field_name("name") {
+                            visible.push(id);
                         }
                     }
                 }
@@ -121,7 +130,13 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
-        None
+        visible
+    }
+
+    fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
+        self.bindings(node, node.start_byte())
+            .into_iter()
+            .find(|id| self.doc.source(*id) == name)
     }
 
     fn methods<'b>(
@@ -328,7 +343,12 @@ impl<'a> Analysis<'a> {
                 }
             }
         } else {
-            let owner = self.token(byte).map(|n| self.implicit(n));
+            let owner = self.token(byte).map(|node| {
+                for id in self.bindings(node, byte) {
+                    add(self.doc.source(id), 6, "local");
+                }
+                self.implicit(node)
+            });
             for (_, d) in self.declarations() {
                 if d.is_type() {
                     add(&d.name, 7, &d.signature);
