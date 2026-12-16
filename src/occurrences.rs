@@ -8,6 +8,7 @@ use tree_sitter::{Point, Range};
 pub(crate) struct Source {
     pub text: String,
     pub guarded: bool,
+    pub template: bool,
     methods: Box<[Range]>,
     words: Box<[(u32, u32)]>,
     // Offsets of the method, receiver start/end and lexical namespace.
@@ -93,6 +94,7 @@ impl Source {
                     calls.sort_unstable();
                     return Self {
                         guarded: crate::project::Target::has_guards(&doc),
+                        template: doc.template.is_some(),
                         text: doc.text,
                         scopes,
                         calls: calls.into_boxed_slice(),

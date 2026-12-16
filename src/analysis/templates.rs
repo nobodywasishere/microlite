@@ -11,8 +11,29 @@ use tree_sitter::Node;
 #[derive(Clone)]
 pub(crate) struct Site {
     path: String,
+    from_dir: bool,
     pub(super) owner: Receiver,
     pub(super) locals: BTreeMap<String, Capture>,
+}
+
+impl Site {
+    // Both paths are decoded for comparison. An explicit __DIR__ pins a
+    // particular file, even with multiple views sharing the same basename.
+    pub(crate) fn matches(&self, source: &str, path: &str) -> bool {
+        if self.from_dir {
+            let uri = percent_decode_str(source).decode_utf8_lossy();
+            crate::requires::relative(&uri, &self.path).as_deref() == Some(path)
+        } else {
+            path.ends_with(&self.path)
+        }
+    }
+
+    fn specificity(&self) -> (bool, usize) {
+        (
+            self.from_dir,
+            if self.from_dir { 0 } else { self.path.len() },
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -29,18 +50,18 @@ impl<'a> Analysis<'a> {
         target: &'a crate::project::Target,
     ) -> Self {
         let mut hosts = vec![];
-        if uri.ends_with(".ecr") {
+        if doc.template.is_some() {
             let path = percent_decode_str(uri).decode_utf8_lossy();
             for (source, index) in &files {
                 for site in &index.templates {
-                    if path.ends_with(&site.path) {
+                    if site.matches(source, &path) {
                         hosts.push(((*source).to_owned(), site));
                     }
                 }
             }
             // A more specific literal path wins over a matching basename.
-            let best = hosts.iter().map(|(_, s)| s.path.len()).max().unwrap_or(0);
-            hosts.retain(|(_, s)| s.path.len() == best);
+            let best = hosts.iter().map(|(_, s)| s.specificity()).max();
+            hosts.retain(|(_, s)| Some(s.specificity()) == best);
         }
         Self {
             target,
@@ -62,16 +83,16 @@ impl<'a> Analysis<'a> {
 
     pub(crate) fn render_sites(doc: &Document, index: &Index) -> Vec<Site> {
         let mut sites = vec![];
-        if !doc.text.contains(".ecr\"") {
+        if !doc.text.contains(".ecr\"") && !doc.text.contains("ECR.") {
             return sites;
         }
         let local = Analysis::new("", doc, vec![("", index)], &crate::project::DEFAULT_TARGET);
         let root = doc.tree.root_node();
         let mut cache = BTreeMap::new();
-        for (at, _) in doc.text.match_indices(".ecr\"") {
+        for (at, _) in doc.text.match_indices('"') {
             let Some(string) = root
-                .named_descendant_for_byte_range(at, at + 4)
-                .and_then(|leaf| ancestors(leaf).find(|n| n.kind() == "string"))
+                .named_descendant_for_byte_range(at, at + 1)
+                .filter(|n| n.kind() == "string" && n.start_byte() == at)
             else {
                 continue;
             };
@@ -93,15 +114,36 @@ impl<'a> Analysis<'a> {
             ) {
                 continue;
             }
-            let path = doc
+            let Some(literal) = doc
                 .source(string)
-                .trim_matches('"')
-                .trim_start_matches("./");
-            if path.contains("#{") {
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+            else {
+                continue;
+            };
+            // Only explicit ECR calls establish templates with other suffixes.
+            let ecr = call
+                .child_by_field_name("receiver")
+                .is_some_and(|r| doc.source(r).trim_start_matches("::") == "ECR");
+            if !ecr && !literal.ends_with(".ecr") {
                 continue;
             }
+            let relative = literal.strip_prefix("#{__DIR__}/");
+            let path = relative.unwrap_or(literal).trim_start_matches("./");
+            if path.is_empty() || path.contains("#{") || path.contains('\\') {
+                continue;
+            }
+            let mut owner = local.implicit(call);
+            let bindings = if doc.source(method) == "def_to_s" {
+                // The macro installs an instance method even when called
+                // directly inside a class, struct or record declaration.
+                owner.class = false;
+                Vec::new()
+            } else {
+                local.bindings(call, call.start_byte())
+            };
             let mut locals = BTreeMap::new();
-            for id in local.bindings(call, call.start_byte()) {
+            for id in bindings {
                 let name = doc.source(id);
                 if locals.contains_key(name) {
                     continue;
@@ -118,8 +160,13 @@ impl<'a> Analysis<'a> {
                 );
             }
             sites.push(Site {
-                path: format!("/{path}"),
-                owner: local.implicit(call),
+                path: if relative.is_some() {
+                    path.into()
+                } else {
+                    format!("/{path}")
+                },
+                from_dir: relative.is_some(),
+                owner,
                 locals,
             });
         }

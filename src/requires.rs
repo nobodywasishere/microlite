@@ -295,7 +295,7 @@ fn package_name(path: &str) -> String {
     path.to_owned()
 }
 
-fn relative(uri: &str, path: &str) -> Option<String> {
+pub(crate) fn relative(uri: &str, path: &str) -> Option<String> {
     // Source paths are literal UTF-8, while the editor sends escaped URIs.
     // Preserve the existing directory, including escaped drives and authorities.
     let (scheme, rest) = uri.split_once(':')?;

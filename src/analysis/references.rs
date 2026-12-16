@@ -239,7 +239,7 @@ impl Server {
         let mut jobs = Vec::new();
         let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
         for uri in files {
-            if symbol.local && symbol.targets[0]["uri"] != *uri && !uri.ends_with(".ecr") {
+            if symbol.local && symbol.targets[0]["uri"] != *uri && !self.is_template(uri) {
                 continue;
             }
             let Some(text) = self.source(uri) else {
@@ -387,7 +387,7 @@ impl Server {
                     }
                     hits.truncate(start);
                 }
-                let full = if uri.ends_with(".ecr") {
+                let full = if self.is_template(uri) {
                     Document::new_ecr(&mut parser, text.to_owned(), 0)
                 } else {
                     Document::new(&mut parser, text.to_owned(), 0)

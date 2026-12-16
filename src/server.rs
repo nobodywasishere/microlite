@@ -164,7 +164,7 @@ impl Server {
                 }
                 match params.get("text") {
                     Some(Value::String(text)) => {
-                        let doc = if uri.ends_with(".ecr") {
+                        let doc = if self.parse_as_template(uri, &params["languageId"], text) {
                             Document::new_ecr(&mut self.parser, text.clone(), 0)
                         } else {
                             Document::new(&mut self.parser, text.clone(), 0)
@@ -226,9 +226,7 @@ impl Server {
         match method {
             "textDocument/didOpen" => {
                 let text = file["text"].as_str().ok_or(invalid)?.to_owned();
-                let doc = if uri.ends_with(".ecr")
-                    || matches!(file["languageId"].as_str(), Some("html.ecr" | "ecr"))
-                {
+                let doc = if self.parse_as_template(uri, &file["languageId"], &text) {
                     Document::new_ecr(&mut self.parser, text, version()?)
                 } else {
                     Document::new(&mut self.parser, text, version()?)
@@ -399,9 +397,37 @@ impl Server {
         Ok(Value::Null)
     }
 
+    pub(crate) fn is_template(&self, uri: &str) -> bool {
+        match self.open.get(uri) {
+            Some(f) => f.doc.template.is_some(),
+            None => self.sources.get(uri).is_some_and(|s| s.template),
+        }
+    }
+
+    fn parse_as_template(&self, uri: &str, language: &Value, text: &str) -> bool {
+        if uri.ends_with(".ecr") || matches!(language.as_str(), Some("html.ecr" | "ecr")) {
+            return true;
+        }
+        // Editors can explicitly open a linked template as Crystal. Avoid
+        // treating markup inside a Crystal string as a template instead.
+        if uri.ends_with(".cr") || !text.contains("<%") {
+            return false;
+        }
+        let path = percent_encoding::percent_decode_str(uri).decode_utf8_lossy();
+        self.program_files(uri, true, &mut SearchGraphs::default())
+            .into_iter()
+            .any(|(source, index)| {
+                index
+                    .templates
+                    .iter()
+                    .any(|site| site.matches(source, &path))
+            })
+    }
+
     fn matches_disk(&self, uri: &str, doc: &Document) -> bool {
-        uri.ends_with(".ecr") == doc.template.is_some()
-            && self.sources.get(uri).is_some_and(|s| s.text == doc.text)
+        self.sources
+            .get(uri)
+            .is_some_and(|s| s.template == doc.template.is_some() && s.text == doc.text)
     }
 
     pub(crate) fn index(&self, uri: &str) -> Option<&Index> {
@@ -534,11 +560,16 @@ impl Server {
         self.reachable_in(uri, &mut SearchGraphs::default())
     }
 
-    pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
+    fn program_files<'a>(
+        &'a self,
+        uri: &str,
+        template: bool,
+        cache: &mut SearchGraphs<'a>,
+    ) -> Scope<'a> {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
         let project = Project::find(&self.projects, uri);
-        let mut files = project
+        project
             .and_then(|project| {
                 project
                     .program()
@@ -555,14 +586,18 @@ impl Server {
                         }
                     })
                     .map(|entry| self.shared_graph(entry, Some(project), cache))
-                    .find(|files| {
-                        uri.ends_with(".ecr") || files.iter().any(|(path, _)| *path == uri)
-                    })
+                    .find(|files| template || files.iter().any(|(path, _)| *path == uri))
             })
-            .unwrap_or_else(|| self.graph(uri, project, cache));
+            .unwrap_or_else(|| self.graph(uri, project, cache))
+    }
+
+    pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
+        let template = self.is_template(uri);
+        let mut files = self.program_files(uri, template, cache);
+        let project = Project::find(&self.projects, uri);
         // ECR templates are embedded by macros, outside the require graph.
         // Include their own declarations and explicit relative imports too.
-        if uri.ends_with(".ecr") && !files.iter().any(|(path, _)| *path == uri) {
+        if template && !files.iter().any(|(path, _)| *path == uri) {
             let mut local = self.graph(uri, project, cache);
             local.extend(files);
             let mut seen = HashSet::new();

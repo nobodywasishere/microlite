@@ -376,3 +376,173 @@ show(nil, "tall")
         "height : Int32 | String"
     );
 }
+
+#[test]
+fn def_to_s_uses_the_rendered_instance_and_preserves_the_actual_record_fields() {
+    let mut s = project();
+    let host = r##"module Views
+  record Page, user : User do
+    ECR.def_to_s "#{__DIR__}/../views/show page.html"
+  end
+end"##;
+    let uri = "file:///app/views/show%20page.html";
+    disk(&mut s, HOST, host);
+    open(&mut s, uri, "crystal", "<p>user</p>\n💎<%= user.name %>");
+    assert_eq!(at(&mut s, uri, "definition", 0, 4), json!([]));
+    let target = at(&mut s, uri, "definition", 1, 8);
+    assert_eq!(target, json!([{"uri":HOST,"range":range(1,15,19)}]));
+    assert_eq!(
+        at(&mut s, uri, "definition", 1, 13),
+        json!([{"uri":MODEL,"range":range(1,6,10)}])
+    );
+    assert_eq!(
+        at(&mut s, uri, "hover", 1, 13)["contents"]["value"],
+        "def name : String"
+    );
+    open(
+        &mut s,
+        HOST,
+        "crystal",
+        &host.replace("user : User", "user : Guest"),
+    );
+    assert_eq!(at(&mut s, uri, "definition", 1, 13), json!([]));
+    change(&mut s, uri, 2, "💎<%= user.ti %>");
+    let items = at(&mut s, uri, "completion", 0, 13);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["label"] == "title"),
+        "{items}"
+    );
+    change(
+        &mut s,
+        HOST,
+        2,
+        &host.replace("show page.html", "elsewhere.html"),
+    );
+    assert_eq!(at(&mut s, uri, "definition", 0, 8), json!([]));
+}
+
+#[test]
+fn relative_paths_are_exact_and_do_not_bind_another_directorys_template() {
+    let mut s = project();
+    disk(
+        &mut s,
+        ENTRY,
+        "require \"./user\"\nrequire \"./a/page\"\nrequire \"./b/page\"\n",
+    );
+    for (folder, ty) in [("a", "User"), ("b", "Guest")] {
+        disk(
+            &mut s,
+            &format!("file:///app/src/{folder}/page.cr"),
+            &format!(
+                "def render_{folder}(person : {ty})\n ECR.render(\"#{{__DIR__}}/show.ecr\")\nend"
+            ),
+        );
+    }
+    for (folder, ty) in [("b", "Guest"), ("a", "User"), ("elsewhere", "")] {
+        let uri = format!("file:///app/src/{folder}/show.ecr");
+        open(&mut s, &uri, "ecr", "<%= person %>");
+        let target = at(&mut s, &uri, "definition", 0, 6);
+        if ty.is_empty() {
+            assert_eq!(target, json!([]));
+        } else {
+            assert_eq!(target.as_array().unwrap().len(), 1);
+            assert_eq!(
+                target[0]["uri"],
+                format!("file:///app/src/{folder}/page.cr")
+            );
+            assert_eq!(
+                at(&mut s, &uri, "hover", 0, 6)["contents"]["value"],
+                format!("person : {ty}")
+            );
+        }
+    }
+}
+
+#[test]
+fn language_associations_keep_captures_and_searchable_code_after_close() {
+    let mut s = project();
+    let uri = "file:///app/views/profile.js";
+    let host = "def javascript(user : User)\n  ECR.embed(\"views/profile.js\", io)\nend";
+    let text = "user.name\n<%= user.name %>";
+    // The template may be opened before the caller is indexed.
+    open(&mut s, uri, "html.ecr", text);
+    disk(&mut s, HOST, host);
+    assert_eq!(at(&mut s, uri, "definition", 1, 10)[0]["uri"], MODEL);
+    assert!(at(&mut s, uri, "hover", 0, 3).is_null());
+    s.request(
+        json!({"method":"uvite/file","params":{"uri":uri,"text":text,"languageId":"html.ecr"}}),
+    );
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
+    open(&mut s, HOST, "crystal", host);
+    let refs = query(
+        &mut s,
+        HOST,
+        "references",
+        json!({"position":{"line":0,"character":16},"context":{"includeDeclaration":false}}),
+    );
+    let hits = refs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["uri"] == uri)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hits,
+        vec![&json!({"uri":uri,"range":range(1,4,8)})],
+        "{refs}"
+    );
+}
+
+#[test]
+fn unsupported_interpolation_or_ordinary_html_cannot_supply_an_ecr_host() {
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        r##"def show(user : User)
+  ECR.render("#{__DIR__}/#{folder}/show.ecr")
+  render("views/show.html")
+  Other.def_to_s("views/show.html")
+end"##,
+    );
+    for (uri, lang) in [(VIEW, "html.ecr"), ("file:///app/views/show.html", "ecr")] {
+        open(&mut s, uri, lang, "<%= user.name %>");
+        assert_eq!(at(&mut s, uri, "definition", 0, 5), json!([]));
+    }
+}
+
+#[test]
+fn another_program_cannot_switch_a_crystal_buffer_to_ecr() {
+    let mut s = project();
+    let host = r#"ECR.render("views/show.html")"#;
+    disk(&mut s, "file:///app/src/inactive.cr", host);
+    disk(&mut s, "file:///other/src/main.cr", host);
+    let uri = "file:///app/views/show.html";
+    let text = "class Page; end\nPage.new # <%= something %>";
+    open(&mut s, uri, "crystal", text);
+    assert_eq!(at(&mut s, uri, "definition", 1, 1)[0]["uri"], uri);
+}
+
+#[test]
+fn def_to_s_does_not_close_over_class_locals() {
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        r#"class Page
+  user = Guest.new
+  def user : User; User.new; end
+  ECR.def_to_s("views/show.ecr")
+end"#,
+    );
+    open(&mut s, VIEW, "html.ecr", "<%= user.name %>");
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5)[0]["range"],
+        range(2, 6, 10)
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+}
