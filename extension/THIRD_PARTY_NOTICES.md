@@ -1,4 +1,4 @@
-# Third-party notices for Uvite WebAssembly
+# Third-party notices for Uvite
 
 ## Crystal standard library
 
@@ -10,9 +10,28 @@ The parser and scanner use [tree-sitter-crystal](https://github.com/crystal-lang
 
 The scanner includes [src/unicode.c](https://github.com/crystal-lang-tools/tree-sitter-crystal/blob/8ba1681adf69b79c39fd60f65468bb8ea25ab64b/src/unicode.c). Its UTF-8 and UTF-32 conversion routines are adaptations of [Stack Overflow answer 70760522](https://stackoverflow.com/a/70760522/910109) and [Code Review question 197548 and its replies](https://codereview.stackexchange.com/q/197548) by their respective contributors. The grammar authors changed function signatures and variable names. These adapted routines remain licensed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
 
+## Crystal TextMate grammar
+
+`crystal.tmLanguage.json` is an unmodified copy of [syntaxes/crystal.json](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) from the Crystal extension for VS Code (0.10.0-alpha15). [MIT](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/LICENSE), Copyright (c) 2018 Faustino Aguilar.
+
+The Crystal grammar is based on [VS Code’s Ruby grammar](https://github.com/microsoft/vscode/blob/3f1f36333d3453f67a36b6bfb1206e9159e9c4f0/extensions/ruby/syntaxes/ruby.tmLanguage.json). [MIT](https://github.com/microsoft/vscode/blob/3f1f36333d3453f67a36b6bfb1206e9159e9c4f0/LICENSE.txt), Copyright (c) 2015 - present Microsoft Corporation. All rights reserved.
+
+VS Code converted that grammar from [Ruby.plist](https://github.com/textmate/ruby.tmbundle/blob/8d525dd4a0b77ae041593ff26dc883a694c648c5/Syntaxes/Ruby.plist). The [TextMate Ruby bundle license](https://github.com/textmate/ruby.tmbundle/blob/8d525dd4a0b77ae041593ff26dc883a694c648c5/README.mdown#license) applies to the original grammar.
+
+```
+If not otherwise specified (see below), files in this repository fall under the following license:
+
+    Permission to copy, use, modify, sell and distribute this
+    software is granted. This software is provided "as is" without
+    express or implied warranty, and with no claim as to its
+    suitability for any purpose.
+
+An exception is made for files in readable text which contain their own license information, or files where an accompanying file exists (in the same directory) with a “-license” suffix added to the base-name name of the original file, and an extension of txt, html, or similar. For example “tidy” is accompanied by “tidy-license.txt”.
+```
+
 ## MIT licenses
 
-The MIT text below applies to the grammar and the following dependencies. For components offering a choice, this distribution uses their MIT terms.
+The MIT text below applies to the MIT-licensed grammars above and the following dependencies. For components offering a choice, this distribution uses their MIT terms.
 
 - percent-encoding 2.3.2 — Copyright (c) 2013–2025 The rust-url developers
 - tree-sitter 0.23.2 — Copyright (c) 2018-2024 Max Brunsfeld
