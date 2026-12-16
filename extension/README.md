@@ -111,7 +111,7 @@ Use `::` for names inside a module or type and `.` for methods on a receiver. Su
 Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see inferred types and argument names. Hints never edit the file.
 
 * In the original example, `greet` shows `: String` after the closing parenthesis. Uvite also labels untyped method and block parameters, variables, fields and constants. It skips explicit types and repeated assignments.
-* A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Uvite keeps the known result and shows `: Int32 | ?`. A standalone `: ?` means there is no known type. A suffix like `: String?` means `String` or `nil`.
+* A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Uvite keeps the known result and shows `: Int32 | _`. A standalone `: _` means there is no known type. A suffix like `: String?` means `String` or `nil`.
 * Completion offers methods shared by the known types. Inside `if value.is_a?(String)`, Uvite can suggest string methods and follow them to their definitions. Guards and early returns also narrow the types visible on later lines.
 * At a call site, `greet(User.new)` shows `user:` before the argument. Uvite skips named arguments, matching names, splats and ambiguous argument names.
 

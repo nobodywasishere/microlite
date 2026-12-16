@@ -181,7 +181,7 @@ exports.run = async function () {
     assert.deepEqual(result.map(h => [
       h.position.line, h.position.character, h.label, h.kind, !!h.paddingLeft, !!h.paddingRight
     ]), [
-      [0, sample[0].indexOf(")"), ": ?", Type, true, false],
+      [0, sample[0].indexOf(")"), ": _", Type, true, false],
       [0, sample[0].length, type, Type, true, false],
       [1, sample[1].indexOf(" ="), type, Type, true, false],
       [2, sample[2].indexOf("7"), "code:", Parameter, false, true],
@@ -194,7 +194,7 @@ exports.run = async function () {
   assert.ok(hinted.isDirty);
   await checkHints(": Int32");
   await edit(hinted.uri, hinted.lineAt(17).range, "  item.");
-  await checkHints(": Int32", ": Int32 | ?");
+  await checkHints(": Int32", ": Int32 | _");
   await edit(hinted.uri, hinted.lineAt(17).range, "  nil");
   await checkHints(": Int32", ": Int32?");
 

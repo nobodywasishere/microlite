@@ -130,9 +130,9 @@ test("type and argument hints agree on UTF-16 positions and unsaved changes acro
       type(5, lines[5].indexOf(" ="), inferred),
       { position: { line: 6, character: lines[6].indexOf("7") }, kind: 2, label: "code:", paddingRight: true },
       type(9, lines[9].length, "Bool"),
-      type(12, lines[12].indexOf(")"), "?"),
-      type(12, lines[12].length, "?"),
-      type(13, lines[13].indexOf(" ="), "?"),
+      type(12, lines[12].indexOf(")"), "_"),
+      type(12, lines[12].length, "_"),
+      type(13, lines[13].indexOf(" ="), "_"),
       type(16, lines[16].length, "Int32 | String"),
       type(17, lines[17].indexOf(" ="), "Int32 | String")
     ]);
@@ -296,7 +296,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
   } }, true);
   assert.deepEqual(joined.filter(h => h.kind === 1).map(h => h.label), [
     ": Array(Int32 | String)", ": Array(String)", ": Array(String)", ": Int32 | String",
-    ": Int32 | ?", ": String | ?", ": Int32 | String", ": Int32"
+    ": Int32 | _", ": String | _", ": Int32 | String", ": Int32"
   ]);
 
   const c = { uri: "file:///workspace/binding.cr", text: 'require "c/string"\n' };
@@ -491,8 +491,8 @@ test("early return unions keep known paths through edits and undo", async () => 
   send("initialize", isolated, 0);
   send("initialized", {});
   const edits = [
-    ['""', "Int32 | String"], ["pending", "Int32 | ?"], ["nil", "Int32?"],
-    ["2", "Int32"], ["item.", "Int32 | ?"], ["foo(", "Int32 | ?"], ['""', "Int32 | String"]
+    ['""', "Int32 | String"], ["pending", "Int32 | _"], ["nil", "Int32?"],
+    ["2", "Int32"], ["item.", "Int32 | _"], ["foo(", "Int32 | _"], ['""', "Int32 | String"]
   ];
   for (const [i, [last]] of edits.entries()) {
     const text = ["def unused(a : Bool)", "  if a", "    return 1", "  end", "", "  " + last, "end", ""].join("\n");

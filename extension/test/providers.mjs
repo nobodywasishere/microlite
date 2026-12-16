@@ -370,7 +370,7 @@ for (const browser of [true, false]) {
       return hints.map(h => [h.position.line, h.position.character, h.label, h.kind, !!h.paddingLeft, !!h.paddingRight]);
     };
     const expected = [
-      [0, lines[0].indexOf(")"), ": ?", 1, true, false],
+      [0, lines[0].indexOf(")"), ": _", 1, true, false],
       [0, lines[0].length, ": String", 1, true, false],
       [1, lines[1].indexOf(" ="), ": String", 1, true, false],
       [2, lines[2].indexOf("1"), "score:", 2, false, true]
