@@ -254,6 +254,27 @@ impl<'a> Call<'a> {
     }
 }
 
+// Use the same positional and named argument mapping for inferring a
+// declaration's parameters as for the labels at its call sites.
+pub(crate) fn argument_for<'a>(
+    doc: &'a Document,
+    expr: Node<'a>,
+    d: &Declaration,
+    index: usize,
+) -> Option<Option<Node<'a>>> {
+    let call = Call::from_expr(doc, expr)?;
+    let map = call.mapping(d, true)?;
+    let Some(i) = map.iter().position(|&j| j == index) else {
+        return Some(None);
+    };
+    let arg = call.args[i].node;
+    Some(Some(if arg.kind() == "named_expr" {
+        arg.named_child(1)?
+    } else {
+        arg
+    }))
+}
+
 impl<'a> Analysis<'a> {
     pub(crate) fn narrow_overloads<'b>(
         &self,
@@ -350,6 +371,9 @@ impl<'a> Analysis<'a> {
         loop {
             let node = cursor.node();
             if node.start_byte() < end && node.end_byte() > start {
+                if node.is_named() && !node.is_missing() {
+                    self.type_hints_for(node, start, end, &mut hints);
+                }
                 if node.kind() == "argument_list"
                     && !node.has_error()
                     && let Some(call) = Call::from_list(self.doc, node, 0)

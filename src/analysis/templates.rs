@@ -35,6 +35,10 @@ impl<'a> Analysis<'a> {
             hosts.retain(|(_, s)| s.path.len() == best);
         }
         Self {
+            hint_calls: Default::default(),
+            typed_fields: Default::default(),
+            hint_depth: Default::default(),
+            hint_types: Default::default(),
             uri,
             doc,
             files,

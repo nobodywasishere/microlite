@@ -2,7 +2,10 @@ mod blocks;
 mod collections;
 mod conditions;
 mod generics;
+mod hint_params;
+mod hints;
 mod macros;
+mod method_returns;
 mod returns;
 pub(crate) mod templates;
 use crate::{
@@ -15,6 +18,10 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
+    hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
+    typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
+    hint_depth: std::cell::Cell<u8>,
+    hint_types: std::cell::RefCell<BTreeMap<usize, Option<Receiver>>>,
     pub doc: &'a Document,
     pub uri: &'a str,
     hosts: Vec<(String, &'a templates::Site)>,
@@ -62,7 +69,7 @@ pub(crate) fn in_text(node: Node) -> bool {
 }
 
 fn is_scope(kind: &str) -> bool {
-    is_namespace(kind) || matches!(kind, "method_def" | "block" | "macro_def")
+    is_namespace(kind) || matches!(kind, "method_def" | "block" | "proc" | "macro_def")
 }
 
 impl<'a> Analysis<'a> {
@@ -229,7 +236,7 @@ impl<'a> Analysis<'a> {
                         }
                     }
                 }
-                if outer.kind() != "block" {
+                if !matches!(outer.kind(), "block" | "proc") {
                     break;
                 }
             }

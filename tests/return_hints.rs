@@ -1,0 +1,125 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn hint(source: &str, expected: &str) {
+    let uri = "file:///app.cr";
+    let (left, right) = source.split_once('¦').unwrap();
+    let text = format!("{left}{right}\n");
+    let mut server = Server::default();
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":text}
+    }}));
+    let end = text.matches('\n').count();
+    let result = server
+        .request(json!({"id":1,"method":"textDocument/inlayHint","params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":0,"character":0},"end":{"line":end,"character":0}}
+        }}))
+        .unwrap();
+    let pos = json!({"line": left.matches('\n').count(),
+        "character": left.rsplit('\n').next().unwrap().encode_utf16().count()});
+    let hints = result["result"].as_array().unwrap();
+    let labels: Vec<&Value> = hints
+        .iter()
+        .filter(|h| h["kind"] == 1 && h["position"] == pos)
+        .map(|h| &h["label"])
+        .collect();
+    if expected.is_empty() {
+        assert!(labels.is_empty(), "{source}\n{hints:?}");
+    } else {
+        assert_eq!(
+            labels,
+            [&json!(format!(": {expected}"))],
+            "{source}\n{hints:?}"
+        );
+    }
+}
+
+#[test]
+fn method_tails_use_local_evidence_and_the_signature_end() {
+    for (source, expected) in [
+        ("def empty¦\n # no result\nend", "Nil"),
+        ("def value()¦; 2_i64; end", "Int64"),
+        (
+            "def echo(text : String)¦\n copy = text\n copy # trailing comment\nend",
+            "String",
+        ),
+        ("def fallback(limit = 10)¦; limit; end", "Int32"),
+        ("def save¦\n flag = false\n @saved = flag\nend", "Bool"),
+        (
+            "def build(\n name : String,\n)¦\n title = name\n return title\nend",
+            "String",
+        ),
+        ("private def tag(name = \"💎\")¦; name; end", "String"),
+        (
+            "class Box\n def initialize(@name : String, @id : Int32)¦; end\nend",
+            "Int32",
+        ),
+        (
+            "class Box\n def initialize¦; @ready = true; end\nend",
+            "Bool",
+        ),
+        ("class Box\n def same¦; self; end\nend", "Box"),
+        ("def known¦ : String; \"ok\"; end", ""),
+        ("def known(key : String)¦ : Int32; 1; end", ""),
+    ] {
+        hint(source, expected);
+    }
+}
+
+#[test]
+fn explicit_returns_and_fallthrough_are_merged_only_when_reachable() {
+    for (body, expected) in [
+        (
+            "callback = ->(n : Int32) { n }; callback",
+            "Proc(Int32, Int32)",
+        ),
+        ("return", "Nil"),
+        ("count = 1; count = 2 if ready; count", "Int32"),
+        (
+            "count = 1; count = 2 if ready; count = false; count",
+            "Bool",
+        ),
+        ("return 1; \"unreachable\"", "Int32"),
+        ("return unless ready; \"ready\"", "String?"),
+        ("return true if ready", "Bool?"),
+        ("if ready; return 1; else; return 2; end; \"dead\"", "Int32"),
+        ("if ready; 1; elsif other; nil; else; 2; end", "Int32?"),
+        ("unless ready; false; end", "Bool?"),
+        ("ready ? 10 : 12", "Int32"),
+        ("ready ? nil : \"value\"", "String?"),
+        ("case ready\nwhen true\n 1\nwhen false\n 2\nend", "Int32?"),
+        ("case ready\nwhen true\n 1\nelse\n 2\nend", "Int32"),
+        ("raise \"stop\" unless ready; 1", "Int32"),
+        ("raise \"stop\"", "NoReturn"),
+        ("fn = ->{ return 42 }; \"outer\"", "String"),
+        ("items.each { |item| return nil if item }; 1", "Int32?"),
+    ] {
+        hint(
+            &format!("def choose(ready : Bool)¦\n {body}\nend"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn unresolved_and_conflicting_paths_do_not_claim_a_type() {
+    for body in [
+        "unresolved",
+        "value = 1; items.each { value = false }; value",
+        "count = 1; count = false if ready; count",
+        "text = \"a\"; if ready; text = 2; end; text",
+        "if ready && (return 1); true; end; \"text\"",
+        "name = \"hello\"\n if ready\n name.\nend",
+        "return 1 if ready; \"other\"",
+        "if ready; 1; else; unknown; end",
+        "ready ? 1 : \"other\"",
+        "items.each { return 1 if ready }; \"outer\"",
+        "return unknown if ready; false",
+        "1\nrescue IO::Error\n \"fallback\"",
+        "1 +",
+        "name = \"hello\"\n name.",
+    ] {
+        hint(&format!("def parse(ready : Bool)¦\n {body}\nend"), "?");
+    }
+}

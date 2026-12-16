@@ -41,7 +41,11 @@ fn signature(source: &str) -> Value {
 }
 
 fn hints(source: &str) -> Value {
-    run(&mut Server::default(), "inlayHint", source)
+    // These specs exercise argument labels. Type hints have their own
+    // checks, including ordering when both providers contribute.
+    let mut items = run(&mut Server::default(), "inlayHint", source);
+    items.as_array_mut().unwrap().retain(|h| h["kind"] == 2);
+    items
 }
 
 fn labels(items: &Value) -> Vec<&str> {
