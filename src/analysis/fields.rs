@@ -28,6 +28,11 @@ impl Analysis<'_> {
         let mut result = Results::default();
         for (_, field) in self.field_targets(target, name) {
             let ty = match &field.ty {
+                // Inside the generic class itself, T is still a type name.
+                // Do not discard the enclosing Pointer(T) or Array(T).
+                Some(Summary::Named(ty)) if field.owner == target.name => {
+                    Some(self.resolve_in(&field.owner, ty))
+                }
                 Some(Summary::Named(ty)) => self.specialize(target, &field.owner, ty),
                 _ => None,
             };

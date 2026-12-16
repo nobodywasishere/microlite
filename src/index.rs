@@ -489,6 +489,45 @@ fn initializer_type(doc: &Document, expr: Node) -> Option<String> {
     literal_summary(doc, expr, 0)
 }
 
+// Only retain evidence that survives closing the document. A parameter's
+// restriction describes the incoming value, not an arbitrary later write.
+fn field_initializer(doc: &Document, node: Node) -> Option<String> {
+    let rhs = match node.kind() {
+        "param" => node
+            .children_by_field_name("default", &mut node.walk())
+            .find(Node::is_named)?,
+        "assign" => {
+            for key in ["lhs", "rhs"] {
+                if node
+                    .children_by_field_name(key, &mut node.walk())
+                    .filter(Node::is_named)
+                    .count()
+                    != 1
+                {
+                    return None;
+                }
+            }
+            node.child_by_field_name("rhs")?
+        }
+        _ => return None,
+    };
+    if rhs.kind() == "identifier" && node.kind() == "assign" {
+        let body = node.parent()?;
+        let params = body.parent()?.child_by_field_name("params")?;
+        let name = doc.source(rhs);
+        let param = params.named_children(&mut params.walk()).find(|p| {
+            p.kind() == "param"
+                && p.child_by_field_name("name")
+                    .is_some_and(|id| doc.source(id) == name)
+        })?;
+        if matches!(doc.reaching_writes(body, name)?.as_slice(), [None]) {
+            return declared_type(doc, param).map(str::to_owned);
+        }
+        return None;
+    }
+    initializer_type(doc, rhs)
+}
+
 impl Index {
     pub fn collect(doc: &Document) -> Self {
         let mut index = Self::default();
@@ -772,6 +811,8 @@ impl Index {
             .or_else(|| {
                 if kind == 6 {
                     summarize(doc, node)
+                } else if kind == 8 {
+                    field_initializer(doc, node).map(Summary::Named)
                 } else if node.kind() == "const_assign" {
                     returns::constant(doc, node, owner)
                 } else {
@@ -882,8 +923,8 @@ impl Index {
                 }
             }
         }
-        // Keep simple field constructors from initialize for later methods,
-        // even when the field has no separate type restriction.
+        // Each constructor can contribute a distinct type to instance
+        // storage. Keep unsupported writes too, so their uncertainty survives.
         if kind == 6
             && class.is_none()
             && name == "initialize"
@@ -891,29 +932,13 @@ impl Index {
         {
             for stmt in body.named_children(&mut body.walk()) {
                 if stmt.kind() == "assign"
-                    && let Some(field) = stmt
-                        .child_by_field_name("lhs")
-                        .filter(|n| n.kind() == "instance_var")
-                    && let Some(rhs) = stmt
-                        .child_by_field_name("rhs")
-                        .filter(|n| n.kind() == "call")
-                    && rhs
-                        .child_by_field_name("method")
-                        .is_some_and(|m| doc.source(m) == "new")
-                    && let Some(ty) = rhs
-                        .child_by_field_name("receiver")
-                        .filter(|n| matches!(n.kind(), "constant" | "generic_instance_type"))
-                    && !self.declarations.iter().any(|d| {
-                        d.kind == 8
-                            && d.owner == owner
-                            && d.name == doc.source(field)
-                            && !d.generated
-                    })
+                    && let Some(field) = stmt.child_by_field_name("lhs")
+                    && field.kind() == "instance_var"
+                    && !field.is_missing()
+                    && !field.byte_range().is_empty()
                 {
                     self.declare(doc, stmt, field, owner, 8);
-                    let d = self.declarations.last_mut().unwrap();
-                    d.ty = Some(Summary::Named(doc.source(ty).to_owned()));
-                    d.generated = true;
+                    self.declarations.last_mut().unwrap().generated = true;
                 }
             }
         }

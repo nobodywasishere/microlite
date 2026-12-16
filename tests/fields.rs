@@ -192,3 +192,88 @@ end"#;
     );
     hover(lib, "box = Team.new.state\nbo¦x", "box : Box(String)");
 }
+
+#[test]
+fn a_raw_generic_owner_retains_the_structure_of_its_own_restrictions() {
+    let lib = r#"struct Storage(T)
+  def clear(count : Int32); end
+end
+class Buffer(T)
+  @items : Storage(T)
+end"#;
+    definition(
+        lib,
+        "class Buffer(T)\n def drain; @items.cle¦ar(1); end\nend",
+        1,
+        6,
+    );
+    hover(
+        lib,
+        "class Buffer(T)\n def drain; @it¦ems; end\nend",
+        "@items : Storage(T)",
+    );
+}
+
+#[test]
+fn defaults_and_direct_assignments_supply_other_methods_and_untyped_getters() {
+    let lib = r#"class Route
+  @prefix = "/"
+  getter path
+  def initialize(@path = "", @parts = [] of String)
+    @headers = {} of String => String
+  end
+end"#;
+    for (field, ty) in [
+        ("@prefix", "String"),
+        ("@path", "String"),
+        ("@parts", "Array(String)"),
+        ("@headers", "Hash(String, String)"),
+        ("path", "String"),
+    ] {
+        hover(
+            lib,
+            &format!("class Route\n def test; v = {field}; ¦v; end\nend"),
+            &format!("v : {ty}"),
+        );
+    }
+}
+
+#[test]
+fn constructor_overloads_join_known_and_unknown_writes() {
+    let lib = r#"class Report
+  def initialize(@value : Int32); end
+  def initialize(@value : String); end
+  def initialize(code : Bool); @value = external(code); end
+  def read; @value; end
+end"#;
+    hover(
+        lib,
+        "class Report\n def check; @va¦lue; end\nend",
+        "@value : Int32 | String | ?",
+    );
+    hover(lib, "v = Report.new(1).read\n¦v", "v : Int32 | String | ?");
+}
+
+#[test]
+fn initializers_can_forward_restrictions_but_must_respect_reassignments() {
+    let lib = r#"class Data
+  def initialize(label incoming : String, count : Int32)
+    @name = incoming
+    count = false
+    @count = count
+  end
+end"#;
+    hover(
+        lib,
+        "class Data\n def test; @na¦me; end\nend",
+        "@name : String",
+    );
+    assert_eq!(
+        query(
+            lib,
+            "class Data\n def test; c = @count; ¦c; end\nend",
+            "hover"
+        ),
+        Value::Null
+    );
+}
