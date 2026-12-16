@@ -21,7 +21,7 @@ pub(crate) struct Context<'a> {
 use std::collections::BTreeMap;
 
 const MAX_SOURCE: usize = 64 * 1024;
-const MAX_ITEMS: usize = 512;
+pub(crate) const MAX_ITEMS: usize = 512;
 const DEPTH: usize = 32;
 
 // Crystal parses SemanticVersion components as signed 32-bit integers.
@@ -114,9 +114,31 @@ fn expand_parsed(ctx: &Context<'_>, def: &Document, doc: &Document, call: Node) 
     Some(eval.output)
 }
 
-// Crystal passes the newly installed Def directly to method_added. It is
-// already in the index, so binding its handle needs no synthetic call syntax.
-fn method_added(ctx: &Context<'_>, def: &Document, method: Value) -> Option<String> {
+pub(crate) fn method_missing(
+    ctx: &Context<'_>,
+    template: &str,
+    doc: &Document,
+    call: Node,
+    source: String,
+) -> Option<String> {
+    if source.len() > MAX_SOURCE || template.len() > MAX_SOURCE {
+        return None;
+    }
+    let def = Document::new(&mut crate::parser(), template.into(), 0);
+    let point = call.start_position();
+    let column = doc.text[call.start_byte() - point.column..call.start_byte()]
+        .chars()
+        .count();
+    method_hook(
+        ctx,
+        &def,
+        Value::GeneratedCall(source, point.row + 1, column + 1),
+    )
+}
+
+// Crystal gives method_added a Def and method_missing an unqualified Call.
+// Neither hook needs to reparse a synthetic invocation to bind its argument.
+fn method_hook(ctx: &Context<'_>, def: &Document, argument: Value) -> Option<String> {
     let node = macro_node(def)?;
     let params = node.child_by_field_name("params")?;
     let param = params.named_child(0)?;
@@ -125,7 +147,7 @@ fn method_added(ctx: &Context<'_>, def: &Document, method: Value) -> Option<Stri
     }
     let name = def.source(param.child_by_field_name("name")?);
     let mut eval = Eval::new(ctx, def, node);
-    eval.vars.insert(name.into(), method);
+    eval.vars.insert(name.into(), argument);
     eval.emit(def, node.child_by_field_name("body")?, DEPTH)?;
     Some(eval.output)
 }

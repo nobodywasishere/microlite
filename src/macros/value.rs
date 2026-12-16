@@ -17,6 +17,10 @@ pub(crate) enum Value {
     Id(String),
     Symbol(String),
     Ast(String, String),
+    // The compiler constructs this Call from a signature. Its positional
+    // and named argument values are MacroIds, even when they look like calls.
+    GeneratedCall(String, usize, usize),
+    GeneratedNamed(String),
     Array(Vec<Value>),
     Tuple(Vec<Value>),
     Pairs(Vec<(Value, Value)>, bool),
@@ -229,6 +233,8 @@ impl Value {
             Symbol(_) => "SymbolLiteral",
             Id(_) => "MacroId",
             Ast(class, _) => class,
+            GeneratedCall(..) => "Call",
+            GeneratedNamed(_) => "NamedArgument",
             Typed(items, _) => items.class_name(),
             Array(_) => "ArrayLiteral",
             Tuple(_) => "TupleLiteral",
@@ -245,7 +251,9 @@ impl Value {
         match self {
             Str(s) | Id(s) | Symbol(s) => Some(s.clone()),
             Ast(c, s) if c == "CharLiteral" => Some(character(s)?.to_string()),
-            Ast(c, s) if c == "Call" && s.ends_with("()") && !s.contains('.') => {
+            Ast(_, s) | GeneratedCall(s, ..)
+                if self.class_name() == "Call" && s.ends_with("()") && !s.contains('.') =>
+            {
                 Some(s.strip_suffix("()")?.trim_start_matches("::").into())
             }
             _ => self.render(),
@@ -267,7 +275,9 @@ impl Value {
             Nil => out.push_str("nil"),
             Bool(v) => out.push_str(if *v { "true" } else { "false" }),
             Int(n) => out.push_str(&n.to_string()),
-            Id(s) | Ast(_, s) | Type(s) => out.push_str(s),
+            Id(s) | Ast(_, s) | GeneratedCall(s, ..) | GeneratedNamed(s) | Type(s) => {
+                out.push_str(s)
+            }
             Str(s) => out.push_str(&quote(s)?),
             Symbol(s) => {
                 out.push(':');
@@ -411,7 +421,15 @@ impl Value {
                 },
                 Array(xs) | Tuple(xs) => self.sequence(xs, name, args)?,
                 Pairs(xs, named) => pairs(xs, *named, name, args)?,
-                Ast(class, raw) if args.is_empty() => self.property(class, raw, name)?,
+                GeneratedCall(_, line, _) if name == "line_number" && args.is_empty() => {
+                    Int(*line as i64)
+                }
+                GeneratedCall(_, _, column) if name == "column_number" && args.is_empty() => {
+                    Int(*column as i64)
+                }
+                Ast(_, raw) | GeneratedCall(raw, ..) | GeneratedNamed(raw) if args.is_empty() => {
+                    self.property(self.class_name(), raw, name)?
+                }
                 _ => return None,
             },
         };
@@ -427,7 +445,13 @@ impl Value {
             return None;
         }
         let bytes = match self {
-            Id(s) | Symbol(s) | Str(s) | Ast(_, s) | Type(s) => s.len(),
+            Id(s)
+            | Symbol(s)
+            | Str(s)
+            | Ast(_, s)
+            | GeneratedCall(s, ..)
+            | GeneratedNamed(s)
+            | Type(s) => s.len(),
             Typed(items, types) => {
                 items.charge(remaining, depth - 1)?;
                 for ty in types {
@@ -1133,11 +1157,27 @@ impl Value {
                 });
                 if name == "named_args" && args.is_empty() {
                     Some(Nop)
+                } else if matches!(self, GeneratedCall(..)) {
+                    Some(Array(
+                        args.into_iter()
+                            .map(|arg| {
+                                let text = doc.source(arg).to_owned();
+                                if name == "args" {
+                                    Id(text)
+                                } else {
+                                    GeneratedNamed(text)
+                                }
+                            })
+                            .collect(),
+                    ))
                 } else {
                     values(args)
                 }
             }
             ("NamedArgument", "name") => id(field("name")?),
+            ("NamedArgument", "value") if matches!(self, GeneratedNamed(_)) => {
+                id(node.named_child(1)?)
+            }
             ("NamedArgument", "value") => read(node.named_child(1)?),
             ("TypeDeclaration", "var") => {
                 let var = field("var")?;

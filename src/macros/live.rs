@@ -531,7 +531,7 @@ impl Live {
                     let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
                         continue;
                     };
-                    super::method_added(&ctx, parsed, Value::Method(i, *method))
+                    super::method_hook(&ctx, parsed, Value::Method(i, *method))
                         .map(|text| (text, None))
                 }
             };

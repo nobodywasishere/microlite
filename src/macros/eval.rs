@@ -284,8 +284,22 @@ impl Eval<'_> {
             }
             return Some(value);
         }
+        if matches!(recv, GeneratedCall(..)) && name == "filename" && args.is_empty() {
+            let path = self.ctx.uri.strip_prefix("file://").unwrap_or(self.ctx.uri);
+            return Some(Str(percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .ok()?
+                .into_owned()));
+        }
         if let Ast(kind, text) = &recv {
-            if kind == "Block" && name == "body" && args.is_empty() {
+            if kind == "Block"
+                && name == "body"
+                && args.is_empty()
+                && self
+                    .call
+                    .child_by_field_name("block")
+                    .is_some_and(|block| self.caller.source(block) == text)
+            {
                 let body = self
                     .call
                     .child_by_field_name("block")?

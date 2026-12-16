@@ -13,8 +13,8 @@ pub(super) struct Missing<'a, 'b> {
     definition: Option<Declaration>,
 }
 
-fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(Document, Bindings<'a>)> {
-    if call.args.len() > 512 {
+fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(String, Bindings<'a>)> {
+    if call.args.len() > macros::MAX_ITEMS {
         return None;
     }
     let mut bindings = vec![];
@@ -35,7 +35,7 @@ fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(Document, Bindings<'a>
             bindings.push((id, arg.node));
         }
     }
-    let mut source = format!("method_missing({name}({})", args.join(", "));
+    let mut source = format!("{name}({})", args.join(", "));
     if let Some(block) = call.block {
         let count = if block.kind() == "block_argument" {
             1
@@ -44,7 +44,7 @@ fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(Document, Bindings<'a>
                 .child_by_field_name("params")
                 .map_or(0, |p| p.named_child_count())
         };
-        if count > 512 {
+        if count > macros::MAX_ITEMS {
             return None;
         }
         if count == 0 {
@@ -57,8 +57,7 @@ fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(Document, Bindings<'a>
             source.push_str(&format!(" {{ |{vars}| yield {vars} }}"));
         }
     }
-    source.push(')');
-    Some((Document::new(&mut crate::parser(), source, 0), bindings))
+    Some((source, bindings))
 }
 
 impl<'a> Analysis<'a> {
@@ -138,11 +137,12 @@ impl<'a> Analysis<'a> {
             uri: self.uri,
             before: self.expansion_site(expr),
         };
-        let source = macros::expand(
+        let source = macros::method_missing(
             &ctx,
             hook.1.macro_scope.as_ref()?.template.as_deref()?,
-            &invocation,
-            invocation.tree.root_node().named_child(0)?,
+            self.doc,
+            expr,
+            invocation,
         )?;
         let body = Document::new(&mut crate::parser(), source, 0);
         let root = body.tree.root_node();

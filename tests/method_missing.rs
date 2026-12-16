@@ -280,3 +280,36 @@ fn a_child_method_can_shadow_an_inherited_macro() {
         json!([])
     );
 }
+
+#[test]
+fn reflection_sees_macro_ids_and_the_original_source_location() {
+    let lib = r#"class Proxy
+  macro method_missing(call)
+    {% if call.filename == "/app/main.cr" && call.line_number == 2 && call.column_number == 15 && call.args.first.is_a?(MacroId) && call.named_args.first.value.is_a?(MacroId) %}
+      {{call.named_args.first.value}}
+    {% end %}
+  end
+end"#;
+    // Column numbers in Crystal are one-based character offsets, even with
+    // multibyte characters before the receiver on this line.
+    let code = "éé = 1; res = Proxy.new.dynamic(1, item: true)\nre¦s";
+    let result = run(lib, "hover", code);
+    assert_eq!(result["contents"]["value"], "res : Bool", "{result}");
+    assert_eq!(run(lib, "hover", &format!("\n{code}")), Value::Null);
+}
+
+#[test]
+fn the_forwarded_block_exposes_a_yield_of_synthetic_arguments() {
+    let lib = r#"class Proxy
+  macro method_missing(call)
+    {% if call.block && call.block.args.size == 2 && call.block.body.is_a?(Yield) %}
+      true
+    {% end %}
+  end
+end"#;
+    assert_type(lib, "Proxy.new.each { |left, right| left }", "Bool");
+    assert_eq!(
+        run(lib, "definition", "Proxy.new.ea¦ch { |item| item }"),
+        json!([])
+    );
+}
