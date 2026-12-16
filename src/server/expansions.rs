@@ -114,6 +114,8 @@ impl Server {
         let root = format!("{}/", params["rootUri"].as_str()?.trim_end_matches('/'));
         self.projects.iter().find(|p| p.root == root)?;
         if method == "uvite/beginExpansions" {
+            // The installed compiler may have taken a different version arm.
+            self.reflection_inputs(&root)?;
             self.invalidate_expansions(&root);
             self.expansions.next += 1;
             self.expansions.pending.insert(root, self.expansions.next);

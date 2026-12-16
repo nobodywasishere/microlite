@@ -127,9 +127,17 @@ fn config(root: &Path) -> Option<Value> {
     if !path.is_file() {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
-    let mut settings: Value = serde_json::from_slice(&bytes).ok()?;
-    settings.as_object()?;
+    let mut settings = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({"entrypoints":[]}));
+    if settings.get("stdlibPath").is_some_and(|v| {
+        v.as_str()
+            .is_none_or(|s| s.trim().is_empty() || s.contains('\0'))
+    }) {
+        return Some(json!({"entrypoints":[]}));
+    }
     if let Some(path) = settings["stdlibPath"].as_str().filter(|p| !p.is_empty()) {
         settings["stdlibPath"] = json!(root.join(path).to_str());
     }

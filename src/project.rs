@@ -49,14 +49,18 @@ pub(crate) struct Program {
     pub target: Target,
 }
 
+fn nonempty(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
+}
+
 impl Program {
     fn configured(params: &Value, entry: &Value, id: usize) -> Option<Self> {
-        let path = entry["path"].as_str()?;
-        let name = entry.get("name").map_or(Some(path), Value::as_str)?;
+        let path = nonempty(&entry["path"])?;
+        let name = entry.get("name").map_or(Some(path), nonempty)?;
         let path = path.replace('\\', "/");
-        if name.trim().is_empty()
-            || path.trim().is_empty()
-            || path.starts_with('/')
+        if path.starts_with('/')
             || path.as_bytes().get(1) == Some(&b':')
             || path.split('/').any(|part| part == "..")
         {
@@ -65,7 +69,7 @@ impl Program {
         let mut flags = vec![];
         if let Some(values) = entry.get("flags") {
             for flag in values.as_array()? {
-                flags.push(flag.as_str().filter(|s| !s.trim().is_empty())?.to_owned());
+                flags.push(nonempty(flag)?.to_owned());
             }
         }
         let crystal_version = if let Some(v) = entry.get("crystalVersion") {
@@ -89,6 +93,52 @@ impl Program {
 }
 
 impl Project {
+    fn configured(params: &Value, settings: &Value, root: &str, id: usize) -> Option<Self> {
+        let options = &params["initializationOptions"];
+        let option = |key: &str| options.get(key).or_else(|| settings.get(key));
+        if ["entrypoint", "flags", "crystalVersion"]
+            .iter()
+            .any(|key| option(key).is_some())
+        {
+            return None;
+        }
+        let mut programs = Vec::new();
+        if let Some(entries) = option("entrypoints") {
+            let mut names = std::collections::HashSet::new();
+            for entry in entries.as_array()? {
+                let program = Program::configured(params, entry, id + programs.len())?;
+                if !names.insert(program.name.clone()) {
+                    return None;
+                }
+                programs.push(program);
+            }
+            programs.first()?;
+        } else {
+            let name = root.trim_end_matches('/').rsplit('/').next()?;
+            programs.push(Program {
+                id,
+                name: None,
+                entries: vec![
+                    format!("{root}src/entrypoint.cr"),
+                    format!("{root}src/main.cr"),
+                    format!("{root}src/{name}.cr"),
+                    format!("{root}main.cr"),
+                ],
+                libc_target: libc_target(params, &[]),
+                target: Target::default(),
+            });
+        }
+        let mut project = Self {
+            root: root.into(),
+            programs,
+            active: 0,
+        };
+        if let Some(active) = option("activeEntrypoint") {
+            project.select(active.as_str()?)?;
+        }
+        Some(project)
+    }
+
     pub fn folders(params: &Value) -> Vec<Self> {
         let mut folders = Vec::new();
         let mut id = 0;
@@ -97,73 +147,23 @@ impl Project {
                 continue;
             };
             let root = format!("{}/", root.trim_end_matches('/'));
-            let option = |key: &str| {
-                params["initializationOptions"]
-                    .get(key)
-                    .or_else(|| folder["uvite"].get(key))
-            };
-            let mut programs = Vec::new();
-            let mut names = std::collections::HashSet::new();
-            let mut valid = !["entrypoint", "flags", "crystalVersion"]
-                .iter()
-                .any(|key| option(key).is_some());
-            if let Some(entries) = option("entrypoints") {
-                for entry in entries.as_array().into_iter().flatten() {
-                    let Some(program) = Program::configured(params, entry, id) else {
-                        valid = false;
-                        break;
-                    };
-                    if !names.insert(program.name.clone()) {
-                        valid = false;
-                        break;
-                    }
-                    programs.push(program);
-                    id += 1;
-                }
-                valid &= !programs.is_empty();
-            }
-            let mut active = 0;
-            if let Some(name) = option("activeEntrypoint") {
-                if let Some(i) = programs
-                    .iter()
-                    .position(|p| p.name.as_deref() == name.as_str())
-                {
-                    active = i;
-                } else {
-                    valid = false;
-                }
-            }
-            if !valid || programs.is_empty() {
-                // A malformed configuration must never run a different program.
-                // Keep the file's own imports available for editing.
-                let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                let entries = if valid {
-                    vec![
-                        format!("{root}src/entrypoint.cr"),
-                        format!("{root}src/main.cr"),
-                        format!("{root}src/{name}.cr"),
-                        format!("{root}main.cr"),
-                    ]
-                } else {
-                    vec![]
-                };
-                programs = vec![Program {
-                    id,
-                    name: None,
-                    entries,
-                    libc_target: libc_target(params, &[]),
-                    target: Target::default(),
-                }];
-                active = 0;
-                id += 1;
-            }
-            folders.push(Project {
-                root,
-                programs,
-                active,
-            });
+            // Malformed settings still allow editing the file and its own
+            // imports. Never choose a different build by accident.
+            let project =
+                Self::configured(params, &folder["uvite"], &root, id).unwrap_or_else(|| Self {
+                    root,
+                    active: 0,
+                    programs: vec![Program {
+                        id,
+                        name: None,
+                        entries: vec![],
+                        libc_target: None,
+                        target: Target::default(),
+                    }],
+                });
+            id += project.programs.len();
+            folders.push(project);
         }
-        // A nested workspace folder owns its own targets.
         folders.sort_by_key(|f| std::cmp::Reverse(f.root.len()));
         folders
     }
@@ -186,9 +186,7 @@ impl Project {
 
     pub fn collect(projects: &[Self], doc: &Document) -> Index {
         let mut index = Index::collect(doc);
-        if !doc.text.contains("require")
-            || !(doc.text.contains("flag?(") || doc.text.contains("compare_versions"))
-        {
+        if !doc.text.contains("require") || !Target::has_guards(doc) {
             return index;
         }
         // Keep one declaration index. Only guard-dependent import lists can

@@ -243,6 +243,10 @@ fn failed_selection_preserves_the_active_program_and_switching_rejects_old_ticke
     }
     select(&mut s, "second.cr");
     assert!(s.reflection_inputs(ROOT).is_none());
+    let denied = s
+        .request(json!({"id":3,"method":"uvite/beginExpansions","params":{"rootUri":ROOT}}))
+        .unwrap();
+    assert_eq!(denied["error"]["code"], -32602);
     assert_eq!(
         rpc(
             &mut s,
