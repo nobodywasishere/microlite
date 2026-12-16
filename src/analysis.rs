@@ -767,7 +767,10 @@ impl<'a> Analysis<'a> {
             }
             return self.forall_result(node, target, method, dispatch, depth + 1);
         }
-        if method.ty.is_none()
+        // A partial body summary can identify a fallback block but miss
+        // the element returned on a hit. Prefer the collection contract then.
+        if (method.ty.is_none()
+            || matches!(&method.ty, Some(Summary::Alternatives(arms)) if arms.contains(&Summary::Unknown)))
             && !method.generated
             && let Some(ty) = self.collection_result(node, target, method, depth + 1)
         {
