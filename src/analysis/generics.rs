@@ -48,6 +48,16 @@ impl Receiver {
     }
 }
 
+// Literal tuples and Tuple(...) share the same generic declaration.
+fn applied_name(name: String) -> String {
+    if let Some(parts) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+        && unions::members(&name).len() == 1
+    {
+        return format!("{}({parts})", base(&name));
+    }
+    name
+}
+
 fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
     let (base, params) = name.split_once('(')?;
     Some((base, types(params.strip_suffix(')')?)?))
@@ -109,6 +119,23 @@ impl Analysis<'_> {
             return Some(format!("{{{}}}", parts.join(", ")));
         }
         if let Some((base, args)) = applied(ty) {
+            // Union(*Types) folds only the variadic part of an instantiation.
+            // Crystal predeclares Tuple(*T) before loading the SDK source.
+            if base == "Union"
+                && let [pack] = args.as_slice()
+                && pack.starts_with('*')
+            {
+                let (owner, values) = applied(concrete?)?;
+                let start = match (owner, *pack) {
+                    ("Tuple", "*T") => 0,
+                    _ => self.type_parameter(owner, pack)?,
+                };
+                let arms = values.get(start..)?;
+                if arms.is_empty() {
+                    return None;
+                }
+                return Some(unions::join(arms).unwrap_or_else(|| UNKNOWN.into()));
+            }
             let args = args
                 .into_iter()
                 .map(|arg| self.substitute(concrete, scope, arg, depth + 1))
@@ -174,7 +201,7 @@ impl Analysis<'_> {
     // Keep generic arguments along each superclass or include edge. Both
     // result substitution and overload restrictions need the same binding.
     fn as_ancestor(&self, actual: &str, owner: &str) -> Option<String> {
-        let mut pending = vec![actual.to_owned()];
+        let mut pending = vec![applied_name(actual.to_owned())];
         let mut seen = Vec::new();
         while let Some(concrete) = pending.pop() {
             let base = concrete.split('(').next()?;
@@ -250,12 +277,7 @@ impl<'a> Analysis<'a> {
         if ty.class || ty.name == UNKNOWN {
             return None;
         }
-        if let Some(parts) = ty.name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-            && unions::members(&ty.name).len() == 1
-        {
-            return Some(format!("{}({parts})", base(&ty.name)));
-        }
-        Some(ty.name)
+        Some(applied_name(ty.name))
     }
 
     pub(crate) fn enum_cast(&self, mut arg: Node<'a>, owner: &str, wanted: &str) -> bool {

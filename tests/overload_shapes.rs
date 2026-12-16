@@ -355,3 +355,50 @@ end"#;
         "{hints}"
     );
 }
+
+#[test]
+fn a_variadic_include_yields_the_union_of_its_type_arguments() {
+    let lib = r#"module Enumerable(T)
+  def any?(& : T ->) : Bool; end
+end
+module Indexable(T)
+  include Enumerable(T)
+end
+struct Tuple
+  include Indexable(Union(*T))
+end
+class Stack(Head, *Elements)
+  include Enumerable(Union(*Elements))
+end
+class Writer
+  def emit(text : String) : Bool; end
+  def emit(char : Char) : Int32; end
+end
+"#;
+    let code = |ty: &str, body: &str| {
+        format!(
+            "{lib}def preview(values : {ty}, writer : Writer)\n  values.any? {{ |item| {body} }}\nend"
+        )
+    };
+    for (ty, expected) in [
+        ("{Char, Char} | {Char}", "Char"),
+        ("Tuple(Char, String)", "Char | String"),
+        ("Stack(Int32, String, Symbol)", "String | Symbol"),
+        ("Stack(Int32, String, _)", "~String"),
+        (
+            "{String, Array(Int32 | String)}",
+            "Array(Int32 | String) | String",
+        ),
+    ] {
+        let hover = ask(&code(ty, "it¦em"), "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("item : {expected}"),
+            "{ty}: {hover}"
+        );
+    }
+    let literal = format!(
+        "{lib}def run(flag : Bool, writer : Writer)\n  items = flag ? {{'a', 'b'}} : {{'c'}}\n  items.any? {{ |item| writer.em¦it(item) }}\nend"
+    );
+    assert_eq!(definitions(&literal), [14]);
+}
