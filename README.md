@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.6.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.6.1.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -16,7 +16,7 @@ uvite inspect src/main.cr:12:5
 
 ## Highlighting and formatting
 
-The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. The native server and extension also supply semantic tokens for Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
+The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. The Crystal grammar covers declarations, block arguments, FFI, macros, literals and operators from the pinned [parser grammar](grammar/grammar.js). The native server and extension also supply semantic tokens for Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
 
 ## Build checks on save
 
@@ -109,7 +109,7 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
 | [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode, unsaved edits and full standard library navigation. Set `UVITE` as above to enable the native comparisons. |
-| [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. The TextMate tests use the optional test dependencies documented in the test file. |
+| [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. TextMate tests check operator lists directly against the parser grammar and scan every bundled Crystal file for unclosed scopes. Install the optional test dependencies described in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [Save checks](extension/test/checks.mjs) and [compiler process](extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
 | [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion ranges, unsaved edits and compiler errors that should appear and clear on save. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |

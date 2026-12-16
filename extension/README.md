@@ -6,6 +6,8 @@ Crystal highlighting and navigation for VS Code. Uvite includes its own grammars
 
 Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
 
+TextMate handles signatures, generics, block parameters, named arguments, foreign functions, macros, regexes and interpolated literals. Some cases depend on parser context. In particular, division and regex literals can look alike, and multiple heredocs starting on the same line can confuse the highlighter.
+
 ## Formatting
 
 With Crystal on PATH in a trusted local desktop workspace, use **Format Document** on a `.cr` file. Uvite sends the current buffer to `crystal tool format -`. If parsing fails or you edit the document during formatting, Uvite leaves the buffer alone.
