@@ -126,6 +126,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
     let report;
     try {
       const settings = await settingsFor(root);
+      if (!settings || signal.aborted) return;
       const selected = settings.entrypoints?.find(e => e.name === settings.activeEntrypoint);
       const entry = await target(cwd, saved, selected?.path);
       if (signal.aborted) return;
@@ -208,14 +209,6 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
     const root = folder?.uri || Uri.file(path.dirname(file));
     const key = root.toString();
     let state = projects.get(key);
-    if (file === path.join(root.fsPath, ".uvite.json")) {
-      if (state) {
-        client?.notify("uvite/beginExpansions", { rootUri: key });
-        cancel(state);
-        state.diagnostics.clear();
-      }
-      return;
-    }
     if (!file.endsWith(".cr") && !file.endsWith(".ecr")) return;
     if (!state) {
       state = { root, diagnostics: languages.createDiagnosticCollection() };
@@ -246,6 +239,12 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
     }),
     { dispose() { for (const [key, state] of projects) remove(key, state); } }
   );
+  return { clear(key) {
+    const state = projects.get(key);
+    if (!state) return;
+    cancel(state);
+    state.diagnostics.clear();
+  } };
 }
 
 module.exports = { register };

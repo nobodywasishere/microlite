@@ -337,13 +337,15 @@ async function connect(context) {
   // A reply may refer to a different document than the one under the cursor.
   // Background indexing and disk updates hidden by open buffers don't
   // invalidate an in-flight response.
+  function refresh() {
+    revision++;
+    hints.fire();
+  }
+
   function notify(method, params, background = false) {
     if (failure) return;
     worker.postMessage({ jsonrpc: "2.0", method, params });
-    if (!background) {
-      revision++;
-      hints.fire();
-    }
+    if (!background) refresh();
   }
 
   function request(method, params, token) {
@@ -376,7 +378,7 @@ async function connect(context) {
     if (browser) URL.revokeObjectURL(url);
   }
   return {
-    notify, request, hints, legend, workspaceFolders, indexing,
+    notify, request, refresh, hints, legend, workspaceFolders, indexing,
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
@@ -526,6 +528,86 @@ function workspaceEdit(edit) {
     for (const change of edits) result.replace(Uri.parse(uri), range(change.range), change.newText);
   }
   return result;
+}
+
+// Keep the initialized settings immutable. An entrypoint selection lasts only
+// for this window, and each workspace folder has its own active program.
+function configureProjects(context, client) {
+  const selected = new Map(), stale = new Set();
+  const folders = client.workspaceFolders;
+  let checks;
+
+  function changed(uri) {
+    const folder = folders.find(f => Uri.joinPath(Uri.parse(f.uri), ".uvite.json").toString() === uri.toString());
+    if (!folder || stale.has(folder.uri)) return;
+    stale.add(folder.uri);
+    if (checks) {
+      checks.clear(folder.uri);
+      client.notify("uvite/beginExpansions", { rootUri: folder.uri });
+    }
+    vscode.window.showWarningMessage(
+      "Uvite: .uvite.json changed in " + folder.name + ". Reload the window to update analysis and resume build checks.",
+      "Reload Window"
+    ).then(action => {
+      if (action === "Reload Window") vscode.commands.executeCommand("workbench.action.reloadWindow");
+    });
+  }
+
+  async function settingsFor(root) {
+    const key = root.toString();
+    if (stale.has(key)) return;
+    const settings = await projectSettings(root, true);
+    // A save can reach us before its config watcher event.
+    const folder = folders.find(f => f.uri === key);
+    if (folder && JSON.stringify(settings) !== JSON.stringify(folder.uvite)) {
+      changed(Uri.joinPath(root, ".uvite.json"));
+      return;
+    }
+    if (stale.has(key)) return;
+    if (selected.has(key)) settings.activeEntrypoint = selected.get(key);
+    return settings || {};
+  }
+
+  async function select() {
+    const choices = [];
+    for (const folder of folders) {
+      if (stale.has(folder.uri)) continue;
+      for (const entry of folder.uvite?.entrypoints || []) {
+        const current = selected.get(folder.uri) ?? folder.uvite.activeEntrypoint;
+        const description = [
+          folders.length > 1 && folder.name, entry.name !== entry.path && entry.path,
+          entry.crystalVersion && "Crystal " + entry.crystalVersion, current === entry.name && "active"
+        ].filter(Boolean).join(" · ");
+        choices.push({ label: entry.name, description, rootUri: folder.uri, current });
+      }
+    }
+    if (!choices.length) return vscode.window.showInformationMessage(stale.size
+      ? "Reload the window to use the updated .uvite.json."
+      : "Add entrypoints to .uvite.json to select a Crystal program.");
+    const choice = await vscode.window.showQuickPick(choices, {
+      title: "Uvite: Select Entrypoint", matchOnDescription: true
+    });
+    if (!choice || choice.label === choice.current || stale.has(choice.rootUri)) return;
+    const { rootUri, label: name } = choice;
+    if (await client.request("uvite/selectEntrypoint", { rootUri, name }) !== true) {
+      throw new Error("Uvite could not select " + name + ".");
+    }
+    selected.set(rootUri, name);
+    checks?.clear(rootUri);
+    client.refresh();
+  }
+
+  const watcher = workspace.createFileSystemWatcher("**/.uvite.json");
+  context.subscriptions.push(watcher,
+    watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed),
+    vscode.commands.registerCommand("uvite.selectEntrypoint", select)
+  );
+  if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
+      client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
+    context.subscriptions.push(formatter(client.workspaceFolders));
+    checks = require("./checks.cjs").register(context, vscode, settingsFor,
+      () => crystalCommand(client.workspaceFolders, require("node:path")), undefined, client);
+  }
 }
 
 exports.activate = async context => {
@@ -693,11 +775,5 @@ exports.activate = async context => {
       if (result.status === "rejected" && !client.stopped) console.error(result.reason);
     }
   });
-  if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
-      client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
-    context.subscriptions.push(formatter(client.workspaceFolders));
-    require("./checks.cjs").register(context, vscode,
-      async root => await projectSettings(root, true) || {},
-      () => crystalCommand(client.workspaceFolders, require("node:path")), undefined, client);
-  }
+  configureProjects(context, client);
 };

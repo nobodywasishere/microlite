@@ -97,10 +97,13 @@ async function activate(t, {
     async findFiles() {
       return [...files.keys()].filter(f => /\.(cr|ecr)$/.test(f) && folders.some(dir => f.startsWith(dir + "/")));
     },
-    createFileSystemWatcher: () => ({
-      onDidCreate: watch("create"), onDidChange: watch("disk"), onDidDelete: watch("delete"),
-      dispose() {}
-    }),
+    createFileSystemWatcher(pattern) {
+      const key = pattern === "**/.uvite.json" ? "config:" : "";
+      return {
+        onDidCreate: watch(key + "create"), onDidChange: watch(key + "disk"), onDidDelete: watch(key + "delete"),
+        dispose() {}
+      };
+    },
     onDidOpenTextDocument: watch("open"),
     onDidChangeTextDocument: watch("change"),
     onDidCloseTextDocument: watch("close"),
@@ -108,9 +111,16 @@ async function activate(t, {
   };
   const vscode = {
     workspace: ws,
+    commands: {
+      registerCommand(name, action) { return watch(name)(action); },
+      executeCommand(name) { host.commands.push(name); }
+    },
     StatusBarAlignment: { Left: 1 },
     window: {
       showErrorMessage(message) { host.errors.push(message); },
+      async showWarningMessage(message) { host.warnings.push(message); return host.action; },
+      async showInformationMessage(message) { host.info = message; },
+      async showQuickPick(choices) { host.choices = choices; return choices[host.pick]; },
       createStatusBarItem(id, alignment) {
         assert.equal(id, "uvite.indexing");
         assert.equal(alignment, vscode.StatusBarAlignment.Left);
@@ -194,7 +204,8 @@ async function activate(t, {
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, probes, reads, directories, executions, errors: [], delay: false, stopped: false, refreshes: 0,
+    files, events, providers, sent, replies, probes, reads, directories, executions,
+    errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -238,6 +249,7 @@ async function activate(t, {
       return { register(_, api, settingsFor, compiler) {
         assert.equal(api, vscode);
         host.checks = { settingsFor, compiler };
+        return { clear(rootUri) { host.cleared.push(rootUri); } };
       } };
     }
     if (name === "node:fs/promises") return { realpath: async path => links.get(path) ?? path };
@@ -1129,6 +1141,94 @@ test("save checks share navigation's active entrypoint, flags and compiler disco
     const host = await activate(t, { folders: [root.href], trusted: true, browser: false, ...overrides });
     assert.equal(host.checks, undefined);
   }
+});
+
+test("Select Entrypoint switches the running worker, preserving open unsaved files", async t => {
+  const manifest = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+  assert.ok(manifest.contributes.commands.some(c =>
+    c.command === "uvite.selectEntrypoint" && c.category === "Uvite" && c.title === "Select Entrypoint"));
+  const entries = [
+    { name: "web", path: "boot.cr", flags: ["web"] },
+    { name: "cli", path: "boot.cr", crystalVersion: "1.16.0" }
+  ];
+  const config = JSON.stringify({ entrypoints: entries });
+  const main = doc(sourceUri, "def greet(user : User)\n  user.ready?\nend\n");
+  const entry = doc(workspaceUri + "/boot.cr",
+    '{% if flag?(:web) %}\n  require "./user"\n{% else %}\n  require "./other"\n{% end %}\nrequire "./main"\n');
+  const otherUri = workspaceUri + "/other.cr";
+  const host = await activate(t, {
+    files: new Map([[workspaceUri + "/.uvite.json", config]]),
+    documents: [main, entry, doc(userUri, user), doc(otherUri, user)]
+  });
+  const select = host.events.get("uvite.selectEntrypoint");
+  const definition = async () => (await host.providers.get("definition")(main, pos(1, 9), {}))[0].uri.toString();
+  assert.equal(await definition(), userUri);
+  await select(); // cancelled
+  assert.match(host.choices[0].description, /active/);
+  assert.match(host.choices[1].description, /1\.16\.0/);
+  host.pick = 0;
+  await select(); // unchanged
+  assert.ok(!host.sent.some(m => m.method === "uvite/selectEntrypoint"));
+  host.edit(main, main.getText() + "# unsaved\n");
+  const before = host.refreshes;
+  host.pick = 1;
+  await select();
+  assert.ok(host.refreshes > before);
+  assert.deepEqual(host.sent.find(m => m.method === "uvite/selectEntrypoint").params,
+    { rootUri: workspaceUri, name: "cli" });
+  assert.equal(await definition(), otherUri);
+  host.pick = 0;
+  await select();
+  assert.match(host.choices[1].description, /active/);
+  assert.equal(await definition(), userUri);
+  assert.equal(host.sent.filter(m => m.method === "initialize").length, 1);
+  assert.equal(host.sent.filter(m => m.method === "textDocument/didOpen").length, 4);
+  assert.equal(host.files.get(workspaceUri + "/.uvite.json"), config);
+});
+
+test("desktop selections affect builds only in the selected folder and reset on reload", async t => {
+  const roots = ["first", "second"].map(name => Uri.file(resolve("/ws", name)));
+  const config = JSON.stringify({ entrypoints: [
+    { path: "main.cr" }, { name: "other", path: "other.cr", flags: ["two"], crystalVersion: "1.16.0" }
+  ] });
+  const files = new Map(roots.map(root => [root + "/.uvite.json", config]));
+  const options = { files, browser: false, trusted: true, folders: roots.map(r => r.href) };
+  const host = await activate(t, options);
+  host.pick = 3;
+  await host.events.get("uvite.selectEntrypoint")();
+  assert.match(host.choices[3].description, /files1/);
+  const active = async (host, root) => (await host.checks.settingsFor(root)).activeEntrypoint;
+  assert.equal(await active(host, roots[0]), "main.cr");
+  assert.equal(await active(host, roots[1]), "other");
+  assert.deepEqual(host.cleared, [roots[1].href]);
+  host.dispose();
+  const reloaded = await activate(t, options);
+  assert.equal(await active(reloaded, roots[1]), "main.cr");
+});
+
+test("config changes pause stale checks and offer a reload only for workspace settings", async t => {
+  const roots = ["first", "second"].map(name => Uri.file(resolve("/ws", name)));
+  const config = Uri.joinPath(roots[0], ".uvite.json");
+  const files = new Map();
+  const host = await activate(t, { files, browser: false, trusted: true, folders: roots.map(r => r.href) });
+  const settings = host.checks.settingsFor;
+  await host.events.get("uvite.selectEntrypoint")();
+  assert.match(host.info, /entrypoints/);
+  assert.deepEqual(await settings(roots[0]), {});
+  host.events.get("config:disk")(Uri.joinPath(roots[0], "sub/.uvite.json"));
+  assert.deepEqual(host.warnings, []);
+  files.set(config.href, JSON.stringify({ entrypoints: [{ path: "cli.cr" }] }));
+  assert.equal(await settings(roots[0]), undefined); // ahead of watcher
+  host.events.get("config:create")(config);
+  assert.equal(host.warnings.length, 1);
+  assert.match(host.warnings[0], /files0.*Reload/);
+  assert.deepEqual(host.cleared, [roots[0].href]);
+  assert.deepEqual(host.commands, []);
+  assert.deepEqual(await settings(roots[1]), {});
+  host.action = "Reload Window";
+  host.events.get("config:delete")(Uri.joinPath(roots[1], ".uvite.json"));
+  assert.equal(await settings(roots[1]), undefined);
+  assert.deepEqual(host.commands, ["workbench.action.reloadWindow"]);
 });
 
 test("invalid configuration disables discovery and builds and reports the offending setting", async t => {

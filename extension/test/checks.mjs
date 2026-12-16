@@ -60,7 +60,7 @@ async function host(t, client) {
     Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
     DiagnosticRelatedInformation: class { constructor(location, message) { Object.assign(this, { location, message }); } }
   };
-  register(context, vscode, async folder => h.settings[folder.fsPath] || {}, async () => h.compiler,
+  h.checks = register(context, vscode, async folder => h.settings[folder.fsPath] || {}, async () => h.compiler,
     async (command, args, cwd, signal) => {
       const pending = Promise.withResolvers();
       h.calls.push({ command, args, cwd, signal, ...pending });
@@ -297,4 +297,29 @@ test("a late compiler cannot publish declarations for a superseded save", async 
   current.resolve(success);
   await until(() => client.messages.length);
   assert.deepEqual(client.messages.map(m => m.ticket), [2]);
+});
+
+test("changing targets clears diagnostics and cancels pending checks before a late result can publish", async t => {
+  const client = snapshotClient();
+  const h = await host(t, client);
+  const app = await h.write(h.a, "main.cr", "1");
+  const cli = await h.write(h.a, "cli.cr", "2");
+  h.settings[h.a] = { entrypoints: [
+    { name: "app", path: "main.cr" },
+    { name: "cli", path: "cli.cr", crystalVersion: "1.16.0" }
+  ], activeEntrypoint: "app" };
+  const first = await h.next(app);
+  first.resolve(failure(frame(app, "old error")));
+  await until(() => h.errors.has(app));
+  const old = await h.next(app);
+  h.settings[h.a].activeEntrypoint = "cli";
+  h.checks.clear(uri(h.a).toString());
+  assert.equal(h.errors.size, 0);
+  assert.equal(old.signal.aborted, true);
+  old.resolve(failure(frame(app, "late error")));
+  const current = await h.next(app);
+  assert.equal(current.args.at(-1), cli);
+  assert.equal(h.errors.size, 0);
+  assert.deepEqual(client.messages.map(m => m.ticket), [1]);
+  current.resolve(success);
 });
