@@ -248,7 +248,7 @@ fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item 
             .lines()
             .map(|name| root.join(name))
             .collect();
-        let rest = walk(vec![root.clone()], true);
+        let rest = walk(vec![root.clone()], true).flatten();
         priority
             .clone()
             .into_iter()
@@ -264,13 +264,20 @@ fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item 
     })
 }
 
-fn disk_file(server: &mut Server, uri: &str, path: &Path, sdk: Option<&Url>, deleted: bool) {
+fn disk_file(
+    server: &mut Server,
+    uri: &str,
+    path: &Path,
+    sdk: Option<&Url>,
+    deleted: bool,
+) -> bool {
     // Missing, non-regular and unreadable files must not retain stale declarations.
     let text = if !deleted && path.is_file() {
         fs::read_to_string(path).ok()
     } else {
         None
     };
+    let loaded = deleted || text.is_some();
     let message = match sdk {
         Some(root) => {
             json!({"method":"uvite/stdlib", "params":{"rootUri":root.as_str(), "uri":uri, "text":text}})
@@ -278,29 +285,47 @@ fn disk_file(server: &mut Server, uri: &str, path: &Path, sdk: Option<&Url>, del
         None => json!({"method":"uvite/file", "params":{"uri":uri, "text":text}}),
     };
     server.request(message);
+    loaded
 }
 
-// Own the directory stack here. No symlink traversal or queue of file contents.
-fn walk(mut roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = PathBuf> {
+fn source(path: &Path, sdk: bool) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == "cr" || (!sdk && ext == "ecr"))
+}
+
+// Surface workspace read failures so an incomplete scan cannot enable rename.
+// Preserve the lazy walk and skip symlinks without treating them as errors.
+fn walk(roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = io::Result<PathBuf>> {
+    let mut pending: Vec<_> = roots.into_iter().map(Ok).collect();
     std::iter::from_fn(move || {
-        while let Some(dir) = roots.pop() {
-            if dir.is_file() {
-                return Some(dir);
+        while let Some(next) = pending.pop() {
+            let path = match next {
+                Ok(path) => path,
+                Err(err) => return Some(Err(err)),
+            };
+            if path.is_file() {
+                return Some(Ok(path));
             }
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let Ok(kind) = entry.file_type() else {
+            let entries = match fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(err) => return Some(Err(err)),
+            };
+            for entry in entries {
+                let (kind, entry) = match entry.and_then(|e| Ok((e.file_type()?, e))) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        pending.push(Err(err));
                         continue;
-                    };
+                    }
+                };
+                if kind.is_dir() {
+                    if sdk || !matches!(entry.file_name().to_str(), Some(".git" | "node_modules")) {
+                        pending.push(Ok(entry.path()));
+                    }
+                } else if kind.is_file() {
                     let path = entry.path();
-                    if kind.is_dir() {
-                        if sdk
-                            || !matches!(entry.file_name().to_str(), Some(".git" | "node_modules"))
-                        {
-                            roots.push(path);
-                        }
-                    } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "cr") {
-                        roots.push(path);
+                    if source(&path, sdk) {
+                        pending.push(Ok(path));
                     }
                 }
             }
@@ -309,24 +334,38 @@ fn walk(mut roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = PathBuf> {
     })
 }
 
-fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
-    walk(roots, false).take(10_000)
+fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = io::Result<PathBuf>> {
+    const LIMIT: usize = 10_000;
+    walk(roots, false)
+        .take(LIMIT + 1)
+        .enumerate()
+        .map(|(i, path)| {
+            if i == LIMIT {
+                Err(io::Error::other("workspace file limit exceeded"))
+            } else {
+                path
+            }
+        })
 }
 
-fn index(server: &mut Server, path: &Path, sdk: Option<&Url>) {
-    if let Ok(uri) = Url::from_file_path(path) {
-        disk_file(server, uri.as_str(), path, sdk, false);
-    }
+fn index(server: &mut Server, path: &Path, sdk: Option<&Url>) -> bool {
+    Url::from_file_path(path).is_ok_and(|uri| disk_file(server, uri.as_str(), path, sdk, false))
 }
 
-fn update(server: &mut Server, message: &Value) {
+fn indexing_state(server: &mut Server, active: bool) {
+    server.request(json!({"method":"uvite/indexing", "params":{"active":active}}));
+}
+
+fn update(server: &mut Server, message: &Value) -> bool {
     let params = &message["params"];
+    let mut complete = true;
     let mut refresh = |uri: &Value, deleted| {
         if let Some(uri) = uri.as_str()
             && let Some(path) = file_path(uri)
-            && path.extension().is_some_and(|ext| ext == "cr")
+            && source(&path, false)
         {
-            disk_file(server, uri, &path, None, deleted);
+            let deleted = deleted || matches!(path.try_exists(), Ok(false));
+            complete &= disk_file(server, uri, &path, None, deleted);
         }
     };
     match message["method"].as_str() {
@@ -344,6 +383,7 @@ fn update(server: &mut Server, message: &Value) {
         }
         _ => {}
     }
+    complete
 }
 
 // The native host scans lazily, so the final file count is unknown until
@@ -418,6 +458,7 @@ fn serve() -> io::Result<()> {
     let mut state = State::Starting;
     let mut indicator = Progress::Off;
     let mut indexed = 0;
+    let mut complete_on_finish = false;
     let mut server = Server::default();
     let mut output = io::stdout().lock();
     let mut pending = files(Vec::new()).peekable();
@@ -427,11 +468,18 @@ fn serve() -> io::Result<()> {
             index(&mut server, &path, Some(&root));
             indexed += 1;
         }
-        for path in pending.by_ref().take(8) {
-            index(&mut server, &path, None);
-            indexed += 1;
+        for file in pending.by_ref().take(8) {
+            if file.is_ok_and(|path| index(&mut server, &path, None)) {
+                indexed += 1;
+            } else {
+                complete_on_finish = false;
+            }
         }
         let indexing = stdlib.peek().is_some() || pending.peek().is_some();
+        if !indexing && complete_on_finish {
+            indexing_state(&mut server, false);
+            complete_on_finish = false;
+        }
         indicator.update(&mut output, indexed, indexing)?;
         let bytes = if indexing {
             match rx.try_recv() {
@@ -479,6 +527,8 @@ fn serve() -> io::Result<()> {
                 let (roots, setting) = workspace(&mut message["params"]);
                 stdlib = stdlib_files(setting, roots.clone()).peekable();
                 pending = files(roots).peekable();
+                indexing_state(&mut server, true);
+                complete_on_finish = true;
                 state = State::Running;
             }
             (State::Starting, _) => {
@@ -513,7 +563,12 @@ fn serve() -> io::Result<()> {
                 pending = files(Vec::new()).peekable();
                 stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
             }
-            _ => update(&mut server, &message),
+            _ => {
+                if !update(&mut server, &message) {
+                    indexing_state(&mut server, true);
+                    complete_on_finish = false;
+                }
+            }
         }
         if let Some(response) = server.request(message) {
             write_message(&mut output, &response)?;
@@ -558,7 +613,7 @@ fn inspect(location: &str) -> io::Result<()> {
     for (root, file) in stdlib_files(setting, roots.clone()) {
         index(&mut server, &file, Some(&root));
     }
-    for file in files(roots) {
+    for file in files(roots).flatten() {
         if file != path {
             index(&mut server, &file, None);
         }
@@ -585,6 +640,28 @@ fn inspect(location: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_scans_include_templates_and_report_failures_and_truncation() {
+        let root = env::temp_dir().join(format!("uvite scan {}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for name in ["view.html.ecr", "main.cr", "ignored.txt"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        fs::create_dir(root.join("node_modules")).unwrap();
+        fs::write(root.join("node_modules/hidden.cr"), "").unwrap();
+        let mut paths = files(vec![root.clone()])
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+        paths.sort();
+        assert_eq!(paths, [root.join("main.cr"), root.join("view.html.ecr")]);
+        assert!(files(vec![root.join("missing")]).next().unwrap().is_err());
+        let mut scan = files(vec![root.join("main.cr"); 10_001]);
+        assert!(scan.nth(9_999).unwrap().is_ok());
+        assert!(scan.next().unwrap().is_err());
+        assert!(scan.next().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn progress_reports_are_batched_and_finish_exactly_once() {
