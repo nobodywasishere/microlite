@@ -198,3 +198,36 @@ fn return_restrictions_are_resolved_where_the_method_is_defined() {
     );
     assert_eq!(at(&mut server, "definition", 1, 18)[0]["uri"], USER);
 }
+
+#[test]
+fn a_returned_parameter_keeps_each_callers_type() {
+    let mut server = Server::default();
+    disk(
+        &mut server,
+        USER,
+        &format!("{LIB}\ndef second(a, b)\n  b\nend\n"),
+    );
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\ndef unused(x : User)\n  a = second(nil, x)\n  b = second(x, \"hi\")\n  a.name\n  b.name\n  second(nil, x).name\nend\n",
+    );
+    assert_eq!(
+        at(&mut server, "hover", 4, 2)["contents"]["value"],
+        "a : User"
+    );
+    assert_eq!(
+        at(&mut server, "hover", 5, 2)["contents"]["value"],
+        "b : String"
+    );
+    assert_eq!(at(&mut server, "definition", 4, 5)[0]["uri"], USER);
+    assert_eq!(at(&mut server, "definition", 5, 5), json!([]));
+    assert_eq!(at(&mut server, "definition", 6, 18)[0]["uri"], USER);
+    disk(
+        &mut server,
+        USER,
+        &format!("{LIB}\ndef second(a, b)\n  a\nend\n"),
+    );
+    assert_eq!(at(&mut server, "definition", 4, 5), json!([]));
+    assert_eq!(at(&mut server, "definition", 5, 5)[0]["uri"], USER);
+}

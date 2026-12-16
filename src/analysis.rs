@@ -1,6 +1,6 @@
 use crate::{
     document::Document,
-    index::{Declaration, Index, declared_type, literal_type, qualify},
+    index::{Declaration, Index, Summary, declared_type, literal_type, qualify},
     server::Server,
 };
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ pub struct Analysis<'a> {
     pub files: Vec<(String, &'a Index)>,
 }
 
+#[derive(Clone)]
 struct Receiver {
     name: String,
     class: bool,
@@ -173,7 +174,10 @@ impl<'a> Analysis<'a> {
                     if fields.iter().any(|(_, d)| d.ty != field.ty) {
                         return None;
                     }
-                    return value(self.resolve_in(&field.owner, field.ty.as_ref()?));
+                    let Summary::Named(ty) = field.ty.as_ref()? else {
+                        return None;
+                    };
+                    return value(self.resolve_in(&field.owner, ty));
                 };
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def) {
@@ -199,7 +203,25 @@ impl<'a> Analysis<'a> {
                 if matches.any(|(_, d)| d.ty.as_ref() != Some(ty)) {
                     return None;
                 }
-                value(self.resolve_in(&method.owner, ty))
+                match ty {
+                    Summary::Named(name) => value(self.resolve_in(&method.owner, name)),
+                    Summary::Receiver => Some(target.clone()),
+                    Summary::Argument { index, arity } => {
+                        let args = node.child_by_field_name("arguments")?;
+                        let mut cursor = args.walk();
+                        if args.named_child_count() != *arity
+                            || args.named_children(&mut cursor).any(|arg| {
+                                matches!(
+                                    arg.kind(),
+                                    "splat" | "double_splat" | "named_expr" | "out" | "comment"
+                                )
+                            })
+                        {
+                            return None;
+                        }
+                        self.receiver(args.named_child(*index)?, depth + 1)
+                    }
+                }
             }
             _ => value(literal_type(node)?.into()),
         }

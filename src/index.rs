@@ -8,13 +8,21 @@ pub struct Index {
     pub requires: Vec<String>,
 }
 
+// Closed files retain only the evidence needed to answer a call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Summary {
+    Named(String),
+    Receiver,
+    Argument { index: usize, arity: usize },
+}
+
 pub struct Declaration {
     pub name: String,
     pub owner: String,
     pub kind: u8,
     pub class_method: bool,
     pub signature: String,
-    pub ty: Option<String>,
+    pub ty: Option<Summary>,
     pub range: Value,
     pub selection: Value,
 }
@@ -61,6 +69,35 @@ pub fn literal_type(node: Node) -> Option<&'static str> {
         "symbol" => "Symbol",
         _ => return None,
     })
+}
+
+fn summarize(doc: &Document, method: Node) -> Option<Summary> {
+    let body = method.child_by_field_name("body")?;
+    if body.has_error() || body.named_child_count() != 1 {
+        return None;
+    }
+    let expr = body.named_child(0)?;
+    match expr.kind() {
+        "self" => Some(Summary::Receiver),
+        "identifier" => {
+            let params = method.child_by_field_name("params")?;
+            let mut cursor = params.walk();
+            let mut index = None;
+            for (i, param) in params.named_children(&mut cursor).enumerate() {
+                if param.kind() != "param" {
+                    return None;
+                }
+                if doc.source(param.child_by_field_name("name")?) == doc.source(expr) {
+                    index = Some(i);
+                }
+            }
+            Some(Summary::Argument {
+                index: index?,
+                arity: params.named_child_count(),
+            })
+        }
+        _ => Some(Summary::Named(literal_type(expr)?.to_owned())),
+    }
 }
 
 impl Index {
@@ -124,16 +161,15 @@ impl Index {
             .unwrap_or("")
             .trim_end_matches(';');
         let body = node.child_by_field_name("body");
-        let ty = declared_type(doc, node).map(str::to_owned).or_else(|| {
-            if kind != 6 {
-                return None;
-            }
-            let body = body?;
-            if body.named_child_count() != 1 {
-                return None;
-            }
-            literal_type(body.named_child(0)?).map(str::to_owned)
-        });
+        let ty = declared_type(doc, node)
+            .map(|name| Summary::Named(name.to_owned()))
+            .or_else(|| {
+                if kind == 6 {
+                    summarize(doc, node)
+                } else {
+                    None
+                }
+            });
         let declaration = Declaration {
             name: doc.source(id).to_string(),
             owner: match class.map(|n| doc.source(n)) {
@@ -184,6 +220,6 @@ fn index_uses_owners_and_real_source_spans() {
     );
     let name = &index.declarations[2];
     assert_eq!(name.owner, "App::User");
-    assert_eq!(name.ty.as_deref(), Some("String"));
+    assert_eq!(name.ty, Some(Summary::Named("String".into())));
     assert_eq!(name.selection["start"]["character"], 5);
 }
