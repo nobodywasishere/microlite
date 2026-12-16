@@ -216,6 +216,9 @@ impl<'a> Analysis<'a> {
             }
             "identifier" | "instance_var" | "class_var" => {
                 if let Some(id) = self.binding(expr, self.doc.source(expr)) {
+                    if super::conditions::joined_at(id, expr).is_some() {
+                        return self.receiver(expr, depth);
+                    }
                     let def = id.parent()?;
                     let mut ty = match def.kind() {
                         kind if parameter(kind) => infer(def)?,

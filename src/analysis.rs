@@ -233,7 +233,10 @@ impl<'a> Analysis<'a> {
                     let field = match statement.kind() {
                         "assign" => "lhs",
                         "type_declaration" => "var",
-                        _ => continue,
+                        _ => {
+                            conditions::branch_bindings(self.doc, statement, &mut visible);
+                            continue;
+                        }
                     };
                     let mut walk = statement.walk();
                     visible.extend(statement.children_by_field_name(field, &mut walk).filter(
@@ -702,6 +705,9 @@ impl<'a> Analysis<'a> {
                     };
                     return value(self.resolve_in(&field.owner, ty));
                 };
+                if let Some(root) = conditions::joined_at(id, node) {
+                    return self.joined_type(root, id, depth).map(narrow);
+                }
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def) {
                     return value(self.resolve_type(node, ty)).map(narrow);

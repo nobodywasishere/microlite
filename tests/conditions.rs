@@ -115,3 +115,48 @@ fn nearest_binding_wins_and_conditions_never_leak_into_unrelated_scopes() {
         18
     );
 }
+
+#[test]
+fn conditional_writes_shadow_methods_after_the_statement() {
+    let source =
+        "def value; \"shadow\"; end\ndef pick(flag : Bool)\n value = 1 if flag\n ¦value\nend";
+    let target = query("definition", source);
+    assert_eq!(target[0]["range"]["start"], json!({"line":3,"character":1}));
+    assert_eq!(
+        query("hover", source)["contents"]["value"],
+        "value : Int32?"
+    );
+    let guarded =
+        "def choose(flag : Bool)\n item = User.new unless flag\n if item\n item.re¦ady?\n end\nend";
+    assert_eq!(query("definition", guarded)[0]["uri"], "file:///lib.cr");
+    assert_eq!(
+        query("definition", &guarded.replace(" if item", " if flag")),
+        json!([])
+    );
+}
+
+#[test]
+fn joined_values_respect_prior_writes_and_subsequent_assignments() {
+    for (body, ty) in [
+        ("if flag; x = 1; else; x = 2; end", "Int32"),
+        ("x = \"a\"; if flag; x = 1; else; x = 2; end", "Int32"),
+        ("x = 1; x = nil if flag", "Int32?"),
+        ("flag && (x = 1)", "Int32?"),
+        ("x = 1 if flag; x = true", "Bool"),
+        ("if flag; x = 1; else; return; end", "Int32"),
+        ("x = nil; while true; x = 1; break; end", "Int32"),
+        ("x = nil; while flag; x = 1; break; end", "Int32?"),
+        ("if flag; x = 1; else; raise \"stop\"; end", "Int32"),
+        ("case flag; when true; x = 1; else; x = 2; end", "Int32"),
+        ("case flag; when true; x = 1; end", "Int32?"),
+        ("x = 1 if flag; x = 2 if flag", "Int32?"),
+        ("x = nil; while (true); x = 1; break; end", "Int32"),
+    ] {
+        let source = format!("def read(flag : Bool)\n {body}\n ¦x\nend");
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            format!("x : {ty}"),
+            "{source}"
+        );
+    }
+}

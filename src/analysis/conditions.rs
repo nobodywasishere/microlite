@@ -120,3 +120,231 @@ impl<'a> Analysis<'a> {
         false
     }
 }
+
+// A completed conditional can introduce a local even if it never ran.
+// Keep the actual identifiers for navigation; join their types only on use.
+fn branch(kind: &str) -> bool {
+    matches!(
+        kind,
+        "if" | "unless"
+            | "modifier_if"
+            | "modifier_unless"
+            | "conditional"
+            | "case"
+            | "while"
+            | "until"
+            | "and"
+            | "or"
+    )
+}
+
+pub(super) fn branch_bindings<'a>(
+    doc: &super::Document,
+    statement: Node<'a>,
+    visible: &mut Vec<Node<'a>>,
+) {
+    if !branch(statement.kind()) || !doc.source(statement).contains('=') {
+        return;
+    }
+    let mut stack = vec![statement];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "assign" => visible.extend(
+                node.children_by_field_name("lhs", &mut node.walk())
+                    .filter(|id| id.kind() == "identifier"),
+            ),
+            k if branch(k)
+                || matches!(k, "expressions" | "then" | "elsif" | "else" | "when" | "in") =>
+            {
+                let start = stack.len();
+                stack.extend(node.named_children(&mut node.walk()));
+                stack[start..].reverse();
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn joined_at<'a>(id: Node<'a>, use_site: Node<'a>) -> Option<Node<'a>> {
+    if id.kind() != "identifier" || id.parent()?.kind() != "assign" {
+        return None;
+    }
+    ancestors(id)
+        .skip(2)
+        .take_while(|n| !is_scope(n.kind()) && n.end_byte() <= use_site.start_byte())
+        .filter(|n| {
+            branch(n.kind())
+                && n.parent()
+                    .is_some_and(|p| matches!(p.kind(), "expressions" | "then" | "ERROR"))
+        })
+        .last()
+}
+
+// None represents the incoming value (Nil for a new local). An empty set
+// means no path continues, for example immediately after a return or break.
+type Writes<'a> = Vec<Option<Node<'a>>>;
+
+fn merge<'a>(into: &mut Writes<'a>, from: Writes<'a>) {
+    for id in from {
+        if !into.contains(&id) {
+            into.push(id);
+        }
+    }
+}
+
+impl<'a> Analysis<'a> {
+    pub(super) fn joined_type(
+        &self,
+        root: Node<'a>,
+        id: Node<'a>,
+        depth: u8,
+    ) -> Option<super::Receiver> {
+        if depth >= 24 {
+            return None;
+        }
+        let name = self.doc.source(id);
+        let mut writes = vec![None];
+        self.follow(root, name, &mut writes, &mut vec![], &mut 128)?;
+        let mut result = super::returns::Results::default();
+        for write in writes {
+            let ty = match write {
+                Some(binding) => self.hint_type(binding)?,
+                None => {
+                    let Some(prev) = self.binding(root, name) else {
+                        result.add("Nil", false)?;
+                        continue;
+                    };
+                    match joined_at(prev, root) {
+                        Some(earlier) => self.joined_type(earlier, prev, depth + 1)?,
+                        None => self.hint_type(prev)?,
+                    }
+                }
+            };
+            if ty.class {
+                return None;
+            }
+            result.add(&ty.name, false)?;
+        }
+        result.finish()
+    }
+
+    // Follow only the requested local through a bounded statement tree.
+    // An unconditional loop reaches its successor solely through breaks.
+    fn follow(
+        &self,
+        node: Node<'a>,
+        name: &str,
+        live: &mut Writes<'a>,
+        breaks: &mut Writes<'a>,
+        budget: &mut usize,
+    ) -> Option<()> {
+        if live.is_empty() {
+            return Some(());
+        }
+        *budget = budget.checked_sub(1)?;
+        let mut run = |n, current: &mut Writes<'a>| self.follow(n, name, current, breaks, budget);
+        match node.kind() {
+            "expressions" | "then" | "else" => {
+                for stmt in node
+                    .named_children(&mut node.walk())
+                    .filter(|n| !n.is_extra())
+                {
+                    run(stmt, live)?;
+                }
+            }
+            "assign" => {
+                if let Some(id) = node
+                    .children_by_field_name("lhs", &mut node.walk())
+                    .find(|id| id.kind() == "identifier" && self.doc.source(*id) == name)
+                {
+                    live.clear();
+                    live.push(Some(id));
+                }
+            }
+            "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" | "elsif" => {
+                run(node.child_by_field_name("cond")?, live)?;
+                let mut other = live.clone();
+                if let Some(yes) = node.child_by_field_name("then") {
+                    run(yes, live)?;
+                }
+                if let Some(no) = node.child_by_field_name("else") {
+                    run(no, &mut other)?;
+                }
+                merge(live, other);
+            }
+            "case" => {
+                if let Some(cond) = node.child_by_field_name("cond") {
+                    run(cond, live)?;
+                }
+                let mut values = vec![];
+                let mut complete = false;
+                for arm in node
+                    .named_children(&mut node.walk())
+                    .filter(|n| matches!(n.kind(), "when" | "in" | "else"))
+                {
+                    complete |= arm.kind() != "when";
+                    let mut other = live.clone();
+                    if let Some(body) = arm.child_by_field_name("body") {
+                        run(body, &mut other)?;
+                    }
+                    merge(&mut values, other);
+                }
+                if complete {
+                    live.clear();
+                }
+                merge(live, values);
+            }
+            "and" | "or" => {
+                let (left, right) = operands(node)?;
+                run(left, live)?;
+                let mut other = live.clone();
+                run(right, &mut other)?;
+                merge(live, other);
+            }
+            "while" | "until" => {
+                let mut cond = node.child_by_field_name("cond")?;
+                run(cond, live)?;
+                while cond.kind() == "expressions" && cond.named_child_count() == 1 {
+                    cond = cond.named_child(0)?;
+                }
+                let endless = match cond.kind() {
+                    "true" => node.kind() == "while",
+                    "false" | "nil" => node.kind() == "until",
+                    _ => false,
+                };
+                let mut exits = vec![];
+                let mut body = live.clone();
+                self.follow(
+                    node.child_by_field_name("body")?,
+                    name,
+                    &mut body,
+                    &mut exits,
+                    budget,
+                )?;
+                if endless {
+                    // A break before a write can also see the last iteration's value.
+                    if exits.iter().any(|v| live.contains(v)) {
+                        merge(&mut exits, body);
+                    }
+                    *live = exits;
+                } else {
+                    merge(live, body);
+                    merge(live, exits);
+                }
+            }
+            "call"
+                if node.child_by_field_name("receiver").is_none()
+                    && node
+                        .child_by_field_name("method")
+                        .is_some_and(|id| self.doc.source(id) == "raise") =>
+            {
+                live.clear()
+            }
+            "return" => live.clear(),
+            "break" => merge(breaks, std::mem::take(live)),
+            "next" => return None,
+            _ => {}
+        }
+        Some(())
+    }
+}

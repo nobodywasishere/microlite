@@ -139,3 +139,28 @@ fn rescue_arms_are_part_of_the_method_and_caller_result() {
     hint("def read; 1; rescue; false; end\ncopy¦ = read", "?");
     hint("def read; 1; ensure; cleanup; end\ncopy¦ = read", "?");
 }
+
+#[test]
+fn caller_and_copy_use_the_types_reaching_the_end_of_a_branch_or_loop() {
+    for (body, ty) in [
+        ("x = 1 if flag", "Int32?"),
+        ("x = 1; x = nil if flag", "Int32?"),
+        ("x = 1; flag && (x = nil)", "Int32?"),
+        ("x = 1; if flag; x = true; else; x = false; end", "Bool"),
+        ("x = nil; while true; x = 1; break; end", "Int32"),
+        ("x = nil; until false; x = 1; break; end", "Int32"),
+        (
+            "x = nil; while true; break if flag; x = 1; break; end",
+            "Int32?",
+        ),
+        ("x = 1; while flag; x = nil; break; end", "Int32?"),
+    ] {
+        let source = format!(
+            "def x; \"shadow\"; end\ndef read(flag : Bool)\n {body}\n copy = x\n copy\nend\nanswer = read(true)"
+        );
+        for marker in ["read(flag : Bool)", "copy =", "answer ="] {
+            let before = marker.trim_end_matches(" =");
+            hint(&source.replacen(before, &format!("{before}¦"), 1), ty);
+        }
+    }
+}
