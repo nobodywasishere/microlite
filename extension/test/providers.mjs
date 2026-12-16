@@ -155,6 +155,10 @@ async function activate(t, {
         };
       },
       registerCodeActionsProvider: register("actions"),
+      registerRenameProvider(selector, provider) {
+        host.prepare = provider.prepareRename;
+        return register("rename")(selector, provider);
+      },
       registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
@@ -262,7 +266,7 @@ async function activate(t, {
   } finally {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
-  assert.equal(providers.size, 9);
+  assert.equal(providers.size, 10);
   return host;
 }
 
@@ -1196,3 +1200,27 @@ for (const browser of [true, false]) {
   });
 }
 
+for (const browser of [true, false]) {
+  test((browser ? "web" : "desktop") + " prepares and returns cross-file rename edits after indexing", async t => {
+    const a = doc(sourceUri, caller);
+    const slow = Promise.withResolvers();
+    const host = await activate(t, { browser, documents: [a], files: new Map([[userUri, slow.promise]]) });
+    const where = pos(2, 10);
+    await assert.rejects(host.prepare(a, where, {}), /complete workspace index/);
+    slow.resolve(user);
+    await host.indexing.closed.promise;
+    assert.deepEqual(structuredClone(await host.prepare(a, where, {})),
+      { placeholder: "ready?", range: span(2, 7, 13) });
+    const rename = name => host.providers.get("rename")(a, where, name, {});
+    const change = await rename("active?");
+    assert.deepEqual(structuredClone(change.edits), [
+      { uri: sourceUri, range: span(2, 7, 13), text: "active?" },
+      { uri: userUri, range: span(2, 6, 12), text: "active?" }
+    ]);
+    await assert.rejects(rename("debug"), /conflict/);
+    const replaced = rename("active?");
+    host.edit(a, caller.replace("ready?", "debug"));
+    assert.equal(await replaced, undefined);
+    assert.equal(a.getText(), caller.replace("ready?", "debug"));
+  });
+}

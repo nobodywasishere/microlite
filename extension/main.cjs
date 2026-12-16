@@ -350,6 +350,7 @@ function syncFiles(context, client, library) {
   const pattern = "**/*.{cr,ecr}";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
+  client.reading = reading;
   let stopped = false;
 
   async function refresh(uri, deleted = false, indexing = false) {
@@ -361,7 +362,10 @@ function syncFiles(context, client, library) {
       try {
         text = await read(uri);
       } catch (error) {
-        if (error.code !== "FileNotFound") console.warn("Uvite:", key, error);
+        if (error.code !== "FileNotFound") {
+          client.scanFailed = true;
+          console.warn("Uvite:", key, error);
+        }
       }
     }
     if (stopped || reading.get(key) !== ticket) return;
@@ -392,7 +396,10 @@ function syncFiles(context, client, library) {
     const limit = 10000;
     const found = await workspace.findFiles(pattern, "**/{.git,node_modules}/**", limit + 1);
     const files = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;
-    if (files.length > limit) console.warn("Uvite: indexing the first " + limit + " files");
+    if (found.length > limit) {
+      client.scanFailed = true;
+      console.warn("Uvite: indexing the first " + limit + " files. Rename is disabled.");
+    }
     const total = Math.min(limit, files.length);
     client.indexing.workspace(0, total);
     for (let i = 0; i < total && !stopped && !client.stopped; i += 8) {
@@ -492,11 +499,15 @@ exports.activate = async context => {
   };
   const request = async (method, doc, token, params) => {
     if (token.isCancellationRequested) return;
+    const renaming = method === "rename" || method === "prepareRename";
+    const incomplete = () => !client.indexed || client.scanFailed || client.reading.size;
+    if (renaming && incomplete()) throw new Error("Rename requires a complete workspace index.");
     const revision = client.revision, version = doc.version;
     const result = await client.request("textDocument/" + method, {
       textDocument: documentId(doc), ...params
     }, token);
     if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
+    if (renaming && incomplete()) return;
     // Highlighting depends only on the current buffer.
     if (method === "semanticTokens/full" || revision === client.revision) return result;
   };
@@ -540,6 +551,16 @@ exports.activate = async context => {
         });
       }
     }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+    languages.registerRenameProvider(selector, {
+      async prepareRename(doc, pos, token) {
+        const item = await request("prepareRename", doc, token, { position: point(pos) });
+        if (item) return { range: range(item.range), placeholder: item.placeholder };
+      },
+      async provideRenameEdits(doc, pos, newName, token) {
+        const edit = await request("rename", doc, token, { position: point(pos), newName });
+        if (edit) return workspaceEdit(edit);
+      }
+    }),
     languages.registerReferenceProvider(selector, {
       async provideReferences(doc, pos, context, token) {
         const items = await request("references", doc, token, {
@@ -620,6 +641,7 @@ exports.activate = async context => {
   workspace.textDocuments.forEach(opened);
   if (!library) client.indexing.library(0, 0);
   Promise.allSettled([syncFiles(context, client, library), library?.index()]).then(results => {
+    client.indexed = results.every(result => result.status === "fulfilled");
     client.indexing.dispose();
     for (const result of results) {
       if (result.status === "rejected" && !client.stopped) console.error(result.reason);
