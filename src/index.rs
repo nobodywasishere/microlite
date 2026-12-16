@@ -34,6 +34,10 @@ pub enum Summary {
     BlockResult,
     Tuple(Box<[Summary]>),
     NonNilGetter(String),
+    Projection {
+        source: Box<Summary>,
+        name: String,
+    },
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
     LogicalAssignment {
@@ -1047,6 +1051,8 @@ impl Index {
             .or_else(|| {
                 if kind == 6 {
                     summarize(doc, node)
+                } else if node.kind() == "macro_def" {
+                    macros::expression(doc, body?)
                 } else if kind == 8 {
                     field_initializer(doc, node).map(Summary::Named)
                 } else if node.kind() == "const_assign" {

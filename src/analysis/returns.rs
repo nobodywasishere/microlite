@@ -17,6 +17,18 @@ impl<'a> Analysis<'a> {
         }
         let mut matches = self.lookup(target, name, external);
         matches.retain(|(_, d)| !d.accepts_block() && d.parameters.iter().all(|p| !p.required));
+        if target.class
+            && name == "new"
+            && !matches.is_empty()
+            && matches
+                .iter()
+                .all(|(_, d)| self.constructs_receiver(target, d))
+        {
+            return Some(Receiver {
+                name: target.name.clone(),
+                class: false,
+            });
+        }
         let member = Self::unique_result(&matches)?;
         self.method_result(target, member, budget)
     }
@@ -42,6 +54,11 @@ impl<'a> Analysis<'a> {
         call: (Node<'a>, &crate::parameters::Dispatch),
         depth: u8,
     ) -> Option<Receiver> {
+        if method.macro_scope.is_some()
+            && !crate::parameters::accepts_call(self.doc, call.0, method)
+        {
+            return None;
+        }
         let mut budget = 24u8.checked_sub(depth)?;
         let Some(summary) = &method.ty else {
             return self.method_result(target, method, &mut budget);
@@ -105,6 +122,10 @@ impl<'a> Analysis<'a> {
                 class: false,
             }),
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
+            Summary::Projection { source, name } => {
+                let recv = self.summary_result(target, method, source, call, budget)?;
+                recv.distribute(|arm| self.member_type(arm, name, true, budget))
+            }
             Summary::NonNilGetter(name) => {
                 let mut result = self.member_type(target, name, false, budget)?;
                 result.name = unions::non_nil(&result.name)?;
@@ -112,8 +133,13 @@ impl<'a> Analysis<'a> {
             }
             Summary::Construct(shape) => self.delegated_type(target, *shape),
             Summary::ClassCall { owner, name, block } => {
+                // Unqualified constants in emitted source bind in the caller's namespace.
                 let class = Receiver {
-                    name: self.resolve_in(&method.owner, owner),
+                    name: if method.macro_scope.is_some() {
+                        self.resolve_type(call?.0, owner)
+                    } else {
+                        self.resolve_in(&method.owner, owner)
+                    },
                     class: true,
                 };
                 let mut candidates = self.lookup(&class, name, true);

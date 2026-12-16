@@ -311,3 +311,41 @@ end
 "#
     ));
 }
+
+#[test]
+fn expression_macro_hints_use_the_callers_namespace_and_keep_partial_unions() {
+    check(
+        r#"module Templates
+  class Book; end
+  macro make; Book.new; end
+  macro pick(a, b); {{ b }}; end
+  macro title(x); ({{ x }}).title; end
+  macro fallback(x); ({{ x }} || "fallback"); end
+  macro pair(val); { {{ val }}, 123 }; end
+  macro wrap; {{ yield }}; end
+  macro raw; "text"; end
+  macro spliced; {{ 42 }}; end
+  macro unknown(val); {{ val.title }}; end
+end
+class Scope
+  include Templates
+  class Book
+    def title : String; "book"; end
+  end
+  def preview(item : Book, flag : Bool)«String | ?»
+    a«Scope::Book» = pick(b: item, a: 0)
+    b«String» = title(a)
+    c«Scope::Book» = Templates.make
+    d«String» = fallback(nil)
+    e«{Scope::Book, Int32}» = pair(item)
+    f«Scope::Book» = wrap { item }
+    g«String» = raw
+    h«Int32» = spliced
+    i«?» = unknown(item)
+    j«Scope::Book | ?» = flag ? item : missing
+    k«String | ?» = title(j)
+    k
+  end
+end"#,
+    );
+}

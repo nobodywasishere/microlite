@@ -32,6 +32,19 @@ const LIB: &str = r#"module Render
     end
   end
 
+  macro pick(other, value); {{ value }}; end
+  macro fetch_item(input); {{ input }}.object!; end
+  macro build(type); {{ type }}.new; end
+  macro value(&block); {{ block.body }}; end
+  macro inspect_node(input); {{ input.object! }}; end
+  macro conditional(input)
+    {% if input %}
+      {{ input }}.object!
+    {% end %}
+  end
+  macro dynamic_method(input, name); {{ input }}.{{ name.id }}; end
+  macro more_than_one(input); {{ input }}.object!; nil; end
+
   # Apply to an item.
   macro apply(name = nil, &block)
     Render.wrap({{ name }}) do
@@ -285,4 +298,47 @@ end"#
             .iter()
             .any(|i| i["label"] == "from_mixin")
     );
+}
+
+#[test]
+fn expression_macros_feed_chains_in_uncalled_code_across_files() {
+    let code = |s: &str| format!("def preview(input : Render::Input)\n  {s}\nend");
+    for expr in [
+        "item = R.pick(other: 0, value: input.object!)\n  item.sh¦ow",
+        "item = R.fetch_item(input)\n  item.sh¦ow",
+        "R.fetch_item(input).sh¦ow",
+        "R.build(Render::Item).sh¦ow",
+        "R.value { input.object! }.sh¦ow",
+    ] {
+        let source = code(expr);
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            "def show : String",
+            "{expr}"
+        );
+        let target = query("definition", &source);
+        assert_eq!(target[0]["uri"], "file:///render.cr", "{expr}");
+        assert_eq!(target[0]["range"]["start"]["line"], 2, "{expr}");
+    }
+    let items = query("completion", &code("R.fetch_item(input).¦"));
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "show"),
+        "{items}"
+    );
+    for expr in [
+        "R.pick(input.object!).sh¦ow",
+        "R.pick(*values).sh¦ow",
+        "R.fetch_item(input, 2).sh¦ow",
+        "R.inspect_node(input).sh¦ow",
+        "R.conditional(input).sh¦ow",
+        "R.dynamic_method(input, :object!).sh¦ow",
+        "R.more_than_one(input).sh¦ow",
+        "R.value.sh¦ow",
+    ] {
+        assert_eq!(query("definition", &code(expr)), json!([]), "{expr}");
+    }
 }

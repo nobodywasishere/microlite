@@ -1,6 +1,7 @@
-//! Static evidence at a macro's block splice. No user macro is executed.
-use super::{Document, Node, Span, declared_type};
+//! Static evidence from macro expressions and block splices. No user code runs.
+use super::{Document, Node, Span, Summary, declared_type};
 use crate::analysis::ancestors;
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct MacroScope {
@@ -226,5 +227,111 @@ impl MacroScope {
             }
         }
         Some(scope)
+    }
+}
+
+// A macro body is template text. Replace only understood splices with
+// expression slots, then parse a single runtime expression. Matching the
+// byte positions prevents treating a generated method name as an argument.
+pub(super) fn expression(doc: &Document, body: Node) -> Option<Summary> {
+    let def = body.parent()?;
+    if def.has_error() || body.byte_range().len() > 4096 {
+        return None;
+    }
+    let mut text = String::new();
+    let mut slots = BTreeMap::new();
+    let mut start = body.start_byte();
+    for part in body.named_children(&mut body.walk()) {
+        if part.kind() == "macro_content" {
+            continue;
+        }
+        if part.kind() != "macro_expression" || part.named_child_count() != 1 || slots.len() >= 16 {
+            return None;
+        }
+        let expr = part.named_child(0)?;
+        let value = match expr.kind() {
+            "identifier" => super::summarize_expr(doc, def, expr)?,
+            "yield" if expr.named_child_count() == 0 => Summary::BlockResult,
+            "call" if is_block_body(doc, def, expr) => Summary::BlockResult,
+            "integer" | "float" | "boolean" | "true" | "false" | "nil" | "char" | "string"
+            | "symbol" => Summary::Named(super::literal_type(doc, expr)?.to_owned()),
+            _ => return None,
+        };
+        text.push_str(&doc.text[start..part.start_byte()]);
+        slots.insert(text.len(), value);
+        text.push_str("arg");
+        start = part.end_byte();
+    }
+    text.push_str(&doc.text[start..body.end_byte()]);
+    let fragment = Document::new(&mut crate::parser(), text, 0);
+    let root = fragment.tree.root_node();
+    if root.has_error() || !fragment.recovered_dots.is_empty() {
+        return None;
+    }
+    let result = value(&fragment, root, &mut slots, 0)?;
+    slots.is_empty().then_some(result)
+}
+
+fn is_block_body(doc: &Document, def: Node, expr: Node) -> bool {
+    let Some(params) = def.child_by_field_name("params") else {
+        return false;
+    };
+    params.named_children(&mut params.walk()).any(|p| {
+        p.kind() == "block_param"
+            && p.child_by_field_name("name").is_some_and(|name| {
+                doc.source(expr).strip_suffix(".body") == Some(doc.source(name))
+            })
+    })
+}
+
+fn value(
+    doc: &Document,
+    expr: Node,
+    slots: &mut BTreeMap<usize, Summary>,
+    depth: u8,
+) -> Option<Summary> {
+    if depth > 8 {
+        return None;
+    }
+    let mut inner = |child| value(doc, child, slots, depth + 1);
+    match expr.kind() {
+        "expressions" if expr.named_child_count() == 1 => inner(expr.named_child(0)?),
+        "identifier" if doc.source(expr) == "arg" => slots.remove(&expr.start_byte()),
+        "tuple" => super::summarize_tuple(expr, inner),
+        "or" | "and" => {
+            let mut cursor = expr.walk();
+            let mut parts = expr
+                .named_children(&mut cursor)
+                .filter(|n| !n.is_extra() && n.kind() != "operator");
+            Some(Summary::LogicalAssignment {
+                and: expr.kind() == "and",
+                operands: Box::new([inner(parts.next()?)?, inner(parts.next()?)?]),
+            })
+        }
+        "call"
+            if expr.child_by_field_name("block").is_none()
+                && expr
+                    .child_by_field_name("arguments")
+                    .is_none_or(|a| a.named_child_count() == 0) =>
+        {
+            let receiver = expr.child_by_field_name("receiver")?;
+            let method = expr.child_by_field_name("method")?;
+            if method.kind() != "identifier" {
+                return None;
+            }
+            let name = doc.source(method).to_owned();
+            if matches!(receiver.kind(), "constant" | "generic_instance_type") {
+                return Some(Summary::ClassCall {
+                    owner: doc.source(receiver).into(),
+                    name,
+                    block: false,
+                });
+            }
+            Some(Summary::Projection {
+                source: Box::new(inner(receiver)?),
+                name,
+            })
+        }
+        _ => super::literal_summary(doc, expr, 0).map(Summary::Named),
     }
 }
