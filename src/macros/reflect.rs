@@ -496,12 +496,18 @@ impl Context<'_> {
                 } else {
                     (other.as_str(), ty)
                 };
-                Bool(
-                    self.hierarchy(child)?
+                let allowed = unions::members(parent);
+                // Every possible runtime type must satisfy the restriction.
+                for member in unions::members(child) {
+                    if !self
+                        .hierarchy(member)?
                         .iter()
-                        .skip(usize::from(!name.ends_with('=')))
-                        .any(|s| s == parent),
-                )
+                        .any(|ty| allowed.contains(&ty.as_str()))
+                    {
+                        return Some(Bool(false));
+                    }
+                }
+                Bool(name.ends_with('=') || child != parent)
             }
             ("annotations" | "annotation", _) => {
                 return self.annotations(

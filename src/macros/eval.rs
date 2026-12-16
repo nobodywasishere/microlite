@@ -40,6 +40,37 @@ impl Eval<'_> {
             },
             "assign" | "op_assign" => {
                 let lhs = node.child_by_field_name("lhs")?;
+                if lhs.kind() == "index_call" && node.kind() == "assign" {
+                    let target = lhs
+                        .child_by_field_name("receiver")
+                        .filter(|t| t.kind() == "identifier")?;
+                    let args = lhs
+                        .child_by_field_name("arguments")
+                        .filter(|n| n.named_child_count() == 1)?;
+                    let key = self.eval(doc, args.named_child(0)?, depth)?;
+                    let value = self.eval(doc, node.child_by_field_name("rhs")?, depth)?;
+                    match self.vars.get_mut(doc.source(target))? {
+                        Pairs(entries, false) => {
+                            if let Some((_, old)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                                *old = value.clone();
+                            } else {
+                                if entries.len() >= MAX_ITEMS {
+                                    return None;
+                                }
+                                entries.push((key, value.clone()));
+                            }
+                        }
+                        Array(items) => {
+                            let Int(i) = key else {
+                                return None;
+                            };
+                            let i = if i < 0 { items.len() as i64 + i } else { i };
+                            *items.get_mut(usize::try_from(i).ok()?)? = value.clone();
+                        }
+                        _ => return None,
+                    }
+                    return Some(value);
+                }
                 if !matches!(lhs.kind(), "identifier" | "underscore") {
                     return None;
                 }
@@ -86,11 +117,11 @@ impl Eval<'_> {
                     first
                 }
             }
-            "if" | "elsif" | "unless" | "conditional" => {
+            "if" | "elsif" | "unless" | "conditional" | "modifier_if" | "modifier_unless" => {
                 let yes = self
                     .eval(doc, node.child_by_field_name("cond")?, depth)?
                     .truthy();
-                let arm = if yes != (node.kind() == "unless") {
+                let arm = if yes != matches!(node.kind(), "unless" | "modifier_unless") {
                     "then"
                 } else {
                     "else"
@@ -205,6 +236,10 @@ impl Eval<'_> {
     }
 
     fn call_value(&mut self, doc: &Document, node: Node, depth: usize) -> Option<Value> {
+        // &.[:key] is wrapped in an implicit call with an index_call child.
+        if node.kind() == "implicit_object_call" && node.child_by_field_name("method").is_none() {
+            return self.call_value(doc, node.named_child(0)?, depth);
+        }
         let object = node.child_by_field_name("receiver");
         let name = match node.kind() {
             "index_call" if doc.source(node).ends_with('?') => "[]?",
@@ -216,7 +251,9 @@ impl Eval<'_> {
         };
         let receiver = match object {
             Some(obj) => Some(self.eval(doc, obj, depth)?),
-            None if node.kind() == "implicit_object_call" => Some(self.vars.get("&")?.clone()),
+            None if node.kind() == "implicit_object_call" || node.kind() == "index_call" => {
+                Some(self.vars.get("&")?.clone())
+            }
             None => None,
         };
         let mut block = node.child_by_field_name("block");
@@ -253,7 +290,15 @@ impl Eval<'_> {
                         .iter()
                         .any(|flag| flag.split('=').next() == Some(key.as_str())),
                 )),
-                ("parse_type", [Str(ty)]) => self.ctx.resolve(ty),
+                ("parse_type", [Str(ty)]) => {
+                    let doc = Document::new(&mut crate::parser(), format!("value : {ty}"), 0);
+                    let root = doc.tree.root_node();
+                    if root.has_error() || root.named_child_count() != 1 {
+                        return None;
+                    }
+                    let node = root.named_child(0)?.child_by_field_name("type")?;
+                    Value::syntax(&doc, node)
+                }
                 ("puts" | "p" | "pp" | "print" | "debug" | "warning", _) => Some(Nop),
                 _ => None,
             };
@@ -281,13 +326,26 @@ impl Eval<'_> {
                     .call
                     .child_by_field_name("block")?
                     .child_by_field_name("body");
-                return Some(body.map_or(Nop, |b| Id(self.caller.source(b).to_owned())));
+                let Some(body) = body else { return Some(Nop) };
+                let statements = body
+                    .named_children(&mut body.walk())
+                    .filter(|n| !n.is_extra())
+                    .take(2)
+                    .collect::<Vec<_>>();
+                return match statements.len() {
+                    0 => Some(Nop),
+                    1 => Value::syntax(self.caller, statements[0]),
+                    _ => Value::syntax(self.caller, body),
+                };
             }
             if matches!(name, "resolve" | "resolve?")
                 && args.is_empty()
                 && matches!(kind.as_str(), "Path" | "Generic" | "Union")
             {
-                return self.ctx.resolve(text);
+                return self
+                    .ctx
+                    .resolve(text)
+                    .or_else(|| (name == "resolve?").then_some(Nil));
             }
         }
         self.ctx

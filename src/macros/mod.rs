@@ -184,6 +184,16 @@ impl<'a> Eval<'a> {
         Some(())
     }
 
+    // Escaped delimiters defer expansion by one level, e.g. a hook
+    // which generates a method containing its own inline macro.
+    fn literal(&mut self, text: &str) -> Option<()> {
+        if text.contains(r"\{") {
+            self.write(&text.replace(r"\{{", "{{").replace(r"\{%", "{%"))
+        } else {
+            self.write(text)
+        }
+    }
+
     fn emit(&mut self, doc: &Document, node: Node, depth: usize) -> Option<()> {
         let depth = self.tick(depth)?;
         match node.kind() {
@@ -193,14 +203,14 @@ impl<'a> Eval<'a> {
                     if child.kind() == "macro_content" {
                         continue;
                     }
-                    self.write(&doc.text[start..child.start_byte()])?;
+                    self.literal(&doc.text[start..child.start_byte()])?;
                     self.emit(doc, child, depth)?;
                     start = child.end_byte();
                     if let Some(rest) = doc.text[start..node.end_byte()].strip_prefix('\\') {
                         start = node.end_byte() - rest.trim_start().len();
                     }
                 }
-                self.write(&doc.text[start..node.end_byte()])?;
+                self.literal(&doc.text[start..node.end_byte()])?;
             }
             "macro_expression" => {
                 let value = self.eval(doc, node.named_child(0)?, depth)?;

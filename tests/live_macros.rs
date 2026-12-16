@@ -253,3 +253,54 @@ fn pending_saved_build_cannot_shadow_an_edit_in_a_different_file() {
     assert_eq!(def(&mut s, 1, 10)[0]["uri"], MODEL);
     assert_eq!(def(&mut s, 2, 10), json!([]));
 }
+
+#[test]
+fn inspect_a_block_as_syntax_and_generate_typed_properties_from_a_table() {
+    let lib = r##"module Schema
+  macro fields(&block)
+    {%
+      calls = block.body.is_a?(Expressions) ? block.body.expressions : [block.body]
+      saved = {} of MacroId => String
+      types = [String, Bool]
+      types[1] = Int32
+      names = calls.map do |c|
+        c.raise("Bad field") unless c.name =~ /\A[a-z_][a-z0-9_]*\z/
+        type = c.args.first.is_a?(StringLiteral) ? types[0] : types[1]
+        saved[c.name] = type.stringify if type <= parse_type("Int32 | String | Nil").resolve
+        {key: c.name}
+      end
+    %}
+    {% for field in names.reject(&.[:key].== "hidden".id) %}
+      property {{ field[:key] }} : {{ saved[field[:key]].id }}
+    {% end %}
+  end
+end"##;
+    let model = r#"require "./lib"
+class Row
+  include Schema
+  fields do
+    title "first"
+    score 5
+    hidden 3
+  end
+end
+class Single
+  include Schema
+  fields { entry 2 }
+end"#;
+    let mut s = workspace(
+        lib,
+        model,
+        "Row.new.title\nRow.new.score\nRow.new.hidden\nSingle.new.entry",
+    );
+    for (line, col, sig) in [
+        (1, 10, "def title : String"),
+        (2, 10, "def score : Int32"),
+        (4, 13, "def entry : Int32"),
+    ] {
+        let h = query(&mut s, "hover", line, col);
+        assert_eq!(h["contents"]["value"], sig, "{h}");
+        assert_eq!(def(&mut s, line, col)[0]["uri"], MODEL);
+    }
+    assert_eq!(def(&mut s, 3, 10), json!([]));
+}
