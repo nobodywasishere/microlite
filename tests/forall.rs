@@ -5,6 +5,7 @@ const LIB: &str = r#"module Enumerable(T)
   def map_with_index(offset = 0, & : T, Int32 -> U) : Array(U) forall U; end
   def indexed(& : T -> U) : Array(U) forall U; end
   def changed(& : T -> U) : Array(U) forall U; end
+  def different_container(& : T -> U) : Array(U) forall U; end
   def join(separator : String) : String; end
 end
 class Array(T)
@@ -17,6 +18,9 @@ class Array(T)
   end
   def changed(& : Int32 -> _)
     Array.new(size) { |i| yield i }
+  end
+  def different_container(& : T -> _)
+    Other.new(size) { |i| yield @buffer[i] }
   end
   def map(& : T -> U) : Array(U) forall U; end
   def extract(& : T -> U) : U? forall U; end
@@ -182,4 +186,54 @@ fn an_untyped_yielding_override_can_use_a_matching_ancestor_contract() {
     );
     check("samples.indexed { |s| s.reading }", Some("Array(Float64)"));
     check("samples.changed { |s| 1 }", None);
+    check("samples.different_container { |s| 1 }", None);
+    check("samples.indexed { |s| missing }", Some("Array(?)"));
+}
+
+#[test]
+fn inherited_collection_result_selects_the_initializer_and_chained_method() {
+    let mut server = Server::default();
+    let lib = format!(
+        "{LIB}\n{}",
+        r#"class Item
+  def at(other : String); self; end
+  def at(other : Item); self; end
+end
+class Splat < Item; end
+class Group < Item
+  def initialize(name, members : Array, extra = nil); end
+  def self.new(name, member : Item); new(name, [member]); end
+end"#
+    );
+    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":lib}}));
+    let uri = "file:///use.cr";
+    let src = r#"require "./model"
+class Builder < Item
+  def build(samples : Array(String))
+    members = samples.map_with_index do |sample, i|
+      member = Item.new
+      member = Splat.new if i == 0
+      member
+    end
+    Group.new("group", members).at(self)
+  end
+end"#;
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":src}
+    }}));
+    let line = src.lines().nth(8).unwrap();
+    for (method, expected) in [("new", "def initialize"), ("at(", "def at(other : Item)")] {
+        let reply = server.request(json!({"id":1,"method":"textDocument/definition","params":{
+            "textDocument":{"uri":uri},"position":{"line":8,"character":line.find(method).unwrap()}
+        }})).unwrap();
+        let targets = reply["result"].as_array().unwrap();
+        assert_eq!(targets.len(), 1, "{method}: {reply}");
+        let target = &targets[0];
+        assert_eq!(target["uri"], "file:///model.cr");
+        assert_eq!(
+            target["range"]["start"]["line"],
+            lib.lines().position(|s| s.contains(expected)).unwrap(),
+            "{method}: {reply}"
+        );
+    }
 }

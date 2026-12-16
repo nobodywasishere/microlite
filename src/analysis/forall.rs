@@ -22,8 +22,24 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
     let Summary::Named(result) = parent.ty.as_ref()? else {
         return None;
     };
+    // A constructor with a block identifies the container, but the
+    // matching inherited contract can also bind its element type.
+    let compatible = match implementation.ty.as_ref() {
+        None => true,
+        Some(Summary::ClassCall {
+            owner,
+            name,
+            block: true,
+        }) => {
+            name == "new"
+                && result
+                    .split_once('(')
+                    .is_some_and(|(base, _)| base == owner)
+        }
+        _ => false,
+    };
     (implementation.owner != parent.owner
-        && implementation.ty.is_none()
+        && compatible
         && implementation.yields
         && block.kind == ParameterKind::Block
         && expected.kind == ParameterKind::Block
