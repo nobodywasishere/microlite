@@ -102,23 +102,68 @@ impl<'a> Analysis<'a> {
     }
 
     fn resolve_in(&self, owner: &str, name: &str) -> String {
-        if name.starts_with("::") {
-            return name.trim_start_matches("::").to_owned();
-        }
-        let base = name.split(['(', '?']).next().unwrap();
+        self.resolve_path(owner, name, false)
+    }
+
+    fn alias_target(&self, path: &str) -> Option<(&str, &str)> {
+        self.files.iter().find_map(|(_, index)| {
+            index.constants.get(path)?.iter().find_map(|&id| {
+                let d = &index.declarations[id];
+                if d.signature.starts_with("alias ")
+                    && let Some(Summary::Named(target)) = &d.ty
+                    && !target.contains(['|', '?', '(', ' ', '*'])
+                {
+                    Some((d.owner.as_str(), target.as_str()))
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    // A path can traverse an alias at any segment. Keep its last segment
+    // intact for "go to definition" on the alias itself.
+    fn resolve_path(&self, owner: &str, name: &str, namespace: bool) -> String {
+        let mut path = name.to_owned();
         let mut scope = owner;
-        while !scope.is_empty() {
-            let path = qualify(scope, base);
-            if self
-                .files
-                .iter()
-                .any(|(_, idx)| idx.constants.contains_key(&path))
-            {
-                return qualify(scope, name);
+        let mut visited = Vec::new();
+        for _ in 0..16 {
+            if path.starts_with("::") {
+                scope = "";
+                path = path.trim_start_matches("::").to_owned();
             }
-            scope = scope.rsplit_once("::").map_or("", |s| s.0);
+            let base = path.split(['(', '?']).next().unwrap();
+            let first = base.split("::").next().unwrap();
+            while !scope.is_empty() {
+                let head = qualify(scope, first);
+                let full = qualify(scope, base);
+                if self.files.iter().any(|(_, idx)| {
+                    idx.constants.contains_key(&head) || idx.constants.contains_key(&full)
+                }) {
+                    break;
+                }
+                scope = scope.rsplit_once("::").map_or("", |s| s.0);
+            }
+            let qualified = qualify(scope, &path);
+            let base = qualified.split(['(', '?']).next().unwrap();
+            let mut ends = base
+                .match_indices("::")
+                .map(|(i, _)| i)
+                .chain(namespace.then_some(base.len()));
+            let Some((end, owner, target)) = ends.find_map(|end| {
+                let (owner, target) = self.alias_target(&qualified[..end])?;
+                Some((end, owner, target))
+            }) else {
+                return qualified;
+            };
+            if visited.iter().any(|name| name == &qualified[..end]) {
+                return qualified;
+            }
+            visited.push(qualified[..end].to_owned());
+            path = format!("{target}{}", &qualified[end..]);
+            scope = owner;
         }
-        name.to_owned()
+        path
     }
 
     // Tree-sitter can keep the parameters and statements of an unfinished
@@ -934,7 +979,10 @@ impl<'a> Analysis<'a> {
                 if scope.is_empty() {
                     String::new()
                 } else {
-                    context.map_or_else(|| scope.to_string(), |n| self.resolve_type(n, scope))
+                    context.map_or_else(
+                        || scope.to_string(),
+                        |n| self.resolve_path(&self.owner(n), scope, true),
+                    )
                 }
             });
             if namespace.is_none() && !prefix.is_empty() {

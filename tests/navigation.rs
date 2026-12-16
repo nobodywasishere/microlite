@@ -254,3 +254,48 @@ fn hover_at_the_declaration_uses_its_own_value() {
         );
     }
 }
+
+#[test]
+fn qualified_paths_follow_aliases_but_stop_at_the_selected_segment() {
+    let mut server = Server::default();
+    disk(
+        &mut server,
+        USER,
+        "module Engine\n  class Item\n    def render : String\n    end\n  end\nend\nalias Short = Engine\nalias View = Short\n",
+    );
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\ndef run(arg : View::Item)\n  arg.render\nend\n::View::Item.new.render\nView::It\n",
+    );
+    for (line, col, expected) in [
+        (1, 15, 7),
+        (1, 21, 1),
+        (2, 7, 2),
+        (4, 4, 7),
+        (4, 9, 1),
+        (4, 18, 2),
+    ] {
+        let result = at(&mut server, "definition", line, col);
+        assert_eq!(
+            result[0]["range"]["start"]["line"], expected,
+            "{line}:{col} {result}"
+        );
+    }
+    assert_eq!(at(&mut server, "completion", 5, 8)[0]["label"], "Item");
+}
+
+#[test]
+fn namespace_aliases_respect_scope_and_terminate_on_cycles() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        MAIN,
+        "module App\n  class Inner::Item\n  end\n  alias X = Inner\n  X::Item\nend\nalias A = B\nalias B = A\nA::Missing\n",
+    );
+    assert_eq!(
+        at(&mut server, "definition", 4, 6)[0]["range"]["start"]["line"],
+        1
+    );
+    assert_eq!(at(&mut server, "definition", 8, 5), json!([]));
+}
