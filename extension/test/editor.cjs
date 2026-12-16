@@ -42,6 +42,14 @@ exports.run = async function () {
     assert.ok(await vscode.workspace.applyEdit(edits));
   };
 
+  const waitFor = async (read, message) => {
+    for (let i = 0; i < 200; i++) {
+      const result = await read();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail(message + " " + JSON.stringify(vscode.languages.getDiagnostics()));
+  };
   const scratch = vscode.Uri.joinPath(root, "format.cr");
   const formatting = await vscode.workspace.openTextDocument(scratch);
   await edit(scratch, new vscode.Range(0, 0, 0, 0), "def number;42;end");
@@ -120,6 +128,37 @@ exports.run = async function () {
   );
   assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind, h.paddingRight]),
     [[14, "q:", vscode.InlayHintKind.Parameter, true], [20, "limit:", vscode.InlayHintKind.Parameter, true]]);
+
+  // The editor, worker and disk index must agree on the declaration before
+  // applying a refactoring. Keep all edits unsaved, including the undo.
+  const references = await at("Reference", 9);
+  assert.ok(references.some(r => r.uri.toString() === main.toString() && r.range.start.line === 2));
+  assert.ok(references.some(r => r.uri.toString() === user.toString() && r.range.start.line === 1));
+  const rename = newName => run("vscode.executeDocumentRenameProvider", main, new vscode.Position(2, 9), newName);
+  const proposed = await waitFor(async () => {
+    try { return await rename("display_name"); }
+    catch (error) {
+      if (!String(error).includes("complete workspace index")) throw error;
+    }
+  }, "Rename stayed disabled");
+  assert.equal(proposed.size, 2);
+  assert.ok(await vscode.workspace.applyEdit(proposed));
+  assert.equal(doc.lineAt(2).text, "  user.display_name");
+  assert.equal(other.lineAt(1).text, "  def display_name : String");
+  assert.equal((await at("Definition", 10))[0].uri.toString(), user.toString());
+  assert.ok(await vscode.workspace.applyEdit(await rename("name")));
+  assert.equal(doc.lineAt(2).text, "  user.name");
+  assert.deepEqual(await fromDisk(), original);
+
+  const broken = await vscode.workspace.openTextDocument({ language: "crystal", content: "foo(1" });
+  const live = () => vscode.languages.getDiagnostics(broken.uri).filter(d => d.source === "Uvite");
+  const issue = await waitFor(() => live()[0], "No live diagnostics on an unsaved buffer");
+  const fixes = await run("vscode.executeCodeActionProvider", broken.uri, issue.range, "quickfix", 1);
+  const close = fixes.find(fix => fix.edit);
+  assert.ok(close, "Missing closing delimiter fix");
+  assert.ok(await vscode.workspace.applyEdit(close.edit));
+  assert.equal(broken.getText(), "foo(1)");
+  await waitFor(() => live().length === 0, "Live diagnostics survived a correction");
 
   const sample = [
     "def label_for(item)", '  title = "ready"', "  mark(7)", "  title", "end",
@@ -237,14 +276,6 @@ exports.run = async function () {
   assert.equal(vscode.workspace.getConfiguration("uvite", helper).get("checkOnSave"), true);
   const errors = uri => vscode.languages.getDiagnostics(uri).filter(d =>
     d.source === "Crystal" && d.severity === vscode.DiagnosticSeverity.Error);
-  const waitFor = async (read, message) => {
-    for (let i = 0; i < 200; i++) {
-      const result = await read();
-      if (result) return result;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    assert.fail(message + " " + JSON.stringify(vscode.languages.getDiagnostics()));
-  };
   await edit(saved, new vscode.Range(1, 7, 1, 11), "missing_for_check");
   assert.ok(await helper.save());
   const error = await waitFor(() => errors(saved).find(d => d.message.includes("missing_for_check")),
