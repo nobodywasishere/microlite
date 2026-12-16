@@ -83,7 +83,14 @@ fn dynamic_conditions_and_executable_arms_remain_opaque() {
     for condition in [
         "if flag?(name)",
         "if flag?(\"#{name}\")",
-        "if flag?(:feature) || flag?(:other)",
+        "if flag?(:feature) || unknown?",
+        "if flag?(:missing) && flag?(name)",
+        "if flag?(:feature) || flag?(\"#{name}\")",
+        "if (flag?(:feature); flag?(:other))",
+        "if flag?(:feature) == true",
+        "if config.flag?(:feature)",
+        "if flag?(:feature, :other)",
+        "if flag?(:feature) &&",
     ] {
         assert!(
             selected(&conditional(condition), &["feature"]).is_empty(),
@@ -99,4 +106,29 @@ fn dynamic_conditions_and_executable_arms_remain_opaque() {
         let source = format!("{{% if flag?(:feature) %}}\nrequire \"./on\"\n{line}\n{{% end %}}");
         assert!(selected(&source, &["feature"]).is_empty(), "{line}");
     }
+}
+
+#[test]
+fn boolean_flags_use_crystal_precedence_and_parentheses() {
+    for (condition, flags, expected) in [
+        (
+            "if flag?(:a) || flag?(:b) && flag?(:c)",
+            &["a"][..],
+            "on.cr",
+        ),
+        ("if (flag?(:a) || flag?(:b)) && flag?(:c)", &["a"], "off.cr"),
+        ("if flag?(:a) && !flag?(:b)", &["a=enabled"], "on.cr"),
+        ("if flag?(:a) && !flag?(:b)", &["a", "b"], "off.cr"),
+        ("unless !(flag?(:a) || flag?(\"x-y\"))", &["x-y=1"], "on.cr"),
+        ("if !!flag?(:a) || flag?(:c)", &[], "off.cr"),
+        ("if flag?(:darwin) || flag?(:unix)", &[], "off.cr"),
+    ] {
+        assert_eq!(
+            selected(&conditional(condition), flags),
+            [expected],
+            "{condition} {flags:?}"
+        );
+    }
+    let source = conditional(&format!("if {}flag?(:a)", "!".repeat(128)));
+    assert!(selected(&source, &["a"]).is_empty());
 }

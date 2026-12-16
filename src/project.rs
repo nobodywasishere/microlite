@@ -109,26 +109,38 @@ impl Project {
     }
 
     fn branch<'a>(&self, doc: &Document, mut n: Node<'a>) -> Option<Node<'a>> {
+        if n.has_error() {
+            return None;
+        }
         loop {
             if n.kind() == "macro_else" {
                 return n.child_by_field_name("body");
             }
-            let cond = doc.source(n.child_by_field_name("cond")?);
-            if self.condition(cond)? != (n.kind() == "macro_unless") {
+            let cond = n.child_by_field_name("cond")?;
+            if self.condition(doc, cond, 32)? != (n.kind() == "macro_unless") {
                 return n.child_by_field_name("then");
             }
             n = n.child_by_field_name("else")?;
         }
     }
 
-    fn condition(&self, cond: &str) -> Option<bool> {
-        let negated = cond.strip_prefix('!');
-        let arg = negated
-            .unwrap_or(cond)
-            .trim_start()
-            .strip_prefix("flag?(")?
-            .strip_suffix(')')?
-            .trim();
+    // Tree-sitter already groups operators by precedence. Require both operands
+    // to be literal flag expressions, even when the left would short-circuit.
+    fn condition(&self, doc: &Document, node: Node<'_>, depth: u8) -> Option<bool> {
+        let depth = depth.checked_sub(1)?;
+        let child = |i| self.condition(doc, node.named_child(i)?, depth);
+        match (node.kind(), node.named_child_count()) {
+            ("call", _) => self.flag(doc.source(node)),
+            ("expressions", 1) => child(0),
+            ("not", 2) => Some(!child(1)?),
+            ("and", 3) => Some(child(0)? & child(2)?),
+            ("or", 3) => Some(child(0)? | child(2)?),
+            _ => None,
+        }
+    }
+
+    fn flag(&self, call: &str) -> Option<bool> {
+        let arg = call.strip_prefix("flag?(")?.strip_suffix(')')?.trim();
         let flag = if let Some(symbol) = arg.strip_prefix(':') {
             if !symbol
                 .chars()
@@ -152,7 +164,7 @@ impl Project {
             .flags
             .iter()
             .any(|f| f == flag || f.split_once('=').is_some_and(|(key, _)| key == flag));
-        Some(set != negated.is_some())
+        Some(set)
     }
 }
 
