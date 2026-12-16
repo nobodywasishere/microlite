@@ -191,15 +191,18 @@ fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) {
 #[derive(Default)]
 pub(crate) struct Live {
     paths: Vec<String>,
+    flags: Vec<String>,
     indexes: BTreeMap<String, Index>,
 }
 
 impl Live {
-    pub(crate) fn matches(&self, files: &[(&str, &Index)]) -> bool {
-        self.paths
-            .iter()
-            .map(String::as_str)
-            .eq(files.iter().map(|f| f.0))
+    pub(crate) fn matches(&self, files: &[(&str, &Index)], flags: &[String]) -> bool {
+        self.flags == flags
+            && self
+                .paths
+                .iter()
+                .map(String::as_str)
+                .eq(files.iter().map(|f| f.0))
     }
 
     pub(crate) fn get(&self, uri: &str) -> Option<(&str, &Index)> {
@@ -208,16 +211,24 @@ impl Live {
             .map(|(path, index)| (path.as_str(), index))
     }
 
-    pub(crate) fn collect(files: &[(&str, &Index)]) -> Self {
+    pub(crate) fn collect(
+        files: &[(&str, &Index)],
+        flags: &[String],
+        cached: Option<&str>,
+    ) -> Self {
         let mut live = Self {
+            flags: flags.to_vec(),
             paths: files.iter().map(|f| f.0.to_owned()).collect(),
             ..Self::default()
         };
         let mut macros = Macros::default();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
-        for (i, &(_, index)) in files.iter().enumerate() {
+        for (i, &(uri, index)) in files.iter().enumerate() {
             register(&mut macros, i, index, 0);
+            if cached.is_some_and(|root| uri.starts_with(root)) {
+                continue;
+            }
             for site in index.sites.iter().rev() {
                 let queue = if site.finished() {
                     &mut finished
@@ -230,7 +241,7 @@ impl Live {
         let mut parser = crate::parser();
         let mut fuel = 4096;
         let mut bytes = 4 * 1024 * 1024;
-        let flags = files.first().map_or(&[][..], |f| &f.1.macro_flags);
+
         while let Some((i, site, depth)) = pending.pop().or_else(|| finished.pop()) {
             if site
                 .name

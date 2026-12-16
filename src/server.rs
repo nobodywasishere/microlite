@@ -27,6 +27,7 @@ pub struct Server {
     parser: Parser,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
+    sdk: crate::macros::Live,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
@@ -47,6 +48,7 @@ impl Default for Server {
             parser: crate::parser(),
             expansions: expansions::Expansions::default(),
             live: Default::default(),
+            sdk: Default::default(),
             graphs: Mutex::default(),
             projects: vec![],
             sources: BTreeMap::new(),
@@ -81,6 +83,7 @@ impl Server {
                 self.live = Default::default();
                 self.graphs.get_mut().unwrap().clear();
                 self.expansions = expansions::Expansions::default();
+                self.sdk = Default::default();
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
@@ -114,6 +117,14 @@ impl Server {
                 self.references.clear();
                 self.live = Default::default();
                 self.graphs.get_mut().unwrap().clear();
+                if method == "uvite/stdlib"
+                    || self
+                        .stdlib_root
+                        .as_ref()
+                        .is_some_and(|root| uri.starts_with(root))
+                {
+                    self.sdk = Default::default();
+                }
                 if method == "uvite/file"
                     && let Some(project) = Project::find(&self.projects, uri)
                 {
@@ -174,6 +185,17 @@ impl Server {
         ) && self.open.contains_key(uri)
         {
             self.prepare_live(uri);
+        }
+        if matches!(
+            method,
+            "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+        ) && self
+            .stdlib_root
+            .as_ref()
+            .is_some_and(|root| uri.starts_with(root))
+        {
+            self.sdk = Default::default();
+            self.live = Default::default();
         }
         let version = || file["version"].as_i64().ok_or(invalid);
         match method {
@@ -343,17 +365,35 @@ impl Server {
         self.indexed(uri).map(|(_, index)| index)
     }
 
+    fn sdk_files(&self, uri: &str, root: &str) -> Scope<'_> {
+        self.reachable(uri)
+            .into_iter()
+            .filter(|(path, _)| path.starts_with(root))
+            .collect()
+    }
+
     fn prepare_live(&mut self, uri: &str) {
-        if self.live.matches(&self.reachable(uri)) {
+        let flags = Project::find(&self.projects, uri).map_or(&[][..], |p| &p.flags);
+        if self.live.matches(&self.reachable(uri), flags) {
             return;
         }
         self.live = Default::default();
         self.references.clear();
-        self.live = crate::macros::Live::collect(&self.reachable(uri));
+        // SDK declarations depend only on SDK inputs and target flags.
+        // An ordinary keystroke should never re-expand the entire prelude.
+        let sdk = self.stdlib_root.as_deref();
+        if let Some(root) = sdk {
+            if !self.sdk.matches(&self.sdk_files(uri, root), flags) {
+                self.sdk = Default::default();
+                let files = self.sdk_files(uri, root);
+                self.sdk = crate::macros::Live::collect(&files, flags, None);
+            }
+        }
+        self.live = crate::macros::Live::collect(&self.reachable(uri), flags, sdk);
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
-        if let Some(pair) = self.live.get(path) {
+        if let Some(pair) = self.live.get(path).or_else(|| self.sdk.get(path)) {
             return Some(pair);
         }
         if let Some(pair) = self.expanded_index(path) {

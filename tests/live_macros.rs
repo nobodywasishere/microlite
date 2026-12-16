@@ -304,3 +304,61 @@ end"#;
     }
     assert_eq!(def(&mut s, 3, 10), json!([]));
 }
+
+#[test]
+fn cached_sdk_macros_follow_each_targets_flags_and_the_unsaved_sdk() {
+    let mut s = Server::default();
+    request(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[
+            {"uri":"file:///app","uvite":{"flags":["preview"]}},
+            {"uri":"file:///other"}
+        ]}),
+    );
+    let sdk = "file:///sdk/prelude.cr";
+    let source = r#"class Library
+  {% if flag?(:preview) %}
+    def self.preview; end
+  {% else %}
+    def self.release; end
+  {% end %}
+end
+macro describe(name)
+  def self.{{ name.id }}; end
+end"#;
+    request(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":sdk,"text":source}),
+    );
+    let other = "file:///other/main.cr";
+    for uri in [MAIN, other] {
+        open(
+            &mut s,
+            uri,
+            "Library.preview\nLibrary.release\nclass Model\n  describe :first\nend\nModel.first",
+        );
+    }
+    let target = |s: &mut Server, uri: &str, line: u32| {
+        request(
+            s,
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":9}}),
+        )[0]["uri"]
+            .clone()
+    };
+    assert_eq!(target(&mut s, MAIN, 0), sdk);
+    assert_eq!(target(&mut s, MAIN, 5), MAIN);
+    assert_eq!(target(&mut s, other, 0), Value::Null);
+    assert_eq!(target(&mut s, other, 1), sdk);
+    assert_eq!(target(&mut s, MAIN, 1), Value::Null);
+    open(&mut s, sdk, &source.replace("self.preview", "self.changed"));
+    assert_eq!(target(&mut s, MAIN, 0), Value::Null);
+    request(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":sdk}}),
+    );
+    assert_eq!(target(&mut s, MAIN, 0), sdk);
+}
