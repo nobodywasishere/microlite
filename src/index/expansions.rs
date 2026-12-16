@@ -112,6 +112,7 @@ impl Index {
             }
             d.generated = true;
             d.descendants = 0;
+            d.start = anchor.start_byte();
             d.range = doc.span(anchor);
             d.selection = doc.span(anchor);
             if let Some(scope) = &mut d.macro_scope {

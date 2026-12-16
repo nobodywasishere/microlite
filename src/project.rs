@@ -17,7 +17,7 @@ pub struct Project {
     pub libc_target: Option<String>,
     // Only explicit project flags count. The editor's host need not be the
     // compilation target, so platform flags such as unix must be configured.
-    flags: Vec<String>,
+    pub(crate) flags: Vec<String>,
 }
 
 impl Project {
@@ -67,6 +67,14 @@ impl Project {
 
     pub fn find<'a>(projects: &'a [Self], uri: &str) -> Option<&'a Self> {
         projects.iter().find(|p| uri.starts_with(&p.root))
+    }
+
+    pub fn collect_for(projects: &[Self], uri: &str, doc: &Document) -> Index {
+        let mut index = Self::collect(projects, doc);
+        if let Some(project) = Self::find(projects, uri) {
+            index.macro_flags.clone_from(&project.flags);
+        }
+        index
     }
 
     pub fn collect(projects: &[Self], doc: &Document) -> Index {

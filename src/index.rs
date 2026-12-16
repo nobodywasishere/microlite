@@ -14,6 +14,7 @@ use tree_sitter::Node;
 
 #[derive(Default)]
 pub struct Index {
+    pub(crate) macro_flags: Vec<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
     pub(crate) project_requires: BTreeMap<String, Vec<String>>,
@@ -76,6 +77,9 @@ pub struct Parameter {
 }
 
 pub struct Declaration {
+    pub(crate) start: usize,
+    pub(crate) annotations: Option<Box<str>>,
+    pub(crate) value: Option<Box<str>>,
     pub name: String,
     pub owner: String,
     pub kind: u8,
@@ -1161,7 +1165,27 @@ impl Index {
                 BlockInputs::Unknown,
             ),
         };
+        let mut preceding = full;
+        while let Some(annotation) = preceding
+            .prev_named_sibling()
+            .filter(|n| n.kind() == "annotation")
+        {
+            preceding = annotation;
+        }
+        let annotations = (preceding != full && full.start_byte() - preceding.start_byte() <= 8192)
+            .then(|| {
+                doc.text[preceding.start_byte()..full.start_byte()]
+                    .trim()
+                    .into()
+            });
+        let value = node
+            .child_by_field_name("rhs")
+            .filter(|rhs| node.kind() == "const_assign" && rhs.byte_range().len() <= 16384)
+            .map(|rhs| doc.source(rhs).into());
         let declaration = Declaration {
+            start: full.start_byte(),
+            annotations,
+            value,
             superclass: node.child_by_field_name("superclass").map(type_name),
             includes,
             name: name.to_string(),

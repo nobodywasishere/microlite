@@ -54,7 +54,7 @@ impl Server {
             .zip(saved.bytes())
             .take_while(|(a, b)| a == b)
             .count();
-        snapshot.index = Project::collect(&self.projects, doc);
+        snapshot.index = Project::collect_for(&self.projects, uri, doc);
         let empty = HashSet::new();
         for record in &snapshot.records {
             if record.end <= prefix
@@ -130,7 +130,7 @@ impl Server {
             .collect();
         for (uri, entries) in grouped {
             let doc = Document::new(&mut self.parser, self.sources[uri].text.clone(), 0);
-            let mut index = Project::collect(&self.projects, &doc);
+            let mut index = Project::collect_for(&self.projects, uri, &doc);
             let mut records = Vec::new();
             for (line, col, owner, text) in entries {
                 if index.add_expansion(

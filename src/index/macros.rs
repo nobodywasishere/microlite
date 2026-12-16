@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct MacroScope {
+    pub template: Option<Box<str>>,
     pub yields: bool,
     pub generated_type: Option<(&'static str, u8)>,
     pub forward: Option<(String, String)>,
@@ -27,6 +28,10 @@ impl MacroScope {
     pub fn collect(doc: &Document, body: Node) -> Self {
         let mut scope = Self::block_scope(doc, body).unwrap_or_default();
         scope.generated_type = Self::type_header(doc, body);
+        scope.template = body
+            .parent()
+            .filter(|def| !def.has_error() && def.byte_range().len() <= 65536)
+            .map(|def| doc.source(def).into());
         scope
     }
 

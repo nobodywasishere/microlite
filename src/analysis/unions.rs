@@ -3,7 +3,7 @@
 use super::Receiver;
 use std::collections::BTreeSet;
 
-pub(super) fn split(text: &str, sep: char) -> Option<Vec<&str>> {
+pub(crate) fn split(text: &str, sep: char) -> Option<Vec<&str>> {
     let mut depth = 0usize;
     let mut args = vec![];
     let mut start = 0;

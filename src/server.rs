@@ -123,7 +123,7 @@ impl Server {
                             Document::new(&mut self.parser, text.clone(), 0)
                         };
                         self.disk
-                            .insert(uri.into(), Project::collect(&self.projects, &doc));
+                            .insert(uri.into(), Project::collect_for(&self.projects, uri, &doc));
                         if method == "uvite/file" {
                             self.sources.insert(uri.to_owned(), Source::collect(doc));
                         }
@@ -176,7 +176,7 @@ impl Server {
                     uri.to_owned(),
                     OpenFile {
                         tokens: OnceLock::new(),
-                        index: Project::collect(&self.projects, &doc),
+                        index: Project::collect_for(&self.projects, uri, &doc),
                         doc,
                     },
                 );
@@ -199,7 +199,7 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    let next = Project::collect(&self.projects, &f.doc);
+                    let next = Project::collect_for(&self.projects, uri, &f.doc);
                     if next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
                     {
