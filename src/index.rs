@@ -1,4 +1,5 @@
 mod begin;
+mod enums;
 pub(crate) mod macros;
 mod record;
 pub(crate) use record::record_name;
@@ -57,6 +58,7 @@ pub struct Declaration {
     pub private: bool,
     descendants: usize,
     pub(crate) generated: bool,
+    pub(crate) enum_predicate: bool,
     pub signature: String,
     pub documentation: Option<String>,
     pub yields: bool,
@@ -557,6 +559,18 @@ impl Index {
     }
 
     fn declare(&mut self, doc: &Document, node: Node, id: Node, owner: &str, kind: u8) {
+        self.declare_as(doc, node, id, owner, kind, None);
+    }
+
+    fn declare_as(
+        &mut self,
+        doc: &Document,
+        node: Node,
+        id: Node,
+        owner: &str,
+        kind: u8,
+        alias: Option<&str>,
+    ) {
         if id.is_missing() || id.start_byte() == id.end_byte() {
             return;
         }
@@ -608,6 +622,7 @@ impl Index {
         } else {
             (doc.source(id), doc.span(id))
         };
+        let name = alias.unwrap_or(name);
         let type_name = |ty: Node| doc.source(ty).to_owned();
         let includes = body
             .filter(|_| matches!(node.kind(), "class_def" | "struct_def" | "module_def"))
@@ -647,6 +662,7 @@ impl Index {
             private,
             descendants: 0,
             generated: false,
+            enum_predicate: false,
             class_method: class.is_some() || (is_macro && !owner.is_empty()),
             signature: signature.to_string(),
             documentation: docs,
@@ -724,6 +740,9 @@ impl Index {
         }
         if let (Some(owner), Some(body)) = (nested, body) {
             self.visit(doc, body, &owner);
+            if kind == 10 {
+                self.enum_predicates(doc, full, body, id, &owner);
+            }
         }
         self.declarations[pos].descendants = self.declarations.len() - pos - 1;
         // Missing an 'end' can leave the next method inside this body.

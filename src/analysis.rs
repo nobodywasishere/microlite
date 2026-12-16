@@ -50,6 +50,22 @@ fn constant(d: &Declaration) -> bool {
     d.is_type() || matches!(d.kind, 14 | 22)
 }
 
+// A reopened enum can supply its own zero-argument predicate in another
+// file. Suppress the generated one before merging completion documentation.
+fn hide_overridden_predicates(methods: &mut Vec<(&str, &Declaration)>) {
+    if !methods.iter().any(|(_, d)| d.enum_predicate) {
+        return;
+    }
+    let explicit = methods
+        .iter()
+        .filter(|(_, d)| !d.generated && d.parameters.is_empty() && !d.yields)
+        .map(|(_, d)| (d.owner.as_str(), d.name.as_str()))
+        .collect::<std::collections::BTreeSet<_>>();
+    methods.retain(|(_, d)| {
+        !d.enum_predicate || !explicit.contains(&(d.owner.as_str(), d.name.as_str()))
+    });
+}
+
 fn named_key(node: Node) -> bool {
     node.parent().is_some_and(|parent| {
         parent.kind() == "named_expr" && parent.child_by_field_name("name") == Some(node)
@@ -504,6 +520,7 @@ impl<'a> Analysis<'a> {
                 methods.push((uri, d));
             }
         }
+        hide_overridden_predicates(&mut methods);
         if recv.class && name == "new" {
             let instance = Receiver {
                 name: recv.name.clone(),
@@ -602,10 +619,22 @@ impl<'a> Analysis<'a> {
         }
         let value = |name: String| Some(Receiver { name, class: false });
         match node.kind() {
-            "constant" => Some(Receiver {
-                name: self.resolve_type(node, self.doc.source(node)),
-                class: true,
-            }),
+            "constant" => {
+                let name = self.resolve_type(node, self.doc.source(node));
+                // An enum member is a value, even in a qualified expression
+                // like Color::Red.red?. The enum itself remains a class.
+                for (_, index) in &self.files {
+                    if let Some(ids) = index.constants.get(&name)
+                        && let Some(member) = ids
+                            .iter()
+                            .map(|i| &index.declarations[*i])
+                            .find(|d| d.kind == 22)
+                    {
+                        return value(member.owner.clone());
+                    }
+                }
+                Some(Receiver { name, class: true })
+            }
             "generic_instance_type" => {
                 let base = node.named_child(0)?;
                 let mut target = self.receiver(base, depth + 1)?;
@@ -1012,7 +1041,9 @@ impl<'a> Analysis<'a> {
                 return json!([]);
             };
             if let Some(recv) = self.receiver(obj, 0) {
-                for (_, d) in self.methods(&recv) {
+                let mut methods = self.methods(&recv).collect();
+                hide_overridden_predicates(&mut methods);
+                for (_, d) in methods {
                     if d.name != "initialize" && (!d.private || obj.kind() == "self") {
                         add(&d.name, 2, &d.signature, d.documentation.as_deref());
                     }

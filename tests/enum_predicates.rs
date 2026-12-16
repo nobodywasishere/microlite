@@ -1,0 +1,178 @@
+use serde_json::{Value, json};
+use uvite::{Server, document::Document, index::Index, parser};
+
+const URI: &str = "file:///app/model.cr";
+
+fn query(model: &str, source: &str, method: &str) -> Value {
+    let mut server = Server::default();
+    let uri = "file:///app/main.cr";
+    let (left, right) = source.split_once('¦').unwrap();
+    let text = format!("require \"./model\"\n{left}{right}");
+    let position = json!({"line":1 + left.matches('\n').count(),
+        "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
+    server.request(json!({"method":"uvite/file","params":{"uri":URI,"text":model}}));
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":text}
+    }}));
+    let response = server
+        .request(json!({"id":1,"method":format!("textDocument/{method}"),
+        "params":{"textDocument":{"uri":uri},"position":position}}))
+        .unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    response["result"].clone()
+}
+
+fn target(model: &str, source: &str, line: usize, col: usize, len: usize) {
+    assert_eq!(
+        query(model, source, "definition"),
+        json!([{"uri":URI,"range":{
+            "start":{"line":line,"character":col}, "end":{"line":line,"character":col+len}
+        }}]),
+        "{source}"
+    );
+}
+
+#[test]
+fn typed_property_predicates_navigate_and_return_bool() {
+    let model = "module Prefs
+  enum Unit
+    Automatic = 0
+    Imperial  = 2
+  end
+  class Context
+    getter unit : Unit
+  end
+end";
+    let check = "def view(ctx : Prefs::Context)\n  ctx.unit.imp¦erial?\nend";
+    target(model, check, 3, 4, 8);
+    assert_eq!(
+        query(model, check, "hover")["contents"]["value"],
+        "def imperial? : Bool"
+    );
+    let usage = "def view(ctx : Prefs::Context)\n  ok = ctx.unit.imperial?\n  o¦k\nend";
+    assert_eq!(
+        query(model, usage, "hover")["contents"]["value"],
+        "ok : Bool"
+    );
+    let items = query(model, check, "completion");
+    assert_eq!(items[0]["label"], "imperial?");
+    assert_eq!(items[0]["textEdit"]["newText"], "imperial?");
+    assert_eq!(items[0]["detail"], "def imperial? : Bool");
+}
+
+#[test]
+fn predicate_spellings_follow_crystal_underscore() {
+    let model = "enum Status\n  HTTPStatus\n  HTTP_CLIENT\n  XML2Parser\n  I2C\n  HOUR_24\n  CaféCrème\nend";
+    let items = query(model, "def test(s : Status)\n s.¦\nend", "completion");
+    let names = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    for name in [
+        "http_status?",
+        "http_client?",
+        "xml2_parser?",
+        "i2_c?",
+        "hour_24?",
+        "café_crème?",
+    ] {
+        assert!(names.contains(&name), "{name}: {items}");
+    }
+    target(model, "def test(s : Status)\n s.café_¦crème?\nend", 6, 2, 9);
+    assert_eq!(
+        query(model, "Status.http¦_status?", "definition"),
+        json!([])
+    );
+}
+
+#[test]
+fn collisions_use_the_last_member_but_explicit_instance_methods_override() {
+    let model = "enum Status
+  HTTP_STATUS
+  HTTPStatus
+  Good
+  Bad
+  Slow
+  def good? : String; \"yes\"; end
+  def self.bad? : String; \"yes\"; end
+  def slow?(limit : Int32) : Bool; true; end
+end";
+    target(model, "def run(s : Status); s.http_¦status?; end", 2, 2, 10);
+    target(model, "def run(s : Status); s.go¦od?; end", 6, 6, 5);
+    target(model, "def run(s : Status); s.ba¦d?; end", 4, 2, 3);
+    target(model, "def run(s : Status); s.sl¦ow?; end", 5, 2, 4);
+    target(model, "def run(s : Status); s.sl¦ow?(3); end", 8, 6, 5);
+    let items = query(model, "def run(s : Status); s.go¦; end", "completion");
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["detail"], "def good? : String");
+}
+
+#[test]
+fn flags_generate_none_but_only_literal_members_have_other_predicates() {
+    let model = "@[::Flags]\n@[Other]\nprivate enum Mode : UInt8\n  ReadOnly\n  Write\nend";
+    target(model, "def use(m : Mode); m.no¦ne?; end", 2, 13, 4);
+    target(model, "def use(m : Mode); m.read_¦only?; end", 3, 2, 8);
+    assert_eq!(
+        query(model, "def use(m : Mode); m.al¦l?; end", "definition"),
+        json!([])
+    );
+    for usage in ["Mode::No¦ne", "Mode::Al¦l"] {
+        target(model, usage, 2, 13, 4);
+    }
+    let explicit = "@[Flags]\nenum Mode\n  None = 0\n  Read\nend";
+    target(explicit, "def use(m : Mode); m.no¦ne?; end", 2, 2, 4);
+    let ordinary = "@[Custom::Flags]\nenum Mode\n  Read\nend";
+    assert_eq!(
+        query(ordinary, "def use(m : Mode); m.no¦ne?; end", "definition"),
+        json!([])
+    );
+}
+
+#[test]
+fn generated_methods_and_constants_are_hidden_from_the_outline() {
+    let model = "@[Flags]\nenum Mode\n  Read = 1\n  Write\n  def helper; end\nend";
+    let doc = Document::new(&mut parser(), model.into(), 1);
+    let symbols = Index::collect(&doc).symbols();
+    let names = symbols[0]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Read", "Write", "helper"]);
+}
+
+#[test]
+fn member_constants_are_values_even_in_qualified_expressions() {
+    let model = "@[Flags]\nenum IO::Mode\n  Read\n  Write\nend";
+    target(model, "IO::Mode::Read.wr¦ite?", 3, 2, 5);
+    target(model, "IO::Mode::All.re¦ad?", 2, 2, 4);
+    target(model, "mode = IO::Mode::None\nmode.no¦ne?", 1, 5, 8);
+    assert_eq!(
+        query(model, "IO::Mode::Read.w¦", "completion")[0]["label"],
+        "write?"
+    );
+    assert_eq!(query(model, "IO::Mode.w¦", "completion"), json!([]));
+}
+
+#[test]
+fn a_reopened_enum_can_override_an_implicit_predicate_from_another_file() {
+    let model = "enum Status\n  # Member docs\n  Good\nend";
+    let source = "enum Status\n  def good? : String; \"yes\"; end\nend\nStatus::Good.go¦od?";
+    assert_eq!(
+        query(model, source, "definition"),
+        json!([{
+            "uri":"file:///app/main.cr","range":{"start":{"line":2,"character":6},"end":{"line":2,"character":11}}
+        }])
+    );
+    assert_eq!(
+        query(model, source, "hover")["contents"]["value"],
+        "def good? : String"
+    );
+    assert_eq!(
+        query(model, source, "completion")[0]["detail"],
+        "def good? : String"
+    );
+}

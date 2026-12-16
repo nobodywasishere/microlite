@@ -1,0 +1,98 @@
+//! Crystal emits a zero-argument predicate for each literal enum member.
+//! The generated method points at that member, even for assigned values.
+use super::{Document, Index, Node, Summary};
+use std::collections::BTreeMap;
+
+// Match String#underscore, including HTTPStatus, HTTP_CLIENT and I2C.
+fn predicate(member: &str) -> String {
+    let mut chars = member.chars().peekable();
+    let mut prev = '_';
+    let mut name = String::with_capacity(member.len() + 1);
+    while let Some(c) = chars.next() {
+        if c.is_uppercase()
+            && (prev.is_lowercase()
+                || prev.is_numeric()
+                || (prev.is_uppercase() && chars.peek().is_some_and(|c| c.is_lowercase())))
+        {
+            name.push('_');
+        }
+        name.extend(c.to_lowercase());
+        prev = c;
+    }
+    name.push('?');
+    name
+}
+
+fn flags(doc: &Document, node: Node) -> bool {
+    std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling())
+        .take_while(|n| matches!(n.kind(), "annotation" | "comment"))
+        .any(|n| {
+            n.kind() == "annotation"
+                && n.named_child(0)
+                    .is_some_and(|name| matches!(doc.source(name), "Flags" | "::Flags"))
+        })
+}
+
+impl Index {
+    pub(super) fn enum_predicates(
+        &mut self,
+        doc: &Document,
+        node: Node,
+        body: Node,
+        id: Node,
+        owner: &str,
+    ) {
+        let mut predicates = BTreeMap::new();
+        for member in body.named_children(&mut body.walk()) {
+            let name = match member.kind() {
+                "constant" => member,
+                "const_assign" => match member.child_by_field_name("lhs") {
+                    Some(lhs) => lhs,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if !name.has_error() {
+                // If spellings collide, the last matching member wins.
+                predicates.insert(predicate(doc.source(name)), name);
+            }
+        }
+        if predicates.is_empty() {
+            return;
+        }
+        let previous_doc = self.last_doc;
+        if flags(doc, node) {
+            // Implicit None and All map to the enum. Only None gets a
+            // predicate; explicitly written members use their own locations.
+            for name in ["None", "All"] {
+                if self.constants.contains_key(&super::qualify(owner, name)) {
+                    continue;
+                }
+                self.declare_as(doc, id, id, owner, 22, Some(name));
+                let d = self.declarations.last_mut().unwrap();
+                d.generated = true;
+                d.signature = name.into();
+                if name == "None" {
+                    predicates.insert("none?".into(), id);
+                }
+            }
+        }
+        if let Some(methods) = self.methods.get(owner) {
+            for &i in methods {
+                let d = &self.declarations[i];
+                if d.kind == 6 && !d.class_method && d.parameters.is_empty() && !d.yields {
+                    predicates.remove(&d.name);
+                }
+            }
+        }
+        for (name, member) in predicates {
+            self.declare_as(doc, member, member, owner, 6, Some(&name));
+            let d = self.declarations.last_mut().unwrap();
+            d.generated = true;
+            d.enum_predicate = true;
+            d.signature = format!("def {name} : Bool");
+            d.ty = Some(Summary::Named("Bool".into()));
+        }
+        self.last_doc = previous_doc;
+    }
+}
