@@ -8,6 +8,7 @@ mod hint_params;
 mod hints;
 mod macros;
 mod method_returns;
+mod missing;
 pub(crate) mod numbers;
 mod owners;
 mod references;
@@ -887,6 +888,9 @@ impl<'a> Analysis<'a> {
             depth,
             &mut dispatch,
         );
+        if matches.is_empty() && !target.class {
+            return self.missing_result(node, target, name, external, depth);
+        }
         let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
         let target = scope.as_ref().unwrap_or(target);
         if dispatch.distributed {
@@ -1111,7 +1115,7 @@ impl<'a> Analysis<'a> {
             return Value::Array(sites);
         }
         Value::Array(
-            self.narrow_overloads(node, self.targets(node, byte), 0)
+            self.navigation_targets(node, byte)
                 .into_iter()
                 .map(|(uri, d)| json!({"uri":uri,"range":d.selection.json()}))
                 .collect(),
@@ -1139,7 +1143,7 @@ impl<'a> Analysis<'a> {
                 if recv.class { ".class" } else { "" }
             )
         } else {
-            let targets = self.narrow_overloads(node, self.targets(node, byte), 0);
+            let targets = self.navigation_targets(node, byte);
             docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
             targets
                 .iter()

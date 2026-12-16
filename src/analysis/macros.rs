@@ -164,15 +164,11 @@ impl<'a> Analysis<'a> {
         depth: u8,
     ) -> Option<Receiver> {
         let depth = depth.max(self.hint_depth.get());
-        if depth >= 24 || node.has_error() {
+        if node.has_error() {
             return None;
         }
-        // Nested expansions share a work limit, including sibling calls.
-        let budget = std::cell::Cell::new(8u8);
-        let parent = self.expansion.as_ref();
-        let remaining = parent.map_or(&budget, |frame| frame.remaining);
-        remaining.set(remaining.get().checked_sub(1)?);
-        let before = parent.map_or(node.start_byte(), |frame| frame.before);
+        self.charge_expansion(depth)?;
+        let before = self.expansion_site(node);
         let caller = self.implicit(node);
         let owner = method
             .filter(|_| node.child_by_field_name("receiver").is_some())
@@ -198,15 +194,51 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let fragment = crate::document::Document::new(&mut crate::parser(), source, 0);
+        let lookup = |name: &str| self.captured_at(node, name, depth);
+        self.analyze_fragment(node, &fragment, caller, &lookup, depth)
+    }
+
+    // Nested expansions share a limit, including failed and sibling calls.
+    pub(super) fn charge_expansion(&self, depth: u8) -> Option<()> {
+        if depth.max(self.hint_depth.get()) >= 24 {
+            return None;
+        }
+        if let Some(frame) = &self.expansion {
+            frame.remaining.set(frame.remaining.get().checked_sub(1)?);
+        }
+        Some(())
+    }
+
+    pub(super) fn expansion_site(&self, node: Node) -> usize {
+        self.expansion
+            .as_ref()
+            .map_or(node.start_byte(), |frame| frame.before)
+    }
+
+    pub(super) fn analyze_fragment(
+        &self,
+        node: Node,
+        fragment: &crate::document::Document,
+        owner: Receiver,
+        lookup: &dyn Fn(&str) -> Option<Option<Receiver>>,
+        depth: u8,
+    ) -> Option<Receiver> {
+        let depth = depth.max(self.hint_depth.get());
+        // The first of eight calls produced this fragment.
+        let budget = std::cell::Cell::new(7u8);
+        let remaining = self
+            .expansion
+            .as_ref()
+            .map_or(&budget, |frame| frame.remaining);
+        let before = self.expansion_site(node);
         let root = fragment.tree.root_node();
         if root.has_error() || !fragment.recovered_dots.is_empty() {
             return None;
         }
-        let lookup = |name: &str| self.captured_at(node, name, depth);
-        let mut generated = Analysis::new(self.uri, &fragment, self.files.clone(), self.target);
+        let mut generated = Analysis::new(self.uri, fragment, self.files.clone(), self.target);
         generated.expansion = Some(Expansion {
-            owner: caller,
-            lookup: &lookup,
+            owner,
+            lookup,
             before,
             remaining,
         });

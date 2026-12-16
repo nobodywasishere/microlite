@@ -14,6 +14,7 @@ use tree_sitter::Node;
 
 #[derive(Default, Clone)]
 pub struct Index {
+    pub(crate) has_method_missing: bool,
     pub(crate) sites: Vec<crate::macros::Site>,
     site_bytes: usize,
     pub declarations: Vec<Declaration>,
@@ -1043,6 +1044,8 @@ impl Index {
     }
 
     fn push(&mut self, declaration: Declaration) {
+        self.has_method_missing |=
+            declaration.name == "method_missing" && declaration.macro_scope.is_some();
         let pos = self.declarations.len();
         if declaration.is_type() || matches!(declaration.kind, 14 | 22) {
             self.constants
