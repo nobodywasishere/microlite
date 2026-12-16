@@ -343,9 +343,6 @@ impl<'a> Analysis<'a> {
                 types.push(next(body)?);
                 value(format!("Proc({})", types.join(", ")))
             }
-            "uninitialized_var" => {
-                value(self.resolve_type(expr, self.doc.source(expr.named_child(0)?)))
-            }
             "not" => value("Bool".into()),
             "call" => {
                 let method = self.doc.source(expr.child_by_field_name("method")?);

@@ -590,6 +590,25 @@ impl<'a> Analysis<'a> {
                 class: true,
             }),
             "self" => Some(self.implicit(node)),
+            "pointerof" => {
+                let var = node.named_child(0)?;
+                if !matches!(
+                    var.kind(),
+                    "identifier" | "instance_var" | "class_var" | "constant"
+                ) || (var.kind() == "identifier" && self.local(var).is_none())
+                {
+                    return None;
+                }
+                let inner = match self.hint_type(var) {
+                    Some(ty) if ty.class => return None,
+                    Some(ty) => ty.name,
+                    None => "?".into(),
+                };
+                value(format!("Pointer({inner})"))
+            }
+            "uninitialized_var" => {
+                value(self.resolve_type(node, self.doc.source(node.named_child(0)?)))
+            }
             "expressions"
                 if self.doc.source(node).starts_with('(') && node.named_child_count() == 1 =>
             {
@@ -1093,7 +1112,7 @@ impl<'a> Analysis<'a> {
                                 | "float"
                                 | "array" | "tuple" | "hash" | "named_tuple" | "regex"
                                 | "index_call"
-                                | "generic_instance_type"
+                                | "generic_instance_type" | "pointerof"
                                 | "true" | "false" | "char" | "symbol" | "nil"
                                 | "expressions" if n.kind() != "expressions" || self.doc.source(*n).starts_with('(')
                         )

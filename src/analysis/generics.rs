@@ -89,6 +89,17 @@ impl Analysis<'_> {
                 return result.name();
             }
         }
+        // Postfix types bind tighter than a union. Peel one suffix at a
+        // time so T*[N] and T[N]* retain their distinct element types.
+        if let Some(inner) = ty.strip_suffix('*') {
+            let inner = self.substitute(concrete, scope, inner, depth + 1)?;
+            return Some(format!("Pointer({inner})"));
+        }
+        if let Some((inner, size)) = ty.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
+            let inner = self.substitute(concrete, scope, inner, depth + 1)?;
+            let size = self.substitute(concrete, scope, size, depth + 1)?;
+            return Some(format!("StaticArray({inner}, {size})"));
+        }
         if let Some(members) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             let parts = types(members)?
                 .into_iter()
@@ -126,7 +137,7 @@ impl Analysis<'_> {
         self.aliases.borrow_mut().insert(path.clone(), None);
         if let Some((owner, target)) = self.alias_target(&path)
             && let Some(expanded) = self.substitute(None, owner, target, depth + 1)
-            && expanded.contains(['|', '?'])
+            && (expanded.contains(['|', '?']) || target.contains(['*', '[']))
         {
             self.aliases
                 .borrow_mut()
@@ -138,7 +149,7 @@ impl Analysis<'_> {
 
     pub(super) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
         if owner.is_empty()
-            || (!ty.contains(['(', '{', '|'])
+            || (!ty.contains(['(', '{', '|', '*', '['])
                 && !ty.starts_with("self")
                 && self
                     .type_parameter(owner, ty.trim_end_matches('?'))
@@ -246,7 +257,7 @@ impl<'a> Analysis<'a> {
     ) -> u8 {
         // Use the cached receiver only when a restriction needs substitution.
         if !owner.is_empty()
-            && (wanted.contains(['(', '|', '?'])
+            && (wanted.contains(['(', '|', '?', '*', '['])
                 || wanted == "self"
                 || self.type_parameter(owner, wanted).is_some())
             && let Some(node) = method
