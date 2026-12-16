@@ -97,8 +97,11 @@ impl<'a> Analysis<'a> {
 
     fn owner(&self, node: Node) -> String {
         let mut names: Vec<_> = ancestors(node)
-            .filter(|n| is_namespace(n.kind()))
-            .filter_map(|n| n.child_by_field_name("name"))
+            .filter_map(|n| match n.kind() {
+                "block" => crate::index::record_name(self.doc, n.parent()?),
+                kind if is_namespace(kind) => n.child_by_field_name("name"),
+                _ => None,
+            })
             .map(|n| self.doc.source(n).split('(').next().unwrap())
             .collect();
         if names.is_empty()

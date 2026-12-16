@@ -1,0 +1,94 @@
+//! Static expansion of the standard record macro. Keep every selection on
+//! its actual identifier and leave computed names and splats opaque.
+use super::{
+    Document, Index, Node, Parameter, ParameterKind, Summary, declared_type, includes, literal_type,
+};
+
+fn field_name(field: Node) -> Option<Node> {
+    let id = match field.kind() {
+        "identifier" => field,
+        "assign" => field.child_by_field_name("lhs")?,
+        "type_declaration" => field.child_by_field_name("var")?,
+        _ => return None,
+    };
+    (id.kind() == "identifier" && !id.is_missing()).then_some(id)
+}
+
+pub(crate) fn record_name<'a>(doc: &Document, call: Node<'a>) -> Option<Node<'a>> {
+    if call.kind() != "call"
+        || call.child_by_field_name("receiver").is_some()
+        || doc.source(call.child_by_field_name("method")?) != "record"
+        // During an edit the dangling ':' or '=' may be a sibling.
+        || call.next_named_sibling().is_some_and(|n| {
+            n.is_error() && n.start_position().row == call.end_position().row
+        })
+        || call
+            .child_by_field_name("block")
+            .is_some_and(|b| b.child_by_field_name("params").is_some())
+    {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let mut fields = args.named_children(&mut cursor).filter(|n| !n.is_extra());
+    let name = fields.next()?;
+    (!args.has_error() && name.kind() == "constant" && fields.all(|f| field_name(f).is_some()))
+        .then_some(name)
+}
+
+impl Index {
+    pub(super) fn record(&mut self, doc: &Document, call: Node, name: Node, owner: &str) {
+        let pos = self.declarations.len();
+        self.declare(doc, call, name, owner, 23);
+        let record = &mut self.declarations[pos];
+        record.signature = format!("struct {}", record.name);
+        let scope = record.qualified();
+
+        let args = call.child_by_field_name("arguments").unwrap();
+        let mut params = vec![];
+        for arg in args
+            .named_children(&mut args.walk())
+            .filter(|n| !n.is_extra())
+            .skip(1)
+        {
+            let id = field_name(arg).unwrap(); // validated by record_name
+            let key = doc.source(id);
+            let restriction = declared_type(doc, arg);
+            let ty = restriction.or_else(|| literal_type(doc, arg.child_by_field_name("rhs")?));
+            let suffix = ty.map_or(String::new(), |ty| format!(" : {ty}"));
+            for (kind, prefix) in [(6, "def "), (8, "@")] {
+                self.declare(doc, arg, id, &scope, kind);
+                let d = self.declarations.last_mut().unwrap();
+                d.generated = true;
+                if kind == 8 {
+                    d.name = format!("@{key}");
+                }
+                d.signature = format!("{prefix}{key}{suffix}");
+                d.ty = ty.map(|ty| Summary::Named(ty.into()));
+            }
+            params.push(Parameter {
+                name: key.into(),
+                label: format!("@{}", doc.source(arg)),
+                ty: restriction.map(str::to_owned),
+                kind: ParameterKind::Positional,
+                required: arg.kind() != "assign" && arg.child_by_field_name("value").is_none(),
+            });
+        }
+        self.declare(doc, name, name, &scope, 6);
+        let init = self.declarations.last_mut().unwrap();
+        init.generated = true;
+        init.name = "initialize".into();
+        let labels = params.iter().map(|p| p.label.as_str()).collect::<Vec<_>>();
+        init.signature = format!("def initialize({})", labels.join(", "));
+        init.parameters = params;
+
+        if let Some(body) = call
+            .child_by_field_name("block")
+            .and_then(|b| b.child_by_field_name("body"))
+        {
+            self.declarations[pos].includes = includes(doc, body);
+            self.visit(doc, body, &scope);
+        }
+        self.declarations[pos].descendants = self.declarations.len() - pos - 1;
+    }
+}

@@ -1,5 +1,7 @@
 mod begin;
 pub(crate) mod macros;
+mod record;
+pub(crate) use record::record_name;
 pub mod returns;
 use crate::document::{Document, Span};
 use serde_json::{Value, json};
@@ -131,6 +133,15 @@ fn documentation(doc: &Document, mut node: Node) -> Option<String> {
     comments.reverse();
     let text = comments.join("\n");
     (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
+}
+
+fn includes(doc: &Document, body: Node) -> Vec<String> {
+    body.named_children(&mut body.walk())
+        .filter(|n| n.kind() == "include")
+        .filter_map(|n| n.named_child(0))
+        .filter(|n| matches!(n.kind(), "constant" | "generic_instance_type"))
+        .map(|ty| doc.source(ty).to_owned())
+        .collect()
 }
 
 fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
@@ -372,6 +383,10 @@ impl Index {
                 return;
             }
             "call" => {
+                if let Some(name) = record_name(doc, node) {
+                    self.record(doc, node, name, owner);
+                    return;
+                }
                 self.accessors(doc, node, owner);
                 self.generated_type(doc, node, owner);
                 return;
@@ -594,21 +609,10 @@ impl Index {
             (doc.source(id), doc.span(id))
         };
         let type_name = |ty: Node| doc.source(ty).to_owned();
-        let mut includes = Vec::new();
-        if matches!(node.kind(), "class_def" | "struct_def" | "module_def")
-            && let Some(body) = body
-        {
-            for include in body
-                .named_children(&mut body.walk())
-                .filter(|n| n.kind() == "include")
-            {
-                if let Some(ty) = include.named_child(0)
-                    && matches!(ty.kind(), "constant" | "generic_instance_type")
-                {
-                    includes.push(type_name(ty));
-                }
-            }
-        }
+        let includes = body
+            .filter(|_| matches!(node.kind(), "class_def" | "struct_def" | "module_def"))
+            .map(|body| includes(doc, body))
+            .unwrap_or_default();
         // Crystal's :ditto: copies the preceding documentation, optionally
         // appending a paragraph. A copied comment does not replace the original.
         let mut docs = documentation(doc, full);
