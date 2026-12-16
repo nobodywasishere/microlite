@@ -202,7 +202,11 @@ fn range_arguments_select_overloads_and_retain_both_endpoint_types() {
         for value in [arg, "take_it"] {
             let source = format!("ta¦ke({value}, :title)");
             let targets = query("definition", &call, &source);
-            assert_eq!(targets.as_array().unwrap().len(), 1, "{value} / {arg}: {targets}");
+            assert_eq!(
+                targets.as_array().unwrap().len(),
+                1,
+                "{value} / {arg}: {targets}"
+            );
             assert_eq!(
                 targets[0]["range"]["start"]["line"],
                 LIB.lines()
@@ -211,7 +215,9 @@ fn range_arguments_select_overloads_and_retain_both_endpoint_types() {
             );
         }
     }
+    // Missing bounds and unknown bounds have different meanings in Crystal.
     for (expr, ty) in [
+        ("(..)", "Range(Nil, Nil)"),
         ("1...3_i64", "Range(Int32, Int64)"),
         ("window", "Range(Int32, Int64)"),
         ("(1..)", "Range(Int32, Nil)"),
