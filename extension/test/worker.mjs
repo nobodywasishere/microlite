@@ -99,3 +99,91 @@ end`;
   assert.deepEqual(await targets(3), invocation);
   assert.deepEqual(await targets(4), invocation);
 });
+
+test("the SDK forwards a missing call through a generated method after edits", { timeout: 10000 }, async t => {
+  const { query, notify } = await workspace(t);
+  const sdk = new URL("../stdlib/", import.meta.url);
+  const object = new URL("object.cr", sdk);
+  notify("uvite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
+  const uri = "file:///workspace/reader.cr";
+  const source = `require "object"
+class Row
+  def title : String; "title"; end
+end
+class Reader
+  macro method_added(method)
+    def load_{{method.name}}(key : Int32) : Row
+      {{method.name}}(key)
+    end
+  end
+  def record(key : Int32) : Row; Row.new; end
+end
+class Proxy
+  def initialize(@reader : Reader); end
+  forward_missing_to @reader
+end
+def preview(proxy : Proxy)
+  proxy.load_record(1).title
+end`;
+  const lines = source.split("\n");
+  const line = lines.findIndex(l => l.includes("proxy.load_record"));
+  const definition = name => query("textDocument/definition", {
+    textDocument: { uri }, position: { line, character: lines[line].indexOf(name) + 2 }
+  });
+  notify("textDocument/didOpen", { textDocument: { uri, version: 1, text: source } });
+  const hook = await definition("load_record");
+  assert.equal(hook.length, 1);
+  assert.equal(lines[hook[0].range.start.line].trim(), "forward_missing_to @reader");
+  const target = await definition("title");
+  assert.equal(target.length, 1);
+  assert.equal(target[0].uri, uri);
+  assert.equal(lines[target[0].range.start.line].trim(), 'def title : String; "title"; end');
+
+  notify("textDocument/didChange", {
+    textDocument: { uri, version: 2 },
+    contentChanges: [{ text: source.replace("def record(", "def page(") }]
+  });
+  assert.deepEqual(await definition("title"), []);
+  notify("textDocument/didChange", {
+    textDocument: { uri, version: 3 },
+    contentChanges: [{ text: source }]
+  });
+  assert.deepEqual(await definition("title"), target);
+});
+
+test("Crystal's delegate preserves the receiver type through a splat and block", async t => {
+  const { query, notify } = await workspace(t);
+  const sdk = new URL("../stdlib/", import.meta.url);
+  const object = new URL("object.cr", sdk);
+  notify("uvite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
+  const uri = "file:///workspace/books.cr";
+  const text = `require "object"
+class Book
+  def title : String; "title"; end
+end
+class Reader(T)
+  def fetch(id : Int32) : T; raise "missing"; end
+  def fetch(id : String) : Bool; false; end
+  def fetch(id : Int32, & : T -> R) : R forall R; yield fetch(id); end
+end
+class Shelf
+  def initialize(@reader : Reader(Book)); end
+  delegate fetch, to: @reader
+end
+def preview(shelf : Shelf)
+  book = shelf.fetch(1)
+  found = shelf.fetch("id")
+  text = shelf.fetch(1) { |item| item.title }
+  title = shelf.fetch(1, &.title)
+  {book, found, text, title}
+end`;
+  notify("textDocument/didOpen", { textDocument: { uri, version: 1, text } });
+  const lines = text.split("\n");
+  const line = lines.findIndex(l => l.includes("{book,"));
+  for (const [name, type] of [["book", "Book"], ["found", "Bool"], ["text", "String"], ["title", "String"]]) {
+    const hover = await query("textDocument/hover", {
+      textDocument: { uri }, position: { line, character: lines[line].indexOf(name) + 1 }
+    });
+    assert.equal(hover?.contents.value, name + " : " + type);
+  }
+});
