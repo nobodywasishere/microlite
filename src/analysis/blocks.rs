@@ -1,31 +1,32 @@
-use super::{Analysis, Declaration, Receiver};
+use super::{Analysis, Declaration, Receiver, unions};
 use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
 // The index keeps restriction text, including commas inside generics and tuples.
 pub(super) fn types(text: &str) -> Option<Vec<&str>> {
-    let mut depth = 0usize;
-    let mut args = vec![];
-    let mut start = 0;
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' | '{' | '[' => depth += 1,
-            ')' | '}' | ']' => depth = depth.checked_sub(1)?,
-            ',' if depth == 0 => {
-                args.push(text[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    if start < text.len() {
-        args.push(text[start..].trim());
-    }
-    (depth == 0).then_some(args)
+    unions::split(text, ',')
 }
 
-pub(super) fn input(restriction: &str, count: usize, pos: usize) -> Option<&str> {
-    let mut inputs = if let Some(proc) = restriction.strip_prefix("Proc(") {
+// Destructure after substitution: a single yielded T may itself be a
+// tuple or a union of tuples. Each surviving slot keeps all of its types.
+pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
+    let mut result = unions::Results::default();
+    for tuple in unions::members(name) {
+        let fields = tuple
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .or_else(|| tuple.strip_prefix("Tuple(")?.strip_suffix(')'))?;
+        let fields = types(fields)?;
+        if fields.len() != count || fields.iter().any(|s| s.contains(": ")) {
+            return None;
+        }
+        result.add(fields.get(pos)?, false)?;
+    }
+    Some(result.finish()?.name)
+}
+
+pub(super) fn inputs(restriction: &str) -> Option<Vec<&str>> {
+    let inputs = if let Some(proc) = restriction.strip_prefix("Proc(") {
         let mut args = types(proc.strip_suffix(')')?)?;
         args.pop()?; // Return type
         args
@@ -37,16 +38,7 @@ pub(super) fn input(restriction: &str, count: usize, pos: usize) -> Option<&str>
                 .unwrap_or(args),
         )?
     };
-    // Hash#each yields one tuple, which a two-parameter block unpacks.
-    if count > 1
-        && let [one] = inputs.as_slice()
-    {
-        inputs = types(one.strip_prefix('{')?.strip_suffix('}')?)?;
-    }
-    inputs
-        .get(pos)
-        .copied()
-        .filter(|ty| !ty.is_empty() && *ty != "_")
+    Some(inputs)
 }
 
 impl<'a> Analysis<'a> {
@@ -92,8 +84,22 @@ impl<'a> Analysis<'a> {
 
     fn block_input(&self, call: Node<'a>, count: usize, pos: usize, depth: u8) -> Option<String> {
         let (recv, name, external) = self.dispatch(call, depth)?;
-        let mut candidates =
-            self.narrow_overloads(call, self.lookup(&recv, &name, external), depth);
+        recv.distribute(|recv| {
+            let methods = self.narrow_overloads(call, self.lookup(recv, &name, external), depth);
+            self.block_input_for(call, recv, methods, count, pos, depth)
+        })
+        .map(|ty| ty.name)
+    }
+
+    fn block_input_for(
+        &self,
+        call: Node<'a>,
+        recv: &Receiver,
+        mut candidates: Vec<(&str, &Declaration)>,
+        count: usize,
+        pos: usize,
+        depth: u8,
+    ) -> Option<Receiver> {
         // An abstract requirement on an included module (e.g. Enumerable(T))
         // can have a less specific block restriction than its implementation.
         if candidates
@@ -112,14 +118,21 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let ty = if let Some(restriction) = block.and_then(|p| p.ty.as_deref()) {
-                let ty = input(restriction, count, pos)?;
-                self.yielded_type(call, &recv, method, ty, depth)?
+                let inputs = inputs(restriction)?;
+                let unpack = count > 1 && inputs.len() == 1;
+                let input = *inputs.get(if unpack { 0 } else { pos })?;
+                let ty = self.yielded_type(call, recv, method, input, depth)?;
+                if unpack {
+                    tuple_field(&ty, pos, count)?
+                } else {
+                    ty
+                }
             } else if method.owner == "Enumerable" && method.name == "each_with_index" {
                 // The SDK yields T and a counter starting at offset = 0
                 // through an unrestricted block.
                 match pos {
                     0 => {
-                        let element = self.specialize(&recv, "Enumerable", "T")?;
+                        let element = self.specialize(recv, "Enumerable", "T")?;
                         if element == "T" {
                             return None;
                         }
@@ -160,7 +173,10 @@ impl<'a> Analysis<'a> {
             }
             result = Some(ty);
         }
-        result
+        Some(Receiver {
+            name: result?,
+            class: false,
+        })
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
@@ -182,6 +198,9 @@ impl<'a> Analysis<'a> {
         ty: &str,
         depth: u8,
     ) -> Option<String> {
+        if ty.is_empty() || ty == "_" {
+            return None;
+        }
         // A method variable shadows constants of the same name. Bind it only
         // when every directly restricted argument agrees on a concrete type.
         if let Some((_, vars)) = method.signature.rsplit_once("forall") {

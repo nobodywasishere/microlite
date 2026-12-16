@@ -1,4 +1,4 @@
-use super::{Analysis, Declaration, Receiver, Summary, collections::exits_early};
+use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
@@ -86,20 +86,13 @@ impl<'a> Analysis<'a> {
                     // lookup produced a single method.
                     argument_for(self.doc, node, method, i)?;
                     if let Some(block) = node.child_by_field_name("block") {
-                        // The block's value is its last expression, unless another
-                        // path supplied a result before that point.
-                        if block.child_by_field_name("rescue").is_some()
-                            || exits_early(block, &mut 256)
-                        {
-                            return None;
-                        }
-                        self.hint_type(block.child_by_field_name("body")?)?
+                        self.block_result(block)?
                     } else {
                         let args = node.child_by_field_name("arguments")?;
                         let block = args
                             .named_children(&mut args.walk())
                             .find(|n| n.kind() == "block_argument")?;
-                        let input = super::blocks::input(ty, 1, 0)?;
+                        let input = *super::blocks::inputs(ty)?.first()?;
                         let source = Receiver {
                             name: self.yielded_type(node, target, method, input, depth)?,
                             class: false,
@@ -121,9 +114,11 @@ impl<'a> Analysis<'a> {
         let mut name = String::new();
         for token in result.name.split_inclusive(separator) {
             if token.trim_end_matches(separator) == vars {
-                name.push_str(&actual);
                 let suffix = &token[vars.len()..];
-                if suffix != "?" || !actual.ends_with('?') {
+                if suffix == "?" {
+                    name.push_str(&unions::optional(&actual)?);
+                } else {
+                    name.push_str(&actual);
                     name.push_str(suffix);
                 }
             } else {
@@ -134,7 +129,7 @@ impl<'a> Analysis<'a> {
                 return None;
             }
         }
-        result.name = name;
+        result.name = self.resolve_in("", &name);
         Some(result)
     }
 
@@ -161,19 +156,21 @@ impl<'a> Analysis<'a> {
             .doc
             .source(call.child_by_field_name("method")?)
             .trim_start_matches('.');
-        let mut matches = self.lookup(&recv, name, true);
-        matches.retain(|(_, d)| {
-            !d.yields
-                && d.parameters
-                    .iter()
-                    .all(|p| !p.required && p.kind != ParameterKind::Block)
-        });
-        let [(_, member)] = matches.as_slice() else {
-            return None;
-        };
-        if member.signature.contains("forall") {
-            return None;
-        }
-        self.method_result(&recv, member, &mut (24 - depth))
+        recv.distribute(|recv| {
+            let mut matches = self.lookup(recv, name, true);
+            matches.retain(|(_, d)| {
+                !d.yields
+                    && d.parameters
+                        .iter()
+                        .all(|p| !p.required && p.kind != ParameterKind::Block)
+            });
+            let [(_, member)] = matches.as_slice() else {
+                return None;
+            };
+            if member.signature.contains("forall") {
+                return None;
+            }
+            self.method_result(recv, member, &mut (24 - depth))
+        })
     }
 }

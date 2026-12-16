@@ -122,6 +122,23 @@ fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
             "Array(String)",
         ),
         ("samples.map { |s| s.label }", "Array(String?)"),
+        (
+            "samples.map { |s| next 1 if stop; s.label }",
+            "Array(Int32 | String | Nil)",
+        ),
+        (
+            "samples.map do |s|\n s.reading\nrescue\n nil\nend",
+            "Array(Float64?)",
+        ),
+        ("samples.map { |s| next 1; false }", "Array(Int32)"),
+        (
+            "samples.map { |s| stop ? 1 : s.reading }",
+            "Array(Float64 | Int32)",
+        ),
+        (
+            "samples.extract { |s| stop ? 1 : s.reading }",
+            "Float64 | Int32 | Nil",
+        ),
         ("samples.map { |s| s }", "Array(Station::Sample)"),
         (
             "samples.group { |s| s.reading }",
@@ -134,8 +151,6 @@ fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
     }
     for expr in [
         "samples.map { |s| break if stop; s.reading }",
-        "samples.map { |s| next 1 if stop; s.label }",
-        "samples.map do |s|\n s.reading\nrescue\n nil\nend",
         "samples.sample(2) { |s| s.label }",
     ] {
         check(expr, None);

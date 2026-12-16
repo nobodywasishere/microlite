@@ -137,14 +137,36 @@ fn optional_reads_and_nil_fallbacks_need_narrowing_before_member_lookup() {
 }
 
 #[test]
-fn mismatched_unknown_and_early_alternatives_do_not_guess_the_hit_type() {
+fn a_miss_contributes_all_reachable_values_to_the_result() {
+    for (expression, ty) in [
+        ("@cache.fetch(key, false)", "App::Loader::Entry | Bool"),
+        (
+            "@cache.fetch(key) { next nil if stop; Entry.new(key) }",
+            "App::Loader::Entry?",
+        ),
+        (
+            "@cache.fetch(key) { next 1 if stop; false }",
+            "App::Loader::Entry | Bool | Int32",
+        ),
+        (
+            "@cache.fetch(key) do\n Entry.new(key)\nrescue Err\n raise\nrescue Other\n false\nend",
+            "App::Loader::Entry | Bool",
+        ),
+    ] {
+        assert_eq!(
+            query("hover", expression, "res¦ult")["contents"]["value"],
+            format!("result : {ty}"),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn unknown_alternatives_do_not_guess_the_hit_type() {
     for expression in [
-        "@cache.fetch(key, false)",
         "@cache.fetch(key) { unknown }",
-        "@cache.fetch(key) { next nil if stop; Entry.new(key) }",
         "@cache.fetch(key) { break 0 if stop; Entry.new(key) }",
         "@cache.fetch(key) { Entry }",
-        "@cache.fetch(key) do\n Entry.new(key)\nrescue Err\n raise\nrescue Other\n false\nend",
         "@cache.fetch(key) { error.raise }",
         "@cache.fetch(key)",
         "@cache.fetch(*args)",
