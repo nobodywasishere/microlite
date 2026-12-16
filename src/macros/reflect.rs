@@ -7,7 +7,7 @@ use crate::{
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn syntax(text: &str) -> Option<Document> {
     (text.len() <= 16384).then(|| Document::new(&mut crate::parser(), text.into(), 0))
@@ -109,7 +109,7 @@ impl Context<'_> {
     }
 
     // Search the lexical namespaces first. Absolute paths bypass them.
-    fn lookup(&self, scope: &str, path: &str) -> Option<String> {
+    fn lookup_with(scope: &str, path: &str, known: impl Fn(&str) -> bool) -> Option<String> {
         let mut owner = if path.starts_with("::") {
             ""
         } else {
@@ -117,7 +117,7 @@ impl Context<'_> {
         };
         for _ in 0..32 {
             let path = qualify(owner, path);
-            if self.definitions(base(&path)).next().is_some() || builtin(base(&path)).is_some() {
+            if known(base(&path)) || builtin(base(&path)).is_some() {
                 return Some(path);
             }
             if owner.is_empty() {
@@ -126,6 +126,10 @@ impl Context<'_> {
             owner = owner.rsplit_once("::").map_or("", |p| p.0);
         }
         None
+    }
+
+    fn lookup(&self, scope: &str, path: &str) -> Option<String> {
+        Self::lookup_with(scope, path, |name| self.definitions(name).next().is_some())
     }
 
     pub(super) fn resolve(&self, path: &str) -> Option<Value> {
@@ -189,16 +193,80 @@ impl Context<'_> {
         if let Some((_, parent)) = builtin(owner) {
             return parent.map(str::to_owned);
         }
-        let d = self.definitions(owner).next()?;
-        Some(
-            match d.kind {
-                23 => "Struct",
-                5 if d.signature.contains("class ") => "Reference",
-                10 => "Enum",
-                _ => return None,
+        Self::default_parent(self.definitions(owner).next()?).map(str::to_owned)
+    }
+
+    fn default_parent(d: &Declaration) -> Option<&'static str> {
+        match d.kind {
+            23 => Some("Struct"),
+            5 if d.signature.contains("class ") => Some("Reference"),
+            10 => Some("Enum"),
+            _ => None,
+        }
+    }
+
+    // Build reverse edges once. Reopenings preserve first-declaration order,
+    // including when the superclass is specified in another file.
+    fn subclasses(&self, root: &str, recursive: bool) -> Option<Value> {
+        let mut positions = BTreeMap::new();
+        let mut types = Vec::new();
+        for &(uri, index) in self.files {
+            for d in &index.declarations {
+                if !matches!(d.kind, 5 | 10 | 23) || !self.visible(uri, d) {
+                    continue;
+                }
+                let name = d.qualified();
+                if let Some(&i) = positions.get(&name) {
+                    if d.superclass.is_some() {
+                        types[i] = d;
+                    }
+                } else {
+                    if types.len() >= 16384 {
+                        return None;
+                    }
+                    positions.insert(name, types.len());
+                    types.push(d);
+                }
             }
-            .to_owned(),
-        )
+        }
+        let mut children = BTreeMap::<String, Vec<String>>::new();
+        for d in types {
+            let name = d.qualified();
+            let parent = if let Some(parent) = &d.superclass {
+                Self::lookup_with(&d.owner, parent, |ty| positions.contains_key(ty))
+            } else if let Some((_, parent)) = builtin(&name) {
+                parent.map(str::to_owned)
+            } else {
+                Self::default_parent(d).map(str::to_owned)
+            };
+            if let Some(parent) = parent {
+                // Foo(T) sees every specialization. Foo(Int32) sees only its own.
+                let key = if parent == root {
+                    parent
+                } else {
+                    base(&parent).to_owned()
+                };
+                children.entry(key).or_default().push(name);
+            }
+        }
+        // Crystal enumerates each branch depth first. Consuming each list
+        // also terminates on temporarily cyclic source while editing.
+        let mut pending = children.remove(root).unwrap_or_default();
+        pending.reverse();
+        let mut result = Vec::new();
+        while let Some(child) = pending.pop() {
+            if child == root {
+                continue;
+            }
+            if result.len() >= MAX_ITEMS {
+                return None;
+            }
+            if recursive && let Some(deeper) = children.remove(&child) {
+                pending.extend(deeper.into_iter().rev());
+            }
+            result.push(Value::Type(child));
+        }
+        Some(Value::Array(result))
     }
 
     // The last include wins. Merge reopenings and stop at cycles in
@@ -419,6 +487,9 @@ impl Context<'_> {
                     .collect(),
             ),
             ("superclass", []) => self.superclass(path).map_or(Nil, Type),
+            ("subclasses" | "all_subclasses", []) => {
+                return self.subclasses(ty, name == "all_subclasses");
+            }
             ("<" | "<=" | ">" | ">=", [Type(other)]) => {
                 let (child, parent) = if name.starts_with('<') {
                     (ty, other.as_str())
@@ -914,6 +985,92 @@ end"#,
         );
         assert_eq!(ctx.resolve("NoSuchClass | Nil"), None);
         assert_eq!(ctx.resolve("App::Int32"), None);
+    }
+
+    #[test]
+    fn subclasses_preserve_order_scope_reopenings_and_visibility() {
+        let lib =
+            index("class Base; end\nmodule App\n class Base; end\n class First < Base; end\nend");
+        let source = r#"module App
+  class First
+  end
+  abstract class Second < Base
+  end
+  class Foreign < ::Base
+  end
+  class Grandchild < First
+  end
+  class Leaf < Grandchild
+  end
+  snapshot
+  class Later < Base
+  end
+end"#;
+        let app = index(source);
+        let files = [("lib.cr", &lib), ("app.cr", &app)];
+        let mut ctx = context(&files);
+        ctx.before = source.find("snapshot").unwrap();
+        let base = ctx.resolve("Base").unwrap();
+        assert_eq!(
+            names(&ctx, &base, "subclasses"),
+            ["App::First", "App::Second"]
+        );
+        assert_eq!(
+            names(&ctx, &base, "all_subclasses"),
+            ["App::First", "App::Grandchild", "App::Leaf", "App::Second"]
+        );
+        assert_eq!(
+            names(&ctx, &ctx.resolve("::Base").unwrap(), "subclasses"),
+            ["App::Foreign"]
+        );
+        assert!(names(&ctx, &ctx.resolve("Leaf").unwrap(), "subclasses").is_empty());
+        ctx.before = usize::MAX;
+        assert_eq!(
+            names(&ctx, &base, "subclasses"),
+            ["App::First", "App::Second", "App::Later"]
+        );
+    }
+
+    #[test]
+    fn generic_and_implicit_subclass_edges_stay_separate() {
+        let idx = index(
+            "class Event(T); end\nclass Text < Event(String); end\nclass Count < Event(Int32); end\nenum Color\n Red\nend",
+        );
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        assert_eq!(
+            names(&ctx, &ctx.resolve("Event").unwrap(), "subclasses"),
+            ["Text", "Count"]
+        );
+        assert_eq!(
+            names(&ctx, &ctx.resolve("Event(String)").unwrap(), "subclasses"),
+            ["Text"]
+        );
+        assert_eq!(
+            names(&ctx, &ctx.resolve("Enum").unwrap(), "subclasses"),
+            ["Color"]
+        );
+    }
+
+    #[test]
+    fn subclass_traversal_stops_on_cycles_and_overflow() {
+        let cycle = index("class A < B; end\nclass B < A; end");
+        let files = [("app.cr", &cycle)];
+        let ctx = context(&files);
+        assert_eq!(
+            names(&ctx, &ctx.resolve("A").unwrap(), "all_subclasses"),
+            ["B"]
+        );
+        let mut src = String::from("class Base; end\n");
+        for n in 0..=MAX_ITEMS {
+            src.push_str(&format!("class C{n} < Base; end\n"));
+        }
+        let many = index(&src);
+        let files = [("app.cr", &many)];
+        assert_eq!(
+            context(&files).reflect(&Type("Base".into()), "all_subclasses", &[]),
+            None
+        );
     }
 
     #[test]
