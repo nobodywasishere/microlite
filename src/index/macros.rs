@@ -308,30 +308,7 @@ fn value(
                 operands: Box::new([inner(parts.next()?)?, inner(parts.next()?)?]),
             })
         }
-        "call"
-            if expr.child_by_field_name("block").is_none()
-                && expr
-                    .child_by_field_name("arguments")
-                    .is_none_or(|a| a.named_child_count() == 0) =>
-        {
-            let receiver = expr.child_by_field_name("receiver")?;
-            let method = expr.child_by_field_name("method")?;
-            if method.kind() != "identifier" {
-                return None;
-            }
-            let name = doc.source(method).to_owned();
-            if matches!(receiver.kind(), "constant" | "generic_instance_type") {
-                return Some(Summary::ClassCall {
-                    owner: doc.source(receiver).into(),
-                    name,
-                    block: false,
-                });
-            }
-            Some(Summary::Projection {
-                source: Box::new(inner(receiver)?),
-                name,
-            })
-        }
+        "call" => super::projection(doc, expr, inner),
         _ => super::literal_summary(doc, expr, 0).map(Summary::Named),
     }
 }

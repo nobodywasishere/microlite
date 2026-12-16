@@ -543,6 +543,55 @@ pub(crate) fn logical_assignment(doc: &Document, expr: Node) -> Option<bool> {
     }
 }
 
+// An argument can carry a different concrete receiver on every call.
+// Keep the chain and use ordinary method lookup when that receiver is known.
+fn projection<'a>(
+    doc: &Document,
+    expr: Node<'a>,
+    source: impl FnOnce(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    if expr.child_by_field_name("block").is_some()
+        || expr
+            .child_by_field_name("arguments")
+            .is_some_and(|a| a.named_child_count() != 0)
+    {
+        return None;
+    }
+    let receiver = expr.child_by_field_name("receiver")?;
+    let method = expr
+        .child_by_field_name("method")
+        .filter(|n| n.kind() == "identifier")?;
+    let name = doc.source(method).to_owned();
+    if matches!(receiver.kind(), "constant" | "generic_instance_type") {
+        return Some(Summary::ClassCall {
+            owner: doc.source(receiver).into(),
+            name,
+            block: false,
+        });
+    }
+    Some(Summary::Projection {
+        source: Box::new(source(receiver)?),
+        name,
+    })
+}
+
+fn parameter_projection(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
+    if depth > 4 {
+        return None;
+    }
+    match expr.kind() {
+        "identifier" => {
+            let param = summarize_expr(doc, method, expr)?;
+            let writes = doc.writes_before(method.child_by_field_name("body")?, expr, &mut 64)?;
+            (writes.as_slice() == [None]).then_some(param)
+        }
+        "call" => projection(doc, expr, |obj| {
+            parameter_projection(doc, method, obj, depth + 1)
+        }),
+        _ => None,
+    }
+}
+
 fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
     summarize_value(doc, method, expr, 0)
 }
@@ -585,9 +634,10 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             Some(Summary::Receiver)
         }
         "call" => {
-            let class = expr
-                .child_by_field_name("receiver")
-                .filter(|n| n.kind() == "constant")?;
+            let class = expr.child_by_field_name("receiver")?;
+            if class.kind() != "constant" {
+                return parameter_projection(doc, method, expr, 0);
+            }
             let name = doc.source(expr.child_by_field_name("method")?);
             Some(Summary::ClassCall {
                 owner: doc.source(class).to_owned(),

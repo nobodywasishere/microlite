@@ -342,3 +342,48 @@ end"#;
         );
     }
 }
+
+#[test]
+fn closed_methods_follow_getter_chains_on_the_actual_argument_only() {
+    let lib = r#"class Entry
+  def title : String; "text"; end
+  def title(n : Int32) : Int32; n; end
+end
+class Other
+  def title : Int32; 42; end
+end
+class Page
+  getter entry : Entry
+end
+def read(other, item)
+  item.title
+end
+def nested(page)
+  page.entry.title
+end
+def replaced(item)
+  item = unknown
+  item.title
+end
+def with_arg(item)
+  item.title(4)
+end"#;
+    for (call, expected) in [
+        ("read(item: Entry.new, other: 0)", "String"),
+        ("read(nil, Other.new)", "Int32"),
+        ("nested(Page.new)", "String"),
+        ("read(nil, flag ? Entry.new : Other.new)", "Int32 | String"),
+        ("read(nil, flag ? Entry.new : unknown)", "String | ?"),
+    ] {
+        let source = format!("value = {call}\nval¦ue");
+        assert_eq!(
+            query(lib, &source, "hover")["contents"]["value"],
+            format!("value : {expected}"),
+            "{call}"
+        );
+    }
+    for call in ["replaced(Entry.new)", "with_arg(Entry.new)"] {
+        let source = format!("value = {call}\nval¦ue");
+        assert!(query(lib, &source, "hover").is_null(), "{call}");
+    }
+}
