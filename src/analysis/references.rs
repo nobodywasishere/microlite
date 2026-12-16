@@ -1,0 +1,186 @@
+//! Resolve occurrences against the same declarations as F12. Only workspace
+//! sources containing the spelling need a tree, and only one tree at a time.
+use super::{Analysis, Node, in_text, named_key};
+use crate::{document::Document, server::Server};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+struct Symbol {
+    name: String,
+    range: Value,
+    targets: Vec<Value>,
+    local: bool,
+}
+
+impl<'a> Analysis<'a> {
+    // F12 jumps to the most recent assignment. Find references groups
+    // reassignments with the original variable, respecting block parameters.
+    fn first_binding(&self, id: Node<'a>) -> Node<'a> {
+        let binder = |n: Node| {
+            n.parent().is_some_and(|p| {
+                matches!(
+                    p.kind(),
+                    "param"
+                        | "block_body_param"
+                        | "splat_param"
+                        | "double_splat_param"
+                        | "block_param"
+                        | "rescue"
+                )
+            })
+        };
+        if binder(id) {
+            return id;
+        }
+        let mut first = id;
+        for n in self.bindings(id, id.start_byte()) {
+            if self.doc.source(n) == self.doc.source(id) {
+                first = n;
+                if binder(n) {
+                    break;
+                }
+            }
+        }
+        first
+    }
+
+    fn symbol(&self, byte: usize, workspace: &Server, expected: Option<&str>) -> Option<Symbol> {
+        let node = self.token(byte)?;
+        if !matches!(
+            node.kind(),
+            "identifier" | "instance_var" | "constant" | "operator" | "class_var"
+        ) || node.is_missing()
+            || named_key(node)
+            || in_text(node)
+            || !self.doc.in_code(byte)
+        {
+            return None;
+        }
+        let path = if node.kind() == "constant" {
+            self.path_at(node, byte)
+        } else {
+            self.doc.source(node)
+        };
+        let name = path.rsplit("::").next()?;
+        let end = node.start_byte() + path.len();
+        let start = end - name.len();
+        if name.is_empty() || expected.is_some_and(|n| n != name || byte != start) {
+            return None;
+        }
+        let range = if node.byte_range() == (start..end) {
+            self.doc.range(node)
+        } else {
+            self.doc.edit_range(start, end)
+        };
+        // A method declaration identifies exactly this overload. Looking
+        // it up as a call would make all overloads appear interchangeable.
+        let declared = end == node.end_byte()
+            && workspace.index(self.uri)?.declarations.iter().any(|d| {
+                d.name.rsplit("::").next() == Some(name)
+                    && d.selection.json() == self.doc.range(node)
+            });
+        let mut local = false;
+        let targets = if declared {
+            vec![json!({"uri":self.uri,"range":self.doc.range(node)})]
+        } else if let Some(id) = self.local(node) {
+            local = true;
+            vec![json!({"uri":self.uri,"range":self.doc.range(self.first_binding(id))})]
+        } else {
+            let result = if self.hosts.len() > 1 {
+                Analysis::new(self.uri, self.doc, self.files.clone())
+                    .per_renderer(true, |a| a.definition(byte, workspace))
+            } else {
+                self.definition(byte, workspace)
+            };
+            let Value::Array(targets) = result else {
+                return None;
+            };
+            targets
+        };
+        Some(Symbol {
+            name: name.to_owned(),
+            range,
+            targets,
+            local,
+        })
+    }
+}
+
+impl Server {
+    fn source(&self, uri: &str) -> Option<&str> {
+        self.open
+            .get(uri)
+            .map(|f| f.doc.text.as_str())
+            .or_else(|| self.sources.get(uri).map(String::as_str))
+    }
+
+    fn search(&self, symbol: &Symbol, include_declaration: bool) -> Vec<Value> {
+        let mut hits = Vec::new();
+        if symbol.targets.is_empty() {
+            return hits;
+        }
+        let mut parser = crate::parser();
+        let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
+        for uri in files {
+            if symbol.local && symbol.targets[0]["uri"] != *uri && !uri.ends_with(".ecr") {
+                continue;
+            }
+            let Some(text) = self.source(uri).filter(|s| s.contains(&symbol.name)) else {
+                continue;
+            };
+            let context = self.reachable(uri);
+            if !context
+                .iter()
+                .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
+            {
+                continue;
+            }
+            let parsed;
+            let doc = if let Some(file) = self.open.get(uri) {
+                &file.doc
+            } else {
+                parsed = if uri.ends_with(".ecr") {
+                    Document::new_ecr(&mut parser, text.to_owned(), 0)
+                } else {
+                    Document::new(&mut parser, text.to_owned(), 0)
+                };
+                &parsed
+            };
+            let analysis = Analysis::new(uri, doc, context);
+            for (byte, _) in text.match_indices(&symbol.name) {
+                let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
+                    continue;
+                };
+                if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
+                    continue;
+                }
+                let hit = json!({"uri":uri, "range":found.range});
+                if !symbol.targets.contains(&hit) {
+                    hits.push(hit);
+                }
+            }
+        }
+        if include_declaration {
+            for target in &symbol.targets {
+                if !hits.contains(target) {
+                    hits.push(target.clone());
+                }
+            }
+        }
+        hits
+    }
+
+    pub(crate) fn references(
+        &self,
+        uri: &str,
+        doc: &Document,
+        byte: usize,
+        include: bool,
+    ) -> Value {
+        let analysis = Analysis::new(uri, doc, self.reachable(uri));
+        let Some(symbol) = analysis.symbol(byte, self, None) else {
+            return json!([]);
+        };
+        Value::Array(self.search(&symbol, include))
+    }
+}

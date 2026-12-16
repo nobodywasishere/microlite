@@ -8,6 +8,7 @@ mod hints;
 mod macros;
 mod method_returns;
 pub(crate) mod numbers;
+mod references;
 mod returns;
 pub(crate) mod templates;
 pub(crate) mod unions;

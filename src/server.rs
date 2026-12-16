@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Parser;
 
 pub(crate) struct OpenFile {
-    doc: Document,
+    pub(crate) doc: Document,
     index: Index,
     tokens: OnceCell<Vec<u32>>,
 }
@@ -13,6 +13,9 @@ pub(crate) struct OpenFile {
 pub struct Server {
     parser: Parser,
     pub(crate) projects: Vec<Project>,
+    // Retain workspace text for on-demand reference searches, never SDK trees.
+    pub(crate) sources: BTreeMap<String, String>,
+    pub(crate) indexing: bool,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
     pub(crate) libc_target: Option<String>,
@@ -24,6 +27,8 @@ impl Default for Server {
         Self {
             parser: crate::parser(),
             projects: vec![],
+            sources: BTreeMap::new(),
+            indexing: false,
             disk: BTreeMap::new(),
             stdlib_root: None,
             libc_target: None,
@@ -53,7 +58,7 @@ impl Server {
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
-                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"hoverProvider":true,
+                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,
                         "documentSymbolProvider":true,"inlayHintProvider":true,
                         "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
@@ -63,6 +68,10 @@ impl Server {
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
+            "uvite/indexing" => {
+                self.indexing = params["active"].as_bool().ok_or(invalid)?;
+                return Ok(Value::Null);
+            }
             "uvite/file" | "uvite/stdlib" => {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
                 match params.get("text") {
@@ -74,6 +83,9 @@ impl Server {
                         };
                         self.disk
                             .insert(uri.into(), Project::collect(&self.projects, &doc));
+                        if method == "uvite/file" {
+                            self.sources.insert(uri.to_owned(), doc.text);
+                        }
                         if method == "uvite/stdlib" && self.stdlib_root.is_none() {
                             // A nested file can arrive first. Hosts know the root,
                             // older clients only sent the original core files.
@@ -92,6 +104,7 @@ impl Server {
                     }
                     Some(Value::Null) => {
                         self.disk.remove(uri);
+                        self.sources.remove(uri);
                     }
                     _ => return Err(invalid),
                 }
@@ -173,6 +186,14 @@ impl Server {
                 let data = f.tokens.get_or_init(|| syntax::tokens(&f.doc, &f.index));
                 return Ok(json!({"data":data}));
             }
+            "textDocument/references" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
+                let include = params["context"]["includeDeclaration"]
+                    .as_bool()
+                    .ok_or(invalid)?;
+                return Ok(self.references(uri, &f.doc, byte, include));
+            }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
                 return Ok(f.index.symbols());
@@ -246,7 +267,7 @@ impl Server {
         files
     }
 
-    fn reachable(&self, uri: &str) -> Vec<(String, &Index)> {
+    pub(crate) fn reachable(&self, uri: &str) -> Vec<(String, &Index)> {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
         let project = Project::find(&self.projects, uri);
