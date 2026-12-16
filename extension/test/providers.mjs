@@ -298,6 +298,34 @@ for (const browser of [true, false]) {
     assert.deepEqual(await providers.get("hints")(a, span(2, 0, 10), {}), []);
     assert.deepEqual(await host.labels(a, pos(2, 10)), []);
   });
+
+  test((browser ? "web" : "desktop") + " refreshes visible type and argument hints without saving", async t => {
+    const lines = [
+      "def describe(item)", '  title = "new"', "  rank(1)", "  title", "end",
+      "def rank(score : Int32) : Int32", "  explicit : Int32 = score", "  explicit", "end", ""
+    ];
+    const main = doc(sourceUri, lines.join("\n"));
+    const host = await activate(t, { browser, documents: [main] });
+    const visible = async (start = pos(0, 0), end = pos(9, 0)) => {
+      const hints = await host.providers.get("hints")(main, { start, end }, {});
+      return hints.map(h => [h.position.line, h.position.character, h.label, h.kind, !!h.paddingLeft, !!h.paddingRight]);
+    };
+    const expected = [
+      [0, lines[0].indexOf(")"), ": ?", 1, true, false],
+      [0, lines[0].length, ": String", 1, true, false],
+      [1, lines[1].indexOf(" ="), ": String", 1, true, false],
+      [2, lines[2].indexOf("1"), "score:", 2, false, true]
+    ];
+    assert.deepEqual(await visible(), expected);
+    assert.deepEqual(await visible(pos(1, 7), pos(2, 7)), expected.slice(2, 3));
+    const before = host.refreshes;
+    host.edit(main, main.getText().replace('"new"', "false"));
+    assert.ok(host.refreshes > before);
+    assert.deepEqual(await visible(), expected.map(([line, character, label, ...rest]) =>
+      [line, character, label === ": String" ? ": Bool" : label, ...rest]));
+    host.edit(main, main.getText().replace("(item)", "(item : Int32) : Bool").replace("title =", "title : Bool ="));
+    assert.deepEqual(await visible(), expected.slice(3));
+  });
 }
 
 test("plain documentation stays literal and signature offsets survive conversion", async t => {
@@ -712,6 +740,45 @@ test("ECR activation and syntax share the existing Crystal and HTML grammar scop
   assert.ok(tag.patterns[0].captures[1].patterns.some(p => p.include === "source.crystal"));
 });
 
+test("ECR.render preserves generic and nilable array types through indexed template expressions", async t => {
+  const entry = workspaceUri + "/src/entrypoint.cr";
+  const source = [
+    'require "ecr"', "module Weather", "  struct Hour", "    def time : Time", "      Time.utc",
+    "    end", "  end", "end",
+    "def show(hours : Array(Weather::Hour), hour_attrs : Array(String?), i : Int32)",
+    '  ECR.render("views/forecast.ecr")', "end"
+  ];
+  const lines = [
+    "🌗 <% hour_attributes = hour_attrs[i] %>",
+    "<span><%= hour_attributes %></span>",
+    "<time><%= hours[i].time %></time>"
+  ];
+  const view = doc(Uri.parse(workspaceUri + "/views/forecast.ecr"), lines.join("\r\n"), "html.ecr");
+  const host = await activate(t, { documents: [doc(entry, source.join("\n")), view], manifest: null });
+  assert.ok(host.reads.includes(new URL("stdlib/array.cr", root).href));
+  const at = (provider, line, column) => host.providers.get(provider)(view, pos(line, column), {});
+  for (const [line, name, signature] of [
+    [2, "hours", "hours : Array(Weather::Hour)"],
+    [0, "hour_attrs", "hour_attrs : Array(String?)"],
+    [0, "i", "i : Int32"],
+    [1, "hour_attributes", "hour_attributes : String?"],
+    [2, "time", "def time : Time"]
+  ]) {
+    const start = name === "i" ? lines[line].indexOf("[i]") + 1 : lines[line].lastIndexOf(name, lines[line].indexOf("%>"));
+    const hover = await at("hover", line, start);
+    assert.equal(hover?.contents.value, signature, name);
+    assert.deepEqual(structuredClone(hover.range), span(line, start, start + name.length));
+  }
+  const [method] = await at("definition", 2, lines[2].indexOf(".time") + 1);
+  assert.equal(method.uri.toString(), entry);
+  assert.deepEqual(structuredClone(method.range), span(3, 8, 12));
+  const [binding] = await at("definition", 1, lines[1].indexOf("hour_attributes"));
+  assert.equal(binding.uri.toString(), view.uri.toString());
+  assert.deepEqual(structuredClone(binding.range), span(0, lines[0].indexOf("hour_attributes"), lines[0].indexOf(" =")));
+  const hints = await host.providers.get("hints")(view, span(0, 0, lines[0].length), {});
+  assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind]), [[lines[0].indexOf(" ="), ": String?", 1]]);
+});
+
 for (const [file, language, browser] of [
   [workspaceUri + "/show.ecr", "html.ecr", true],
   [workspaceUri + "/show.html.ecr", "html", false],
@@ -753,6 +820,10 @@ for (const [file, language, browser] of [
       assert.equal(await providers.get("hover")(template, pos(line, col), {}), undefined);
       assert.equal(await providers.get("signature")(template, pos(line, col + 7), {}), undefined);
     }
+    const overlay = '🌗 <% title = "entry" %> title = 1 <%# hidden = 2 %>';
+    host.edit(template, overlay);
+    const types = await providers.get("hints")(template, span(0, 0, overlay.length), {});
+    assert.deepEqual(types.map(h => [h.position.character, h.label, h.kind]), [[overlay.indexOf(" ="), ": String", 1]]);
     for (const [expr, label] of [["person.", "search"], ["Store::", "User"]]) {
       const left = "💡 <%-= " + expr;
       host.edit(template, lines.slice(0, 2).concat(left + " -%>").join("\r\n"));

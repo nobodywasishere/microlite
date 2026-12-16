@@ -91,6 +91,54 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   assert.deepEqual(messages.map(fresh).at(-1), replies[5]);
 });
 
+test("type and argument hints agree on UTF-16 positions and unsaved changes across WASM and native", async () => {
+  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const textDocument = { uri: "file:///workspace/hints.cr" };
+  const lines = [
+    "def stamp(code : Int32) : Int32", "  typed : Int32 = code", "  typed", "end",
+    "def render(q : String)", '  "🔍"; label = "ready"', "  stamp(7)", "  label", "end",
+    "def active?", "  true", "end",
+    "def unresolved(term)", "  copy = term", "  copy", "end",
+    "def choose(flag : Bool)", '  picked = flag ? 1 : "x"', "  picked", "end", ""
+  ];
+  const text = lines.join("\r\n");
+  const range = { start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: 0 } };
+  const query = id => ({ jsonrpc: "2.0", id, method: "textDocument/inlayHint", params: { textDocument, range } });
+  const messages = [
+    { jsonrpc: "2.0", id: 0, method: "initialize", params: isolated },
+    { jsonrpc: "2.0", method: "initialized", params: {} },
+    { jsonrpc: "2.0", method: "textDocument/didOpen", params: {
+      textDocument: { ...textDocument, version: 1, languageId: "crystal", text }
+    } },
+    query(1),
+    { jsonrpc: "2.0", method: "textDocument/didChange", params: {
+      textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text: text.replace('"ready"', "42") }]
+    } },
+    query(2),
+    { jsonrpc: "2.0", id: 3, method: "shutdown", params: null },
+    { jsonrpc: "2.0", method: "exit" }
+  ];
+  const replies = messages.map(run).filter(Boolean);
+  if (process.env.UVITE) assert.deepEqual(native(messages), replies);
+  const type = (line, character, name) => ({
+    position: { line, character }, kind: 1, label: ": " + name, paddingLeft: true
+  });
+  for (const [id, inferred] of [[1, "String"], [2, "Int32"]]) {
+    assert.ifError(replies[id].error);
+    assert.deepEqual(replies[id].result, [
+      type(4, lines[4].length, inferred),
+      type(5, lines[5].indexOf(" ="), inferred),
+      { position: { line: 6, character: lines[6].indexOf("7") }, kind: 2, label: "code:", paddingRight: true },
+      type(9, lines[9].length, "Bool"),
+      type(12, lines[12].indexOf(")"), "?"),
+      type(12, lines[12].length, "?"),
+      type(13, lines[13].indexOf(" ="), "?"),
+      type(16, lines[16].length, "?"),
+      type(17, lines[17].indexOf(" ="), "?")
+    ]);
+  }
+});
+
 test("all seven providers agree across native stdio and the WASM worker as the cursor moves", {
   skip: !process.env.UVITE, timeout: 15000,
 }, async t => {
