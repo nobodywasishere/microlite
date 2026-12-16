@@ -9,7 +9,7 @@ pub(crate) fn is_super(doc: &Document, expr: Node) -> bool {
     let method = expr.child_by_field_name("method").unwrap_or(expr);
     doc.source(method) == "super"
         && expr.child_by_field_name("receiver").is_none()
-        && !method.prev_sibling().is_some_and(|n| n.kind() == "::")
+        && method.prev_sibling().is_none_or(|n| n.kind() != "::")
         && !method
             .parent()
             .is_some_and(|n| n.child_by_field_name("name") == Some(method))
