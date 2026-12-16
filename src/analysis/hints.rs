@@ -23,6 +23,15 @@ fn parameter(kind: &str) -> bool {
 }
 
 impl<'a> Analysis<'a> {
+    pub(super) fn type_label(&self, ty: Option<Receiver>) -> String {
+        let name = display(ty);
+        if self.target.compact_unknowns {
+            super::unions::compact(name)
+        } else {
+            name
+        }
+    }
+
     pub(crate) fn type_hints_for(
         &self,
         node: Node<'a>,
@@ -47,7 +56,7 @@ impl<'a> Analysis<'a> {
                 })
         };
         let mut add = |id: Node, ty: Option<Receiver>| {
-            let label = format!(": {}", display(ty));
+            let label = format!(": {}", self.type_label(ty));
             hints.push((
                 id.end_byte(),
                 json!({

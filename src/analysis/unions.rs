@@ -229,6 +229,58 @@ impl Receiver {
     }
 }
 
+// Format only at the editor boundary. Keep full union members for lookup,
+// overload ranking, narrowing and rename safety.
+pub(super) fn compact(name: String) -> String {
+    fn render(ty: &str, depth: u8) -> Option<String> {
+        if !ty.contains('_') || !ty.contains('|') {
+            return Some(ty.to_owned());
+        }
+        let depth = depth.checked_sub(1)?;
+        if let Some((label, value)) = ty.split_once(": ")
+            && label.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
+            return Some(format!("{label}: {}", render(value, depth)?));
+        }
+        let mut arms = split(ty, '|')?;
+        if arms.len() > 1 {
+            let partial = arms.contains(&UNKNOWN);
+            arms.retain(|&arm| arm != UNKNOWN);
+            let known = arms
+                .into_iter()
+                .map(|arm| render(arm, depth))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(match known.as_slice() {
+                [] => UNKNOWN.to_owned(),
+                _ if !partial => known.join(" | "),
+                [ty] => format!("~{ty}"),
+                [ty, nil] if nil == "Nil" => format!("~{ty}?"),
+                _ => format!("~({})", known.join(" | ")),
+            });
+        }
+        // Generic arguments, tuples and named tuples have independent slots.
+        let Some(open) = ty.find(['(', '{']) else {
+            return Some(ty.to_owned());
+        };
+        let close = ty.rfind([')', '}'])?;
+        let args = split(ty.get(open + 1..close)?, ',')?
+            .into_iter()
+            .map(|arg| render(arg, depth))
+            .collect::<Option<Vec<_>>>()?;
+        Some(format!(
+            "{}{}{}",
+            &ty[..=open],
+            args.join(", "),
+            &ty[close..]
+        ))
+    }
+    if name.contains('_') && name.contains('|') {
+        render(&name, 32).unwrap_or(name)
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +294,39 @@ mod tests {
         assert_eq!(non_nil("X | Nil | _").unwrap(), "X | _");
         assert_eq!(join(["Array(A | _)", "B"]).unwrap(), "Array(A | _) | B");
         assert!(join(["_", "NoReturn"]).is_none());
+    }
+
+    #[test]
+    fn compact_labels_only_abbreviate_partial_unions_in_their_own_slot() {
+        for (ty, expected) in [
+            ("_", "_"),
+            ("Nil | _", "~Nil"),
+            ("String | _", "~String"),
+            ("String?", "String?"),
+            ("A | Nil | _", "~A?"),
+            ("A | B | C | _", "~(A | B | C)"),
+            ("A | B | Nil | _", "~(A | B | Nil)"),
+            ("A.class | _", "~A.class"),
+            ("Foo_Bar | Foo_Baz", "Foo_Bar | Foo_Baz"),
+            ("Array(A | _) | _", "~Array(~A)"),
+            ("Array(Int32 | _) | String", "Array(~Int32) | String"),
+            (
+                "Hash(Foo::A | B | _, Array(C | _)?)",
+                "Hash(~(Foo::A | B), Array(~C)?)",
+            ),
+            ("{_, A | _, B?} | _", "~{_, ~A, B?}"),
+            (
+                "{some_key: Foo::A | _, b: Bar?}",
+                "{some_key: ~Foo::A, b: Bar?}",
+            ),
+            (
+                "Proc(Int32 | _, String | Nil | _)",
+                "Proc(~Int32, ~String?)",
+            ),
+            ("Array(Int32 | _", "Array(Int32 | _"),
+        ] {
+            assert_eq!(compact(ty.into()), expected, "{ty}");
+        }
     }
 
     #[test]

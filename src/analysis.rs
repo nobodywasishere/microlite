@@ -1135,17 +1135,16 @@ impl<'a> Analysis<'a> {
         let content = if node.kind() == "instance_var"
             && let Some(ty) = self.receiver(node, 0)
         {
-            format!("{} : {}", self.doc.source(node), ty.name)
+            format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))
         } else if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
         {
             let Some(recv) = self.receiver(node, 0) else {
                 return Value::Null;
             };
             format!(
-                "{} : {}{}",
+                "{} : {}",
                 self.doc.source(node),
-                recv.name,
-                if recv.class { ".class" } else { "" }
+                self.type_label(Some(recv))
             )
         } else {
             let targets = self.navigation_targets(node, byte);
