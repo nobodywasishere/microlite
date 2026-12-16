@@ -26,3 +26,6 @@ fn accepts_a_method_and_recovers_after_an_edit() {
         .unwrap();
     assert!(!fixed.root_node().has_error());
 }
+
+pub mod document;
+pub mod index;
