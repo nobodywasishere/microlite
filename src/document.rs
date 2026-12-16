@@ -1,3 +1,4 @@
+use crate::ecr::Template;
 use serde_json::{Value, json};
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
@@ -7,6 +8,7 @@ pub struct Document {
     pub tree: Tree,
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
+    template: Option<Template>,
     pub version: i64,
 }
 
@@ -17,10 +19,38 @@ impl Document {
             text,
             tree,
             original: None,
+            template: None,
             version,
         };
         doc.recover(parser);
         doc
+    }
+
+    pub fn new_ecr(parser: &mut Parser, text: String, version: i64) -> Self {
+        let template = Template::new(&text);
+        let mut doc = Self::new(parser, template.crystal(&text), version);
+        doc.text = text;
+        doc.template = Some(template);
+        doc
+    }
+
+    pub fn code_end(&self, byte: usize) -> Option<usize> {
+        match &self.template {
+            Some(template) => template.end_at(byte),
+            None => Some(self.text.len()),
+        }
+    }
+
+    pub fn in_code(&self, byte: usize) -> bool {
+        let Some(template) = &self.template else {
+            return true;
+        };
+        template.end_at(byte).is_some()
+            && self
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(byte, byte)
+                .is_none_or(|node| node.kind() != "comment")
     }
 
     pub fn change(&mut self, parser: &mut Parser, text: String, version: i64) {
@@ -32,6 +62,23 @@ impl Document {
             return;
         }
 
+        if let Some(template) = &self.template {
+            // A delimiter edit can change the meaning of the rest of the file.
+            // Diff the two Crystal projections and retain only the original text.
+            let next = Template::new(&text);
+            let crystal = next.crystal(&text);
+            self.text = template.crystal(&self.text);
+            if self.text != crystal {
+                self.replace(parser, crystal);
+            }
+            self.template = Some(next);
+            self.text = text;
+        } else {
+            self.replace(parser, text);
+        }
+    }
+
+    fn replace(&mut self, parser: &mut Parser, text: String) {
         // Full LSP synchronization, one minimal UTF-8 edit for tree-sitter.
         let old = &self.text;
         let mut start = old
@@ -143,6 +190,10 @@ impl Document {
     }
 
     pub fn range(&self, node: Node) -> Value {
+        if self.template.is_some() {
+            // Template separators add newlines only in the parser input.
+            return self.edit_range(node.start_byte(), node.end_byte());
+        }
         json!({"start":position(&self.text, node.start_byte(), node.start_position()),
                "end":position(&self.text, node.end_byte(), node.end_position())})
     }
@@ -213,5 +264,96 @@ mod tests {
         assert_eq!(doc.offset(&start), Some(doc.text.find("Foo").unwrap()));
         assert_eq!(doc.offset(&json!({"line":1,"character":2})), None);
         assert_eq!(doc.range(doc.tree.root_node())["end"]["character"], 9);
+    }
+
+    #[test]
+    fn ecr_parses_one_scope_across_tags_and_ignores_markup_and_comments() {
+        let text = "<% def render(items) %><p><% items.each do |item| %> \
+            <%# fake.name %> <%= item.name %></p><% end %><% end %>";
+        let doc = Document::new_ecr(&mut crate::parser(), text.into(), 1);
+        let root = doc.tree.root_node();
+        assert!(!root.has_error(), "{}", root.to_sexp());
+        assert_eq!(root.named_child_count(), 1);
+        assert_eq!(root.named_child(0).unwrap().kind(), "method_def");
+        let at = text.find("item.name").unwrap();
+        let call = root
+            .named_descendant_for_byte_range(at, at + "item.name".len())
+            .unwrap();
+        assert_eq!(call.kind(), "call");
+        assert_eq!(doc.source(call), "item.name");
+        assert!(std::iter::successors(Some(call), |n| n.parent()).any(|n| n.kind() == "block"));
+        for s in ["<p>", "fake.name", "</p>"] {
+            assert!(!doc.in_code(text.find(s).unwrap()));
+        }
+    }
+
+    #[test]
+    fn ecr_positions_use_original_utf16_columns_even_after_inline_comments() {
+        let text = "💎<% n = 1 # local %>🤔<%= n.succ %>\r\n<% # comment %><%= n.abs %>";
+        let doc = Document::new_ecr(&mut crate::parser(), text.into(), 1);
+        assert_eq!(doc.text, text);
+        for needle in ["local", "comment"] {
+            assert!(!doc.in_code(text.find(needle).unwrap()));
+        }
+        for (line, word) in [(0, "succ"), (1, "abs")] {
+            let at = text.find(word).unwrap();
+            let character = text[..at]
+                .rsplit('\n')
+                .next()
+                .unwrap()
+                .encode_utf16()
+                .count();
+            let node = doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(at, at + word.len())
+                .unwrap();
+            assert_eq!(node.kind(), "identifier");
+            assert_eq!(doc.source(node), word);
+            assert!(doc.in_code(at));
+            assert_eq!(
+                doc.range(node),
+                json!({
+                    "start":{"line":line,"character":character},
+                    "end":{"line":line,"character":character+word.len()}
+                })
+            );
+            assert_eq!(doc.offset(&doc.range(node)["start"]), Some(at));
+        }
+    }
+
+    #[test]
+    fn ecr_edits_and_undo_match_fresh_parses_after_delimiter_changes() {
+        let mut parser = crate::parser();
+        let mut doc = Document::new_ecr(&mut parser, String::new(), 0);
+        for (i, text) in [
+            "abc <%= foo.",
+            "abc <%= foo.%>",
+            "abc <%= foo.name %>",
+            "abc <%%= foo.name %>",
+            "abc <%# foo.name %>",
+            "abc <%= foo.name %>",
+            "💎<%= foo.name %>",
+            "💎<% if foo %> <%= foo. %> <% end %>",
+            "💎<% if foo %> <%= foo.name %> <% end %>",
+            "💎<% if foo %> <%= foo. %> <% end %>",
+            "<% %>",
+            "",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            doc.change(&mut parser, text.into(), i as i64 + 1);
+            let fresh = Document::new_ecr(&mut parser, text.into(), 1);
+            assert_eq!(doc.text, text);
+            assert_eq!(
+                doc.tree.root_node().to_sexp(),
+                fresh.tree.root_node().to_sexp(),
+                "{text}"
+            );
+            for at in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+                assert_eq!(doc.in_code(at), fresh.in_code(at), "{text} @ {at}");
+            }
+        }
     }
 }

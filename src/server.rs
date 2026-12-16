@@ -59,7 +59,11 @@ impl Server {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
                 match params.get("text") {
                     Some(Value::String(text)) => {
-                        let doc = Document::new(&mut self.parser, text.clone(), 0);
+                        let doc = if uri.ends_with(".ecr") {
+                            Document::new_ecr(&mut self.parser, text.clone(), 0)
+                        } else {
+                            Document::new(&mut self.parser, text.clone(), 0)
+                        };
                         self.disk
                             .insert(uri.into(), Project::collect(&self.projects, uri, &doc));
                         if method == "uvite/stdlib" {
@@ -83,11 +87,14 @@ impl Server {
         let version = || file["version"].as_i64().ok_or(invalid);
         match method {
             "textDocument/didOpen" => {
-                let doc = Document::new(
-                    &mut self.parser,
-                    file["text"].as_str().ok_or(invalid)?.to_owned(),
-                    version()?,
-                );
+                let text = file["text"].as_str().ok_or(invalid)?.to_owned();
+                let doc = if uri.ends_with(".ecr")
+                    || matches!(file["languageId"].as_str(), Some("html.ecr" | "ecr"))
+                {
+                    Document::new_ecr(&mut self.parser, text, version()?)
+                } else {
+                    Document::new(&mut self.parser, text, version()?)
+                };
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
@@ -128,31 +135,36 @@ impl Server {
             | "textDocument/signatureHelp"
             | "textDocument/inlayHint" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                let analysis = Analysis {
-                    doc: &f.doc,
-                    workspace: self,
-                    uri,
-                    files: self.reachable(uri),
-                };
                 if method == "textDocument/inlayHint" {
                     let start = f.doc.offset(&params["range"]["start"]).ok_or(invalid)?;
                     let end = f.doc.offset(&params["range"]["end"]).ok_or(invalid)?;
                     if start > end {
                         return Err(invalid);
                     }
-                    return Ok(analysis.inlay_hints(start, end));
+                    return Ok(
+                        Analysis::new(uri, &f.doc, self.reachable(uri)).inlay_hints(start, end)
+                    );
                 }
                 let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
+                if !f.doc.in_code(byte) {
+                    return Ok(match method {
+                        "textDocument/definition" | "textDocument/completion" => json!([]),
+                        _ => Value::Null,
+                    });
+                }
                 if method == "textDocument/completion"
                     && let Some(items) = self.require_completion(uri, &f.doc, byte)
                 {
                     return Ok(items);
                 }
+                let analysis = Analysis::new(uri, &f.doc, self.reachable(uri));
                 return Ok(match method {
                     "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),
-                    "textDocument/definition" => analysis.definition(byte),
-                    _ => analysis.completion(byte),
+                    "textDocument/definition" => {
+                        analysis.per_renderer(true, |a| a.definition(byte, self))
+                    }
+                    _ => analysis.per_renderer(false, |a| a.completion(byte)),
                 });
             }
             _ => return Err((-32601, "Unknown method")),
@@ -205,9 +217,20 @@ impl Server {
                         }
                     })
                     .map(|entry| self.graph(&entry))
-                    .find(|files| files.iter().any(|(path, _)| path == uri))
+                    .find(|files| {
+                        uri.ends_with(".ecr") || files.iter().any(|(path, _)| path == uri)
+                    })
             })
             .unwrap_or_else(|| self.graph(uri));
+        // ECR templates are embedded by macros, outside the require graph.
+        // Include their own declarations and explicit relative imports too.
+        if uri.ends_with(".ecr") && !files.iter().any(|(path, _)| path == uri) {
+            let mut local = self.graph(uri);
+            local.extend(files.into_iter().filter(|(path, _)| path != uri));
+            let mut seen = BTreeSet::new();
+            local.retain(|(path, _)| seen.insert(path.clone()));
+            files = local;
+        }
         for uri in &self.stdlib {
             if !files.iter().any(|(path, _)| path == uri)
                 && let Some(index) = self.index(uri)

@@ -1,3 +1,4 @@
+pub(crate) mod templates;
 use crate::{
     document::Document,
     index::{Declaration, Index, Summary, declared_type, literal_type, qualify},
@@ -10,7 +11,7 @@ use tree_sitter::Node;
 pub struct Analysis<'a> {
     pub doc: &'a Document,
     pub uri: &'a str,
-    pub workspace: &'a Server,
+    hosts: Vec<(String, &'a templates::Site)>,
     pub files: Vec<(String, &'a Index)>,
 }
 
@@ -87,6 +88,11 @@ impl<'a> Analysis<'a> {
             .filter_map(|n| n.child_by_field_name("name"))
             .map(|n| self.doc.source(n).split('(').next().unwrap())
             .collect();
+        if names.is_empty()
+            && let Some(owner) = self.host_owner()
+        {
+            return owner.name.clone();
+        }
         names.reverse();
         names.join("::")
     }
@@ -226,6 +232,12 @@ impl<'a> Analysis<'a> {
                     if let Some(base) = &d.superclass {
                         parent = Some(self.resolve_in(&d.owner, base));
                     }
+                    if d.signature.starts_with("alias ")
+                        && let Some(Summary::Named(ty)) = &d.ty
+                        && !ty.contains(['|', '?'])
+                    {
+                        parent = Some(self.resolve_in(&d.owner, ty.split('(').next().unwrap()));
+                    }
                     if !recv.class {
                         for mixin in &d.includes {
                             includes.push(self.resolve_in(&name, mixin));
@@ -269,14 +281,14 @@ impl<'a> Analysis<'a> {
 
     // Restrict this backward query to directly forwarded parameters of a
     // single local definition. No global call graph or speculative execution.
-    fn forwarded_type(
+    fn parameter_types(
         &self,
         param: Node<'a>,
         budget: &mut usize,
         stack: &mut Vec<usize>,
-    ) -> Option<String> {
+    ) -> Option<Vec<String>> {
         if let Some(ty) = declared_type(self.doc, param) {
-            return Some(self.resolve_type(param, ty));
+            return Some(vec![self.resolve_type(param, ty)]);
         }
         if stack.len() >= 8 || stack.contains(&param.id()) {
             return None;
@@ -301,7 +313,7 @@ impl<'a> Analysis<'a> {
             .filter(|p| p.kind() != "comment")
             .position(|p| p == param)?;
         stack.push(param.id());
-        let mut common: Option<Vec<String>> = None;
+        let mut names = Vec::new();
         let root = self.doc.tree.root_node();
         for (start, _) in self.doc.text.match_indices(name) {
             let Some(id) = root.named_descendant_for_byte_range(start, start + name.len()) else {
@@ -327,15 +339,23 @@ impl<'a> Analysis<'a> {
                 .named_children(&mut args.walk())
                 .filter(|a| a.kind() != "comment")
                 .nth(pos)?;
-            let ty = if arg.kind() == "identifier" {
+            if arg.kind() == "identifier" {
                 let source = self.binding(arg, self.doc.source(arg))?.parent()?;
                 if source.kind() != "param" {
                     return None;
                 }
-                self.forwarded_type(source, budget, stack)?
+                names.extend(self.parameter_types(source, budget, stack)?);
             } else {
-                literal_type(self.doc, arg)?.into()
-            };
+                names.push(literal_type(self.doc, arg)?.into());
+            }
+        }
+        stack.pop();
+        (!names.is_empty()).then_some(names)
+    }
+
+    fn common_type(&self, names: Vec<String>) -> Option<String> {
+        let mut common: Option<Vec<String>> = None;
+        for ty in names {
             let types = self.lineage(&Receiver {
                 name: ty,
                 class: false,
@@ -346,7 +366,6 @@ impl<'a> Analysis<'a> {
                 common = Some(types);
             }
         }
-        stack.pop();
         common?
             .into_iter()
             .find(|n| !matches!(n.as_str(), "Value" | "Reference" | "Object"))
@@ -471,6 +490,9 @@ impl<'a> Analysis<'a> {
             }
             "identifier" | "instance_var" => {
                 let Some(id) = self.binding(node, self.doc.source(node)) else {
+                    if self.captured(node) {
+                        return value(self.capture_type(self.doc.source(node))?);
+                    }
                     if node.kind() == "identifier" {
                         return self.call_result(node, depth);
                     }
@@ -489,7 +511,8 @@ impl<'a> Analysis<'a> {
                     return value(self.resolve_type(node, ty));
                 }
                 if def.kind() == "param" {
-                    return value(self.forwarded_type(def, &mut 64, &mut Vec::new())?);
+                    let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
+                    return value(self.common_type(types)?);
                 }
                 let index = def
                     .children_by_field_name("lhs", &mut def.walk())
@@ -525,6 +548,19 @@ impl<'a> Analysis<'a> {
             });
         }
         let method = Self::unique_result(&matches)?;
+        // A plain getter may be declared in a mixin while the concrete
+        // receiver's constructor supplies the field restriction.
+        if method.generated && method.ty.is_none() && !target.class && !name.ends_with('=') {
+            let field = format!("@{}", name.trim_end_matches('?'));
+            let owners = self.lineage(&target);
+            let fields: Vec<_> = self
+                .declarations()
+                .filter(|(_, d)| {
+                    d.kind == 8 && d.name == field && d.ty.is_some() && owners.contains(&d.owner)
+                })
+                .collect();
+            return self.result_type(Self::unique_result(&fields)?, depth + 1);
+        }
         match method.ty.as_ref()? {
             Summary::Named(_) | Summary::ClassCall { .. } => self.result_type(method, depth),
             Summary::Receiver => Some(target.clone()),
@@ -595,7 +631,9 @@ impl<'a> Analysis<'a> {
                 }
                 None => false,
             },
-            None => !name.is_empty(),
+            None => self
+                .host_owner()
+                .map_or(!name.is_empty(), |owner| owner.class),
         };
         Receiver { name, class }
     }
@@ -660,7 +698,7 @@ impl<'a> Analysis<'a> {
         self.binding(node, self.doc.source(node))
     }
 
-    pub fn definition(&self, byte: usize) -> Value {
+    pub fn definition(&self, byte: usize, workspace: &Server) -> Value {
         let Some(node) = self.token(byte) else {
             return json!([]);
         };
@@ -670,7 +708,7 @@ impl<'a> Analysis<'a> {
             let path = self.doc.source(string).trim_matches('"');
             let start = json!({"line":0,"character":0});
             return Value::Array(
-                self.workspace
+                workspace
                     .imports(self.uri, path)
                     .into_iter()
                     .map(|uri| json!({"uri":uri,"range":{"start":start,"end":start}}))
@@ -679,6 +717,16 @@ impl<'a> Analysis<'a> {
         }
         if let Some(id) = self.local(node) {
             return json!([{"uri":self.uri,"range":self.doc.range(id)}]);
+        }
+        if self.captured(node) {
+            let mut sites = vec![];
+            for (uri, site) in &self.hosts {
+                let location = json!({"uri":uri,"range":site.locals[self.doc.source(node)].range});
+                if !sites.contains(&location) {
+                    sites.push(location);
+                }
+            }
+            return Value::Array(sites);
         }
         Value::Array(
             self.narrow_overloads(node, self.targets(node, byte))
@@ -693,7 +741,7 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         };
         let mut docs = None;
-        let content = if self.local(node).is_some() {
+        let content = if self.local(node).is_some() || self.captured(node) {
             let Some(recv) = self.receiver(node, 0) else {
                 return Value::Null;
             };
@@ -898,6 +946,17 @@ impl<'a> Analysis<'a> {
                 if namespace.is_none() {
                     for id in self.bindings(node, byte) {
                         add(self.doc.source(id), 6, "local", None);
+                    }
+                    if let Some((_, host)) = self.hosts.first() {
+                        for name in host.locals.keys() {
+                            if self
+                                .hosts
+                                .iter()
+                                .all(|(_, site)| site.locals.contains_key(name))
+                            {
+                                add(name, 6, "template local", None);
+                            }
+                        }
                     }
                 }
                 self.implicit(node)

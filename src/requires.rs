@@ -53,10 +53,9 @@ impl Server {
         if string.kind() != "string" || !doc.source(string).starts_with('"') || byte < start {
             return None;
         }
-        // A missing quote may absorb later statements. Keep the edit on one line.
-        let line = doc.text[start..string.end_byte()]
-            .split(['\r', '\n'])
-            .next()?;
+        // A missing quote may absorb later statements. Stop at the first line or tag boundary.
+        let end = string.end_byte().min(doc.code_end(start)?);
+        let line = doc.text[start..end].split(['\r', '\n']).next()?;
         let closed = line.ends_with('"');
         let text = line.strip_suffix('"').unwrap_or(line);
         let end = start + text.len();

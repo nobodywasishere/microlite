@@ -31,6 +31,7 @@ pub mod document;
 pub mod index;
 
 mod analysis;
+mod ecr;
 mod parameters;
 mod project;
 mod requires;

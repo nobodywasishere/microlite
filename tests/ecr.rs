@@ -1,0 +1,288 @@
+//! Exercise template queries through the public server using the original ECR coordinates.
+use serde_json::{Value, json};
+use uvite::Server;
+
+const VIEW: &str = "file:///app/views/show.ecr";
+const ENTRY: &str = "file:///app/src/entrypoint.cr";
+const MODEL: &str = "file:///app/src/user.cr";
+const HOST: &str = "file:///app/src/pages.cr";
+
+fn disk(s: &mut Server, uri: &str, text: &str) {
+    s.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+}
+
+fn project() -> Server {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
+    disk(&mut s, ENTRY, "require \"./user\"\nrequire \"./pages\"\n");
+    disk(
+        &mut s,
+        MODEL,
+        "class User\n  def name : String\n    \"Ada\"\n  end\nend\nclass Guest\n  def title; end\nend\n",
+    );
+    s
+}
+
+fn open(s: &mut Server, uri: &str, language: &str, text: &str) {
+    s.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"languageId":language,"version":1,"text":text
+        }}}),
+    );
+}
+
+fn change(s: &mut Server, uri: &str, version: usize, text: &str) {
+    s.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]
+    }}));
+}
+
+fn range(line: usize, start: usize, end: usize) -> Value {
+    json!({"start":{"line":line,"character":start},"end":{"line":line,"character":end}})
+}
+
+fn query(s: &mut Server, uri: &str, method: &str, mut params: Value) -> Value {
+    params["textDocument"] = json!({"uri":uri});
+    let mut reply = s
+        .request(json!({
+            "id":1,"method":format!("textDocument/{method}"),"params":params
+        }))
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{method}: {reply}");
+    reply["result"].take()
+}
+
+fn at(s: &mut Server, uri: &str, method: &str, line: usize, col: usize) -> Value {
+    query(
+        s,
+        uri,
+        method,
+        json!({"position":{"line":line,"character":col}}),
+    )
+}
+
+#[test]
+fn untitled_template_uses_utf16_for_signatures_hints_and_navigation_across_tags() {
+    let mut s = Server::default();
+    let uri = "untitled:Template";
+    open(
+        &mut s,
+        uri,
+        "html.ecr",
+        "<% def find(q : String, limit : Int32); end %>\r\n🌗 <b><%-= find(\"🔍\", 2) -%></b>",
+    );
+    let symbols = query(&mut s, uri, "documentSymbol", json!({}));
+    assert_eq!(symbols[0]["selectionRange"], range(0, 7, 11));
+    assert_eq!(
+        at(&mut s, uri, "definition", 1, 13),
+        json!([{"uri":uri,"range":range(0,7,11)}])
+    );
+    assert_eq!(at(&mut s, uri, "hover", 1, 13)["range"], range(1, 11, 15));
+    let help = at(&mut s, uri, "signatureHelp", 1, 22);
+    assert_eq!(help["activeParameter"], 1);
+    assert_eq!(
+        help["signatures"][0]["parameters"][1]["label"],
+        "limit : Int32"
+    );
+    let hints = query(&mut s, uri, "inlayHint", json!({"range":range(1, 11, 24)}));
+    assert_eq!(hints.as_array().unwrap().len(), 2);
+    for (i, (label, col)) in [("q:", 16), ("limit:", 22)].into_iter().enumerate() {
+        assert_eq!(hints[i]["label"], label);
+        assert_eq!(hints[i]["position"], json!({"line":1,"character":col}));
+    }
+}
+
+#[test]
+fn markup_escaped_tags_and_comments_never_offer_crystal_results() {
+    let mut s = Server::default();
+    open(
+        &mut s,
+        VIEW,
+        "html",
+        "<% def find(q); end %>\n<p>find(1)</p>\n<%%find(1)%>\n<%#find(1)%>\n<% #find(1) %>",
+    );
+    for (line, start) in [(1, 3), (2, 3), (3, 3), (4, 4)] {
+        for method in ["completion", "definition"] {
+            assert_eq!(
+                at(&mut s, VIEW, method, line, start + 2),
+                json!([]),
+                "{method} on {line}"
+            );
+        }
+        assert!(at(&mut s, VIEW, "hover", line, start + 2).is_null());
+        assert!(at(&mut s, VIEW, "signatureHelp", line, start + 5).is_null());
+        assert_eq!(
+            query(
+                &mut s,
+                VIEW,
+                "inlayHint",
+                json!({"range":range(line, start, start+7)})
+            ),
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn template_sees_entrypoint_and_explicit_imports_but_not_unrelated_files() {
+    let mut s = project();
+    let helper = "file:///app/views/helper.cr";
+    disk(&mut s, helper, "class Helper\n  def title; end\nend");
+    disk(
+        &mut s,
+        "file:///app/spec/user.cr",
+        "class User\n  def name; end\nend",
+    );
+    open(
+        &mut s,
+        VIEW,
+        "html",
+        "<% require \"./helper\" %>\n<%= User.new.name %>\n<%= Helper.new.title %>",
+    );
+    for (line, uri, end) in [(1, MODEL, 10), (2, helper, 11)] {
+        assert_eq!(
+            at(&mut s, VIEW, "definition", line, 16),
+            json!([{"uri":uri,"range":range(1,6,end)}])
+        );
+    }
+}
+
+#[test]
+fn completion_edits_preserve_template_delimiters_while_typing() {
+    let mut s = project();
+    open(&mut s, VIEW, "html.ecr", "");
+    for (i, (left, right, replaced)) in [
+        ("💎 <%= user.", "name %>", 4),
+        ("<%=user.", "%>", 0),
+        ("<%-= user.", "-%>", 0),
+        ("<%= user.", "", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let col = left.encode_utf16().count();
+        change(
+            &mut s,
+            VIEW,
+            i + 2,
+            &format!("<% user = User.new %>\n{left}{right}"),
+        );
+        let items = at(&mut s, VIEW, "completion", 1, col);
+        let name = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["label"] == "name")
+            .unwrap_or_else(|| panic!("{left}{right}: {items}"));
+        assert_eq!(
+            name["textEdit"],
+            json!({"newText":"name","range":range(1,col,col+replaced)})
+        );
+    }
+}
+
+#[test]
+fn rendered_template_tracks_the_live_parameter_type_and_restores_it_on_close() {
+    let mut s = project();
+    let host = "def show(user : User); ECR.render(\"views/show.ecr\"); end";
+    // An unrelated render site must not seed the template before its host is indexed.
+    disk(&mut s, "file:///app/spec/preview.cr", host);
+    open(&mut s, VIEW, "html.ecr", "💎 <%= user.name %>");
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 14), json!([]));
+    disk(&mut s, HOST, host);
+    let check = |s: &mut Server, is_user: bool| {
+        assert_eq!(
+            at(s, VIEW, "definition", 0, 8),
+            json!([{"uri":HOST,"range":range(0,9,13)}])
+        );
+        let items = at(s, VIEW, "completion", 0, 12);
+        let has = |name: &str| items.as_array().unwrap().iter().any(|i| i["label"] == name);
+        assert_eq!(has("name"), is_user, "{items}");
+        assert_eq!(has("title"), !is_user, "{items}");
+        let expected = if is_user {
+            json!([{"uri":MODEL,"range":range(1,6,10)}])
+        } else {
+            json!([])
+        };
+        assert_eq!(at(s, VIEW, "definition", 0, 14), expected);
+    };
+    check(&mut s, true);
+    open(&mut s, HOST, "crystal", host);
+    change(&mut s, HOST, 2, &host.replace("User", "Guest"));
+    check(&mut s, false);
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":HOST}}}));
+    check(&mut s, true);
+}
+
+#[test]
+fn a_template_shared_by_two_renderers_can_navigate_both_parameter_and_getter_receivers() {
+    let mut s = project();
+    let host = r#"module Views
+  class Reader
+    def name : String; end
+  end
+  class Layout
+    def initialize(@user : Reader); end
+  end
+  alias Base = Layout
+  module Helpers
+    getter user
+  end
+  class Page < Base
+    include Helpers
+    def show
+      render("show.ecr")
+    end
+  end
+  def self.other(user : User)
+    ECR.render("show.ecr")
+  end
+end"#;
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "html.ecr", "<%= user.name %>");
+    let locations = at(&mut s, VIEW, "definition", 0, 11);
+    let files = locations.as_array().unwrap();
+    assert_eq!(files.len(), 2, "{locations}");
+    assert!(
+        files
+            .iter()
+            .any(|target| target["uri"] == MODEL && target["range"] == range(1, 6, 10))
+    );
+    assert!(
+        files
+            .iter()
+            .any(|target| target["uri"] == HOST && target["range"] == range(2, 8, 12))
+    );
+    let items = at(&mut s, VIEW, "completion", 0, 10);
+    assert_eq!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["label"] == "name")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn completing_an_unterminated_require_never_replaces_markup_or_another_tag() {
+    let mut s = project();
+    disk(&mut s, "file:///app/views/helper.cr", "class Helper; end");
+    open(&mut s, VIEW, "html.ecr", "");
+    let left = "💎 <% require \"";
+    let col = left.encode_utf16().count();
+    for (i, tail) in ["%><h1>important</h1>", "-%><%= \"next\" %>", "%>💎"]
+        .into_iter()
+        .enumerate()
+    {
+        change(&mut s, VIEW, i + 2, &format!("{left}./he{tail}"));
+        let items = at(&mut s, VIEW, "completion", 0, col + 4);
+        let edit = &items[0]["textEdit"];
+        assert_eq!(
+            edit,
+            &json!({"range":range(0,col,col + 4),"newText":"./helper\""}),
+            "{tail} {items}"
+        );
+    }
+}

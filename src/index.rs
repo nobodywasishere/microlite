@@ -7,6 +7,7 @@ use tree_sitter::Node;
 pub struct Index {
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
+    pub(crate) templates: Vec<crate::analysis::templates::Site>,
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
     // visited by a query. Method bodies are not retained here.
@@ -47,7 +48,7 @@ pub struct Declaration {
     pub class_method: bool,
     pub private: bool,
     descendants: usize,
-    generated: bool,
+    pub(crate) generated: bool,
     pub signature: String,
     pub documentation: Option<String>,
     pub yields: bool,
@@ -294,6 +295,7 @@ impl Index {
     pub fn collect(doc: &Document) -> Self {
         let mut index = Self::default();
         index.visit(doc, doc.tree.root_node(), "");
+        index.templates = crate::analysis::Analysis::render_sites(doc, &index);
         index
     }
 
