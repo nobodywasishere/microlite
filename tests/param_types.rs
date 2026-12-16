@@ -143,3 +143,24 @@ fn deep_forwarding_stops_even_with_no_cycles() {
     source.push_str("step64(1)");
     check(&source, "?");
 }
+
+#[test]
+fn inherited_and_aliased_calls_contribute_only_to_the_method_they_resolve() {
+    const BASE: &str = "class Parent\n def convert(value¦); value; end\nend\n";
+    for child in ["class Child < Parent; end", "alias Child = Parent"] {
+        check(
+            &format!("{BASE}{child}\nChild.new.convert(\"str\")"),
+            "String",
+        );
+        check(
+            &format!("{BASE}{child}\nParent.new.convert(1)\nChild.new.convert(\"str\")"),
+            "?",
+        );
+    }
+    check(
+        &format!(
+            "{BASE}class Child < Parent\n def convert(value); value; end\nend\nParent.new.convert(1)\nChild.new.convert(\"str\")"
+        ),
+        "Int32",
+    );
+}

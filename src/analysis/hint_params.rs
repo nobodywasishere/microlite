@@ -79,12 +79,24 @@ impl<'a> Analysis<'a> {
                 return None;
             }
             for &call in sites {
-                let Some((recv, _, _)) = self.dispatch(call, 0) else {
+                let Some((recv, _, external)) = self.dispatch(call, 0) else {
                     continue;
                 };
-                if recv == target
-                    && let Some(value) = argument_for(self.doc, call, declaration, index)?
-                {
+                // A subclass or alias can reach the same method. A local
+                // override with the same name is a different declaration.
+                if recv != target {
+                    let candidates = self.lookup(&recv, called, external);
+                    if !candidates
+                        .iter()
+                        .any(|(_, d)| std::ptr::eq(*d, *declaration))
+                    {
+                        continue;
+                    }
+                    if candidates.len() != 1 {
+                        return None;
+                    }
+                }
+                if let Some(value) = argument_for(self.doc, call, declaration, index)? {
                     self.hint_argument(value, &mut types)?;
                 }
             }
