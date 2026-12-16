@@ -39,7 +39,7 @@ Before saving, hover over `journal_score` in the uncalled method or press F12 to
 
 Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved. It never runs external commands or reads project files from inside a macro.
 
-In trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"uvite.checkOnSave": false` to disable it. The live interpreter keeps working.
+For unpinned entrypoints in trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"uvite.checkOnSave": false` to disable it. The live interpreter keeps working.
 
 ## Live diagnostics and quick fixes
 
@@ -70,7 +70,7 @@ To format Crystal files on save, merge this into VS Code's settings.
 
 In a trusted local VS Code workspace with `crystal` on PATH, saving a `.cr` or `.ecr` file runs `crystal build --no-codegen` in the background by default. Errors appear in **Problems** with links to the call chain. A successful check clears them. Saves within 300 ms are grouped per folder, and a newer save cancels the previous check. Uvite uses files on disk and leaves unsaved tabs alone.
 
-Each check reads the folder's `.uvite.json`. An explicit `entrypoint` wins, even for specs and templates. Without one, a saved `_spec.cr` checks itself. Otherwise Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order, then the saved Crystal file. ECR needs a host program that renders the template.
+The active entrypoint in the folder’s `.uvite.json` wins, even for specs and templates. Without one, a saved `_spec.cr` checks itself. Otherwise Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order, then the saved Crystal file. ECR needs a host program that renders the template.
 
 Custom flags such as `preview` and `mode=dev` go to Crystal as `-D` arguments. Platform flags such as `unix`, `darwin` and `win32` guide Uvite's static analysis only. Crystal determines its own target. If `stdlibPath` contains `prelude.cr`, Uvite adds it to the compiler's search path after `lib`.
 
@@ -115,18 +115,28 @@ Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see
 
 Open the project root. For navigation, Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
 
-Put `.uvite.json` in the workspace folder. Reload the VS Code window or restart the server to update navigation. Build checks pick up changes on the next source save. All fields are optional.
+Put `.uvite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. For example, this configuration covers Ameba’s CLI and schema builder.
 
 ```json
 {
-  "entrypoint": "src/web.cr",
-  "flags": ["unix", "preview"]
+  "entrypoints": [
+    { "name": "oldest", "path": "src/cli.cr", "crystalVersion": "1.19.0", "flags": [] },
+    { "name": "stable", "path": "src/cli.cr", "crystalVersion": "1.22.3", "flags": [] },
+    { "name": "next", "path": "src/cli.cr", "crystalVersion": "1.23.0-dev", "flags": ["preview"] },
+    { "name": "schema", "path": "src/json-schema-builder.cr", "crystalVersion": "1.22.3" }
+  ],
+  "activeEntrypoint": "stable"
 }
 ```
 
-* `entrypoint` is a path relative to that folder. An explicit entrypoint replaces automatic selection.
-* `flags` lists names or `name=value` strings without `-D`. Uvite follows literal requires in nested `if`, `unless`, `elsif` and `else` macro branches. Conditions can combine `flag?(:name)` and `flag?("name")` using `!`, `&&`, `||` and parentheses. Missing flags are false, including platform flags. Unsupported selected branches contribute no imports.
-* `stdlibPath` can point to a Crystal source directory containing `string.cr`, using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
+Run **Uvite: Select Entrypoint** in VS Code to switch programs without saving your buffers. The choice lasts for the current window and leaves the JSON file unchanged. Editing the JSON itself requires a window reload or server restart. VS Code pauses build checks for that folder until reload.
+
+* `entrypoints` replaces the old top-level `entrypoint`, `flags` and `crystalVersion` settings. Each entry needs a workspace-relative `path`. Its `name` defaults to that path. Without `activeEntrypoint`, the first entry is active. Omit the entire list for automatic discovery.
+* `crystalVersion` sets `Crystal::VERSION` in the live interpreter. Use a full semantic version, including a prerelease suffix if needed. The default is `1.22.3`, matching the bundled SDK. For example, `compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0` selects only the `next` entry’s newer code in this example.
+* `flags` accepts names or `name=value` strings without `-D`. Missing flags are false, including platform flags. Conditions can combine literal version comparisons and `flag?` checks with `!`, `&&`, `||` and parentheses. Uvite follows literal requires in the selected arm and resolves calls inside ordinary guarded Crystal code. Dynamic imports and mixed template splices can remain unresolved.
+* `stdlibPath` stays at the top level. It can point to a Crystal source directory containing `string.cr` using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
+
+A pin controls analysis only. It does not install or switch compilers or change the SDK sources. Save checks use the installed Crystal compiler with the selected path and custom flags. Pinned programs skip compiler reflection so a different installed version cannot add declarations from the wrong branch.
 
 The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
 
