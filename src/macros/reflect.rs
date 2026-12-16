@@ -589,6 +589,26 @@ impl Context<'_> {
 
     pub(super) fn reflect(&self, recv: &Value, name: &str, args: &[Value]) -> Option<Value> {
         use Value::*;
+        if matches!(name, "doc" | "doc_comment") && args.is_empty() {
+            let text = match recv {
+                Documented(_, comment) => Some(comment.as_str()),
+                Method(f, i) | Field(f, i) => self.declaration(*f, *i)?.documentation.as_deref(),
+                Type(ty) => self
+                    .definitions(base(ty))
+                    .find(|d| d.is_type())
+                    .and_then(|d| d.documentation.as_deref()),
+                _ => None,
+            }
+            .unwrap_or_default();
+            if text.len() > super::MAX_SOURCE {
+                return None;
+            }
+            return Some(if name == "doc" {
+                Str(text.into())
+            } else {
+                Id(text.replace('\n', "\n# "))
+            });
+        }
         let (f, i) = match recv {
             Type(ty) => return self.reflect_type(ty, name, args),
             Ast(kind, text) if kind == "Annotation" => return annotation(text, name, args),

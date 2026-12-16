@@ -26,6 +26,9 @@ pub(crate) enum Value {
     Pairs(Vec<(Value, Value)>, bool),
     // A literal's "of" clause belongs to the container, not its elements.
     Typed(Box<Value>, Vec<Value>),
+    // Keep a comment with its captured syntax, even when identical arguments
+    // are passed through a splat, a loop or an intermediate binding.
+    Documented(Box<Value>, String),
     Type(String),
     Method(usize, usize),
     Arg(usize, usize, usize),
@@ -219,8 +222,30 @@ impl Value {
         }
     }
 
+    pub(super) fn argument(doc: &Document, node: Node) -> Option<Self> {
+        let value = Self::syntax(doc, node)?;
+        let arg = node
+            .parent()
+            .filter(|n| n.kind() == "named_expr")
+            .unwrap_or(node);
+        Some(match crate::index::documentation(doc, arg) {
+            Some(comment) => Documented(Box::new(value), comment),
+            None => value,
+        })
+    }
+
+    pub(super) fn without_doc(self) -> Self {
+        match self {
+            Documented(value, _) => *value,
+            _ => self,
+        }
+    }
+
     pub(crate) fn truthy(&self) -> bool {
-        !matches!(self, Nil | Nop | Bool(false))
+        match self {
+            Documented(value, _) => value.truthy(),
+            _ => !matches!(self, Nil | Nop | Bool(false)),
+        }
     }
 
     pub(crate) fn class_name(&self) -> &str {
@@ -235,7 +260,7 @@ impl Value {
             Ast(class, _) => class,
             GeneratedCall(..) => "Call",
             GeneratedNamed(_) => "NamedArgument",
-            Typed(items, _) => items.class_name(),
+            Typed(items, _) | Documented(items, _) => items.class_name(),
             Array(_) => "ArrayLiteral",
             Tuple(_) => "TupleLiteral",
             Pairs(_, true) => "NamedTupleLiteral",
@@ -292,6 +317,7 @@ impl Value {
                     out.push_str(&quote(s)?);
                 }
             }
+            Documented(value, _) => value.write(out, depth - 1)?,
             Typed(items, types) => {
                 items.write(out, depth - 1)?;
                 for (i, ty) in types.iter().enumerate() {
@@ -452,6 +478,10 @@ impl Value {
             | GeneratedCall(s, ..)
             | GeneratedNamed(s)
             | Type(s) => s.len(),
+            Documented(value, doc) => {
+                value.charge(remaining, depth - 1)?;
+                doc.len()
+            }
             Typed(items, types) => {
                 items.charge(remaining, depth - 1)?;
                 for ty in types {

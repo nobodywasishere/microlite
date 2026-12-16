@@ -216,10 +216,10 @@ impl<'a> Eval<'a> {
                         if named.iter().any(|(k, _)| *k == key) {
                             return None;
                         }
-                        named.push((key, Value::syntax(self.caller, arg.named_child(1)?)?));
+                        named.push((key, Value::argument(self.caller, arg.named_child(1)?)?));
                     }
                     "splat" | "double_splat" | "block_argument" => return None,
-                    _ => positional.push(Value::syntax(self.caller, arg)?),
+                    _ => positional.push(Value::argument(self.caller, arg)?),
                 }
             }
         }
@@ -406,7 +406,7 @@ impl<'a> Eval<'a> {
 
 fn rows(value: Value) -> Option<Vec<Vec<Value>>> {
     match value {
-        Value::Typed(items, _) => rows(*items),
+        Value::Typed(items, _) | Value::Documented(items, _) => rows(*items),
         Value::Tuple(items) | Value::Array(items) if items.len() <= MAX_ITEMS => {
             Some(items.into_iter().map(|item| vec![item]).collect())
         }

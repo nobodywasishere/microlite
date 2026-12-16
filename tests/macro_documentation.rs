@@ -1,0 +1,152 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const URI: &str = "file:///app.cr";
+
+fn query(macros: &str, input: &str, call: &str, feature: &str) -> Value {
+    let mut s = Server::default();
+    s.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr","text":macros}}));
+    let text = format!("require \"./lib\"\n{input}\n{call}");
+    let line = text.lines().count() - 1;
+    let character = call.rfind('.').unwrap() + 2;
+    s.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri": URI, "text":text, "version":1
+        }}}),
+    );
+    let reply = s
+        .request(
+            json!({"id":1,"method":format!("textDocument/{feature}"), "params":{
+                "textDocument":{"uri":URI},"position":{"line":line,"character":character}
+            }}),
+        )
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn variadic_fields_pass_documentation_through_as_strings_and_comment_text() {
+    let macros = r#"macro fields(*properties)
+  {% for property in properties %}
+    {% if property.doc != "" %}# {{property.doc_comment}}{% end %}
+    def {{property.var.id}} : {{property.type}}; end
+  {% end %}
+end"#;
+    let input = r#"class Page
+  fields(
+    # First line
+    # 第二行
+    title : String,
+    count : Int32,
+    # Other
+    other : Bool
+  )
+end"#;
+    let hover = |call| query(macros, input, call, "hover")["contents"]["value"].clone();
+    assert_eq!(
+        hover("Page.new.title"),
+        "```crystal\ndef title : String\n```\n\nFirst line\n第二行"
+    );
+    assert_eq!(hover("Page.new.count"), "def count : Int32");
+    assert_eq!(
+        hover("Page.new.other"),
+        "```crystal\ndef other : Bool\n```\n\nOther"
+    );
+}
+
+#[test]
+fn record_style_expansion_can_extend_the_static_index_without_moving_its_fields() {
+    // Same documentation guard and block splice as the SDK record macro.
+    let macros = r#"macro record(__name name, *properties, **kwargs)
+  struct {{name.id}}
+    {% for property in properties %}
+      {% unless property.doc == "" %}# {{property.doc.gsub(/\n/, "\n# ").id}}{% end %}
+      getter {{property.var.id}} : {{property.type}}
+    {% end %}
+    {{yield}}
+    def copy_with; end
+  end
+end"#;
+    let input = "record Page, title : String do\n  def original; end\nend";
+    for (name, line, character) in [("copy_with", 1, 0), ("title", 1, 13), ("original", 2, 6)] {
+        let result = query(macros, input, &format!("Page.new.{name}"), "definition");
+        assert_eq!(result.as_array().unwrap().len(), 1, "{name}: {result}");
+        assert_eq!(result[0]["uri"], URI);
+        assert_eq!(
+            result[0]["range"]["start"],
+            json!({"line":line,"character":character}),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn indexed_method_docs_are_available_to_reflection() {
+    let input = r#"class Tasks
+  # Export
+  def run; end
+  def internal; end
+  macro finished
+    {% for method in @type.methods %}
+      {% if method.doc == "Export" %}
+        def self.public_{{method.name}}; end
+      {% end %}
+    {% end %}
+  end
+end"#;
+    assert_eq!(
+        query("", input, "Tasks.public_run", "definition")[0]["uri"],
+        URI
+    );
+    assert_eq!(
+        query("", input, "Tasks.public_internal", "definition"),
+        json!([])
+    );
+}
+
+#[test]
+fn equal_syntax_keeps_distinct_source_comments_during_iteration() {
+    let macros = r#"macro expose(*args)
+  {% collected = [] of Symbol %}
+  {% for arg in args %}
+    {% collected << arg %}
+  {% end %}
+  {% for arg in collected %}
+    def self.{{ arg.doc.id }}_{{arg.id}}; end
+  {% end %}
+end"#;
+    let input = r#"class Labels
+  expose(
+    # first
+    :name,
+    # second
+    :name
+  )
+end"#;
+    for call in ["Labels.first_name", "Labels.second_name"] {
+        assert_eq!(
+            query(macros, input, call, "definition")[0]["uri"],
+            URI,
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn unknown_receivers_or_incomplete_arguments_abort_the_entire_expansion() {
+    for (arg, expression) in [
+        ("value : String", "arg.unknown.doc"),
+        ("value : String", "arg.doc(1)"),
+        ("value :", "arg.doc"),
+    ] {
+        let macros =
+            format!("macro expose(arg)\n def self.early; end\n {{{{ {expression} }}}}\nend");
+        let input = format!("class Page\n expose(\n # comment\n {arg}\n )\nend");
+        assert_eq!(
+            query(&macros, &input, "Page.early", "definition"),
+            json!([]),
+            "{expression}"
+        );
+    }
+}

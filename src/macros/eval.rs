@@ -224,6 +224,12 @@ impl Eval<'_> {
             }
             None => None,
         };
+        // Appending to an array preserves the syntax node itself, including
+        // any comment. Other operations compare only the argument's value.
+        let mutating = matches!(name, "<<" | "push" | "unshift" | "clear")
+            && receiver
+                .as_ref()
+                .is_some_and(|v| v.class_name() == "ArrayLiteral");
         let mut block = node.child_by_field_name("block");
         let mut args = Vec::new();
         if let Some(list) = node.child_by_field_name("arguments") {
@@ -245,7 +251,10 @@ impl Eval<'_> {
                     {
                         args.push(self.eval(doc, arg.named_child(1)?, depth)?)
                     }
-                    _ => args.push(self.eval(doc, arg, depth)?),
+                    _ => {
+                        let value = self.eval(doc, arg, depth)?;
+                        args.push(if mutating { value } else { value.without_doc() });
+                    }
                 }
             }
         }
@@ -269,15 +278,17 @@ impl Eval<'_> {
                 _ => None,
             };
         };
+        if matches!(name, "doc" | "doc_comment") && args.is_empty() && block.is_none() {
+            return self.ctx.reflect(&recv, name, &args);
+        }
+        let recv = recv.without_doc();
         if let Some(b) = block {
             if !args.is_empty() {
                 return None;
             }
             return self.collection(doc, recv, name, b, depth);
         }
-        if matches!(name, "<<" | "push" | "unshift" | "clear")
-            && recv.class_name() == "ArrayLiteral"
-        {
+        if mutating {
             let value = recv.intrinsic(name, &args)?;
             if let Some(binding) = object.filter(|n| n.kind() == "identifier") {
                 self.vars.insert(doc.source(binding).into(), value.clone());
