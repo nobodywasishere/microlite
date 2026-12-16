@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.8.2.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.8.3.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -42,6 +42,8 @@ Put `.uvite.json` in the workspace folder. Reload the VS Code window or restart 
 The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
 
 ## Standard library
+
+VS Code shows **Uvite · Indexing…** in the status bar during the initial scan. Hover for separate workspace and standard library counts. Once both file totals are known, the status bar shows a percentage. Native clients that support LSP work progress receive file counts as Uvite discovers files.
 
 Uvite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy. The prelude and common types load first. Other results become available as background indexing progresses.
 

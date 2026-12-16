@@ -2,6 +2,8 @@
 
 Crystal highlighting and navigation for VS Code. Uvite bundles the Crystal extension’s TextMate grammar and a WebAssembly worker. Highlighting and navigation work without an installed compiler or another Crystal extension.
 
+The **Uvite · Indexing…** status bar item shows a file count while Uvite discovers files and a percentage once both totals are known. Hover to see the workspace and standard library counts separately. You can keep editing while Uvite indexes files in the background.
+
 ## Highlighting
 
 Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
