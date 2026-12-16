@@ -18,9 +18,13 @@ class Targets < Crystal::Visitor
 
     node.target_defs.try &.each do |d|
       target = d.name_location
+      # Keep physical and macro targets separate. An expansion points at
+      # a macro invocation, where the method name need not occur at all.
+      origin = target.try(&.expanded_location) if target.try(&.filename).is_a?(Crystal::VirtualFile)
       puts({
         file, loc.line_number, loc.column_number, node.name, node.obj ? "receiver" : "implicit",
         target.try(&.filename).as?(String), target.try(&.line_number), target.try(&.column_number),
+        origin.try(&.filename).as?(String), origin.try(&.line_number), origin.try(&.column_number),
       }.to_json)
     end
     true

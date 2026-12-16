@@ -11,13 +11,15 @@ export function probes(root, path) {
   }
   const seen = new Set();
   const queries = readFileSync(path, "utf8").trim().split(/\r?\n/).map(row => {
-    const [source, name, expected, kind] = row.split(" ");
+    const [source, name, expected, kind, extra] = row.split(" ");
     const [file, line, col] = source.split(":");
     const [target, at] = expected.split(":");
     const code = read(file)[line - 1];
     const word = code?.slice(col - 1).match(/^\w+[?!]?/)?.[0];
     const declaration = read(target)[at - 1]?.match(/\bdef\s+(?:[\w:.]+\.)?(\w+[?!]?)/)?.[1];
-    if (word !== name || declaration !== name || seen.has(source)) throw Error("stale or duplicate probe: " + row);
+    const macro = extra?.match(/^macro:([1-9]\d*)$/);
+    const valid = macro ? /\S/.test(read(target)[at - 1]?.[+macro[1] - 1] ?? "") : declaration === name;
+    if (word !== name || !valid || seen.has(source)) throw Error("stale or duplicate probe: " + row);
     seen.add(source);
     const position = { line: line - 1, character: col - 1 };
     return { source, name, expected, kind, file, position, dotted: code[col - 2] === "." };

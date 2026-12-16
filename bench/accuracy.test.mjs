@@ -92,3 +92,24 @@ test("definition comparisons require complete runs and matching source and targe
   write(b, [second, first]);
   assert.throws(compare, /probe mismatch/);
 });
+
+test("macro targets use expansion anchors and reject mixed dispatch or ordinary declarations", async t => {
+  const root = fixture(t);
+  const source = join(root, "src/a.cr");
+  writeFileSync(source, '"💎".work\nx.work\ny.work\n"💎"; delegate\ndef work; end\n');
+  const row = line => [source, line, line === 1 ? 5 : 3, "work", "receiver"];
+  const macro = [null, 1, 4, source, 4, 6];
+  const direct = [source, 5, 5, null, null, null];
+  const rows = [[...row(1), ...macro], [...row(1), ...macro], [...row(2), ...macro],
+    [...row(2), ...direct], [...row(3), ...direct]];
+  const trace = join(root, "trace");
+  writeFileSync(trace, rows.map(row => JSON.stringify(row)).join("\n"));
+  const sample = fileURLToPath(new URL("./sample.mjs", import.meta.url));
+  const output = execFileSync(process.execPath, [sample, root, trace, "1", "--generated"], { encoding: "utf8" });
+  assert.equal(output, "src/a.cr:1:6 work src/a.cr:4 receiver macro:7\n");
+  const { probes } = await import("./probes.mjs");
+  writeFileSync(trace, output);
+  assert.equal(probes(root, trace).queries[0].expected, "src/a.cr:4");
+  writeFileSync(source, '"💎".work\nx.work\ny.work\n\ndef work; end\n');
+  assert.throws(() => probes(root, trace), /stale/);
+});

@@ -1,7 +1,8 @@
 import { scorer } from "./score.mjs";
 import { connect } from "./lsp.mjs";
 import { probes } from "./probes.mjs";
-import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { realpathSync, readFileSync } from "node:fs";
 
 const [, , folder, path, program, ...args] = process.argv;
 if (!program) throw Error("usage: node bench/definitions.mjs ROOT PROBES SERVER [ARGS...]");
@@ -14,6 +15,15 @@ const client = await connect(root, program, args, {
 try {
   if (!client.info.capabilities.definitionProvider) throw Error("server lacks definition support");
   console.error(client.info.serverInfo || program, client.ready || "fixed wait", queries.length, "queries");
+  // Offline replay keeps both runs on the same compiler input. No server
+  // needs to execute code from the benchmark project during a lookup.
+  if (process.env.UVITE_EXPANSIONS) {
+    const rootUri = pathToFileURL(root).href;
+    const records = JSON.parse(readFileSync(process.env.UVITE_EXPANSIONS, "utf8"));
+    const ticket = await client.request("uvite/beginExpansions", { rootUri });
+    const accepted = await client.request("uvite/expansions", { rootUri, ticket, records });
+    if (!accepted) throw Error("stale expansion snapshot");
+  }
   const totals = Object.create(null);
   const times = [];
   for (const { file, position, source, name, expected, kind } of queries) {
