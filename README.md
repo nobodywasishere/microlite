@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.14.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.15.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -19,6 +19,10 @@ uvite inspect src/main.cr:12:5
 The [Rust interpreter](src/macros/mod.rs) runs in the native server and the VS Code WASM worker. Edit a macro definition, its arguments or the surrounding code and query the result immediately, including across open files and inside uncalled methods. No compiler, save, entrypoint or feature switch is required. Normal require resolution and configured flags still determine which declarations are visible. See the [editor example](extension/README.md#macros-and-blocks).
 
 Tree-sitter parses the template and arguments. The interpreter binds syntax values, evaluates control flow and reflects on the current declaration index. The normal parser reads the emitted Crystal fragment. Verbatim declarations in a selected guard retain their source locations. Other generated declarations point back to the invocation. Expressions use the caller’s locals. Generated definitions support navigation, signatures and completion. Rename declines edits to generated declarations.
+
+A `method_added` hook sees the name, signature, visibility and annotations of each newly indexed instance method. It can generate additional methods, including after an unsaved edit. Uvite limits hook dispatch and skips recursive notifications. Hooks cannot inspect arbitrary method bodies. When a file interleaves declarations and imports, hook order across files can differ from Crystal’s.
+
+Uvite follows `super`, including implicit argument forwarding, and can infer results and block inputs through methods that forward their arguments unchanged. This includes many uses of Crystal’s `delegate`. When ordinary lookup fails, a `method_missing` macro can inspect the call and emit a body or a matching definition. Go to Definition opens the responsible hook or its generating invocation, including `forward_missing_to`. Chained calls use the inferred result. Uvite keeps dynamic calls out of rename and does not invent a completion list for arbitrary names.
 
 The worker has no filesystem, process or environment access. Unsupported operations such as `run`, shell commands and file reads leave the expansion unknown. Macro evaluation is bounded to 8,192 steps and 64 KiB of output per invocation, with limits on recursion, collection sizes, regex patterns and total program output. This is a subset of Crystal’s macro language. Examples of gaps include compiler-only type specializations, PCRE lookaround, and arbitrary assignment effects on the caller’s locals. No generated fragment can add a project import.
 
@@ -173,6 +177,8 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Project configuration](tests/project.rs) and [entrypoints](tests/entrypoints.rs) | Wrong version or flag guard, stale results after switching targets or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Live declarations](tests/live_macros.rs), [expression macros](tests/macro_expressions.rs) and [WASM edits](extension/test/worker.mjs) | Unsaved cross-file edits, block syntax, reflective hooks, stale generated names, unsupported operations and target isolation. |
+| [Method hooks](tests/macro_hooks.rs), [dynamic calls](tests/method_missing.rs) and [forwarders](tests/forwarding.rs) | Wrong trigger order, recursion, leaked caller bindings, overload selection, unsaved edits and block forwarding. |
+| [Ancestor lookup](tests/super_calls.rs) and [parameter evidence](tests/parameter_evidence.rs) | Implicit or explicit arguments to `super`, inherited union restrictions and distinct overloads in uncalled code. |
 | [Compiler expansions](tests/expansions.rs) | Wrong source or owner, stale compiler output, duplicate types, unsafe generated rename and losing completion while typing after a macro call. |
 | [References](tests/references.rs) and [rename](tests/rename_safety.rs) | Shadowing, cross-file edits, changed overlays, conflicting declarations and unsafe overrides. |
 | [Live analysis](tests/diagnostics.rs) and [MCP](tests/mcp.rs) | Invalid edit ranges, incomplete documents, read-only tools and workspace boundaries. |

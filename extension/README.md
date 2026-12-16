@@ -37,6 +37,10 @@ end
 
 Before saving, hover over `journal_score` in the uncalled method or press F12 to reach `expose :book, :journal`. Change `:journal` to `:news` and request completion after `Catalog.`. The list should now contain `news_score` and `book_score`. Rename is disabled for generated declarations.
 
+Go to Definition on `super` opens the ancestor method. Uvite follows implicit forwarding and can infer return types and block arguments through simple wrappers such as `delegate fetch, to: @reader`. If a call resolves through `method_missing`, Go to Definition opens the macro or the call that generated it, such as `forward_missing_to @reader`. A following call like `proxy.fetch(1).title` can still navigate to the concrete `title` method. Dynamic calls cannot be renamed safely.
+
+A `method_added` hook can inspect the signature, annotations and visibility of a newly added instance method. It can emit more definitions as you type. Uvite suppresses recursive notifications and leaves unsupported reflection unresolved.
+
 Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved. It never runs external commands or reads project files from inside a macro.
 
 For unpinned entrypoints in trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"uvite.checkOnSave": false` to disable it. The live interpreter keeps working.
