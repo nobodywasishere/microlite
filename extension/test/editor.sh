@@ -5,8 +5,8 @@ cd "$(dirname "$0")/../.."
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
 mkdir "$dir/sample"
 printf 'class User\n  def name : String\n    "hello"\n  end\nend\n' >"$dir/sample/user.cr"
-printf 'require "./user"\nuser = User.new\nuser.name\n' >"$dir/sample/main.cr"
-"${CODE:-code}" --extensionDevelopmentPath="$PWD/extension" \
+printf 'require "./user"\ndef greet(user : User)\n  user.name\nend\ndef next_method\n  User.new\nend\n' >"$dir/sample/main.cr"
+"${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \
   --extensionTestsPath="$PWD/extension/test/editor.cjs" \
   --user-data-dir="$dir/profile" --extensions-dir="$dir/extensions" \
   --disable-extensions --disable-workspace-trust --skip-welcome --skip-release-notes \
