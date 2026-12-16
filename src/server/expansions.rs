@@ -5,6 +5,9 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Expansions {
     next: u64,
+    // A compiler snapshot cannot attest to the expansion of an edited
+    // template, even if the invocation lives in an unchanged second file.
+    edited_providers: BTreeMap<String, String>,
     pending: BTreeMap<String, u64>,
     files: BTreeMap<String, Snapshot>,
 }
@@ -34,10 +37,35 @@ impl Server {
 
     pub(super) fn expanded_index(&self, uri: &str) -> Option<(&str, &Index)> {
         let (key, snapshot) = self.expansions.files.get_key_value(uri)?;
+        if !self.expansions.edited_providers.is_empty()
+            && let Some(project) = Project::find(&self.projects, uri)
+            && self
+                .expansions
+                .edited_providers
+                .values()
+                .any(|root| *root == project.root)
+        {
+            return None;
+        }
         Some((key.as_str(), &snapshot.index))
     }
 
     pub(super) fn refresh_expansions(&mut self, uri: &str) {
+        self.expansions.edited_providers.remove(uri);
+        if let Some(file) = self.open.get(uri)
+            && let Some(project) = Project::find(&self.projects, uri)
+            && !self.matches_disk(uri, &file.doc)
+            && self
+                .disk
+                .get(uri)
+                .into_iter()
+                .chain([&file.index])
+                .any(|idx| idx.declarations.iter().any(|d| d.macro_scope.is_some()))
+        {
+            self.expansions
+                .edited_providers
+                .insert(uri.into(), project.root.clone());
+        }
         let Some(snapshot) = self.expansions.files.get_mut(uri) else {
             return;
         };

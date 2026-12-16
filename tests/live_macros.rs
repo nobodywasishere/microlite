@@ -227,3 +227,29 @@ fn recursion_unknown_host_operations_and_bad_output_are_isolated() {
         assert_eq!(def(&mut s, 2, 10)[0]["uri"], MODEL, "{bad}");
     }
 }
+
+#[test]
+fn pending_saved_build_cannot_shadow_an_edit_in_a_different_file() {
+    let mut s = workspace(EMIT, USE, "Scores.first_score(1)\nScores.first_rank(1)");
+    let root = "file:///app";
+    let ticket = request(&mut s, "uvite/beginExpansions", json!({"rootUri":root}));
+    open(&mut s, LIB, &EMIT.replace("_score", "_rank"));
+    assert_eq!(
+        request(
+            &mut s,
+            "uvite/expansions",
+            json!({"rootUri":root,"ticket":ticket,"records":[
+                [MODEL,3,8,"Scores","def self.first_score(count : Int32) : Int32; end"]
+            ]})
+        ),
+        true
+    );
+    assert_eq!(def(&mut s, 1, 10), json!([]));
+    assert_eq!(def(&mut s, 2, 10)[0]["uri"], MODEL);
+    change(&mut s, LIB, 2, "# removed");
+    assert_eq!(def(&mut s, 1, 10), json!([]));
+    assert_eq!(def(&mut s, 2, 10), json!([]));
+    change(&mut s, LIB, 3, EMIT);
+    assert_eq!(def(&mut s, 1, 10)[0]["uri"], MODEL);
+    assert_eq!(def(&mut s, 2, 10), json!([]));
+}
