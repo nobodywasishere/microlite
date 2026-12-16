@@ -1,4 +1,5 @@
 mod begin;
+pub(crate) mod call_sites;
 mod enums;
 pub(crate) mod expansions;
 pub(crate) mod flow;
@@ -21,6 +22,7 @@ pub struct Index {
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
     pub(crate) project_requires: BTreeMap<usize, Vec<String>>,
+    pub(crate) call_sites: BTreeMap<Box<str>, Vec<call_sites::Site>>,
     pub(crate) templates: Vec<crate::analysis::templates::Site>,
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
@@ -1238,6 +1240,9 @@ impl Index {
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
         self.push(declaration);
+        if node.kind() == "method_def" {
+            self.collect_calls(doc, node, pos);
+        }
         if kind == 6
             && class.is_none()
             && let Some(params) = node.child_by_field_name("params")
