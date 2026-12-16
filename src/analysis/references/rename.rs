@@ -180,7 +180,7 @@ impl Server {
             return Err("Expected a different, valid Crystal name of the same kind");
         }
         let mut edits: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-        let hits = self.search(&symbol, true, Some(new))?;
+        let hits = self.search(&symbol, doc, true, Some(new))?;
         for hit in &hits {
             let uri = hit["uri"].as_str().ok_or(AMBIGUOUS)?;
             if !self.editable(uri) {

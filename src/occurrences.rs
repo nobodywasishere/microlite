@@ -9,6 +9,9 @@ pub(crate) struct Source {
     pub text: String,
     methods: Box<[Range]>,
     words: Box<[(u32, u32)]>,
+    // Offsets of the method, receiver start/end and lexical namespace.
+    calls: Box<[[u32; 4]]>,
+    scopes: Vec<String>,
 }
 
 fn hash(name: &str) -> u32 {
@@ -20,6 +23,8 @@ fn hash(name: &str) -> u32 {
 impl Source {
     pub fn collect(doc: Document) -> Self {
         let mut words = Vec::new();
+        let mut calls = Vec::new();
+        let mut scopes = Vec::new();
         let mut methods = Vec::<Range>::new();
         let can_skip = doc.template.is_none()
             && !doc.tree.root_node().has_error()
@@ -45,6 +50,24 @@ impl Source {
                     methods.push(outer.range());
                 }
             }
+            if can_skip
+                && node.kind() == "call"
+                && let Some(recv) = node.child_by_field_name("receiver")
+                && matches!(recv.kind(), "constant" | "generic_instance_type")
+                && let Some(method) = node.child_by_field_name("method")
+                && method.kind() == "identifier"
+            {
+                let scope = doc.lexical_owner(recv);
+                if scopes.last() != Some(&scope) {
+                    scopes.push(scope);
+                }
+                calls.push([
+                    method.start_byte() as u32,
+                    recv.start_byte() as u32,
+                    recv.end_byte() as u32,
+                    (scopes.len() - 1) as u32,
+                ]);
+            }
             if matches!(
                 node.kind(),
                 "constant" | "identifier" | "instance_var" | "class_var" | "operator"
@@ -66,8 +89,11 @@ impl Source {
                 if !cursor.goto_parent() {
                     words.sort_unstable();
                     words.dedup();
+                    calls.sort_unstable();
                     return Self {
                         text: doc.text,
+                        scopes,
+                        calls: calls.into_boxed_slice(),
                         methods: methods.into_boxed_slice(),
                         words: words.into_boxed_slice(),
                     };
@@ -119,6 +145,18 @@ impl Source {
         let doc = Document::new(parser, self.text.clone(), 0);
         parser.set_included_ranges(&[]).expect("reset input ranges");
         (!doc.tree.root_node().has_error() && doc.recovered_dots.is_empty()).then_some(doc)
+    }
+
+    pub fn class_call(&self, at: usize) -> Option<(&str, &str)> {
+        let i = self
+            .calls
+            .binary_search_by_key(&(at as u32), |c| c[0])
+            .ok()?;
+        let [_, start, end, scope] = self.calls[i];
+        Some((
+            &self.scopes[scope as usize],
+            &self.text[start as usize..end as usize],
+        ))
     }
 
     pub fn candidates(&self, name: &str) -> Vec<usize> {

@@ -127,6 +127,29 @@ impl<'a> Analysis<'a> {
         )
     }
 
+    // Resolve indexed class calls in the caller's current project. A
+    // constant holding a runtime value still needs normal expression inference.
+    fn class_candidate(&self, symbol: &Symbol, scope: &str, receiver: &str) -> bool {
+        let name = self.resolve_in(scope, receiver);
+        if self.contributing(&name).any(|(_, index)| {
+            index
+                .constants
+                .get(&name)
+                .is_some_and(|ids| ids.iter().any(|&i| !index.declarations[i].is_type()))
+        }) {
+            return true;
+        }
+        let recv = super::Receiver { name, class: true };
+        self.lookup(&recv, &symbol.name, true)
+            .iter()
+            .any(|(uri, d)| {
+                symbol
+                    .targets
+                    .iter()
+                    .any(|t| t["uri"] == *uri && t["range"] == d.selection.json())
+            })
+    }
+
     fn symbol(&self, byte: usize, workspace: &Server, expected: Option<&str>) -> Option<Symbol> {
         let node = self.token(byte)?;
         if !matches!(
@@ -205,6 +228,7 @@ impl Server {
     fn search(
         &self,
         symbol: &Symbol,
+        query: &Document,
         include_declaration: bool,
         new_name: Option<&str>,
     ) -> rename::Checked<Vec<Value>> {
@@ -227,7 +251,7 @@ impl Server {
             let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
             // Rename also inspects opaque macro bodies and predicates.
             // Open buffers already have a tree and can differ from disk.
-            let candidates = if new_name.is_none() && !self.open.contains_key(uri) {
+            let mut candidates = if new_name.is_none() && !self.open.contains_key(uri) {
                 self.sources[uri].candidates(&symbol.name)
             } else {
                 let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
@@ -249,6 +273,27 @@ impl Server {
                 .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
             {
                 continue;
+            }
+            if new_name.is_none() && !symbol.local && !self.open.contains_key(uri) {
+                let source = &self.sources[uri];
+                if candidates.iter().any(|&b| source.class_call(b).is_some()) {
+                    // No source nodes are read here. Scope and spelling come
+                    // from the disk index and targets from current imports.
+                    let mut env = Analysis::new("", query, context.clone());
+                    env.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
+                    let mut possible = std::collections::HashMap::new();
+                    candidates.retain(|&b| {
+                        let Some((scope, recv)) = source.class_call(b) else {
+                            return true;
+                        };
+                        *possible
+                            .entry((scope, recv))
+                            .or_insert_with(|| env.class_candidate(symbol, scope, recv))
+                    });
+                    if candidates.is_empty() {
+                        continue;
+                    }
+                }
             }
             let scan = |doc: &Document, hits: &mut Vec<Value>| -> rename::Checked<bool> {
                 let mut analysis = Analysis::new(uri, doc, context.clone());
@@ -357,7 +402,10 @@ impl Server {
         {
             return value;
         }
-        let result = Value::Array(self.search(&symbol, include, None).unwrap_or_default());
+        let result = Value::Array(
+            self.search(&symbol, analysis.doc, include, None)
+                .unwrap_or_default(),
+        );
         // Charge the whole cache, so a large list can use free space while
         // preserving the original 2 MiB ceiling.
         const LIMIT: usize = 2 * 1024 * 1024;

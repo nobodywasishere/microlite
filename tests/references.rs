@@ -647,3 +647,68 @@ end
         [location(ENTRY, 8, 10, 14), location(ENTRY, 15, 4, 8)]
     );
 }
+
+#[test]
+fn indexed_class_calls_resolve_aliases_constants_and_lexical_names_in_the_current_graph() {
+    let mut server = Server::default();
+    let model = "class Base\n def self.build; end\n def take; end\nend\nclass Child < Base; end\nclass Other; def self.build; end; end\nalias Pick = Child\nITEM = Base.new";
+    open(&mut server, MODEL, model);
+    let caller = r#"require "./model"
+Pick.build
+Child.build
+ITEM.take
+module Local
+  alias Pick = Other
+  Pick.build
+  ::Pick.build
+end
+Other.build
+"#;
+    disk(&mut server, ENTRY, caller);
+    let expected = [
+        location(ENTRY, 1, 5, 10),
+        location(ENTRY, 2, 6, 11),
+        location(ENTRY, 7, 9, 14),
+    ];
+    assert_eq!(refs(&mut server, MODEL, 1, 12, false), expected);
+    assert_eq!(
+        refs(&mut server, MODEL, 2, 6, false),
+        [location(ENTRY, 3, 5, 9)]
+    );
+    server.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":MODEL,"version":8},
+        "contentChanges":[{"text":model.replace("Pick = Child", "Pick = Other")}]
+    }}));
+    assert_eq!(
+        refs(&mut server, MODEL, 1, 12, false),
+        [expected[1].clone()]
+    );
+    open(&mut server, ENTRY, caller);
+    assert_eq!(
+        refs(&mut server, MODEL, 1, 12, false),
+        [expected[1].clone()]
+    );
+}
+
+#[test]
+fn indexed_generic_receivers_include_matching_initializers_and_exclude_other_classes() {
+    let mut server = Server::default();
+    let model = "class Box(T)\n def initialize(n : Int32); end\n def initialize(n : String); end\nend\nclass Other; end";
+    open(&mut server, MODEL, model);
+    let caller = "require \"./model\"\nBox(String).new(1)\nOther.new\nBox(String).new(\"s\")\nBox(Int32).new(1)\n";
+    disk(&mut server, ENTRY, caller);
+    let expected = [location(ENTRY, 1, 12, 15), location(ENTRY, 4, 11, 14)];
+    open(
+        &mut server,
+        "file:///app/query.cr",
+        "require \"./model\"\nBox(Int32).new(1)",
+    );
+    let query = "file:///app/query.cr";
+    let hits = refs(&mut server, query, 1, 12, false);
+    assert_eq!(hits.len(), 3);
+    for location in expected {
+        assert!(hits.contains(&location), "{hits:?}");
+    }
+    open(&mut server, ENTRY, caller);
+    assert_eq!(refs(&mut server, query, 1, 12, false), hits);
+}
