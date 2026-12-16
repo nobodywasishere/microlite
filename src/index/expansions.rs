@@ -64,10 +64,10 @@ impl Index {
         &mut self,
         doc: &Document,
         parser: &mut Parser,
-        line: usize,
-        column: usize,
+        (line, column): (usize, usize),
         owner: &str,
         source: &str,
+        known_types: &std::collections::HashSet<&str>,
     ) -> bool {
         let Some(anchor) = invocation(doc, line, column) else {
             return false;
@@ -83,7 +83,9 @@ impl Index {
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
         let before = self.declarations.len();
         for mut d in generated.declarations {
-            if self.contains_expansion(&d) {
+            if (d.is_type() && known_types.contains(d.qualified().as_str()))
+                || self.contains_expansion(&d)
+            {
                 continue;
             }
             d.generated = true;
@@ -124,7 +126,14 @@ mod tests {
   def number : Int32; @number; end
   def self.create(n : Int32) : Item; new; end
 end"#;
-        assert!(index.add_expansion(&doc, &mut parser, 2, 8, "::Shop", fragment));
+        assert!(index.add_expansion(
+            &doc,
+            &mut parser,
+            (2, 8),
+            "::Shop",
+            fragment,
+            &Default::default()
+        ));
         let methods = &index.methods["Shop::Item"];
         assert_eq!(methods.len(), 2);
         let create = &index.declarations[methods[1]];
@@ -144,7 +153,14 @@ end"#;
             assert_eq!(d.range.json(), span, "{}", d.signature);
         }
         assert_eq!(index.symbols(), symbols);
-        assert!(!index.add_expansion(&doc, &mut parser, 2, 8, "Shop", fragment));
+        assert!(!index.add_expansion(
+            &doc,
+            &mut parser,
+            (2, 8),
+            "Shop",
+            fragment,
+            &Default::default()
+        ));
     }
 
     #[test]
@@ -162,7 +178,16 @@ end"#
         );
         let mut index = Index::collect(&doc);
         let old_count = index.declarations.len();
-        let mut add = |owner, source| index.add_expansion(&doc, &mut parser, 4, 3, owner, source);
+        let mut add = |owner, source| {
+            index.add_expansion(
+                &doc,
+                &mut parser,
+                (4, 3),
+                owner,
+                source,
+                &Default::default(),
+            )
+        };
         assert!(!add("Shop::Item", "def title; @title; end"));
         assert!(!add("Shop::Item", "def title=(@title : String); end"));
         assert!(!add(
@@ -198,7 +223,7 @@ end"#
         let previous = index.last_doc;
         let source =
             "require \"./other\"\n# :ditto:\ndef nested; ECR.render(\"generated.ecr\"); end";
-        assert!(index.add_expansion(&doc, &mut parser, 4, 1, "", source));
+        assert!(index.add_expansion(&doc, &mut parser, (4, 1), "", source, &Default::default()));
         assert_eq!(index.last_doc, previous);
         assert_eq!(index.requires, ["./real"]);
         assert!(index.templates.is_empty());
@@ -220,15 +245,22 @@ end"#
             (4, 1),
             (1, usize::MAX),
         ] {
-            assert!(!index.add_expansion(&doc, &mut parser, line, column, "", "def bad; end"));
+            assert!(!index.add_expansion(
+                &doc,
+                &mut parser,
+                (line, column),
+                "",
+                "def bad; end",
+                &Default::default()
+            ));
         }
         assert!(!index.add_expansion(
             &doc,
             &mut parser,
-            1,
-            2,
+            (1, 2),
             "",
-            "def first; end\ndef incomplete("
+            "def first; end\ndef incomplete(",
+            &Default::default()
         ));
         assert!(index.declarations.is_empty());
         assert!(index.methods.is_empty());

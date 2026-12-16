@@ -1,3 +1,4 @@
+mod expansions;
 use crate::occurrences::Source;
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ pub(crate) struct SearchGraphs<'a> {
 pub struct Server {
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
+    expansions: expansions::Expansions,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
@@ -42,6 +44,7 @@ impl Default for Server {
         Self {
             references: VecDeque::new(),
             parser: crate::parser(),
+            expansions: expansions::Expansions::default(),
             graphs: Mutex::default(),
             projects: vec![],
             sources: BTreeMap::new(),
@@ -74,6 +77,7 @@ impl Server {
             "initialize" => {
                 self.references.clear();
                 self.graphs.get_mut().unwrap().clear();
+                self.expansions = expansions::Expansions::default();
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
@@ -88,6 +92,9 @@ impl Server {
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
+            "uvite/beginExpansions" | "uvite/expansions" => {
+                return self.expansion_request(method, params).ok_or(invalid);
+            }
             "uvite/indexing" => {
                 self.indexing = params["active"].as_bool().ok_or(invalid)?;
                 return Ok(Value::Null);
@@ -103,6 +110,11 @@ impl Server {
                 }
                 self.references.clear();
                 self.graphs.get_mut().unwrap().clear();
+                if method == "uvite/file"
+                    && let Some(project) = Project::find(&self.projects, uri)
+                {
+                    self.invalidate_expansions(&project.root.clone());
+                }
                 match params.get("text") {
                     Some(Value::String(text)) => {
                         let doc = if uri.ends_with(".ecr") {
@@ -304,13 +316,13 @@ impl Server {
     }
 
     pub(crate) fn index(&self, uri: &str) -> Option<&Index> {
-        self.open
-            .get(uri)
-            .map(|f| &f.index)
-            .or_else(|| self.disk.get(uri))
+        self.indexed(uri).map(|(_, index)| index)
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
+        if let Some(pair) = self.expanded_index(path) {
+            return Some(pair);
+        }
         self.open
             .get_key_value(path)
             .map(|(uri, file)| (uri.as_str(), &file.index))
