@@ -245,11 +245,12 @@ async function connect(context) {
   context.subscriptions.push(hints, { dispose: () => fail(new Error("Uvite stopped")) });
 
   // A reply may refer to a different document than the one under the cursor.
-  // Don't invalidate requests merely because the initial scan is progressing.
-  function notify(method, params, indexing = false) {
+  // Background indexing and disk updates hidden by open buffers don't
+  // invalidate an in-flight response.
+  function notify(method, params, background = false) {
     if (failure) return;
     worker.postMessage({ jsonrpc: "2.0", method, params });
-    if (!indexing) {
+    if (!background) {
       revision++;
       hints.fire();
     }
@@ -276,7 +277,8 @@ async function connect(context) {
   let legend;
   const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
   try {
-    const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders });
+    const uviteHost = browser ? undefined : { arch: process.arch, platform: process.platform };
+    const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders, uviteHost });
     legend = capabilities.semanticTokensProvider.legend;
     notify("initialized", {});
   } finally {
@@ -318,7 +320,11 @@ function syncFiles(context, client, library) {
     }
     if (stopped || reading.get(key) !== ticket) return;
     reading.delete(key);
-    client.notify("uvite/file", { uri: key, text }, indexing);
+    // An open buffer wins until didClose. Its watcher event can arrive
+    // in the middle of a request for another file, long after the save.
+    const shadowed = indexing || workspace.textDocuments.some(doc =>
+      !doc.isClosed && languageId(doc) === "crystal" && doc.uri.toString() === key);
+    client.notify("uvite/file", { uri: key, text }, shadowed);
   }
 
   context.subscriptions.push(watcher,
@@ -329,7 +335,7 @@ function syncFiles(context, client, library) {
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
       reading.delete(uri);
-      client.notify("uvite/file", { uri, text: doc.getText() });
+      client.notify("uvite/file", { uri, text: doc.getText() }, true);
     }),
     watcher.onDidCreate(uri => refresh(uri)),
     watcher.onDidChange(uri => refresh(uri)),

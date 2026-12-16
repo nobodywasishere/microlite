@@ -8,10 +8,12 @@ mkdir -p "$dir/sample/.vscode"
 printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.uvite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
 printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 printf '\n' >"$dir/sample/format.cr"
-# A missing explicit SDK makes this independent of Crystal installations on the host.
-cat >"$dir/sample/.uvite.json" <<'JSON'
-{"entrypoint":"boot.cr","flags":["editor","unix","darwin","win32"],"stdlibPath":"missing-sdk"}
-JSON
+# Exercise the bundled fallback by default or verify automatic discovery.
+if [ -n "${UVITE_TEST_SDK:-}" ]; then
+  printf '%s\n' '{"entrypoint":"boot.cr","flags":["editor","unix","darwin","win32"]}' >"$dir/sample/.uvite.json"
+else
+  printf '%s\n' '{"entrypoint":"boot.cr","flags":["editor","unix","darwin","win32"],"stdlibPath":"missing-sdk"}' >"$dir/sample/.uvite.json"
+fi
 printf '%s\n' '<p><%= "hello".size %></p>' >"$dir/sample/saved.ecr"
 cat >"$dir/sample/boot.cr" <<'CR'
 require "ecr"

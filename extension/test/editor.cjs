@@ -53,7 +53,7 @@ exports.run = async function () {
   assert.ok(formatting.isDirty);
   await vscode.window.showTextDocument(formatting, { preview: false });
   await edit(scratch, new vscode.Range(0, 0, 3, 0), "answer=42\n");
-  await run("workbench.action.files.save");
+  assert.ok(await formatting.save());
   assert.equal(formatting.getText(), "answer = 42\n");
   assert.equal(new TextDecoder().decode(await vscode.workspace.fs.readFile(scratch)), formatting.getText());
   await vscode.window.showTextDocument(doc);
@@ -68,7 +68,9 @@ exports.run = async function () {
   assert.ok((await labels()).includes("name"), "no name completion");
   assert.ok(selected, "configured entrypoint did not import model.cr");
   assert.equal(selected.uri.toString(), vscode.Uri.joinPath(root, "model.cr").toString());
-  const library = vscode.Uri.joinPath(extension.extensionUri, "stdlib", "string.cr");
+  const sdk = process.env.UVITE_TEST_SDK ? vscode.Uri.file(process.env.UVITE_TEST_SDK)
+    : vscode.Uri.joinPath(extension.extensionUri, "stdlib");
+  const library = vscode.Uri.joinPath(sdk, "string.cr");
   const overloads = await at("Definition", 7, 14);
   assert.equal(overloads.length, 1, "select the matching String#starts_with? overload");
   const source = new TextDecoder().decode(await vscode.workspace.fs.readFile(library)).split("\n");
@@ -206,7 +208,7 @@ exports.run = async function () {
     d.source === "Crystal" && d.severity === vscode.DiagnosticSeverity.Error);
   const waitFor = async (read, message) => {
     for (let i = 0; i < 200; i++) {
-      const result = read();
+      const result = await read();
       if (result) return result;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -239,5 +241,17 @@ exports.run = async function () {
   await waitFor(() => !errors(ecr).length && !errors(boot).length, "ECR errors survived a fix");
   assert.ok(doc.isDirty && other.isDirty && template.isDirty);
   assert.deepEqual(await fromDisk(), original);
+
+  // YAML is outside the activation set and near the end of the portable SDK.
+  const yaml = await vscode.workspace.openTextDocument({
+    language: "crystal", content: 'require "yaml"\nYAML.parse("[]")\n'
+  });
+  const expected = vscode.Uri.joinPath(sdk, "yaml.cr");
+  const yamlDefinition = await waitFor(async () => {
+    const items = await run("vscode.executeDefinitionProvider", yaml.uri, new vscode.Position(1, 7));
+    return items.find(item => item.uri.toString() === expected.toString());
+  }, "The packaged SDK did not resolve YAML.parse");
+  const yamlSource = await vscode.workspace.openTextDocument(expected);
+  assert.equal(yamlSource.getText(yamlDefinition.range), "parse");
   require("node:fs").writeFileSync(vscode.Uri.joinPath(root, "passed").fsPath, "Editor checks passed\n");
 };

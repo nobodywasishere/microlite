@@ -873,3 +873,19 @@ test("save checks share navigation's project reader and compiler discovery, with
     assert.equal(host.checks, undefined);
   }
 });
+
+test("a save and its delayed watcher event cannot drop F12 while the buffer is open", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b] });
+  host.delay = true;
+  const pending = host.providers.get("definition")(a, pos(2, 7), {});
+  await new Promise(resolve => setImmediate(resolve));
+  host.events.get("save")(b);
+  host.files.set(userUri, other);
+  await host.events.get("disk")(userUri);
+  host.replies.shift()();
+  assert.equal((await pending)[0].uri.toString(), userUri);
+  host.delay = false;
+  host.events.get("close")(b);
+  assert.ok((await host.labels(a)).includes("other?"));
+});
