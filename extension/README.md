@@ -1,6 +1,25 @@
 # Uvite
 
-Crystal navigation for VS Code. Open a folder containing `.cr` files. The extension starts a bundled WebAssembly worker. No Crystal installation or build step is needed.
+Crystal highlighting and navigation for VS Code. Uvite includes its own grammars and a WebAssembly worker. Highlighting and navigation work without an installed compiler or another Crystal extension.
+
+## Highlighting
+
+Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
+
+## Formatting
+
+With Crystal on PATH in a trusted local desktop workspace, use **Format Document** on a `.cr` file. Uvite sends the current buffer to `crystal tool format -`. If parsing fails or you edit the document during formatting, Uvite leaves the buffer alone.
+
+To format Crystal files on save, merge this into VS Code's settings.
+
+```json
+{
+  "[crystal]": {
+    "editor.defaultFormatter": "nobodywasishere.uvite",
+    "editor.formatOnSave": true
+  }
+}
+```
 
 ## Try it
 
@@ -56,11 +75,11 @@ Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerab
 ## Requires and templates
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected core library. It does not index every directory on a custom compiler search path.
-* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored. VS Code uses the `source.crystal` grammar when installed for Crystal keyword highlighting.
+* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
 * For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## Scope
 
-This preview provides definition, hover, completion, signature help, parameter inlays and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
+This preview provides highlighting, formatting, definition, hover, completion, signature help, parameter inlays and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
 Type inference and overload selection are partial. General macro expansion, diagnostics and rename are still ahead. Uvite never runs project code. Other installed Crystal language servers can supply additional or duplicate results.

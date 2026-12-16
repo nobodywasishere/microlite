@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.3.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.4.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -13,6 +13,10 @@ uvite inspect src/main.cr:12:5
 ```
 
 `inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.uvite.json` or the source file's directory.
+
+## Highlighting and formatting
+
+The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. The native server and extension also supply semantic tokens for Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
 
 ## Project settings
 
@@ -38,7 +42,7 @@ Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerab
 ## Requires and templates
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected core library. It does not index every directory on a custom compiler search path.
-* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored. VS Code uses the `source.crystal` grammar when installed for Crystal keyword highlighting.
+* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
 * For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## How it works
@@ -70,7 +74,7 @@ UVITE="$PWD/target/release/uvite" node --test extension/test/*.mjs
 sh extension/test/editor.sh
 ```
 
-The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
+The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test uses `crystal tool format` from PATH and runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
 
 Package locally with `@vscode/vsce` on a compatible Node LTS release. The extension has no npm runtime dependencies. See [third-party notices](extension/THIRD_PARTY_NOTICES.md).
 
@@ -92,7 +96,8 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
-| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all six providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
+| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
+| [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. The TextMate tests use the optional test dependencies documented in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion replacement ranges and changes to unsaved files. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
 
