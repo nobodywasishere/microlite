@@ -371,6 +371,7 @@ impl Index {
             }
             "call" => {
                 self.accessors(doc, node, owner);
+                self.generated_type(doc, node, owner);
                 return;
             }
             "require" => {
@@ -434,6 +435,31 @@ impl Index {
             _ => kind,
         };
         self.declare(doc, node, id, owner, kind);
+    }
+
+    // Expand only unambiguous, same-file calls with a literal constant.
+    fn generated_type(&mut self, doc: &Document, call: Node, owner: &str) -> Option<()> {
+        if call.child_by_field_name("receiver").is_some() {
+            return None;
+        }
+        let id = call.child_by_field_name("arguments")?.named_child(0)?;
+        if id.kind() != "constant" || id.is_missing() || doc.source(id).contains([':', '{']) {
+            return None;
+        }
+        let name = doc.source(call.child_by_field_name("method")?);
+        let mut macros = self.methods.get(owner)?.iter().filter_map(|&idx| {
+            let d = &self.declarations[idx];
+            d.macro_scope.as_ref().filter(|_| d.name == name)
+        });
+        let (keyword, kind) = macros.next()?.generated_type?;
+        if macros.next().is_some() {
+            return None;
+        }
+        self.declare(doc, call, id, owner, kind);
+        let d = self.declarations.last_mut()?;
+        d.generated = true;
+        d.signature = format!("{keyword} {}", d.name);
+        Some(())
     }
 
     // These core macros have a fixed expansion. Keep the source location of
@@ -597,7 +623,7 @@ impl Index {
         }
         let is_macro = node.kind() == "macro_def";
         let scope = if is_macro {
-            body.and_then(|b| macros::MacroScope::collect(doc, b))
+            body.map(|b| macros::MacroScope::collect(doc, b))
         } else {
             None
         };
@@ -616,7 +642,8 @@ impl Index {
             class_method: class.is_some() || (is_macro && !owner.is_empty()),
             signature: signature.to_string(),
             documentation: docs,
-            yields: scope.is_some() || (kind == 6 && body.is_some_and(|b| yields(doc, b))),
+            yields: scope.as_ref().is_some_and(|s| s.yields)
+                || (kind == 6 && body.is_some_and(|b| yields(doc, b))),
             macro_scope: is_macro.then(|| Box::new(scope.unwrap_or_default())),
             parameters: if matches!(kind, 6 | 12) {
                 parameters(doc, node)

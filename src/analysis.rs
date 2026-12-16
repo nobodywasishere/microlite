@@ -104,6 +104,11 @@ impl<'a> Analysis<'a> {
     }
 
     fn resolve_in(&self, owner: &str, name: &str) -> String {
+        // A reopened namespace can itself have an aliased prefix.
+        if owner.contains("::") && !name.starts_with("::") {
+            let expanded = self.resolve_path("", owner, false);
+            return self.resolve_path(&expanded, name, false);
+        }
         self.resolve_path(owner, name, false)
     }
 

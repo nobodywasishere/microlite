@@ -164,3 +164,51 @@ fn macro_bindings_are_lexical_and_do_not_escape_or_expand_recursively() {
     );
     assert_eq!(query("definition", shadowed)[0]["uri"], "file:///main.cr");
 }
+
+#[test]
+fn a_macro_can_name_a_type_from_a_literal_argument_in_an_aliased_namespace() {
+    let source = r#"module Shapes
+  module Nodes
+    macro node(name, *props)
+      class {{ name.id }} < Base
+        {% for p in props %}
+          property {{p.var}} : {{p.type}}
+        {% end %}
+      end
+    end
+    node List, items : Array(String)
+    macro other(name)
+      class Prefix{{name.id}}
+      end
+    end
+    other Unknown
+  end
+end
+alias S = Shapes
+class S::Parser
+  def parse : Nodes::Li¦st; end
+end"#;
+    let target = query("definition", source);
+    assert_eq!(
+        target[0]["range"]["start"],
+        json!({"line":10,"character":9})
+    );
+    assert_eq!(query("hover", source)["contents"]["value"], "class List");
+    let full = source.replace("Nodes::Li¦st", "S::Nodes::Li¦st");
+    assert_eq!(query("definition", &full), target);
+    let names = query("completion", &full.replace("Li¦st", "¦"));
+    assert!(
+        names
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "List")
+    );
+    assert!(
+        !names
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "Unknown")
+    );
+}

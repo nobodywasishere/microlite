@@ -4,6 +4,8 @@ use crate::analysis::ancestors;
 
 #[derive(Default)]
 pub(crate) struct MacroScope {
+    pub yields: bool,
+    pub generated_type: Option<(&'static str, u8)>,
     pub forward: Option<(String, String)>,
     pub locals: Vec<Local>,
 }
@@ -20,7 +22,42 @@ pub(crate) enum Source {
 }
 
 impl MacroScope {
-    pub fn collect(doc: &Document, body: Node) -> Option<Self> {
+    pub fn collect(doc: &Document, body: Node) -> Self {
+        let mut scope = Self::block_scope(doc, body).unwrap_or_default();
+        scope.generated_type = Self::type_header(doc, body);
+        scope
+    }
+
+    // Recognize a literal "class {{name.id}}" header where the invocation
+    // supplies the name. Dynamic member names and nested templates are opaque.
+    fn type_header(doc: &Document, body: Node) -> Option<(&'static str, u8)> {
+        let splice = body
+            .named_children(&mut body.walk())
+            .find(|p| p.kind() != "macro_content")?;
+        if splice.kind() != "macro_expression" {
+            return None;
+        }
+        let kind = match doc.text[body.start_byte()..splice.start_byte()].trim() {
+            "class" => ("class", 5),
+            "struct" => ("struct", 23),
+            "module" => ("module", 2),
+            _ => return None,
+        };
+        let param = body
+            .parent()?
+            .child_by_field_name("params")?
+            .named_child(0)?;
+        let name = doc.source(param.child_by_field_name("name")?);
+        let expr = doc.source(splice.named_child(0)?);
+        let rest = &doc.text[splice.end_byte()..body.end_byte()];
+        let tail = rest.lines().next()?.trim();
+        (param.kind() == "param"
+            && expr.strip_suffix(".id").unwrap_or(expr) == name
+            && (tail.is_empty() || tail.starts_with("< ")))
+        .then_some(kind)
+    }
+
+    fn block_scope(doc: &Document, body: Node) -> Option<Self> {
         // Only a single unconditional splice gives the caller a unique scope.
         if !doc.source(body).contains("{{") {
             return None;
@@ -63,7 +100,10 @@ impl MacroScope {
         if splice.kind() != "nil" || root.has_error() {
             return None;
         }
-        let mut scope = Self::default();
+        let mut scope = Self {
+            yields: true,
+            ..Self::default()
+        };
         let path = ancestors(splice).collect::<Vec<_>>();
         let mut add = |id: Node, source| {
             let a = start + id.start_byte();
