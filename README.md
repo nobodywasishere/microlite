@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.1.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.2.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -12,16 +12,35 @@ In another editor, configure `uvite --stdio` as the language server for Crystal.
 uvite inspect src/main.cr:12:5
 ```
 
-`inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` or the source file's directory.
+`inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.uvite.json` or the source file's directory.
+
+## Project settings
+
+Open the project root. Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
+
+For a different target, put an optional `.uvite.json` in the workspace folder and reload the VS Code window or restart the server. All fields are optional.
+
+```json
+{
+  "entrypoint": "src/web.cr",
+  "flags": ["unix", "preview"]
+}
+```
+
+* `entrypoint` is a path relative to that folder. An explicit entrypoint replaces automatic selection.
+* `flags` lists names or `name=value` strings without `-D`. Uvite can select top-level `if`, `unless`, `elsif` and `else` macro branches containing literal requires and comments. It recognizes a single `flag?(:name)` or `flag?("name")` with optional `!`. Missing flags are false, including platform flags. Compound conditions and general macro expansion are unsupported.
+* `stdlibPath` can point to a Crystal source directory containing `string.cr`, using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
+
+VS Code looks for local Crystal sources on trusted desktop workspaces. It falls back to 39 bundled core files, including `String`, `Bool`, `Array` and `Hash`. Untrusted workspaces always use the bundle. The native server looks for installed sources via `UVITE_STDLIB_PATH`, absolute `CRYSTAL_PATH` entries and common installation paths. Both hosts index the same list of core files. Neither runs the Crystal compiler.
 
 ## How it works
 
 * The pinned [Crystal grammar](grammar/README.md) generates a C parser in Cargo's build directory. Each open file retains a tree. A text update becomes one UTF-8 edit and an incremental parse. Uvite rebuilds the changed file's index and discards closed files' trees.
-* Requests walk the current file's relative requires, including `/*` and `/**`. Open documents override disk entries. Background discovery stops at 10,000 Crystal files. Results can be partial while indexing.
-* Definition, hover, completion and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals and methods returning a parameter or `self`. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
+* Requests walk relative requires in the selected program, including `/*` and `/**`. Open documents override disk entries. Background discovery stops at 10,000 Crystal files. Results can be partial while indexing.
+* Definition, hover, documented completion, signature help, parameter hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Directly forwarded parameters can inherit a common type from same-file callers. Known literal arguments help select overloads. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
 * The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Neither host executes project code.
 
-This is an early preview. There is no implicit standard library, shard search path, macro expansion, complete constraint solver, full overload resolution, diagnostics, references or rename yet.
+This is an early preview. There is no full standard library index, shard search path, general macro expansion, complete constraint solver, full overload resolution, diagnostics, references or rename yet.
 
 ## Build
 
@@ -38,6 +57,7 @@ For the extension, use LLVM with WebAssembly support (`clang` and `llvm-ar`) and
 ```sh
 rustup target add wasm32-wasip1
 WASI_SYSROOT=/path/to/wasi-sdk/share/wasi-sysroot ./wasm.sh
+./bundle-stdlib.sh /path/to/crystal-1.22.3
 UVITE="$PWD/target/release/uvite" node --test extension/test/*.mjs
 sh extension/test/editor.sh
 ```
@@ -58,9 +78,11 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Cursor queries](tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
 | [Workspace](tests/workspace.rs) and [navigation](tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
 | [Edit replay](tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
+| [Call sites](tests/parameters.rs) | Wrong overload, parameter label, active argument, documentation, or placement around nested calls and incomplete argument lists. |
+| [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
-| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, the four providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
+| [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all six providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion replacement ranges and changes to unsaved files. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
 

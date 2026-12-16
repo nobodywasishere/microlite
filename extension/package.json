@@ -3,7 +3,7 @@
   "displayName": "Uvite",
   "description": "Crystal code navigation with the Uvite WebAssembly engine.",
   "publisher": "nobodywasishere",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages"],
   "type": "module",
