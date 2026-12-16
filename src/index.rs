@@ -1,6 +1,7 @@
 mod begin;
 mod enums;
 pub(crate) mod flow;
+mod loops;
 pub(crate) mod macros;
 mod record;
 pub(crate) use record::record_name;
@@ -649,6 +650,10 @@ impl Index {
                 .is_some_and(|n| n.kind() == "enum_def")
         };
         let (kind, field) = match node.kind() {
+            "macro_for" => {
+                self.macro_for(doc, node, owner);
+                return;
+            }
             "macro_begin" => {
                 self.macro_begin(doc, node, owner);
                 return;
