@@ -218,3 +218,33 @@ test("core library queries have identical results with the same sources", { skip
   assert.match(help.signatures[help.activeSignature].label, /char : Char/);
   assert.deepEqual(hints.map(h => h.label), ["char:"]);
 });
+
+test("Path.each_parent chooses the non-block String overload and Tuple's Enumerable method", async () => {
+  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const root = new URL("../stdlib/", import.meta.url);
+  const lines = new Map();
+  for (const name of ["path", "string", "tuple", "indexable", "enumerable"]) {
+    const uri = new URL(name + ".cr", root).href;
+    const text = await readFile(new URL(uri), "utf8");
+    lines.set(uri, text.split("\n"));
+    run({ method: "uvite/stdlib", params: { uri, text } });
+  }
+  const uri = new URL("path.cr", root).href;
+  const text = lines.get(uri).join("\n");
+  run({ method: "textDocument/didOpen", params: { textDocument: { uri, text, version: 1 } } });
+  for (const [anchor, method, target, signature] of [
+    ["@name.char_at(0)", "char_at", "string", "def char_at(index : Int) : Char"],
+    ["separators.includes?(first_char)", "includes?", "enumerable", "def includes?(obj) : Bool"],
+  ]) {
+    const line = lines.get(uri).findIndex(l => l.includes(anchor));
+    assert.ok(line >= 0, anchor);
+    const character = lines.get(uri)[line].indexOf(method) + 2;
+    const reply = run({ id: 1, method: "textDocument/definition", params: {
+      textDocument: { uri }, position: { line, character }
+    } });
+    assert.equal(reply.result.length, 1, method);
+    const [location] = reply.result;
+    assert.equal(location.uri, new URL(target + ".cr", root).href);
+    assert.equal(lines.get(location.uri)[location.range.start.line].trim(), signature);
+  }
+});

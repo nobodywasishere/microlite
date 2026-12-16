@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { delimiter, resolve } from "node:path";
+import { delimiter, parse, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = new URL("../", import.meta.url);
@@ -15,7 +15,7 @@ const userUri = workspaceUri + "/user.cr";
 const caller = 'require "./user"\r\ndef greet(user : User)\r\n  user.ready?\r\nend\r\n';
 const user = "class User\n  @name : String\n  def ready?\n    true\n  end\n  def debug\n    @na\n  end\nend\n";
 const other = user.replace("ready?", "other?");
-const doc = (uri, text) => ({ uri, languageId: "crystal", version: 1, getText: () => text });
+const doc = (uri, text, languageId = "crystal") => ({ uri, languageId, version: 1, getText: () => text });
 const pos = (line, character) => ({ line, character });
 const span = (line, a, b) => ({ start: pos(line, a), end: pos(line, b) });
 const args = (...names) => function (...values) {
@@ -25,6 +25,8 @@ const args = (...names) => function (...values) {
 function uri(value) {
   const url = new URL(value);
   url.scheme = url.protocol.slice(0, -1);
+  url.path = url.pathname;
+  if (url.scheme === "file") url.fsPath = fileURLToPath(url.href);
   url.with = ({ path }) => {
     const copy = new URL(url);
     copy.pathname = path;
@@ -42,9 +44,10 @@ const Uri = {
 // VS Code's event/registration surface so we can control read and reply order.
 async function activate(t, {
   browser = true, documents = [], files = new Map(), wasm, folders = [workspaceUri],
-  trusted = false, manifest = [], env = {}, remoteName
+  trusted = false, manifest = [], env = {}, remoteName,
+  links = new Map(), compilerOutput = "", compilerError
 } = {}) {
-  const reads = [], probes = [];
+  const reads = [], probes = [], executions = [];
   const missing = () => Object.assign(new Error("missing"), { code: "FileNotFound" });
   const events = new Map(), providers = new Map(), sent = [], replies = [];
   const watch = key => handler => {
@@ -52,8 +55,8 @@ async function activate(t, {
     return { dispose: () => events.delete(key) };
   };
   const register = key => (selector, provider, ...triggers) => {
-    assert.equal(selector, "crystal");
-    if (key === "completion") assert.deepEqual(triggers, [".", ":"]);
+    assert.deepEqual(selector, ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }]);
+    if (key === "completion") assert.deepEqual(triggers, [".", ":", '"', "/"]);
     if (key === "signature") assert.deepEqual(triggers, [{
       triggerCharacters: ["(", ",", ":"], retriggerCharacters: [")"]
     }]);
@@ -126,7 +129,7 @@ async function activate(t, {
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, probes, reads, delay: false, stopped: false, refreshes: 0,
+    files, events, providers, sent, replies, probes, reads, executions, delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -162,15 +165,27 @@ async function activate(t, {
     terminate() { host.stopped = true; }
   }
   const nodeRequire = createRequire(import.meta.url);
+  function hostRequire(name) {
+    if (name === "vscode") return vscode;
+    if (name === "node:fs/promises") return { realpath: async path => links.get(path) ?? path };
+    if (name === "node:child_process") return {
+      execFile(file, args, options, done) {
+        executions.push({ file, args, options });
+        done(compilerError, compilerOutput);
+      }
+    };
+    return nodeRequire(name);
+  }
   const extension = {};
   new Function("exports", "require", "Worker", "process", main)(
-    extension, name => name === "vscode" ? vscode : nodeRequire(name),
+    extension, hostRequire,
     browser ? BrowserWorker : undefined, browser ? undefined : { env, platform: process.platform }
   );
   t.after(() => host.dispose());
   try {
     await extension.activate(context);
   } catch (error) {
+    if (!wasm) throw error;
     assert.ok(host.stopped);
     assert.equal(providers.size, 0);
     assert.equal(events.size, 0);
@@ -530,3 +545,147 @@ for (const browser of [true, false]) {
     assert.ok((await host.labels(main, pos(1, 8))).includes("starts_with?"));
   });
 }
+
+test("compiler discovery uses a trusted absolute executable and a neutral cwd", async t => {
+  const project = resolve("/project"), bin = resolve("/opt/secure/bin");
+  const linked = resolve("/aliased"), redirected = resolve("/linked-bin");
+  const name = process.platform === "win32" ? "crystal.exe" : "crystal";
+  const sdk = resolve("/sdk/src");
+  const location = Uri.file(resolve(sdk, "string.cr")).href;
+  const host = await activate(t, {
+    browser: false, trusted: true, folders: [Uri.file(project).href],
+    env: { PATH: [".", "bin", project, resolve(project, "bin"), linked, redirected, bin].join(delimiter) },
+    links: new Map([[linked, project], [resolve(redirected, name), resolve(project, name)]]),
+    compilerOutput: ["lib", resolve("/not-a-crystal-sdk"), sdk].join(delimiter) + "\n",
+    files: new Map([[location, "class String\nend\n"]]), manifest: ["string.cr"]
+  });
+  assert.equal(host.executions.length, 1);
+  const [{ file, args, options }] = host.executions;
+  assert.equal(file, resolve(bin, name));
+  assert.deepEqual(args, ["env", "CRYSTAL_PATH"]);
+  assert.equal(options.shell, false);
+  assert.equal(options.cwd, parse(bin).root);
+  assert.ok(options.timeout > 0 && options.timeout <= 1500);
+  assert.ok(!options.env.PATH.split(delimiter).includes(project));
+  assert.deepEqual(host.probes, [Uri.file(resolve("/not-a-crystal-sdk/string.cr")).href, location]);
+  assert.ok(host.reads.includes(location));
+});
+
+test("explicit SDKs, web, remote and untrusted workspaces never launch a compiler", async t => {
+  const folder = Uri.file(resolve("/workspace")).href;
+  const env = { PATH: resolve("/vendor/bin") };
+  const options = { browser: false, trusted: true, folders: [folder], env };
+  for (const override of [
+    { trusted: false }, { browser: true }, { remoteName: "ssh-remote" }, { folders: [workspaceUri] },
+    { env: { ...env, UVITE_STDLIB_PATH: resolve("/opt/custom") } },
+    { files: new Map([[folder + "/.uvite.json", '{"stdlibPath":"custom"}']]) }
+  ]) {
+    const host = await activate(t, { ...options, ...override });
+    assert.deepEqual(host.executions, []);
+  }
+  const host = await activate(t, {
+    ...options, env: { ...env, UVITE_STDLIB_PATH: resolve("/opt/custom") },
+    files: new Map([[folder + "/.uvite.json", '{"stdlibPath":"custom"}']])
+  });
+  assert.deepEqual(host.probes, [folder + "/custom/string.cr"]);
+});
+
+test("a timed-out compiler falls back to packaged sources without using partial output", async t => {
+  const host = await activate(t, {
+    browser: false, trusted: true, folders: [Uri.file(resolve("/workspace")).href],
+    env: { PATH: resolve("/vendor/bin") }, compilerError: new Error("timed out"),
+    compilerOutput: resolve("/partial"), manifest: ["string.cr"]
+  });
+  assert.equal(host.executions.length, 1);
+  assert.ok(!host.probes.includes(Uri.file(resolve("/partial/string.cr")).href));
+  assert.ok(host.reads.includes(new URL("stdlib/string.cr", root).href));
+});
+
+test("ECR activation and syntax share the existing Crystal and HTML grammar scopes", async () => {
+  const manifest = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+  assert.ok(manifest.activationEvents.includes("onLanguage:html.ecr"));
+  assert.ok(manifest.activationEvents.includes("onLanguage:ecr"));
+  const language = manifest.contributes.languages.find(l => l.id === "html.ecr");
+  assert.ok(language.extensions.includes(".ecr"));
+  const syntax = manifest.contributes.grammars.find(g => g.language === language.id);
+  const grammar = JSON.parse(await readFile(new URL(syntax.path, root), "utf8"));
+  assert.equal(syntax.scopeName, grammar.scopeName);
+  assert.equal(grammar.patterns[0].include, "text.html.basic");
+  const tag = Object.values(grammar.injections)[0].patterns.find(p => p.contentName);
+  assert.equal(syntax.embeddedLanguages[tag.contentName], "crystal");
+  assert.ok(tag.patterns.some(p => p.include === "source.crystal"));
+});
+
+for (const [file, language, browser] of [
+  [workspaceUri + "/show.ecr", "html.ecr", true],
+  [workspaceUri + "/show.html.ecr", "html", false],
+  ["untitled:Template", "ecr", true]
+]) {
+  test("Crystal providers keep ECR positions and ignore markup for " + language, async t => {
+    const lines = [
+      "<% module Store; class User; def search(q : String); true; end; end; end %>",
+      "<% person = Store::User.new %>",
+      '🌗 <b><%= person.search("🔍") %></b> person.search("x")',
+      '<%% person.search("x") %> <%# person.search("x") %>'
+    ];
+    const template = doc(Uri.parse(file), lines.join("\r\n"), language);
+    const host = await activate(t, { browser, documents: [template] });
+    const { providers } = host;
+    if (browser) {
+      const opened = host.sent.find(m => m.method === "textDocument/didOpen").params.textDocument;
+      assert.equal(opened.languageId, "html.ecr");
+      assert.equal(opened.text, template.getText());
+    }
+    const name = lines[2].indexOf("search"), quote = lines[2].indexOf('"');
+    const [decl] = await providers.get("definition")(template, pos(2, name + 2), {});
+    assert.equal(decl.uri.toString(), file);
+    assert.equal(decl.range.start.line, 0);
+    assert.equal(decl.range.start.character, lines[0].indexOf("search"));
+    const hover = await providers.get("hover")(template, pos(2, name), {});
+    assert.deepEqual(structuredClone(hover.range), span(2, name, name + 6));
+    const help = await providers.get("signature")(template, pos(2, quote), {});
+    assert.equal(help.signatures[0].parameters[0].label, "q : String");
+    const hints = await providers.get("hints")(template, span(2, 0, lines[2].length), {});
+    assert.deepEqual(hints.map(h => [h.position.character, h.label]), [[quote, "q:"]]);
+    const symbols = await providers.get("symbols")(template, {});
+    assert.deepEqual(symbols.map(s => s.name), ["Store"]);
+    for (const [line, col] of [
+      [2, lines[2].lastIndexOf("search")], [3, lines[3].indexOf("search")], [3, lines[3].lastIndexOf("search")]
+    ]) {
+      assert.deepEqual(await host.labels(template, pos(line, col)), []);
+      assert.deepEqual(await providers.get("definition")(template, pos(line, col), {}), []);
+      assert.equal(await providers.get("hover")(template, pos(line, col), {}), undefined);
+      assert.equal(await providers.get("signature")(template, pos(line, col + 7), {}), undefined);
+    }
+    for (const [expr, label] of [["person.", "search"], ["Store::", "User"]]) {
+      const left = "💡 <%-= " + expr;
+      host.edit(template, lines.slice(0, 2).concat(left + " -%>").join("\r\n"));
+      const items = await providers.get("completion")(template, pos(2, left.length), {});
+      const item = items.find(i => i.label === label);
+      assert.ok(item, expr);
+      assert.deepEqual(structuredClone(item.range), span(2, left.length, left.length));
+    }
+    host.events.get("save")(template);
+    host.events.get("close")(template);
+    if (browser) {
+      assert.ok(!host.sent.some(m => m.method === "uvite/file"));
+      assert.equal(host.sent.at(-1).method, "textDocument/didClose");
+    }
+  });
+}
+
+test("require completion replaces the path and leaves exactly one closing quote", async t => {
+  const main = doc(sourceUri, "");
+  const host = await activate(t, { documents: [main, doc(userUri, user)] });
+  for (const suffix of ['"', ""]) {
+    const before = 'require "./us';
+    const line = before + suffix;
+    host.edit(main, line);
+    const items = await host.providers.get("completion")(main, pos(0, before.length), {});
+    const choice = items.find(i => i.label === "./user");
+    assert.ok(choice, line);
+    assert.equal(choice.kind, 16);
+    assert.deepEqual(structuredClone(choice.range), span(0, 9, before.length));
+    assert.equal(line.slice(0, 9) + choice.insertText + suffix, 'require "./user"');
+  }
+});

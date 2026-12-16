@@ -38,6 +38,14 @@ class User
   end
 end
 CR
+cat >"$dir/sample/show.html.ecr" <<'ECR'
+<% q = "hello" %>
+<p>🌗 <%= q.starts_with?("he") %></p> q.starts_with?("x")
+<% module Catalog; class Book; end; end %>
+<%= Catalog::Book %>
+<%# q.starts_with? %>
+<%% q.starts_with? %>
+ECR
 cat >"$dir/sample/main.cr" <<'CR'
 require "./user"
 def greet(user : User)

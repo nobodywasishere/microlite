@@ -5,12 +5,21 @@ exports.run = async function () {
   const root = vscode.workspace.workspaceFolders[0].uri;
   const main = vscode.Uri.joinPath(root, "main.cr");
   const user = vscode.Uri.joinPath(root, "user.cr");
-  const original = await Promise.all([main, user].map(uri => vscode.workspace.fs.readFile(uri)));
+  const view = vscode.Uri.joinPath(root, "show.html.ecr");
+  const fromDisk = () => Promise.all([main, user, view].map(uri => vscode.workspace.fs.readFile(uri)));
+  const original = await fromDisk();
+  // Open a template before any .cr file. It must activate the extension itself.
+  const template = await vscode.workspace.openTextDocument(view);
+  assert.equal(template.languageId, "html.ecr");
+  await vscode.window.showTextDocument(template, { preview: false });
+  const extension = vscode.extensions.getExtension("nobodywasishere.uvite");
+  for (let i = 0; i < 100 && !extension.isActive; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.ok(extension.isActive, "opening an ECR file did not activate Uvite");
   const doc = await vscode.workspace.openTextDocument(main);
   assert.equal(doc.languageId, "crystal");
   await vscode.window.showTextDocument(doc);
-  const extension = vscode.extensions.getExtension("nobodywasishere.uvite");
-  await extension.activate();
   assert.equal(vscode.workspace.getConfiguration("editor", doc).get("wordBasedSuggestions"), "off");
 
   const at = (cmd, col, line = 2) => vscode.commands.executeCommand(
@@ -97,6 +106,31 @@ exports.run = async function () {
     assert.equal(document.getText(range), before);
     assert.equal(item.insertText, label);
   };
+  await edit(main, new vscode.Range(0, 13, 0, 15), "");
+  await checkEdit(doc, 0, 13, "./user", "./us");
+  await edit(main, new vscode.Range(0, 13, 0, 13), "er");
+
+  const inView = (cmd, line, column) => vscode.commands.executeCommand(
+    "vscode.execute" + cmd + "Provider", view, new vscode.Position(line, column)
+  );
+  const markup = template.lineAt(1).text;
+  const start = markup.indexOf("starts_with?");
+  const [target] = await inView("Definition", 1, start + 2);
+  assert.equal(target.uri.toString(), library.toString());
+  const [viewHover] = await inView("Hover", 1, start + 2);
+  assert.equal(template.getText(viewHover.range), "starts_with?");
+  assert.equal(viewHover.range.start.character, start);
+  for (const line of [1, 4, 5]) {
+    const offset = template.lineAt(line).text.lastIndexOf("starts_with?");
+    assert.equal((await inView("Definition", line, offset + 1)).length, 0);
+    assert.ok(!(await inView("CompletionItem", line, offset)).items.some(i => i.label === "starts_with?"));
+  }
+  await edit(view, new vscode.Range(1, start, 1, markup.indexOf(" %>")), "");
+  await checkEdit(template, 1, start, "starts_with?", "");
+  const book = template.lineAt(3).text.indexOf("Book");
+  await edit(view, new vscode.Range(3, book, 3, book + 4), "");
+  await checkEdit(template, 3, book, "Book", "");
+
   await checkEdit(other, 9, 8, "@status", "@sta");
   await edit(main, new vscode.Range(2, 7, 2, 11), "ready?");
   await checkEdit(doc, 2, 12, "ready?", "ready?");
@@ -135,7 +169,7 @@ exports.run = async function () {
   const [char] = await at("Definition", 11, line + 6);
   assert.equal(char.uri.toString(), library.toString());
   assert.match(source[char.range.start.line], /char : Char/);
-  assert.ok(doc.isDirty && other.isDirty);
-  assert.deepEqual(await Promise.all([main, user].map(uri => vscode.workspace.fs.readFile(uri))), original);
+  assert.ok(doc.isDirty && other.isDirty && template.isDirty);
+  assert.deepEqual(await fromDisk(), original);
   require("node:fs").writeFileSync(vscode.Uri.joinPath(root, "passed").fsPath, "Editor checks passed\n");
 };

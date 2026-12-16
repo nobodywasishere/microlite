@@ -1,0 +1,25 @@
+{
+  "name": "Embedded Crystal",
+  "scopeName": "text.html.uvite-ecr",
+  "patterns": [{ "include": "text.html.basic" }],
+  "injections": {
+    "L:text.html.uvite-ecr - (meta.embedded.crystal | comment.block.ecr | constant.character.escape.ecr)": {
+      "patterns": [
+        { "name": "constant.character.escape.ecr", "begin": "<%-?%", "end": "-?%>" },
+        { "name": "comment.block.ecr", "begin": "<%-?#", "end": "-?%>" },
+        {
+          "name": "meta.embedded.crystal",
+          "contentName": "source.crystal.embedded.ecr",
+          "begin": "<%-?=?",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.ecr" } },
+          "end": "-?%>",
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.ecr" } },
+          "patterns": [
+            { "name": "comment.line.number-sign.crystal", "match": "#.*?(?=-?%>)" },
+            { "include": "source.crystal" }
+          ]
+        }
+      ]
+    }
+  }
+}

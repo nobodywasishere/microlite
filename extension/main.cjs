@@ -21,7 +21,37 @@ async function project(folder) {
   return result;
 }
 
-function libraryCandidates(folders) {
+// Only run a compiler from an absolute PATH directory outside every project.
+// Check symlinks as well as the spelling in PATH, including the executable.
+async function compilerPath(folders, path) {
+  const { realpath } = require("node:fs/promises");
+  const canonical = file => realpath(file).catch(() => undefined);
+  const projects = folders.map(f => Uri.parse(f.uri).fsPath);
+  const roots = projects.concat(await Promise.all(projects.map(canonical))).filter(Boolean);
+  const external = file => file && path.isAbsolute(file) && roots.every(root => {
+    const relative = path.relative(root, file);
+    return relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
+  });
+  const dirs = process.env.PATH.split(path.delimiter).filter(external);
+  const resolved = await Promise.all(dirs.map(canonical));
+  const safe = dirs.filter((_, i) => external(resolved[i]));
+  const name = process.platform === "win32" ? "crystal.exe" : "crystal";
+  for (const dir of safe) {
+    const file = path.join(dir, name);
+    if (!external(await canonical(file))) continue;
+    const cwd = path.parse(file).root;
+    const { execFile } = require("node:child_process");
+    return new Promise(resolve => {
+      execFile(file, ["env", "CRYSTAL_PATH"], {
+        cwd, shell: false, windowsHide: true, timeout: 1000, maxBuffer: 65536,
+        env: { ...process.env, PWD: cwd, PATH: safe.join(path.delimiter) }
+      }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+    });
+  }
+  return "";
+}
+
+async function libraryCandidates(folders) {
   if (!workspace.isTrusted) return [];
   const configured = folders.find(f => f.uvite?.stdlibPath);
   if (configured) {
@@ -34,8 +64,10 @@ function libraryCandidates(folders) {
       folders.some(f => Uri.parse(f.uri).scheme !== "file")) return [];
 
   const path = require("node:path");
-  const { CRYSTAL_PATH = "", HOMEBREW_PREFIX } = process.env;
-  const roots = CRYSTAL_PATH.split(path.delimiter);
+  const { CRYSTAL_PATH = "", HOMEBREW_PREFIX, UVITE_STDLIB_PATH } = process.env;
+  if (UVITE_STDLIB_PATH) return path.isAbsolute(UVITE_STDLIB_PATH) ? [Uri.file(UVITE_STDLIB_PATH)] : [];
+  const detected = process.env.PATH ? await compilerPath(folders, path).catch(() => "") : "";
+  const roots = [...CRYSTAL_PATH.split(path.delimiter), ...detected.split(path.delimiter)];
   if (HOMEBREW_PREFIX) roots.push(HOMEBREW_PREFIX + "/share/crystal/src", HOMEBREW_PREFIX + "/opt/crystal/share/crystal/src");
   if (process.platform === "win32") roots.push("C:\\Program Files\\Crystal\\src");
   else roots.push(
@@ -44,14 +76,14 @@ function libraryCandidates(folders) {
     "/usr/share/crystal/src", "/usr/lib/crystal/lib", "/usr/lib/crystal/src", "/usr/lib/crystal",
     "/opt/crystal/share/crystal/src", "/opt/crystal/src"
   );
-  return roots.filter(path.isAbsolute).map(root => Uri.file(root));
+  return [...new Set(roots.filter(path.isAbsolute))].map(root => Uri.file(root));
 }
 
 async function loadLibrary(context, folders, notify) {
   const bundled = Uri.joinPath(context.extensionUri, "stdlib");
   const names = (await read(Uri.joinPath(bundled, "index.txt"))).split(/\r?\n/).filter(Boolean);
   let root = bundled;
-  for (const candidate of libraryCandidates(folders)) {
+  for (const candidate of await libraryCandidates(folders)) {
     try {
       const stat = await workspace.fs.stat(Uri.joinPath(candidate, "string.cr"));
       if (stat.type & vscode.FileType.File) {
@@ -154,6 +186,15 @@ async function connect(context) {
   return { notify, request, hints, get revision() { return revision; } };
 }
 
+const selector = ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }];
+
+function languageId(doc) {
+  if (doc.languageId === "html.ecr" || doc.languageId === "ecr" || doc.uri?.path?.endsWith(".ecr")) {
+    return "html.ecr";
+  }
+  if (doc.languageId === "crystal") return "crystal";
+}
+
 function syncFiles(context, client) {
   const pattern = "**/*.cr";
   const watcher = workspace.createFileSystemWatcher(pattern);
@@ -180,7 +221,7 @@ function syncFiles(context, client) {
   context.subscriptions.push(watcher,
     { dispose: () => { stopped = true; } },
     workspace.onDidSaveTextDocument(doc => {
-      if (doc.languageId !== "crystal") return;
+      if (languageId(doc) !== "crystal") return;
       if (doc.isDirty) return refresh(doc.uri);
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
@@ -224,11 +265,11 @@ function symbol(item) {
 
 exports.activate = async context => {
   const client = await connect(context);
-  const language = "crystal";
   const documentId = doc => ({ uri: doc.uri.toString() });
   const opened = doc => {
-    if (doc.languageId === language) client.notify("textDocument/didOpen", {
-      textDocument: { ...documentId(doc), languageId: language, version: doc.version, text: doc.getText() }
+    const id = languageId(doc);
+    if (id) client.notify("textDocument/didOpen", {
+      textDocument: { ...documentId(doc), languageId: id, version: doc.version, text: doc.getText() }
     });
   };
   const request = async (method, doc, token, params) => {
@@ -244,7 +285,7 @@ exports.activate = async context => {
   context.subscriptions.push(
     workspace.onDidOpenTextDocument(opened),
     workspace.onDidChangeTextDocument(({ document: doc, contentChanges }) => {
-      if (doc.languageId === language && contentChanges.length) {
+      if (languageId(doc) && contentChanges.length) {
         client.notify("textDocument/didChange", {
           textDocument: { ...documentId(doc), version: doc.version },
           contentChanges: [{ text: doc.getText() }]
@@ -252,17 +293,17 @@ exports.activate = async context => {
       }
     }),
     workspace.onDidCloseTextDocument(doc => {
-      if (doc.languageId === language) {
+      if (languageId(doc)) {
         client.notify("textDocument/didClose", { textDocument: documentId(doc) });
       }
     }),
-    languages.registerDefinitionProvider(language, {
+    languages.registerDefinitionProvider(selector, {
       async provideDefinition(doc, pos, token) {
         const items = await request("definition", doc, token, { position: point(pos) });
         return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
       }
     }),
-    languages.registerHoverProvider(language, {
+    languages.registerHoverProvider(selector, {
       async provideHover(doc, pos, token) {
         const hover = await request("hover", doc, token, { position: point(pos) });
         if (!hover) return;
@@ -272,7 +313,7 @@ exports.activate = async context => {
         return new vscode.Hover(content, hover.range && range(hover.range));
       }
     }),
-    languages.registerCompletionItemProvider(language, {
+    languages.registerCompletionItemProvider(selector, {
       async provideCompletionItems(doc, pos, token) {
         const items = await request("completion", doc, token, { position: point(pos) });
         return items?.map(item => {
@@ -286,8 +327,8 @@ exports.activate = async context => {
           return result;
         });
       }
-    }, ".", ":"),
-    languages.registerSignatureHelpProvider(language, {
+    }, ".", ":", '"', "/"),
+    languages.registerSignatureHelpProvider(selector, {
       async provideSignatureHelp(doc, pos, token) {
         const help = await request("signatureHelp", doc, token, { position: point(pos) });
         if (!help?.signatures.length) return;
@@ -304,7 +345,7 @@ exports.activate = async context => {
         return result;
       }
     }, { triggerCharacters: ["(", ",", ":"], retriggerCharacters: [")"] }),
-    languages.registerInlayHintsProvider(language, {
+    languages.registerInlayHintsProvider(selector, {
       onDidChangeInlayHints: client.hints.event,
       async provideInlayHints(doc, visible, token) {
         const items = await request("inlayHint", doc, token, {
@@ -319,7 +360,7 @@ exports.activate = async context => {
         });
       }
     }),
-    languages.registerDocumentSymbolProvider(language, {
+    languages.registerDocumentSymbolProvider(selector, {
       async provideDocumentSymbols(doc, token) {
         return (await request("documentSymbol", doc, token))?.map(symbol);
       }

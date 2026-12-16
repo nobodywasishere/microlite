@@ -3,19 +3,32 @@
   "displayName": "Uvite",
   "description": "Crystal code navigation with the Uvite WebAssembly engine.",
   "publisher": "nobodywasishere",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages"],
   "type": "module",
   "main": "./main.cjs",
   "browser": "./main.cjs",
-  "activationEvents": ["onLanguage:crystal"],
+  "activationEvents": ["onLanguage:crystal", "onLanguage:html.ecr", "onLanguage:ecr"],
   "contributes": {
     "configurationDefaults": {
       "[crystal]": { "editor.wordBasedSuggestions": "off" }
     },
     "languages": [
-      { "id": "crystal", "aliases": ["Crystal"], "extensions": [".cr"] }
+      { "id": "crystal", "aliases": ["Crystal"], "extensions": [".cr"] },
+      { "id": "html.ecr", "aliases": ["ECR", "Embedded Crystal"], "extensions": [".ecr"] }
+    ],
+    "grammars": [
+      {
+        "language": "html.ecr",
+        "scopeName": "text.html.uvite-ecr",
+        "path": "./ecr.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.crystal.embedded.ecr": "crystal",
+          "source.css": "css",
+          "source.js": "javascript"
+        }
+      }
     ]
   },
   "capabilities": {
