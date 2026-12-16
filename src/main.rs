@@ -10,23 +10,28 @@ use url::Url;
 use uvite::Server;
 
 mod mcp;
+mod native_macros;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
-        [] => serve(),
-        [flag] if flag == "--stdio" => serve(),
+        [] => serve(false),
+        [flag] if flag == "--stdio" => serve(false),
+        [flag] if flag == "--macros" => serve(true),
+        [a, b] if (a == "--stdio" && b == "--macros") || (a == "--macros" && b == "--stdio") => {
+            serve(true)
+        }
         [flag] if flag == "--mcp" => mcp::serve(Path::new(".")),
         [flag, root] if flag == "--mcp" => mcp::serve(Path::new(root)),
         [cmd, location] if cmd == "inspect" => inspect(location),
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "uvite [--stdio]\nuvite --mcp [ROOT]\nuvite inspect PATH:LINE:COLUMN (1-based UTF-16)"
+                "uvite [--stdio] [--macros]\n  --macros runs project macros after indexing and on save. Use only with trusted workspaces.\nuvite --mcp [ROOT]\nuvite inspect PATH:LINE:COLUMN (1-based UTF-16)"
             );
             Ok(())
         }
         _ => Err(io::Error::other(
-            "usage: uvite [--stdio] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
+            "usage: uvite [--stdio] [--macros] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
         )),
     }
 }
@@ -171,11 +176,9 @@ fn workspace(params: &mut Value) -> (Vec<PathBuf>, Value) {
     (roots, stdlib)
 }
 
-// Ask the installed compiler once. Avoid PATH entries relative to the
-// current directory and executables inside a project, even through symlinks.
-fn compiler_stdlib(workspaces: &[PathBuf]) -> Option<PathBuf> {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+// Avoid PATH entries relative to the current directory and executables
+// inside a project, even through symlinks.
+fn compiler_command(workspaces: &[PathBuf]) -> Option<std::process::Command> {
     let roots: Vec<_> = workspaces
         .iter()
         .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
@@ -190,10 +193,18 @@ fn compiler_stdlib(workspaces: &[PathBuf]) -> Option<PathBuf> {
         .iter()
         .map(|dir| dir.join(format!("crystal{}", env::consts::EXE_SUFFIX)))
         .find(|path| path.is_file() && path.canonicalize().is_ok_and(|real| external(&real)))?;
-    let mut child = Command::new(&compiler)
-        .args(["env", "CRYSTAL_PATH"])
+    let mut command = std::process::Command::new(&compiler);
+    command
         .current_dir(compiler.parent()?)
-        .env("PATH", env::join_paths(&dirs).ok()?)
+        .env("PATH", env::join_paths(&dirs).ok()?);
+    Some(command)
+}
+
+fn compiler_stdlib(workspaces: &[PathBuf]) -> Option<PathBuf> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = compiler_command(workspaces)?
+        .args(["env", "CRYSTAL_PATH"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -467,7 +478,7 @@ fn progress(output: &mut impl Write, kind: &str, files: usize) -> io::Result<()>
     )
 }
 
-fn serve() -> io::Result<()> {
+fn serve(macros: bool) -> io::Result<()> {
     // Only stdin blocks. Bound the queue and give incoming edits priority
     // between small batches of disk files.
     let (tx, rx) = mpsc::sync_channel(8);
@@ -495,6 +506,7 @@ fn serve() -> io::Result<()> {
         Shutdown,
     }
     let mut state = State::Starting;
+    let mut builds = native_macros::Builds::default();
     let mut indicator = Progress::Off;
     let mut indexed = 0;
     let mut complete_on_finish = false;
@@ -525,6 +537,12 @@ fn serve() -> io::Result<()> {
                 Ok(message) => message?,
                 Err(mpsc::TryRecvError::Empty) => continue,
                 Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        } else if builds.poll(&mut server) {
+            match rx.recv_timeout(std::time::Duration::from_millis(25)) {
+                Ok(message) => message?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
             let Ok(message) = rx.recv() else { break };
@@ -560,6 +578,7 @@ fn serve() -> io::Result<()> {
             )?;
             continue;
         };
+        let advertise_save = macros && method == "initialize";
         match (&state, method) {
             (State::Shutdown, "exit") => break,
             (_, "exit") => return Err(io::Error::other("exit before shutdown")),
@@ -568,6 +587,9 @@ fn serve() -> io::Result<()> {
                     indicator = Progress::Ready;
                 }
                 let (roots, setting) = workspace(&mut message["params"]);
+                if macros {
+                    builds = native_macros::Builds::new(&message["params"]);
+                }
                 stdlib = stdlib_files(setting, roots.clone()).peekable();
                 pending = files(roots).peekable();
                 indexing_state(&mut server, true);
@@ -589,8 +611,9 @@ fn serve() -> io::Result<()> {
                 }
                 continue;
             }
-            (State::Running, "initialized") if matches!(indicator, Progress::Ready) => {
-                if indexing || indexed != 0 {
+            (State::Running, "initialized") => {
+                builds.ready = true;
+                if matches!(indicator, Progress::Ready) && (indexing || indexed != 0) {
                     write_message(
                         &mut output,
                         &json!({"jsonrpc":"2.0","id":INDEX_TOKEN,
@@ -603,17 +626,30 @@ fn serve() -> io::Result<()> {
                 indicator.update(&mut output, indexed, false)?;
                 indicator = Progress::Off;
                 state = State::Shutdown;
+                builds = native_macros::Builds::default();
                 pending = files(Vec::new()).peekable();
                 stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
             }
             _ => {
+                if macros
+                    && method == "textDocument/didSave"
+                    && let Some(file) = message["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .and_then(file_path)
+                {
+                    builds.save(file);
+                }
                 if !update(&mut server, &message) {
                     indexing_state(&mut server, true);
                     complete_on_finish = false;
                 }
             }
         }
-        if let Some(response) = server.request(message) {
+        if let Some(mut response) = server.request(message) {
+            if advertise_save {
+                response["result"]["capabilities"]["textDocumentSync"] =
+                    json!({"openClose":true,"change":1,"save":true});
+            }
             write_message(&mut output, &response)?;
         }
     }

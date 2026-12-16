@@ -1028,3 +1028,204 @@ fn unreadable_sources_prevent_partial_rename_plans_on_startup_and_after_prepare(
         c.finish();
     }
 }
+
+#[cfg(unix)]
+mod macro_compiler {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TEXT: &str = "class Item\n  generate :title\nend\nItem.new.title\nItem.new.price\n";
+
+    fn compiler(tools: &Project, project: &Project) -> Command {
+        tools.write(
+            "bin/crystal",
+            r#"#!/bin/sh
+[ "$1" = build ] || exit 42
+printf '%s\n' "$@" > .args
+printf '%s' "$CRYSTAL_PATH" > .sdk
+cat > .input
+if [ -f .wait ]; then
+  echo started > .running
+  exec /bin/sleep 30
+fi
+for entry do :; done
+marker=$(sed -n 's/.*marker = "\(UVITE_[^"]*\)".*/\1/p' .input)
+echo other-output
+printf '%s["%s",2,3,"Item","def %s : String; end"]\n' "$marker" "$entry" "$(cat .method)"
+exit 1
+"#,
+        );
+        fs::set_permissions(
+            tools.0.join("bin/crystal"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        // A project-local compiler must never be chosen, even with --macros.
+        project.write("bin/crystal", "#!/bin/sh\ntouch .wrong_compiler\n");
+        fs::set_permissions(
+            project.0.join("bin/crystal"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let mut command = Command::new(UVITE);
+        command
+            .env(
+                "PATH",
+                std::env::join_paths([
+                    project.0.join("bin"),
+                    tools.0.join("bin"),
+                    PathBuf::from("/usr/bin"),
+                    PathBuf::from("/bin"),
+                ])
+                .unwrap(),
+            )
+            .env("CRYSTAL_PATH", "extra");
+        command
+    }
+
+    fn wait_for(mut condition: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !condition() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for native compiler"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn saved(client: &mut Client, uri: &str) {
+        client.notify("textDocument/didSave", json!({"textDocument":{"uri":uri}}));
+    }
+
+    #[test]
+    fn native_macros_are_opt_in_and_follow_the_selected_entry_flags_and_sdk() {
+        let project = Project::new();
+        let tools = Project::new();
+        let app = project.write("custom/app.cr", TEXT);
+        project.write("main.cr", "wrong entry");
+        project.write("sdk/prelude.cr", "");
+        project.write(".uvite.json",json!({"entrypoint":"custom\\app.cr","flags":["unix","darwin","feature","linux","x86_64"],"stdlibPath":"sdk","macros":true}).to_string());
+        project.write(".method", "title");
+        let params = json!({"rootUri":project.uri(""),"initializationOptions":{"macros":true}});
+        let mut cmd = compiler(&tools, &project);
+        let mut plain = Client::start_with(&mut cmd);
+        assert_eq!(
+            plain.call("initialize", params.clone())["capabilities"]["textDocumentSync"],
+            1
+        );
+        plain.notify("initialized", json!({}));
+        plain.open(&app, TEXT);
+        saved(&mut plain, &app);
+        assert_eq!(plain.at(&app, "definition", 3, 10), json!([]));
+        plain.finish();
+        assert!(!project.0.join(".args").exists());
+
+        let mut c = Client::start_with(compiler(&tools, &project).arg("--macros"));
+        assert_eq!(
+            c.call("initialize", params)["capabilities"]["textDocumentSync"],
+            json!({"openClose":true,"change":1,"save":true})
+        );
+        c.notify("initialized", json!({}));
+        c.open(&app, TEXT);
+        wait_for(|| c.at(&app, "definition", 3, 10)[0]["uri"] == app);
+        let got = c.at(&app, "definition", 3, 10);
+        assert_eq!(got[0]["range"]["start"], json!({"line":1,"character":2}));
+        assert_eq!(
+            fs::read_to_string(project.0.join(".args")).unwrap(),
+            format!(
+                "build\n--no-codegen\n--no-debug\n--no-color\n--format\njson\n-D\nfeature\n--stdin-filename\n{}/custom/app.cr\n",
+                project.0.display()
+            )
+        );
+        let input = fs::read_to_string(project.0.join(".input")).unwrap();
+        assert!(
+            input.starts_with(TEXT)
+                && input.contains("macro finished")
+                && !input.contains("UVITE_PROJECT_ROOT")
+        );
+        assert_eq!(
+            fs::read_to_string(project.0.join(".sdk")).unwrap(),
+            format!("lib:{}/sdk:extra", project.0.display())
+        );
+        assert!(!project.0.join(".wrong_compiler").exists());
+        project.write(".method", "price");
+        saved(&mut c, &app);
+        wait_for(|| c.at(&app, "definition", 4, 10)[0]["uri"] == app);
+        assert_eq!(c.at(&app, "definition", 3, 10), json!([]));
+        c.finish();
+    }
+
+    #[test]
+    fn a_stuck_compiler_allows_queries_and_is_cancelled_by_save_and_eof() {
+        let project = Project::new();
+        let tools = Project::new();
+        let app = project.write("other.cr", TEXT);
+        project.write(".method", "title");
+        project.write(".wait", "");
+        let mut c = Client::start_with(compiler(&tools, &project).arg("--macros"));
+        c.call(
+            "initialize",
+            json!({"rootUri":project.uri(""),"initializationOptions":{"stdlibPath":false}}),
+        );
+        c.notify("initialized", json!({}));
+        c.open(&app, TEXT);
+        saved(&mut c, &app);
+        wait_for(|| project.0.join(".running").exists());
+        assert_eq!(c.at(&app, "definition", 3, 10), json!([]));
+        fs::remove_file(project.0.join(".wait")).unwrap();
+        saved(&mut c, &app);
+        wait_for(|| c.at(&app, "definition", 3, 10)[0]["uri"] == app);
+
+        project.write(".wait", "");
+        fs::remove_file(project.0.join(".running")).unwrap();
+        saved(&mut c, &app);
+        wait_for(|| project.0.join(".running").exists());
+        c.child.stdin.take();
+        wait_for(|| c.child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn nested_projects_run_their_own_compiler_jobs_and_skip_symlinked_entries() {
+        let project = Project::new();
+        let tools = Project::new();
+        let outer = project.write("main.cr", TEXT);
+        let nested = project.write("child #{untrusted}/src/main.cr", TEXT);
+        project.write(".method", "title");
+        project.write("child #{untrusted}/.method", "price");
+        project.write("linked/.method", "title");
+        std::os::unix::fs::symlink(project.0.join("main.cr"), project.0.join("linked/main.cr"))
+            .unwrap();
+        let mut c = Client::start_with(compiler(&tools, &project).arg("--macros"));
+        c.call(
+            "initialize",
+            json!({
+                "workspaceFolders": [
+                    {"uri":project.uri("")},
+                    {"uri":project.uri("child #{untrusted}")},
+                    {"uri":project.uri("linked")}
+                ],
+                "initializationOptions":{"stdlibPath":false}
+            }),
+        );
+        c.notify("initialized", json!({}));
+        c.open(&outer, TEXT);
+        c.open(&nested, TEXT);
+        wait_for(|| c.at(&outer, "definition", 3, 10)[0]["uri"] == outer);
+        wait_for(|| c.at(&nested, "definition", 4, 10)[0]["uri"] == nested);
+        assert_eq!(c.at(&outer, "definition", 4, 10), json!([]));
+        assert_eq!(c.at(&nested, "definition", 3, 10), json!([]));
+        assert!(
+            fs::read_to_string(project.0.join("child #{untrusted}/.input"))
+                .unwrap()
+                .contains(r"child \#{untrusted}/")
+        );
+        assert!(!project.0.join("linked/.args").exists());
+        project.write(".method", "price");
+        project.write("child #{untrusted}/.method", "title");
+        saved(&mut c, &nested);
+        wait_for(|| c.at(&nested, "definition", 3, 10)[0]["uri"] == nested);
+        assert_eq!(c.at(&outer, "definition", 3, 10)[0]["uri"], outer);
+        c.finish();
+    }
+}
