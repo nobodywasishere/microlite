@@ -1,10 +1,60 @@
 use crate::{
-    analysis::{Analysis, ancestors},
+    analysis::{Analysis, ancestors, unions},
     document::Document,
     index::{Declaration, ParameterKind},
 };
 use serde_json::{Value, json};
 use tree_sitter::Node;
+
+#[derive(Default)]
+pub(crate) struct Dispatch {
+    pub distributed: bool,
+    pub partial: bool,
+}
+
+impl Dispatch {
+    // Evaluate overload specificity for each runtime combination. Unknown
+    // arms add uncertainty without pulling every unrelated overload back in.
+    fn combinations<'t>(
+        &mut self,
+        types: &'t [Option<String>],
+    ) -> Option<Vec<Vec<Option<&'t str>>>> {
+        let mut rows = vec![Vec::new()];
+        for ty in types {
+            let Some(name) = ty.as_deref() else {
+                for row in &mut rows {
+                    row.push(None);
+                }
+                continue;
+            };
+            let arms = unions::members(name);
+            if arms.len() <= 1 {
+                for row in &mut rows {
+                    row.push(Some(name));
+                }
+                continue;
+            }
+            self.distributed = true;
+            if rows.len() * arms.len() > 64 {
+                return None;
+            }
+            self.partial |= arms.contains(&"?");
+            let mut next = vec![];
+            for row in rows {
+                for &arm in &arms {
+                    if arm == "?" {
+                        continue;
+                    }
+                    let mut new = row.clone();
+                    new.push(Some(arm));
+                    next.push(new);
+                }
+            }
+            rows = next;
+        }
+        Some(rows)
+    }
+}
 
 struct Argument<'a> {
     node: Node<'a>,
@@ -242,7 +292,7 @@ impl<'a> Call<'a> {
     fn rank(
         &self,
         analysis: &Analysis<'a>,
-        types: &[Option<String>],
+        types: &[Option<&str>],
         d: &Declaration,
         map: &[usize],
     ) -> u8 {
@@ -250,11 +300,18 @@ impl<'a> Call<'a> {
             .iter()
             .zip(map)
             .filter_map(|(ty, &slot)| {
-                let ty = ty.as_deref()?;
-                let wanted = d.parameters[slot].ty.as_deref();
-                Some(wanted.map_or(0, |restriction| {
-                    analysis.restriction_rank(self.method, &d.owner, ty, restriction)
-                }))
+                let ty = (*ty)?;
+                // Unrestricted parameters rank below a matching restriction,
+                // but ahead of one for a different type.
+                Some(match d.parameters[slot].ty.as_deref() {
+                    None => 1,
+                    Some(restriction) => {
+                        match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
+                            0 => 0,
+                            rank => rank + 1,
+                        }
+                    }
+                })
             })
             .min()
             .unwrap_or(0)
@@ -265,19 +322,34 @@ impl<'a> Call<'a> {
         analysis: &Analysis<'a>,
         candidates: impl Iterator<Item = (&'b str, &'b Declaration)>,
         depth: u8,
+        dispatch: &mut Dispatch,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
         let mut result: Vec<_> = candidates
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
             .collect();
         if result.len() > 1 {
             let types = self.evidence(analysis, depth);
-            let ranks: Vec<_> = result
-                .iter()
-                .map(|(_, d, map)| self.rank(analysis, &types, d, map))
-                .collect();
-            let best = *ranks.iter().max().unwrap();
-            let mut ranks = ranks.into_iter();
-            result.retain(|_| ranks.next() == Some(best));
+            let Some(rows) = dispatch.combinations(&types) else {
+                dispatch.partial = true;
+                return result;
+            };
+            let mut keep = vec![false; result.len()];
+            for row in rows {
+                let ranks: Vec<_> = result
+                    .iter()
+                    .map(|(_, d, map)| self.rank(analysis, &row, d, map))
+                    .collect();
+                let best = *ranks.iter().max().unwrap();
+                if best == 0 && dispatch.distributed {
+                    dispatch.partial = true;
+                    continue;
+                }
+                for (selected, score) in keep.iter_mut().zip(ranks) {
+                    *selected |= score == best;
+                }
+            }
+            let mut keep = keep.into_iter();
+            result.retain(|_| keep.next() == Some(true));
         }
         result
     }
@@ -329,6 +401,16 @@ impl<'a> Analysis<'a> {
         targets: Vec<(&'b str, &'b Declaration)>,
         depth: u8,
     ) -> Vec<(&'b str, &'b Declaration)> {
+        self.select_overloads(expr, targets, depth, &mut Dispatch::default())
+    }
+
+    pub(crate) fn select_overloads<'b>(
+        &self,
+        expr: Node<'a>,
+        targets: Vec<(&'b str, &'b Declaration)>,
+        depth: u8,
+        dispatch: &mut Dispatch,
+    ) -> Vec<(&'b str, &'b Declaration)> {
         if targets.len() < 2 || targets.iter().any(|(_, d)| !d.callable()) {
             return targets;
         }
@@ -339,7 +421,7 @@ impl<'a> Analysis<'a> {
         let Some(call) = Call::from_expr(self.doc, expr) else {
             return targets;
         };
-        let mut matches = call.matching(self, targets.iter().copied(), depth);
+        let mut matches = call.matching(self, targets.iter().copied(), depth, dispatch);
         // Array#[](range) and Indexable#[](index) have the same arity.
         // A variable index is common in loops. Keep both when its type
         // is unknown, and don't treat any user-defined index as an Int.
@@ -354,7 +436,7 @@ impl<'a> Analysis<'a> {
                 _ => true,
             });
         }
-        if matches.is_empty() {
+        if matches.is_empty() && !dispatch.distributed {
             targets
         } else {
             matches.into_iter().map(|(uri, d, _)| (uri, d)).collect()
@@ -392,7 +474,8 @@ impl<'a> Analysis<'a> {
         }
         let mut signatures = Vec::new();
         let mut best = None;
-        let types = call.evidence(self, 0);
+        let evidence = call.evidence(self, 0);
+        let types: Vec<_> = evidence.iter().map(Option::as_deref).collect();
         for (_, d) in self.candidates(&call) {
             let parameters: Vec<_> = d
                 .parameters
@@ -471,7 +554,7 @@ impl<'a> Analysis<'a> {
         end: usize,
         hints: &mut Vec<(usize, Value)>,
     ) {
-        let matches = call.matching(self, self.candidates(call), 0);
+        let matches = call.matching(self, self.candidates(call), 0, &mut Dispatch::default());
         let Some((_, first, indices)) = matches.first() else {
             return;
         };

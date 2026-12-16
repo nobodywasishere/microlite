@@ -689,7 +689,40 @@ impl<'a> Analysis<'a> {
         {
             return Some(ty);
         }
-        let matches = self.narrow_overloads(node, self.lookup(target, name, external), depth);
+        let mut dispatch = crate::parameters::Dispatch::default();
+        let matches = self.select_overloads(
+            node,
+            self.lookup(target, name, external),
+            depth,
+            &mut dispatch,
+        );
+        if dispatch.distributed {
+            let mut result = unions::Results::default();
+            if dispatch.partial {
+                result.add("?", false)?;
+            }
+            for method in &matches {
+                result.add_type(self.selected_result(
+                    node,
+                    target,
+                    name,
+                    std::slice::from_ref(method),
+                    depth,
+                ))?;
+            }
+            return result.finish();
+        }
+        self.selected_result(node, target, name, &matches, depth)
+    }
+
+    fn selected_result(
+        &self,
+        node: Node<'a>,
+        target: &Receiver,
+        name: &str,
+        matches: &[(&str, &Declaration)],
+        depth: u8,
+    ) -> Option<Receiver> {
         if target.class
             && name == "new"
             && matches.iter().all(|(_, d)| {
@@ -701,10 +734,10 @@ impl<'a> Analysis<'a> {
                 class: false,
             });
         }
-        if let Some(contract) = forall::contract(&matches) {
+        if let Some(contract) = forall::contract(matches) {
             return self.forall_result(node, target, contract, depth + 1);
         }
-        let method = Self::unique_result(&matches)?;
+        let method = Self::unique_result(matches)?;
         if method
             .signature
             .split_whitespace()

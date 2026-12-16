@@ -655,3 +655,99 @@ def test(xs : Buffer(String))\n";
         );
     }
 }
+
+#[test]
+fn overloads_consider_each_possible_argument_without_unrelated_targets() {
+    let defs = "def pick(x : Int32) : String; end
+def pick(x : String) : Bool; end
+def pick(x : Bool) : Symbol; end
+def pick(x : Nil) : Char; end
+def pick(x) : Float32; end\n";
+    for (ty, lines, expected) in [
+        ("String | Int32", vec![0, 1], "Bool | String"),
+        ("String?", vec![1, 3], "Bool | Char"),
+        (
+            "String | Int32 | Bool",
+            vec![0, 1, 2],
+            "Bool | String | Symbol",
+        ),
+        ("Int32 | Char", vec![0, 4], "Float32 | String"),
+    ] {
+        let code = format!("{defs}def read(v : {ty})\n answer = pick(v)\n answer\nend");
+        assert_eq!(
+            destinations(&code.replace("= pick", "= pi¦ck")),
+            lines,
+            "{ty}"
+        );
+        assert_eq!(labels(&hints(&code)), ["x:"]);
+        let hover = run(
+            &mut Server::default(),
+            "hover",
+            &code.replace("\n answer\n", "\n ¦answer\n"),
+        );
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("answer : {expected}"),
+            "{ty}"
+        );
+    }
+}
+
+#[test]
+fn partial_dispatch_keeps_matched_types_and_open_arms() {
+    let defs = "def pick(key : Int32) : String; end\ndef pick(index : String) : Bool; end\n";
+    for missing in ["unknown", "true"] {
+        let src = format!(
+            "{defs}def test(a : Bool)\n value = a ? 1 : {missing}\n result = pick(value)\n ¦result\nend"
+        );
+        assert_eq!(
+            run(&mut Server::default(), "hover", &src)["contents"]["value"],
+            "result : String | ?",
+            "{missing}"
+        );
+    }
+    let src = format!("{defs}def test(a : String | Int32)\n pick(a)\nend");
+    assert!(hints(&src).as_array().unwrap().is_empty());
+}
+
+#[test]
+fn unions_in_restrictions_accept_nested_types_and_prefer_exact_overloads() {
+    let defs = "def key(v); end\ndef key(v : Array(String) | Array(Int32) | Nil); end\ndef key(v : Array(Int32)); end\n";
+    for (expr, line) in [("[\"a\"]", 1), ("[1]", 2), ("nil", 1), ("true", 0)] {
+        assert_eq!(
+            destinations(&format!("{defs}ke¦y({expr})")),
+            [line],
+            "{expr}"
+        );
+    }
+    let defs = "def key(v : Symbol); end\ndef key(v : Int32 | String); end\n";
+    let help = signature(&format!(
+        "{defs}def test(v : String | Int32)\n key(v¦)\nend"
+    ));
+    assert_eq!(help["activeSignature"], 1);
+}
+
+#[test]
+fn dispatch_retains_named_argument_mapping_for_multiple_unions() {
+    let defs = "def join(x : Int32, y : String) : Bool; end
+def join(x : String, y : String) : Int64; end
+def join(x : Int32, y : Nil) : Symbol; end
+def join(x : String, y : Nil) : String; end
+def join(x : Int32, y : Int32) : UInt8; end\n";
+    let src = format!(
+        "{defs}def read(a : Int32 | String, b : String?)\n answer = join(y: b, x: a)\n answer\nend"
+    );
+    assert_eq!(
+        destinations(&src.replace("= join", "= joi¦n")),
+        [0, 1, 2, 3]
+    );
+    let hover = run(
+        &mut Server::default(),
+        "hover",
+        &src.replace("\n answer\n", "\n ¦answer\n"),
+    );
+    assert_eq!(
+        hover["contents"]["value"],
+        "answer : Bool | Int64 | String | Symbol"
+    );
+}
