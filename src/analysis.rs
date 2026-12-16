@@ -385,7 +385,11 @@ impl<'a> Analysis<'a> {
         if expr.kind() == "implicit_object_call" {
             let source = self.shorthand_receiver(expr, depth)?;
             let method = self.doc.source(expr.child_by_field_name("method")?);
-            return Some((source, method.trim_start_matches('.').into(), true));
+            return Some((
+                source,
+                method.trim_start_matches('.').trim_start().into(),
+                true,
+            ));
         }
         let obj = expr.child_by_field_name("receiver");
         let mut target = match obj {

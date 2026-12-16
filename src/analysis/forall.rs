@@ -173,7 +173,8 @@ impl<'a> Analysis<'a> {
         let name = self
             .doc
             .source(call.child_by_field_name("method")?)
-            .trim_start_matches('.');
+            .trim_start_matches('.')
+            .trim_start();
         recv.distribute(|recv| {
             let mut matches = self.lookup(recv, name, true);
             matches.retain(|(_, d)| {

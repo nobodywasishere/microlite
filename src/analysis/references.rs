@@ -1,7 +1,7 @@
 //! Resolve occurrences against the same declarations as F12. Only workspace
 //! sources containing the spelling need a tree, and only one tree at a time.
 mod rename;
-use super::{Analysis, Node, in_text, named_key};
+use super::{Analysis, Node, ancestors, conditions, in_text, is_scope, named_key};
 use crate::{document::Document, server::Server};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -42,6 +42,20 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
+        // If the variable was introduced in alternatives, normalize each
+        // assignment (and reads after the join) to the same source location.
+        for outer in ancestors(first).take_while(|n| !is_scope(n.kind())) {
+            let mut writes = Vec::new();
+            conditions::branch_bindings(self.doc, outer, &mut writes);
+            if writes.contains(&first)
+                && let Some(earliest) = writes
+                    .into_iter()
+                    .filter(|n| self.doc.source(*n) == self.doc.source(first))
+                    .min_by_key(Node::start_byte)
+            {
+                first = earliest;
+            }
+        }
         first
     }
 
@@ -62,7 +76,12 @@ impl<'a> Analysis<'a> {
         } else {
             self.doc.source(node)
         };
-        let name = path.rsplit("::").next()?;
+        // Tree-sitter includes the leading dot in the first method of &.foo.
+        let name = path
+            .rsplit("::")
+            .next()?
+            .trim_start_matches('.')
+            .trim_start();
         let end = node.start_byte() + path.len();
         let start = end - name.len();
         if name.is_empty() || expected.is_some_and(|n| n != name || byte != start) {
@@ -168,6 +187,14 @@ impl Server {
             let analysis = Analysis::new(uri, doc, context);
             for (byte, _) in candidates {
                 let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
+                    if new_name.is_some()
+                        && !symbol.local
+                        && analysis
+                            .token(byte)
+                            .is_some_and(|n| n.kind() == "macro_content")
+                    {
+                        return Err("A macro body may refer to this name");
+                    }
                     continue;
                 };
                 if let Some(new) = new_name {

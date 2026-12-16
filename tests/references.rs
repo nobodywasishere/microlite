@@ -373,3 +373,64 @@ fn repeated_reference_results_follow_overlay_edits_imports_and_new_callers() {
     );
     assert_eq!(count(&mut server), 0);
 }
+
+#[test]
+fn branch_local_is_one_binding_across_writes_and_the_join() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        "def f(a)\n if a\n  x = 1\n else\n  x = 2\n end\n x\nend\n",
+    );
+    for (row, col) in [(2, 2), (4, 2), (6, 1)] {
+        let uses = refs(&mut server, ENTRY, row, col, false);
+        assert_eq!(uses, [location(ENTRY, 4, 2, 3), location(ENTRY, 6, 1, 2)]);
+        let reply = rename(&mut server, ENTRY, row, col, Some("number"));
+        assert_eq!(
+            reply["result"]["documentChanges"][0]["edits"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3,
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn shorthand_references_preserve_the_ampersand_and_dot() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        "class Item\n def run; end\nend\ndef visit(& : Item ->); end\nvisit(&.run)\n",
+    );
+    assert_eq!(
+        refs(&mut server, ENTRY, 1, 6, false),
+        [location(ENTRY, 4, 8, 11)]
+    );
+    assert_eq!(
+        rename(&mut server, ENTRY, 4, 9, None)["result"],
+        json!({"range":location(ENTRY,4,8,11)["range"],"placeholder":"run"})
+    );
+    let reply = rename(&mut server, ENTRY, 1, 6, Some("start"));
+    assert_eq!(
+        reply["result"]["documentChanges"][0]["edits"][0],
+        json!({"range":location(ENTRY,4,8,11)["range"],"newText":"start"})
+    );
+}
+
+#[test]
+fn never_leave_hidden_references_behind_in_opaque_macro_bodies() {
+    for body in [
+        "{% if true %} Item.new {% end %}",
+        "macro build\n Item.new\nend",
+    ] {
+        let mut server = Server::default();
+        open(&mut server, ENTRY, &format!("class Item\nend\n{body}"));
+        assert_eq!(
+            rename(&mut server, ENTRY, 0, 7, Some("Entry"))["error"]["code"],
+            -32803
+        );
+    }
+}
