@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
 mkdir "$dir/sample"
+printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 # A missing explicit SDK makes this independent of Crystal installations on the host.
 cat >"$dir/sample/.uvite.json" <<'JSON'
 {"entrypoint":"boot.cr","flags":["editor"],"stdlibPath":"missing-sdk"}

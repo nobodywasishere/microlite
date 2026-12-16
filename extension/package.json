@@ -1,7 +1,7 @@
 {
   "name": "uvite",
   "displayName": "Uvite",
-  "description": "Crystal code navigation with the Uvite WebAssembly engine.",
+  "description": "Crystal language support with built-in highlighting and navigation.",
   "publisher": "nobodywasishere",
   "version": "0.3.0",
   "engines": { "vscode": "^1.90.0" },
@@ -15,10 +15,12 @@
       "[crystal]": { "editor.wordBasedSuggestions": "off" }
     },
     "languages": [
-      { "id": "crystal", "aliases": ["Crystal"], "extensions": [".cr"] },
-      { "id": "html.ecr", "aliases": ["ECR", "Embedded Crystal"], "extensions": [".ecr"] }
+      { "id": "crystal", "aliases": ["Crystal", "crystal"], "extensions": [".cr"], "firstLine": "^#!.*\\bcrystal\\b" },
+      { "id": "html.ecr", "aliases": ["ECR", "Embedded Crystal"], "extensions": [".ecr"] },
+      { "id": "slang", "aliases": ["Slang"], "extensions": [".slang"] }
     ],
     "grammars": [
+      { "language": "crystal", "scopeName": "source.crystal", "path": "./crystal.tmLanguage.json" },
       {
         "language": "html.ecr",
         "scopeName": "text.html.uvite-ecr",
@@ -28,6 +30,22 @@
           "source.css": "css",
           "source.js": "javascript"
         }
+      },
+      {
+        "language": "slang",
+        "scopeName": "source.slang",
+        "path": "./slang.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.line.crystal": "crystal",
+          "meta.embedded.block.javascript": "javascript",
+          "meta.embedded.block.css": "css"
+        }
+      },
+      {
+        "scopeName": "markup.fenced_code.block.uvite",
+        "path": "./markdown.tmLanguage.json",
+        "injectTo": ["text.html.markdown"],
+        "embeddedLanguages": { "meta.embedded.block.crystal": "crystal" }
       }
     ]
   },

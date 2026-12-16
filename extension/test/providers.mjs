@@ -104,6 +104,12 @@ async function activate(t, {
   const vscode = {
     workspace: ws,
     languages: {
+      registerDocumentSemanticTokensProvider(selector, provider, legend) {
+        assert.ok(legend.tokenTypes.includes("parameter"));
+        assert.ok(legend.tokenModifiers.includes("declaration"));
+        host.legend = legend;
+        return register("tokens")(selector, provider);
+      },
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
       registerDocumentSymbolProvider: register("symbols"),
@@ -111,6 +117,7 @@ async function activate(t, {
       registerSignatureHelpProvider: register("signature"),
       registerInlayHintsProvider: register("hints")
     },
+    SemanticTokens: args("data"), SemanticTokensLegend: args("tokenTypes", "tokenModifiers"),
     Uri, FileType: { File: 1 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
     EventEmitter: class {
@@ -193,7 +200,7 @@ async function activate(t, {
   } finally {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
-  assert.equal(providers.size, 6);
+  assert.equal(providers.size, 7);
   return host;
 }
 
@@ -613,7 +620,7 @@ test("ECR activation and syntax share the existing Crystal and HTML grammar scop
   assert.equal(grammar.patterns[0].include, "text.html.basic");
   const tag = Object.values(grammar.injections)[0].patterns.find(p => p.contentName);
   assert.equal(syntax.embeddedLanguages[tag.contentName], "crystal");
-  assert.ok(tag.patterns.some(p => p.include === "source.crystal"));
+  assert.ok(tag.patterns[0].captures[1].patterns.some(p => p.include === "source.crystal"));
 });
 
 for (const [file, language, browser] of [
@@ -688,4 +695,21 @@ test("require completion replaces the path and leaves exactly one closing quote"
     assert.deepEqual(structuredClone(choice.range), span(0, 9, before.length));
     assert.equal(line.slice(0, 9) + choice.insertText + suffix, 'require "./user"');
   }
+});
+
+test("the worker highlights Crystal in edits without coloring surrounding template text", async t => {
+  const source = doc(sourceUri, caller);
+  const template = doc(workspaceUri + "/view.ecr", "🌙 <%= user.ready? %> user.ready?", "html.ecr");
+  const host = await activate(t, { documents: [source, template] });
+  const kinds = async document => {
+    const { data } = await host.providers.get("tokens")(document, {});
+    assert.ok(data instanceof Uint32Array);
+    return [...data].filter((_, i) => i % 5 === 3).map(k => host.legend.tokenTypes[k]);
+  };
+  assert.ok((await kinds(source)).includes("parameter"));
+  assert.deepEqual(await kinds(template), ["method"]);
+  host.edit(template, "<%# user.ready? %>");
+  assert.deepEqual(await kinds(template), []);
+  host.edit(source, "def user; end");
+  assert.deepEqual(await kinds(source), ["function"]);
 });

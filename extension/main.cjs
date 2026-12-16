@@ -175,15 +175,17 @@ async function connect(context) {
     });
   }
 
+  let legend;
+  const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
   try {
-    const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
-    await request("initialize", { processId: null, capabilities: {}, workspaceFolders });
+    const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders });
+    legend = capabilities.semanticTokensProvider.legend;
     notify("initialized", {});
     await loadLibrary(context, workspaceFolders, notify).catch(error => console.warn("Uvite:", error));
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
-  return { notify, request, hints, get revision() { return revision; } };
+  return { notify, request, hints, legend, workspaceFolders, get revision() { return revision; } };
 }
 
 const selector = ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }];
@@ -279,7 +281,8 @@ exports.activate = async context => {
       textDocument: documentId(doc), ...params
     }, token);
     if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
-    if (revision === client.revision) return result;
+    // Highlighting depends only on the current buffer.
+    if (method === "semanticTokens/full" || revision === client.revision) return result;
   };
 
   context.subscriptions.push(
@@ -297,6 +300,12 @@ exports.activate = async context => {
         client.notify("textDocument/didClose", { textDocument: documentId(doc) });
       }
     }),
+    languages.registerDocumentSemanticTokensProvider(selector, {
+      async provideDocumentSemanticTokens(doc, token) {
+        const result = await request("semanticTokens/full", doc, token);
+        if (result) return new vscode.SemanticTokens(Uint32Array.from(result.data));
+      }
+    }, new vscode.SemanticTokensLegend(client.legend.tokenTypes, client.legend.tokenModifiers)),
     languages.registerDefinitionProvider(selector, {
       async provideDefinition(doc, pos, token) {
         const items = await request("definition", doc, token, { position: point(pos) });

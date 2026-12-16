@@ -22,6 +22,16 @@ exports.run = async function () {
   await vscode.window.showTextDocument(doc);
   assert.equal(vscode.workspace.getConfiguration("editor", doc).get("wordBasedSuggestions"), "off");
 
+  assert.ok(!vscode.extensions.getExtension("crystal-lang-tools.crystal-lang"), "companion extension present");
+  assert.equal(extension.packageJSON.contributes.snippets, undefined);
+  const run = vscode.commands.executeCommand;
+  const legend = await run("vscode.provideDocumentSemanticTokensLegend", main);
+  const tokens = await run("vscode.provideDocumentSemanticTokens", main);
+  const kinds = [...tokens.data].filter((_, i) => i % 5 === 3).map(k => legend.tokenTypes[k]);
+  assert.ok(kinds.includes("parameter") && kinds.includes("method"), kinds.join(","));
+  const slang = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, "view.slang"));
+  assert.equal(slang.languageId, "slang");
+
   const at = (cmd, col, line = 2) => vscode.commands.executeCommand(
     "vscode.execute" + cmd + "Provider", main, new vscode.Position(line, col)
   );

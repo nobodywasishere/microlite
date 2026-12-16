@@ -1,0 +1,66 @@
+{
+  "name": "Slang",
+  "scopeName": "source.slang",
+  "patterns": [
+    { "name": "meta.tag.sgml.doctype.slang", "match": "^\\s*doctype\\b.*" },
+    { "name": "comment.block.slang", "begin": "^([ \\t]*)/.*", "while": "^(?:\\1(?=[ \\t])|[ \\t]*$)" },
+    {
+      "begin": "^([ \\t]*)(javascript:)[ \\t]*$",
+      "beginCaptures": { "2": { "name": "entity.name.tag.slang" } },
+      "while": "^(?:\\1(?=[ \\t])|[ \\t]*$)",
+      "contentName": "meta.embedded.block.javascript",
+      "patterns": [{ "include": "source.js" }]
+    },
+    {
+      "begin": "^([ \\t]*)(css:)[ \\t]*$",
+      "beginCaptures": { "2": { "name": "entity.name.tag.slang" } },
+      "while": "^(?:\\1(?=[ \\t])|[ \\t]*$)",
+      "contentName": "meta.embedded.block.css",
+      "patterns": [{ "include": "source.css" }]
+    },
+    {
+      "match": "^[ \\t]*(-|==?)(.*)$",
+      "captures": {
+        "1": { "name": "punctuation.section.embedded.slang" },
+        "2": { "name": "meta.embedded.line.crystal", "patterns": [{ "include": "source.crystal" }] }
+      }
+    },
+    {
+      "match": "^[ \\t]*([a-zA-Z][\\w:-]*)?((?:[.#][\\w-]+)+)",
+      "captures": {
+        "1": { "name": "entity.name.tag.slang" },
+        "2": {
+          "patterns": [
+            { "name": "entity.other.attribute-name.class.slang", "match": "\\.[\\w-]+" },
+            { "name": "entity.other.attribute-name.id.slang", "match": "#[\\w-]+" }
+          ]
+        }
+      }
+    },
+    { "match": "^[ \\t]*([a-zA-Z][\\w:-]*)", "captures": { "1": { "name": "entity.name.tag.slang" } } },
+    {
+      "match": "([:\\w-]+)(=)(\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|[^\\s]+)",
+      "captures": {
+        "1": { "name": "entity.other.attribute-name.slang" },
+        "2": { "name": "punctuation.separator.key-value.slang" },
+        "3": { "name": "meta.embedded.line.crystal", "patterns": [{ "include": "source.crystal" }] }
+      }
+    },
+    {
+      "match": "(==?)(.*)$",
+      "captures": {
+        "1": { "name": "punctuation.section.embedded.slang" },
+        "2": { "name": "meta.embedded.line.crystal", "patterns": [{ "include": "source.crystal" }] }
+      }
+    },
+    {
+      "match": "(#\\{)([^}]+)(\\})",
+      "captures": {
+        "1": { "name": "punctuation.section.interpolation.begin.slang" },
+        "2": { "name": "meta.embedded.line.crystal", "patterns": [{ "include": "source.crystal" }] },
+        "3": { "name": "punctuation.section.interpolation.end.slang" }
+      }
+    },
+    { "match": "^[ \\t]*[|']", "name": "punctuation.definition.text.slang" }
+  ]
+}
