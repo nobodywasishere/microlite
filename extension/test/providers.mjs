@@ -476,6 +476,23 @@ test("discard results invalidated by edits, dependency changes or a closed docum
   }
 });
 
+test("outlines survive unrelated edits but never changes to their own buffer", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b] });
+  host.delay = true;
+  const during = async action => {
+    const pending = host.providers.get("symbols")(a, {});
+    await new Promise(resolve => setImmediate(resolve));
+    action();
+    host.replies.shift()();
+    return pending;
+  };
+  const outline = await during(() => host.edit(b, other));
+  assert.equal(outline?.[0]?.name, "greet");
+  assert.equal(await during(() => host.edit(a, caller + "\n")), undefined);
+  assert.equal(await during(() => { a.isClosed = true; host.events.get("close")(a); }), undefined);
+});
+
 test("cancellation releases a request immediately, even with no worker reply", async t => {
   const a = doc(sourceUri, caller);
   const host = await activate(t, { documents: [a] });

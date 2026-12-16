@@ -508,8 +508,8 @@ exports.activate = async context => {
     }, token);
     if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
     if (renaming && incomplete()) return;
-    // Highlighting depends only on the current buffer.
-    if (method === "semanticTokens/full" || revision === client.revision) return result;
+    // Both highlighting and the outline read only this document.
+    if (method === "semanticTokens/full" || method === "documentSymbol" || revision === client.revision) return result;
   };
 
   context.subscriptions.push(
