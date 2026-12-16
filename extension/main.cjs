@@ -436,7 +436,7 @@ function syncFiles(context, client, library) {
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
       reading.delete(uri);
-      client.notify("uvite/file", { uri, text: doc.getText() }, true);
+      client.notify("uvite/file", { uri, text: doc.getText(), languageId: languageId(doc) }, true);
     }),
     watcher.onDidCreate(uri => refresh(uri)),
     watcher.onDidChange(uri => refresh(uri)),

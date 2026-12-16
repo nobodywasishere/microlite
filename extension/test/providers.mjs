@@ -1016,6 +1016,7 @@ test("ECR.render resolves enum predicates and Float64 rounding on indexed getter
 
 for (const [file, language, browser] of [
   [workspaceUri + "/show.ecr", "html.ecr", true],
+  [workspaceUri + "/show.html", "html.ecr", true],
   [workspaceUri + "/show.html.ecr", "html", false],
   ["untitled:Template", "ecr", true]
 ]) {
@@ -1070,7 +1071,9 @@ for (const [file, language, browser] of [
     host.events.get("save")(template);
     host.events.get("close")(template);
     if (browser) {
-      assert.equal(host.sent.find(m => m.method === "uvite/file").params.text, template.getText());
+      const saved = host.sent.find(m => m.method === "uvite/file").params;
+      assert.equal(saved.text, template.getText());
+      assert.equal(saved.languageId, "html.ecr");
       assert.equal(host.sent.at(-1).method, "textDocument/didClose");
     }
   });
