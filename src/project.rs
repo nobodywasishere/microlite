@@ -230,12 +230,19 @@ impl Target {
         }
     }
 
-    fn branch_imports(&self, doc: &Document, mut n: Node<'_>, depth: u8) -> Option<Vec<String>> {
-        let depth = depth.checked_sub(1)?;
+    // Unknown conditions and known empty branches have different semantics.
+    pub(crate) fn selected_arm<'a>(
+        &self,
+        doc: &Document,
+        mut n: Node<'a>,
+    ) -> Option<Option<Node<'a>>> {
+        if !matches!(n.kind(), "macro_if" | "macro_unless") {
+            return None;
+        }
         if n.has_error() {
             return None;
         }
-        let selected = loop {
+        Some(loop {
             if n.kind() == "macro_else" {
                 break n.child_by_field_name("body");
             }
@@ -247,7 +254,12 @@ impl Target {
                 break None;
             };
             n = next;
-        };
+        })
+    }
+
+    fn branch_imports(&self, doc: &Document, n: Node<'_>, depth: u8) -> Option<Vec<String>> {
+        let depth = depth.checked_sub(1)?;
+        let selected = self.selected_arm(doc, n)?;
 
         // An empty selection contributes no paths. An unsupported selection
         // invalidates the entire enclosing arm, including any earlier paths.

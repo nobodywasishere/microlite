@@ -1,0 +1,256 @@
+//! Exercise the public protocol with the same unsaved document across switches.
+use serde_json::{Value, json};
+use uvite::Server;
+
+const ROOT: &str = "file:///app";
+const DOC: &str = "file:///app/view.cr";
+
+fn rpc(s: &mut Server, method: &str, params: Value) -> Value {
+    let r = s
+        .request(json!({"id":1,"method":method,"params":params}))
+        .unwrap();
+    assert!(r.get("error").is_none(), "{method}: {r}");
+    r["result"].clone()
+}
+
+fn start(settings: Value) -> Server {
+    let mut s = Server::default();
+    rpc(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{"uri":ROOT,"uvite":settings}]}),
+    );
+    s
+}
+
+fn select(s: &mut Server, name: &str) {
+    assert_eq!(
+        rpc(
+            s,
+            "uvite/selectEntrypoint",
+            json!({"rootUri":"file:///app/", "name":name})
+        ),
+        true
+    );
+}
+
+fn file(s: &mut Server, name: &str, text: &str) {
+    rpc(
+        s,
+        "uvite/file",
+        json!({"uri":format!("{ROOT}/{name}.cr"),"text":text}),
+    );
+}
+
+fn open(s: &mut Server, source: &str) {
+    rpc(
+        s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":DOC, "version":1, "text":source}}),
+    );
+}
+
+fn at(s: &mut Server, method: &str, line: usize, character: usize) -> Value {
+    rpc(
+        s,
+        &format!("textDocument/{method}"),
+        json!({"textDocument":{"uri":DOC},"position":{"line":line,"character":character}}),
+    )
+}
+
+#[test]
+fn same_path_can_switch_versions_and_flags_without_losing_the_dirty_buffer() {
+    let mut s = start(json!({"activeEntrypoint":"stable","entrypoints":[
+        {"name":"next","path":"cli.cr","crystalVersion":"1.23.0-dev","flags":["preview"]},
+        {"name":"stable","path":"cli.cr","crystalVersion":"1.22.3"},
+        {"name":"plain","path":"cli.cr","crystalVersion":"1.23.0-dev"},
+        {"path":"schema.cr","crystalVersion":"1.22.3"}
+    ]}));
+    file(
+        &mut s,
+        "cli",
+        r#"{% if compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0 && flag?(:preview) %}
+  require "./next"
+{% else %}
+  require "./stable"
+{% end %}
+require "./view""#,
+    );
+    file(&mut s, "schema", "require \"./view\"\nclass Policy; end");
+    for path in ["stable", "next"] {
+        file(&mut s, path, "class Policy; end");
+    }
+    file(&mut s, "view", "# disk");
+    open(
+        &mut s,
+        r#"Policy.new
+class Rule
+  {% unless compare_versions(::Crystal::VERSION, "1.23.0-dev") >= 0 %}
+    def external_name? : Bool; true; end
+  {% end %}
+  {% if flag?(:preview) %}
+    def preview : Bool; true; end
+  {% end %}
+end
+rule = Rule.new
+rule.external_name?
+rule.preview
+value = {% if compare_versions(Crystal::VERSION, "1.23.0-dev") < 0 %} false {% else %} 42 {% end %}
+value
+"#,
+    );
+    for (name, file, legacy, preview) in [
+        (None, "stable", true, false),
+        (Some("next"), "next", false, true),
+        (Some("plain"), "stable", false, false),
+        (Some("schema.cr"), "schema", true, false),
+        (Some("stable"), "stable", true, false),
+    ] {
+        if let Some(name) = name {
+            select(&mut s, name);
+        }
+        let hit = at(&mut s, "definition", 0, 2);
+        assert_eq!(hit.as_array().unwrap().len(), 1, "{name:?} {hit}");
+        assert_eq!(hit[0]["uri"], format!("{ROOT}/{file}.cr"));
+        for (line, visible) in [(10, legacy), (11, preview)] {
+            let hit = at(&mut s, "definition", line, 8);
+            assert_eq!(
+                hit.as_array().unwrap().len(),
+                usize::from(visible),
+                "{name:?} {line} {hit}"
+            );
+        }
+        let hover = at(&mut s, "hover", 13, 2);
+        assert_eq!(
+            hover["contents"]["value"],
+            if legacy {
+                "value : Bool"
+            } else {
+                "value : Int32"
+            },
+            "{name:?} {hover}"
+        );
+        let items = at(&mut s, "completion", 10, 5);
+        for (label, visible) in [("external_name?", legacy), ("preview", preview)] {
+            assert_eq!(
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["label"] == label),
+                visible,
+                "{label} {name:?} {items}"
+            );
+        }
+    }
+}
+
+#[test]
+fn version_precedence_controls_sdk_imports_and_reflected_constants_together() {
+    let mut s = start(json!({"entrypoints":[
+        {"path":"view.cr","name":"rc","crystalVersion":"1.10.0-rc.10"},
+        {"path":"view.cr","name":"release","crystalVersion":"1.10.0+vendor.7"},
+        {"path":"view.cr","name":"old","crystalVersion":"1.9.9"},
+        {"path":"view.cr","name":"default"}
+    ]}));
+    for (name, text) in [
+        (
+            "prelude",
+            r#"module Crystal; end
+{% if compare_versions(::Crystal::VERSION, "1.10.0") == 0 %}
+  require "./release"
+{% elsif compare_versions(Crystal::VERSION, "1.10.0-rc.2") >= 0 %}
+  require "./recent"
+{% else %}
+  require "./old"
+{% end %}
+module SDK
+  {% if compare_versions(::Crystal.constant("VERSION"), "1.10.0") >= 0 %}
+    def self.latest; end
+  {% end %}
+end"#,
+        ),
+        ("release", "class Feature; end"),
+        ("recent", "class Feature; end"),
+        ("old", "class Feature; end"),
+    ] {
+        rpc(
+            &mut s,
+            "uvite/stdlib",
+            json!({"rootUri":"file:///sdk","uri":format!("file:///sdk/{name}.cr"),"text":text}),
+        );
+    }
+    open(&mut s, "Feature.new\nSDK.latest");
+    for (name, path, new) in [
+        ("rc", "recent", false),
+        ("release", "release", true),
+        ("old", "old", false),
+        ("default", "recent", true),
+        ("rc", "recent", false),
+    ] {
+        select(&mut s, name);
+        let hit = at(&mut s, "definition", 0, 2);
+        assert_eq!(
+            hit[0]["uri"],
+            format!("file:///sdk/{path}.cr"),
+            "{name} {hit}"
+        );
+        let decl = at(&mut s, "definition", 1, 6);
+        assert_eq!(
+            decl.as_array().unwrap().len(),
+            usize::from(new),
+            "{name} {decl}"
+        );
+    }
+}
+
+#[test]
+fn invalid_or_removed_settings_never_choose_a_different_build() {
+    for bad in [
+        json!({"entrypoint":"main.cr"}),
+        json!({"flags":["preview"]}),
+        json!({"crystalVersion":"1.22.3"}),
+        json!({"entrypoints":[]}),
+        json!({"entrypoints":[{"path":"../main.cr"}]}),
+        json!({"entrypoints":[{"path":"main.cr","flags":[0]}]}),
+        json!({"entrypoints":[{"path":"main.cr","crystalVersion":"latest"}]}),
+        json!({"entrypoints":[{"path":"main.cr","crystalVersion":"2147483648.0.0"}]}),
+        json!({"entrypoints":[{"path":"main.cr"},{"path":"main.cr"}]}),
+        json!({"entrypoints":[{"path":"main.cr"}],"activeEntrypoint":"missing"}),
+    ] {
+        let mut s = start(bad.clone());
+        assert!(s.reflection_inputs(ROOT).is_none(), "{bad}");
+        file(&mut s, "main", "require \"./view\"\nclass Hidden; end");
+        open(&mut s, "Hidden.new\nclass Local; end\nLocal.new");
+        assert_eq!(at(&mut s, "definition", 0, 1), json!([]), "{bad}");
+        assert_eq!(at(&mut s, "definition", 2, 1)[0]["uri"], DOC);
+    }
+}
+
+#[test]
+fn failed_selection_preserves_the_active_program_and_switching_rejects_old_tickets() {
+    let mut s = start(json!({"entrypoints":[
+        {"path":"first.cr","flags":["preview"]},
+        {"path":"second.cr","crystalVersion":"1.23.0-dev"}
+    ]}));
+    let ticket = rpc(&mut s, "uvite/beginExpansions", json!({"rootUri":ROOT}));
+    for (root, name) in [(ROOT, "missing"), ("file:///other", "second.cr")] {
+        let err = s.request(json!({"id":2,"method":"uvite/selectEntrypoint","params":{"rootUri":root,"name":name}})).unwrap();
+        assert_eq!(err["error"]["code"], -32602);
+        let (path, flags) = s.reflection_inputs(ROOT).unwrap();
+        assert_eq!(path, Some("first.cr"));
+        assert_eq!(flags, ["preview"]);
+    }
+    select(&mut s, "second.cr");
+    assert!(s.reflection_inputs(ROOT).is_none());
+    assert_eq!(
+        rpc(
+            &mut s,
+            "uvite/expansions",
+            json!({"rootUri":ROOT,"ticket":ticket,"records":[]})
+        ),
+        false
+    );
+    select(&mut s, "first.cr");
+    assert_eq!(s.reflection_inputs(ROOT).unwrap().0, Some("first.cr"));
+}
