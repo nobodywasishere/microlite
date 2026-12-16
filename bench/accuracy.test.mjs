@@ -51,3 +51,21 @@ test("the compiler sample deduplicates calls, skips ambiguous and virtual target
     assert.equal(output, "src/main.cr:1:6 run src/other.cr:1 receiver\nsrc/main.cr:4:3 run src/other.cr:3 receiver\n");
   }
 });
+
+test("compare only shared hits at identical sites in matching workload order", t => {
+  const root = fixture(t);
+  const a = join(root, "a.jsonl"), b = join(root, "b.jsonl");
+  const paired = fileURLToPath(new URL("./paired.mjs", import.meta.url));
+  const compare = () => execFileSync(process.execPath, [paired, a, b], { encoding: "utf8", stdio: "pipe" });
+  const write = (path, rows) => writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n"));
+  const first = { phase: "warm", method: "hover", source: "a.cr:1:1", ms: 3, answered: true };
+  const second = { ...first, source: "b.cr:2:2", ms: 1000 };
+  const building = { ...first, phase: "rebuilding" };
+  write(a, [first, second, building]);
+  write(b, [{ ...first, ms: 6 }, { ...second, answered: false }, building]);
+  assert.match(compare(), /warm hover 1\/2 3\.00\/3\.00 6\.00\/6\.00/);
+  write(b, [building, first, second]);
+  assert.throws(compare, /workload order mismatch/);
+  write(b, [second, first, building]);
+  assert.throws(compare, /probe mismatch/);
+});

@@ -14,6 +14,9 @@ const root = realpathSync(folder);
 const buildArgs = ["build", "--no-codegen", "--no-debug", "--no-color", "--stats", ...args.slice(split + 1)];
 const { queries, open } = probes(root, path);
 const score = scorer(root, process.env.SDK_COPY && realpathSync(process.env.SDK_COPY));
+// Invert the order on a fresh server to expose hits from the previous pass.
+// Skip even the single startup probe in that mode so no query is primed.
+const phases = process.env.REBUILD_FIRST === "1" ? ["rebuilding", "warm"] : ["first", "warm", "rebuilding"];
 const rounds = Number(process.env.ROUNDS ?? 1);
 if (!Number.isInteger(rounds) || rounds < 1) throw Error("ROUNDS must be a positive integer");
 
@@ -61,10 +64,10 @@ try {
   const methods = ["definition", "hover", "references", "completion"];
   const supported = methods.filter(method => client.info.capabilities[method + "Provider"]);
   console.error(client.info.serverInfo || program, { startupMs, ready: client.ready, buildArgs,
-    skipped: methods.filter(m => !supported.includes(m)), rounds });
+    skipped: methods.filter(m => !supported.includes(m)), phases, rounds });
   if (!supported.length) throw Error("no supported methods");
   await rss.sample();
-  for (const phase of ["first", "warm", "rebuilding"]) {
+  for (const phase of phases) {
     const rows = [];
     for (let i = 0; i < (phase === "first" ? 1 : rounds); i++) {
       for (const probe of phase === "first" ? [queries[0]] : queries) {
@@ -84,21 +87,24 @@ try {
           const reply = await client.request("textDocument/" + method, params);
           const ms = performance.now() - start;
           const overlapped = build && build.child.exitCode === null;
-          const row = { phase, source, method, ms, answered: answered(method, reply, name, expected), overlapped };
+          const row = { phase, round: i + 1, source, method, ms, answered: answered(method, reply, name, expected), overlapped };
           rows.push(row);
           console.log(JSON.stringify(row));
         }
       }
+    }
+    if (build) {
+      await build.done;
+      build = undefined;
     }
     for (const method of supported) {
       const set = rows.filter(row => row.method === method).sort((a, b) => a.ms - b.ms);
       if (!set.length) continue;
       const p = quantile => set[Math.ceil(set.length * quantile) - 1].ms.toFixed(2);
       console.error(phase, method, "hits", set.filter(r => r.answered).length + "/" + set.length,
-        "ms p50", p(.5), "p95", p(.95), build ? "throughout build " + set.filter(r => r.overlapped).length : "");
+        "ms p50", p(.5), "p95", p(.95), phase === "rebuilding" ? "throughout build " + set.filter(r => r.overlapped).length : "");
     }
   }
-  await build?.done;
   await rss.sample();
 } finally {
   console.error({ builds, serverRSS: rss.stop() });

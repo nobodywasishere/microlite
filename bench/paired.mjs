@@ -22,6 +22,8 @@ function percentiles(set) {
 
 const [first, second] = process.argv.slice(2).map(load);
 if (!second) throw Error("usage: node bench/paired.mjs A.jsonl B.jsonl");
+const order = groups => [...new Set([...groups.keys()].map(key => key.split(" ")[0]))];
+assert.deepEqual(order(first), order(second), "workload order mismatch");
 console.log("phase method, paired hits, A p50/p95 ms, B p50/p95 ms");
 for (const key of new Set([...first.keys(), ...second.keys()])) {
   const a = first.get(key), b = second.get(key);
