@@ -6,7 +6,13 @@ Crystal highlighting and navigation for VS Code. Uvite includes its own grammars
 
 Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
 
-TextMate handles signatures, generics, block parameters, named arguments, foreign functions, macros, regexes and interpolated literals. Some cases depend on parser context. In particular, division and regex literals can look alike, and multiple heredocs starting on the same line can confuse the highlighter.
+TextMate handles signatures, generics, block parameters, named arguments, foreign functions, macros, regexes and interpolated literals. Some cases depend on parser context. In particular, division and regex literals can look alike, and three or more heredocs on one line or complex expressions between two heredocs can confuse the highlighter.
+
+## Macros and blocks
+
+Hover, Go to Definition and completion follow namespace aliases and typed block parameters. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source.
+
+Uvite reads macro definitions without running them. Arbitrary generated members, conditional expansions and untyped yields can remain unresolved. No special flags are required for this analysis.
 
 ## Formatting
 
