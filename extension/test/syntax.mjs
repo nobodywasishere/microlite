@@ -15,7 +15,7 @@ test("language grammars are self-contained", () => {
     assert.equal(json(syntax.path).scopeName, syntax.scopeName);
   }
   assert.equal(contributes.snippets, undefined);
-  assert.equal(contributes.commands, undefined);
+  assert.deepEqual(contributes.commands.map(c => c.command), ["uvite.selectEntrypoint"]);
 });
 
 test("the Crystal grammar is byte-identical to vscode-crystal-lang 0.10.0-alpha15", () => {
