@@ -206,11 +206,27 @@ fn relative(uri: &str, path: &str) -> Option<String> {
     if !path.starts_with('.') {
         return None;
     }
-    let (scheme, rest) = uri.split_once("://")?;
-    let (authority, file) = rest.split_once('/')?;
+    // Source paths are literal UTF-8, while the editor sends escaped URIs.
+    // Preserve the existing directory, including escaped drives and authorities.
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    let (scheme, rest) = uri.split_once(':')?;
+    let (authority, file) = if let Some(rest) = rest.strip_prefix("//") {
+        let (host, file) = rest.split_once('/')?;
+        (format!("//{host}"), file)
+    } else {
+        (String::new(), rest.strip_prefix('/')?)
+    };
+    const ESCAPES: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'.')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'~')
+        .remove(b'*');
+    let encoded = utf8_percent_encode(path, ESCAPES).to_string();
     let mut parts: Vec<_> = file.split('/').collect();
     parts.pop();
-    for component in path.split('/') {
+    for component in encoded.split('/') {
         match component {
             "" | "." => {}
             ".." => {
@@ -219,5 +235,5 @@ fn relative(uri: &str, path: &str) -> Option<String> {
             _ => parts.push(component),
         }
     }
-    Some(format!("{scheme}://{authority}/{}", parts.join("/")))
+    Some(format!("{scheme}:{authority}/{}", parts.join("/")))
 }

@@ -1,0 +1,139 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn disk(server: &mut Server, uri: &str, text: Option<&str>) {
+    server.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+}
+
+fn open(server: &mut Server, uri: &str, text: &str) {
+    server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":text,"version":1}}}));
+}
+
+fn at(server: &mut Server, uri: &str, method: &str, line: usize, character: usize) -> Value {
+    let mut reply = server
+        .request(
+            json!({"id":"request","method":format!("textDocument/{method}"),
+        "params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character}}}),
+        )
+        .unwrap();
+    assert_eq!(reply["id"], "request");
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].take()
+}
+
+const USER: &str = "class User\n  def name : String\n    \"x\"\n  end\nend\n";
+
+#[test]
+fn require_links_and_semantic_queries_agree_on_uri_encoding() {
+    for base in [
+        "file:///work%20space",
+        "file:///c%3A/work",
+        "vscode-remote://ssh-remote%2Bdev/work",
+        "memfs:/work",
+    ] {
+        for (path, file) in [
+            ("./user", "user.cr"),
+            ("././user.cr", "user.cr"),
+            ("./a/../user", "user.cr"),
+            ("./words and 空白", "words%20and%20%E7%A9%BA%E7%99%BD.cr"),
+            ("./#what?", "%23what%3F.cr"),
+            ("./literal%20space", "literal%2520space.cr"),
+            ("./📚/*", "%F0%9F%93%9A/user.cr"),
+            ("./📚/**", "%F0%9F%93%9A/sub/user.cr"),
+            ("./models", "models/models.cr"),
+        ] {
+            let mut server = Server::default();
+            let main = format!("{base}/main.cr");
+            let other = format!("{base}/{file}");
+            disk(&mut server, &other, Some(USER));
+            open(
+                &mut server,
+                &main,
+                &format!("require \"{path}\"\nUser.new.name\n"),
+            );
+            let linked = at(&mut server, &main, "definition", 0, 10);
+            assert_eq!(linked[0]["uri"], other, "{path} in {main}");
+            assert_eq!(linked[0]["range"]["start"], json!({"line":0,"character":0}));
+            assert_eq!(at(&mut server, &main, "definition", 1, 11)[0]["uri"], other);
+            assert_eq!(
+                at(&mut server, &main, "hover", 1, 11)["contents"]["value"],
+                "def name : String"
+            );
+            assert_eq!(
+                at(&mut server, &main, "completion", 1, 9)[0]["label"],
+                "name"
+            );
+        }
+    }
+}
+
+#[test]
+fn diamond_requires_deduplicate_declarations_and_ignore_other_authorities() {
+    let mut server = Server::default();
+    let uri = "mem://one/app/src/main.cr";
+    open(
+        &mut server,
+        uri,
+        "require \"./a\"\nrequire \"./b\"\nUser.new.name",
+    );
+    for child in ["a", "b"] {
+        disk(
+            &mut server,
+            &format!("mem://one/app/src/{child}.cr"),
+            Some("require \"../lib/user\"\n"),
+        );
+    }
+    let user = "mem://one/app/lib/user.cr";
+    disk(&mut server, "mem://two/app/lib/user.cr", Some(USER));
+    assert_eq!(at(&mut server, uri, "definition", 2, 11), json!([]));
+    disk(&mut server, user, Some(USER));
+    let answer = at(&mut server, uri, "definition", 2, 11);
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["uri"], user);
+    disk(&mut server, user, None);
+    assert_eq!(at(&mut server, uri, "definition", 2, 11), json!([]));
+    assert_eq!(at(&mut server, uri, "hover", 2, 11), Value::Null);
+    assert_eq!(at(&mut server, uri, "completion", 2, 9), json!([]));
+}
+
+#[test]
+fn changing_the_import_itself_invalidates_every_provider_and_undo_restores_it() {
+    let mut server = Server::default();
+    let uri = "file:///repo/main.cr";
+    disk(&mut server, "file:///repo/a.cr", Some(USER));
+    disk(
+        &mut server,
+        "file:///repo/b.cr",
+        Some(&USER.replace("name", "age")),
+    );
+    open(&mut server, uri, "");
+    for (version, import, expected) in [
+        (2, "a", "name"),
+        (4, "b", "age"),
+        (3, "a", "age"),
+        (5, "a", "name"),
+    ] {
+        server.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},
+            "contentChanges":[{"text":format!("require \"./{import}\"\nUser.new.name\n")}]}}));
+        let target = if expected == "name" { "a" } else { "b" };
+        assert_eq!(
+            at(&mut server, uri, "definition", 0, 11)[0]["uri"],
+            format!("file:///repo/{target}.cr")
+        );
+        assert_eq!(
+            at(&mut server, uri, "definition", 1, 11)
+                .as_array()
+                .unwrap()
+                .len(),
+            usize::from(expected == "name")
+        );
+        assert_eq!(
+            at(&mut server, uri, "hover", 1, 11).is_null(),
+            expected != "name"
+        );
+        assert_eq!(
+            at(&mut server, uri, "completion", 1, 9)[0]["label"],
+            expected
+        );
+    }
+}

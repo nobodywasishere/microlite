@@ -10,6 +10,7 @@ The scanner includes [src/unicode.c](https://github.com/crystal-lang-tools/tree-
 
 The MIT text below applies to the grammar and the following dependencies. For components offering a choice, this distribution uses their MIT terms.
 
+- percent-encoding 2.3.2 — Copyright (c) 2013–2025 The rust-url developers
 - tree-sitter 0.23.2 — Copyright (c) 2018-2024 Max Brunsfeld
 - tree-sitter-language 0.1.7 — Copyright (c) 2018 Max Brunsfeld
 - aho-corasick 1.1.5 and memchr 2.8.3 — Copyright (c) 2015 Andrew Gallant

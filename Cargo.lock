@@ -390,6 +390,7 @@ name = "uvite"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "percent-encoding",
  "serde_json",
  "tree-sitter",
  "tree-sitter-language",
