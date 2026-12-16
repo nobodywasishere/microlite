@@ -65,7 +65,7 @@ fn declared_yields_resolve_in_the_defining_namespace_and_keep_lexical_bindings()
     );
     hover(
         "Source.scan { |_, table| ta¦ble }",
-        "table : Hash(String, Row)",
+        "table : Hash(String, Source::Row)",
     );
     let location = query("definition", "Source.scan { |row| row.i¦d }");
     assert_eq!(location[0]["uri"], "file:///lib.cr");
@@ -151,4 +151,41 @@ fn untyped_library_builders_require_the_receiver_and_nested_builder() {
         )
         .is_null()
     );
+}
+
+#[test]
+fn a_single_block_parameter_keeps_the_instantiated_tuple() {
+    hover(
+        "def f(h : Hash(String, Person))\n h.each { |pair| pa¦ir }\nend",
+        "pair : {String, Person}",
+    );
+    hover(
+        "def f(h : Hash(String, Array(Person)))\n h.each { |pair| pa¦ir }\nend",
+        "pair : {String, Array(Person)}",
+    );
+}
+
+#[test]
+fn method_variables_in_yields_come_from_the_mapped_arguments() {
+    let library = r#"class U
+  def greet : Bool; false; end
+end
+class Array(T)
+  def each_with_object(obj : U, & : T, U ->) : U forall U; end
+  def combine(a : U, b : U, & : U ->) forall U; end
+end
+xs = [1, 2]
+"#;
+    hover(
+        &format!("{library}xs.each_with_object(Person.new) {{ |_, obj| obj.gr¦eet }}"),
+        "def greet : String",
+    );
+    hover(
+        &format!("{library}xs.each_with_object(obj: \"hi\") {{ |_, obj| o¦bj }}"),
+        "obj : String",
+    );
+    for args in ["Person.new, false", "Person.new, unknown"] {
+        let source = format!("{library}xs.combine({args}) {{ |p| p.gr¦eet }}");
+        assert!(query("hover", &source).is_null(), "{source}");
+    }
 }

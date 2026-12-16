@@ -1,5 +1,5 @@
-use super::Analysis;
-use crate::index::ParameterKind;
+use super::{Analysis, Declaration, Receiver};
+use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
 // The index keeps restriction text, including commas inside generics and tuples.
@@ -83,26 +83,7 @@ impl<'a> Analysis<'a> {
             }
             let ty = if let Some(restriction) = block.and_then(|p| p.ty.as_deref()) {
                 let ty = input(restriction, params.len(), pos)?;
-                if ty == "self" {
-                    recv.name.clone()
-                } else if let Some(index) = self.type_parameter(&method.owner, ty) {
-                    let actual = if let Some((owner, args)) = recv.name.split_once('(') {
-                        // An inherited method may come from e.g. Indexable(T) on Array(T).
-                        if self.type_parameter(owner, ty) != Some(index) {
-                            return None;
-                        }
-                        types(args.strip_suffix(')')?)?.get(index)?.to_string()
-                    } else {
-                        self.literal_element(
-                            call.child_by_field_name("receiver")?,
-                            index,
-                            depth + 1,
-                        )?
-                    };
-                    self.resolve_type(call, &actual)
-                } else {
-                    self.resolve_in(&method.owner, ty)
-                }
+                self.yielded_type(call, &recv, method, ty, depth)?
             } else if method.owner == "Enumerable" && method.name == "each_with_index" {
                 // The SDK yields T and a counter starting at offset = 0
                 // through an unrestricted block.
@@ -163,43 +144,41 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    fn literal_element(&self, mut node: Node<'a>, index: usize, depth: u8) -> Option<String> {
-        if node.kind() == "identifier" {
-            let id = self.binding(node, self.doc.source(node))?;
-            node = id.parent()?.child_by_field_name("rhs")?;
-        }
-        let field = match (node.kind(), index) {
-            ("array", 0) => "of",
-            ("hash", 0) => "of_key",
-            ("hash", 1) => "of_value",
-            _ => return None,
-        };
-        if let Some(ty) = node
-            .children_by_field_name(field, &mut node.walk())
-            .find(Node::is_named)
-        {
-            return Some(self.doc.source(ty).into());
-        }
-        // Keep literal inference local and bounded. Never extrapolate from a prefix.
-        if node.named_child_count() > 16 {
-            return None;
-        }
-        let mut result = None;
-        for child in node
-            .named_children(&mut node.walk())
-            .filter(|n| n.kind() != "comment")
-        {
-            let item = if node.kind() == "hash" {
-                child.named_child(index)?
-            } else {
-                child
-            };
-            let ty = self.receiver(item, depth)?;
-            if ty.class || result.as_ref().is_some_and(|old| old != &ty.name) {
-                return None;
+    fn yielded_type(
+        &self,
+        call: Node<'a>,
+        recv: &Receiver,
+        method: &Declaration,
+        ty: &str,
+        depth: u8,
+    ) -> Option<String> {
+        // A method variable shadows constants of the same name. Bind it only
+        // when every directly restricted argument agrees on a concrete type.
+        if let Some((_, vars)) = method.signature.rsplit_once("forall") {
+            for var in vars.split(',').map(str::trim) {
+                if !ty.split(super::forall::separator).any(|word| word == var) {
+                    continue;
+                }
+                if ty != var {
+                    return None;
+                }
+                let mut binding = None;
+                for (i, param) in method.parameters.iter().enumerate() {
+                    if param.ty.as_deref() != Some(var)
+                        || !matches!(param.kind, ParameterKind::Positional | ParameterKind::Named)
+                    {
+                        continue;
+                    }
+                    let arg = argument_for(self.doc, call, method, i)??;
+                    let actual = self.receiver(arg, depth + 1)?;
+                    if actual.class || binding.as_ref().is_some_and(|name| name != &actual.name) {
+                        return None;
+                    }
+                    binding = Some(actual.name);
+                }
+                return binding;
             }
-            result = Some(ty.name);
         }
-        result
+        self.specialize(recv, &method.owner, ty)
     }
 }

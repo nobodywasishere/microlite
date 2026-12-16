@@ -3,7 +3,7 @@ use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
 // Keep a qualified name together: neither Unit nor Other::U refers to U.
-fn separator(c: char) -> bool {
+pub(super) fn separator(c: char) -> bool {
     !c.is_alphanumeric() && !matches!(c, '_' | ':')
 }
 
