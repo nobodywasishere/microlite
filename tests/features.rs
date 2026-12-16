@@ -705,3 +705,111 @@ fn incomplete_forwarding_cycles_unknown_callers_and_unrelated_types_stay_unknown
     let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
     assert!(query(&cycle).items.is_empty());
 }
+
+#[test]
+fn generated_property_accessors_jump_to_the_macro_argument_and_keep_return_types() {
+    let source = r#"module App
+  class Block
+    def age : Int32; end
+  end
+  abstract struct Context
+    property! «provider_block» : Block
+  end
+  struct Live < Context; end
+end
+def run(ctx : App::Live)
+  HERE
+end"#;
+    for (expr, signature) in [
+        ("ctx.prov¦ider_block", "def provider_block : Block"),
+        ("ctx.prov¦ider_block?", "def provider_block? : Block?"),
+        (
+            "ctx.prov¦ider_block = App::Block.new",
+            "def provider_block=(value : Block)",
+        ),
+    ] {
+        resolves(&source.replace("HERE", expr), signature);
+    }
+    let answer = query(&source.replace("HERE", "ctx.pro¦"));
+    for name in ["provider_block", "provider_block?", "provider_block="] {
+        answer.completion(name);
+    }
+    query(&source.replace("HERE", "ctx.provider_block.¦")).completion("age");
+    query(&source.replace("HERE", "ctx.provider_block?.not_nil!.¦")).completion("age");
+}
+
+#[test]
+fn property_variants_multiple_fields_docs_visibility_and_default_values() {
+    let src = r#"class User
+  # Public name.
+  getter name : String, id : Int32
+  getter? online = true
+  setter secret : String
+  private property value : Int32
+  class_property total : Int32
+  other.property! fake : Int32
+  def bad
+    getter wrong : Int32
+  end
+end
+"#;
+    let answer = query(&format!("{src}User.new.¦"));
+    for name in ["name", "id", "online?", "secret="] {
+        answer.completion(name);
+    }
+    for name in [
+        "online", "secret", "value", "value=", "total", "fake", "wrong",
+    ] {
+        assert!(!answer.labels().contains(&name), "{name}");
+    }
+    assert_eq!(
+        answer.completion("name")["documentation"]["value"],
+        "Public name."
+    );
+    assert_eq!(answer.completion("online?")["detail"], "def online? : Bool");
+    let class = query(&format!("{src}User.¦"));
+    class.completion("total");
+    class.completion("total=");
+    assert!(!class.labels().contains(&"name"));
+}
+
+#[test]
+fn chained_class_call_with_two_tuple_branches_reaches_an_included_generic_module() {
+    let src = r#"module Enumerable(T)
+  def «includes?»(obj) : Bool; end
+end
+module Indexable(T)
+  include Enumerable(T)
+end
+struct Tuple
+  include Indexable(Union(*T))
+end
+struct Path
+  def self.separators(kind)
+    if kind.windows?
+      {'\\', '/'}
+    else
+      {'/'}
+    end
+  end
+  def separators
+    Path.separators(@kind)
+  end
+  def each_parent
+    unless separators.incl¦udes?('a')
+      return
+    end
+  end
+end"#;
+    resolves(src, "def includes?(obj) : Bool");
+    query(&src.replace("incl¦udes?('a')", "¦")).completion("includes?");
+    query(&src.replace("{'/'}", "42")).unresolved();
+    query(
+        &src.replace("Path.separators(@kind)", "Path.loop(@kind)")
+            .replace(
+                "def separators",
+                "def self.loop(x); Path.loop(x); end\n  def separators",
+            ),
+    )
+    .unresolved();
+}

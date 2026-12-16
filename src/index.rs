@@ -19,6 +19,7 @@ pub struct Index {
 pub enum Summary {
     Named(String),
     Receiver,
+    ClassCall { owner: String, name: String },
     Argument { index: usize, arity: usize },
 }
 
@@ -46,6 +47,7 @@ pub struct Declaration {
     pub class_method: bool,
     pub private: bool,
     descendants: usize,
+    generated: bool,
     pub signature: String,
     pub documentation: Option<String>,
     pub yields: bool,
@@ -202,6 +204,10 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
         "string" => "String",
         "char" => "Char",
         "regex" => "Regex",
+        "tuple" => "Tuple",
+        "array" => "Array",
+        "hash" => "Hash",
+        "named_tuple" => "NamedTuple",
         "boolean" | "true" | "false" => "Bool",
         "nil" => "Nil",
         "symbol" => "Symbol",
@@ -236,8 +242,32 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     if body.has_error() || body.named_child_count() != 1 {
         return None;
     }
-    let expr = body.named_child(0)?;
+    summarize_expr(doc, method, body.named_child(0)?, 0)
+}
+
+fn summarize_expr(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
+    if depth > 12 {
+        return None;
+    }
     match expr.kind() {
+        "then" | "else" | "expressions" if expr.named_child_count() == 1 => {
+            summarize_expr(doc, method, expr.named_child(0)?, depth + 1)
+        }
+        "if" | "unless" | "elsif" => {
+            let yes = summarize_expr(doc, method, expr.child_by_field_name("then")?, depth + 1)?;
+            let no = summarize_expr(doc, method, expr.child_by_field_name("else")?, depth + 1)?;
+            (yes == no).then_some(yes)
+        }
+        "call" if expr.child_by_field_name("block").is_none() => {
+            let class = expr
+                .child_by_field_name("receiver")
+                .filter(|n| n.kind() == "constant")?;
+            let name = doc.source(expr.child_by_field_name("method")?);
+            Some(Summary::ClassCall {
+                owner: doc.source(class).to_owned(),
+                name: name.to_owned(),
+            })
+        }
         "self" => Some(Summary::Receiver),
         "identifier" => {
             let params = method.child_by_field_name("params")?;
@@ -273,6 +303,10 @@ impl Index {
         fn outline(mut declarations: &[Declaration]) -> Value {
             let mut result = Vec::new();
             while let Some((item, rest)) = declarations.split_first() {
+                if item.generated {
+                    declarations = rest;
+                    continue;
+                }
                 let mut symbol = item.symbol();
                 let (children, remaining) = rest.split_at(item.descendants);
                 if !children.is_empty() {
@@ -293,6 +327,10 @@ impl Index {
                 .is_some_and(|n| n.kind() == "enum_def")
         };
         let (kind, field) = match node.kind() {
+            "call" => {
+                self.accessors(doc, node, owner);
+                return;
+            }
             "require" => {
                 if let Some(path) = node.named_child(0) {
                     let path = doc.source(path);
@@ -354,6 +392,83 @@ impl Index {
             _ => kind,
         };
         self.declare(doc, node, id, owner, kind);
+    }
+
+    // These core macros have a fixed expansion. Keep the source location of
+    // each individual argument, including for the predicate and setter.
+    fn accessors(&mut self, doc: &Document, call: Node, owner: &str) {
+        if owner.is_empty() || call.child_by_field_name("receiver").is_some() {
+            return;
+        }
+        let Some(id) = call.child_by_field_name("method") else {
+            return;
+        };
+        let macro_name = doc.source(id);
+        let class = macro_name.starts_with("class_");
+        let name = macro_name.strip_prefix("class_").unwrap_or(macro_name);
+        let suffixes: &[&str] = match name {
+            "getter" => &[""],
+            "getter?" => &["?"],
+            "getter!" => &["", "?"],
+            "setter" => &["="],
+            "property" => &["", "="],
+            "property?" => &["?", "="],
+            "property!" => &["", "?", "="],
+            _ => return,
+        };
+        let Some(args) = call.child_by_field_name("arguments") else {
+            return;
+        };
+        for arg in args.named_children(&mut args.walk()) {
+            let Some(id) = (match arg.kind() {
+                "identifier" => Some(arg),
+                "symbol" => arg.named_child(0),
+                "type_declaration" => arg.child_by_field_name("var"),
+                "assign" => arg.child_by_field_name("lhs"),
+                _ => None,
+            })
+            .filter(|n| {
+                matches!(n.kind(), "identifier" | "literal_content")
+                    && !n.is_missing()
+                    && !doc.source(*n).is_empty()
+            }) else {
+                continue;
+            };
+            let ty = declared_type(doc, arg)
+                .or_else(|| literal_type(doc, arg.child_by_field_name("rhs")?));
+            let base = doc.source(id);
+            for suffix in suffixes {
+                self.declare(doc, call, id, owner, 6);
+                let d = self.declarations.last_mut().unwrap();
+                d.generated = true;
+                d.class_method = class;
+                d.name = format!("{base}{suffix}");
+                let receiver = if class { "self." } else { "" };
+                let ty = ty.map(|ty| {
+                    if *suffix == "?" && name.ends_with('!') && !ty.ends_with('?') {
+                        format!("{ty}?")
+                    } else {
+                        ty.to_owned()
+                    }
+                });
+                let restriction = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
+                d.signature = format!("def {receiver}{}", d.name);
+                if *suffix == "=" {
+                    let label = format!("value{restriction}");
+                    d.signature.push_str(&format!("({label})"));
+                    d.parameters.push(Parameter {
+                        name: "value".into(),
+                        label,
+                        ty: ty.clone(),
+                        kind: ParameterKind::Positional,
+                        required: true,
+                    });
+                } else {
+                    d.signature.push_str(&restriction);
+                }
+                d.ty = ty.map(Summary::Named);
+            }
+        }
     }
 
     fn declare(&mut self, doc: &Document, node: Node, id: Node, owner: &str, kind: u8) {
@@ -449,6 +564,7 @@ impl Index {
             kind,
             private,
             descendants: 0,
+            generated: false,
             class_method: class.is_some(),
             signature: signature.to_string(),
             documentation: docs,

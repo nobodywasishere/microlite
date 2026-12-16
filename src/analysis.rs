@@ -99,15 +99,16 @@ impl<'a> Analysis<'a> {
         if name.starts_with("::") {
             return name.trim_start_matches("::").to_owned();
         }
+        let base = name.split(['(', '?']).next().unwrap();
         let mut scope = owner;
         while !scope.is_empty() {
-            let path = qualify(scope, name);
+            let path = qualify(scope, base);
             if self
                 .files
                 .iter()
                 .any(|(_, idx)| idx.constants.contains_key(&path))
             {
-                return path;
+                return qualify(scope, name);
             }
             scope = scope.rsplit_once("::").map_or("", |s| s.0);
         }
@@ -523,16 +524,9 @@ impl<'a> Analysis<'a> {
                 class: false,
             });
         }
-        let (_, method) = matches.first()?;
-        let ty = method.ty.as_ref()?;
-        if matches.iter().any(|(_, d)| d.ty.as_ref() != Some(ty)) {
-            return None;
-        }
-        match ty {
-            Summary::Named(name) => Some(Receiver {
-                name: self.resolve_in(&method.owner, name),
-                class: false,
-            }),
+        let method = Self::unique_result(&matches)?;
+        match method.ty.as_ref()? {
+            Summary::Named(_) | Summary::ClassCall { .. } => self.result_type(method, depth),
             Summary::Receiver => Some(target.clone()),
             Summary::Argument { index, arity } => {
                 let args = node.child_by_field_name("arguments")?;
@@ -549,6 +543,43 @@ impl<'a> Analysis<'a> {
                 }
                 self.receiver(args.named_child(*index)?, depth + 1)
             }
+        }
+    }
+
+    fn unique_result<'b>(matches: &[(&str, &'b Declaration)]) -> Option<&'b Declaration> {
+        let (_, first) = *matches.first()?;
+        matches
+            .iter()
+            .all(|(_, d)| d.ty == first.ty)
+            .then_some(first)
+    }
+
+    // Following calls in a closed file needs only the declaration summaries.
+    // Stop on recursive forwarding or disagreeing overloads.
+    fn result_type(&self, method: &Declaration, depth: u8) -> Option<Receiver> {
+        if depth >= 24 {
+            return None;
+        }
+        match method.ty.as_ref()? {
+            Summary::Named(name) => Some(Receiver {
+                name: self.resolve_in(&method.owner, name),
+                class: false,
+            }),
+            Summary::ClassCall { owner, name } => {
+                let class = Receiver {
+                    name: self.resolve_in(&method.owner, owner),
+                    class: true,
+                };
+                if name == "new" && !self.methods(&class).any(|(_, d)| d.name == "new") {
+                    return Some(Receiver {
+                        name: class.name,
+                        class: false,
+                    });
+                }
+                let candidates = self.lookup(&class, name, true);
+                self.result_type(Self::unique_result(&candidates)?, depth + 1)
+            }
+            _ => None,
         }
     }
 
@@ -781,6 +812,7 @@ impl<'a> Analysis<'a> {
                                 | "string"
                                 | "integer"
                                 | "float"
+                                | "array" | "tuple" | "hash" | "named_tuple" | "regex"
                                 | "index_call"
                                 | "generic_instance_type"
                                 | "true" | "false" | "char" | "symbol" | "nil"
