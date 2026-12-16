@@ -1,0 +1,501 @@
+//! Drive the CLI and LSP through the Cargo-built executable.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use url::Url;
+
+const UVITE: &str = env!("CARGO_BIN_EXE_uvite");
+const SOURCE: &str = "require \"./user\"\r\ndef unused(x : User)\r\n  x.name\r\nend\r\n";
+const USER: &str = "class User\n  def name : String\n    \"hello\"\n  end\nend\n";
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "uvite test 💎 {}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+
+    fn uri(&self, file: &str) -> String {
+        Url::from_file_path(self.0.join(file)).unwrap().into()
+    }
+
+    fn write(&self, file: &str, contents: impl AsRef<[u8]>) -> String {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+        self.uri(file)
+    }
+
+    fn inspect(&self, pos: &str) -> Value {
+        let output = Command::new(UVITE)
+            .current_dir(&self.0)
+            .args(["inspect", pos])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+struct Client {
+    child: Child,
+    replies: mpsc::Receiver<Value>,
+    next_id: u32,
+}
+
+impl Client {
+    fn start() -> Self {
+        let mut child = Command::new(UVITE)
+            .arg("--stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = BufReader::new(child.stdout.take().unwrap());
+        let (tx, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while input.read_line(&mut line).unwrap() > 0 {
+                let n: usize = line
+                    .strip_prefix("Content-Length: ")
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                line.clear();
+                input.read_line(&mut line).unwrap();
+                assert_eq!(line, "\r\n");
+                line.clear();
+                let mut body = vec![0; n];
+                input.read_exact(&mut body).unwrap();
+                if tx.send(serde_json::from_slice(&body).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            replies,
+            next_id: 1,
+        }
+    }
+
+    fn frame(&mut self, body: &str) {
+        let input = self.child.stdin.as_mut().unwrap();
+        write!(
+            input,
+            "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        ).unwrap();
+    }
+
+    fn recv(&self) -> Value {
+        self.replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("no stdio reply")
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.frame(&json!({"jsonrpc":"2.0","method":method,"params":params}).to_string());
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.frame(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string());
+        let mut reply = self.recv();
+        assert_eq!(reply["id"], id, "{reply}");
+        assert_eq!(reply["jsonrpc"], "2.0");
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].take()
+    }
+
+    fn init(params: Value) -> Self {
+        let mut c = Self::start();
+        let result = c.call("initialize", params);
+        let capabilities = &result["capabilities"];
+        assert_eq!(capabilities["textDocumentSync"], 1);
+        for key in [
+            "definitionProvider",
+            "hoverProvider",
+            "documentSymbolProvider",
+        ] {
+            assert_eq!(capabilities[key], true);
+        }
+        assert!(capabilities["completionProvider"].is_object());
+        c.notify("initialized", json!({}));
+        c
+    }
+
+    fn open(&mut self, uri: &str, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument":{"uri":uri,"text":text,"languageId":"crystal","version":1}}),
+        );
+    }
+
+    fn change(&mut self, uri: &str, version: u32, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}),
+        );
+    }
+
+    fn close(&mut self, uri: &str) {
+        self.notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}));
+    }
+
+    fn at(&mut self, uri: &str, method: &str, line: u32, character: u32) -> Value {
+        self.call(
+            &format!("textDocument/{method}"),
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+        )
+    }
+
+    fn watched(&mut self, uri: &str, kind: u8) {
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes":[{"uri":uri,"type":kind}]}),
+        );
+    }
+
+    fn finish(mut self) {
+        assert_eq!(self.call("shutdown", Value::Null), Value::Null);
+        self.notify("exit", Value::Null);
+        assert!(self.child.wait().unwrap().success());
+        assert!(self.replies.try_recv().is_err());
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn inspect_matches_stdio_across_a_shard_root_and_utf16_columns() {
+    let project = Project::new();
+    project.write("shard.yml", "name: example");
+    let user = project.write("models/user name 🚀.cr", USER);
+    let source =
+        "require \"../models/user name 🚀\"\r\ndef unused(x : User)\r\n  \"💎\"; x.name\r\nend\r\n";
+    let main = project.write("src/main.cr", source);
+    let result = project.inspect("src/main.cr:3:11");
+    assert_eq!(result["definition"][0]["uri"], user);
+    assert_eq!(
+        result["definition"][0]["range"]["start"],
+        json!({"line":1,"character":6})
+    );
+    assert_eq!(result["hover"]["contents"]["value"], "def name : String");
+    let mut client =
+        Client::init(json!({"workspaceFolders":[{"uri":project.uri(""),"name":"shard"}]}));
+    client.open(&main, source);
+    for method in ["definition", "hover"] {
+        assert_eq!(client.at(&main, method, 2, 10), result[method]);
+    }
+    client.finish();
+}
+
+#[test]
+fn inspect_distinguishes_local_and_cross_file_definitions_without_a_shard() {
+    let project = Project::new();
+    let main = project.write("main.cr", SOURCE);
+    let user = project.write("user.cr", USER);
+    project.write("unrelated.cr", USER);
+    let param = project.inspect("main.cr:3:3");
+    assert_eq!(param["definition"][0]["uri"], main);
+    assert_eq!(
+        param["definition"][0]["range"]["start"],
+        json!({"line":1,"character":11})
+    );
+    assert_eq!(param["hover"]["contents"]["value"], "x : User");
+    let require = project.inspect("main.cr:1:12");
+    assert_eq!(require["definition"][0]["uri"], user);
+    let member = project.inspect("main.cr:3:6");
+    assert_eq!(member["definition"].as_array().unwrap().len(), 1);
+    assert_eq!(member["definition"][0]["uri"], user);
+    let empty = project.inspect("main.cr:3:1");
+    assert_eq!(empty, json!({"definition":[],"hover":null}));
+}
+
+#[test]
+fn disk_edits_refresh_completion_and_definition_without_overriding_open_buffers() {
+    let project = Project::new();
+    let main = project.write("main.cr", SOURCE);
+    let user = project.write("user.cr", USER);
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    c.open(&main, SOURCE);
+    let first = c.at(&main, "definition", 2, 5);
+    assert_eq!(first[0]["uri"], user);
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "name");
+    let symbols = c.call(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":main}}),
+    );
+    assert_eq!(symbols[0]["name"], "unused");
+
+    project.write("user.cr", USER.replace("name", "saved"));
+    c.watched(&user, 2);
+    assert_eq!(c.at(&main, "definition", 2, 5), json!([]));
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "saved");
+    c.open(&user, USER);
+    c.change(&user, 3, &USER.replace("name", "overlay"));
+    c.change(&user, 2, USER);
+    project.write("user.cr", USER.replace("name", "changed"));
+    c.watched(&user, 2);
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "overlay");
+    c.close(&user);
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "changed");
+    fs::remove_file(project.0.join("user.cr")).unwrap();
+    c.watched(&user, 3);
+    assert_eq!(c.at(&main, "completion", 2, 4), json!([]));
+    project.write("user.cr", USER);
+    c.watched(&user, 1);
+    assert_eq!(c.at(&main, "definition", 2, 5), first);
+    project.write("user.cr", [0xff]);
+    c.watched(&user, 2);
+    assert_eq!(c.at(&main, "definition", 2, 5), json!([]));
+    c.finish();
+}
+
+#[test]
+fn inspect_rejects_bad_locations_and_missing_files() {
+    let project = Project::new();
+    project.write("main.cr", "\"🚀\"\n");
+    for arg in [
+        ".:1:1",
+        "main.cr:0:1",
+        "main.cr:1:0",
+        "main.cr:1:3",
+        "main.cr:3:1",
+        "main.cr::",
+        "missing.cr:1:1",
+    ] {
+        let output = Command::new(UVITE)
+            .current_dir(&project.0)
+            .args(["inspect", arg])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{arg}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn invalid_json_does_not_desynchronize_a_framed_session() {
+    let mut client = Client::init(json!({}));
+    for (body, code) in [("{", -32700), ("{}", -32600)] {
+        client.frame(body);
+        let response = client.recv();
+        assert_eq!(response["error"]["code"], code);
+        assert_eq!(response.get("id"), Some(&Value::Null));
+    }
+    client.finish();
+}
+
+#[test]
+fn invalid_or_truncated_framing_is_rejected_before_dispatch() {
+    for input in [
+        "Content-Length: 12\r\n",
+        "Content-Length: 12\r\n\r\n{}",
+        "Content-Length: 9999999999\r\n\r\n",
+        "Content-Length: 5\r\nContent-Length: 2\r\n\r\n{}",
+    ] {
+        let mut child = Command::new(UVITE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success(), "{input:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn workspace_folders_keep_same_named_models_separate_and_skip_ignored_files() {
+    let project = Project::new();
+    project.write("one/models/user.cr", USER);
+    project.write("two/models/user.cr", USER.replace("name", "alias_name"));
+    project.write("one/models/.git/ghost.cr", USER);
+    project.write("one/models/node_modules/ghost.cr", USER);
+    project.write("one/models/user.cr.bak", USER);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        project.0.join("one/models"),
+        project.0.join("one/models/loop"),
+    )
+    .unwrap();
+
+    let mut c = Client::init(json!({"workspaceFolders":[
+        {"name":"one", "uri":project.uri("one")},
+        {"name":"two", "uri":project.uri("two")},
+        {"name":"virtual", "uri":"untitled:untitled-1"}
+    ]}));
+    for (folder, name) in [("one", "name"), ("two", "alias_name")] {
+        let main = project.uri(&format!("{folder}/main.cr"));
+        let model = project.uri(&format!("{folder}/models/user.cr"));
+        c.open(
+            &main,
+            &SOURCE
+                .replace("./user", "./models/**")
+                .replace("name", name),
+        );
+        let targets = c.at(&main, "definition", 0, 13);
+        assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+        assert_eq!(targets[0]["uri"], model);
+        assert_eq!(c.at(&main, "definition", 2, 5)[0]["uri"], model);
+        let members = c.at(&main, "completion", 2, 4);
+        assert_eq!(members.as_array().unwrap().len(), 1);
+        assert_eq!(members[0]["label"], name);
+    }
+    c.finish();
+}
+
+#[test]
+fn editing_a_caller_to_a_bare_dot_preserves_the_following_method_and_undo() {
+    let project = Project::new();
+    let main = project.uri("main.cr");
+    let user = project.write("user.cr", USER);
+    let mut c = Client::init(json!({"rootUri":project.uri(""),"workspaceFolders":[]}));
+    c.open(&main, SOURCE);
+    let original = c.at(&main, "definition", 2, 6);
+    assert_eq!(original[0]["uri"], user);
+    let symbols = json!({"textDocument":{"uri":main}});
+    let draft = format!(
+        "{}def after\r\n  User.new.name\r\nend\r\n",
+        SOURCE.replace("x.name", "x.").replace("unused", "draft")
+    );
+    c.change(&main, 2, &draft);
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "name");
+    assert_eq!(c.at(&main, "definition", 5, 13), original);
+    assert_eq!(
+        c.at(&main, "hover", 5, 13)["contents"]["value"],
+        "def name : String"
+    );
+    let outline = c.call("textDocument/documentSymbol", symbols.clone());
+    assert_eq!(outline[0]["name"], "draft");
+    assert_eq!(outline[1]["name"], "after");
+    c.change(&main, 3, SOURCE);
+    assert_eq!(c.at(&main, "definition", 2, 6), original);
+    let outline = c.call("textDocument/documentSymbol", symbols);
+    assert_eq!(outline.as_array().unwrap().len(), 1);
+    assert_eq!(outline[0]["name"], "unused");
+    c.finish();
+}
+
+#[test]
+fn saving_and_discarding_files_without_a_watcher_restores_the_latest_disk_contents() {
+    let project = Project::new();
+    let main = project.uri("main.cr");
+    let user = project.uri("user.cr");
+    let mut c = Client::init(json!({"rootUri":null}));
+    c.open(&main, SOURCE);
+    assert_eq!(c.at(&main, "definition", 2, 6), json!([]));
+    c.open(&user, USER);
+    assert_eq!(c.at(&main, "definition", 2, 6)[0]["uri"], user);
+    c.close(&user);
+    assert_eq!(c.at(&main, "definition", 2, 6), json!([]));
+
+    c.open(&user, USER);
+    project.write("user.cr", USER);
+    c.notify("textDocument/didSave", json!({"textDocument":{"uri":user}}));
+    c.change(&user, 2, &USER.replace("name", "temporary"));
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "temporary");
+    c.close(&user);
+    assert_eq!(c.at(&main, "definition", 2, 6)[0]["uri"], user);
+
+    c.open(&user, USER);
+    fs::remove_file(project.0.join("user.cr")).unwrap();
+    c.watched(&user, 3);
+    assert_eq!(c.at(&main, "definition", 2, 6)[0]["uri"], user);
+    c.close(&user);
+    assert_eq!(c.at(&main, "definition", 2, 6), json!([]));
+    c.finish();
+}
+
+#[test]
+fn failed_requests_preserve_string_ids_and_the_last_good_document() {
+    let mut c = Client::init(json!({}));
+    let uri = "untitled:🔮";
+    c.open(uri, "x = 42\nx\n");
+    c.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument":{"uri":uri,"version":2},
+            "contentChanges":[{"text":"bad", "range":{}}]
+        }),
+    );
+    for (method, code) in [("textDocument/hover", -32602), ("unknown/request", -32601)] {
+        c.frame(
+            &json!({"jsonrpc":"2.0", "id":"session:🌎", "method":method,
+                "params":{"textDocument":{"uri":uri},"position":{"line":-1,"character":0}}
+            })
+            .to_string(),
+        );
+        let response = c.recv();
+        assert_eq!(response["id"], "session:🌎");
+        assert_eq!(response["error"]["code"], code);
+        assert!(response.get("result").is_none());
+    }
+    assert_eq!(c.at(uri, "hover", 1, 0)["contents"]["value"], "x : Int32");
+    c.finish();
+}
+
+#[test]
+fn only_running_sessions_accept_edits_and_queries() {
+    let mut c = Client::start();
+    let uri = "untitled:main";
+    let query = json!({"jsonrpc":"2.0","id":"q","method":"textDocument/documentSymbol",
+        "params":{"textDocument":{"uri":uri}}})
+    .to_string();
+    c.open(uri, USER);
+    c.frame(&query);
+    assert_eq!(c.recv()["error"]["code"], -32002);
+    c.call("initialize", json!({}));
+    c.notify("initialized", json!({}));
+    c.frame(&query);
+    assert_eq!(c.recv()["error"]["code"], -32602);
+    c.open(uri, USER);
+    c.frame(r#"{"jsonrpc":"2.0","id":99,"method":"initialize","params":{}}"#);
+    assert_eq!(c.recv()["error"]["code"], -32600);
+    c.frame(&query);
+    assert_eq!(c.recv()["result"][0]["name"], "User");
+    c.call("shutdown", Value::Null);
+    c.frame(&query);
+    assert_eq!(c.recv()["error"]["code"], -32600);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}

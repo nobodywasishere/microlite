@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
 };
@@ -25,21 +25,34 @@ fn main() -> io::Result<()> {
     }
 }
 
-fn read_message(input: &mut impl BufRead) -> io::Result<Option<Value>> {
+fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+    const MAX_HEADERS: u64 = 8192;
+    let mut headers = (&mut *input).take(MAX_HEADERS);
     let mut length = None;
     let mut line = String::new();
     loop {
         line.clear();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(None);
+        if headers.read_line(&mut line)? == 0 {
+            if headers.limit() == MAX_HEADERS {
+                return Ok(None);
+            }
+            return Err(io::Error::other("truncated or excessive LSP headers"));
         }
-        if line.trim().is_empty() {
+        if line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("Content-Length")
         {
-            length = value.trim().parse::<usize>().ok();
+            if length.is_some() {
+                return Err(io::Error::other("duplicate Content-Length"));
+            }
+            length = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| io::Error::other("invalid Content-Length"))?,
+            );
         }
     }
     let length = length
@@ -47,7 +60,7 @@ fn read_message(input: &mut impl BufRead) -> io::Result<Option<Value>> {
         .ok_or_else(|| io::Error::other("missing, invalid or excessive Content-Length"))?;
     let mut bytes = vec![0; length];
     input.read_exact(&mut bytes)?;
-    Ok(Some(serde_json::from_slice(&bytes)?))
+    Ok(Some(bytes))
 }
 
 fn write_message(output: &mut impl Write, message: &Value) -> io::Result<()> {
@@ -55,6 +68,10 @@ fn write_message(output: &mut impl Write, message: &Value) -> io::Result<()> {
     write!(output, "Content-Length: {}\r\n\r\n", body.len())?;
     output.write_all(&body)?;
     output.flush()
+}
+
+fn rpc_error(id: &Value, code: i32, reason: &str) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":reason}})
 }
 
 fn file_path(uri: &str) -> Option<PathBuf> {
@@ -75,14 +92,11 @@ fn roots(params: &Value) -> Vec<PathBuf> {
 }
 
 fn disk_file(server: &mut Server, uri: &str, path: &Path, deleted: bool) {
-    let text = if deleted {
-        None
+    // Missing, non-regular and unreadable files must not retain stale declarations.
+    let text = if !deleted && path.is_file() {
+        fs::read_to_string(path).ok()
     } else {
-        match fs::read_to_string(path) {
-            Ok(text) => Some(text),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return,
-        }
+        None
     };
     server.request(json!({"method":"uvite/file", "params":{"uri":uri, "text":text}}));
 }
@@ -126,6 +140,7 @@ fn update(server: &mut Server, message: &Value) {
     let mut refresh = |uri: &Value, deleted| {
         if let Some(uri) = uri.as_str()
             && let Some(path) = file_path(uri)
+            && path.extension().is_some_and(|ext| ext == "cr")
         {
             disk_file(server, uri, &path, deleted);
         }
@@ -133,7 +148,11 @@ fn update(server: &mut Server, message: &Value) {
     match message["method"].as_str() {
         Some("workspace/didChangeWatchedFiles") => {
             for change in params["changes"].as_array().into_iter().flatten() {
-                refresh(&change["uri"], change["type"] == 3);
+                match change["type"].as_u64() {
+                    Some(1 | 2) => refresh(&change["uri"], false),
+                    Some(3) => refresh(&change["uri"], true),
+                    _ => {}
+                }
             }
         }
         Some("textDocument/didClose" | "textDocument/didSave") => {
@@ -150,7 +169,7 @@ fn serve() -> io::Result<()> {
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
-            match read_message(&mut stdin) {
+            match read_frame(&mut stdin) {
                 Ok(Some(message)) => {
                     if tx.send(Ok(message)).is_err() {
                         break;
@@ -165,6 +184,12 @@ fn serve() -> io::Result<()> {
         }
     });
 
+    enum State {
+        Starting,
+        Running,
+        Shutdown,
+    }
+    let mut state = State::Starting;
     let mut server = Server::default();
     let mut output = io::stdout().lock();
     let mut pending = files(Vec::new()).peekable();
@@ -172,7 +197,7 @@ fn serve() -> io::Result<()> {
         for path in pending.by_ref().take(8) {
             index(&mut server, &path);
         }
-        let message = if pending.peek().is_some() {
+        let bytes = if pending.peek().is_some() {
             match rx.try_recv() {
                 Ok(message) => message?,
                 Err(mpsc::TryRecvError::Empty) => continue,
@@ -182,9 +207,43 @@ fn serve() -> io::Result<()> {
             let Ok(message) = rx.recv() else { break };
             message?
         };
-        match message["method"].as_str() {
-            Some("exit") => break,
-            Some("initialize") => pending = files(roots(&message["params"])).peekable(),
+        let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+            write_message(&mut output, &rpc_error(&Value::Null, -32700, "Parse error"))?;
+            continue;
+        };
+        let Some(method) = message["method"].as_str() else {
+            write_message(
+                &mut output,
+                &rpc_error(&Value::Null, -32600, "Invalid request"),
+            )?;
+            continue;
+        };
+        match (&state, method) {
+            (State::Shutdown, "exit") => break,
+            (_, "exit") => return Err(io::Error::other("exit before shutdown")),
+            (State::Starting, "initialize") if message.get("id").is_some() => {
+                pending = files(roots(&message["params"])).peekable();
+                state = State::Running;
+            }
+            (State::Starting, _) => {
+                if let Some(id) = message.get("id") {
+                    write_message(
+                        &mut output,
+                        &rpc_error(id, -32002, "Server not initialized"),
+                    )?;
+                }
+                continue;
+            }
+            (State::Shutdown, _) | (_, "initialize") => {
+                if let Some(id) = message.get("id") {
+                    write_message(&mut output, &rpc_error(id, -32600, "Invalid request"))?;
+                }
+                continue;
+            }
+            (_, "shutdown") if message.get("id").is_some() => {
+                state = State::Shutdown;
+                pending = files(Vec::new()).peekable();
+            }
             _ => update(&mut server, &message),
         }
         if let Some(response) = server.request(message) {
@@ -207,6 +266,9 @@ fn parse_location(location: &str) -> io::Result<(&str, usize, usize)> {
 fn inspect(location: &str) -> io::Result<()> {
     let (path, line, character) = parse_location(location)?;
     let path = fs::canonicalize(path)?;
+    if !path.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
     let text = fs::read_to_string(&path)?;
     let uri = Url::from_file_path(&path).map_err(|_| io::Error::other("invalid file path"))?;
     let parent = path.parent().unwrap();
@@ -251,19 +313,24 @@ mod tests {
         write_message(&mut bytes, &json!(42)).unwrap();
         assert!(bytes.starts_with(b"Content-Length: 6\r\n\r\n"));
         let mut input = bytes.as_slice();
-        assert_eq!(read_message(&mut input).unwrap(), Some(json!("🦀")));
-        assert_eq!(read_message(&mut input).unwrap(), Some(json!(42)));
-        assert!(read_message(&mut input).unwrap().is_none());
+        assert_eq!(
+            read_frame(&mut input).unwrap(),
+            Some("\"🦀\"".as_bytes().to_vec())
+        );
+        assert_eq!(read_frame(&mut input).unwrap(), Some(b"42".to_vec()));
+        assert!(read_frame(&mut input).unwrap().is_none());
     }
 
     #[test]
     fn accepts_extra_headers_and_rejects_bad_lengths() {
         let input = b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length: 2\r\n\r\n{}";
         assert_eq!(
-            read_message(&mut input.as_slice()).unwrap(),
-            Some(json!({}))
+            read_frame(&mut input.as_slice()).unwrap(),
+            Some(b"{}".to_vec())
         );
-        assert!(read_message(&mut b"Content-Length: -1\r\n\r\n".as_slice()).is_err());
+        assert!(read_frame(&mut b"Content-Length: -1\r\n\r\n".as_slice()).is_err());
+        let excessive = format!("X: {}\r\nContent-Length: 2\r\n\r\n{{}}", "x".repeat(8192));
+        assert!(read_frame(&mut excessive.as_bytes()).is_err());
     }
 
     #[test]
