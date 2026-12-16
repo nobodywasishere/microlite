@@ -124,3 +124,43 @@ fn fallback_does_not_leak_to_explicit_calls_or_override_a_method_or_macro() {
         assert_eq!(lookup(MARK, &source, "definition"), json!([]), "{source}");
     }
 }
+
+#[test]
+fn implicit_macro_navigation_and_completion_follow_the_same_lookup_as_expansion() {
+    for (owner, body, expected) in [
+        ("module Model", "ma¦rk :field", 1),
+        ("module Model", "def example; ma¦rk :field; end", 1),
+        ("module Model", "include Layer\n ma¦rk :field", 9),
+        ("class Model", "ma¦rk :field", 1),
+        ("class Model", "include Layer\n ma¦rk :field", 9),
+        ("module Model;", "::ma¦rk :field", 5),
+    ] {
+        let code = format!("{owner}\n  {body}\nend");
+        let hit = lookup(MARK, &code, "definition");
+        assert_eq!(hit[0]["uri"], SDK, "{code}: {hit}");
+        assert_eq!(hit[0]["range"]["start"]["line"], expected, "{code}: {hit}");
+    }
+    let lib = r#"class Object
+  macro annotate(name)
+    def self.{{name.id}}; end
+  end
+  def self.annotation_helper; end
+  def annotated?; true; end
+end"#;
+    let items = lookup(lib, "module Model\n anno¦\nend", "completion");
+    let labels = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["label"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["annotate"]);
+    for call in [
+        "Model.anno¦tate :field",
+        "Model.annotation_he¦lper",
+        "self.anno¦tate :field",
+    ] {
+        let code = format!("module Model\n {call}\nend");
+        assert_eq!(lookup(lib, &code, "definition"), json!([]), "{code}");
+    }
+}

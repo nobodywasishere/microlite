@@ -421,16 +421,46 @@ impl<'a> Analysis<'a> {
         })
     }
 
+    // Even a class-level call can use macros from included modules and
+    // instance ancestors. Those extra scopes contribute only macros.
+    fn implicit_scopes(&self, recv: &Receiver) -> Vec<(String, bool)> {
+        let classes = recv.class.then(|| self.lineage(recv));
+        let mut instance = recv.clone();
+        instance.class = false;
+        let mut scopes = self
+            .lineage(&instance)
+            .into_iter()
+            .map(|owner| {
+                let macros_only = classes.as_ref().is_some_and(|c| !c.contains(&owner));
+                (owner, macros_only)
+            })
+            .collect::<Vec<_>>();
+        let name = generics::base(&recv.name);
+        if !scopes.iter().any(|(owner, _)| owner == "Object")
+            && self.contributing(name).any(|(_, index)| {
+                index.constants.get(name).is_some_and(|ids| {
+                    ids.iter().any(|&id| {
+                        let d = &index.declarations[id];
+                        d.kind == 2 && !d.signature.starts_with("lib ")
+                    })
+                })
+            })
+        {
+            scopes.push(("Object".into(), true));
+        }
+        scopes
+    }
+
     // Crystal stores macros on the metaclass but looks up bare calls in
     // instance scope too. A matching macro wins within one owner. A def
     // there stops the search before any macro on a parent or at top level.
     fn implicit_target(&self, recv: Receiver, expr: Node, name: &str) -> Receiver {
         let mut fallback = None;
-        for owner in self.lineage(&recv) {
+        for (owner, macros_only) in self.implicit_scopes(&recv) {
             let mut has_method = false;
             for (_, d) in self
                 .owner_methods(owner.clone(), recv.class, true)
-                .filter(|(_, d)| d.name == name)
+                .filter(|(_, d)| d.name == name && (!macros_only || d.macro_scope.is_some()))
             {
                 if d.macro_scope.is_none() {
                     has_method = true;
@@ -1356,10 +1386,12 @@ impl<'a> Analysis<'a> {
                 && let Some(recv) = &owner
                 && !recv.name.is_empty()
             {
-                for scope in self.lineage(recv) {
+                for (scope, macros_only) in self.implicit_scopes(recv) {
                     let mut items = self
                         .owner_methods(scope, recv.class, true)
-                        .filter(|(_, d)| d.name.starts_with(prefix))
+                        .filter(|(_, d)| {
+                            d.name.starts_with(prefix) && (!macros_only || d.macro_scope.is_some())
+                        })
                         .collect::<Vec<_>>();
                     items.sort_by_key(|(_, d)| d.macro_scope.is_none());
                     for (_, d) in items {
