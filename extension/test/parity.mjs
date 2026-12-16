@@ -250,7 +250,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
     replies.push(reply);
     return reply.result;
   }
-  send("initialize", { ...isolated, uviteHost: { platform: "darwin", arch: "arm64" } }, true);
+  send("initialize", { ...isolated, workspaceFolders: [{ uri: "file:///reports" }], uviteHost: { platform: "darwin", arch: "arm64" } }, true);
   send("initialized", {});
   const index = await readFile(new URL("index.txt", library), "utf8");
   const files = new Map();
@@ -328,6 +328,45 @@ test("bundled standard library imports and navigation agree across WASM and nati
     assert.deepEqual(method?.selectionRange, locations[0].range, call);
     send("textDocument/didClose", { textDocument: { uri: source.uri } });
   }
+  // Exercise the real prelude, inherited block restrictions and optional
+  // overloads together, with the arguments captured from a render site.
+  const renderer = "file:///reports/src/main.cr";
+  open({ uri: renderer, text: [
+    'require "big"', 'require "ecr"', "class Sample", "  getter reading : Float64", "end",
+    "def report(rows : Array(Sample), stamp : Time, fmt : String, name : String?, height = 160)",
+    '  ECR.render("views/chart.ecr")', "end"
+  ].join("\n") });
+  const chart = { uri: "file:///reports/views/chart.ecr" };
+  const lines = [
+    "<% readings = rows.map(&.reading) %>",
+    "<% values = rows.map { |row| row.reading } %>",
+    '<%= readings.map_with_index { |n, i| "#{i},#{n.round(1)}" }.join(" ") %>',
+    "<%= values[0] / 2.0 * 1.5 %>",
+    "<%= stamp.to_s(fmt) %>",
+    "<% if name %><%= name.upcase %><% end %>",
+    "<%= height %>"
+  ];
+  open({ ...chart, languageId: "html.ecr", text: lines.join("\r\n") });
+  for (const [line, token, target, signature] of [
+    [0, "reading)", renderer, /def reading : Float64/],
+    [1, "reading", renderer, /def reading : Float64/],
+    [2, "join", file("indexable").uri, /def join\(separator .*\) : String/],
+    [3, "/", file("primitives").uri, /def \/\(other : Float64\)/],
+    [3, "*", file("primitives").uri, /def \*\(other : Float64\)/],
+    [4, "to_s", file("time").uri, /def to_s\(format : String\) : String/],
+    [5, "upcase", file("string").uri, /def upcase\(/],
+    [6, "height", renderer, /^height : Int32$/]
+  ]) {
+    const position = { line, character: lines[line].indexOf(token) };
+    const query = op => send("textDocument/" + op, { textDocument: chart, position }, true);
+    assert.deepEqual(query("definition").map(d => d.uri), [target], token);
+    assert.match(query("hover").contents.value, signature, token);
+  }
+  const types = send("textDocument/inlayHint", { textDocument: chart, range: {
+    start: { line: 0, character: 0 }, end: { line: 2, character: 0 }
+  } }, true);
+  assert.deepEqual(types.filter(h => h.kind === 1).map(h => h.label),
+    [": Array(Float64)", ": Array(Float64)", ": Sample"]);
   send("shutdown", null, true);
   send("exit");
   if (process.env.UVITE) assert.deepEqual(native(messages), replies);
