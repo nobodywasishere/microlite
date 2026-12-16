@@ -84,3 +84,15 @@ node bench/stress.mjs "$project" target/release/uvite 2000 > "$stage/stress.json
 This runs one native Uvite process against its own disposable copy of the prepared project. Each cycle opens a file, asks for a definition, removes the rest of the call line, requests completion, saves a valid buffer with shifted line numbers, checks definition locations, closes and reopens, requests hover, saves the original text, verifies the original definition result and closes again. The 24 reviewed locations rotate across six files. Every 25 cycles it also verifies that reference ranges move with the edited lines. Both saves write to the temporary copy and send save and file watcher notifications. The script rejects stale answers, including changed or missing results after reverting, and reports how many initial targets were correct.
 
 The JSONL stream records RSS every 100 cycles when available. Stderr includes the executable SHA-256, peak sampled RSS, and timing distributions. Save and revert latency run from the save notification through the definition response, including queued edit and file processing. This measures native service responsiveness in isolation. VS Code, the extension's compiler subprocess and editor UI timing are outside this run.
+
+## VS Code during actual save checks
+
+Use a **trusted** prepared compiler export. The script creates a new project and VS Code profile under `target/`. Set `UVITE_EXTENSION` to an extracted VSIX's `extension` directory to exercise a package. The default uses the local extension and its current WASM build.
+
+```sh
+sh bench/editor.sh "$project"
+```
+
+The test waits for a rename proposal to establish that indexing finished and checks inferred union hints on an uncalled method and its local variable. It saves an intentionally invalid call, waits for the real Crystal diagnostic, removes the call and waits for the diagnostic to clear. While waiting, it asks VS Code for a definition in the compiler source and verifies the exact destination on every reply.
+
+Save time runs through the editor's save promise. Diagnostic time includes the debounce, compilation and polling. The definition sample includes the whole wait, including time before the compiler starts. It measures VS Code command latency, not UI frame rate. Each invocation leaves an isolated profile with logs and a report in `target/editor-bench.*/`.

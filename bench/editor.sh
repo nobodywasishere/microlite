@@ -1,0 +1,30 @@
+#!/bin/sh
+# Trusted compiler exports only. Never save to the caller's checkout.
+set -eu
+project=$(cd "$1" && pwd -P)
+cd "$(dirname "$0")/.."
+mkdir -p target
+dir=$(mktemp -d "$PWD/target/editor-bench.XXXXXX")
+root="$dir/crystal"
+mkdir "$root"
+for path in src spec lib shard.yml shard.lock; do
+  cp -R "$project/$path" "$root/"
+done
+cat >"$root/.uvite.json" <<'JSON'
+{"entrypoint":"main.cr","flags":["i_know_what_im_doing"],"stdlibPath":"src"}
+JSON
+cat >"$root/main.cr" <<'CR'
+require "./src/compiler/crystal"
+
+def uvite_editor_probe(flag : Bool)
+  result = flag ? 1 : ""
+  result
+end
+CR
+CRYSTAL_PATH="lib:$root/src" "${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \
+  --extensionTestsPath="$PWD/bench/editor.cjs" \
+  --user-data-dir="$dir/profile" --extensions-dir="$dir/extensions" \
+  --disable-extensions --disable-workspace-trust --skip-welcome --skip-release-notes \
+  --disable-telemetry --wait "$root"
+test -f "$dir/report.json" || { echo "Check $dir/profile/logs" >&2; exit 1; }
+cat "$dir/report.json"
