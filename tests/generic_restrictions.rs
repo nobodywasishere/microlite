@@ -1,0 +1,104 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn ask(source: &str, feature: &str) -> Value {
+    let uri = "file:///main.cr";
+    let (left, right) = source.split_once('¦').unwrap();
+    let mut server = Server::default();
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"version":1,"text":format!("{left}{right}")
+        }}}),
+    );
+    let response = server.request(json!({"method":format!("textDocument/{feature}"),"id":1,"params":{
+        "textDocument":{"uri":uri}, "position":{"line":left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()}
+    }})).unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    response["result"].clone()
+}
+
+#[test]
+fn a_getter_can_supply_an_included_generic_to_an_inherited_overload() {
+    let code = r#"module Stream(T); end
+module Art
+  class Pixel; end
+  struct Frame
+    include Stream(Pixel)
+  end
+  class Canvas
+    getter colors : Frame = Frame.new
+    def mix(color : Nil); end
+    def mix(color : Pixel); end
+    def mix(colors : Stream(Pixel)); end
+  end
+  class View < Canvas; end
+end
+def paint(view : Art::View)
+  view.mi¦x view.colors
+end"#;
+    let targets = ask(code, "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+    assert_eq!(
+        targets[0]["range"]["start"],
+        json!({"line":10,"character":8})
+    );
+}
+
+#[test]
+fn ancestor_arguments_are_instantiated_on_both_sides_of_the_call() {
+    for (arg, result) in [
+        ("Leaf(Int32)", "Symbol"),
+        ("Leaf(String)", "Bool"),
+        ("Leaf(Float32)", "Nil"),
+        ("Leaf(Int32) | Leaf(String)", "Bool | Symbol"),
+    ] {
+        let code = format!(
+            r#"module Stream(T); end
+class Base(V)
+  include Stream(Array(V))
+end
+class Leaf(U) < Base(U); end
+class Sink(T)
+  def put(xs : Stream(Array(T))) : Symbol; end
+  def put(xs : Stream(Array(String))) : Bool; end
+  def put(xs) : Nil; end
+end
+def test(sink : Sink(Int32), xs : {arg})
+  result = sink.put(xs)
+  res¦ult
+end"#
+        );
+        let hover = ask(&code, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {result}"),
+            "{code}: {hover}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_wildcard_accepts_only_its_slot_and_yields_to_an_exact_match() {
+    for (arg, result) in [
+        ("Hash(String, Array(Int32))", "Bool"),
+        ("Hash(String, Array(Char))", "Symbol"),
+        ("Hash(Int32, Array(Char))", "Nil"),
+        ("Hash(String, Char)", "Nil"),
+    ] {
+        let code = format!(
+            r#"def pick(v : Hash(String, Array(_))) : Symbol; end
+def pick(v : Hash(String, Array(Int32))) : Bool; end
+def pick(v) : Nil; end
+def test(value : {arg})
+  result = pick(value)
+  res¦ult
+end"#
+        );
+        let hover = ask(&code, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {result}"),
+            "{code}: {hover}"
+        );
+    }
+}

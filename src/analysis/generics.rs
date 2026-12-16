@@ -166,12 +166,19 @@ impl Analysis<'_> {
                 Some(recv.name.clone())
             };
         }
-        let mut pending = vec![recv.name.clone()];
+        let concrete = self.as_ancestor(&recv.name, owner)?;
+        self.substitute(Some(&concrete), owner, ty, 0)
+    }
+
+    // Keep generic arguments along each superclass or include edge. Both
+    // result substitution and overload restrictions need the same binding.
+    fn as_ancestor(&self, actual: &str, owner: &str) -> Option<String> {
+        let mut pending = vec![actual.to_owned()];
         let mut seen = Vec::new();
         while let Some(concrete) = pending.pop() {
             let base = concrete.split('(').next()?;
             if base == owner {
-                return self.substitute(Some(&concrete), owner, ty, 0);
+                return Some(concrete);
             }
             if seen.len() >= 24 || seen.iter().any(|s| s == base) {
                 continue;
@@ -224,7 +231,7 @@ fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
             && args
                 .iter()
                 .zip(params)
-                .all(|(arg, param)| rank(arg, param, depth + 1) > 0)
+                .all(|(arg, param)| param == "_" || rank(arg, param, depth + 1) > 0)
         {
             return 2;
         }
@@ -277,7 +284,7 @@ impl<'a> Analysis<'a> {
         wanted: &str,
     ) -> u8 {
         // Use the cached receiver only when a restriction needs substitution.
-        if !owner.is_empty()
+        let restriction = if !owner.is_empty()
             && (wanted.contains(['(', '|', '?', '*', '['])
                 || wanted == "self"
                 || self.type_parameter(owner, wanted).is_some())
@@ -287,21 +294,34 @@ impl<'a> Analysis<'a> {
             && let Some(recv) = self.hint_type(node)
             && let Some(ty) = self.specialize(&recv, owner, wanted)
         {
-            return rank(actual, &ty, 0);
-        }
-        let restriction = self.resolve_in(owner, wanted);
+            ty
+        } else {
+            self.resolve_in(owner, wanted)
+        };
         let score = rank(actual, &restriction, 0);
-        if score != 0 || restriction.contains('(') {
+        if score != 0 {
             return score;
         }
-        // A concrete union arm can satisfy a parameter through an include
-        // or a superclass even if the argument and restriction differ.
         let parents = self.lineage(&Receiver::from_member(actual));
         let wanted = unions::members(&restriction);
-        if parents.iter().any(|p| wanted.contains(&p.as_str())) {
-            if wanted.len() > 1 { 1 } else { 2 }
-        } else {
-            0
+        for &part in &wanted {
+            let parent = base(part);
+            if !parents.iter().any(|p| p == parent) {
+                continue;
+            }
+            // Sharing a generic owner is insufficient. Compare the argument
+            // as that ancestor, ranking it below a direct exact match.
+            let score = if part == parent {
+                2
+            } else if let Some(binding) = self.as_ancestor(actual, parent) {
+                rank(&binding, part, 0).min(3)
+            } else {
+                0
+            };
+            if score > 0 {
+                return if wanted.len() > 1 { 1 } else { score };
+            }
         }
+        0
     }
 }
