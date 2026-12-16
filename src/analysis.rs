@@ -237,6 +237,19 @@ impl<'a> Analysis<'a> {
         let mut visible = Vec::new();
         for outer in ancestors(node) {
             self.condition_bindings(outer, byte, &mut visible);
+            // The iterable sees the enclosing scope, even when the loop
+            // introduces a variable with the same spelling.
+            if outer.kind() == "macro_for"
+                && outer
+                    .child_by_field_name("body")
+                    .is_some_and(|body| body.byte_range().contains(&byte))
+            {
+                visible.extend(
+                    outer
+                        .children_by_field_name("var", &mut outer.walk())
+                        .filter(|id| id.kind() == "identifier"),
+                );
+            }
             if matches!(outer.kind(), "expressions" | "then" | "ERROR") {
                 let body = outer;
                 let start = visible.len();
@@ -298,7 +311,7 @@ impl<'a> Analysis<'a> {
                 "param" | "block_body_param" => "name",
                 "rescue" => "variable",
                 "assign" => "lhs",
-                "type_declaration" => "var",
+                "type_declaration" | "macro_for" => "var",
                 _ => "",
             };
             if !field.is_empty()

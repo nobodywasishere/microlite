@@ -45,6 +45,7 @@ impl<'a> Analysis<'a> {
                         | "splat_param"
                         | "double_splat_param"
                         | "block_param"
+                        | "macro_for"
                         | "rescue"
                 )
             })

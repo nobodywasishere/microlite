@@ -751,3 +751,49 @@ fn large_searches_preserve_file_order_and_overlay_visibility_across_changes() {
     assert_eq!(restored[86], location(overlay, 1, 8, 13));
     assert_eq!(restored[87], location(overlay, 2, 8, 13));
 }
+
+#[test]
+fn macro_for_bindings_shadow_outer_names_only_inside_their_bodies() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        r#"class User
+  def name; end
+  macro expose(*names)
+    {% for name, i in names %}
+      {{ name.id }}
+      {% for name in name.args %}
+        {{ name }}
+      {% end %}
+      {{ name }} {{ i }}
+    {% end %}
+  end
+end
+User.new.name"#,
+    );
+    assert_eq!(
+        refs(&mut server, ENTRY, 4, 10, true),
+        [
+            location(ENTRY, 4, 9, 13),
+            location(ENTRY, 5, 21, 25),
+            location(ENTRY, 8, 9, 13),
+            location(ENTRY, 3, 11, 15),
+        ]
+    );
+    assert_eq!(
+        refs(&mut server, ENTRY, 6, 12, true),
+        [location(ENTRY, 6, 11, 15), location(ENTRY, 5, 13, 17)]
+    );
+    assert_eq!(
+        refs(&mut server, ENTRY, 3, 17, true),
+        [location(ENTRY, 8, 20, 21), location(ENTRY, 3, 17, 18)]
+    );
+    let change = rename(&mut server, ENTRY, 1, 7, Some("title"));
+    let edits = &change["result"]["documentChanges"][0]["edits"];
+    assert_eq!(
+        edits.as_array().unwrap_or_else(|| panic!("{change}")).len(),
+        2,
+        "{change}"
+    );
+}
