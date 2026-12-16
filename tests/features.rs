@@ -188,3 +188,92 @@ fn identifier_ranges_are_utf16_and_preserve_crlf() {
         );
     }
 }
+
+const NAMES: &str = "module Models\n  class User\n  end\n  struct View\n  end\n  VERSION = 1\n  module More\n    class Extra\n    end\n  end\nend\nmodule Tools\n  class Other\n  end\nend\nclass Models::Order\nend\n";
+
+#[test]
+fn namespace_completion_only_shows_immediate_children_and_inserts_the_leaf() {
+    for (expr, expected) in [
+        (
+            "Models::¦",
+            vec!["More", "Order", "User", "VERSION", "View"],
+        ),
+        ("Models::U¦ser", vec!["User"]),
+        ("Models::More::¦", vec!["Extra"]),
+        (
+            "::Models::¦",
+            vec!["More", "Order", "User", "VERSION", "View"],
+        ),
+        ("Missing::¦", vec![]),
+        ("::¦", vec!["Models", "Tools"]),
+        ("¦", vec!["Models", "Tools"]),
+    ] {
+        let answer = query(&format!("{NAMES}{expr}"));
+        let mut labels = answer.labels();
+        labels.sort();
+        assert_eq!(labels, expected, "{expr}");
+        for item in answer.items {
+            assert_eq!(item["label"], item["textEdit"]["newText"]);
+            assert!(!item["label"].as_str().unwrap().contains("::"));
+        }
+    }
+}
+
+#[test]
+fn definition_and_hover_follow_the_selected_qualification_segment() {
+    for (expr, target, signature) in [
+        ("Mo¦dels::More::Extra", "Models", "module Models"),
+        ("Models::Mo¦re::Extra", "More", "module More"),
+        ("Models::More::E¦xtra", "Extra", "class Extra"),
+        ("::Models::Us¦er.new", "User", "class User"),
+        ("Models::V¦ERSION", "VERSION", "VERSION = 1"),
+    ] {
+        let marked = NAMES.replacen(target, &format!("«{target}»"), 1);
+        let source = format!("{marked}{expr}");
+        resolves(&source, signature);
+        let result = query(&source);
+        let line = expr.replace('¦', "");
+        let start = line.find(target).unwrap();
+        assert_eq!(
+            result.hover["range"],
+            json!({"start":position(&format!("{NAMES}{}",&line[..start])),
+            "end":position(&format!("{NAMES}{}",&line[..start+target.len()]))})
+        );
+    }
+}
+
+#[test]
+fn nested_types_win_locally_and_explicit_global_paths_bypass_shadowing() {
+    resolves(
+        "class User\nend\nmodule A\n  class «User»\n  end\n  def get(x : Us¦er)\n  end\nend",
+        "class User",
+    );
+    resolves(
+        "class «User»\nend\nmodule A\n  class User\n  end\n  def get(x : ::Us¦er)\n  end\nend",
+        "class User",
+    );
+    resolves("enum Mode\n  «Off»\n  On\nend\nMode::O¦ff", "Off");
+    resolves(
+        "alias «Person» = String\nx : Pe¦rson",
+        "alias Person = String",
+    );
+}
+
+#[test]
+fn class_and_instance_members_never_leak_into_each_other() {
+    let body = "class User\n  def self.find : User\n    new\n  end\n  def name\n  end\n  private def secret\n  end\n  private def self.key\n  end\n  def check\n    HERE\n  end\nend\n";
+    for (expr, yes, no) in [
+        ("User.¦", "find", vec!["secret", "key", "name", "check"]),
+        ("User.new.¦", "name", vec!["secret", "find", "key"]),
+        ("User.find.¦", "check", vec!["key", "find", "secret"]),
+        ("(User.find).¦", "name", vec!["key", "find", "secret"]),
+    ] {
+        let answer = query(&format!("{}{expr}", body.replace("HERE", "42")));
+        answer.completion(yes);
+        for name in no {
+            assert!(!answer.labels().contains(&name), "{expr} includes {name}");
+        }
+    }
+    query(&body.replace("HERE", "sec¦")).completion("secret");
+    query(&format!("{}User.new.se¦cret", body.replace("HERE", "42"))).unresolved();
+}

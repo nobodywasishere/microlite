@@ -25,7 +25,14 @@ fn ancestors(node: Node) -> impl Iterator<Item = Node> {
 }
 
 fn is_namespace(kind: &str) -> bool {
-    matches!(kind, "class_def" | "struct_def" | "module_def" | "enum_def")
+    matches!(
+        kind,
+        "class_def" | "struct_def" | "module_def" | "enum_def" | "lib_def"
+    )
+}
+
+fn constant(d: &Declaration) -> bool {
+    d.is_type() || matches!(d.kind, 14 | 22)
 }
 
 fn named_key(node: Node) -> bool {
@@ -97,7 +104,7 @@ impl<'a> Analysis<'a> {
             let path = qualify(scope, name);
             if self
                 .declarations()
-                .any(|(_, d)| d.is_type() && d.qualified() == path)
+                .any(|(_, d)| constant(d) && d.qualified() == path)
             {
                 return path;
             }
@@ -194,12 +201,17 @@ impl<'a> Analysis<'a> {
                 class: true,
             }),
             "self" => Some(self.implicit(node)),
+            "expressions"
+                if self.doc.source(node).starts_with('(') && node.named_child_count() == 1 =>
+            {
+                self.receiver(node.named_child(0)?, depth + 1)
+            }
             "identifier" | "instance_var" => {
                 let Some(id) = self.binding(node, self.doc.source(node)) else {
                     if node.kind() != "instance_var" {
                         return None;
                     }
-                    let fields = self.targets(node);
+                    let fields = self.targets(node, node.start_byte());
                     let field = fields.first()?.1;
                     if fields.iter().any(|(_, d)| d.ty != field.ty) {
                         return None;
@@ -267,7 +279,16 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    fn targets(&self, node: Node<'a>) -> Vec<(&str, &Declaration)> {
+    // Tree-sitter treats A::B::C as one constant. The segment under the
+    // cursor determines both the lookup path and the hover highlight.
+    fn path_at(&self, node: Node, byte: usize) -> &str {
+        let name = self.doc.source(node);
+        let offset = byte.saturating_sub(node.start_byte()).min(name.len());
+        let end = name[offset..].find("::").map_or(name.len(), |n| offset + n);
+        &name[..end]
+    }
+
+    fn targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
         if !matches!(
             node.kind(),
             "constant" | "identifier" | "instance_var" | "operator" | "class_var"
@@ -288,12 +309,17 @@ impl<'a> Analysis<'a> {
                 .collect();
         }
         if node.kind() == "constant" {
-            let path = self.resolve_type(node, name);
+            let path = self.resolve_type(node, self.path_at(node, byte));
             return self
                 .declarations()
-                .filter(|(_, d)| d.is_type() && d.qualified() == path)
+                .filter(|(_, d)| constant(d) && d.qualified() == path)
                 .collect();
         }
+        let explicit = node
+            .parent()
+            .filter(|n| n.child_by_field_name("method") == Some(node))
+            .and_then(|n| n.child_by_field_name("receiver"))
+            .is_some_and(|obj| obj.kind() != "self");
         let target = if let Some(call) = node
             .parent()
             .filter(|n| n.kind() == "call" && n.child_by_field_name("method") == Some(node))
@@ -309,6 +335,7 @@ impl<'a> Analysis<'a> {
         self.declarations()
             .filter(|(_, d)| {
                 d.kind == 6
+                    && !(explicit && d.private)
                     && d.owner == target.name
                     && d.class_method == target.class
                     && d.name == name
@@ -351,7 +378,7 @@ impl<'a> Analysis<'a> {
             return json!([{"uri":self.uri,"range":self.doc.range(id)}]);
         }
         Value::Array(
-            self.targets(node)
+            self.targets(node, byte)
                 .into_iter()
                 .map(|(uri, d)| json!({"uri":uri,"range":d.selection}))
                 .collect(),
@@ -373,7 +400,7 @@ impl<'a> Analysis<'a> {
                 if recv.class { ".class" } else { "" }
             )
         } else {
-            self.targets(node)
+            self.targets(node, byte)
                 .iter()
                 .map(|(_, d)| d.signature.as_str())
                 .collect::<Vec<_>>()
@@ -382,7 +409,15 @@ impl<'a> Analysis<'a> {
         if content.is_empty() {
             return Value::Null;
         }
-        json!({"contents":{"kind":"plaintext","value":content},"range":self.doc.range(node)})
+        let range = if node.kind() == "constant" {
+            let path = self.path_at(node, byte);
+            let end = node.start_byte() + path.len();
+            let leaf = path.rsplit("::").next().unwrap();
+            self.doc.edit_range(end - leaf.len(), end)
+        } else {
+            self.doc.range(node)
+        };
+        json!({"contents":{"kind":"plaintext","value":content},"range":range})
     }
 
     pub fn completion(&self, byte: usize) -> Value {
@@ -448,6 +483,10 @@ impl<'a> Analysis<'a> {
                                 | "string"
                                 | "integer"
                                 | "float"
+                                | "index_call"
+                                | "generic_instance_type"
+                                | "true" | "false" | "char" | "symbol" | "nil"
+                                | "expressions" if n.kind() != "expressions" || self.doc.source(*n).starts_with('(')
                         )
                 })
                 .last()
@@ -456,21 +495,58 @@ impl<'a> Analysis<'a> {
             };
             if let Some(recv) = self.receiver(obj, 0) {
                 for (_, d) in self.methods(&recv) {
-                    if d.name != "initialize" {
+                    if d.name != "initialize" && !d.private {
                         add(&d.name, 2, &d.signature);
                     }
                 }
             }
         } else {
-            let owner = self.token(byte).map(|node| {
-                for id in self.bindings(node, byte) {
-                    add(self.doc.source(id), 6, "local");
+            let context = self.token(byte);
+            let namespace = before[..start].strip_suffix("::").map(|left| {
+                let offset = left.trim_end_matches(|c| word(c) || c == ':').len();
+                let scope = &left[offset..];
+                if scope.is_empty() {
+                    String::new()
+                } else {
+                    context.map_or_else(|| scope.to_string(), |n| self.resolve_type(n, scope))
+                }
+            });
+            let owner = context.map(|node| {
+                if namespace.is_none() {
+                    for id in self.bindings(node, byte) {
+                        add(self.doc.source(id), 6, "local");
+                    }
                 }
                 self.implicit(node)
             });
             for (_, d) in self.declarations() {
-                if d.is_type() {
-                    add(&d.name, 7, &d.signature);
+                if constant(d) {
+                    let path = d.qualified();
+                    let (parent, leaf) = path.rsplit_once("::").unwrap_or(("", &path));
+                    let visible = if let Some(ref scope) = namespace {
+                        parent == scope
+                    } else {
+                        parent.is_empty()
+                            || owner.as_ref().is_some_and(|o| {
+                                o.name == parent
+                                    || o.name
+                                        .strip_prefix(parent)
+                                        .is_some_and(|tail| tail.starts_with("::"))
+                            })
+                    };
+                    if visible {
+                        let kind = match d.kind {
+                            2 => 9,
+                            10 => 13,
+                            14 => 21,
+                            22 => 20,
+                            23 => 22,
+                            _ => 7,
+                        };
+                        add(leaf, kind, &d.signature);
+                    }
+                } else if namespace.is_some() {
+                    continue;
                 } else if d.kind == 8
                     && owner
                         .as_ref()
