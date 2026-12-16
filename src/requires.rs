@@ -203,8 +203,7 @@ impl Server {
                 let Some(base) = relative(uri, &name) else {
                     break;
                 };
-                let files = self.files_at(&base, None);
-                if !files.is_empty() {
+                if let Some(files) = self.files_at(&base, None) {
                     return files;
                 }
             }
@@ -214,8 +213,7 @@ impl Server {
                     continue;
                 };
                 for name in spellings(name) {
-                    let files = self.files_at(&format!("{root}{name}"), Some(&name));
-                    if !files.is_empty() {
+                    if let Some(files) = self.files_at(&format!("{root}{name}"), Some(&name)) {
                         return files;
                     }
                 }
@@ -224,12 +222,16 @@ impl Server {
         vec![]
     }
 
-    fn files_at(&self, base: &str, package: Option<&str>) -> Vec<String> {
+    fn files_at(&self, base: &str, package: Option<&str>) -> Option<Vec<String>> {
         if base.ends_with("/*") || base.ends_with("/**") {
             let prefix = base.trim_end_matches('*');
             let recursive = base.ends_with("/**");
+            // CrystalPath stops at the first existing directory. A descendant
+            // proves it exists even when a nonrecursive glob matches no files.
+            let mut entries = self.under(prefix).peekable();
+            entries.peek()?;
             let mut paths = Vec::new();
-            for key in self.under(prefix) {
+            for key in entries {
                 let suffix = &key[prefix.len()..];
                 if suffix.ends_with(".cr") && (recursive || !suffix.contains('/')) {
                     paths.push(key.clone());
@@ -242,14 +244,14 @@ impl Server {
                 adir.split('/').cmp(bdir.split('/')).then(afile.cmp(bfile))
             });
             paths.dedup();
-            return paths;
+            return Some(paths);
         }
         // CrystalPath#each_file_expansion. A direct file takes priority over
         // the non-namespaced and namespaced src layouts, then nested modules.
         let stem = base.strip_suffix(".cr").unwrap_or(base);
         let direct = format!("{stem}.cr");
         if self.index(&direct).is_some() {
-            return vec![direct];
+            return Some(vec![direct]);
         }
         let name = stem.rsplit('/').next().unwrap();
         let nested = format!("{base}/{name}.cr");
@@ -271,8 +273,7 @@ impl Server {
         candidates
             .into_iter()
             .find(|key| self.index(key).is_some())
-            .into_iter()
-            .collect()
+            .map(|path| vec![path])
     }
 }
 

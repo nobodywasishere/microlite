@@ -306,6 +306,39 @@ fn sdk(s: &mut Server, name: &str, source: &str) {
 }
 
 #[test]
+fn a_nonrecursive_glob_stops_at_the_first_indexed_directory_even_without_direct_files() {
+    let mut s = Server::default();
+    let sdk_file = "file:///SDK%20root/src/json/pull_parser.cr";
+    sdk(&mut s, "json/pull_parser", "class PullParser; end");
+    resolves(&mut s, "json/*", sdk_file);
+
+    let nested = "file:///app/lib/json/src/json.cr";
+    add(&mut s, nested);
+    assert_eq!(
+        query(&mut s, MAIN, "require \"json/¦*\"", "definition"),
+        json!([])
+    );
+    assert_eq!(
+        query(
+            &mut s,
+            MAIN,
+            "require \"json/*\"\nPull¦Parser",
+            "definition"
+        ),
+        json!([])
+    );
+    resolves(&mut s, "json/**", nested);
+    resolves(&mut s, "json/pull_parser", sdk_file);
+
+    let direct = "file:///app/lib/json/local.cr";
+    open(&mut s, direct, "class Local; end");
+    resolves(&mut s, "json/*", direct);
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":direct}}}));
+    s.request(json!({"method":"uvite/file","params":{"uri":nested,"text":null}}));
+    resolves(&mut s, "json/*", sdk_file);
+}
+
+#[test]
 fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedence() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
