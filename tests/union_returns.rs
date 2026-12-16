@@ -180,3 +180,68 @@ fn collection_literal_elements_are_joined_before_return_alternatives() {
         "Array(Int32) | Array(Symbol)",
     );
 }
+
+#[test]
+fn block_values_survive_forwarding_locals_and_early_returns_in_closed_files() {
+    let library = r#"
+def monitor(&)
+  before
+  result = yield
+  after
+  result
+end
+def choose(flag, &)
+  return nil if flag
+  yield
+end
+def visit(item, &)
+  yield item
+end
+"#;
+    returned(library, "monitor { 1 }", "Int32");
+    returned(
+        library,
+        "monitor { next 1 if check; \"value\" }",
+        "Int32 | String",
+    );
+    returned(library, "monitor { missing }", "?");
+    returned(library, "choose(false) { :ok }", "Symbol?");
+    returned(library, "visit(42) { |n| n }", "Int32");
+    returned(
+        library,
+        "visit(42) { |n| check ? n : missing }",
+        "Int32 | ?",
+    );
+}
+
+#[test]
+fn tuple_slots_keep_their_own_receiver_and_argument_evidence() {
+    let library = r#"
+class Worker
+  def process(item)
+    one
+    two
+    three
+    four
+    five
+    six
+    seven
+    eight
+    nine
+    {item, self}
+  end
+end
+def envelope(value)
+  {true, {value, missing}}
+end
+"#;
+    returned(library, "Worker.new.process(7)", "{Int32, Worker}");
+    returned(library, "Worker.new.process(missing)", "{?, Worker}");
+    returned(library, "envelope(:key)", "{Bool, {Symbol, ?}}");
+}
+
+#[test]
+fn closed_block_forwarding_projects_a_shorthand_chain_once() {
+    let library = "class Holder\n getter child : Child\nend\nclass Child\n def code : String; end\nend\ndef visit(item, &); yield item; end";
+    returned(library, "visit(Holder.new, &.child.code)", "String");
+}

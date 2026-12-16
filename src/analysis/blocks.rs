@@ -86,7 +86,13 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    fn block_input(&self, call: Node<'a>, count: usize, pos: usize, depth: u8) -> Option<String> {
+    pub(super) fn block_input(
+        &self,
+        call: Node<'a>,
+        count: usize,
+        pos: usize,
+        depth: u8,
+    ) -> Option<String> {
         let (recv, name, external) = self.dispatch(call, depth)?;
         recv.distribute(|recv| {
             let methods = self.narrow_overloads(call, self.lookup(recv, &name, external), depth);

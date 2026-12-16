@@ -29,6 +29,8 @@ pub struct Index {
 pub enum Summary {
     Named(String),
     Receiver,
+    BlockResult,
+    Tuple(Box<[Summary]>),
     NonNilGetter(String),
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
@@ -326,7 +328,7 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
 
 fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     let body = method.child_by_field_name("body")?;
-    if body.named_child_count() > 8 || body.byte_range().len() > 8192 {
+    if body.byte_range().len() > 8192 {
         return None;
     }
     let paths = flow::Flow::collect(doc, method, 64)?;
@@ -448,6 +450,13 @@ fn checked_getter(doc: &Document, expr: Node) -> Option<Summary> {
 }
 
 fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+    summarize_value(doc, method, expr, 0)
+}
+
+fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
+    if depth > 4 {
+        return None;
+    }
     // Resolve overloads against the complete index before treating a call
     // as recursive. A same-name overload can have a different result.
     if expr.kind() == "call"
@@ -486,6 +495,22 @@ fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
             })
         }
         "self" => Some(Summary::Receiver),
+        "yield" => Some(Summary::BlockResult),
+        "tuple" if expr.named_child_count() <= 32 => {
+            let mut fields = Vec::new();
+            for field in expr
+                .named_children(&mut expr.walk())
+                .filter(|n| !n.is_extra())
+            {
+                if field.kind() == "splat" {
+                    return None;
+                }
+                fields.push(
+                    summarize_value(doc, method, field, depth + 1).unwrap_or(Summary::Unknown),
+                );
+            }
+            Some(Summary::Tuple(fields.into_boxed_slice()))
+        }
         "identifier" => {
             let params = method.child_by_field_name("params")?;
             let mut cursor = params.walk();

@@ -61,6 +61,33 @@ impl<'a> Analysis<'a> {
                 result.finish()
             }
             Summary::Receiver => Some(target.clone()),
+            Summary::BlockResult => {
+                let (node, _) = call?;
+                if let Some(block) = node.child_by_field_name("block") {
+                    return self.block_result(block);
+                }
+                let args = node.child_by_field_name("arguments")?;
+                let expr = args
+                    .named_children(&mut args.walk())
+                    .find(|n| n.kind() == "block_argument")?
+                    .named_child(0)?;
+                let depth = 24 - *budget;
+                let source = Receiver::from_member(&self.block_input(node, 1, 0, depth)?);
+                self.project_member(source, expr, depth)
+            }
+            Summary::Tuple(fields) => {
+                let mut names = Vec::new();
+                for field in fields {
+                    let value = self.summary_result(target, method, field, call, budget);
+                    names.push(match value {
+                        Some(ty) if ty.class => format!("{}.class", ty.name),
+                        Some(ty) => ty.name,
+                        None => "?".into(),
+                    });
+                }
+                let name = format!("{{{}}}", names.join(", "));
+                (name.len() <= 4096).then_some(Receiver { name, class: false })
+            }
             Summary::Named(ty) => Some(Receiver {
                 name: self.specialize(target, &method.owner, ty)?,
                 class: false,
