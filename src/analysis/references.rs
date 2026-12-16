@@ -199,7 +199,7 @@ impl<'a> Analysis<'a> {
             vec![json!({"uri":self.uri,"range":self.doc.range(self.first_binding(id))})]
         } else {
             let result = if self.hosts.len() > 1 {
-                Analysis::new(self.uri, self.doc, self.files.clone())
+                Analysis::new(self.uri, self.doc, self.files.clone(), self.target)
                     .per_renderer(true, |a| a.definition(byte, workspace))
             } else {
                 self.definition(byte, workspace)
@@ -295,7 +295,7 @@ impl Server {
                     if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                         // No source nodes are read here. Scope and spelling come
                         // from the disk index and targets from current imports.
-                        let mut env = Analysis::new("", query, context.clone());
+                        let mut env = Analysis::new("", query, context.clone(), self.target(uri));
                         env.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
                         let mut possible = std::collections::HashMap::new();
                         candidates.retain(|&b| {
@@ -312,7 +312,7 @@ impl Server {
                     }
                 }
                 let scan = |doc: &Document, hits: &mut Vec<Value>| -> rename::Checked<bool> {
-                    let mut analysis = Analysis::new(uri, doc, context.clone());
+                    let mut analysis = Analysis::new(uri, doc, context.clone(), self.target(uri));
                     if !symbol.local && analysis.files.len() > 32 {
                         analysis.use_owners(
                             owners.get_or_init(|| super::owners::Owners::collect(self)),
@@ -426,7 +426,12 @@ impl Server {
         {
             return value;
         }
-        let analysis = Analysis::new(uri, &self.open[uri].doc, self.reachable(uri));
+        let analysis = Analysis::new(
+            uri,
+            &self.open[uri].doc,
+            self.reachable(uri),
+            self.target(uri),
+        );
         let Some(symbol) = analysis.symbol(byte, self, None) else {
             return json!([]);
         };

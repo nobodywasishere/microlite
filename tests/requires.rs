@@ -380,7 +380,7 @@ fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedenc
 fn prelude_imports_follow_the_requesting_workspace_flags_and_live_edits() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"flags":["unix"]}},{"uri":"file:///other"}
+        {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["unix"]}]}},{"uri":"file:///other"}
     ]}}));
     sdk(&mut s, "prelude", "require \"core\"\nrequire \"base/*\"");
     sdk(&mut s, "base/shared", "require \"core\"\nclass Common; end");
@@ -432,8 +432,8 @@ fn c_imports_use_one_target_per_project_including_in_the_prelude() {
     s.request(json!({"method":"initialize","params":{
         "uviteHost":{"platform":"darwin","arch":"arm64"},
         "workspaceFolders":[
-            {"uri":"file:///app","uvite":{"flags":["linux","x86_64","musl"]}},
-            {"uri":"file:///windows","uvite":{"flags":["win32"]}},
+            {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["linux","x86_64","musl"]}]}},
+            {"uri":"file:///windows","uvite":{"entrypoints":[{"path":"main.cr","flags":["win32"]}]}},
             {"uri":"file:///mac"}
         ]
     }}));

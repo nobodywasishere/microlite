@@ -10,7 +10,7 @@ fn selected(source: &str, flags: &[&str]) -> Vec<String> {
 fn selected_files(source: &str, flags: &[&str], files: &[&str]) -> Vec<String> {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"flags":flags}}
+        {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":flags}]}}
     ]}}));
     for file in files {
         server.request(json!({"method":"uvite/file","params":{

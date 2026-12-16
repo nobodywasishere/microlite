@@ -463,7 +463,7 @@ fn rename_checks_both_spellings_in_responds_to_predicates() {
 fn one_search_resolves_a_shared_import_with_each_callers_flags() {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app/a","uvite":{"flags":["preview"]}},
+        {"uri":"file:///app/a","uvite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}},
         {"uri":"file:///app/b"}
     ]}}));
     let preview = "file:///app/preview.cr";

@@ -98,6 +98,25 @@ impl Server {
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
+            "uvite/selectEntrypoint" => {
+                let root = format!(
+                    "{}/",
+                    params["rootUri"]
+                        .as_str()
+                        .ok_or(invalid)?
+                        .trim_end_matches('/')
+                );
+                let name = params["name"].as_str().ok_or(invalid)?;
+                let project = self
+                    .projects
+                    .iter_mut()
+                    .find(|p| p.root == root)
+                    .ok_or(invalid)?;
+                project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
+                self.invalidate_expansions(&root);
+                self.sdk = Default::default();
+                return Ok(Value::Bool(true));
+            }
             "uvite/beginExpansions" | "uvite/expansions" => {
                 return self.expansion_request(method, params).ok_or(invalid);
             }
@@ -138,7 +157,7 @@ impl Server {
                             Document::new(&mut self.parser, text.clone(), 0)
                         };
                         self.disk
-                            .insert(uri.into(), Project::collect_for(&self.projects, uri, &doc));
+                            .insert(uri.into(), Project::collect(&self.projects, &doc));
                         if method == "uvite/file" {
                             self.sources.insert(uri.to_owned(), Source::collect(doc));
                         }
@@ -213,7 +232,7 @@ impl Server {
                     uri.to_owned(),
                     OpenFile {
                         tokens: OnceLock::new(),
-                        index: Project::collect_for(&self.projects, uri, &doc),
+                        index: Project::collect(&self.projects, &doc),
                         doc,
                     },
                 );
@@ -236,7 +255,7 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    let next = Project::collect_for(&self.projects, uri, &f.doc);
+                    let next = Project::collect(&self.projects, &f.doc);
                     if next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
                     {
@@ -332,7 +351,8 @@ impl Server {
                         return Err(invalid);
                     }
                     return Ok(
-                        Analysis::new(uri, &f.doc, self.reachable(uri)).inlay_hints(start, end)
+                        Analysis::new(uri, &f.doc, self.reachable(uri), self.target(uri))
+                            .inlay_hints(start, end),
                     );
                 }
                 let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
@@ -347,7 +367,7 @@ impl Server {
                 {
                     return Ok(items);
                 }
-                let analysis = Analysis::new(uri, &f.doc, self.reachable(uri));
+                let analysis = Analysis::new(uri, &f.doc, self.reachable(uri), self.target(uri));
                 return Ok(match method {
                     "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),
@@ -378,9 +398,29 @@ impl Server {
             .collect()
     }
 
+    pub(crate) fn target(&self, uri: &str) -> &crate::project::Target {
+        Project::find(&self.projects, uri)
+            .map_or(&crate::project::DEFAULT_TARGET, |p| &p.program().target)
+    }
+
+    // The optional native reflection host must use the same selection as
+    // analysis. Its installed compiler cannot impersonate a pinned version.
+    pub fn reflection_inputs(&self, root_uri: &str) -> Option<(Option<&str>, &[String])> {
+        let root = root_uri.trim_end_matches('/');
+        let p = self
+            .projects
+            .iter()
+            .find(|p| p.root.trim_end_matches('/') == root)?
+            .program();
+        if p.target.crystal_version.is_some() {
+            return None;
+        }
+        Some((p.entries.first()?.strip_prefix("./"), &p.target.flags))
+    }
+
     fn prepare_live(&mut self, uri: &str) {
         let target = Project::find(&self.projects, uri)
-            .map_or(&crate::project::DEFAULT_TARGET, |p| &p.target);
+            .map_or(&crate::project::DEFAULT_TARGET, |p| &p.program().target);
         if self.live.matches(&self.reachable(uri), target) {
             return;
         }
@@ -484,6 +524,7 @@ impl Server {
         let mut files = project
             .and_then(|project| {
                 project
+                    .program()
                     .entries
                     .iter()
                     .filter_map(|entry| {

@@ -57,7 +57,7 @@ fn query(server: &mut Server, method: &str, marked: &str) -> Value {
 fn run(method: &str, source: &str) -> Value {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"flags":["active"]}}
+        {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["active"]}]}}
     ]}}));
     server.request(json!({"method":"uvite/file","params":{"uri":LIBRARY,"text":LIB}}));
     let marked = format!("require \"./tools\"\n{source}\n");

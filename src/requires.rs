@@ -159,7 +159,7 @@ impl Server {
                 .map(|(dir, _)| dir)
         });
         let target = project
-            .and_then(|p| p.libc_target.as_deref())
+            .and_then(|p| p.program().libc_target.as_deref())
             .or(self.libc_target.as_deref());
         let sdk = self.stdlib_root.as_deref();
         let libc = sdk.zip(target);

@@ -664,11 +664,11 @@ fn project_entrypoint_connects_sibling_files_in_inspect_and_both_stdio_root_form
     let project = Project::new();
     project.write(
         ".uvite.json",
-        r#"{"entrypoint":"boot/app.cr","flags":["custom"],"unknown":true}"#,
+        r#"{"entrypoints":[{"path":"boot/app.cr","flags":["custom"],"crystalVersion":"1.19.0"},{"path":"boot/other.cr"}],"unknown":true}"#,
     );
     project.write(
         "boot/app.cr",
-        r#"{% if flag?(:custom) %}
+        r#"{% if flag?(:custom) && compare_versions(Crystal::VERSION, "1.20.0") < 0 %}
   require "../models/user"
 {% else %}
   require "../spec/user"
@@ -705,8 +705,8 @@ require "../views/card"
     }
 
     for options in [
-        json!({"entrypoint":"boot/other.cr", "stdlibPath":false}),
-        json!({"flags":[], "stdlibPath":false}),
+        json!({"activeEntrypoint":"boot/other.cr", "stdlibPath":false}),
+        json!({"entrypoints":[{"path":"boot/app.cr","flags":[]}], "stdlibPath":false}),
     ] {
         let mut client =
             Client::init(json!({"rootUri":project.uri(""), "initializationOptions":options}));
@@ -730,7 +730,7 @@ fn project_stdlib_paths_are_folder_relative_and_initialization_options_take_prio
     let override_sdk = Project::new();
     project.write(
         ".uvite.json",
-        r#"{"stdlibPath":"toolchain/src","flags":"invalid"}"#,
+        r#"{"stdlibPath":"toolchain/src","unknown":"invalid"}"#,
     );
     let local = project.write("toolchain/src/string.cr", STRING);
     let external = override_sdk.write("string.cr", STRING);
@@ -1105,7 +1105,7 @@ exit 1
         let app = project.write("custom/app.cr", TEXT);
         project.write("main.cr", "wrong entry");
         project.write("sdk/prelude.cr", "");
-        project.write(".uvite.json",json!({"entrypoint":"custom\\app.cr","flags":["unix","darwin","feature","linux","x86_64"],"stdlibPath":"sdk","macros":true}).to_string());
+        project.write(".uvite.json",json!({"entrypoints":[{"path":"other.cr"},{"name":"custom","path":"custom\\app.cr","flags":["unix","darwin","feature","linux","x86_64"]}],"activeEntrypoint":"custom","stdlibPath":"sdk","macros":true}).to_string());
         project.write(".method", "title");
         let params = json!({"rootUri":project.uri(""),"initializationOptions":{"macros":true}});
         let mut cmd = compiler(&tools, &project);

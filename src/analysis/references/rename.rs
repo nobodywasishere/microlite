@@ -104,7 +104,7 @@ impl Server {
             }
             let context = self.reachable(uri);
             if context.iter().any(|(source, _)| *source == path) {
-                let scope = Analysis::new(analysis.uri, analysis.doc, context);
+                let scope = Analysis::new(analysis.uri, analysis.doc, context, self.target(uri));
                 for d in candidates {
                     check(&scope, d)?;
                 }
@@ -123,7 +123,7 @@ impl Server {
         if self.indexing {
             return Err("Rename requires a complete workspace index");
         }
-        let analysis = Analysis::new(uri, doc, self.reachable(uri));
+        let analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
         let symbol = analysis.symbol(byte, self, None).ok_or(AMBIGUOUS)?;
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);

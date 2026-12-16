@@ -5,7 +5,7 @@ use tree_sitter::Node;
 impl Index {
     pub(crate) fn imports_for(&self, project: Option<&Project>) -> &[String] {
         project
-            .and_then(|p| self.project_requires.get(&p.root))
+            .and_then(|p| self.project_requires.get(&p.program().id))
             .unwrap_or(&self.requires)
     }
 }
@@ -34,19 +34,64 @@ impl Target {
     }
 }
 
-#[derive(Default)]
-pub struct Project {
+pub(crate) struct Project {
     pub root: String,
+    programs: Vec<Program>,
+    active: usize,
+}
+
+pub(crate) struct Program {
+    // Stable across switches. Several programs may use the same source path.
+    id: usize,
+    name: Option<String>,
     pub entries: Vec<String>,
     pub libc_target: Option<String>,
-    // Only explicit project flags count. The editor's host need not be the
-    // compilation target, so platform flags such as unix must be configured.
-    pub(crate) target: Target,
+    pub target: Target,
+}
+
+impl Program {
+    fn configured(params: &Value, entry: &Value, id: usize) -> Option<Self> {
+        let path = entry["path"].as_str()?;
+        let name = entry.get("name").map_or(Some(path), Value::as_str)?;
+        let path = path.replace('\\', "/");
+        if name.trim().is_empty()
+            || path.trim().is_empty()
+            || path.starts_with('/')
+            || path.as_bytes().get(1) == Some(&b':')
+            || path.split('/').any(|part| part == "..")
+        {
+            return None;
+        }
+        let mut flags = vec![];
+        if let Some(values) = entry.get("flags") {
+            for flag in values.as_array()? {
+                flags.push(flag.as_str().filter(|s| !s.trim().is_empty())?.to_owned());
+            }
+        }
+        let crystal_version = if let Some(v) = entry.get("crystalVersion") {
+            let value = v.as_str()?;
+            crate::macros::version(value)?;
+            Some(value.into())
+        } else {
+            None
+        };
+        Some(Self {
+            id,
+            name: Some(name.into()),
+            entries: vec![format!("./{path}")],
+            libc_target: libc_target(params, &flags),
+            target: Target {
+                flags,
+                crystal_version,
+            },
+        })
+    }
 }
 
 impl Project {
     pub fn folders(params: &Value) -> Vec<Self> {
         let mut folders = Vec::new();
+        let mut id = 0;
         for folder in params["workspaceFolders"].as_array().into_iter().flatten() {
             let Some(root) = folder["uri"].as_str() else {
                 continue;
@@ -55,39 +100,67 @@ impl Project {
             let option = |key: &str| {
                 params["initializationOptions"]
                     .get(key)
-                    .unwrap_or(&folder["uvite"][key])
+                    .or_else(|| folder["uvite"].get(key))
             };
-            let flags: Vec<_> = option("flags")
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            let entries =
-                if let Some(path) = option("entrypoint").as_str().filter(|s| !s.is_empty()) {
-                    // Reuse the host-specific URI escaping used for requires.
-                    vec![format!("./{}", path.replace('\\', "/"))]
+            let mut programs = Vec::new();
+            let mut names = std::collections::HashSet::new();
+            let mut valid = !["entrypoint", "flags", "crystalVersion"]
+                .iter()
+                .any(|key| option(key).is_some());
+            if let Some(entries) = option("entrypoints") {
+                for entry in entries.as_array().into_iter().flatten() {
+                    let Some(program) = Program::configured(params, entry, id) else {
+                        valid = false;
+                        break;
+                    };
+                    if !names.insert(program.name.clone()) {
+                        valid = false;
+                        break;
+                    }
+                    programs.push(program);
+                    id += 1;
+                }
+                valid &= !programs.is_empty();
+            }
+            let mut active = 0;
+            if let Some(name) = option("activeEntrypoint") {
+                if let Some(i) = programs
+                    .iter()
+                    .position(|p| p.name.as_deref() == name.as_str())
+                {
+                    active = i;
                 } else {
-                    let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                    valid = false;
+                }
+            }
+            if !valid || programs.is_empty() {
+                // A malformed configuration must never run a different program.
+                // Keep the file's own imports available for editing.
+                let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                let entries = if valid {
                     vec![
                         format!("{root}src/entrypoint.cr"),
                         format!("{root}src/main.cr"),
                         format!("{root}src/{name}.cr"),
                         format!("{root}main.cr"),
                     ]
+                } else {
+                    vec![]
                 };
+                programs = vec![Program {
+                    id,
+                    name: None,
+                    entries,
+                    libc_target: libc_target(params, &[]),
+                    target: Target::default(),
+                }];
+                active = 0;
+                id += 1;
+            }
             folders.push(Project {
                 root,
-                entries,
-                libc_target: libc_target(params, &flags),
-                target: Target {
-                    flags,
-                    crystal_version: option("crystalVersion")
-                        .as_str()
-                        .filter(|v| crate::macros::version(v).is_some())
-                        .map(Into::into),
-                },
+                programs,
+                active,
             });
         }
         // A nested workspace folder owns its own targets.
@@ -95,16 +168,20 @@ impl Project {
         folders
     }
 
-    pub fn find<'a>(projects: &'a [Self], uri: &str) -> Option<&'a Self> {
-        projects.iter().find(|p| uri.starts_with(&p.root))
+    pub fn program(&self) -> &Program {
+        &self.programs[self.active]
     }
 
-    pub fn collect_for(projects: &[Self], uri: &str, doc: &Document) -> Index {
-        let mut index = Self::collect(projects, doc);
-        if let Some(project) = Self::find(projects, uri) {
-            index.macro_target.clone_from(&project.target);
-        }
-        index
+    pub fn select(&mut self, name: &str) -> Option<()> {
+        self.active = self
+            .programs
+            .iter()
+            .position(|p| p.name.as_deref() == Some(name))?;
+        Some(())
+    }
+
+    pub fn find<'a>(projects: &'a [Self], uri: &str) -> Option<&'a Self> {
+        projects.iter().find(|p| uri.starts_with(&p.root))
     }
 
     pub fn collect(projects: &[Self], doc: &Document) -> Index {
@@ -114,20 +191,26 @@ impl Project {
         {
             return index;
         }
-        // An SDK source can be shared by workspaces with different flags.
-        // Keep one set of declarations and only store differing import lists.
-        for project in projects.iter().filter(|p| p.target != DEFAULT_TARGET) {
+        // Keep one declaration index. Only guard-dependent import lists can
+        // vary by program, including in a shared SDK that has no retained AST.
+        for program in projects
+            .iter()
+            .flat_map(|p| &p.programs)
+            .filter(|p| p.target != DEFAULT_TARGET)
+        {
             let mut paths = index.requires.clone();
-            project.add_imports(doc, &mut paths);
-            index.project_requires.insert(project.root.clone(), paths);
+            program.target.add_imports(doc, &mut paths);
+            index.project_requires.insert(program.id, paths);
         }
-        Self::default().add_imports(doc, &mut index.requires);
+        DEFAULT_TARGET.add_imports(doc, &mut index.requires);
         index
             .project_requires
             .retain(|_, paths| *paths != index.requires);
         index
     }
+}
 
+impl Target {
     fn add_imports(&self, doc: &Document, requires: &mut Vec<String>) {
         let root = doc.tree.root_node();
         let mut cursor = root.walk();
@@ -206,8 +289,8 @@ impl Project {
         let child = |i| self.condition(doc, node.named_child(i)?, depth);
         match (node.kind(), node.named_child_count()) {
             ("call", _) => self
-                .flag(doc.source(node))
-                .or_else(|| crate::macros::version_guard(&self.target, doc, node)),
+                .flag_guard(doc.source(node))
+                .or_else(|| crate::macros::version_guard(self, doc, node)),
             ("expressions", 1) => child(0),
             ("not", 2) => Some(!child(1)?),
             ("and", 3) => Some(child(0)? & child(2)?),
@@ -216,7 +299,7 @@ impl Project {
         }
     }
 
-    fn flag(&self, call: &str) -> Option<bool> {
+    fn flag_guard(&self, call: &str) -> Option<bool> {
         let arg = call.strip_prefix("flag?(")?.strip_suffix(')')?.trim();
         let flag = if let Some(symbol) = arg.strip_prefix(':') {
             if !symbol
@@ -237,7 +320,7 @@ impl Project {
             return None;
         }
         // Crystal treats a configured name=value flag as truthy for flag?(:name).
-        Some(self.target.flag(flag))
+        Some(self.flag(flag))
     }
 }
 

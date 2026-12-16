@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
+    target: &'a crate::project::Target,
     expansion: Option<macros::Expansion<'a>>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,

@@ -129,15 +129,7 @@ fn config(root: &Path) -> Option<Value> {
     }
     let bytes = fs::read(path).ok()?;
     let mut settings: Value = serde_json::from_slice(&bytes).ok()?;
-    settings
-        .as_object_mut()?
-        .retain(|key, value| match key.as_str() {
-            "entrypoint" | "stdlibPath" | "crystalVersion" => value.is_string(),
-            "flags" => value
-                .as_array()
-                .is_some_and(|flags| flags.iter().all(Value::is_string)),
-            _ => false,
-        });
+    settings.as_object()?;
     if let Some(path) = settings["stdlibPath"].as_str().filter(|p| !p.is_empty()) {
         settings["stdlibPath"] = json!(root.join(path).to_str());
     }

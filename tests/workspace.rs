@@ -145,7 +145,7 @@ fn configured_entrypoints_use_the_same_uri_encoding_as_requires() {
     for boot in ["%2B", "+"] {
         let mut server = Server::default();
         server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-            {"uri":"file:///app", "uvite":{"entrypoint":"src/空 + %.cr"}}
+            {"uri":"file:///app", "uvite":{"entrypoints":[{"path":"src/空 + %.cr"}]}}
         ]}}));
         disk(
             &mut server,

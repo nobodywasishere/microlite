@@ -21,7 +21,12 @@ pub(super) struct Capture {
 }
 
 impl<'a> Analysis<'a> {
-    pub fn new(uri: &'a str, doc: &'a Document, files: crate::server::Scope<'a>) -> Self {
+    pub fn new(
+        uri: &'a str,
+        doc: &'a Document,
+        files: crate::server::Scope<'a>,
+        target: &'a crate::project::Target,
+    ) -> Self {
         let mut hosts = vec![];
         if uri.ends_with(".ecr") {
             let path = percent_decode_str(uri).decode_utf8_lossy();
@@ -37,6 +42,7 @@ impl<'a> Analysis<'a> {
             hosts.retain(|(_, s)| s.path.len() == best);
         }
         Self {
+            target,
             expansion: None,
             missing_body: Default::default(),
             visible: None,
@@ -57,7 +63,7 @@ impl<'a> Analysis<'a> {
         if !doc.text.contains(".ecr\"") {
             return sites;
         }
-        let local = Analysis::new("", doc, vec![("", index)]);
+        let local = Analysis::new("", doc, vec![("", index)], &crate::project::DEFAULT_TARGET);
         let root = doc.tree.root_node();
         let mut cache = BTreeMap::new();
         for (at, _) in doc.text.match_indices(".ecr\"") {

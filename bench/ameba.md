@@ -24,7 +24,7 @@ project="$stage/ameba"
 mkdir "$project"
 git -C ../ameba archive 7df23dba2fa90663ad22be7b5c66dc7ec52bc5b1 src spec shard.yml | tar -x -C "$project"
 (cd "$project" && shards check)
-echo '{"entrypoint":"src/cli.cr"}' > "$project/.uvite.json"
+echo '{"entrypoints":[{"path":"src/cli.cr"}]}' > "$project/.uvite.json"
 export CRYSTAL_CACHE_DIR="$stage/cache" GIT_CEILING_DIRECTORIES="$stage" AMEBA_BUILD_VERSION=1.7.1-dev
 crystal build bench/targets.cr -o "$stage/targets" --no-debug
 # Use the installed Crystal 1.22.3 SDK on this machine.

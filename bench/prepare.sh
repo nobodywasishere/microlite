@@ -18,7 +18,7 @@ crystalline:
   flags: [i_know_what_im_doing]
 YAML
 cat >.uvite.json <<'JSON'
-{"entrypoint":"src/compiler/crystal.cr","flags":["i_know_what_im_doing"],"stdlibPath":"src"}
+{"entrypoints":[{"path":"src/compiler/crystal.cr","flags":["i_know_what_im_doing"]}],"stdlibPath":"src"}
 JSON
 
 crystal build "$bench/targets.cr" -o ../targets --no-debug

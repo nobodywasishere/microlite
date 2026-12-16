@@ -25,7 +25,7 @@ pub(super) struct Builds {
 struct Folder {
     path: PathBuf,
     uri: String,
-    options: Value,
+    stdlib: Option<PathBuf>,
 }
 
 impl Builds {
@@ -36,19 +36,15 @@ impl Builds {
                 continue;
             };
             let Some(path) = file_path(uri) else { continue };
-            let mut options = json!({});
-            for key in ["entrypoint", "flags", "stdlibPath"] {
-                if let Some(value) = params["initializationOptions"]
-                    .get(key)
-                    .or_else(|| folder["uvite"].get(key))
-                {
-                    options[key] = value.clone();
-                }
-            }
+            let stdlib = params["initializationOptions"]
+                .get("stdlibPath")
+                .or_else(|| folder["uvite"].get("stdlibPath"))
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
             folders.push(Folder {
                 path,
                 uri: uri.into(),
-                options,
+                stdlib,
             });
         }
         folders.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
@@ -99,8 +95,8 @@ impl Builds {
     fn start(&self, server: &mut Server, i: usize, saved: Option<PathBuf>) -> Option<Job> {
         let folder = &self.folders[i];
         let root = &folder.path;
-        let opts = &folder.options;
-        let file = entry(root, opts["entrypoint"].as_str(), saved)?;
+        let (entrypoint, flags) = server.reflection_inputs(&folder.uri)?;
+        let file = entry(root, entrypoint, saved)?;
         if self.owner(&file) != Some(i)
             || file
                 .strip_prefix(root)
@@ -129,12 +125,7 @@ impl Builds {
             "--format",
             "json",
         ]);
-        for flag in opts["flags"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for flag in flags {
             if !TARGET_FLAGS
                 .split_ascii_whitespace()
                 .any(|target| flag == target)
@@ -142,7 +133,7 @@ impl Builds {
                 command.args(["-D", flag]);
             }
         }
-        if let Some(path) = opts["stdlibPath"].as_str() {
+        if let Some(path) = &folder.stdlib {
             let sdk = root.join(path);
             if sdk.join("prelude.cr").is_file() {
                 let mut paths = vec![PathBuf::from("lib"), sdk];

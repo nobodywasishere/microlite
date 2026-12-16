@@ -11,7 +11,7 @@ for path in src spec lib shard.yml shard.lock; do
   cp -R "$project/$path" "$root/"
 done
 cat >"$root/.uvite.json" <<'JSON'
-{"entrypoint":"main.cr","flags":["i_know_what_im_doing"],"stdlibPath":"src"}
+{"entrypoints":[{"path":"main.cr","flags":["i_know_what_im_doing"]}],"stdlibPath":"src"}
 JSON
 cat >"$root/main.cr" <<'CR'
 require "./src/compiler/crystal"

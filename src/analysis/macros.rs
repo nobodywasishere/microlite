@@ -181,13 +181,7 @@ impl<'a> Analysis<'a> {
             owners: None,
             files: &self.files,
             owner,
-            target: self
-                .files
-                .iter()
-                .find(|(uri, _)| *uri == self.uri)
-                .map_or(&crate::project::DEFAULT_TARGET, |(_, index)| {
-                    &index.macro_target
-                }),
+            target: self.target,
             uri: self.uri,
             before,
         };
@@ -209,7 +203,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let lookup = |name: &str| self.captured_at(node, name, depth);
-        let mut generated = Analysis::new(self.uri, &fragment, self.files.clone());
+        let mut generated = Analysis::new(self.uri, &fragment, self.files.clone(), self.target);
         generated.expansion = Some(Expansion {
             owner: caller,
             lookup: &lookup,

@@ -34,7 +34,7 @@ fn workspace(lib: &str, model: &str, body: &str) -> Server {
     request(
         &mut s,
         "initialize",
-        json!({"workspaceFolders":[{"uri":"file:///app","uvite":{"flags":["preview"]}}]}),
+        json!({"workspaceFolders":[{"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}}]}),
     );
     for (uri, text) in [(LIB, lib), (MODEL, model)] {
         request(&mut s, "uvite/file", json!({"uri":uri,"text":text}));
@@ -312,7 +312,7 @@ fn cached_sdk_macros_follow_each_targets_flags_and_the_unsaved_sdk() {
         &mut s,
         "initialize",
         json!({"workspaceFolders":[
-            {"uri":"file:///app","uvite":{"flags":["preview"]}},
+            {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}},
             {"uri":"file:///other"}
         ]}),
     );

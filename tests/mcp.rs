@@ -152,10 +152,10 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
 fn queries_project_graph_templates_and_utf16_positions_and_refreshes_disk_sources() {
     let mut c = Client::start(true);
     assert_eq!(c.initialize("2025-06-18")["protocolVersion"], "2025-06-18");
-    c.write(".uvite.json", r#"{"entrypoint":"boot.cr","flags":["dev"]}"#);
+    c.write(".uvite.json", r#"{"entrypoints":[{"path":"other.cr"},{"name":"dev","path":"boot.cr","flags":["dev"],"crystalVersion":"1.21.0"}],"activeEntrypoint":"dev"}"#);
     c.write(
         "boot.cr",
-        "{% if flag?(:dev) %}\nrequire \"./user\"\n{% end %}\nrequire \"./page\"\n",
+        "{% if flag?(:dev) && compare_versions(Crystal::VERSION, \"1.22.0\") < 0 %}\nrequire \"./user\"\n{% end %}\nrequire \"./page\"\n",
     );
     let user = c.write(
         "user.cr",
