@@ -1,160 +1,447 @@
 {
   "name": "Crystal",
   "scopeName": "source.crystal",
-  "patterns": [
-    { "name": "comment.line.number-sign.crystal", "match": "#.*$" },
-    {
-      "name": "string.unquoted.heredoc.raw.crystal",
-      "begin": "<<-'([[:alpha:]_][^'\\n]*)'",
-      "end": "^[ \\t]*\\1[ \\t]*$",
-      "beginCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } }
-    },
-    {
-      "name": "string.unquoted.heredoc.crystal",
-      "begin": "<<-([[:alpha:]_]\\w*)",
-      "end": "^[ \\t]*\\1[ \\t]*$",
-      "patterns": [{ "include": "#quoted" }],
-      "beginCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } }
-    },
-    {
-      "name": "meta.macro.expression.crystal",
-      "begin": "\\{\\{",
-      "end": "\\}\\}",
+  "patterns": [{ "include": "#macro-definition" }, { "include": "#body" }],
+  "repository": {
+    "body": {
       "patterns": [
-        { "include": "#brace" },
-        { "include": "$self" }
+        { "include": "#comments" },
+        { "include": "#macros" },
+        { "include": "#annotations" },
+        { "include": "#literals" },
+        { "include": "#symbols" },
+        { "include": "#bindings" },
+        { "include": "#declarations" },
+        { "include": "#calls" },
+        { "include": "#variables" },
+        { "include": "#keywords" },
+        { "include": "#identifiers" },
+        { "include": "#operators" }
       ]
     },
-    {
-      "name": "meta.macro.control.crystal",
-      "begin": "\\{%",
-      "end": "%\\}",
+    "comments": {
       "patterns": [
-        { "include": "#brace" },
-        { "include": "$self" }
+        { "name": "comment.line.shebang.crystal", "match": "\\A#!.*$" },
+        { "name": "meta.preprocessor.location.crystal", "match": "#<loc:(?:push|pop|\"[^\"]*\",[0-9]*,[0-9]*)>" },
+        { "name": "comment.line.number-sign.crystal", "match": "#.*$" }
       ]
     },
-    {
-      "name": "meta.annotation.crystal",
-      "begin": "@\\[",
-      "end": "\\]",
+    "macro-definition": {
+      "name": "meta.macro.definition.crystal",
+      "begin": "^([ \\t]*)(?=(?:(?:private|protected)[ \\t]+)?macro[ \\t]+(?!:))",
+      "end": "^\\1(?=end\\b)|(?<=;)[ \\t]*(?=end\\s*(?:#|$))",
+      "patterns": [{ "include": "#body" }]
+    },
+    "macros": {
       "patterns": [
-        { "include": "#bracket" },
-        { "include": "$self" }
+        { "name": "constant.character.escape.macro.crystal", "match": "\\\\\\{(?:\\{|%)" },
+        {
+          "name": "meta.macro.expression.crystal",
+          "begin": "\\{\\{",
+          "end": "\\}\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.macro.expression.begin.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.section.macro.expression.end.crystal" } },
+          "patterns": [
+            { "name": "variable.language.crystal", "match": "@(?:type|def|caller|top_level)\\b" },
+            { "include": "#brace" },
+            { "include": "$self" }
+          ]
+        },
+        {
+          "name": "meta.macro.control.crystal",
+          "begin": "\\{%",
+          "end": "%\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.macro.control.begin.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.section.macro.control.end.crystal" } },
+          "patterns": [
+            { "name": "variable.language.crystal", "match": "@(?:type|def|caller|top_level)\\b" },
+            {
+              "match": "\\b(for)\\s+([a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\s*,\\s*[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*)*)\\s+(in)\\b",
+              "captures": {
+                "1": { "name": "keyword.control.crystal" },
+                "2": {
+                  "patterns": [
+                    {
+                      "name": "variable.parameter.crystal",
+                      "match": "[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+                    },
+                    { "name": "punctuation.separator.crystal", "match": "," },
+                    { "name": "keyword.operator.crystal", "match": "\\*" },
+                    { "name": "punctuation.section.group.crystal", "match": "[()]" }
+                  ]
+                },
+                "3": { "name": "keyword.control.crystal" }
+              }
+            },
+            { "name": "keyword.control.crystal", "match": "\\b(?:verbatim|for)\\b(?![?!:])" },
+            { "include": "#brace" },
+            { "include": "$self" }
+          ]
+        },
+        { "name": "constant.character.escape.crystal", "match": "\\\\(?=[ \\t]*$)|(?<=\\}\\}|%\\})\\\\(?=\\s)" }
       ]
     },
-    {
-      "name": "constant.other.symbol.quoted.crystal",
-      "begin": "(?<!:):\"",
-      "end": "\"",
-      "patterns": [{ "include": "#quoted" }]
+    "annotations": {
+      "patterns": [
+        {
+          "name": "meta.annotation.crystal",
+          "begin": "(@\\[)\\s*((?:::)?[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:::[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*)*)?",
+          "end": "\\]",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.annotation.crystal" },
+            "2": { "name": "entity.name.type.annotation.crystal" }
+          },
+          "endCaptures": { "0": { "name": "punctuation.section.annotation.end.crystal" } },
+          "patterns": [{ "include": "#bracket" }, { "include": "$self" }]
+        }
+      ]
     },
-    { "name": "string.quoted.double.crystal", "begin": "\"", "end": "\"", "patterns": [{ "include": "#quoted" }] },
-    { "name": "string.interpolated.command.crystal", "begin": "`", "end": "`", "patterns": [{ "include": "#quoted" }] },
-    { "name": "string.quoted.single.crystal", "begin": "'", "end": "'|$", "patterns": [{ "include": "#escape" }] },
-    { "include": "#percent" },
-    {
-      "name": "string.regexp.crystal",
-      "begin": "(?:(?<![\\w)\\]])/(?=[^\\s/=])(?=[^\\n]*/)|(?<=[=~(:,\\[])/(?![=/]))",
-      "end": "/[imx]*",
-      "patterns": [{ "include": "#regex" }]
+    "literals": {
+      "patterns": [
+        {
+          "name": "meta.heredoc.crystal",
+          "begin": "(?<![\\w)\\]])(<<-)'([a-zA-Z0-9_\\x{A0}-\\x{10FFFF}][^'\\n\\r]*)'(.*)$",
+          "end": "^[ \\t]*(\\2)\\r?$",
+          "contentName": "string.unquoted.heredoc.raw.crystal",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.string.begin.crystal" },
+            "2": { "name": "entity.name.tag.heredoc.crystal" },
+            "3": { "patterns": [{ "include": "$self" }] }
+          },
+          "endCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } }
+        },
+        {
+          "name": "meta.heredoc.crystal",
+          "begin": "(?<![\\w)\\]])(<<-)([a-zA-Z0-9_\\x{A0}-\\x{10FFFF}]+)(.*)$",
+          "end": "^[ \\t]*(\\2)\\r?$",
+          "contentName": "string.unquoted.heredoc.crystal",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.string.begin.crystal" },
+            "2": { "name": "entity.name.tag.heredoc.crystal" },
+            "3": { "patterns": [{ "include": "$self" }] }
+          },
+          "endCaptures": { "1": { "name": "entity.name.tag.heredoc.crystal" } },
+          "patterns": [{ "include": "#quoted" }]
+        },
+        {
+          "name": "string.quoted.double.crystal",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "include": "#quoted" }],
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crystal" } }
+        },
+        {
+          "name": "string.interpolated.command.crystal",
+          "begin": "(?<!\\bdef[ \\t])`",
+          "end": "`",
+          "patterns": [{ "include": "#quoted" }],
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crystal" } }
+        },
+        {
+          "name": "string.quoted.single.crystal",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.crystal",
+              "match": "\\\\(?:u(?:\\{[[:xdigit:]]{1,6}\\}|[[:xdigit:]]{4})|[0\\\\'abefnrtv])"
+            },
+            { "name": "invalid.illegal.escape.crystal", "match": "\\\\." }
+          ],
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.crystal" } }
+        },
+        { "include": "#percent" },
+        {
+          "name": "string.regexp.crystal",
+          "begin": "(?:(?<=^|[=~(:,\\[{!&|;?]|\\breturn|\\bwhen|\\bif|\\bunless)[ \\t]*\\K/|(?<![\\w.)\\]}])/(?=[^\\s/=])(?=[^\\n]*/))",
+          "end": "(/)([imx]*)",
+          "patterns": [{ "include": "#regex" }],
+          "beginCaptures": { "0": { "name": "punctuation.definition.regexp.begin.crystal" } },
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.regexp.end.crystal" },
+            "2": { "name": "storage.modifier.regexp.crystal" }
+          }
+        },
+        {
+          "name": "constant.numeric.crystal",
+          "match": "\\b(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:[iu](?:128|64|32|16|8))?\\b(?!\\.[0-9])"
+        },
+        {
+          "name": "constant.numeric.crystal",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?(?:f(?:32|64))?\\b"
+        }
+      ]
     },
-    {
-      "match": "(?<![\\w.:])(class|struct|module|enum|annotation|lib|union|alias|type)\\s+((?:::)?[[:upper:]]\\w*(?:::[[:upper:]]\\w*)*)",
-      "captures": { "1": { "name": "storage.type.crystal" }, "2": { "name": "entity.name.type.crystal" } }
+    "symbols": {
+      "patterns": [
+        {
+          "name": "constant.other.symbol.quoted.crystal",
+          "begin": "(?<![\\w:]):\"",
+          "end": "\"",
+          "patterns": [{ "include": "#escape" }]
+        },
+        {
+          "name": "constant.other.symbol.crystal",
+          "match": "(?<![\\w:]):(?:[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\?|[!=](?!=))?|(?:\\[\\][?=]?|<=>|===|==|[!=]~|!=|[<>]=|<<|>>|//|&?\\*\\*|&[-+*]|[-+*/%<>~!|&^]))"
+        }
+      ]
     },
-    {
-      "match": "(?<![\\w.:])(def|macro|fun)\\s+(?:(self|[[:upper:]]\\w*(?:::\\w+)*)\\.)?([[:alpha:]_]\\w*[?!=]?|\\[\\][?=]?|[-+*/%<=>~!|&^]+)",
-      "captures": {
-        "1": { "name": "storage.type.function.crystal" },
-        "2": { "name": "variable.language.crystal" },
-        "3": { "name": "entity.name.function.crystal" }
+    "bindings": {
+      "patterns": [
+        {
+          "match": "(?:(?<=\\bdo)|(?<=\\{))[ \\t]*(\\|)([ \\tA-Za-z_,*()0-9\\x{A0}-\\x{10ffff}]+)(\\|)",
+          "captures": {
+            "1": { "name": "punctuation.definition.parameters.begin.crystal" },
+            "2": {
+              "patterns": [
+                {
+                  "name": "variable.parameter.crystal",
+                  "match": "[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+                },
+                { "name": "punctuation.separator.crystal", "match": "," },
+                { "name": "keyword.operator.crystal", "match": "\\*" },
+                { "name": "punctuation.section.group.crystal", "match": "[()]" }
+              ]
+            },
+            "3": { "name": "punctuation.definition.parameters.end.crystal" }
+          }
+        },
+        {
+          "match": "(?<![\\w.:])(rescue|out)\\s+([a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*)",
+          "captures": { "1": { "name": "keyword.control.crystal" }, "2": { "name": "variable.other.readwrite.crystal" } }
+        },
+        {
+          "match": "(?<![\\w.:])([a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\?|!(?!=))?)(:)(?!:)",
+          "captures": {
+            "1": { "name": "variable.parameter.crystal" },
+            "2": { "name": "punctuation.separator.key-value.crystal" }
+          }
+        },
+        {
+          "name": "variable.other.readwrite.crystal",
+          "match": "(?:^|(?<=[(,;{]))[ \\t]*\\K[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?=[ \\t]+:(?!:))"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<![\\w.:@%$])(class|struct|module|enum|annotation|lib|union|alias|type)\\s+((?:::)?[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:::[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*)*)(\\([^()\\n]*\\))?(?:[ \\t]*(<)[ \\t]*((?:::)?[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:::[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*)*))?",
+          "captures": {
+            "1": { "name": "storage.type.crystal" },
+            "2": { "name": "entity.name.type.crystal" },
+            "3": {
+              "patterns": [{ "name": "entity.name.type.parameter.crystal", "match": "[[:upper:]]\\w*" }, { "include": "$self" }]
+            },
+            "4": { "name": "keyword.operator.crystal" },
+            "5": { "name": "entity.other.inherited-class.crystal" }
+          }
+        },
+        {
+          "match": "(?<![\\w.:@%$])(forall)\\s+([[:upper:]]\\w*(?:\\s*,\\s*[[:upper:]]\\w*)*)",
+          "captures": {
+            "1": { "name": "keyword.control.crystal" },
+            "2": {
+              "patterns": [{ "name": "entity.name.type.parameter.crystal", "match": "[[:upper:]]\\w*" }, { "include": "$self" }]
+            }
+          }
+        },
+        {
+          "name": "meta.function.definition.crystal",
+          "begin": "(?<![\\w.:@%$])(def|macro)\\s+(?:(?:(self)|((?:::)?[[:upper:]]\\w*(?:::[[:upper:]]\\w*)*))(\\.))?([a-z_\\x{a0}-\\x{10ffff}][\\w\\x{a0}-\\x{10ffff}]*[?!=]?|\\[\\][?=]?|<=>|===|==|[!=]~|!=|[<>]=|<<|>>|//|&?\\*\\*|&[-+*]|[-+*/%<>~!|&^\\x60])",
+          "beginCaptures": {
+            "1": { "name": "storage.type.function.crystal" },
+            "2": { "name": "variable.language.crystal" },
+            "3": { "name": "support.type.crystal" },
+            "4": { "name": "punctuation.accessor.crystal" },
+            "5": { "name": "entity.name.function.crystal" }
+          },
+          "end": "(?![ \\t]*\\()",
+          "patterns": [{ "include": "#def-params" }]
+        },
+        {
+          "name": "meta.function.definition.crystal",
+          "begin": "(?<![\\w.:@%$])(fun)\\s+([a-z_\\x{a0}-\\x{10ffff}][\\w\\x{a0}-\\x{10ffff}]*[?!]?|(?:::)?[[:upper:]]\\w*(?:::[[:upper:]]\\w*)*)(?:[ \\t]*(=)[ \\t]*(?:((?:::)?[[:alpha:]_]\\w*(?:::[[:upper:]]\\w*)*)|(\"(?:\\\\.|[^\"\\\\])*\")))?",
+          "beginCaptures": {
+            "1": { "name": "storage.type.function.crystal" },
+            "2": { "name": "entity.name.function.crystal" },
+            "3": { "name": "keyword.operator.crystal" },
+            "4": { "name": "entity.name.function.external.crystal" },
+            "5": { "patterns": [{ "include": "$self" }] }
+          },
+          "end": "(?=[^\\s(])|(?<=\\))",
+          "patterns": [{ "include": "#def-params" }]
+        },
+        {
+          "name": "meta.function.proc.crystal",
+          "begin": "->(?=[ \\t]*\\()",
+          "beginCaptures": { "0": { "name": "keyword.operator.crystal" } },
+          "end": "(?![ \\t]*\\()",
+          "patterns": [{ "include": "#def-params" }]
+        }
+      ],
+      "repository": {
+        "def-params": {
+          "name": "meta.parameters.crystal",
+          "begin": "\\(",
+          "end": "\\)|(?=^\\s*(?:def|macro|fun|class|module|struct|lib|end)\\b(?![?!:=]))",
+          "beginCaptures": { "0": { "name": "punctuation.section.group.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.section.group.crystal" } },
+          "patterns": [
+            {
+              "match": "(?:^|(?<=[(,\\]]))[ \\t]*(?:(\\*\\*?|&)[ \\t]*)?(?:([a-z_\\x{a0}-\\x{10ffff}][\\w\\x{a0}-\\x{10ffff}]*)[ \\t]+)?((?:@@?|%)?[a-z_\\x{a0}-\\x{10ffff}][\\w\\x{a0}-\\x{10ffff}]*[?!]?|[[:upper:]]\\w*(?=\\s*:(?!:)))",
+              "captures": {
+                "1": { "name": "keyword.operator.crystal" },
+                "2": { "name": "variable.parameter.crystal" },
+                "3": { "name": "variable.parameter.crystal" }
+              }
+            },
+            { "include": "#param-group" },
+            { "include": "#brace" },
+            { "include": "#bracket" },
+            { "include": "$self" }
+          ]
+        },
+        "param-group": {
+          "begin": "\\(",
+          "end": "\\)|(?=^\\s*(?:def|macro|fun|class|module|struct|lib|end)\\b(?![?!:=]))",
+          "beginCaptures": { "0": { "name": "punctuation.section.group.crystal" } },
+          "endCaptures": { "0": { "name": "punctuation.section.group.crystal" } },
+          "patterns": [{ "include": "#param-group" }, { "include": "#brace" }, { "include": "#bracket" }, { "include": "$self" }]
+        }
       }
     },
-    {
-      "match": "(\\.{1}|&\\.)([[:alpha:]_]\\w*[!?]?)",
-      "captures": { "1": { "name": "punctuation.accessor.crystal" }, "2": { "name": "entity.name.function.call.crystal" } }
+    "calls": {
+      "patterns": [
+        {
+          "match": "(&?\\.(?!\\.))[ \\t]*(?:([a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\?|!(?!=))?|(?:\\[\\][?=]?|<=>|===|==|[!=]~|!=|[<>]=|<<|>>|//|&?\\*\\*|&[-+*]|[-+*/%<>~!|&^]))|(@[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*))?",
+          "captures": {
+            "1": { "name": "punctuation.accessor.crystal" },
+            "2": {
+              "name": "entity.name.function.call.crystal",
+              "patterns": [{ "name": "support.function.crystal", "match": "\\b(?:as\\??|is_a\\?|responds_to\\?|nil\\?)$" }]
+            },
+            "3": { "name": "variable.other.instance.crystal" }
+          }
+        },
+        {
+          "match": "(::)(?![\\p{Lu}\\p{Lt}])([a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\?|!(?!=))?)",
+          "captures": {
+            "1": { "name": "punctuation.separator.namespace.crystal" },
+            "2": { "name": "entity.name.function.call.crystal" }
+          }
+        },
+        {
+          "match": "(->)(?!self\\b)([a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\?|!(?!=))?)(?![.\\w])",
+          "captures": { "1": { "name": "keyword.operator.crystal" }, "2": { "name": "entity.name.function.call.crystal" } }
+        },
+        { "name": "punctuation.separator.namespace.crystal", "match": "::" }
+      ]
     },
-    {
-      "name": "variable.language.crystal",
-      "match": "@(?:type|def|caller|top_level)\\b|\\b(?:self|super|previous_def|__FILE__|__DIR__|__LINE__|__END_LINE__)\\b"
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.language.crystal",
+          "match": "\\b(?:self|super|previous_def|__FILE__|__DIR__|__LINE__|__END_LINE__)\\b(?![?!])"
+        },
+        {
+          "name": "variable.other.class.crystal",
+          "match": "@@[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+        },
+        {
+          "name": "variable.other.instance.crystal",
+          "match": "@[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+        },
+        {
+          "name": "variable.other.global.crystal",
+          "match": "\\$(?:[0-9]+\\??|[~?]|[a-zA-Z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*)"
+        },
+        { "name": "variable.other.macro.crystal", "match": "(?<![\\w)\\]}])%[a-zA-Z_0-9\\x{A0}-\\x{10ffff}]+" }
+      ]
     },
-    { "name": "variable.other.class.crystal", "match": "@@\\w+" },
-    { "name": "variable.other.instance.crystal", "match": "@\\w+" },
-    { "name": "variable.other.global.crystal", "match": "\\$(?:\\w+|[~?&'])" },
-    { "name": "variable.other.macro.crystal", "match": "%\\w+" },
-    { "name": "constant.other.symbol.crystal", "match": "(?<![\\w:]):(?:[[:alpha:]_]\\w*[!?=]?|\\[\\][?=]?|[-+*/%<=>~!|&^]+)" },
-    {
-      "name": "constant.numeric.crystal",
-      "match": "\\b(?:0[xX][\\da-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d[\\d_]*)?(?:[eE][+-]?[\\d_]+)?)(?:_?(?:[iu](?:8|16|32|64|128)|f(?:32|64)))?\\b"
+    "keywords": {
+      "patterns": [
+        { "name": "constant.language.crystal", "match": "\\b(?:true|false|nil)\\b(?![?!])" },
+        { "name": "keyword.control.import.crystal", "match": "\\b(?:require|include|extend)\\b(?![?!])" },
+        { "name": "storage.modifier.crystal", "match": "\\b(?:abstract|private|protected)\\b(?![?!])" },
+        {
+          "name": "keyword.control.crystal",
+          "match": "\\b(?:annotation|alias|begin|break|case|class|def|do|else|elsif|end|ensure|enum|forall|fun|if|in|lib|macro|module|next|of|out|rescue|return|select|struct|then|type|union|unless|until|when|while|with|yield)\\b(?![?!])"
+        },
+        {
+          "name": "support.function.crystal",
+          "match": "\\b(?:(?:is_a|as|responds_to|nil|flag|has_attribute)\\?|(?:class_)?(?:getter|setter|property)\\b[!?]?|pp?!|(?:as|asm|typeof|sizeof|instance_sizeof|alignof|instance_alignof|offsetof|pointerof|uninitialized|raise|puts|print|p|pp|spawn|loop|record|delegate|forward_missing_to|def_hash|def_equals(?:_and_hash)?|def_clone|abort|exit|debugger)\\b(?![?!]))"
+        }
+      ]
     },
-    { "name": "constant.language.crystal", "match": "\\b(?:true|false|nil)\\b(?![?!])" },
-    { "name": "keyword.control.import.crystal", "match": "\\b(?:require|include|extend)\\b" },
-    { "name": "storage.modifier.crystal", "match": "\\b(?:abstract|private|protected)\\b" },
-    {
-      "name": "keyword.control.crystal",
-      "match": "\\b(?:annotation|alias|begin|break|case|class|def|do|else|elsif|end|ensure|enum|for|forall|fun|if|in|lib|macro|module|next|of|out|rescue|return|select|struct|type|union|unless|until|verbatim|when|while|with|yield)\\b(?![?!])"
+    "identifiers": {
+      "patterns": [
+        { "name": "constant.other.crystal", "match": "\\b(?:[A-Z][A-Z0-9_]+|[A-Z](?=\\s*=(?!=)))\\b(?!::|\\.)" },
+        { "name": "support.type.crystal", "match": "[\\p{Lu}\\p{Lt}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*" },
+        {
+          "name": "entity.name.function.call.crystal",
+          "match": "[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*(?:\\?|!(?!=)|(?=\\())"
+        },
+        {
+          "name": "variable.other.readwrite.crystal",
+          "match": "[a-z_\\x{A0}-\\x{10FFFF}][a-zA-Z_0-9\\x{A0}-\\x{10FFFF}]*"
+        }
+      ]
     },
-    {
-      "name": "support.function.crystal",
-      "match": "\\b(?:is_a\\?|as\\?|responds_to\\?|nil\\?|flag\\?|has_attribute\\?|(?:as|typeof|sizeof|instance_sizeof|offsetof|pointerof|uninitialized|raise|puts|print|p|pp|spawn|loop|getter|setter|property|abort|exit|debugger)\\b)"
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.crystal",
+          "match": "(?:\\.\\.\\.?|->|=>|<=>|===|[!=]~|&\\*\\*|&[-+*]=?|(?:\\*\\*|//|&&|\\|\\||<<|>>|[<>!=&|^*/%+-])=?|[~?:])"
+        },
+        { "name": "punctuation.separator.crystal", "match": "[,;]" },
+        { "name": "punctuation.section.group.crystal", "match": "[\\[\\]{}()]" }
+      ]
     },
-    { "name": "variable.parameter.crystal", "match": "\\b[[:lower:]_]\\w*(?=\\s*:(?!:))" },
-    { "name": "constant.other.crystal", "match": "\\b(?:[A-Z][A-Z0-9_]+|[A-Z](?=\\s*=(?!=)))\\b" },
-    { "name": "support.type.crystal", "match": "\\b[[:upper:]]\\w*" },
-    { "name": "entity.name.function.call.crystal", "match": "\\b[[:alpha:]_]\\w*(?:[?!]|(?=\\())" },
-    { "name": "variable.other.readwrite.crystal", "match": "\\b[[:alpha:]_]\\w*" },
-    { "name": "punctuation.separator.namespace.crystal", "match": "::" },
-    { "name": "keyword.operator.crystal", "match": "(?:\\.\\.\\.?|->|=>|//|&&|\\|\\||<<|>>|[<>!=~&|^*/%+-]=?|[?:])" },
-    { "name": "punctuation.separator.crystal", "match": "[,;]" },
-    { "name": "punctuation.section.group.crystal", "match": "[\\[\\]{}()]" }
-  ],
-  "repository": {
     "escape": {
-      "name": "constant.character.escape.crystal",
-      "match": "\\\\(?:u\\{[\\da-fA-F ]+\\}|u[\\da-fA-F]{4}|x[\\da-fA-F]{1,2}|[0-7]{1,3}|.)"
+      "patterns": [
+        {
+          "name": "constant.character.escape.crystal",
+          "match": "\\\\(?:u(?:\\{[[:xdigit:]]{1,6}(?: [[:xdigit:]]{1,6})*\\}|[[:xdigit:]]{4})|x[[:xdigit:]]{2}|[0-7]{1,3}|[^ux\\n]|$)"
+        },
+        { "name": "invalid.illegal.escape.crystal", "match": "\\\\[ux]" }
+      ]
     },
     "interpolation": {
       "name": "meta.interpolation.crystal",
       "begin": "#\\{",
       "end": "\\}",
-      "patterns": [
-        { "include": "#brace" },
-        { "include": "$self" }
-      ],
+      "patterns": [{ "include": "#brace" }, { "include": "$self" }],
       "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.crystal" } },
-      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.crystal" } }
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.crystal" } },
+      "contentName": "meta.embedded.inline.crystal"
     },
-    "brace": {
-      "begin": "\\{(?![%{])",
-      "end": "\\}",
-      "patterns": [
-        { "include": "#brace" },
-        { "include": "$self" }
-      ]
-    },
-    "bracket": {
-      "begin": "\\[",
-      "end": "\\]",
-      "patterns": [
-        { "include": "#bracket" },
-        { "include": "$self" }
-      ]
-    },
-    "quoted": {
-      "patterns": [
-        { "include": "#escape" },
-        { "include": "#interpolation" }
-      ]
-    },
+    "brace": { "begin": "\\{(?![%{])", "end": "\\}", "patterns": [{ "include": "#brace" }, { "include": "$self" }] },
+    "bracket": { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#bracket" }, { "include": "$self" }] },
+    "quoted": { "patterns": [{ "include": "#escape" }, { "include": "#interpolation" }] },
     "regex": {
       "patterns": [
-        { "include": "#quoted" },
+        { "include": "#interpolation" },
+        { "include": "#regex-escape" },
         {
           "name": "constant.other.character-class.regexp.crystal",
-          "begin": "\\[",
+          "begin": "\\[(?=(?:[^\\]\\\\\\n]|\\\\.)*\\])",
           "end": "\\]",
-          "patterns": [{ "include": "#escape" }]
+          "patterns": [
+            { "include": "#regex-escape" },
+            { "include": "#interpolation" },
+            { "name": "support.constant.character-class.regexp.crystal", "match": "\\[:\\^?[a-z]+:\\]" }
+          ]
+        },
+        { "name": "keyword.control.anchor.regexp.crystal", "match": "[\\^$]" },
+        { "name": "keyword.operator.alternation.regexp.crystal", "match": "\\|" },
+        { "name": "keyword.operator.quantifier.regexp.crystal", "match": "(?:[?*+]|\\{\\d+(?:,\\d*)?\\})[?+]?" },
+        {
+          "name": "punctuation.section.group.regexp.crystal",
+          "match": "\\((?:\\?(?:[:=!>]|<[=!]|<[[:word:]]+>|[imx-]+:?))?|\\)"
         }
       ]
     },
@@ -162,217 +449,238 @@
       "patterns": [
         {
           "name": "string.quoted.other.crystal",
-          "begin": "%[QWx]?\\(",
+          "begin": "(?<![\\w)\\]])%Q?\\(",
+          "end": "\\)",
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-paren" }]
+        },
+        {
+          "name": "string.interpolated.command.crystal",
+          "begin": "(?<![\\w)\\]])%x\\(",
+          "end": "\\)",
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-paren" }]
+        },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%q\\(",
+          "end": "\\)",
+          "patterns": [{ "include": "#raw-paren" }]
+        },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%[wi]\\(",
           "end": "\\)",
           "patterns": [
-            { "include": "#quoted" },
-            { "include": "#quoted-paren" }
-          ]
-        },
-        {
-          "name": "string.quoted.other.raw.crystal",
-          "begin": "%[qwi]\\(",
-          "end": "\\)",
-          "patterns": [
-            { "include": "#escape" },
-            { "include": "#escape-paren" }
-          ]
+            { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\))" },
+            { "include": "#array-paren" }
+          ],
+          "contentName": "meta.array.crystal"
         },
         {
           "name": "string.regexp.crystal",
-          "begin": "%r\\(",
-          "end": "\\)[imx]*",
-          "patterns": [
-            { "include": "#regex" },
-            { "include": "#regex-paren" }
-          ]
+          "begin": "(?<![\\w)\\]])%r\\(",
+          "end": "(\\))([imx]*)",
+          "patterns": [{ "include": "#regex-paren" }, { "include": "#regex" }],
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.regexp.end.crystal" },
+            "2": { "name": "storage.modifier.regexp.crystal" }
+          },
+          "beginCaptures": { "0": { "name": "punctuation.definition.regexp.begin.crystal" } }
         },
         {
           "name": "string.quoted.other.crystal",
-          "begin": "%[QWx]?\\[",
+          "begin": "(?<![\\w)\\]])%Q?\\[",
+          "end": "\\]",
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-square" }]
+        },
+        {
+          "name": "string.interpolated.command.crystal",
+          "begin": "(?<![\\w)\\]])%x\\[",
+          "end": "\\]",
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-square" }]
+        },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%q\\[",
+          "end": "\\]",
+          "patterns": [{ "include": "#raw-square" }]
+        },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%[wi]\\[",
           "end": "\\]",
           "patterns": [
-            { "include": "#quoted" },
-            { "include": "#quoted-square" }
-          ]
-        },
-        {
-          "name": "string.quoted.other.raw.crystal",
-          "begin": "%[qwi]\\[",
-          "end": "\\]",
-          "patterns": [
-            { "include": "#escape" },
-            { "include": "#escape-square" }
-          ]
+            { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\])" },
+            { "include": "#array-square" }
+          ],
+          "contentName": "meta.array.crystal"
         },
         {
           "name": "string.regexp.crystal",
-          "begin": "%r\\[",
-          "end": "\\][imx]*",
-          "patterns": [
-            { "include": "#regex" },
-            { "include": "#regex-square" }
-          ]
+          "begin": "(?<![\\w)\\]])%r\\[",
+          "end": "(\\])([imx]*)",
+          "patterns": [{ "include": "#regex" }, { "include": "#regex-square" }],
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.regexp.end.crystal" },
+            "2": { "name": "storage.modifier.regexp.crystal" }
+          },
+          "beginCaptures": { "0": { "name": "punctuation.definition.regexp.begin.crystal" } }
         },
         {
           "name": "string.quoted.other.crystal",
-          "begin": "%[QWx]?\\{",
+          "begin": "(?<![\\w)\\]])%Q?\\{",
           "end": "\\}",
-          "patterns": [
-            { "include": "#quoted" },
-            { "include": "#quoted-brace" }
-          ]
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-brace" }]
+        },
+        {
+          "name": "string.interpolated.command.crystal",
+          "begin": "(?<![\\w)\\]])%x\\{",
+          "end": "\\}",
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-brace" }]
         },
         {
           "name": "string.quoted.other.raw.crystal",
-          "begin": "%[qwi]\\{",
+          "begin": "(?<![\\w)\\]])%q\\{",
+          "end": "\\}",
+          "patterns": [{ "include": "#raw-brace" }]
+        },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%[wi]\\{",
           "end": "\\}",
           "patterns": [
-            { "include": "#escape" },
-            { "include": "#escape-brace" }
-          ]
+            { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\})" },
+            { "include": "#array-brace" }
+          ],
+          "contentName": "meta.array.crystal"
         },
         {
           "name": "string.regexp.crystal",
-          "begin": "%r\\{",
-          "end": "\\}[imx]*",
-          "patterns": [
-            { "include": "#regex" },
-            { "include": "#regex-brace" }
-          ]
+          "begin": "(?<![\\w)\\]])%r\\{",
+          "end": "(\\})([imx]*)",
+          "patterns": [{ "include": "#regex" }, { "include": "#regex-brace" }],
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.regexp.end.crystal" },
+            "2": { "name": "storage.modifier.regexp.crystal" }
+          },
+          "beginCaptures": { "0": { "name": "punctuation.definition.regexp.begin.crystal" } }
         },
         {
           "name": "string.quoted.other.crystal",
-          "begin": "%[QWx]?<",
+          "begin": "(?<![\\w)\\]])%Q?<",
           "end": ">",
-          "patterns": [
-            { "include": "#quoted" },
-            { "include": "#quoted-angle" }
-          ]
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-angle" }]
+        },
+        {
+          "name": "string.interpolated.command.crystal",
+          "begin": "(?<![\\w)\\]])%x<",
+          "end": ">",
+          "patterns": [{ "include": "#quoted" }, { "include": "#quoted-angle" }]
         },
         {
           "name": "string.quoted.other.raw.crystal",
-          "begin": "%[qwi]<",
+          "begin": "(?<![\\w)\\]])%q<",
+          "end": ">",
+          "patterns": [{ "include": "#raw-angle" }]
+        },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%[wi]<",
           "end": ">",
           "patterns": [
-            { "include": "#escape" },
-            { "include": "#escape-angle" }
-          ]
+            { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|>)" },
+            { "include": "#array-angle" }
+          ],
+          "contentName": "meta.array.crystal"
         },
         {
           "name": "string.regexp.crystal",
-          "begin": "%r<",
-          "end": ">[imx]*",
-          "patterns": [
-            { "include": "#regex" },
-            { "include": "#regex-angle" }
-          ]
+          "begin": "(?<![\\w)\\]])%r<",
+          "end": "(>)([imx]*)",
+          "patterns": [{ "include": "#regex" }, { "include": "#regex-angle" }],
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.regexp.end.crystal" },
+            "2": { "name": "storage.modifier.regexp.crystal" }
+          },
+          "beginCaptures": { "0": { "name": "punctuation.definition.regexp.begin.crystal" } }
         },
-        { "name": "string.quoted.other.crystal", "begin": "%[QWx]?\\|", "end": "\\|", "patterns": [{ "include": "#quoted" }] },
         {
-          "name": "string.quoted.other.raw.crystal",
-          "begin": "%[qwi]\\|",
+          "name": "string.quoted.other.crystal",
+          "begin": "(?<![\\w)\\]])%Q?\\|",
           "end": "\\|",
-          "patterns": [{ "include": "#escape" }]
+          "patterns": [{ "include": "#quoted" }]
         },
-        { "name": "string.regexp.crystal", "begin": "%r\\|", "end": "\\|[imx]*", "patterns": [{ "include": "#regex" }] }
+        {
+          "name": "string.interpolated.command.crystal",
+          "begin": "(?<![\\w)\\]])%x\\|",
+          "end": "\\|",
+          "patterns": [{ "include": "#quoted" }]
+        },
+        { "name": "string.quoted.other.raw.crystal", "begin": "(?<![\\w)\\]])%q\\|", "end": "\\|" },
+        {
+          "name": "string.quoted.other.raw.crystal",
+          "begin": "(?<![\\w)\\]])%[wi]\\|",
+          "end": "\\|",
+          "patterns": [{ "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\|)" }],
+          "contentName": "meta.array.crystal"
+        },
+        {
+          "name": "string.regexp.crystal",
+          "begin": "(?<![\\w)\\]])%r\\|",
+          "end": "(\\|)([imx]*)",
+          "patterns": [{ "include": "#regex" }],
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.regexp.end.crystal" },
+            "2": { "name": "storage.modifier.regexp.crystal" }
+          },
+          "beginCaptures": { "0": { "name": "punctuation.definition.regexp.begin.crystal" } }
+        }
       ]
     },
-    "quoted-paren": {
+    "regex-escape": { "name": "constant.character.escape.crystal", "match": "\\\\(?:[pP]\\{[^}\\n]+\\}|[gk]<[[:word:]]+>|.)" },
+    "quoted-paren": { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#quoted" }, { "include": "#quoted-paren" }] },
+    "raw-paren": { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#raw-paren" }] },
+    "array-paren": {
       "begin": "\\(",
       "end": "\\)",
       "patterns": [
-        { "include": "#quoted" },
-        { "include": "#quoted-paren" }
+        { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\))" },
+        { "include": "#array-paren" }
       ]
     },
-    "escape-paren": {
-      "begin": "\\(",
-      "end": "\\)",
-      "patterns": [
-        { "include": "#escape" },
-        { "include": "#escape-paren" }
-      ]
-    },
-    "regex-paren": {
-      "begin": "\\(",
-      "end": "\\)",
-      "patterns": [
-        { "include": "#regex" },
-        { "include": "#regex-paren" }
-      ]
-    },
-    "quoted-square": {
+    "regex-paren": { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#regex-paren" }, { "include": "#regex" }] },
+    "quoted-square": { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#quoted" }, { "include": "#quoted-square" }] },
+    "raw-square": { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#raw-square" }] },
+    "array-square": {
       "begin": "\\[",
       "end": "\\]",
       "patterns": [
-        { "include": "#quoted" },
-        { "include": "#quoted-square" }
+        { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\])" },
+        { "include": "#array-square" }
       ]
     },
-    "escape-square": {
-      "begin": "\\[",
-      "end": "\\]",
-      "patterns": [
-        { "include": "#escape" },
-        { "include": "#escape-square" }
-      ]
-    },
-    "regex-square": {
-      "begin": "\\[",
-      "end": "\\]",
-      "patterns": [
-        { "include": "#regex" },
-        { "include": "#regex-square" }
-      ]
-    },
-    "quoted-brace": {
+    "regex-square": { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#regex" }, { "include": "#regex-square" }] },
+    "quoted-brace": { "begin": "\\{", "end": "\\}", "patterns": [{ "include": "#quoted" }, { "include": "#quoted-brace" }] },
+    "raw-brace": { "begin": "\\{", "end": "\\}", "patterns": [{ "include": "#raw-brace" }] },
+    "array-brace": {
       "begin": "\\{",
       "end": "\\}",
       "patterns": [
-        { "include": "#quoted" },
-        { "include": "#quoted-brace" }
+        { "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|\\})" },
+        { "include": "#array-brace" }
       ]
     },
-    "escape-brace": {
-      "begin": "\\{",
-      "end": "\\}",
-      "patterns": [
-        { "include": "#escape" },
-        { "include": "#escape-brace" }
-      ]
-    },
-    "regex-brace": {
-      "begin": "\\{",
-      "end": "\\}",
-      "patterns": [
-        { "include": "#regex" },
-        { "include": "#regex-brace" }
-      ]
-    },
-    "quoted-angle": {
+    "regex-brace": { "begin": "\\{", "end": "\\}", "patterns": [{ "include": "#regex" }, { "include": "#regex-brace" }] },
+    "quoted-angle": { "begin": "<", "end": ">", "patterns": [{ "include": "#quoted" }, { "include": "#quoted-angle" }] },
+    "raw-angle": { "begin": "<", "end": ">", "patterns": [{ "include": "#raw-angle" }] },
+    "array-angle": {
       "begin": "<",
       "end": ">",
-      "patterns": [
-        { "include": "#quoted" },
-        { "include": "#quoted-angle" }
-      ]
+      "patterns": [{ "name": "constant.character.escape.crystal", "match": "\\\\(?:[\\\\\\s]|>)" }, { "include": "#array-angle" }]
     },
-    "escape-angle": {
-      "begin": "<",
-      "end": ">",
-      "patterns": [
-        { "include": "#escape" },
-        { "include": "#escape-angle" }
-      ]
-    },
-    "regex-angle": {
-      "begin": "<",
-      "end": ">",
-      "patterns": [
-        { "include": "#regex" },
-        { "include": "#regex-angle" }
-      ]
-    }
+    "regex-angle": { "begin": "<", "end": ">", "patterns": [{ "include": "#regex" }, { "include": "#regex-angle" }] }
+  },
+  "injections": {
+    "L:meta.macro.definition.crystal string.quoted.double.crystal - (meta.macro.expression.crystal | meta.macro.control.crystal)": { "patterns": [{ "include": "#macros" }] },
+    "L:meta.macro.expression.crystal - (string | comment), L:meta.macro.control.crystal - (string | comment)": { "patterns": [{ "name": "variable.language.crystal", "match": "@(?:type|def|caller|top_level)\\b" }] }
   }
 }

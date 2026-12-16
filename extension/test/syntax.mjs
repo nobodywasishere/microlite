@@ -153,3 +153,290 @@ test("Markdown highlights cr and crystal fences without claiming other languages
   check(7, "goodbye", "meta.embedded.block.crystal", false);
   check(12, "plain", "meta.embedded.block.crystal", false);
 });
+
+
+test("Crystal type declarations bind generic parameters and distinguish superclass names", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "abstract class ::Pkg::Box(Element, *Rest) < ::Base(Element)",
+    "module Foo(T)", "struct Point", "enum Flags : UInt8", "annotation Marker",
+    "alias Maybe = String?", "lib LibC", "union Value", "type Handle = Void*"
+  ]);
+  for (const [i, name] of ["Box", "Foo", "Point", "Flags", "Marker", "Maybe", "LibC", "Value", "Handle"].entries()) {
+    check(i, name, "entity.name.type.crystal");
+  }
+  check(0, "Element", "entity.name.type.parameter.crystal");
+  check(0, "Rest", "entity.name.type.parameter.crystal");
+  check(0, "Base", "entity.other.inherited-class.crystal");
+  check(5, "String", "entity.name.type.crystal", false);
+});
+
+test("Crystal signatures separate bindings from nested expressions and method bodies", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "private def ::App::Box.value=(",
+    "  @[Mark] from @source : T, @@options, *args,",
+    '  plain = load(first, "more", {left, right}), **kwargs, &block : T -> U',
+    ") : U forall T, U", "  use(plain, args)", "end",
+    "macro generate(%temp, flag?, &)", "abstract def self.present?(item : String)",
+    "def broken(x = call(", "def recovered", "  work(name)", "end",
+    "callback = ->(left : T, right : U) { add(left, right) }"
+  ]);
+  check(0, "Box", "support.type.crystal");
+  check(0, "=", "entity.name.function.crystal");
+  for (const arg of ["from", "@source", "@@options", "args"]) check(1, arg, "variable.parameter.crystal");
+  for (const arg of ["plain", "kwargs", "block"]) check(2, arg, "variable.parameter.crystal");
+  for (const word of ["load", "first", "right"]) check(2, word, "variable.parameter.crystal", false);
+  check(2, "more", "string.quoted.double.crystal");
+  check(3, "T", "entity.name.type.parameter.crystal");
+  check(4, "args", "variable.parameter.crystal", false);
+  check(6, "%temp", "variable.parameter.crystal");
+  check(6, "?", "variable.parameter.crystal");
+  check(7, "self", "variable.language.crystal");
+  check(7, "present?", "entity.name.function.crystal");
+  check(9, "recovered", "entity.name.function.crystal");
+  check(10, "name", "meta.parameters.crystal", false);
+  check(12, "left", "meta.parameters.crystal");
+  check(12, "right", "variable.parameter.crystal");
+  check(12, "add", "meta.parameters.crystal", false);
+});
+
+test("Crystal operator methods and external functions retain declaration scopes", options, async () => {
+  const operators = ["[]", "[]?", "[]=", "<=>", "===", "=~", "!~", "//", "&**", "&+", ">>", "`"];
+  const ops = await tokenize("source.crystal", operators.map(op => "def " + op + "(other)"));
+  for (const [i, op] of operators.entries()) {
+    ops(i, op.at(-1), "entity.name.function.crystal");
+    ops(i, "other", "variable.parameter.crystal");
+  }
+  const check = await tokenize("source.crystal", [
+    "fun print = printf(format : UInt8*, ...) : Int32",
+    'fun WinApi = "external-symbol"', "  (Int32, fn : (Int32, Void*) -> Void) : Void",
+    "fun main(argc : Int32, argv : UInt8**) : Int32"
+  ]);
+  check(0, "print", "entity.name.function.crystal");
+  check(0, "printf", "entity.name.function.external.crystal");
+  check(0, "format", "variable.parameter.crystal");
+  check(1, "WinApi", "entity.name.function.crystal");
+  check(1, "external", "string.quoted.double.crystal");
+  check(2, "Int32", "variable.parameter.crystal", false);
+  check(2, "fn", "variable.parameter.crystal");
+  check(3, "argv", "variable.parameter.crystal");
+});
+
+test("Crystal separates character, Unicode, continued and literal escapes", options, async () => {
+  const check = await tokenize("source.crystal", [
+    '"\\u{41 1F600} \\xA0 \\077 \\#{literal} #{ "nested #{inner}" }"',
+    "'\\u{1F600}' '\\q' '\\n'", '"\\xA \\u{oops}"', '"line\\', 'two"', 'return 1'
+  ]);
+  for (const text of ["1F600", "xA0", "077"]) check(0, text, "constant.character.escape.crystal");
+  check(0, "literal", "meta.interpolation.crystal", false);
+  check(0, "inner", "meta.interpolation.crystal");
+  check(1, "1F600", "constant.character.escape.crystal");
+  check(1, "q", "invalid.illegal.escape.crystal");
+  check(1, "\\n", "constant.character.escape.crystal");
+  check(2, "\\x", "invalid.illegal.escape.crystal");
+  check(2, "\\u", "invalid.illegal.escape.crystal");
+  check(3, "\\", "constant.character.escape.crystal");
+  check(4, "two", "string.quoted.double.crystal");
+  check(5, "return", "keyword.control.crystal");
+});
+
+test("all percent delimiters distinguish commands, raw strings, arrays and regex", options, async () => {
+  for (const [open, close] of ["()", "[]", "{}", "<>", "||"]) {
+    const nested = open === "|" ? "" : open + "nested" + close;
+    const check = await tokenize("source.crystal", [
+      "%Q" + open + nested + "#{who}" + close,
+      "%q" + open + nested + "\\n #{raw}" + close,
+      "%x" + open + "echo #{name}" + close,
+      "%w" + open + "two\\ words \\n \\" + close + " more" + close,
+      "%i" + open + "one #{literal} two" + close,
+      "%r" + open + nested + "#{path}" + close + "ix",
+      "%" + open + nested + "#{value}" + close,
+      "return true"
+    ]);
+    check(0, "who", "meta.interpolation.crystal");
+    check(1, "\\n", "constant.character.escape.crystal", false);
+    check(1, "raw", "meta.interpolation.crystal", false);
+    check(2, "echo", "string.interpolated.command.crystal");
+    check(2, "name", "meta.interpolation.crystal");
+    check(3, "\\ ", "constant.character.escape.crystal");
+    check(3, "\\n", "constant.character.escape.crystal", false);
+    check(3, "more", "meta.array.crystal");
+    check(4, "literal", "meta.interpolation.crystal", false);
+    check(5, "path", "meta.interpolation.crystal");
+    check(5, "ix", "storage.modifier.regexp.crystal");
+    check(6, "value", "meta.interpolation.crystal");
+    check(7, "return", "keyword.control.crystal");
+  }
+});
+
+test("regex modifiers, POSIX classes, interpolation and division stay separate", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "pattern = / ^[[:alpha:]#{letters}]+\\s{2,4} $ /imx",
+    "empty = //", "size // 2", "value / divisor / 2", "match /foo\\/bar/i",
+    "re = /", "  abc.*", "/x", "return 1"
+  ]);
+  check(0, "alpha", "constant.other.character-class.regexp.crystal");
+  check(0, "letters", "meta.interpolation.crystal");
+  check(0, "\\s", "constant.character.escape.crystal");
+  check(0, "2,4", "keyword.operator.quantifier.regexp.crystal");
+  check(0, "imx", "storage.modifier.regexp.crystal");
+  check(1, "//", "string.regexp.crystal");
+  check(2, "//", "string.regexp.crystal", false);
+  check(3, "divisor", "string.regexp.crystal", false);
+  check(4, "bar", "string.regexp.crystal");
+  check(6, "abc", "string.regexp.crystal");
+  check(7, "x", "storage.modifier.regexp.crystal");
+  check(8, "return", "keyword.control.crystal");
+});
+
+test("heredoc header expressions, exact terminators and quoted Unicode tags", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "query(<<-SQL, true) # here", "  #{text}", "  SQL extra", "  SQL",
+    "raw = <<-'9🪨.raw'", "  #{text} \\n", "  9🪨.raw", "return true"
+  ]);
+  check(0, "SQL", "entity.name.tag.heredoc.crystal");
+  check(0, "true", "constant.language.crystal");
+  check(0, "here", "comment.line.number-sign.crystal");
+  check(1, "text", "meta.interpolation.crystal");
+  check(2, "extra", "string.unquoted.heredoc.crystal");
+  check(3, "SQL", "entity.name.tag.heredoc.crystal");
+  check(5, "text", "string.unquoted.heredoc.raw.crystal");
+  check(5, "\\n", "constant.character.escape.crystal", false);
+  check(6, "9🪨", "entity.name.tag.heredoc.crystal");
+  check(7, "return", "keyword.control.crystal");
+});
+
+test("a backtick method, shifts and remainder expressions do not open literals", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "def `(command : String)", "  command", "end",
+    "left<<-1", "n%(x + 1)", "`echo #{name}`", "return true"
+  ]);
+  check(1, "command", "string.interpolated.command.crystal", false);
+  check(3, "1", "meta.heredoc.crystal", false);
+  check(4, "x", "string.quoted.other.crystal", false);
+  check(5, "echo", "string.interpolated.command.crystal");
+  check(5, "name", "meta.interpolation.crystal");
+  check(6, "return", "keyword.control.crystal");
+});
+
+test("operator method names, calls, symbols and assignments agree with grammar.js", options, async () => {
+  const source = readFileSync(new URL("../grammar/grammar.js", root), "utf8");
+  const grammar = await registry.loadGrammar("source.crystal");
+  const list = key => {
+    const text = source.split("const " + key + " = [")[1].split(/\n\s*\]/)[0];
+    const values = Array.from(text.matchAll(/'([^']+)'/g), item => item[1]);
+    assert.ok(values.length > 10, key);
+    return values;
+  };
+  const whole = (prefix, text, suffix, scope) => {
+    const line = prefix + text + suffix;
+    const tokens = grammar.tokenizeLine(line, null).tokens;
+    const item = tokens.find(t => t.startIndex === prefix.length);
+    assert.ok(item, line);
+    assert.equal(item.endIndex, prefix.length + text.length, line);
+    assert.ok(item.scopes.includes(scope + ".crystal"), line + " " + item.scopes);
+  };
+  for (const op of list("operator_tokens")) {
+    whole("def ", op, "(arg)", "entity.name.function");
+    whole("a.", op, "(b)", "entity.name.function.call");
+    whole("map(&.", op, ")", "entity.name.function.call");
+    whole("sym = ", ":" + op, " ", "constant.other.symbol");
+  }
+  for (const op of [...list("combined_operators"), "===", "<=>", "=~", "!~", "&**", "..", "...", "->", "=>"]) {
+    whole("a ", op, " b", "keyword.operator");
+  }
+  whole("n", "!=", "other", "keyword.operator");
+  whole("n", "%", "size", "keyword.operator");
+  whole("n", "%", "2", "keyword.operator");
+  whole("s = ", ":red", "==other", "constant.other.symbol");
+  whole("s = ", ":red", "!=other", "constant.other.symbol");
+  whole("", "$123?", ".try", "variable.other.global");
+  whole("", "0xFF_u128", " ", "constant.numeric");
+  whole("", "3.14e-7_f64", " ", "constant.numeric");
+});
+
+test("Crystal distinguishes keywords from labels, casts, block arguments and ternaries", options, async () => {
+  const check = await tokenize("source.crystal", [
+    'run(if: true, def: 1, nil: :none, class: Type, select: "which")',
+    "case item", "when .responds_to?(:name) then item.as?(String)", "in .nil? then return", "end",
+    "map { |(key, (index, value)), *rest| value + index }",
+    "each do |row, _|", "  row.enabled? ? chosen : fallback", "end",
+    "x = alignof(Int64) + instance_alignof(Foo) + offsetof(Foo, @field)",
+    'asm("nop" ::: "memory" : "volatile")', "lib_call(out buffer)",
+    "class_getter? enabled : Bool", "->method_name(Int32)", "::top_level(1)",
+    "@[JSON::Field(key: \"hello\", list: [[1]])] getter! entry : String",
+    "f = obj.   @value", "call(&.name)", "foo.", "x = :\"#{literal}\"",
+  ]);
+  for (const label of ["if", "def", "nil", "class", "select"]) check(0, label, "variable.parameter.crystal");
+  check(0, "true", "constant.language.crystal");
+  check(2, "then", "keyword.control.crystal");
+  check(2, "as?", "support.function.crystal");
+  check(3, "nil?", "entity.name.function.call.crystal");
+  for (const p of ["key", "index", "value", "rest"]) check(5, p, "variable.parameter.crystal");
+  check(6, "row", "variable.parameter.crystal");
+  check(7, "chosen", "variable.parameter.crystal", false);
+  for (const fn of ["alignof", "instance_alignof", "offsetof"]) check(9, fn, "support.function.crystal");
+  check(10, "asm", "support.function.crystal");
+  check(11, "out", "keyword.control.crystal");
+  check(12, "class_getter?", "support.function.crystal");
+  check(13, "method_name", "entity.name.function.call.crystal");
+  check(14, "top_level", "entity.name.function.call.crystal");
+  check(15, "Field", "entity.name.type.annotation.crystal");
+  check(15, "entry", "meta.annotation.crystal", false);
+  check(16, "@value", "variable.other.instance.crystal");
+  check(17, "&.", "punctuation.accessor.crystal");
+  check(18, ".", "punctuation.accessor.crystal");
+  check(19, "literal", "meta.interpolation.crystal", false);
+});
+
+test("macro evaluation, generated identifiers and location pragmas stay in their context", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "macro emit(names)",
+    "  {% for name, index in names %}\\",
+    '    "{{name.id}} = #{value}"',
+    "    {{ @type }}::{{ name.id }} = %tmp{index}",
+    "    {% if @caller %}{{ {key: @def} }}{% end %}",
+    "    \\{{ escaped }}", "  {% end %}", "end",
+    'puts "{{not_a_macro}}"', "@type = 1",
+    '#<loc:"views/show.ecr",12,7> puts value # comment',
+    "#<loc:push>", "#<loc:pop>", "class ǅemo", "  def 💎(café)", "    @@日本語 = :🧊", "  end", "end"
+  ]);
+  check(1, "name", "variable.parameter.crystal");
+  check(1, "index", "variable.parameter.crystal");
+  check(1, "\\", "constant.character.escape.crystal");
+  check(2, "name", "meta.macro.expression.crystal");
+  check(2, "value", "meta.interpolation.crystal");
+  check(3, "@type", "variable.language.crystal");
+  check(3, "%tmp", "variable.other.macro.crystal");
+  check(4, "@caller", "variable.language.crystal");
+  check(4, "@def", "variable.language.crystal");
+  check(4, "end", "meta.macro.control.crystal");
+  check(5, "escaped", "meta.macro.expression.crystal", false);
+  check(8, "not_a_macro", "meta.macro.expression.crystal", false);
+  check(9, "@type", "variable.other.instance.crystal");
+  for (const line of [10, 11, 12]) check(line, "loc:", "meta.preprocessor.location.crystal");
+  check(10, "puts", "support.function.crystal");
+  check(10, "comment", "comment.line.number-sign.crystal");
+  check(13, "ǅemo", "entity.name.type.crystal");
+  check(14, "💎", "entity.name.function.crystal");
+  check(14, "café", "variable.parameter.crystal");
+  check(15, "@@日本語", "variable.other.class.crystal");
+  check(15, ":🧊", "constant.other.symbol.crystal");
+});
+
+test("every bundled Crystal file returns to the top-level grammar scope", options, async t => {
+  const grammar = await registry.loadGrammar("source.crystal");
+  const sdk = new URL("stdlib/", root);
+  const files = readFileSync(new URL("index.txt", sdk), "utf8").split(/\r?\n/).filter(Boolean);
+  assert.ok(files.length);
+  let count = 0;
+  for (const file of files) {
+    let state = null;
+    const lines = readFileSync(new URL(file, sdk), "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      state = grammar.tokenizeLine(line, state).ruleStack;
+      count++;
+    }
+    assert.equal(state.depth, 1, file + " ends inside " + state);
+  }
+  t.diagnostic(files.length + " SDK files, " + count + " lines");
+});
