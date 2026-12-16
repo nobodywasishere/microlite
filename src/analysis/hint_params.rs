@@ -1,5 +1,9 @@
 use super::{Analysis, Node, Receiver, returns::Results};
-use crate::{document::Document, parameters::argument_for};
+use crate::{
+    document::Document,
+    index::{ParameterKind, declared_type},
+    parameters::argument_for,
+};
 use std::collections::BTreeMap;
 
 // A hint request can cover every parameter in a file. Collect candidate
@@ -56,16 +60,22 @@ impl<'a> Analysis<'a> {
 
         let name = self.doc.source(method.child_by_field_name("name")?);
         let ctor = name == "initialize" && !owner.class && !owner.name.is_empty();
+        let inherited = || {
+            if ctor || owner.name.is_empty() || default.is_some() {
+                return None;
+            }
+            self.inherited_parameter(param, &owner, name)
+        };
         let called = if ctor { "new" } else { name };
         let calls = self.hint_calls.get_or_init(|| calls(self.doc));
         if let Some(sites) = calls.get(called) {
             let target = Receiver {
                 class: owner.class || ctor,
-                ..owner
+                name: owner.name.clone(),
             };
             let methods = self.lookup(&target, called, false);
             let [(_, declaration)] = methods.as_slice() else {
-                return None;
+                return inherited();
             };
             if declaration.name != name || declaration.owner != target.name {
                 return None;
@@ -104,6 +114,72 @@ impl<'a> Analysis<'a> {
         types
             .finish()
             .filter(|ty| ty.name != "Nil" || default.is_none())
+            .or_else(inherited)
+    }
+
+    // An ancestor's positional restriction is evidence for one path into
+    // an untyped override. Keep that evidence partial, and require compatible
+    // signatures to agree on the same parameter name, position and type.
+    fn inherited_parameter(
+        &self,
+        param: Node<'a>,
+        owner: &Receiver,
+        name: &str,
+    ) -> Option<Receiver> {
+        let list = param.parent()?;
+        let params: Vec<_> = list.named_children(&mut list.walk()).collect();
+        if params.iter().any(|n| n.kind() != "param") {
+            return None;
+        }
+        let pos = params.iter().position(|&n| n == param)?;
+        let id = self.doc.source(param.child_by_field_name("name")?);
+        let mut evidence = None;
+        for (_, d) in self
+            .methods(owner)
+            .filter(|(_, d)| d.owner != owner.name && d.name == name)
+        {
+            let fixed = d
+                .parameters
+                .iter()
+                .take_while(|p| p.kind == ParameterKind::Positional)
+                .count();
+            if d.accepts_block()
+                || d.signature.contains("forall")
+                || pos >= fixed
+                || d.parameters[fixed..]
+                    .iter()
+                    .any(|p| p.kind != ParameterKind::Splat)
+                || (params.len() > fixed && d.parameters.len() == fixed)
+                || d.parameters.iter().skip(params.len()).any(|p| p.required)
+                || params
+                    .iter()
+                    .zip(&d.parameters[..fixed])
+                    .any(|(&node, parent)| {
+                        declared_type(self.doc, node)
+                            .zip(parent.ty.as_deref())
+                            .is_some_and(|(actual, wanted)| {
+                                self.restriction_rank(
+                                    node,
+                                    &d.owner,
+                                    &self.resolve_type(node, actual),
+                                    wanted,
+                                ) == 0
+                            })
+                    })
+            {
+                continue;
+            }
+            let p = &d.parameters[pos];
+            let ty = self.specialize(owner, &d.owner, p.ty.as_deref()?)?;
+            if p.name != id || evidence.as_ref().is_some_and(|prev| prev != &ty) {
+                return None;
+            }
+            evidence = Some(ty);
+        }
+        let mut result = Results::default();
+        result.add(&evidence?, false)?;
+        result.add("?", false)?;
+        result.finish()
     }
 
     fn hint_argument(&self, value: Node<'a>, types: &mut Results) -> Option<()> {

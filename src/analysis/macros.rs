@@ -35,6 +35,19 @@ impl Analysis<'_> {
         matches.next().is_none().then_some(item)
     }
 
+    pub(super) fn macro_at_call(&self, call: Node) -> Option<(&str, &Declaration)> {
+        let name = self.doc.source(call.child_by_field_name("method")?);
+        match call.child_by_field_name("receiver") {
+            Some(n) if n.kind() == "constant" => {
+                self.find_macro(&self.resolve_type(n, self.doc.source(n)), name)
+            }
+            None => self
+                .find_macro(&self.owner(call), name)
+                .or_else(|| self.find_macro("", name)),
+            _ => None,
+        }
+    }
+
     pub(super) fn macro_locals(&self, node: Node) -> BTreeMap<&str, Binding<'_>> {
         let blocks: Vec<_> = ancestors(node)
             .take_while(|n| !matches!(n.kind(), "method_def" | "macro_def"))
@@ -43,19 +56,7 @@ impl Analysis<'_> {
             .collect();
         let mut locals = BTreeMap::<&str, Binding>::new();
         for call in blocks.into_iter().rev() {
-            let Some(method) = call.child_by_field_name("method") else {
-                continue;
-            };
-            let name = self.doc.source(method);
-            let mut current = match call.child_by_field_name("receiver") {
-                Some(n) if n.kind() == "constant" => {
-                    self.find_macro(&self.resolve_type(n, self.doc.source(n)), name)
-                }
-                None => self
-                    .find_macro(&self.owner(call), name)
-                    .or_else(|| self.find_macro("", name)),
-                _ => continue,
-            };
+            let mut current = self.macro_at_call(call);
             // The innermost wrapper creates the environment. Replay the
             // outer wrappers in return order so assignments see that scope.
             let mut chain: Vec<(_, &Declaration, _)> = vec![];

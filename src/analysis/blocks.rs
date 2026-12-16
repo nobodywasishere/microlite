@@ -86,6 +86,23 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    fn forwarded_block(&self, call: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
+        let (_, wrapper) = self.macro_at_call(call)?;
+        let (object, name) = wrapper.macro_scope.as_ref()?.block_call.as_ref()?;
+        let recv = if object == "self" {
+            self.implicit(call)
+        } else if object.starts_with(':') || object.starts_with(char::is_uppercase) {
+            Receiver {
+                name: self.resolve_type(call, object),
+                class: true,
+            }
+        } else {
+            let id = self.binding(call, object)?;
+            self.receiver(id, depth + 1)?
+        };
+        Some((recv, name.clone(), object != "self"))
+    }
+
     pub(super) fn block_input(
         &self,
         call: Node<'a>,
@@ -93,9 +110,27 @@ impl<'a> Analysis<'a> {
         pos: usize,
         depth: u8,
     ) -> Option<String> {
-        let (recv, name, external) = self.dispatch(call, depth)?;
+        let forwarded = self.forwarded_block(call, depth);
+        let direct = forwarded.is_none();
+        let (recv, name, external) = forwarded.or_else(|| self.dispatch(call, depth))?;
         recv.distribute(|recv| {
-            let methods = self.narrow_overloads(call, self.lookup(recv, &name, external), depth);
+            let mut methods = self.lookup(recv, &name, external);
+            if direct {
+                methods = self.narrow_overloads(call, methods, depth);
+            } else {
+                // Splices can rearrange arguments. Only trust block annotations
+                // independent of the wrapper's call shape, across all overloads.
+                methods.retain(|(_, d)| d.accepts_block());
+                if methods.iter().any(|(_, d)| {
+                    d.signature.contains("forall")
+                        || !d
+                            .parameters
+                            .iter()
+                            .any(|p| p.kind == ParameterKind::Block && p.ty.is_some())
+                }) {
+                    return None;
+                }
+            }
             self.block_input_for(call, recv, methods, count, pos, depth)
         })
         .filter(|ty| ty.name != "NoReturn")

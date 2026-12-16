@@ -395,3 +395,105 @@ fn unknown_branch_and_budget_limits_do_not_discard_independent_yield_sites() {
         assert_eq!(hover["contents"]["value"], "value : Int32 | ?", "{body}");
     }
 }
+
+const FORWARD: &str = r#"module Shop
+  class Page
+    def title : String; ""; end
+  end
+  class Catalog
+    def browse(key : Int32, &f : Page ->); end
+    def browse(key : String, &f : Page ->); end
+    def browse(key : String); end
+  end
+  class Base
+    def review(feed : Catalog, key, *rest); end
+    macro pass(*args, **opts, &work)
+      feed.browse({{ args.splat(", ") }}{{ opts.double_splat }}) {{ work }}
+    end
+  end
+end"#;
+
+#[test]
+fn a_whole_block_forwarded_by_an_inherited_macro_uses_the_callers_receiver() {
+    let code = |params: &str, expr: &str| {
+        format!(
+            "class Read < Shop::Base\n def review({params})\n  pass(key) do |item|\n   {expr}\n  end\n end\nend"
+        )
+    };
+    for (params, expected) in [
+        ("feed : Shop::Catalog, key", "item : Shop::Page"),
+        ("feed, key, optional", "item : Shop::Page | ?"),
+    ] {
+        let hint = query_with(FORWARD, "hover", &code(params, "it¦em"));
+        assert_eq!(hint["contents"]["value"], expected, "{params}: {hint}");
+        let def = query_with(FORWARD, "definition", &code(params, "item.tit¦le"));
+        assert_eq!(def[0]["uri"], "file:///lib.cr", "{params}: {def}");
+        assert_eq!(def[0]["range"]["start"], json!({"line":2,"character":8}));
+    }
+    for params in ["other, key", "key, feed", "feed : String, key"] {
+        assert!(
+            query_with(FORWARD, "hover", &code(params, "it¦em")).is_null(),
+            "{params}"
+        );
+    }
+}
+
+#[test]
+fn forwarded_block_inputs_require_a_literal_call_and_agreeing_restrictions() {
+    let call = "class Read < Shop::Base\n def show(feed : Shop::Catalog)\n pass(1) { |row| ro¦w }\n end\nend";
+    for lib in [
+        FORWARD.replace("key : String, &f : Page", "key : String, &f : String"),
+        FORWARD.replace("feed.browse(", "{{ args.first }}.browse("),
+        FORWARD.replace("feed.browse(", "feed.{{ args.first }}("),
+        FORWARD.replace("{{ work }}", "{{ work.body }}"),
+        FORWARD.replace("{{ work }}", "{{ work }}\n feed.browse(1) {{ work }}"),
+    ] {
+        assert!(query_with(&lib, "hover", call).is_null(), "{lib}");
+    }
+}
+
+#[test]
+fn inherited_parameter_evidence_requires_a_compatible_unambiguous_signature() {
+    let lib = r#"class Parent
+  def handle(port : String, tag : Int32); end
+  def handle(port : Symbol, tag : Bool); end
+  def handle(port : Float64); end
+end"#;
+    let code =
+        |params: &str| format!("class Child < Parent\n def handle({params})\n po¦rt\n end\nend");
+    let item = query_with(lib, "hover", &code("port, tag : Int32"));
+    assert_eq!(item["contents"]["value"], "port : String | ?");
+    for params in ["port, tag", "port, tag : Char", "port, tag, other"] {
+        assert!(
+            query_with(lib, "hover", &code(params)).is_null(),
+            "{params}"
+        );
+    }
+}
+
+#[test]
+fn literal_forwarding_resolves_class_methods_and_typed_caller_locals() {
+    let lib = r#"class Feed
+  def self.read(& : String ->); end
+  def read(& : Char ->); end
+end
+macro via_type(&block)
+  Feed.read {{ block }}
+end
+macro via_local(&block)
+  reader.read {{ block }}
+end"#;
+    for (src, expected) in [
+        ("via_type { |item| it¦em }", "item : String"),
+        (
+            "reader = Feed.new\nvia_local { |item| it¦em }",
+            "item : Char",
+        ),
+    ] {
+        assert_eq!(
+            query_with(lib, "hover", src)["contents"]["value"],
+            expected,
+            "{src}"
+        );
+    }
+}

@@ -7,6 +7,7 @@ pub(crate) struct MacroScope {
     pub yields: bool,
     pub generated_type: Option<(&'static str, u8)>,
     pub forward: Option<(String, String)>,
+    pub block_call: Option<(String, String)>,
     pub locals: Vec<Local>,
 }
 
@@ -62,6 +63,18 @@ impl MacroScope {
         if !doc.source(body).contains("{{") {
             return None;
         }
+        let block = body
+            .parent()?
+            .child_by_field_name("params")
+            .and_then(|params| {
+                params
+                    .named_children(&mut params.walk())
+                    .find(|p| p.kind() == "block_param")
+                    .and_then(|p| p.child_by_field_name("name"))
+                    .map(|n| doc.source(n))
+            });
+        let mut whole = false;
+        let mut previous = None;
         let mut slot = None;
         let start = body.start_byte();
         let mut text = doc.source(body).as_bytes().to_vec();
@@ -83,12 +96,21 @@ impl MacroScope {
             }
             if part.kind() == "macro_expression" {
                 let expr = part.named_child(0)?;
-                if (expr.kind() == "yield" || matches!(doc.source(expr), "block.body" | "block"))
-                    && slot.replace(at).is_some()
-                {
-                    return None;
+                let passes_block = block == Some(doc.source(expr));
+                if passes_block || expr.kind() == "yield" || doc.source(expr) == "block.body" {
+                    if slot.replace(at).is_some() {
+                        return None;
+                    }
+                    whole = passes_block;
                 }
-                bytes.get_mut(..3)?.copy_from_slice(b"nil");
+                // Adjacent argument splices can supply their own separators.
+                // Their combined value stays opaque in this fragment.
+                if passes_block {
+                    bytes.get_mut(..3)?.copy_from_slice(b"{ }");
+                } else if previous != Some(at) || slot == Some(at) {
+                    bytes.get_mut(..3)?.copy_from_slice(b"nil");
+                }
+                previous = Some(part.end_byte() - start);
             }
         }
         let offset = slot?;
@@ -97,13 +119,44 @@ impl MacroScope {
         let fragment = Document::new(&mut crate::parser(), String::from_utf8(text).ok()?, 0);
         let root = fragment.tree.root_node();
         let splice = root.named_descendant_for_byte_range(offset, offset + 3)?;
-        if splice.kind() != "nil" || root.has_error() {
+        if root.has_error() {
             return None;
         }
         let mut scope = Self {
             yields: true,
             ..Self::default()
         };
+        // A whole block attached to one literal call receives that method's
+        // arguments. A splice of just the body has different semantics.
+        if whole {
+            let call = splice.parent()?;
+            if call.kind() != "call"
+                || call.parent()? != root
+                || root.named_child_count() != 1
+                || call.child_by_field_name("block") != Some(splice)
+            {
+                return None;
+            }
+            let receiver = call.child_by_field_name("receiver")?;
+            let name = call.child_by_field_name("method")?;
+            if !matches!(receiver.kind(), "identifier" | "constant" | "self")
+                || name.kind() != "identifier"
+                || [receiver, name].iter().any(|&n| {
+                    doc.text.get(start + n.start_byte()..start + n.end_byte())
+                        != Some(fragment.source(n))
+                })
+            {
+                return None;
+            }
+            scope.block_call = Some((
+                fragment.source(receiver).into(),
+                fragment.source(name).into(),
+            ));
+            return Some(scope);
+        }
+        if splice.kind() != "nil" {
+            return None;
+        }
         let path = ancestors(splice).collect::<Vec<_>>();
         let mut add = |id: Node, source| {
             let a = start + id.start_byte();
