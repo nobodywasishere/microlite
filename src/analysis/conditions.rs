@@ -1,6 +1,6 @@
 use super::{Analysis, Node, ancestors, is_scope};
 
-fn operands(node: Node) -> Option<(Node, Node)> {
+pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
     let mut cursor = node.walk();
     let mut operands = node
         .named_children(&mut cursor)

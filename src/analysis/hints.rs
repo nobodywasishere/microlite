@@ -257,6 +257,22 @@ impl<'a> Analysis<'a> {
                         .last()?,
                 )
             }
+            "or" => {
+                let (left, right) = super::conditions::operands(expr)?;
+                let lhs = infer(left)?;
+                if left.kind() == "false" || lhs.name == "Nil" && !lhs.class {
+                    return infer(right);
+                }
+                let rhs = infer(right)?;
+                if lhs.class || rhs.class {
+                    return None;
+                }
+                // Only truthy values reach the result from the left side.
+                let mut result = Results::default();
+                result.add(&lhs.name, true)?;
+                result.add(&rhs.name, false)?;
+                result.finish()
+            }
             "if" | "unless" | "elsif" | "conditional" => {
                 let yes = infer(expr.child_by_field_name("then")?)?;
                 let no = match expr.child_by_field_name("else") {

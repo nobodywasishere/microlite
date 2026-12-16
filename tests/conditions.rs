@@ -160,3 +160,24 @@ fn joined_values_respect_prior_writes_and_subsequent_assignments() {
         );
     }
 }
+
+#[test]
+fn fallback_values_preserve_agreeing_types_and_remove_only_the_left_nil() {
+    let source = "def show(items : Array(Range(Int64, Int64))?, a : Int64, b : Int64)\n list = items || [a..b]\n ¦list\nend";
+    assert_eq!(
+        query("hover", source)["contents"]["value"],
+        "list : Array(Range(Int64, Int64))"
+    );
+    for (fallback, ty) in [("User.new", "User"), ("nil", "User?"), ("find", "User?")] {
+        let expr = format!("u = find || {fallback}\n¦u");
+        assert_eq!(
+            query("hover", &expr)["contents"]["value"],
+            format!("u : {ty}")
+        );
+    }
+    assert!(query("hover", "u = find || 1\n¦u").is_null());
+    assert_eq!(
+        query("definition", "u = find || User.new\nu.re¦ady?")[0]["uri"],
+        "file:///lib.cr"
+    );
+}
