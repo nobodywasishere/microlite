@@ -2,12 +2,41 @@ use super::{Analysis, Receiver, unions};
 use crate::{index::Declaration, parameters::argument_for};
 use tree_sitter::Node;
 
+// Share the same joins between live hints and closed-file summaries.
+pub(crate) fn collection_literal<'a>(
+    expr: Node<'a>,
+    mut infer: impl FnMut(Node<'a>) -> Option<Receiver>,
+) -> Option<String> {
+    if !(1..=32).contains(&expr.named_child_count()) {
+        return None;
+    }
+    let mut keys = unions::Results::default();
+    let mut values = unions::Results::default();
+    for child in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if expr.kind() == "hash" {
+            if child.kind() != "hash_entry" {
+                return None;
+            }
+            keys.add_type(infer(child.named_child(0)?))?;
+            values.add_type(infer(child.named_child(1)?))?;
+        } else {
+            values.add_type(infer(child))?;
+        }
+    }
+    let values = values.name().unwrap_or_else(|| "?".into());
+    if expr.kind() == "hash" {
+        let keys = keys.name().unwrap_or_else(|| "?".into());
+        Some(format!("Hash({keys}, {values})"))
+    } else {
+        Some(format!("Array({values})"))
+    }
+}
+
 impl<'a> Analysis<'a> {
-    pub(super) fn collection_literal(
-        &self,
-        expr: Node<'a>,
-        infer: impl Fn(Node<'a>) -> Option<String>,
-    ) -> Option<String> {
+    pub(super) fn collection_literal(&self, expr: Node<'a>) -> Option<String> {
         let annotation = |field| {
             let ty = expr
                 .children_by_field_name(field, &mut expr.walk())
@@ -20,31 +49,7 @@ impl<'a> Analysis<'a> {
         if let Some(k) = annotation("of_key") {
             return Some(format!("Hash({k}, {})", annotation("of_value")?));
         }
-        if expr.named_child_count() > 32 {
-            return None;
-        }
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        for child in expr
-            .named_children(&mut expr.walk())
-            .filter(|n| !n.is_extra())
-        {
-            if expr.kind() == "hash" {
-                if child.kind() != "hash_entry" {
-                    return None;
-                }
-                keys.push(infer(child.named_child(0)?)?);
-                values.push(infer(child.named_child(1)?)?);
-            } else {
-                values.push(infer(child)?);
-            }
-        }
-        let values = unions::join(values)?;
-        if expr.kind() == "hash" {
-            Some(format!("Hash({}, {values})", unions::join(keys)?))
-        } else {
-            Some(format!("Array({values})"))
-        }
+        collection_literal(expr, |child| self.hint_type(child))
     }
 
     pub(crate) fn range_or_integer(&self, node: Node<'a>, depth: u8) -> Option<bool> {
@@ -104,13 +109,13 @@ impl<'a> Analysis<'a> {
             "[]?" => unions::optional(&element)?,
             "fetch" => {
                 let fallback = match node.child_by_field_name("block") {
-                    Some(block) => self.block_result(block)?,
-                    None => self.hint_type(argument_for(self.doc, node, method, 1)??)?,
+                    Some(block) => self.block_result(block),
+                    None => self.hint_type(argument_for(self.doc, node, method, 1)??),
                 };
-                if fallback.class {
-                    return None;
-                }
-                unions::join([element, fallback.name])?
+                let mut result = unions::Results::default();
+                result.add(&element, false)?;
+                result.add_type(fallback)?;
+                return result.finish();
             }
             _ => return None,
         };

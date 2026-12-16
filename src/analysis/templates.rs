@@ -14,7 +14,7 @@ pub(crate) struct Site {
 }
 
 pub(super) struct Capture {
-    pub types: Vec<String>,
+    pub ty: Option<String>,
     pub range: Value,
 }
 
@@ -93,23 +93,13 @@ impl<'a> Analysis<'a> {
                 if locals.contains_key(name) {
                     continue;
                 }
-                let types = cache.entry(id.id()).or_insert_with(|| {
-                    if let Some(param) = id.parent().filter(|n| n.kind() == "param") {
-                        return local
-                            .parameter_types(param, &mut 64, &mut vec![])
-                            .unwrap_or_default();
-                    }
-                    local
-                        .receiver(id, 0)
-                        .filter(|r| !r.class)
-                        .map(|r| r.name)
-                        .into_iter()
-                        .collect()
-                });
+                let ty = cache
+                    .entry(id.id())
+                    .or_insert_with(|| local.receiver(id, 0).filter(|r| !r.class).map(|r| r.name));
                 locals.insert(
                     name.to_owned(),
                     Capture {
-                        types: types.clone(),
+                        ty: ty.clone(),
                         range: doc.range(id),
                     },
                 );
@@ -192,14 +182,11 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn capture_type(&self, name: &str) -> Option<String> {
-        let mut names = vec![];
+        let mut types = super::unions::Results::default();
         for (_, site) in &self.hosts {
-            let types = &site.locals.get(name)?.types;
-            if types.is_empty() {
-                return None;
-            }
-            names.extend(types.iter().map(|ty| self.resolve_in(&site.owner.name, ty)));
+            let ty = site.locals.get(name)?.ty.as_deref().unwrap_or("?");
+            types.add(&self.resolve_in(&site.owner.name, ty), false)?;
         }
-        self.common_type(names)
+        types.name()
     }
 }

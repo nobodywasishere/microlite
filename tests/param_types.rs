@@ -34,13 +34,16 @@ fn check(source: &str, expected: &str) {
 fn defaults_and_calls_are_both_evidence() {
     check("def run(n¦ = 42); end", "Int32");
     check("def run(n¦ = 42); end\nrun()\nrun(7)", "Int32");
-    check("def run(n¦ = 42); end\nrun(false)", "?");
+    check("def run(n¦ = 42); end\nrun(false)", "Bool | Int32");
     check("def run(n¦ = nil); end", "?");
     check("def run(n¦ = nil); end\nrun(7)", "Int32?");
     check("def run(n¦); end\nrun(nil)\nrun(true)", "Bool?");
     check("def run(n¦ = [] of String); end", "Array(String)");
     check("def run(n¦); end\nxs = [1, 2]\nrun(xs)", "Array(Int32)");
-    check("def run(n¦); end\nrun([1])\nrun([false])", "?");
+    check(
+        "def run(n¦); end\nrun([1])\nrun([false])",
+        "Array(Bool) | Array(Int32)",
+    );
 }
 
 #[test]
@@ -88,7 +91,7 @@ fn propagate_restrictions_and_forwarded_arguments() {
     );
     check(
         "def run(n¦); end\ndef pass(x = false); run(x); end\npass(1)",
-        "?",
+        "Bool | Int32",
     );
     check(
         "def run(n¦); end\ndef pass(x = nil); run(x); end\npass(1)",
@@ -101,11 +104,20 @@ fn propagate_restrictions_and_forwarded_arguments() {
 }
 
 #[test]
+fn partial_or_mixed_arguments_retain_all_known_types() {
+    check("def run(n¦); end\nrun(1)\nrun(false)", "Bool | Int32");
+    check("def run(n¦); end\nrun(1)\nrun(unknown)", "Int32 | ?");
+    check("def run(n¦ = nil); end\nrun(unknown)", "Nil | ?");
+    check(
+        "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
+        "Int32 | Nil | ?",
+    );
+}
+
+#[test]
 fn unresolved_ambiguous_or_recursive_parameters_stay_unknown() {
     for example in [
         "def run(n¦); end\n# run(1)\n\"run(1)\"",
-        "def run(n¦); end\nrun(1)\nrun(false)",
-        "def run(n¦); end\nrun(1)\nrun(unknown)",
         "def run(n¦); run(n); end",
         "def run(n¦); end\ndef run(n : String); end\nrun(\"x\")",
         "def run(*args¦); end\nrun(1, 2)",
@@ -154,7 +166,7 @@ fn inherited_and_aliased_calls_contribute_only_to_the_method_they_resolve() {
         );
         check(
             &format!("{BASE}{child}\nParent.new.convert(1)\nChild.new.convert(\"str\")"),
-            "?",
+            "Int32 | String",
         );
     }
     check(

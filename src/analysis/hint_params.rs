@@ -108,11 +108,7 @@ impl<'a> Analysis<'a> {
 
     fn hint_argument(&self, value: Node<'a>, types: &mut Results) -> Option<()> {
         // Follow locals and forwarded arguments through the request cache.
-        // A cycle, unknown value or conflicting type leaves the hint unknown.
-        let ty = self.hint_type(value)?;
-        if ty.class || ty.name.is_empty() {
-            return None;
-        }
-        types.add(&ty.name, false)
+        // Keep a missing argument type as an open alternative.
+        types.add_type(self.hint_type(value))
     }
 }

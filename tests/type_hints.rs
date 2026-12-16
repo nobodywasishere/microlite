@@ -117,7 +117,7 @@ flags«Hash(String, Bool)» = {} of String => Bool
 mixed«Array(Int32 | String)» = [1, "two"]
 nullable«Array(String?)» = ["x", nil, "x"]
 mapping«Hash(Int32 | String, Bool | Symbol)» = {1 => true, "two" => :maybe}
-unresolved«?» = [1, unknown]
+unresolved«Array(Int32 | ?)» = [1, unknown]
 choice«Int32 | String» = x > 0 ? 1 : "missing"
 typed«Int32?» = nil.as(Int32?)
 xs«Range(Int32, Int32)» = 1..2

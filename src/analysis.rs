@@ -1,5 +1,5 @@
 mod blocks;
-mod collections;
+pub(crate) mod collections;
 mod conditions;
 mod forall;
 mod generics;
@@ -302,11 +302,6 @@ impl<'a> Analysis<'a> {
         if recv.name.is_empty() {
             return vec![String::new()];
         }
-        if !recv.class && recv.name.ends_with('?') {
-            // A nilable receiver can safely use Object methods before a
-            // narrowing operation such as not_nil!.
-            return vec!["Object".into()];
-        }
         let mut owners = Vec::new();
         let mut pending = vec![recv.name.split('(').next().unwrap().to_owned()];
         while let Some(name) = pending.pop() {
@@ -314,8 +309,9 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let mut parent = None;
-            let mut fallback =
-                (!recv.class && matches!(name.as_str(), "Reference" | "Value")).then_some("Object");
+            let mut fallback = (!recv.class
+                && matches!(name.as_str(), "Reference" | "Value" | "Nil"))
+            .then_some("Object");
             let mut includes = vec![];
             for (_, index) in &self.files {
                 let Some(ids) = index.constants.get(&name) else {
@@ -381,113 +377,6 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    // Restrict this backward query to directly forwarded parameters of a
-    // single local definition. No global call graph or speculative execution.
-    fn parameter_types(
-        &self,
-        param: Node<'a>,
-        budget: &mut usize,
-        stack: &mut Vec<usize>,
-    ) -> Option<Vec<String>> {
-        if let Some(ty) = declared_type(self.doc, param) {
-            return Some(vec![self.resolve_type(param, ty)]);
-        }
-        // Defaults and explicit arguments must agree, just as for the
-        // parameter's inlay. This also accounts for omitted arguments.
-        if param.child_by_field_name("default").is_some() {
-            return Some(vec![self.hint_type(param)?.name]);
-        }
-        if stack.len() >= 8 || stack.contains(&param.id()) {
-            return None;
-        }
-        let params = param.parent()?;
-        let method = params.parent().filter(|n| n.kind() == "method_def")?;
-        let name = self.doc.source(method.child_by_field_name("name")?);
-        if name.is_empty() {
-            return None;
-        }
-        let owner = self.implicit(param);
-        if self
-            .methods(&owner)
-            .filter(|(_, d)| d.owner == owner.name && d.name == name)
-            .count()
-            != 1
-        {
-            return None;
-        }
-        let pos = params
-            .named_children(&mut params.walk())
-            .filter(|p| p.kind() != "comment")
-            .position(|p| p == param)?;
-        stack.push(param.id());
-        let mut names = Vec::new();
-        let root = self.doc.tree.root_node();
-        for (start, _) in self.doc.text.match_indices(name) {
-            let Some(id) = root.named_descendant_for_byte_range(start, start + name.len()) else {
-                continue;
-            };
-            let Some(call) = id
-                .parent()
-                .filter(|n| n.kind() == "call" && n.child_by_field_name("method") == Some(id))
-            else {
-                continue;
-            };
-            if self.doc.source(id) != name
-                || call
-                    .child_by_field_name("receiver")
-                    .is_some_and(|o| o.kind() != "self")
-                || self.implicit(call) != owner
-            {
-                continue;
-            }
-            *budget = budget.checked_sub(1)?;
-            let args = call.child_by_field_name("arguments")?;
-            let arg = args
-                .named_children(&mut args.walk())
-                .filter(|a| a.kind() != "comment")
-                .nth(pos)?;
-            if arg.kind() == "identifier" {
-                let source = self.binding(arg, self.doc.source(arg))?.parent()?;
-                if source.kind() != "param" {
-                    return None;
-                }
-                names.extend(self.parameter_types(source, budget, stack)?);
-            } else {
-                names.push(literal_type(self.doc, arg)?.into());
-            }
-        }
-        stack.pop();
-        (!names.is_empty()).then_some(names)
-    }
-
-    fn common_type(&self, names: Vec<String>) -> Option<String> {
-        // Lineage is for method lookup and deliberately erases arguments.
-        // Preserve a known application (including nested nilability) and
-        // never collapse conflicting applications into an open generic.
-        let first = names.first()?;
-        if names.iter().all(|other| other == first) {
-            return Some(first.clone());
-        }
-        if names.iter().any(|name| name.contains('(')) {
-            return None;
-        }
-        let mut common: Option<Vec<String>> = None;
-        for ty in names {
-            let types = self.lineage(&Receiver {
-                name: ty,
-                class: false,
-            });
-            if let Some(shared) = &mut common {
-                shared.retain(|name| types.contains(name));
-            } else {
-                common = Some(types);
-            }
-        }
-        common?
-            .into_iter()
-            .find(|n| !matches!(n.as_str(), "Value" | "Reference" | "Object"))
-    }
-
     // Calls, setters and index operations have different syntax but need
     // the same dispatch for navigation and for subsequent calls in a chain.
     fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
@@ -534,6 +423,24 @@ impl<'a> Analysis<'a> {
         name: &str,
         external: bool,
     ) -> Vec<(&str, &Declaration)> {
+        if let Some(arms) = recv.alternatives() {
+            let mut found: Vec<(&str, &Declaration)> = vec![];
+            for arm in arms {
+                let targets = self.lookup(&arm, name, external);
+                if targets.is_empty() {
+                    return vec![];
+                }
+                for (uri, d) in targets {
+                    if !found
+                        .iter()
+                        .any(|(_, old)| std::ptr::eq::<Declaration>(*old, d))
+                    {
+                        found.push((uri, d));
+                    }
+                }
+            }
+            return found;
+        }
         let mut methods: Vec<(&str, &Declaration)> = Vec::new();
         for (uri, d) in self.methods(recv).filter(|(_, d)| d.name == name) {
             // A local override hides its inherited signature, but distinct
@@ -626,17 +533,11 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let ty = infer(*source)?;
-        let fields = ty
-            .name
-            .strip_prefix('{')
-            .and_then(|s| s.strip_suffix('}'))
-            .or_else(|| ty.name.strip_prefix("Tuple(")?.strip_suffix(')'))?;
-        let fields = blocks::types(fields)?;
-        if ty.class || fields.len() != lhs.len() || fields.iter().any(|s| s.contains(": ")) {
+        if ty.class {
             return None;
         }
         Some(Receiver {
-            name: fields[pos].to_string(),
+            name: blocks::tuple_field(&ty.name, pos, lhs.len())?,
             class: false,
         })
     }
@@ -713,19 +614,30 @@ impl<'a> Analysis<'a> {
                     return value(self.block_parameter_type(def, depth + 1)?).and_then(narrow);
                 }
                 if def.kind() == "param" {
-                    let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
-                    return value(self.common_type(types)?).and_then(narrow);
+                    return self.hint_type(def).and_then(narrow);
                 }
                 self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1))
                     .and_then(narrow)
             }
             "or" | "and" | "conditional" | "if" | "unless" | "case" | "begin" | "modifier_if"
-            | "modifier_unless" => self.hint_type(node),
+            | "modifier_unless" | "modifier_rescue" => self.hint_type(node),
             // Reuse the same bounded element inference as the type label.
             // A mixed literal still has a base class for method completion.
             "array" | "hash" | "tuple" | "named_tuple" => self
                 .hint_type(node)
                 .or_else(|| value(literal_type(self.doc, node)?.into())),
+            "call"
+                if node
+                    .child_by_field_name("method")
+                    .is_some_and(|m| matches!(self.doc.source(m), "as" | "as?")) =>
+            {
+                let ty = node.child_by_field_name("arguments")?.named_child(0)?;
+                let name = self.resolve_type(node, self.doc.source(ty));
+                if self.doc.source(node.child_by_field_name("method")?) == "as?" {
+                    return value(unions::optional(&name)?);
+                }
+                value(name)
+            }
             "call" | "index_call" => self.call_result(node, depth),
             _ => value(literal_type(self.doc, node)?.into()),
         }
@@ -733,15 +645,30 @@ impl<'a> Analysis<'a> {
 
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         let (target, name, external) = self.dispatch(node, depth)?;
-        if name == "not_nil!"
-            && !target.class
-            && let Some(ty) = target.name.strip_suffix('?')
-        {
+        if !target.class && name == "not_nil!" && unions::members(&target.name).contains(&"Nil") {
             return Some(Receiver {
-                name: ty.into(),
+                name: unions::non_nil(&target.name)?,
                 class: false,
             });
         }
+        let result = target.distribute(|arm| self.call_on(node, arm, &name, external, depth));
+        if let Some(block) = node
+            .child_by_field_name("block")
+            .filter(|n| n.kind() == "block")
+        {
+            return self.with_breaks(block, result);
+        }
+        result
+    }
+
+    fn call_on(
+        &self,
+        node: Node<'a>,
+        target: &Receiver,
+        name: &str,
+        external: bool,
+        depth: u8,
+    ) -> Option<Receiver> {
         // Primitive arithmetic is more specific than e.g. a Number
         // overload accepting a BigFloat, even if only the latter is indexed.
         if !target.class
@@ -753,14 +680,16 @@ impl<'a> Analysis<'a> {
             && args.named_child_count() == 1
             && let Some(rhs) = self.receiver(args.named_child(0)?, depth + 1)
             && !rhs.class
-            && let Some(ty) = numbers::arithmetic(&target.name, &name, &rhs.name)
+            && let Some(ty) = rhs.distribute(|rhs| {
+                Some(Receiver {
+                    name: numbers::arithmetic(&target.name, name, &rhs.name)?.into(),
+                    class: false,
+                })
+            })
         {
-            return Some(Receiver {
-                name: ty.into(),
-                class: false,
-            });
+            return Some(ty);
         }
-        let matches = self.narrow_overloads(node, self.lookup(&target, &name, external), depth);
+        let matches = self.narrow_overloads(node, self.lookup(target, name, external), depth);
         if target.class
             && name == "new"
             && matches.iter().all(|(_, d)| {
@@ -768,12 +697,12 @@ impl<'a> Analysis<'a> {
             })
         {
             return Some(Receiver {
-                name: target.name,
+                name: target.name.clone(),
                 class: false,
             });
         }
         if let Some(contract) = forall::contract(&matches) {
-            return self.forall_result(node, &target, contract, depth + 1);
+            return self.forall_result(node, target, contract, depth + 1);
         }
         let method = Self::unique_result(&matches)?;
         if method
@@ -784,10 +713,10 @@ impl<'a> Analysis<'a> {
             if matches.len() != 1 {
                 return None;
             }
-            return self.forall_result(node, &target, method, depth + 1);
+            return self.forall_result(node, target, method, depth + 1);
         }
         if method.ty.is_none() && !method.generated {
-            if let Some(ty) = self.collection_result(node, &target, method, depth + 1) {
+            if let Some(ty) = self.collection_result(node, target, method, depth + 1) {
                 return Some(ty);
             }
             // During type inference, reuse the exact
@@ -803,24 +732,7 @@ impl<'a> Analysis<'a> {
             }
             return None;
         }
-        match &method.ty {
-            Some(Summary::Argument { index, arity }) => {
-                let args = node.child_by_field_name("arguments")?;
-                let mut cursor = args.walk();
-                if args.named_child_count() != *arity
-                    || args.named_children(&mut cursor).any(|arg| {
-                        matches!(
-                            arg.kind(),
-                            "splat" | "double_splat" | "named_expr" | "out" | "comment"
-                        )
-                    })
-                {
-                    return None;
-                }
-                self.receiver(args.named_child(*index)?, depth + 1)
-            }
-            _ => self.method_result(&target, method, &mut (24 - depth)),
-        }
+        self.call_summary_result(target, method, node, depth)
     }
 
     fn unique_result<'b>(matches: &[(&str, &'b Declaration)]) -> Option<&'b Declaration> {
@@ -1097,10 +1009,28 @@ impl<'a> Analysis<'a> {
                 return json!([]);
             };
             if let Some(recv) = self.receiver(obj, 0) {
-                let mut methods = self.methods(&recv).collect();
+                // A suggestion must be public on every known alternative.
+                // Unknown arms retain useful candidates while editing.
+                let public = |r: &Receiver| {
+                    self.methods(r)
+                        .filter(|(_, d)| !d.private || obj.kind() == "self")
+                };
+                let mut arms = recv
+                    .alternatives()
+                    .unwrap_or_else(|| vec![recv.clone()])
+                    .into_iter();
+                let Some(first) = arms.next() else {
+                    return json!([]);
+                };
+                let mut methods: Vec<_> = public(&first).collect();
+                for arm in arms {
+                    let names: std::collections::BTreeSet<_> =
+                        public(&arm).map(|(_, d)| &d.name).collect();
+                    methods.retain(|(_, d)| names.contains(&d.name));
+                }
                 hide_overridden_predicates(&mut methods);
                 for (_, d) in methods {
-                    if d.name != "initialize" && (!d.private || obj.kind() == "self") {
+                    if d.name != "initialize" {
                         add(&d.name, 2, &d.signature, d.documentation.as_deref());
                     }
                 }

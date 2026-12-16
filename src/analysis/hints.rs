@@ -243,7 +243,7 @@ impl<'a> Analysis<'a> {
                 }
                 infer(first)
             }
-            "expressions" | "then" | "else" | "begin" => {
+            "expressions" | "then" | "else" => {
                 // A sequence evaluates to its last expression.
                 if expr.child_by_field_name("rescue").is_some() {
                     return None;
@@ -254,43 +254,36 @@ impl<'a> Analysis<'a> {
                         .last()?,
                 )
             }
-            "or" => {
+            "or" | "and" => {
                 let (left, right) = super::conditions::operands(expr)?;
-                let lhs = infer(left)?;
-                if left.kind() == "false" || lhs.name == "Nil" && !lhs.class {
-                    return infer(right);
-                }
-                let rhs = infer(right)?;
-                if lhs.class || rhs.class {
-                    return None;
-                }
-                // Only truthy values reach the result from the left side.
-                let mut result = Results::default();
-                result.add(&lhs.name, true)?;
-                result.add(&rhs.name, false)?;
-                result.finish()
-            }
-            "if" | "unless" | "elsif" | "conditional" => {
-                let yes = infer(expr.child_by_field_name("then")?)?;
-                let no = match expr.child_by_field_name("else") {
-                    Some(n) => infer(n)?,
-                    None => Receiver {
-                        name: "Nil".into(),
-                        class: false,
-                    },
-                };
-                if yes == no {
-                    return Some(yes);
-                }
-                if yes.class || no.class {
-                    return None;
+                let lhs = infer(left);
+                let and = expr.kind() == "and";
+                if matches!(left.kind(), "true" | "false" | "nil") {
+                    return if and == (left.kind() == "true") {
+                        infer(right)
+                    } else {
+                        lhs
+                    };
                 }
                 let mut result = Results::default();
-                result.add(&yes.name, false)?;
-                result.add(&no.name, false)?;
+                // || keeps truthy values on the left, && keeps false or nil.
+                // A Bool can reach either branch.
+                let mut rhs = false;
+                for arm in super::unions::members(lhs.as_ref().map_or("?", |t| &t.name)) {
+                    let either = matches!(arm, "Bool" | "?");
+                    if either || and == (arm == "Nil") {
+                        result.add(arm, false)?;
+                    }
+                    rhs |= either || and != (arm == "Nil");
+                }
+                if rhs {
+                    result.add_type(infer(right))?;
+                }
                 result.finish()
             }
-            "array" | "hash" => value(self.collection_literal(expr, next)?),
+            "if" | "unless" | "elsif" | "conditional" | "case" | "begin" | "modifier_rescue"
+            | "modifier_if" | "modifier_unless" => self.block_result(expr),
+            "array" | "hash" => value(self.collection_literal(expr)?),
             "tuple" | "named_tuple" => {
                 if expr.named_child_count() > 32 {
                     return None;
@@ -304,10 +297,10 @@ impl<'a> Analysis<'a> {
                         format!(
                             "{}: {}",
                             self.doc.source(child.child_by_field_name("name")?),
-                            next(child.named_child(1)?)?
+                            display(infer(child.named_child(1)?))
                         )
                     } else {
-                        next(child)?
+                        display(infer(child))
                     };
                     parts.push(part);
                 }
@@ -340,14 +333,6 @@ impl<'a> Analysis<'a> {
             "not" => value("Bool".into()),
             "call" => {
                 let method = self.doc.source(expr.child_by_field_name("method")?);
-                if matches!(method, "as" | "as?") {
-                    let ty = expr.child_by_field_name("arguments")?.named_child(0)?;
-                    let mut name = self.resolve_type(expr, self.doc.source(ty));
-                    if method == "as?" && !name.ends_with('?') {
-                        name.push('?');
-                    }
-                    return value(name);
-                }
                 if let Some(ty) = self.receiver(expr, depth) {
                     return Some(ty);
                 }

@@ -288,7 +288,7 @@ fn completing_an_unterminated_require_never_replaces_markup_or_another_tag() {
 }
 
 #[test]
-fn captures_keep_complete_generic_types_and_reject_conflicting_renderers() {
+fn captures_keep_generic_arguments_across_distinct_renderers() {
     let mut s = project();
     let host =
         |ty: &str| format!("def show(items : {ty})\n  ECR.render(\"views/show.ecr\")\nend\n");
@@ -309,7 +309,10 @@ fn captures_keep_complete_generic_types_and_reject_conflicting_renderers() {
     let one = host("Array(User)");
     let two = host("Array(Guest)").replace("show(", "preview(");
     disk(&mut s, HOST, &format!("{one}{two}"));
-    assert!(at(&mut s, VIEW, "hover", 0, 5).is_null());
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "items : Array(Guest) | Array(User)"
+    );
     assert_eq!(
         at(&mut s, VIEW, "definition", 0, 5)
             .as_array()
@@ -368,5 +371,8 @@ end
 show(nil, "tall")
 "#,
     );
-    assert!(at(&mut s, VIEW, "hover", 0, 5).is_null());
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "height : Int32 | String"
+    );
 }

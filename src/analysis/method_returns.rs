@@ -1,7 +1,6 @@
 use super::{Analysis, Receiver, Summary, returns::Results};
-use tree_sitter::Node;
-
 use crate::index::flow::Flow;
+use tree_sitter::Node;
 
 impl<'a> Analysis<'a> {
     pub(super) fn local_return_hint(&self, method: &super::Declaration) -> Option<Receiver> {
@@ -64,7 +63,12 @@ impl<'a> Analysis<'a> {
             .map(|i| &index.declarations[*i])
             .find(|d| {
                 d.name == self.doc.source(id)
-                    && matches!(&d.ty, Some(Summary::Paths(_) | Summary::NonNilGetter(_)))
+                    && matches!(
+                        &d.ty,
+                        Some(
+                            Summary::Paths(_) | Summary::Alternatives(_) | Summary::NonNilGetter(_)
+                        )
+                    )
                     && d.selection.json() == self.doc.range(id)
             })?;
         self.method_result(&recv, declaration, &mut 24)
@@ -81,15 +85,7 @@ impl<'a> Analysis<'a> {
                 result.add("Nil", false)?;
                 continue;
             };
-            let mut add = |value: Node<'a>| {
-                let ty = self.hint_type(value)?;
-                if ty.class {
-                    result.add(&format!("{}.class", ty.name), false)
-                } else {
-                    result.add(&ty.name, false)
-                }
-            };
-            add(expr)?;
+            result.add_type(self.hint_type(expr))?;
             // A block can update a captured local without introducing a
             // lexical binding after the call. It may also never execute.
             if let Some(id) = self.local(expr) {
@@ -101,7 +97,7 @@ impl<'a> Analysis<'a> {
                             .is_some_and(|lhs| self.doc.source(lhs) == self.doc.source(id))
                         && self.binding(write, self.doc.source(id)) == Some(id)
                     {
-                        add(write)?;
+                        result.add_type(self.hint_type(write))?;
                     }
                 }
             }
@@ -116,5 +112,29 @@ impl<'a> Analysis<'a> {
             };
         }
         Some(ty)
+    }
+
+    // A break exits the call itself; next only supplies the block's value.
+    pub(super) fn with_breaks(
+        &self,
+        block: Node<'a>,
+        normal: Option<Receiver>,
+    ) -> Option<Receiver> {
+        if !self.doc.source(block).contains("break") {
+            return normal;
+        }
+        let flow = Flow::collect(self.doc, block, 256)?;
+        if flow.breaks.is_empty() {
+            return normal;
+        }
+        let mut result = Results::default();
+        result.add_type(normal)?;
+        for exit in flow.breaks {
+            match exit {
+                Some(expr) => result.add_type(self.hint_type(expr))?,
+                None => result.add("Nil", false)?,
+            }
+        }
+        result.finish()
     }
 }

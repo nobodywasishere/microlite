@@ -30,7 +30,8 @@ pub enum Summary {
     Receiver,
     NonNilGetter(String),
     Paths(Box<[returns::Exit]>),
-    Rescued(Box<[Summary]>),
+    Alternatives(Box<[Summary]>),
+    Unknown,
     ClassCall { owner: String, name: String },
     Argument { index: usize, arity: usize },
 }
@@ -267,33 +268,63 @@ fn yields(doc: &Document, body: Node) -> bool {
 
 fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     let body = method.child_by_field_name("body")?;
-    if body.has_error()
-        || body.named_child_count() != 1
-        || method.child_by_field_name("ensure").is_some()
-        || method.child_by_field_name("else").is_some()
-    {
+    if body.named_child_count() > 8 || body.byte_range().len() > 8192 {
         return None;
     }
-    let expr = body.named_child(0)?;
-    let primary = summarize_expr(doc, method, expr, 0).or_else(|| checked_getter(doc, expr))?;
-    if method.child_by_field_name("rescue").is_none() {
-        return Some(primary);
+    let paths = flow::Flow::collect(doc, method, 64)?;
+    if paths.values.len() > 8 {
+        return None;
     }
-    // Keep only small, fully understood alternatives in a closed file.
-    let mut paths = vec![primary];
-    for arm in method.children_by_field_name("rescue", &mut method.walk()) {
-        if arm.has_error() || paths.len() >= 8 {
-            return None;
+    if paths.values.is_empty() {
+        return Some(Summary::Named("NoReturn".into()));
+    }
+    if body.named_child_count() == 1
+        && method.child_by_field_name("rescue").is_none()
+        && let Some(getter) = checked_getter(doc, body.named_child(0)?)
+    {
+        return Some(getter);
+    }
+    // Keep only the reachable alternatives. A recursive path contributes
+    // no further values; the remaining arms supply its base case.
+    let mut arms = Vec::new();
+    for exit in paths.values {
+        let Some(expr) = exit else {
+            arms.push(Summary::Named("Nil".into()));
+            continue;
+        };
+        let name = method.child_by_field_name("name")?;
+        if expr.kind() == "call"
+            && expr.child_by_field_name("receiver").is_none()
+            && expr
+                .child_by_field_name("method")
+                .is_some_and(|m| doc.source(m) == doc.source(name))
+            && expr
+                .child_by_field_name("arguments")
+                .map_or(0, |a| a.named_child_count())
+                == method
+                    .child_by_field_name("params")
+                    .map_or(0, |p| p.named_child_count())
+        {
+            continue;
         }
-        paths.push(match arm.child_by_field_name("body") {
-            None => Summary::Named("Nil".into()),
-            Some(body) if body.named_child_count() == 1 => {
-                summarize_expr(doc, method, body.named_child(0)?, 0)?
-            }
-            _ => return None,
-        });
+        let local = expr.kind() == "identifier"
+            && paths.writes.iter().any(|n| {
+                n.start_byte() < expr.start_byte()
+                    && n.child_by_field_name("lhs")
+                        .is_some_and(|lhs| doc.source(lhs) == doc.source(expr))
+            });
+        let summary = if local {
+            None
+        } else {
+            summarize_expr(doc, method, expr).or_else(|| returns::collect(doc, method, expr))
+        };
+        arms.push(summary.unwrap_or(Summary::Unknown));
     }
-    Some(Summary::Rescued(paths.into_boxed_slice()))
+    let first = arms.first()?;
+    if arms.iter().all(|arm| arm == first) {
+        return (*first != Summary::Unknown).then(|| arms.remove(0));
+    }
+    Some(Summary::Alternatives(arms.into_boxed_slice()))
 }
 
 // A common unannotated bang getter returns the non-nil value of another
@@ -322,18 +353,18 @@ fn checked_getter(doc: &Document, expr: Node) -> Option<Summary> {
     None
 }
 
-fn summarize_expr(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
-    if depth > 12 {
-        return None;
-    }
+fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
     match expr.kind() {
-        "then" | "else" | "expressions" if expr.named_child_count() == 1 => {
-            summarize_expr(doc, method, expr.named_child(0)?, depth + 1)
-        }
-        "if" | "unless" | "elsif" => {
-            let yes = summarize_expr(doc, method, expr.child_by_field_name("then")?, depth + 1)?;
-            let no = summarize_expr(doc, method, expr.child_by_field_name("else")?, depth + 1)?;
-            (yes == no).then_some(yes)
+        "call"
+            if method.child_by_field_name("class").is_none()
+                && expr
+                    .child_by_field_name("method")
+                    .is_some_and(|m| doc.source(m) == "new")
+                && expr
+                    .child_by_field_name("receiver")
+                    .is_some_and(|r| doc.source(r) == "self.class") =>
+        {
+            Some(Summary::Receiver)
         }
         "call" if expr.child_by_field_name("block").is_none() => {
             let class = expr
@@ -363,7 +394,34 @@ fn summarize_expr(doc: &Document, method: Node, expr: Node, depth: u8) -> Option
                 arity: params.named_child_count(),
             })
         }
-        _ => Some(Summary::Named(literal_type(doc, expr)?.to_owned())),
+        _ => literal_summary(doc, expr, 0).map(Summary::Named),
+    }
+}
+
+fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    let annotation = |field| {
+        let ty = expr
+            .children_by_field_name(field, &mut expr.walk())
+            .find(Node::is_named)?;
+        Some(doc.source(ty))
+    };
+    match expr.kind() {
+        "array" | "hash" => {
+            if let Some(ty) = annotation("of") {
+                return Some(format!("Array({ty})"));
+            }
+            if let Some(k) = annotation("of_key") {
+                return Some(format!("Hash({k}, {})", annotation("of_value")?));
+            }
+            crate::analysis::collections::collection_literal(expr, |child| {
+                literal_summary(doc, child, depth + 1)
+                    .map(|name| crate::analysis::Receiver::from_member(&name))
+            })
+        }
+        _ => Some(literal_type(doc, expr)?.to_owned()),
     }
 }
 
@@ -630,7 +688,7 @@ impl Index {
             .map(|name| Summary::Named(name.to_owned()))
             .or_else(|| {
                 if kind == 6 {
-                    summarize(doc, node).or_else(|| returns::collect(doc, node))
+                    summarize(doc, node)
                 } else if node.kind() == "const_assign" {
                     returns::constant(doc, node, owner)
                 } else {

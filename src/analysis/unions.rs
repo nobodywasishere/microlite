@@ -140,7 +140,7 @@ pub(super) fn non_nil(ty: &str) -> Option<String> {
 }
 
 impl Receiver {
-    pub(super) fn from_member(name: &str) -> Self {
+    pub(crate) fn from_member(name: &str) -> Self {
         match name.strip_suffix(".class") {
             Some(name) => Self {
                 name: name.into(),
@@ -151,6 +151,19 @@ impl Receiver {
                 class: false,
             },
         }
+    }
+
+    pub(super) fn alternatives(&self) -> Option<Vec<Self>> {
+        if self.class || !self.name.contains(['|', '?']) {
+            return None;
+        }
+        let arms = members(&self.name);
+        (arms.len() > 1).then(|| {
+            arms.into_iter()
+                .filter(|t| *t != "?")
+                .map(Self::from_member)
+                .collect()
+        })
     }
 
     // Retain the uncertainty of a call whose result is known for only

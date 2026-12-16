@@ -1,9 +1,10 @@
-use super::{Analysis, Declaration, Receiver, Summary};
+use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::index::returns::{Exit, Source};
+use tree_sitter::Node;
 
 pub(super) use super::unions::Results;
 
-impl Analysis<'_> {
+impl<'a> Analysis<'a> {
     pub(super) fn field_type(&self, target: &Receiver, name: &str) -> Option<Receiver> {
         let owners = self.lineage(target);
         let fields: Vec<_> = self
@@ -43,7 +44,22 @@ impl Analysis<'_> {
             let field = format!("@{}", method.name.trim_end_matches('?'));
             return self.field_type(target, &field);
         }
-        self.summary_result(target, method, method.ty.as_ref()?, budget)
+        self.summary_result(target, method, method.ty.as_ref()?, None, budget)
+    }
+
+    pub(super) fn call_summary_result(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        node: Node<'a>,
+        depth: u8,
+    ) -> Option<Receiver> {
+        let mut budget = 24u8.checked_sub(depth)?;
+        let Some(summary) = &method.ty else {
+            return self.method_result(target, method, &mut budget);
+        };
+        budget = budget.checked_sub(1)?;
+        self.summary_result(target, method, summary, Some(node), &mut budget)
     }
 
     fn summary_result(
@@ -51,17 +67,14 @@ impl Analysis<'_> {
         target: &Receiver,
         method: &Declaration,
         summary: &Summary,
+        call: Option<Node<'a>>,
         budget: &mut u8,
     ) -> Option<Receiver> {
         match summary {
-            Summary::Rescued(arms) => {
+            Summary::Alternatives(arms) => {
                 let mut result = Results::default();
                 for arm in arms {
-                    let ty = self.summary_result(target, method, arm, budget)?;
-                    if ty.class {
-                        return None;
-                    }
-                    result.add(&ty.name, false)?;
+                    result.add_type(self.summary_result(target, method, arm, call, budget))?;
                 }
                 result.finish()
             }
@@ -73,7 +86,7 @@ impl Analysis<'_> {
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
             Summary::NonNilGetter(name) => {
                 let mut result = self.member_type(target, name, budget)?;
-                result.name = result.name.strip_suffix('?')?.into();
+                result.name = unions::non_nil(&result.name)?;
                 Some(result)
             }
             Summary::ClassCall { owner, name } => {
@@ -94,7 +107,23 @@ impl Analysis<'_> {
                 let candidates = self.lookup(&class, name, true);
                 self.method_result(&class, Self::unique_result(&candidates)?, budget)
             }
-            Summary::Argument { .. } => None,
+            Summary::Unknown => None,
+            Summary::Argument { index, .. } => {
+                // An argument may supply just one branch of a result. Keep
+                // its call-site type even when other branches are unrelated.
+                if let Some(node) = call
+                    && let Some(arg) =
+                        crate::parameters::argument_for(self.doc, node, method, *index)?
+                    && let Some(value) = self.receiver(arg, 24 - *budget)
+                {
+                    return Some(value);
+                }
+                let ty = method.parameters.get(*index)?.ty.as_deref()?;
+                Some(Receiver {
+                    name: self.specialize(target, &method.owner, ty)?,
+                    class: false,
+                })
+            }
         }
     }
 
@@ -107,52 +136,64 @@ impl Analysis<'_> {
     ) -> Option<Receiver> {
         let mut result = Results::default();
         for path in paths {
-            let ty = match &path.source {
-                Source::Member(name) => self.member_type(target, name, budget)?.name,
-                Source::Constant(name) => {
-                    let key = self.resolve_in(&method.owner, name);
-                    let mut constants = self
-                        .files
-                        .iter()
-                        .flat_map(|(_, index)| {
-                            index
-                                .constants
-                                .get(&key)
-                                .into_iter()
-                                .flatten()
-                                .map(|&id| &index.declarations[id])
-                        })
-                        .filter(|d| d.kind == 14);
-                    let value = constants.next()?;
-                    if constants.next().is_some() {
-                        return None;
-                    }
-                    self.method_result(target, value, budget)?.name
-                }
-                Source::Index { member, optional } => {
-                    let mut store = self.member_type(target, member, budget)?;
-                    let nilable = *optional && store.name.ends_with('?');
-                    if nilable {
-                        store.name.pop();
-                    }
-                    if nilable {
-                        result.add("Nil", path.discard_nil)?;
-                    }
-                    if store == *target && method.name == "[]" {
-                        continue;
-                    }
-                    if let Some(value) = self.collection_element(&store) {
-                        value
-                    } else {
-                        let indexers = self.lookup(&store, "[]", true);
-                        self.method_result(&store, Self::unique_result(&indexers)?, budget)?
-                            .name
-                    }
-                }
-                Source::Literal(name) => name.to_string(),
-            };
-            result.add(&ty, path.discard_nil)?;
+            let ty = self.source_result(target, method, &path.source, budget);
+            result.add(ty.as_deref().unwrap_or("?"), path.discard_nil)?;
         }
         result.finish()
+    }
+
+    fn source_result(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        source: &Source,
+        budget: &mut u8,
+    ) -> Option<String> {
+        Some(match source {
+            Source::Member(name) => self.member_type(target, name, budget)?.name,
+            Source::Constant(name) => {
+                let key = self.resolve_in(&method.owner, name);
+                let mut constants = self
+                    .files
+                    .iter()
+                    .flat_map(|(_, index)| {
+                        index
+                            .constants
+                            .get(&key)
+                            .into_iter()
+                            .flatten()
+                            .map(|&id| &index.declarations[id])
+                    })
+                    .filter(|d| d.kind == 14);
+                let value = constants.next()?;
+                if constants.next().is_some() {
+                    return None;
+                }
+                self.method_result(target, value, budget)?.name
+            }
+            Source::Index { member, optional } => {
+                let store = self.member_type(target, member, budget)?;
+                store
+                    .distribute(|arm| {
+                        if *optional && arm.name == "Nil" {
+                            return Some(arm.clone());
+                        }
+                        // A recursive index operation adds no new values.
+                        if arm == target && method.name == "[]" {
+                            return Some(Receiver::from_member("NoReturn"));
+                        }
+                        if let Some(value) = self.collection_element(arm) {
+                            return Some(Receiver {
+                                name: value,
+                                class: false,
+                            });
+                        }
+                        let indexers = self.lookup(arm, "[]", true);
+                        self.method_result(arm, Self::unique_result(&indexers)?, budget)
+                    })?
+                    .name
+            }
+            Source::Literal(name) => name.to_string(),
+        })
     }
 }

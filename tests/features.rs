@@ -718,17 +718,22 @@ end
 }
 
 #[test]
-fn incomplete_forwarding_cycles_unknown_callers_and_unrelated_types_stay_unknown() {
+fn forwarding_uses_known_callers_and_keeps_unrelated_members_separate() {
     let src = "class One\n def one; end\nend\nclass Two\n def two; end\nend\ndef helper(value)\n value.¦\nend\n";
     for callers in [
         "def run(arg : One); helper(arg); end\ndef other(arg : Two); helper(arg); end",
-        "def run(arg : One); helper(arg); end\nhelper(unknown)",
         "def relay(x); helper(x); end\n",
         "def helper(value : Two); end\ndef run(arg : One); helper(arg); end",
     ] {
         let result = query(&format!("{src}{callers}"));
         assert!(result.items.is_empty(), "{callers} {:?}", result.labels());
     }
+    let partial = format!("{src}def run(arg : One); helper(arg); end\nhelper(unknown)");
+    query(&partial).completion("one");
+    assert_eq!(
+        query(&partial.replace("value.¦", "¦value")).hover["contents"]["value"],
+        "value : One | ?"
+    );
     let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
     assert!(query(&cycle).items.is_empty());
 }
@@ -948,4 +953,95 @@ fn substitute_type_parameters_inside_unions_without_lifting_generic_elements() {
             "{method}"
         );
     }
+}
+
+const CHOICES: &str = r#"class Base
+  def inherited : Bool; end
+end
+class A < Base
+  def label : String; end
+  def a_only : Int32; end
+  def common; end
+end
+class B < Base
+  def label : Int32; end
+  def b_only : String; end
+  private def common; end
+end
+"#;
+
+#[test]
+fn union_members_intersect_for_completion_and_keep_distinct_definitions() {
+    for source in [
+        "def read(x : A | B)",
+        "def read(flag : Bool)\n x = flag ? B.new : A.new",
+        "def read(x)\n",
+    ] {
+        let extra = if source == "def read(x)\n" {
+            "read(A.new)\nread(B.new)\n"
+        } else {
+            ""
+        };
+        let at = |expr| query(&format!("{CHOICES}{source}\n  {expr}\nend\n{extra}"));
+        assert_eq!(at("¦x").hover["contents"]["value"], "x : A | B", "{source}");
+        let answers = at("x.¦");
+        for name in ["inherited", "label"] {
+            answers.completion(name);
+        }
+        for name in ["common", "a_only", "b_only"] {
+            assert!(!answers.labels().contains(&name));
+        }
+        assert_eq!(at("x.inhe¦rited").definition.as_array().unwrap().len(), 1);
+        assert_eq!(at("x.lab¦el").definition.as_array().unwrap().len(), 2);
+        assert_eq!(
+            at("y = x.label\n  ¦y").hover["contents"]["value"],
+            "y : Int32 | String"
+        );
+    }
+}
+
+#[test]
+fn incomplete_alternatives_preserve_navigation_and_uncertainty_across_calls() {
+    for value in [
+        "flag ? A.new : unknown",
+        "flag ? unknown : A.new",
+        "unknown || A.new",
+    ] {
+        let at = |expr| {
+            query(&format!(
+                "{CHOICES}def read(flag : Bool)\n x = {value}\n {expr}\nend"
+            ))
+        };
+        assert_eq!(at("¦x").hover["contents"]["value"], "x : A | ?", "{value}");
+        at("x.¦").completion("a_only");
+        assert_eq!(at("x.la¦bel").definition.as_array().unwrap().len(), 1);
+        assert_eq!(
+            at("s = x.label\n ¦s").hover["contents"]["value"],
+            "s : String | ?"
+        );
+    }
+}
+
+#[test]
+fn nil_is_a_real_dispatch_target_and_not_an_unknown() {
+    let at = |expr| query(&format!("{CHOICES}def read(x : A | B | Nil)\n {expr}\nend"));
+    assert!(!at("x.¦").labels().contains(&"label"));
+    at("x.not_nil!.¦").completion("label");
+    assert_eq!(
+        at("item = x.not_nil!\n ¦item").hover["contents"]["value"],
+        "item : A | B"
+    );
+    assert_eq!(
+        at("v = x.as?(A | B)\n ¦v").hover["contents"]["value"],
+        "v : A | B | Nil"
+    );
+}
+
+#[test]
+fn specialize_each_generic_receiver_and_merge_projected_values() {
+    let src = "class Box(T)\n def value : T; end\nend\ndef get(box : Box(String) | Box(Int32))";
+    let actual = query(&format!("{src}\n v = box.value\n ¦v\nend"));
+    assert_eq!(actual.hover["contents"]["value"], "v : Int32 | String");
+    let site = query(&format!("{src}\n box.va¦lue\nend"));
+    assert_eq!(site.definition.as_array().unwrap().len(), 1);
 }

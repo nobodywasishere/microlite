@@ -260,7 +260,7 @@ end"#;
             assert_eq!(at(&mut server, main, "definition", 2, 14)[0]["uri"], models);
             assert_eq!(
                 at(&mut server, main, "hover", 2, 10)["contents"]["value"],
-                "ctx : App::Context"
+                "ctx : App::First | App::Second"
             );
         }
     }
