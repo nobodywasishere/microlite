@@ -14,6 +14,8 @@ Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crys
 
 Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
 
+Even in an uncalled method, Uvite follows a single expression through forwarded positional or named arguments, a yielded block result, literals, tuples, zero-argument calls and simple fallbacks. For example, `{{ item }}.title` calls `title` on the argument at runtime. The compile-time operation `{{ item.title }}` can remain unknown. Bare calls inside instance methods also find macros on the surrounding class, included modules and parent classes.
+
 While you type, Uvite recognizes common accessors, records, simple literal loops and macro loop variables. In a trusted local workspace, save a Crystal or ECR file to also pick up declarations from user-defined macros using the installed Crystal compiler. This uses the same check, entrypoint and flags as [build diagnostics](#build-checks-on-save). No generated files are written into the project.
 
 ```crystal

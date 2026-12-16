@@ -302,6 +302,11 @@ exports.run = async function () {
   const [generatedHover] = await run("vscode.executeHoverProvider", model.uri, call);
   assert.match(generatedHover.contents[0].value, /journal_score\(value : Int32\) : Int32/);
 
+  const forwarded = model.positionAt(model.getText().indexOf(".selected") + 2);
+  const [viaMacro] = await run("vscode.executeDefinitionProvider", model.uri, forwarded);
+  assert.equal(viaMacro.uri.toString(), model.uri.toString());
+  assert.match(model.lineAt(viaMacro.range.start.line).text, /def selected/);
+
   const constant = model.positionAt(model.getText().indexOf("JOURNAL_LABEL") + 2);
   const [label] = await run("vscode.executeDefinitionProvider", model.uri, constant);
   assert.equal(model.getText(label.range), "expose");

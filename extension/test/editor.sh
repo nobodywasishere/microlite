@@ -48,7 +48,12 @@ class Imported
   expose :book, :journal
 end
 
+macro forward(value)
+  {{ value }}
+end
+
 def never_called
+  forward(Imported.new).selected
   Imported::JOURNAL_LABEL
   Imported.journal_score(4)
 end
