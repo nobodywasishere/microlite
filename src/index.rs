@@ -261,11 +261,12 @@ impl Index {
         // default or a return type. Retain multiline signatures and visibility.
         let end = node
             .children(&mut cursor)
-            .find(|c| {
-                Some(*c) == body
-                    || matches!(c.kind(), ";" | "end" | "comment" | "rescue" | "ensure")
+            .take_while(|c| {
+                Some(*c) != body && !matches!(c.kind(), ";" | "end" | "rescue" | "ensure")
             })
-            .map_or(node.end_byte(), |n| n.start_byte());
+            .filter(|c| c.kind() != "comment")
+            .last()
+            .map_or(node.end_byte(), |n| n.end_byte());
         let mut signature = doc.text[full.start_byte()..end].trim_end();
         // Avoid keeping a whole table or heredoc in the closed-file index.
         if matches!(node.kind(), "const_assign" | "assign" | "type_declaration")

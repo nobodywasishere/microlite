@@ -421,3 +421,46 @@ fn large_constant_initializers_stay_out_of_details() {
     assert_eq!(items[0]["detail"], "TABLE");
     assert_eq!(items[0]["range"]["end"]["line"], 3);
 }
+
+#[test]
+fn comments_between_parameters_do_not_truncate_the_signature() {
+    let signature =
+        "def self.build(\n  # Size hint\n  capacity : Int,\n  & : Pointer(T) ->\n) : self";
+    let items = outline(&format!(
+        "class Array(T)\n{signature} # body\n  new(capacity)\nend\nend"
+    ));
+    assert_eq!(items[0]["children"][0]["detail"], signature);
+}
+
+#[test]
+fn visibility_and_method_ownership_do_not_leak_into_siblings() {
+    let doc = Document::new(
+        &mut uvite::parser(),
+        "module App
+  private class Box(T)
+    private def self.make; new; end
+    protected def unpack; end
+    def read; end
+  end
+  def Box.reset; end
+end"
+        .into(),
+        1,
+    );
+    let index = uvite::index::Index::collect(&doc);
+    let methods: Vec<_> = index
+        .declarations
+        .iter()
+        .filter(|d| d.kind == 6)
+        .map(|d| (d.name.as_str(), d.owner.as_str(), d.class_method, d.private))
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            ("make", "App::Box", true, true),
+            ("unpack", "App::Box", false, false),
+            ("read", "App::Box", false, false),
+            ("reset", "App::Box", true, false)
+        ]
+    );
+}
