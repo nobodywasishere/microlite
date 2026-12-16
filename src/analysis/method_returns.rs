@@ -46,7 +46,7 @@ impl<'a> Analysis<'a> {
         // A summary can also establish an unannotated getter, or a recursive
         // call with a concrete base case. Match this exact declaration.
         let recv = self.implicit(method);
-        let index = self.files.iter().find(|(uri, _)| uri == self.uri)?.1;
+        let index = self.files.iter().find(|(uri, _)| *uri == self.uri)?.1;
         let id = method.child_by_field_name("name")?;
         let declaration = index
             .methods

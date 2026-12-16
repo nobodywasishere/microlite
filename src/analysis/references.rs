@@ -141,6 +141,7 @@ impl Server {
         new_name: Option<&str>,
     ) -> rename::Checked<Vec<Value>> {
         let mut hits = Vec::new();
+        let mut graphs = crate::server::SearchGraphs::default();
         if symbol.targets.is_empty() {
             return Ok(hits);
         }
@@ -168,7 +169,7 @@ impl Server {
             if candidates.peek().is_none() && !predicate.is_some_and(|new| text.contains(new)) {
                 continue;
             }
-            let context = self.reachable(uri);
+            let context = self.reachable_in(uri, &mut graphs);
             if !context
                 .iter()
                 .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))

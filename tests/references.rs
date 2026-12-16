@@ -458,3 +458,33 @@ fn rename_checks_both_spellings_in_responds_to_predicates() {
     let reply = rename(&mut server, MODEL, 1, 7, Some("caption"));
     assert!(reply["result"].is_object(), "{reply}");
 }
+
+#[test]
+fn one_search_resolves_a_shared_import_with_each_callers_flags() {
+    let mut server = Server::default();
+    server.request(json!({"method":"initialize","params":{"workspaceFolders":[
+        {"uri":"file:///app/a","uvite":{"flags":["preview"]}},
+        {"uri":"file:///app/b"}
+    ]}}));
+    let preview = "file:///app/preview.cr";
+    let stable = "file:///app/stable.cr";
+    let first = "file:///app/a/main.cr";
+    let second = "file:///app/b/main.cr";
+    for uri in [preview, stable] {
+        open(&mut server, uri, "class Widget\n  def draw\n  end\nend");
+    }
+    disk(
+        &mut server,
+        "file:///app/shared.cr",
+        "{% if flag?(:preview) %}\nrequire \"./preview\"\n{% else %}\nrequire \"./stable\"\n{% end %}",
+    );
+    for uri in [first, second] {
+        disk(&mut server, uri, "require \"../shared\"\nWidget.new.draw");
+    }
+    for (target, caller) in [(preview, first), (stable, second)] {
+        assert_eq!(
+            refs(&mut server, target, 1, 7, false),
+            [location(caller, 1, 11, 15)]
+        );
+    }
+}

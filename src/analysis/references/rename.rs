@@ -90,7 +90,7 @@ impl Server {
 
         // A library cannot see all programs that require it. Only inspect
         // additional import graphs when an indexed declaration might clash.
-        let mut checked: BTreeSet<_> = analysis.files.iter().map(|(uri, _)| uri.as_str()).collect();
+        let mut checked: BTreeSet<_> = analysis.files.iter().map(|(uri, _)| *uri).collect();
         for uri in self.sources.keys().chain(self.open.keys()) {
             if !checked.insert(uri.as_str()) {
                 continue;
@@ -103,7 +103,7 @@ impl Server {
                 continue;
             }
             let context = self.reachable(uri);
-            if context.iter().any(|(source, _)| source == path) {
+            if context.iter().any(|(source, _)| *source == path) {
                 let scope = Analysis::new(analysis.uri, analysis.doc, context);
                 for d in candidates {
                     check(&scope, d)?;

@@ -12,7 +12,7 @@ impl Analysis<'_> {
                     for &id in ids {
                         let field = &index.declarations[id];
                         if field.name == name {
-                            fields.push((uri.as_str(), field));
+                            fields.push((*uri, field));
                         }
                     }
                 }

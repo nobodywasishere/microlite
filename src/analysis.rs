@@ -15,7 +15,7 @@ pub(crate) mod templates;
 pub(crate) mod unions;
 use crate::{
     document::Document,
-    index::{Declaration, Index, Summary, declared_type, literal_type, qualify},
+    index::{Declaration, Summary, declared_type, literal_type, qualify},
     server::Server,
 };
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ pub struct Analysis<'a> {
     pub doc: &'a Document,
     pub uri: &'a str,
     hosts: Vec<(String, &'a templates::Site)>,
-    pub files: Vec<(String, &'a Index)>,
+    pub files: crate::server::Scope<'a>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -114,7 +114,7 @@ impl<'a> Analysis<'a> {
     fn declarations(&self) -> impl Iterator<Item = (&str, &Declaration)> {
         self.files
             .iter()
-            .flat_map(|(uri, idx)| idx.declarations.iter().map(move |d| (uri.as_str(), d)))
+            .flat_map(|(uri, idx)| idx.declarations.iter().map(move |d| (*uri, d)))
     }
 
     fn owner(&self, node: Node) -> String {
@@ -373,7 +373,7 @@ impl<'a> Analysis<'a> {
                     .get(&name)
                     .into_iter()
                     .flatten()
-                    .map(move |i| (uri.as_str(), &index.declarations[*i]))
+                    .map(move |i| (*uri, &index.declarations[*i]))
                     .filter(move |(_, d)| d.class_method == class || extended)
             })
         })
@@ -475,10 +475,18 @@ impl<'a> Analysis<'a> {
                 // A class without an initializer gets an implicit default constructor.
                 let base = recv.name.split('(').next().unwrap();
                 return self
-                    .declarations()
+                    .files
+                    .iter()
+                    .flat_map(|(uri, index)| {
+                        index
+                            .constants
+                            .get(base)
+                            .into_iter()
+                            .flatten()
+                            .map(move |&id| (*uri, &index.declarations[id]))
+                    })
                     .filter(|(_, d)| {
                         matches!(d.kind, 5 | 23)
-                            && d.qualified() == base
                             && (d.signature.starts_with("class ")
                                 || d.signature.starts_with("struct "))
                     })
@@ -870,7 +878,7 @@ impl<'a> Analysis<'a> {
                         .get(&path)
                         .into_iter()
                         .flatten()
-                        .map(|&id| (uri.as_str(), &index.declarations[id]))
+                        .map(|&id| (*uri, &index.declarations[id]))
                 })
                 .collect();
         }

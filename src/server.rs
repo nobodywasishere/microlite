@@ -1,7 +1,7 @@
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use tree_sitter::Parser;
 
 pub(crate) struct OpenFile {
@@ -18,6 +18,16 @@ struct References {
     byte: usize,
     include: bool,
     data: Vec<u8>,
+}
+
+pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
+
+// A reference search visits many callers of the same program. Borrow the
+// current overlays and resolved import edges for just this immutable request.
+#[derive(Default)]
+pub(crate) struct SearchGraphs<'a> {
+    roots: HashMap<(&'a str, String), Scope<'a>>,
+    edges: HashMap<(&'a str, &'a str), Scope<'a>>,
 }
 
 pub struct Server {
@@ -330,41 +340,78 @@ impl Server {
             .or_else(|| self.disk.get(uri))
     }
 
-    fn graph(&self, root: &str, project: Option<&Project>) -> Vec<(String, &Index)> {
+    fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
+        self.open
+            .get_key_value(path)
+            .map(|(uri, file)| (uri.as_str(), &file.index))
+            .or_else(|| {
+                self.disk
+                    .get_key_value(path)
+                    .map(|(uri, index)| (uri.as_str(), index))
+            })
+    }
+
+    fn graph<'a>(
+        &'a self,
+        root: &str,
+        project: Option<&'a Project>,
+        cache: &mut SearchGraphs<'a>,
+    ) -> Scope<'a> {
         let mut files = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![root.to_owned()];
-        while let Some(uri) = pending.pop() {
-            if !seen.insert(uri.clone()) {
+        let mut seen = HashSet::new();
+        let mut pending: Vec<_> = self.indexed(root).into_iter().collect();
+        while let Some((uri, index)) = pending.pop() {
+            if !seen.insert(uri) {
                 continue;
             }
-            let Some(index) = self.index(&uri) else {
-                continue;
-            };
-            for path in index.imports_for(project).iter().rev() {
-                pending.extend(self.project_imports(&uri, path, project).into_iter().rev());
-            }
+            let key = (project.map_or("", |p| p.root.as_str()), uri);
+            let imports = cache.edges.entry(key).or_insert_with(|| {
+                index
+                    .imports_for(project)
+                    .iter()
+                    .flat_map(|path| self.project_imports(uri, path, project))
+                    .filter_map(|path| self.indexed(&path))
+                    .collect()
+            });
+            pending.extend(imports.iter().rev().copied());
             files.push((uri, index));
         }
         files
     }
 
-    fn shared_graph(&self, root: &str, project: Option<&Project>) -> Vec<(String, &Index)> {
-        let key = (project.map_or("", |p| &p.root).to_owned(), root.to_owned());
-        if let Some(paths) = self.graphs.borrow().get(&key) {
-            return paths
-                .iter()
-                .filter_map(|path| Some((path.clone(), self.index(path)?)))
-                .collect();
+    fn shared_graph<'a>(
+        &'a self,
+        root: String,
+        project: Option<&'a Project>,
+        cache: &mut SearchGraphs<'a>,
+    ) -> Scope<'a> {
+        let key = (project.map_or("", |p| p.root.as_str()), root);
+        if let Some(files) = cache.roots.get(&key) {
+            return files.clone();
         }
-        let files = self.graph(root, project);
-        self.graphs
-            .borrow_mut()
-            .insert(key, files.iter().map(|(path, _)| path.clone()).collect());
+        let paths = (key.0.to_owned(), key.1.clone());
+        let cached = self
+            .graphs
+            .borrow()
+            .get(&paths)
+            .map(|names| names.iter().filter_map(|name| self.indexed(name)).collect());
+        let files = cached.unwrap_or_else(|| {
+            let files = self.graph(&key.1, project, cache);
+            self.graphs.borrow_mut().insert(
+                paths,
+                files.iter().map(|(path, _)| (*path).to_owned()).collect(),
+            );
+            files
+        });
+        cache.roots.insert(key, files.clone());
         files
     }
 
-    pub(crate) fn reachable(&self, uri: &str) -> Vec<(String, &Index)> {
+    pub(crate) fn reachable(&self, uri: &str) -> Scope<'_> {
+        self.reachable_in(uri, &mut SearchGraphs::default())
+    }
+
+    pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
         let project = Project::find(&self.projects, uri);
@@ -383,19 +430,19 @@ impl Server {
                             self.index(entry).map(|_| entry.clone())
                         }
                     })
-                    .map(|entry| self.shared_graph(&entry, Some(project)))
+                    .map(|entry| self.shared_graph(entry, Some(project), cache))
                     .find(|files| {
-                        uri.ends_with(".ecr") || files.iter().any(|(path, _)| path == uri)
+                        uri.ends_with(".ecr") || files.iter().any(|(path, _)| *path == uri)
                     })
             })
-            .unwrap_or_else(|| self.graph(uri, project));
+            .unwrap_or_else(|| self.graph(uri, project, cache));
         // ECR templates are embedded by macros, outside the require graph.
         // Include their own declarations and explicit relative imports too.
-        if uri.ends_with(".ecr") && !files.iter().any(|(path, _)| path == uri) {
-            let mut local = self.graph(uri, project);
-            local.extend(files.into_iter().filter(|(path, _)| path != uri));
-            let mut seen = BTreeSet::new();
-            local.retain(|(path, _)| seen.insert(path.clone()));
+        if uri.ends_with(".ecr") && !files.iter().any(|(path, _)| *path == uri) {
+            let mut local = self.graph(uri, project, cache);
+            local.extend(files);
+            let mut seen = HashSet::new();
+            local.retain(|(path, _)| seen.insert(*path));
             files = local;
         }
         // The SDK is a search path, not an implicit require of every
@@ -403,23 +450,19 @@ impl Server {
         if let Some(root) = &self.stdlib_root {
             let prelude = format!("{root}prelude.cr");
             let implicit = if self.index(&prelude).is_some() {
-                self.shared_graph(&prelude, project)
+                self.shared_graph(prelude, project, cache)
             } else {
                 // Small SDK fixtures and incomplete installations can lack a prelude.
                 include_str!("../stdlib.txt")
                     .lines()
                     .filter_map(|name| {
                         let uri = format!("{root}{name}");
-                        self.index(&uri).map(|index| (uri, index))
+                        self.indexed(&uri)
                     })
                     .collect()
             };
-            let mut seen: BTreeSet<_> = files.iter().map(|(uri, _)| uri.clone()).collect();
-            files.extend(
-                implicit
-                    .into_iter()
-                    .filter(|(uri, _)| seen.insert(uri.clone())),
-            );
+            let mut seen: HashSet<_> = files.iter().map(|(uri, _)| *uri).collect();
+            files.extend(implicit.into_iter().filter(|(uri, _)| seen.insert(*uri)));
         }
         files
     }

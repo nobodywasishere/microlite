@@ -1,5 +1,6 @@
 // No WASI filesystem, environment, or subprocess access. The host sends source.
 export async function createEngine(bytes) {
+  const crypto = globalThis.crypto ?? (await import("node:crypto")).webcrypto;
   const badFd = () => 8; // WASI EBADF
   const memory = () => new DataView(instance.exports.memory.buffer);
   const { instance } = await WebAssembly.instantiate(bytes, {
@@ -11,6 +12,12 @@ export async function createEngine(bytes) {
       environ_sizes_get(count, size) {
         memory().setUint32(count, 0, true);
         memory().setUint32(size, 0, true);
+        return 0;
+      },
+      // WASI seeds Rust's hash tables. Web Crypto accepts up to 64 KiB per call.
+      random_get(ptr, length) {
+        const bytes = new Uint8Array(instance.exports.memory.buffer, ptr, length);
+        for (let i = 0; i < length; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
         return 0;
       },
       clock_time_get(id, precision, out) {
