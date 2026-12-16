@@ -1,6 +1,6 @@
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Parser;
 
@@ -12,6 +12,9 @@ pub(crate) struct OpenFile {
 
 pub struct Server {
     parser: Parser,
+    // Only project entrypoints and SDK preludes are shared. Keep URIs, never
+    // borrowed or stale indexes. A leaf file's own graph is short lived.
+    graphs: RefCell<BTreeMap<(String, String), Vec<String>>>,
     pub(crate) projects: Vec<Project>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, String>,
@@ -26,6 +29,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             parser: crate::parser(),
+            graphs: RefCell::default(),
             projects: vec![],
             sources: BTreeMap::new(),
             indexing: false,
@@ -55,6 +59,7 @@ impl Server {
         let invalid = (-32602, "Invalid parameters");
         match method {
             "initialize" => {
+                self.graphs.get_mut().clear();
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
@@ -74,6 +79,7 @@ impl Server {
             }
             "uvite/file" | "uvite/stdlib" => {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
+                self.graphs.get_mut().clear();
                 match params.get("text") {
                     Some(Value::String(text)) => {
                         let doc = if uri.ends_with(".ecr") {
@@ -127,6 +133,7 @@ impl Server {
                 } else {
                     Document::new(&mut self.parser, text, version()?)
                 };
+                self.graphs.get_mut().clear();
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
@@ -152,11 +159,18 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    f.index = Project::collect(&self.projects, &f.doc);
+                    let next = Project::collect(&self.projects, &f.doc);
+                    if next.requires != f.index.requires
+                        || next.project_requires != f.index.project_requires
+                    {
+                        self.graphs.get_mut().clear();
+                    }
+                    f.index = next;
                     f.tokens.take();
                 }
             }
             "textDocument/didClose" => {
+                self.graphs.get_mut().clear();
                 self.open.remove(uri);
             }
             "textDocument/diagnostic" => {
@@ -267,6 +281,21 @@ impl Server {
         files
     }
 
+    fn shared_graph(&self, root: &str, project: Option<&Project>) -> Vec<(String, &Index)> {
+        let key = (project.map_or("", |p| &p.root).to_owned(), root.to_owned());
+        if let Some(paths) = self.graphs.borrow().get(&key) {
+            return paths
+                .iter()
+                .filter_map(|path| Some((path.clone(), self.index(path)?)))
+                .collect();
+        }
+        let files = self.graph(root, project);
+        self.graphs
+            .borrow_mut()
+            .insert(key, files.iter().map(|(path, _)| path.clone()).collect());
+        files
+    }
+
     pub(crate) fn reachable(&self, uri: &str) -> Vec<(String, &Index)> {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
@@ -286,7 +315,7 @@ impl Server {
                             self.index(entry).map(|_| entry.clone())
                         }
                     })
-                    .map(|entry| self.graph(&entry, Some(project)))
+                    .map(|entry| self.shared_graph(&entry, Some(project)))
                     .find(|files| {
                         uri.ends_with(".ecr") || files.iter().any(|(path, _)| path == uri)
                     })
@@ -306,7 +335,7 @@ impl Server {
         if let Some(root) = &self.stdlib_root {
             let prelude = format!("{root}prelude.cr");
             let implicit = if self.index(&prelude).is_some() {
-                self.graph(&prelude, project)
+                self.shared_graph(&prelude, project)
             } else {
                 // Small SDK fixtures and incomplete installations can lack a prelude.
                 include_str!("../stdlib.txt")

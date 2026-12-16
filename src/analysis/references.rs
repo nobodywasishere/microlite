@@ -128,6 +128,19 @@ impl Server {
             let Some(text) = self.source(uri).filter(|s| s.contains(&symbol.name)) else {
                 continue;
             };
+            // Ignore substrings of longer names before parsing a closed file.
+            let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
+            let mut candidates = text
+                .match_indices(&symbol.name)
+                .filter(|(byte, name)| {
+                    !name.starts_with(word)
+                        || (!text[..*byte].ends_with(word)
+                            && !text[byte + name.len()..].starts_with(word))
+                })
+                .peekable();
+            if candidates.peek().is_none() {
+                continue;
+            }
             let context = self.reachable(uri);
             if !context
                 .iter()
@@ -147,7 +160,7 @@ impl Server {
                 &parsed
             };
             let analysis = Analysis::new(uri, doc, context);
-            for (byte, _) in text.match_indices(&symbol.name) {
+            for (byte, _) in candidates {
                 let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
                     continue;
                 };

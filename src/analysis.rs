@@ -846,8 +846,16 @@ impl<'a> Analysis<'a> {
         if node.kind() == "constant" {
             let path = self.resolve_leaf(&self.owner(node), self.path_at(node, byte));
             return self
-                .declarations()
-                .filter(|(_, d)| constant(d) && d.qualified() == path)
+                .files
+                .iter()
+                .flat_map(|(uri, index)| {
+                    index
+                        .constants
+                        .get(&path)
+                        .into_iter()
+                        .flatten()
+                        .map(|&id| (uri.as_str(), &index.declarations[id]))
+                })
                 .collect();
         }
         let expr = node
