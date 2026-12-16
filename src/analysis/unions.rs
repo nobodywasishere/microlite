@@ -33,7 +33,9 @@ pub(crate) fn members(name: &str) -> Vec<&str> {
             && parts.len() > 1
         {
             pending.extend(parts.into_iter().rev());
-        } else if let Some(base) = ty.strip_suffix('?') {
+        } else if ty != "?"
+            && let Some(base) = ty.strip_suffix('?')
+        {
             pending.extend(["Nil", base.trim()]);
         } else if let Some(body) = ty.strip_prefix("Union(").and_then(|s| s.strip_suffix(')'))
             && !body.starts_with('*')
@@ -58,6 +60,7 @@ pub(crate) struct Results {
     types: BTreeSet<String>,
     nil: bool,
     bottom: bool,
+    unknown: bool,
 }
 
 impl Results {
@@ -67,7 +70,8 @@ impl Results {
         }
         for member in members(ty) {
             match member {
-                "" | "_" | "?" => return None,
+                "" | "_" => return None,
+                "?" => self.unknown = true,
                 "NoReturn" => self.bottom = true,
                 "Nil" => self.nil |= !discard_nil,
                 _ => {
@@ -84,16 +88,29 @@ impl Results {
     pub(super) fn name(self) -> Option<String> {
         let mut names = self.types.into_iter().collect::<Vec<_>>();
         if self.nil {
-            if let [one] = names.as_slice() {
+            if !self.unknown
+                && let [one] = names.as_slice()
+            {
                 return Some(format!("{one}?"));
             }
             names.push("Nil".into());
         }
         if names.is_empty() {
-            return self.bottom.then(|| "NoReturn".into());
+            return (self.bottom && !self.unknown).then(|| "NoReturn".into());
+        }
+        if self.unknown {
+            names.push("?".into());
         }
         let name = names.join(" | ");
         (name.len() <= 4096).then_some(name)
+    }
+
+    pub(super) fn add_type(&mut self, ty: Option<Receiver>) -> Option<()> {
+        match ty {
+            None => self.add("?", false),
+            Some(ty) if ty.class => self.add(&format!("{}.class", ty.name), false),
+            Some(ty) => self.add(&ty.name, false),
+        }
     }
 
     pub(super) fn finish(self) -> Option<Receiver> {
@@ -123,8 +140,21 @@ pub(super) fn non_nil(ty: &str) -> Option<String> {
 }
 
 impl Receiver {
-    // Require evidence for every arm. Silently skipping an unknown member
-    // would suggest methods that only work for a subset of possible values.
+    pub(super) fn from_member(name: &str) -> Self {
+        match name.strip_suffix(".class") {
+            Some(name) => Self {
+                name: name.into(),
+                class: true,
+            },
+            None => Self {
+                name: name.into(),
+                class: false,
+            },
+        }
+    }
+
+    // Retain the uncertainty of a call whose result is known for only
+    // some possible receivers. Never dispatch on the placeholder itself.
     pub(super) fn distribute(
         &self,
         mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
@@ -138,14 +168,11 @@ impl Receiver {
         }
         let mut result = Results::default();
         for arm in arms {
-            let ty = infer(&Receiver {
-                name: arm.into(),
-                class: false,
+            result.add_type(if arm == "?" {
+                None
+            } else {
+                infer(&Receiver::from_member(arm))
             })?;
-            if ty.class {
-                return None;
-            }
-            result.add(&ty.name, false)?;
         }
         result.finish()
     }
@@ -154,6 +181,17 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_is_distinct_from_nil_and_survives_repeated_joins() {
+        assert_eq!(members("?"), ["?"]);
+        assert_eq!(join(["?", "A", "A | ?"]).unwrap(), "A | ?");
+        assert_eq!(join(["Nil", "?"]).unwrap(), "Nil | ?");
+        assert_eq!(join(["A?", "B | ?"]).unwrap(), "A | B | Nil | ?");
+        assert_eq!(non_nil("X | Nil | ?").unwrap(), "X | ?");
+        assert_eq!(join(["Array(A | ?)", "B"]).unwrap(), "Array(A | ?) | B");
+        assert!(join(["?", "NoReturn"]).is_none());
+    }
 
     #[test]
     fn canonical_names_do_not_flatten_generic_arguments() {
