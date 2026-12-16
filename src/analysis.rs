@@ -988,7 +988,8 @@ impl<'a> Analysis<'a> {
         let root = self.doc.tree.root_node();
         // Editors disagree on whether @, ? and ! belong to a word. Supply
         // the full replacement, including any suffix to the right of the caret.
-        let word = |c: char| c.is_alphanumeric() || c == '_';
+        // Crystal permits every code point from U+00A0 in an identifier.
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c >= '\u{a0}';
         let stem = before.strip_suffix(['?', '!']).unwrap_or(before);
         let mut start = stem.trim_end_matches(word).len();
         if start == stem.len() {
@@ -1003,6 +1004,8 @@ impl<'a> Analysis<'a> {
             end += 1;
         }
         let range = self.doc.edit_range(start, end.max(byte));
+        let tail = self.doc.text[end..].trim_start_matches([' ', '\t']);
+        let has_operator = tail.starts_with(['=', '<', '>']) || tail.starts_with("!=");
         let prefix = &before[start..];
         let mut items: Vec<Value> = Vec::new();
         let mut seen = BTreeMap::<String, usize>::new();
@@ -1022,8 +1025,14 @@ impl<'a> Analysis<'a> {
                 }
             } else {
                 seen.insert(name.to_owned(), items.len());
+                // A setter must not turn an existing assignment into equality
+                // or change a comparison. Leave the operator and spacing intact.
+                let insert = name
+                    .strip_suffix('=')
+                    .filter(|stem| has_operator && stem.ends_with(word))
+                    .unwrap_or(name);
                 let mut item = json!({"label":name,"kind":kind,"detail":detail,
-                    "textEdit":{"newText":name,"range":range}});
+                    "textEdit":{"newText":insert,"range":range}});
                 if let Some(docs) = docs {
                     item["documentation"] = json!({"kind":"markdown","value":docs});
                 }

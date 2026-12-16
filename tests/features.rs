@@ -132,7 +132,13 @@ fn named_keys_never_jump_to_a_method_or_local_of_the_same_name() {
 
 #[test]
 fn completion_replaces_the_whole_name_at_every_cursor_boundary() {
-    for (name, suffix, kind) in [("ready?", "()", 2), ("save!", "", 2), ("café", "", 2)] {
+    for (name, suffix, kind) in [
+        ("ready?", "()", 2),
+        ("save!", "", 2),
+        ("café", "", 2),
+        ("sun🌞", "", 2),
+        ("🌱plant", "", 2),
+    ] {
         for split in 0..=name.chars().count() {
             let prefix: String = name.chars().take(split).collect();
             let tail = &name[prefix.len()..];
@@ -146,6 +152,27 @@ fn completion_replaces_the_whole_name_at_every_cursor_boundary() {
                     "start":position(&before), "end":position(&format!("{before}{name}"))
                 }}),
                 "{}",
+                answer.source
+            );
+        }
+    }
+}
+
+#[test]
+fn setter_completion_keeps_existing_assignment_and_comparison_operators() {
+    let before = "class User\n  property name : String\nend\ndef show(r : User, x : String)\n  r.";
+    for suffix in [
+        "", "=x", " = x", "\t=\tx", "==x", "!=x", " <= x", " >= x", " =~ /x/",
+    ] {
+        let answer = query(&format!("{before}na¦me{suffix}\nend"));
+        for label in ["name", "name="] {
+            let text = if suffix.is_empty() { label } else { "name" };
+            assert_eq!(
+                answer.completion(label)["textEdit"],
+                json!({"newText":text, "range":{
+                    "start":position(before), "end":position(&format!("{before}name"))
+                }}),
+                "{label} in {}",
                 answer.source
             );
         }
