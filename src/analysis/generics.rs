@@ -18,6 +18,26 @@ pub(super) fn base(name: &str) -> &str {
 }
 
 impl Receiver {
+    // A local method body sees all callers, whereas a summarized argument
+    // is specific to one call. Fill only missing slots, retaining that precision.
+    pub(super) fn fill_tuple(&self, local: &Self) -> Option<Self> {
+        fn fields(s: &str) -> Option<Vec<&str>> {
+            types(s.strip_prefix('{')?.strip_suffix('}')?)
+        }
+        let mut result = fields(&self.name)?;
+        let inferred = fields(&local.name)?;
+        if result.len() != inferred.len() || !result.contains(&"?") {
+            return None;
+        }
+        for (slot, value) in result.iter_mut().zip(inferred) {
+            if *slot == "?" {
+                *slot = value;
+            }
+        }
+        let name = format!("{{{}}}", result.join(", "));
+        (name.len() <= 4096).then_some(Self { name, class: false })
+    }
+
     pub(super) fn refines(&self, other: &Self) -> bool {
         let known = unions::members(&other.name);
         known.contains(&"?")

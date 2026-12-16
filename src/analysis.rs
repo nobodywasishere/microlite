@@ -785,12 +785,18 @@ impl<'a> Analysis<'a> {
             && (indexed.is_none()
                 || matches!(
                     method.ty,
-                    Some(Summary::Alternatives(_) | Summary::Named(_))
+                    Some(Summary::Alternatives(_) | Summary::Named(_) | Summary::Tuple(_))
                 ))
             && let Some(local) = self.local_return_hint(method)
-            && indexed.as_ref().is_none_or(|ty| local.refines(ty))
         {
-            return Some(local);
+            if let Some(specific) = &indexed
+                && let Some(refined) = specific.fill_tuple(&local)
+            {
+                return Some(refined);
+            }
+            if indexed.as_ref().is_none_or(|ty| local.refines(ty)) {
+                return Some(local);
+            }
         }
         indexed
     }

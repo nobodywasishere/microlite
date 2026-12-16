@@ -245,3 +245,36 @@ fn closed_block_forwarding_projects_a_shorthand_chain_once() {
     let library = "class Holder\n getter child : Child\nend\nclass Child\n def code : String; end\nend\ndef visit(item, &); yield item; end";
     returned(library, "visit(Holder.new, &.child.code)", "String");
 }
+
+#[test]
+fn local_tuple_slots_refine_the_summary_without_erasing_call_specific_fields() {
+    let source = r#"class Reader
+  def read; 1; end
+end
+def wrap(&)
+  result = yield
+  result
+end
+def make(item)
+  reader = wrap { Reader.new }
+  {item, reader}
+end
+n, target = make(1)
+other, _ = make("str")
+target.read
+"#;
+    let uri = "file:///main.cr";
+    let mut server = Server::default();
+    server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":source}}}));
+    let hints=server.request(json!({"method":"textDocument/inlayHint","id":1,"params":{"textDocument":{"uri":uri},"range":{"start":{"line":11,"character":0},"end":{"line":13,"character":0}}}})).unwrap();
+    let labels: Vec<_> = hints["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["kind"] == 1)
+        .map(|x| x["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, [": Int32", ": Reader", ": String"]);
+    let def=server.request(json!({"method":"textDocument/definition","id":2,"params":{"textDocument":{"uri":uri},"position":{"line":13,"character":8}}})).unwrap();
+    assert_eq!(def["result"][0]["range"]["start"]["line"], 1, "{def}");
+}
