@@ -110,7 +110,13 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
   const app = pathToFileURL(ameba).href;
   const sdk = new URL("../extension/stdlib/", import.meta.url);
   run({ id: 1, method: "initialize", params: {
-    workspaceFolders: [{ uri: app, uvite: { entrypoint: "src/ameba.cr" } }]
+    workspaceFolders: [{ uri: app, uvite: {
+      entrypoints: [
+        { name: "next", path: "src/ameba.cr", crystalVersion: "1.23.0-dev", flags: ["preview"] },
+        { name: "stable", path: "src/ameba.cr", crystalVersion: "1.22.3", flags: [] }
+      ],
+      activeEntrypoint: "stable"
+    } }]
   } });
   for (const url of sources(fileURLToPath(sdk))) {
     run({ method: "uvite/stdlib", params: {
@@ -123,11 +129,8 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
   const file = pathToFileURL(join(ameba, "src/ameba/rule/naming/binary_operator_parameter_name.cr"));
   const uri = file.href;
   const source = readFileSync(file, "utf8");
-  // A single properties block includes a continued string, %w literals
-  // and implicit defaults. Search the unsaved use as well as the declaration.
-  function check(text, name) {
-    const lines = text.split(/\r?\n/);
-    const line = lines.findIndex(l => l.includes("name.in?(" + name + ")"));
+  function definition(lines, name, call) {
+    const line = lines.findIndex(call);
     assert.ok(line >= 0, name);
     const position = { line, character: lines[line].indexOf(name) + 2 };
     const start = performance.now();
@@ -136,9 +139,16 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
     } });
     t.diagnostic(name + " in " + (performance.now() - start).toFixed(1) + " ms");
     assert.ifError(answer.error);
-    assert.equal(answer.result.length, 1, JSON.stringify(answer.result));
-    assert.equal(answer.result[0].uri, uri);
-    assert.equal(selected(lines, answer.result[0].range), "properties");
+    return answer.result;
+  }
+  // A single properties block includes a continued string, %w literals
+  // and implicit defaults. Search the unsaved use as well as the declaration.
+  function check(text, name) {
+    const lines = text.split(/\r?\n/);
+    const targets = definition(lines, name, l => l.includes("name.in?(" + name + ")"));
+    assert.equal(targets.length, 1, JSON.stringify(targets));
+    assert.equal(targets[0].uri, uri);
+    assert.equal(selected(lines, targets[0].range), "properties");
   }
   run({ method: "textDocument/didOpen", params: { textDocument: { uri, text: source, version: 1 } } });
   check(source, "allowed_names");
@@ -153,4 +163,49 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
     textDocument: { uri, version: 3 }, contentChanges: [{ text: body }]
   } });
   check(body, "custom_names");
+
+  await t.test("switching targets on the same path preserves edits and refreshes macro guards", () => {
+    // Mirror Ameba's UnusedArgument guard even after upstream drops its compatibility shim.
+    const text = body + `
+class Ameba::GuardedRule
+  {% unless compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0 %}
+    private def legacy_argument?(node)
+      true
+    end
+  {% end %}
+  {% if flag?(:preview) %}
+    private def preview_argument?(node)
+      true
+    end
+  {% end %}
+  def check_argument(node)
+    legacy_argument?(node)
+    preview_argument?(node)
+  end
+end
+`;
+    const lines = text.split(/\r?\n/);
+    run({ method: "textDocument/didChange", params: {
+      textDocument: { uri, version: 4 }, contentChanges: [{ text }]
+    } });
+    function select(name) {
+      const reply = run({ id: 3, method: "uvite/selectEntrypoint", params: { rootUri: app, name } });
+      assert.ifError(reply.error);
+      assert.equal(reply.result, true);
+    }
+    const lookup = name => definition(lines, name, l => l.trim() === name + "(node)");
+    function expectGuards(active, inactive, guard) {
+      const targets = lookup(active);
+      assert.equal(targets.length, 1, active);
+      assert.equal(targets[0].uri, uri);
+      assert.ok(lines[targets[0].range.start.line].includes(guard), active);
+      assert.deepEqual(lookup(inactive), []);
+      check(text, "custom_names");
+    }
+    expectGuards("legacy_argument?", "preview_argument?", "compare_versions");
+    select("next");
+    expectGuards("preview_argument?", "legacy_argument?", "flag?(:preview)");
+    select("stable");
+    expectGuards("legacy_argument?", "preview_argument?", "compare_versions");
+  });
 });
