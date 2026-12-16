@@ -48,6 +48,7 @@ pub struct Declaration {
     descendants: usize,
     pub signature: String,
     pub documentation: Option<String>,
+    pub yields: bool,
     pub parameters: Vec<Parameter>,
     pub superclass: Option<String>,
     pub includes: Vec<String>,
@@ -206,6 +207,28 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
         "symbol" => "Symbol",
         _ => return None,
     })
+}
+
+// A method can take a block through yield without an explicit & parameter.
+fn yields(doc: &Document, body: Node) -> bool {
+    if !doc.source(body).contains("yield") {
+        return false;
+    }
+    let mut cursor = body.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "yield" {
+            return true;
+        }
+        if !matches!(node.kind(), "method_def" | "macro_def") && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+        }
+    }
 }
 
 fn summarize(doc: &Document, method: Node) -> Option<Summary> {
@@ -429,6 +452,7 @@ impl Index {
             class_method: class.is_some(),
             signature: signature.to_string(),
             documentation: docs,
+            yields: kind == 6 && body.is_some_and(|b| yields(doc, b)),
             parameters: if matches!(kind, 6 | 12) {
                 parameters(doc, node)
             } else {

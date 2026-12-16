@@ -15,9 +15,40 @@ struct Call<'a> {
     method: Node<'a>,
     args: Vec<Argument<'a>>,
     active: usize,
+    block: Option<Node<'a>>,
 }
 
 impl<'a> Call<'a> {
+    fn new(method: Node<'a>) -> Option<Self> {
+        if method.kind() != "identifier" || method.is_missing() {
+            return None;
+        }
+        Some(Self {
+            method,
+            args: vec![],
+            active: 0,
+            block: method.parent()?.child_by_field_name("block"),
+        })
+    }
+
+    fn from_expr(doc: &'a Document, expr: Node<'a>) -> Option<Self> {
+        if expr.kind() != "call" || expr.has_error() {
+            return None;
+        }
+        // While typing "foo(1) {" the unfinished block can be a sibling.
+        if expr.next_named_sibling().is_some_and(|next| {
+            next.is_error()
+                && next.start_position().row == expr.end_position().row
+                && matches!(next.child(0).map(|n| n.kind()), Some("(" | "{" | "do"))
+        }) {
+            return None;
+        }
+        match expr.child_by_field_name("arguments") {
+            Some(args) => Self::from_list(doc, args, 0),
+            None => Self::new(expr.child_by_field_name("method")?),
+        }
+    }
+
     // Only direct commas count. Commas inside a nested call, literal or
     // block belong to the expression tree under one argument.
     fn from_list(doc: &'a Document, list: Node<'a>, byte: usize) -> Option<Self> {
@@ -49,19 +80,20 @@ impl<'a> Call<'a> {
             let call = list.parent().filter(|n| n.kind() == "call")?;
             (call.child_by_field_name("method")?, list.start_byte())
         };
-        if method.kind() != "identifier" || method.is_missing() {
-            return None;
-        }
-        let mut active = 0;
-        let mut args = vec![];
+        let mut call = Self::new(method)?;
         for n in list.children(&mut list.walk()) {
             if n.start_byte() < start || (list.is_error() && n.start_byte() >= byte) {
                 continue;
             }
             if n.kind() == "," && n.end_byte() <= byte {
-                active += 1;
+                call.active += 1;
             }
             if !n.is_named() || n.is_missing() || matches!(n.kind(), "comment" | "ERROR") {
+                continue;
+            }
+            // A forwarded &proc or &.method is the block, not a positional value.
+            if n.kind() == "block_argument" {
+                call.block = Some(n);
                 continue;
             }
             let name = match n.kind() {
@@ -72,13 +104,9 @@ impl<'a> Call<'a> {
                 }
                 _ => None,
             };
-            args.push(Argument { node: n, name });
+            call.args.push(Argument { node: n, name });
         }
-        Some(Self {
-            method,
-            args,
-            active,
-        })
+        Some(call)
     }
 
     fn at(doc: &'a Document, byte: usize) -> Option<Self> {
@@ -113,10 +141,18 @@ impl<'a> Call<'a> {
         None
     }
 
+    fn block_matches(&self, d: &Declaration) -> bool {
+        let accepts = d.yields || d.parameters.iter().any(|p| p.kind == ParameterKind::Block);
+        self.block.is_some() == accepts
+    }
+
     // Match shape, not types. An unknown expansion makes later positions
     // uncertain; treat the entire mapping as unavailable in that case.
     fn mapping(&self, d: &Declaration, complete: bool) -> Option<Vec<usize>> {
         use ParameterKind::*;
+        if complete && !self.block_matches(d) {
+            return None;
+        }
         let params = &d.parameters;
         let mut result = Vec::with_capacity(self.args.len());
         let mut pos = 0;
@@ -131,7 +167,6 @@ impl<'a> Call<'a> {
             } else {
                 match arg.node.kind() {
                     "splat" | "double_splat" => return None,
-                    "block_argument" => params.iter().position(|p| p.kind == Block)?,
                     _ => match params.get(pos)?.kind {
                         Positional => {
                             pos += 1;
@@ -201,6 +236,14 @@ impl<'a> Call<'a> {
     }
 
     fn active_parameter(&self, d: &Declaration) -> Option<usize> {
+        if self.active >= self.args.len()
+            && self.block.is_some_and(|b| b.kind() == "block_argument")
+        {
+            return d
+                .parameters
+                .iter()
+                .position(|p| p.kind == ParameterKind::Block);
+        }
         let mapped = self.mapping(d, false)?;
         mapped.get(self.active).copied().or_else(|| {
             d.parameters
@@ -224,11 +267,7 @@ impl<'a> Analysis<'a> {
             .parent()
             .filter(|parent| parent.child_by_field_name("method") == Some(expr))
             .unwrap_or(expr);
-        let Some(call) = expr
-            .child_by_field_name("arguments")
-            .filter(|list| !list.has_error())
-            .and_then(|list| Call::from_list(self.doc, list, 0))
-        else {
+        let Some(call) = Call::from_expr(self.doc, expr) else {
             return targets;
         };
         let matches = call.matching(self.doc, targets.iter().copied());
@@ -266,7 +305,7 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         };
         let mut signatures = Vec::new();
-        let mut best: Option<(usize, usize, u8)> = None;
+        let mut best: Option<(usize, u8)> = None;
         for (_, d) in self.candidates(&call) {
             let parameters: Vec<_> = d
                 .parameters
@@ -277,13 +316,17 @@ impl<'a> Analysis<'a> {
             if let Some(docs) = &d.documentation {
                 signature["documentation"] = json!({"kind":"markdown","value":docs});
             }
-            if let Some(i) = call.active_parameter(d) {
+            let active = call.active_parameter(d);
+            if let Some(i) = active {
                 signature["activeParameter"] = json!(i);
-                let rank = call.mapping(d, true).map_or(0, |map| {
-                    1 + u8::from(call.exact_literals(self.doc, d, &map))
-                });
-                if best.is_none_or(|(_, _, old)| rank > old) {
-                    best = Some((signatures.len(), i, rank));
+            }
+            if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
+                let rank = call.mapping(d, true).map_or_else(
+                    || u8::from(call.block_matches(d)),
+                    |map| 2 + u8::from(call.exact_literals(self.doc, d, &map)),
+                );
+                if best.is_none_or(|(_, old)| rank > old) {
+                    best = Some((signatures.len(), rank));
                 }
             }
             signatures.push(signature);
@@ -292,9 +335,11 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         }
         let mut result = json!({"signatures":signatures,"activeSignature":0});
-        if let Some((index, active, _)) = best {
+        if let Some((index, _)) = best {
             result["activeSignature"] = json!(index);
-            result["activeParameter"] = json!(active);
+            if let Some(active) = result["signatures"][index]["activeParameter"].as_u64() {
+                result["activeParameter"] = json!(active);
+            }
         }
         result
     }

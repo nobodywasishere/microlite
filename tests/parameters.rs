@@ -478,3 +478,99 @@ fn exact_primitive_restrictions_beat_a_generic_fallback() {
         );
     }
 }
+
+#[test]
+fn char_at_uses_the_overload_that_matches_the_presence_of_a_block() {
+    let defs = "class String
+  def char_at(index : Int) : Char; end
+  def char_at(index : Int, &); yield; end
+end\n";
+    for (args, line, signature_text) in [
+        ("(0)", 1, "def char_at(index : Int) : Char"),
+        ("(0) { 'x' }", 2, "def char_at(index : Int, &)"),
+        ("(0) do\n  'x'\nend", 2, "def char_at(index : Int, &)"),
+        ("(0, &fallback)", 2, "def char_at(index : Int, &)"),
+    ] {
+        let source = format!("{defs}\"abc\".cha¦r_at{args}");
+        assert_eq!(destinations(&source), [line], "{args}");
+        let hover = run(&mut Server::default(), "hover", &source);
+        assert_eq!(hover["contents"]["value"], signature_text);
+        let help = signature(&source.replace('¦', "").replace("(0", "(¦0"));
+        assert_eq!(help["activeSignature"], line - 1, "{args}: {help}");
+        assert_eq!(help["activeParameter"], 0);
+        assert_eq!(help["signatures"].as_array().unwrap().len(), 2);
+        assert_eq!(labels(&hints(&source.replace('¦', ""))), ["index:"]);
+    }
+}
+
+#[test]
+fn blocks_belong_only_to_their_direct_call_and_change_argument_hints() {
+    let defs = "def fetch(offset : Int32, &block : String -> String); end
+def fetch(id : Int32); end\n";
+    for (call, expected) in [
+        ("fetch(1)", vec!["id:"]),
+        ("fetch(1) { fetch(2) }", vec!["offset:", "id:"]),
+        ("fetch(fetch(1) { \"text\" })", vec!["id:", "offset:"]),
+        ("fetch(1, &.strip)", vec!["offset:"]),
+        ("fetch 1 do\n  \"x\"\nend", vec!["offset:"]),
+    ] {
+        assert_eq!(labels(&hints(&format!("{defs}{call}"))), expected, "{call}");
+    }
+    let forwarded = signature(&format!("{defs}fetch(1, &¦handler)"));
+    assert_eq!(forwarded["activeParameter"], 1);
+    assert_eq!(forwarded["activeSignature"], 0);
+}
+
+#[test]
+fn no_argument_overloads_work_with_parentheses_and_bare_receiver_calls() {
+    let defs = "class Items
+  def each(&); yield; end
+  def each; end
+end\n";
+    for (suffix, line) in [
+        ("", 2),
+        ("()", 2),
+        (" { 1 }", 1),
+        (" do\n 1\nend", 1),
+        ("() { 1 }", 1),
+    ] {
+        let source = format!("{defs}Items.new.ea¦ch{suffix}");
+        assert_eq!(destinations(&source), [line], "{suffix}");
+    }
+    let help = signature(&format!("{defs}Items.new.each(¦)"));
+    assert_eq!(help["activeSignature"], 1);
+    assert!(help.get("activeParameter").is_none());
+    let help = signature(&format!("{defs}Items.new.each(¦) {{ 1 }}"));
+    assert_eq!(help["activeSignature"], 0);
+}
+
+#[test]
+fn block_presence_controls_the_return_type_of_a_chain() {
+    let defs = "class Result
+  def title; end
+end
+def get(index : Int) : Result; end
+def get(index : Int, &) : String; yield; end\n";
+    assert_eq!(destinations(&format!("{defs}get(0).ti¦tle")), [1]);
+    assert!(destinations(&format!("{defs}get(0) {{ \"\" }}.ti¦tle")).is_empty());
+}
+
+#[test]
+fn implicit_yield_and_forwarded_blocks_still_select_the_correct_overload() {
+    let defs = "def check(value); yield value; end\ndef check(number); \"yield\"; end\n";
+    for (call, line) in [
+        ("ch¦eck(1)", 1),
+        ("ch¦eck(1) { |v| v }", 0),
+        ("ch¦eck(1, &fn)", 0),
+    ] {
+        assert_eq!(destinations(&format!("{defs}{call}")), [line], "{call}");
+    }
+}
+
+#[test]
+fn unfinished_block_does_not_force_the_non_block_target() {
+    let defs = "def check(value, &); end\ndef check(number); end\n";
+    for call in ["ch¦eck(1) {", "ch¦eck(1) do", "ch¦eck(1, &)"] {
+        assert_eq!(destinations(&format!("{defs}{call}")), [0, 1], "{call}");
+    }
+}
