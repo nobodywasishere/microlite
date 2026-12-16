@@ -153,7 +153,17 @@ impl<'a> Analysis<'a> {
     }
 
     fn resolve_type(&self, node: Node, name: &str) -> String {
-        self.resolve_in(&self.owner(node), name)
+        let owner = self.owner(node);
+        // In a restriction, self names the receiver's instance type even
+        // inside a class method. Keep other names in their lexical scope.
+        if name.split(forall::separator).any(|part| part == "self")
+            && let recv = self.implicit(node)
+            && !recv.name.is_empty()
+            && let Some(ty) = self.substitute(Some(&recv.name), &owner, name, 0)
+        {
+            return ty;
+        }
+        self.resolve_in(&owner, name)
     }
 
     fn resolve_in(&self, owner: &str, name: &str) -> String {
