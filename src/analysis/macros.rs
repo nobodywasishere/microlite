@@ -178,6 +178,7 @@ impl<'a> Analysis<'a> {
             .filter(|_| node.child_by_field_name("receiver").is_some())
             .map_or(caller.name.as_str(), |d| d.owner.as_str());
         let ctx = crate::macros::Context {
+            owners: None,
             files: &self.files,
             owner,
             flags: self

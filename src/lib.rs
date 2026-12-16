@@ -31,9 +31,9 @@ pub mod document;
 pub mod index;
 
 mod analysis;
-mod macros;
 mod diagnostics;
 mod ecr;
+mod macros;
 mod occurrences;
 mod parameters;
 mod project;

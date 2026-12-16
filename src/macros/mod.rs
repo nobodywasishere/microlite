@@ -11,6 +11,7 @@ use tree_sitter::Node;
 pub(crate) use value::Value;
 
 pub(crate) struct Context<'a> {
+    pub(super) owners: Option<&'a reflect::Owners>,
     pub files: &'a [(&'a str, &'a Index)],
     pub owner: &'a str,
     pub flags: &'a [String],
@@ -33,15 +34,19 @@ pub(crate) fn expand(
         return None;
     }
     let def = Document::new(&mut crate::parser(), template.into(), 0);
+    expand_parsed(ctx, &def, doc, call)
+}
+
+fn expand_parsed(ctx: &Context<'_>, def: &Document, doc: &Document, call: Node) -> Option<String> {
     let root = def.tree.root_node();
     if root.has_error() || root.named_child_count() != 1 || !def.recovered_dots.is_empty() {
         return None;
     }
     let node = root.named_child(0).filter(|n| n.kind() == "macro_def")?;
     let mut eval = Eval::new(ctx, doc, call);
-    eval.bind(&def, node)?;
+    eval.bind(def, node)?;
     if let Some(body) = node.child_by_field_name("body") {
-        eval.emit(&def, body, DEPTH)?;
+        eval.emit(def, body, DEPTH)?;
     }
     Some(eval.output)
 }
@@ -318,6 +323,7 @@ mod tests {
     fn render(def: &str, invocation: &str) -> Option<String> {
         let doc = Document::new(&mut crate::parser(), invocation.into(), 0);
         let ctx = Context {
+            owners: None,
             files: &[],
             owner: "Box",
             flags: &["preview=on".into()],

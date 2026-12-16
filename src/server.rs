@@ -186,17 +186,10 @@ impl Server {
         {
             self.prepare_live(uri);
         }
-        if matches!(
-            method,
-            "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
-        ) && self
+        let sdk_file = self
             .stdlib_root
             .as_ref()
-            .is_some_and(|root| uri.starts_with(root))
-        {
-            self.sdk = Default::default();
-            self.live = Default::default();
-        }
+            .is_some_and(|root| uri.starts_with(root));
         let version = || file["version"].as_i64().ok_or(invalid);
         match method {
             "textDocument/didOpen" => {
@@ -211,6 +204,9 @@ impl Server {
                 if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
                     self.references.clear();
                     self.live = Default::default();
+                    if sdk_file {
+                        self.sdk = Default::default();
+                    }
                     self.graphs.get_mut().unwrap().clear();
                 }
                 self.open.insert(
@@ -246,10 +242,13 @@ impl Server {
                     {
                         self.graphs.get_mut().unwrap().clear();
                         self.live = Default::default();
-                    } else if self.expansions.affects(uri, &f.index) {
+                    } else if sdk_file || self.expansions.affects(uri, &f.index) {
                         self.live = Default::default();
                     } else {
                         self.live.refresh(uri, &f.index, &next);
+                    }
+                    if sdk_file {
+                        self.sdk = Default::default();
                     }
                     f.index = next;
                     f.tokens.take();
@@ -262,6 +261,9 @@ impl Server {
                 {
                     self.references.clear();
                     self.live = Default::default();
+                    if sdk_file {
+                        self.sdk = Default::default();
+                    }
                     self.graphs.get_mut().unwrap().clear();
                     self.refresh_expansions(uri);
                 }

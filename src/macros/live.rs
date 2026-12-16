@@ -187,7 +187,10 @@ impl Site {
                     owner: &owner,
                     ..*ctx
                 };
-                if let Some(text) = super::expand(&local, template, &doc, call) {
+                let parsed = candidate
+                    .template
+                    .get_or_init(|| Document::new(parser, template.to_string(), 0));
+                if let Some(text) = super::expand_parsed(&local, parsed, &doc, call) {
                     if self.hook.is_none() || self.finished() {
                         return Some(text);
                     }
@@ -216,6 +219,7 @@ struct Candidate {
     file: usize,
     index: usize,
     owner: String,
+    template: std::cell::OnceCell<Document>,
 }
 
 type Macros = HashMap<String, Vec<Candidate>>;
@@ -227,6 +231,7 @@ fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) {
                 file,
                 index: id,
                 owner: d.owner.clone(),
+                template: Default::default(),
             });
         }
     }
@@ -281,10 +286,13 @@ impl Live {
             ..Self::default()
         };
         let mut macros = Macros::default();
+        let mut owners = super::reflect::Owners::default();
+        let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
         for (i, &(uri, index)) in files.iter().enumerate() {
             register(&mut macros, i, index, 0);
+            owners.register(i, index, 0);
             if cached.is_some_and(|root| uri.starts_with(root)) {
                 continue;
             }
@@ -316,9 +324,11 @@ impl Live {
             let (uri, original) = files[i];
             let view: Vec<_> = files
                 .iter()
-                .map(|&(uri, index)| (uri, live.indexes.get(uri).unwrap_or(index)))
+                .zip(&overlays)
+                .map(|(&(uri, index), overlay)| (uri, overlay.as_ref().unwrap_or(index)))
                 .collect();
             let ctx = Context {
+                owners: Some(&owners),
                 files: &view,
                 uri,
                 owner: &site.owner,
@@ -357,13 +367,16 @@ impl Live {
             if fragment.declarations.is_empty() {
                 continue;
             }
-            let index = live
-                .indexes
-                .entry(uri.into())
-                .or_insert_with(|| original.clone());
+            let index = overlays[i].get_or_insert_with(|| original.clone());
             let from = index.declarations.len();
             if index.merge_generated(fragment, site.anchor, site.start, &Default::default()) {
                 register(&mut macros, i, index, from);
+                owners.register(i, index, from);
+            }
+        }
+        for ((uri, _), overlay) in files.iter().zip(overlays) {
+            if let Some(index) = overlay {
+                live.indexes.insert((*uri).into(), index);
             }
         }
         live

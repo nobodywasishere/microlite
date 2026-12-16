@@ -1315,6 +1315,7 @@ mod tests {
     #[test]
     fn macro_ids_match_anchored_patterns_inside_the_interpreter() {
         let ctx = crate::macros::Context {
+            owners: None,
             files: &[],
             owner: "Example",
             flags: &[],
