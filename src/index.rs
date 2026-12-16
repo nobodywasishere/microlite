@@ -12,8 +12,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Index {
+    pub(crate) sites: Vec<crate::macros::Site>,
+    site_bytes: usize,
     pub(crate) macro_flags: Vec<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
@@ -28,7 +30,7 @@ pub struct Index {
 }
 
 // Closed files retain only the evidence needed to answer a call.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Summary {
     Named(String),
     Receiver,
@@ -59,7 +61,7 @@ pub enum Summary {
     },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ParameterKind {
     Positional,
     Named,
@@ -68,6 +70,7 @@ pub enum ParameterKind {
     Block,
 }
 
+#[derive(Clone)]
 pub struct Parameter {
     pub name: String,
     pub label: String,
@@ -76,6 +79,7 @@ pub struct Parameter {
     pub required: bool,
 }
 
+#[derive(Clone)]
 pub struct Declaration {
     pub(crate) start: usize,
     pub(crate) annotations: Option<Box<str>>,
@@ -282,6 +286,7 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
 
 // A declared restriction wins. For untyped blocks keep bounded argument
 // summaries for each yield, evaluated later against the actual receiver.
+#[derive(Clone)]
 pub(crate) enum BlockInputs {
     Unknown,
     Unused,
@@ -829,6 +834,12 @@ impl Index {
     }
 
     fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
+        if self.site_bytes < 256 * 1024
+            && let Some(site) = crate::macros::Site::collect(doc, node, owner)
+        {
+            self.site_bytes += site.len();
+            self.sites.push(site);
+        }
         let in_enum = || {
             node.parent()
                 .and_then(|n| n.parent())

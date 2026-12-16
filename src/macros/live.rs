@@ -1,0 +1,299 @@
+//! Expand declaration-level macros against one reachable program. Only
+//! files receiving new declarations need a second index. A fragment never
+//! replaces source text, changes imports or contributes editor positions.
+use super::{Context, Document, Index, MAX_SOURCE, Node, Value};
+use crate::document::Span;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone)]
+pub(crate) struct Site {
+    owner: String,
+    name: Option<String>,
+    hook: Option<String>,
+    start: usize,
+    anchor: Span,
+    code: Box<str>,
+}
+
+impl Site {
+    pub(crate) fn len(&self) -> usize {
+        self.code.len()
+    }
+
+    pub(crate) fn collect(doc: &Document, node: Node, owner: &str) -> Option<Self> {
+        let mut hook = None;
+        let (anchor, name) = match node.kind() {
+            "identifier" => (node, Some(doc.source(node))),
+            "call" => {
+                if node.child_by_field_name("receiver").is_some_and(|r| {
+                    !matches!(r.kind(), "constant" | "self" | "generic_instance_type")
+                }) {
+                    return None;
+                }
+                let name = node.child_by_field_name("method")?;
+                (name, Some(doc.source(name)))
+            }
+            "macro_if" | "macro_unless" | "macro_for" | "macro_begin" | "macro_expression" => {
+                (node.child(0)?, None)
+            }
+            "include" | "extend" => {
+                let target = node.named_child(0)?;
+                hook = Some(doc.source(target).into());
+                (
+                    target,
+                    Some(if node.kind() == "include" {
+                        "included"
+                    } else {
+                        "extended"
+                    }),
+                )
+            }
+            "macro_def" => {
+                let id = node.child_by_field_name("name")?;
+                if doc.source(id) != "finished" {
+                    return None;
+                }
+                hook = Some(owner.to_owned());
+                (id, Some("finished"))
+            }
+            _ => return None,
+        };
+        if node.has_error()
+            || node.is_missing()
+            || node.byte_range().len() > MAX_SOURCE
+            || doc.code_end(node.start_byte())? < node.end_byte()
+            || node
+                .next_named_sibling()
+                .is_some_and(|s| s.is_error() && s.start_position().row == node.end_position().row)
+            || doc
+                .recovered_dots
+                .iter()
+                .any(|&pos| (node.start_byte()..=node.end_byte()).contains(&pos))
+        {
+            return None;
+        }
+        let code = if hook.is_some() {
+            name?
+        } else {
+            doc.source(node)
+        };
+        Some(Self {
+            owner: owner.into(),
+            name: name.map(Into::into),
+            hook,
+            start: node.start_byte(),
+            anchor: doc.span(anchor),
+            code: code.into(),
+        })
+    }
+
+    fn finished(&self) -> bool {
+        self.hook.is_some() && self.name.as_deref() == Some("finished")
+    }
+
+    fn expand(
+        &self,
+        ctx: &Context,
+        parser: &mut tree_sitter::Parser,
+        macros: &Macros,
+    ) -> Option<String> {
+        let doc = Document::new(parser, self.code.to_string(), 0);
+        let root = doc.tree.root_node();
+        if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
+            return None;
+        }
+        let call = root.named_child(0)?;
+        let Some(name) = self.name.as_deref() else {
+            return super::inline(ctx, &doc, call);
+        };
+        let candidates = macros.get(name)?;
+        let mut owner = ctx.owner.to_owned();
+        let mut explicit = false;
+        let scopes = if let Some(target) = &self.hook {
+            if self.finished() {
+                vec![target.clone()]
+            } else {
+                vec![ctx.type_name(target)?]
+            }
+        } else if let Some(receiver) = call.child_by_field_name("receiver") {
+            explicit = true;
+            if receiver.kind() != "self" {
+                owner = ctx.type_name(doc.source(receiver))?;
+            }
+            ctx.hierarchy(&owner)?
+        } else if ctx.owner.is_empty()
+            || call.child(0).is_some_and(|c| c.kind() == "::")
+            || candidates.iter().all(|c| c.owner.is_empty())
+        {
+            vec![String::new()]
+        } else {
+            let mut scopes = ctx.hierarchy(ctx.owner)?;
+            scopes.push(String::new());
+            scopes
+        };
+        for scope in scopes {
+            for candidate in candidates.iter().rev() {
+                let d = &ctx.files[candidate.file].1.declarations[candidate.index];
+                if d.owner != scope || explicit && d.private {
+                    continue;
+                }
+                let same = ctx.files[candidate.file].0 == ctx.uri;
+                if self.finished() {
+                    if !same || d.start != self.start {
+                        continue;
+                    }
+                } else if same && d.start >= self.start && !(d.generated && d.start == self.start) {
+                    continue;
+                }
+                let template = d.macro_scope.as_ref()?.template.as_deref()?;
+                let local = Context {
+                    owner: &owner,
+                    ..*ctx
+                };
+                if let Some(text) = super::expand(&local, template, &doc, call) {
+                    return Some(text);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Context<'_> {
+    fn type_name(&self, name: &str) -> Option<String> {
+        let Value::Type(name) = self.resolve(name)? else {
+            return None;
+        };
+        Some(name.split('(').next()?.to_owned())
+    }
+}
+
+struct Candidate {
+    file: usize,
+    index: usize,
+    owner: String,
+}
+
+type Macros = HashMap<String, Vec<Candidate>>;
+
+fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) {
+    for (id, d) in index.declarations.iter().enumerate().skip(from) {
+        if d.macro_scope.as_ref().is_some_and(|s| s.template.is_some()) {
+            macros.entry(d.name.clone()).or_default().push(Candidate {
+                file,
+                index: id,
+                owner: d.owner.clone(),
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Live {
+    paths: Vec<String>,
+    indexes: BTreeMap<String, Index>,
+}
+
+impl Live {
+    pub(crate) fn matches(&self, files: &[(&str, &Index)]) -> bool {
+        self.paths
+            .iter()
+            .map(String::as_str)
+            .eq(files.iter().map(|f| f.0))
+    }
+
+    pub(crate) fn get(&self, uri: &str) -> Option<(&str, &Index)> {
+        self.indexes
+            .get_key_value(uri)
+            .map(|(path, index)| (path.as_str(), index))
+    }
+
+    pub(crate) fn collect(files: &[(&str, &Index)]) -> Self {
+        let mut live = Self {
+            paths: files.iter().map(|f| f.0.to_owned()).collect(),
+            ..Self::default()
+        };
+        let mut macros = Macros::default();
+        let mut pending = Vec::new();
+        let mut finished = Vec::new();
+        for (i, &(_, index)) in files.iter().enumerate() {
+            register(&mut macros, i, index, 0);
+            for site in index.sites.iter().rev() {
+                let queue = if site.finished() {
+                    &mut finished
+                } else {
+                    &mut pending
+                };
+                queue.push((i, site.clone(), 0));
+            }
+        }
+        let mut parser = crate::parser();
+        let mut fuel = 4096;
+        let mut bytes = 4 * 1024 * 1024;
+        let flags = files.first().map_or(&[][..], |f| &f.1.macro_flags);
+        while let Some((i, site, depth)) = pending.pop().or_else(|| finished.pop()) {
+            if site
+                .name
+                .as_ref()
+                .is_some_and(|name| !macros.contains_key(name))
+            {
+                continue;
+            }
+            if fuel == 0 {
+                break;
+            }
+            fuel -= 1;
+            let (uri, original) = files[i];
+            let view: Vec<_> = files
+                .iter()
+                .map(|&(uri, index)| (uri, live.indexes.get(uri).unwrap_or(index)))
+                .collect();
+            let ctx = Context {
+                files: &view,
+                uri,
+                owner: &site.owner,
+                flags,
+                before: if site.finished() {
+                    usize::MAX
+                } else {
+                    site.start
+                },
+            };
+            let Some(source) = site.expand(&ctx, &mut parser, &macros) else {
+                continue;
+            };
+            if source.trim().is_empty() || source.trim() == site.code.trim() || source.len() > bytes
+            {
+                continue;
+            }
+            bytes -= source.len();
+            let Some(mut fragment) = Index::fragment(&mut parser, source, &site.owner) else {
+                continue;
+            };
+            if depth < 8 {
+                for mut nested in std::mem::take(&mut fragment.sites).into_iter().rev() {
+                    nested.start = site.start;
+                    nested.anchor = site.anchor;
+                    let queue = if nested.finished() {
+                        &mut finished
+                    } else {
+                        &mut pending
+                    };
+                    queue.push((i, nested, depth + 1));
+                }
+            }
+            if fragment.declarations.is_empty() {
+                continue;
+            }
+            let index = live
+                .indexes
+                .entry(uri.into())
+                .or_insert_with(|| original.clone());
+            let from = index.declarations.len();
+            if index.merge_generated(fragment, site.anchor, site.start, &Default::default()) {
+                register(&mut macros, i, index, from);
+            }
+        }
+        live
+    }
+}

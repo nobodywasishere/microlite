@@ -1,4 +1,4 @@
-//! Import declarations emitted by a host compiler. The generated text is
+//! Import declarations from live or host-compiled macro expansions. The generated text is
 //! transient. All editor locations point into the original document.
 use super::{Declaration, Document, Index, ParameterKind};
 use tree_sitter::{Node, Parser};
@@ -94,15 +94,37 @@ impl Index {
         let Some(anchor) = invocation(doc, line, column) else {
             return false;
         };
-        let fragment = Document::new(parser, source.to_owned(), 0);
+        let Some(generated) = Self::fragment(parser, source.to_owned(), owner) else {
+            return false;
+        };
+        self.merge_generated(
+            generated,
+            doc.span(anchor),
+            anchor.start_byte(),
+            known_types,
+        )
+    }
+
+    pub(crate) fn fragment(parser: &mut Parser, source: String, owner: &str) -> Option<Self> {
+        let fragment = Document::new(parser, source, 0);
         let root = fragment.tree.root_node();
         if root.has_error() || !fragment.recovered_dots.is_empty() {
-            return false;
+            return None;
         }
         // Visit in isolation so imports, render sites and :ditto: history
         // cannot escape. Merge children even when their type already exists.
         let mut generated = Self::default();
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
+        Some(generated)
+    }
+
+    pub(crate) fn merge_generated(
+        &mut self,
+        generated: Index,
+        span: super::Span,
+        start: usize,
+        known_types: &std::collections::HashSet<&str>,
+    ) -> bool {
         let before = self.declarations.len();
         for mut d in generated.declarations {
             if (d.is_type() && known_types.contains(d.qualified().as_str()))
@@ -112,12 +134,12 @@ impl Index {
             }
             d.generated = true;
             d.descendants = 0;
-            d.start = anchor.start_byte();
-            d.range = doc.span(anchor);
-            d.selection = doc.span(anchor);
+            d.start = start;
+            d.range = span;
+            d.selection = span;
             if let Some(scope) = &mut d.macro_scope {
                 for local in &mut scope.locals {
-                    local.span = doc.span(anchor);
+                    local.span = span;
                 }
             }
             self.push(d);

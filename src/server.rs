@@ -26,6 +26,7 @@ pub struct Server {
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
     expansions: expansions::Expansions,
+    live: crate::macros::Live,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
@@ -45,6 +46,7 @@ impl Default for Server {
             references: VecDeque::new(),
             parser: crate::parser(),
             expansions: expansions::Expansions::default(),
+            live: Default::default(),
             graphs: Mutex::default(),
             projects: vec![],
             sources: BTreeMap::new(),
@@ -76,6 +78,7 @@ impl Server {
         match method {
             "initialize" => {
                 self.references.clear();
+                self.live = Default::default();
                 self.graphs.get_mut().unwrap().clear();
                 self.expansions = expansions::Expansions::default();
                 self.projects = Project::folders(params);
@@ -109,6 +112,7 @@ impl Server {
                     return Ok(Value::Null);
                 }
                 self.references.clear();
+                self.live = Default::default();
                 self.graphs.get_mut().unwrap().clear();
                 if method == "uvite/file"
                     && let Some(project) = Project::find(&self.projects, uri)
@@ -157,6 +161,20 @@ impl Server {
 
         let file = &params["textDocument"];
         let uri = file["uri"].as_str().ok_or(invalid)?;
+        if matches!(
+            method,
+            "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/completion"
+                | "textDocument/signatureHelp"
+                | "textDocument/inlayHint"
+                | "textDocument/prepareRename"
+                | "textDocument/rename"
+                | "textDocument/references"
+        ) && self.open.contains_key(uri)
+        {
+            self.prepare_live(uri);
+        }
         let version = || file["version"].as_i64().ok_or(invalid);
         match method {
             "textDocument/didOpen" => {
@@ -170,6 +188,7 @@ impl Server {
                 };
                 if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
                     self.references.clear();
+                    self.live = Default::default();
                     self.graphs.get_mut().unwrap().clear();
                 }
                 self.open.insert(
@@ -194,6 +213,7 @@ impl Server {
                         return Err(invalid);
                     }
                     self.references.clear();
+                    self.live = Default::default();
                     f.doc.change(
                         &mut self.parser,
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
@@ -215,6 +235,7 @@ impl Server {
                     && !self.matches_disk(uri, &file.doc)
                 {
                     self.references.clear();
+                    self.live = Default::default();
                     self.graphs.get_mut().unwrap().clear();
                     self.refresh_expansions(uri);
                 }
@@ -322,7 +343,19 @@ impl Server {
         self.indexed(uri).map(|(_, index)| index)
     }
 
+    fn prepare_live(&mut self, uri: &str) {
+        if self.live.matches(&self.reachable(uri)) {
+            return;
+        }
+        self.live = Default::default();
+        self.references.clear();
+        self.live = crate::macros::Live::collect(&self.reachable(uri));
+    }
+
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
+        if let Some(pair) = self.live.get(path) {
+            return Some(pair);
+        }
         if let Some(pair) = self.expanded_index(path) {
             return Some(pair);
         }

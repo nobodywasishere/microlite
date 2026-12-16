@@ -1,6 +1,8 @@
 //! Pure compile-time evaluation over the editor's current declaration index.
 //! No host calls. Missing syntax, unknown operations and exhausted budgets
 //! discard the invocation, including any text already produced.
+mod live;
+pub(crate) use live::{Live, Site};
 mod reflect;
 mod value;
 

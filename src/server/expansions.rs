@@ -28,6 +28,7 @@ impl Server {
             .files
             .retain(|uri, _| Project::find(&self.projects, uri).is_none_or(|p| p.root != root));
         self.references.clear();
+        self.live = Default::default();
         self.graphs.get_mut().unwrap().clear();
     }
 
@@ -166,6 +167,7 @@ impl Server {
             self.refresh_expansions(&uri);
         }
         self.references.clear();
+        self.live = Default::default();
         self.graphs.get_mut().unwrap().clear();
         Some(json!(true))
     }

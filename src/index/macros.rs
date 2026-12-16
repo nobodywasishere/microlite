@@ -3,7 +3,7 @@ use super::{Document, Node, Span, Summary, declared_type};
 use crate::analysis::ancestors;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct MacroScope {
     pub template: Option<Box<str>>,
     pub yields: bool,
@@ -13,12 +13,14 @@ pub(crate) struct MacroScope {
     pub locals: Vec<Local>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Local {
     pub name: String,
     pub span: Span,
     pub source: Source,
 }
 
+#[derive(Clone)]
 pub(crate) enum Source {
     Typed(String),
     Call(String, String),

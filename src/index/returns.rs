@@ -2,13 +2,13 @@
 //! receiver at query time, including overrides from other files.
 use super::{Declaration, Document, Node, ParameterKind, Summary, literal_type};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
     pub source: Source,
     pub discard_nil: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Unknown,
     Member(String),
