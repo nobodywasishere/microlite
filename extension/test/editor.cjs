@@ -42,6 +42,22 @@ exports.run = async function () {
     assert.ok(await vscode.workspace.applyEdit(edits));
   };
 
+  const scratch = vscode.Uri.joinPath(root, "format.cr");
+  const formatting = await vscode.workspace.openTextDocument(scratch);
+  await edit(scratch, new vscode.Range(0, 0, 0, 0), "def number;42;end");
+  const formatted = await run("vscode.executeFormatDocumentProvider", scratch, { tabSize: 2, insertSpaces: true });
+  const applied = new vscode.WorkspaceEdit();
+  applied.set(scratch, formatted);
+  assert.ok(await vscode.workspace.applyEdit(applied));
+  assert.equal(formatting.getText(), "def number\n  42\nend\n");
+  assert.ok(formatting.isDirty);
+  await vscode.window.showTextDocument(formatting, { preview: false });
+  await edit(scratch, new vscode.Range(0, 0, 3, 0), "answer=42\n");
+  await run("workbench.action.files.save");
+  assert.equal(formatting.getText(), "answer = 42\n");
+  assert.equal(new TextDecoder().decode(await vscode.workspace.fs.readFile(scratch)), formatting.getText());
+  await vscode.window.showTextDocument(doc);
+
   // The workspace scan runs independently of activation.
   let selected;
   for (let i = 0; i < 50; i++) {

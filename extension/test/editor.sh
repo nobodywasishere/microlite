@@ -4,8 +4,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
-mkdir "$dir/sample"
+mkdir -p "$dir/sample/.vscode"
+printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.uvite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
 printf '%s\n' 'p = title' >"$dir/sample/view.slang"
+printf '\n' >"$dir/sample/format.cr"
 # A missing explicit SDK makes this independent of Crystal installations on the host.
 cat >"$dir/sample/.uvite.json" <<'JSON'
 {"entrypoint":"boot.cr","flags":["editor"],"stdlibPath":"missing-sdk"}

@@ -45,7 +45,7 @@ const Uri = {
 async function activate(t, {
   browser = true, documents = [], files = new Map(), wasm, folders = [workspaceUri],
   trusted = false, manifest = [], env = {}, remoteName,
-  links = new Map(), compilerOutput = "", compilerError
+  links = new Map(), compilerOutput = "", compilerError, onFormat
 } = {}) {
   const reads = [], probes = [], executions = [];
   const missing = () => Object.assign(new Error("missing"), { code: "FileNotFound" });
@@ -104,6 +104,12 @@ async function activate(t, {
   const vscode = {
     workspace: ws,
     languages: {
+      registerDocumentFormattingEditProvider(selector, provider) {
+        assert.ok(trusted && !browser && !remoteName && folders.every(uri => uri.startsWith("file:")));
+        assert.deepEqual(selector, { language: "crystal", scheme: "file" });
+        host.format = provider.provideDocumentFormattingEdits;
+        return { dispose() { delete host.format; } };
+      },
       registerDocumentSemanticTokensProvider(selector, provider, legend) {
         assert.ok(legend.tokenTypes.includes("parameter"));
         assert.ok(legend.tokenModifiers.includes("declaration"));
@@ -117,6 +123,7 @@ async function activate(t, {
       registerSignatureHelpProvider: register("signature"),
       registerInlayHintsProvider: register("hints")
     },
+    EndOfLine: { LF: 1, CRLF: 2 }, TextEdit: { replace: (range, newText) => ({ range, newText }) },
     SemanticTokens: args("data"), SemanticTokensLegend: args("tokenTypes", "tokenModifiers"),
     Uri, FileType: { File: 1 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
@@ -178,6 +185,7 @@ async function activate(t, {
     if (name === "node:child_process") return {
       execFile(file, args, options, done) {
         executions.push({ file, args, options });
+        if (args[0] === "tool") return onFormat(done);
         done(compilerError, compilerOutput);
       }
     };
@@ -712,4 +720,50 @@ test("the worker highlights Crystal in edits without coloring surrounding templa
   assert.deepEqual(await kinds(template), []);
   host.edit(source, "def user; end");
   assert.deepEqual(await kinds(source), ["function"]);
+  assert.equal(host.format, undefined);
+});
+
+test("formatting preserves CRLF, respects cancellation and ignores stale or failed output", async t => {
+  const folder = Uri.file(resolve("/ws")).href;
+  const file = doc(folder + "/format.cr", "answer=42\r\n");
+  file.eol = 2;
+  file.positionAt = i => i ? pos(1, 0) : pos(0, 0);
+  let cancel, input, callback, killed;
+  const token = { onCancellationRequested(f) {
+    cancel = f;
+    return { dispose() { cancel = undefined; } };
+  } };
+  const host = await activate(t, {
+    browser: false, trusted: true, documents: [file], folders: [folder],
+    env: { PATH: resolve("/bin") },
+    onFormat(done) {
+      callback = done;
+      return {
+        stdin: { on() {}, end(source) { input = source; } },
+        kill() { killed = true; done(Error("cancelled")); }
+      };
+    }
+  });
+  for (const mode of ["apply", "cancel", "error", "stale"]) {
+    const pending = host.format(file, {}, token);
+    await new Promise(resolve => setImmediate(resolve));
+    const { args, options } = host.executions.at(-1);
+    assert.deepEqual(args, ["tool", "format", "-", "--no-color"]);
+    assert.equal(input, file.getText());
+    assert.equal(options.shell, false);
+    assert.ok(options.timeout > 0);
+    if (mode === "cancel") {
+      cancel();
+      assert.ok(killed);
+    } else {
+      if (mode === "stale") host.edit(file, "answer=43\r\n");
+      callback(mode === "error" ? Error("parse error") : null, "answer = 42\n");
+    }
+    const edits = await pending;
+    assert.equal(cancel, undefined);
+    if (mode === "apply") {
+      assert.equal(edits[0].newText, "answer = 42\r\n");
+      assert.deepEqual(structuredClone(edits[0].range), { start: pos(0, 0), end: pos(1, 0) });
+    } else assert.deepEqual(edits, []);
+  }
 });

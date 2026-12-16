@@ -23,7 +23,8 @@ async function project(folder) {
 
 // Only run a compiler from an absolute PATH directory outside every project.
 // Check symlinks as well as the spelling in PATH, including the executable.
-async function compilerPath(folders, path) {
+async function crystalCommand(folders, path) {
+  if (!process.env.PATH) return;
   const { realpath } = require("node:fs/promises");
   const canonical = file => realpath(file).catch(() => undefined);
   const projects = folders.map(f => Uri.parse(f.uri).fsPath);
@@ -40,15 +41,50 @@ async function compilerPath(folders, path) {
     const file = path.join(dir, name);
     if (!external(await canonical(file))) continue;
     const cwd = path.parse(file).root;
-    const { execFile } = require("node:child_process");
-    return new Promise(resolve => {
-      execFile(file, ["env", "CRYSTAL_PATH"], {
-        cwd, shell: false, windowsHide: true, timeout: 1000, maxBuffer: 65536,
-        env: { ...process.env, PWD: cwd, PATH: safe.join(path.delimiter) }
-      }, (error, stdout) => resolve(error ? "" : stdout.trim()));
-    });
+    const env = { ...process.env, PWD: cwd, PATH: safe.join(path.delimiter) };
+    return { file, options: { cwd, shell: false, windowsHide: true, env } };
   }
-  return "";
+}
+
+async function compilerPath(folders, path) {
+  const command = await crystalCommand(folders, path);
+  if (!command) return "";
+  const { execFile } = require("node:child_process");
+  return new Promise(resolve => {
+    execFile(command.file, ["env", "CRYSTAL_PATH"], {
+      ...command.options, timeout: 1000, maxBuffer: 65536
+    }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+  });
+}
+
+// Format only the text the user asked VS Code to format. The compiler
+// never opens or writes the source file and cannot apply an outdated edit.
+function formatter(folders) {
+  return languages.registerDocumentFormattingEditProvider({ language: "crystal", scheme: "file" }, {
+    async provideDocumentFormattingEdits(doc, _, token) {
+      if (token.isCancellationRequested || doc.isClosed) return [];
+      const version = doc.version;
+      const command = await crystalCommand(folders, require("node:path"));
+      if (!command || token.isCancellationRequested || doc.version !== version) return [];
+      const source = doc.getText();
+      const result = await new Promise(resolve => {
+        const { execFile } = require("node:child_process");
+        const child = execFile(command.file, ["tool", "format", "-", "--no-color"], {
+          ...command.options, timeout: 10000, maxBuffer: 16 * 1024 * 1024
+        }, (error, output) => {
+          cancel.dispose();
+          resolve(error ? undefined : output);
+        });
+        const cancel = token.onCancellationRequested(() => child.kill());
+        child.stdin.on("error", () => resolve(undefined));
+        child.stdin.end(source);
+      });
+      if (result === undefined || token.isCancellationRequested || doc.isClosed || doc.version !== version) return [];
+      const text = doc.eol === vscode.EndOfLine.CRLF ? result.replace(/\r?\n/g, "\r\n") : result;
+      if (text === source) return [];
+      return [vscode.TextEdit.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(source.length)), text)];
+    }
+  });
 }
 
 async function libraryCandidates(folders) {
@@ -377,4 +413,8 @@ exports.activate = async context => {
   );
   workspace.textDocuments.forEach(opened);
   syncFiles(context, client);
+  if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
+      client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
+    context.subscriptions.push(formatter(client.workspaceFolders));
+  }
 };
