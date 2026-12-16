@@ -60,6 +60,12 @@ impl<'a> Analysis<'a> {
                 }
                 result.finish()
             }
+            Summary::LogicalAssignment { and, operands } => {
+                let lhs = self.summary_result(target, method, &operands[0], call, budget);
+                unions::logical(lhs, *and, || {
+                    self.summary_result(target, method, &operands[1], call, budget)
+                })
+            }
             Summary::Receiver => Some(target.clone()),
             Summary::BlockResult => {
                 let (node, _) = call?;

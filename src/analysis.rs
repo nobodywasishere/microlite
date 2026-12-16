@@ -691,8 +691,8 @@ impl<'a> Analysis<'a> {
                 self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1))
                     .and_then(narrow)
             }
-            "or" | "and" | "conditional" | "if" | "unless" | "case" | "begin" | "modifier_if"
-            | "modifier_unless" | "modifier_rescue" => self.hint_type(node),
+            "or" | "and" | "op_assign" | "conditional" | "if" | "unless" | "case" | "begin"
+            | "modifier_if" | "modifier_unless" | "modifier_rescue" => self.hint_type(node),
             // Reuse the same bounded element inference as the type label.
             // A mixed literal still has a base class for method completion.
             "array" | "hash" | "tuple" | "named_tuple" => self

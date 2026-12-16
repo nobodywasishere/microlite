@@ -1,7 +1,7 @@
 //! Inlay type labels belong to the binding or signature, never its uses.
 //! Keep inference local to the visible request and share results between
 //! labels (a method's tail often points back to a parameter or assignment).
-use super::{Analysis, Node, Receiver, ancestors, declared_type, in_text, returns::Results};
+use super::{Analysis, Node, Receiver, ancestors, declared_type, in_text};
 use serde_json::{Value, json};
 
 fn display(ty: Option<Receiver>) -> String {
@@ -270,10 +270,13 @@ impl<'a> Analysis<'a> {
                         .last()?,
                 )
             }
-            "or" | "and" => {
+            "or" | "and" | "op_assign" => {
+                let and = match expr.kind() {
+                    "op_assign" => crate::index::logical_assignment(self.doc, expr)?,
+                    kind => kind == "and",
+                };
                 let (left, right) = super::conditions::operands(expr)?;
                 let lhs = infer(left);
-                let and = expr.kind() == "and";
                 if matches!(left.kind(), "true" | "false" | "nil") {
                     return if and == (left.kind() == "true") {
                         infer(right)
@@ -281,21 +284,7 @@ impl<'a> Analysis<'a> {
                         lhs
                     };
                 }
-                let mut result = Results::default();
-                // || keeps truthy values on the left, && keeps false or nil.
-                // A Bool can reach either branch.
-                let mut rhs = false;
-                for arm in super::unions::members(lhs.as_ref().map_or("?", |t| &t.name)) {
-                    let either = matches!(arm, "Bool" | "?");
-                    if either || and == (arm == "Nil") {
-                        result.add(arm, false)?;
-                    }
-                    rhs |= either || and != (arm == "Nil");
-                }
-                if rhs {
-                    result.add_type(infer(right))?;
-                }
-                result.finish()
+                super::unions::logical(lhs, and, || infer(right))
             }
             "if" | "unless" | "elsif" | "conditional" | "case" | "begin" | "modifier_rescue"
             | "modifier_if" | "modifier_unless" => self.block_result(expr),

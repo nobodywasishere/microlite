@@ -121,6 +121,35 @@ impl Results {
     }
 }
 
+// Both ordinary and assigning short-circuit operators keep the left
+// value on one path and evaluate the right only on the other path.
+pub(super) fn logical(
+    lhs: Option<Receiver>,
+    and: bool,
+    right: impl FnOnce() -> Option<Receiver>,
+) -> Option<Receiver> {
+    if lhs.as_ref().is_some_and(|ty| ty.class) {
+        return if and { right() } else { lhs };
+    }
+    let mut result = Results::default();
+    let mut rhs = false;
+    for arm in members(lhs.as_ref().map_or("?", |t| &t.name)) {
+        if arm == "NoReturn" {
+            result.add(arm, false)?;
+            continue;
+        }
+        let either = matches!(arm, "Bool" | "?");
+        if either || and == (arm == "Nil") {
+            result.add(arm, false)?;
+        }
+        rhs |= either || and != (arm == "Nil");
+    }
+    if rhs {
+        result.add_type(right())?;
+    }
+    result.finish()
+}
+
 pub(crate) fn join(types: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
     let mut result = Results::default();
     for name in types {

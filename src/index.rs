@@ -35,6 +35,10 @@ pub enum Summary {
     NonNilGetter(String),
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
+    LogicalAssignment {
+        and: bool,
+        operands: Box<[Summary; 2]>,
+    },
     Recursion,
     Unknown,
     ClassCall {
@@ -316,7 +320,7 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
                 if arg.kind() == "splat" {
                     return (true, BlockInputs::Unknown);
                 }
-                let summary = summarize_yield(doc, method, body, arg, 0, &mut 128)
+                let summary = summarize_input(doc, method, body, arg, 0, &mut 128)
                     .unwrap_or(Summary::Unknown);
                 values.push(summary);
             }
@@ -338,8 +342,8 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
 }
 
 // Resolve local copies at their reads while the syntax tree is available.
-// Alias chains and branches share one statement budget per yielded slot.
-fn summarize_yield<'a>(
+// Alias chains and branches share a statement budget per input.
+fn summarize_input<'a>(
     doc: &'a Document,
     method: Node<'a>,
     body: Node<'a>,
@@ -362,16 +366,17 @@ fn summarize_yield<'a>(
             }
             let mut arms = Vec::new();
             summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
-                summarize_yield(doc, method, body, rhs, depth + 1, budget)
+                summarize_input(doc, method, body, rhs, depth + 1, budget)
             })?;
             alternatives(arms)
         }
         "tuple" => summarize_tuple(expr, |field| {
-            summarize_yield(doc, method, body, field, depth + 1, budget)
+            summarize_input(doc, method, body, field, depth + 1, budget)
         }),
         "instance_var" => returns::collect(doc, method, expr),
         // The same block's result cannot establish its input.
         "yield" => None,
+        "op_assign" => summarize_value(doc, method, expr, depth),
         _ => summarize_expr(doc, method, expr),
     }
 }
@@ -521,6 +526,17 @@ fn passes_block(call: Node) -> bool {
         })
 }
 
+pub(crate) fn logical_assignment(doc: &Document, expr: Node) -> Option<bool> {
+    let operator = expr
+        .named_children(&mut expr.walk())
+        .find(|n| n.kind() == "operator")?;
+    match doc.source(operator) {
+        "||=" => Some(false),
+        "&&=" => Some(true),
+        _ => None,
+    }
+}
+
 fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
     summarize_value(doc, method, expr, 0)
 }
@@ -569,6 +585,26 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
         }
         "self" => Some(Summary::Receiver),
         "yield" => Some(Summary::BlockResult),
+        "op_assign" => {
+            let and = logical_assignment(doc, expr)?;
+            let body = method.child_by_field_name("body")?;
+            let operand = |node: Node| {
+                let value = match node.kind() {
+                    "identifier" | "instance_var" => {
+                        summarize_input(doc, method, body, node, depth + 1, &mut 64)
+                    }
+                    _ => summarize_value(doc, method, node, depth + 1),
+                };
+                value.unwrap_or(Summary::Unknown)
+            };
+            Some(Summary::LogicalAssignment {
+                and,
+                operands: Box::new([
+                    operand(expr.child_by_field_name("lhs")?),
+                    operand(expr.child_by_field_name("rhs")?),
+                ]),
+            })
+        }
         "tuple" => summarize_tuple(expr, |field| summarize_value(doc, method, field, depth + 1)),
         "identifier" => {
             let params = method.child_by_field_name("params")?;

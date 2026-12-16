@@ -252,3 +252,20 @@ fn a_half_typed_exit_does_not_hide_other_reachable_values() {
         hint(&format!("def pick(flag : Bool)¦\n  {body}\nend"), expected);
     }
 }
+
+#[test]
+fn logical_assignment_tails_use_the_same_truthiness_rules_as_boolean_operators() {
+    for (body, expected) in [
+        ("@value ||= String.new", "String"),
+        ("@value ||= missing", "String | ?"),
+        ("@value &&= 2", "Int32?"),
+        ("@value += 1", "?"),
+        ("x = nil; x ||= 2", "Int32"),
+        ("x = true; x &&= 2", "Bool | Int32"),
+    ] {
+        hint(
+            &format!("class Cache\n @value : String?\n def get¦\n  {body}\n end\nend"),
+            expected,
+        );
+    }
+}

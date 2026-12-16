@@ -277,3 +277,86 @@ end"#;
         Value::Null
     );
 }
+
+#[test]
+fn lazy_fields_disambiguate_overloads_in_the_callers_namespace() {
+    let lib = r#"module Model
+  class Position
+    def offset; 1; end
+  end
+  class Token
+    @start : Position?
+    def start
+      @start ||= Position.new
+    end
+  end
+  class Base
+    getter token : Token
+    @finish : Position?
+    def finish
+      @finish ||= Position.new
+    end
+  end
+  class Entry
+    def tag(position : Position?); self; end
+    def tag(entry : Entry); self; end
+  end
+end"#;
+    for expression in [
+        "p = @token.start\n Entry.new.ta¦g(p)",
+        "Entry.new.ta¦g(finish)",
+        "Entry.new.tag(@token.start).ta¦g(finish)",
+    ] {
+        let usage = format!(
+            "class Position; end\nmodule Model\n class Reader < Base\n def run\n {expression}\n end\n end\nend"
+        );
+        definition(lib, &usage, 18, 8);
+    }
+    definition(lib, "Model::Token.new.start.off¦set", 2, 8);
+    hover(lib, "p = Model::Token.new.start\n¦p", "p : Model::Position");
+}
+
+#[test]
+fn logical_assignment_summaries_join_only_possible_values_and_keep_unknown_paths() {
+    for (restriction, body, expected) in [
+        ("String?", "@item ||= \"default\"", "String"),
+        ("String?", "@item ||= missing", "String | ?"),
+        ("String?", "@item ||= nil", "String?"),
+        ("Bool?", "@item ||= false", "Bool"),
+        (
+            "Bool | Int32 | Nil",
+            "@item ||= \"x\"",
+            "Bool | Int32 | String",
+        ),
+        (
+            "Bool | Int32 | Nil",
+            "@item &&= \"x\"",
+            "Bool | String | Nil",
+        ),
+        ("Int32?", "@item &&= \"x\"", "String?"),
+        ("Int32", "@item ||= missing", "Int32"),
+        ("Nil", "@item &&= missing", "Nil"),
+        ("String?", "@item ||= fallback", "String"),
+        (
+            "String?",
+            "fallback = :ok; @item ||= fallback",
+            "String | Symbol",
+        ),
+        ("String?", "fallback = nil; fallback ||= 1", "Int32"),
+        ("String?", "return @item ||= \"x\"", "String"),
+    ] {
+        let lib =
+            format!("class Store\n @item : {restriction}\n def get(fallback)\n {body}\n end\nend");
+        hover(
+            &lib,
+            "result = Store.new.get(\"a\")\nres¦ult",
+            &format!("result : {expected}"),
+        );
+    }
+    let lib = "class Store(T)\n @cached : T?\n def get(default : T); @cached ||= default; end\nend";
+    hover(
+        lib,
+        "result = Store(String).new.get(\"a\")\nres¦ult",
+        "result : String",
+    );
+}
