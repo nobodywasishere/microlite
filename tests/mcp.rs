@@ -1,0 +1,301 @@
+//! Exercise the real, newline-delimited MCP transport including edits on disk.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use url::Url;
+
+const UVITE: &str = env!("CARGO_BIN_EXE_uvite");
+
+struct Client {
+    root: PathBuf,
+    child: Child,
+    replies: mpsc::Receiver<String>,
+}
+
+impl Client {
+    fn start(explicit: bool) -> Self {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "uvite mcp 💎 {}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut command = Command::new(UVITE);
+        command
+            .arg("--mcp")
+            .env("UVITE_STDLIB_PATH", root.join("missing-sdk"));
+        if explicit {
+            command.arg(&root);
+        } else {
+            command.current_dir(&root);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (tx, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            root,
+            child,
+            replies,
+        }
+    }
+
+    fn write(&self, path: &str, text: &str) -> String {
+        let file = self.root.join(path);
+        fs::write(&file, text).unwrap();
+        Url::from_file_path(file).unwrap().into()
+    }
+
+    fn send(&mut self, text: impl std::fmt::Display) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{text}\r").unwrap();
+    }
+
+    fn reply(&self) -> Value {
+        let line = self
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("no MCP response");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["jsonrpc"], "2.0");
+        reply
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":"req","method":method,"params":params}));
+        let reply = self.reply();
+        assert_eq!(reply["id"], "req", "{reply}");
+        reply
+    }
+
+    fn initialize(&mut self, version: &str) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":7,"method":"initialize","params":{
+            "protocolVersion":version,"capabilities":{},"clientInfo":{"name":"test","version":"0"}
+        }}));
+        let reply = self.reply();
+        assert_eq!(reply["id"], 7);
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        reply["result"].clone()
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        let reply = self.request("tools/call", json!({"name":name,"arguments":arguments}));
+        assert!(
+            reply.get("error").is_none() && reply["result"]["isError"] != true,
+            "{name}: {reply}"
+        );
+        let content = &reply["result"]["content"];
+        assert_eq!(content.as_array().unwrap().len(), 1, "{content}");
+        assert_eq!(content[0]["type"], "text");
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let status = self.child.wait().unwrap();
+        fs::remove_dir_all(&self.root).unwrap();
+        if !std::thread::panicking() {
+            assert!(status.success());
+            assert!(self.replies.try_recv().is_err(), "unexpected MCP message");
+        }
+    }
+}
+
+#[test]
+fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requests() {
+    let mut c = Client::start(false);
+    c.send("{");
+    assert_eq!(c.reply()["error"]["code"], -32700);
+    c.send("!".repeat(1024 * 1024 + 10));
+    assert_eq!(c.reply()["error"]["code"], -32600);
+    assert_eq!(c.request("tools/list", json!({}))["error"]["code"], -32002);
+    let result = c.initialize("future");
+    assert_eq!(result["serverInfo"]["name"], "uvite");
+    assert_eq!(result["protocolVersion"], "2025-11-25");
+    assert_eq!(result["capabilities"], json!({"tools":{}}));
+    let response = c.request("tools/list", json!({}));
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 8);
+    for tool in tools {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["inputSchema"]["required"][0], "path");
+    }
+    c.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}));
+    assert_eq!(c.request("ping", json!({}))["result"], json!({}));
+    assert_eq!(c.request("initialize", json!({}))["error"]["code"], -32600);
+}
+
+#[test]
+fn queries_project_graph_templates_and_utf16_positions_and_refreshes_disk_sources() {
+    let mut c = Client::start(true);
+    assert_eq!(c.initialize("2025-06-18")["protocolVersion"], "2025-06-18");
+    c.write(".uvite.json", r#"{"entrypoint":"boot.cr","flags":["dev"]}"#);
+    c.write(
+        "boot.cr",
+        "{% if flag?(:dev) %}\nrequire \"./user\"\n{% end %}\nrequire \"./page\"\n",
+    );
+    let user = c.write(
+        "user.cr",
+        "class User\n  def name : String; \"hi\"; end\nend\n",
+    );
+    let page = c.write(
+        "page.cr",
+        "def greet(x : User)\r\n  \"💎\"; x.name\r\nend\r\n",
+    );
+    let cursor = json!({"path":"page.cr","line":2,"column":11});
+    assert_eq!(
+        c.tool("hover", cursor.clone())["contents"]["value"],
+        "def name : String"
+    );
+    let definition = c.tool("definition", cursor.clone());
+    assert_eq!(definition[0]["uri"], user);
+    assert_eq!(
+        definition[0]["range"]["start"],
+        json!({"line":1,"character":6})
+    );
+    let refs = c.tool("references", cursor.clone());
+    assert!(refs.as_array().unwrap().contains(&definition[0]), "{refs}");
+    assert!(
+        refs.as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["uri"] == page
+                && entry["range"]["start"] == json!({"line":1,"character":10})),
+        "{refs}"
+    );
+    assert_eq!(c.tool("completion", cursor.clone())[0]["label"], "name");
+    assert_eq!(
+        c.tool("symbols", json!({"path":"page.cr"}))[0]["name"],
+        "greet"
+    );
+
+    c.write(
+        "view.html.ecr",
+        "<% def find(q : String, limit : Int32); end %>\r\n🌗 <b><%-= find(\"🔍\", 2) -%></b>",
+    );
+    let view = json!({"path":"view.html.ecr"});
+    assert_eq!(c.tool("diagnostics", view.clone())["items"], json!([]));
+    let hints = c.tool("inlay_hints", view);
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["label"] == "limit:" && h["position"] == json!({"line":1,"character":22})),
+        "{hints}"
+    );
+    let call = json!({"path":"view.html.ecr","line":2,"column":23});
+    assert_eq!(c.tool("signature_help", call)["activeParameter"], 1);
+    c.write("view.html.ecr", "<%= find(1, 2)");
+    let report = c.tool("diagnostics", json!({"path":"view.html.ecr"}));
+    assert!(
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "unclosed-ecr"),
+        "{report}"
+    );
+
+    c.write(
+        "user.cr",
+        "class User\n  def nickname : String; \"hello\"; end\nend\n",
+    );
+    assert_eq!(c.tool("definition", cursor.clone()), json!([]));
+    assert_eq!(c.tool("completion", cursor.clone())[0]["label"], "nickname");
+    fs::remove_file(c.root.join("user.cr")).unwrap();
+    assert_eq!(c.tool("completion", cursor), json!([]));
+}
+
+#[test]
+fn rejects_paths_outside_root_arbitrary_methods_and_bad_tool_arguments() {
+    let mut c = Client::start(false);
+    c.initialize("2025-11-25");
+    c.write("main.cr", "def hello; end\n");
+    c.write("secret.txt", "def secret; end\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(c.root.join("secret.txt"), c.root.join("linked.cr")).unwrap();
+    for path in [
+        ".",
+        "secret.txt",
+        "../main.cr",
+        "linked.cr",
+        ".git/ghost.cr",
+        c.root.join("main.cr").to_str().unwrap(),
+    ] {
+        let r = c.request(
+            "tools/call",
+            json!({"name":"symbols","arguments":{"path":path}}),
+        );
+        assert_eq!(r["result"]["isError"], true, "{path}: {r}");
+        assert!(!r.to_string().contains("def secret"));
+    }
+    for (tool, args) in [
+        ("textDocument/didOpen", json!({"path":"main.cr"})),
+        ("hover", json!({"path":"main.cr","line":0,"column":1})),
+        ("completion", json!({"path":"main.cr","line":1})),
+        ("symbols", json!({"path":"main.cr","root":".."})),
+    ] {
+        let r = c.request("tools/call", json!({"name":tool,"arguments":args}));
+        assert_eq!(r["error"]["code"], -32602);
+    }
+    assert_eq!(
+        c.request("textDocument/didOpen", json!({}))["error"]["code"],
+        -32601
+    );
+    assert_eq!(
+        c.tool("symbols", json!({"path":"./main.cr"}))[0]["name"],
+        "hello"
+    );
+}
+
+#[test]
+fn reports_a_partial_index_and_drops_unreadable_declarations() {
+    let mut c = Client::start(false);
+    c.initialize("2025-11-25");
+    c.write("user.cr", "class User; end");
+    c.write("main.cr", "require \"./user\"\nUser.new\n");
+    let cursor = json!({"path":"main.cr","line":2,"column":1});
+    assert_eq!(
+        c.tool("definition", cursor.clone())
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::write(c.root.join("user.cr"), [0xff]).unwrap();
+    let r = c.request(
+        "tools/call",
+        json!({"name":"definition","arguments":cursor}),
+    );
+    assert_eq!(r["result"]["content"][0]["text"], "[]");
+    assert!(
+        r["result"]["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Partial workspace index")
+    );
+}

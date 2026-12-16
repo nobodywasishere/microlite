@@ -9,18 +9,24 @@ use std::{
 use url::Url;
 use uvite::Server;
 
+mod mcp;
+
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [] => serve(),
         [flag] if flag == "--stdio" => serve(),
+        [flag] if flag == "--mcp" => mcp::serve(Path::new(".")),
+        [flag, root] if flag == "--mcp" => mcp::serve(Path::new(root)),
         [cmd, location] if cmd == "inspect" => inspect(location),
         [flag] if flag == "--help" || flag == "-h" => {
-            println!("uvite [--stdio]\nuvite inspect PATH:LINE:COLUMN (1-based UTF-16)");
+            println!(
+                "uvite [--stdio]\nuvite --mcp [ROOT]\nuvite inspect PATH:LINE:COLUMN (1-based UTF-16)"
+            );
             Ok(())
         }
         _ => Err(io::Error::other(
-            "usage: uvite [--stdio] | inspect PATH:LINE:COLUMN",
+            "usage: uvite [--stdio] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
         )),
     }
 }
