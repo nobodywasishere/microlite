@@ -1,0 +1,933 @@
+//! Reflection reads declaration handles, never method bodies. Resolve an
+//! unrestricted return type or an incomplete constant to unknown rather
+//! than evaluating Crystal code to fill in the gaps.
+use super::{Context, MAX_ITEMS, Value};
+use crate::{
+    analysis::unions,
+    document::Document,
+    index::{Declaration, ParameterKind, Summary, declared_type, qualify},
+};
+use std::collections::BTreeSet;
+
+fn syntax(text: &str) -> Option<Document> {
+    (text.len() <= 16384).then(|| Document::new(&mut crate::parser(), text.into(), 0))
+}
+
+fn literal(text: &str) -> Option<Value> {
+    let doc = syntax(text)?;
+    let root = doc.tree.root_node();
+    if root.has_error() || root.named_child_count() != 1 {
+        return None;
+    }
+    Value::syntax(&doc, root.named_child(0)?)
+}
+
+fn key(value: &Value) -> Option<&str> {
+    match value {
+        Value::Str(k) | Value::Symbol(k) | Value::Id(k) | Value::Type(k) | Value::Ast(_, k) => {
+            Some(k)
+        }
+        _ => None,
+    }
+}
+
+fn base(name: &str) -> &str {
+    name.trim_end_matches(".class")
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("::")
+}
+
+fn arguments(name: &str) -> Option<Vec<&str>> {
+    unions::split(name.split_once('(')?.1.strip_suffix(')')?, ',')
+}
+
+// Root types Crystal::Program installs even before loading the prelude.
+// Keep lexical lookup first: App::String can shadow ::String.
+fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
+    Some(match name {
+        "Object" => (5, None),
+        "Reference" => (5, Some("Object")),
+        "String" | "Array" | "Hash" | "Regex" | "Exception" => (5, Some("Reference")),
+        "Value" => (23, Some("Object")),
+        "Nil" | "Bool" | "Char" | "Symbol" | "Number" | "Pointer" | "Tuple" | "NamedTuple"
+        | "StaticArray" | "Struct" | "Enum" | "Proc" | "Class" => (23, Some("Value")),
+        "Range" | "Slice" => (23, Some("Struct")),
+        "Enumerable" | "Indexable" | "Crystal" | "GC" => (2, None),
+        "Void" | "NoReturn" | "Union" => (0, None),
+        _ => (23, Some(crate::analysis::numbers::parent(name)?)),
+    })
+}
+
+fn visibility(d: &Declaration) -> Value {
+    Value::Symbol(
+        if d.private {
+            "private"
+        } else if d.signature.starts_with("protected ") {
+            "protected"
+        } else {
+            "public"
+        }
+        .into(),
+    )
+}
+
+fn type_expr(ty: Option<&str>) -> Value {
+    let Some(ty) = ty else { return Value::Nop };
+    let kind = if unions::members(ty).len() > 1 {
+        "Union"
+    } else if ty.contains('(') {
+        "Generic"
+    } else {
+        "Path"
+    };
+    Value::Ast(kind.into(), ty.into())
+}
+
+impl Context<'_> {
+    fn declaration(&self, f: usize, i: usize) -> Option<&Declaration> {
+        self.files.get(f)?.1.declarations.get(i)
+    }
+
+    fn visible(&self, uri: &str, d: &Declaration) -> bool {
+        uri != self.uri || d.start == 0 || d.start < self.before
+    }
+
+    fn definitions<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Declaration> {
+        self.files.iter().flat_map(move |&(uri, index)| {
+            index
+                .constants
+                .get(path)
+                .into_iter()
+                .flatten()
+                .filter_map(move |&i| {
+                    let d = &index.declarations[i];
+                    self.visible(uri, d).then_some(d)
+                })
+        })
+    }
+
+    // Search the lexical namespaces first. Absolute paths bypass them.
+    fn lookup(&self, scope: &str, path: &str) -> Option<String> {
+        let mut owner = if path.starts_with("::") {
+            ""
+        } else {
+            base(scope)
+        };
+        for _ in 0..32 {
+            let path = qualify(owner, path);
+            if self.definitions(base(&path)).next().is_some() || builtin(base(&path)).is_some() {
+                return Some(path);
+            }
+            if owner.is_empty() {
+                break;
+            }
+            owner = owner.rsplit_once("::").map_or("", |p| p.0);
+        }
+        None
+    }
+
+    pub(super) fn resolve(&self, path: &str) -> Option<Value> {
+        if path.len() > 4096 {
+            return None;
+        }
+        let types = unions::members(path);
+        if types.len() > MAX_ITEMS {
+            return None;
+        }
+        if types.len() > 1 {
+            let mut names = Vec::new();
+            for ty in types {
+                let member = self.lookup(self.owner, ty)?;
+                if self
+                    .definitions(base(&member))
+                    .next()
+                    .is_some_and(|d| !d.is_type())
+                {
+                    return None;
+                }
+                names.push(member);
+            }
+            return Some(Value::Type(unions::join(names.iter().map(String::as_str))?));
+        }
+        let mut path = self.lookup(self.owner, path)?;
+        for _ in 0..16 {
+            let next = {
+                let Some(d) = self.definitions(base(&path)).next() else {
+                    return Some(Value::Type(path.clone()));
+                };
+                if !d.is_type() {
+                    return literal(d.value.as_deref()?);
+                }
+                if !d.signature.starts_with("alias ") {
+                    return Some(Value::Type(path.clone()));
+                }
+                let Summary::Named(target) = d.ty.as_ref()? else {
+                    return None;
+                };
+                self.lookup(&d.owner, target)?
+            };
+            path = next;
+        }
+        None
+    }
+
+    pub(super) fn render(&self, value: &Value) -> Option<String> {
+        Some(match *value {
+            Value::Method(f, i) => self.declaration(f, i)?.signature.clone(),
+            Value::Arg(f, i, p) => self.declaration(f, i)?.parameters.get(p)?.label.clone(),
+            Value::Field(f, i) => self.declaration(f, i)?.name.trim_start_matches('@').into(),
+            _ => return value.render(),
+        })
+    }
+
+    fn superclass(&self, owner: &str) -> Option<String> {
+        if let Some(d) = self.definitions(owner).find(|d| d.superclass.is_some()) {
+            return self.lookup(&d.owner, d.superclass.as_deref()?);
+        }
+        if let Some((_, parent)) = builtin(owner) {
+            return parent.map(str::to_owned);
+        }
+        let d = self.definitions(owner).next()?;
+        Some(
+            match d.kind {
+                23 => "Struct",
+                5 if d.signature.contains("class ") => "Reference",
+                10 => "Enum",
+                _ => return None,
+            }
+            .to_owned(),
+        )
+    }
+
+    // The last include wins. Merge reopenings and stop at cycles in
+    // partially edited class and module hierarchies.
+    pub(super) fn hierarchy(&self, owner: &str) -> Option<Vec<String>> {
+        let mut pending = vec![owner.to_string()];
+        let mut ordered = Vec::new();
+        let mut seen = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            let ty = base(&name);
+            if !seen.insert(ty.to_string()) {
+                continue;
+            }
+            if seen.len() > 64 {
+                return None;
+            }
+            if let Some(parent) = self.superclass(ty) {
+                pending.push(parent);
+            }
+            for d in self.definitions(ty) {
+                for included in &d.includes {
+                    if pending.len() >= MAX_ITEMS {
+                        return None;
+                    }
+                    if let Some(module) = self.lookup(ty, included) {
+                        pending.push(module);
+                    }
+                }
+            }
+            ordered.push(name);
+        }
+        Some(ordered)
+    }
+
+    fn members(&self, ty: &str, name: &str, args: &[Value]) -> Option<Value> {
+        let class = ty.ends_with(".class");
+        let path = base(ty);
+        let fields = name == "instance_vars";
+        let mut seen = BTreeSet::new();
+        let mut out = vec![];
+        let scopes = if name == "methods" {
+            vec![path.into()]
+        } else {
+            self.hierarchy(path)?
+        };
+        for scope in scopes {
+            let owner = base(&scope);
+            for (f, &(uri, index)) in self.files.iter().enumerate() {
+                let ids = if fields {
+                    &index.fields
+                } else {
+                    &index.methods
+                };
+                for &i in ids.get(owner).into_iter().flatten() {
+                    let d = &index.declarations[i];
+                    if !self.visible(uri, d) {
+                        continue;
+                    }
+                    if fields {
+                        if !d.name.starts_with('@') || !seen.insert(&d.name) {
+                            continue;
+                        }
+                        out.push(Value::Field(f, i));
+                    } else if d.kind == 6 && d.class_method == class {
+                        if name == "has_method?" {
+                            if key(args.first()?)? == d.name {
+                                return Some(Value::Bool(true));
+                            }
+                        } else {
+                            out.push(Value::Method(f, i));
+                        }
+                    }
+                    if out.len() > MAX_ITEMS {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(if name == "has_method?" {
+            Value::Bool(false)
+        } else {
+            Value::Array(out)
+        })
+    }
+
+    fn constants(&self, owner: &str) -> Option<Value> {
+        let mut seen = BTreeSet::new();
+        let mut out = vec![];
+        for &(uri, index) in self.files {
+            for d in &index.declarations {
+                if !(d.is_type() || matches!(d.kind, 14 | 22)) || !self.visible(uri, d) {
+                    continue;
+                }
+                let name = if d.name.contains("::") {
+                    let qualified = d.qualified();
+                    let (parent, name) = qualified.rsplit_once("::").unwrap_or(("", &qualified));
+                    if parent != owner {
+                        continue;
+                    }
+                    name.to_owned()
+                } else if d.owner == owner {
+                    d.name.clone()
+                } else {
+                    continue;
+                };
+                if seen.insert(name.clone()) {
+                    if out.len() >= MAX_ITEMS {
+                        return None;
+                    }
+                    out.push(Value::Id(name));
+                }
+            }
+        }
+        Some(Value::Array(out))
+    }
+
+    fn reflect_type(&self, ty: &str, name: &str, args: &[Value]) -> Option<Value> {
+        use Value::*;
+        let path = base(ty);
+        let class = ty.ends_with(".class");
+        let instance = ty.strip_suffix(".class").unwrap_or(ty);
+        let decl = || self.definitions(path).find(|d| d.is_type());
+        let kind = || {
+            decl()
+                .map(|d| d.kind)
+                .or_else(|| builtin(path).map(|b| b.0))
+        };
+        Some(match (name, args) {
+            ("class", []) if !class => Type(format!("{ty}.class")),
+            ("class" | "resolve" | "resolve?", []) => Type(ty.into()),
+            ("instance", []) => Type(instance.into()),
+            ("name", [Bool(false)]) => Id(if class {
+                format!("{path}.class")
+            } else {
+                path.into()
+            }),
+            ("name", [] | [Bool(true)]) => Id(ty.into()),
+            ("type_vars", []) => {
+                if let Some(args) = arguments(instance) {
+                    Array(
+                        args.into_iter()
+                            .map(|s| s.parse().map(Int).unwrap_or_else(|_| Type(s.into())))
+                            .collect(),
+                    )
+                } else {
+                    let signature = decl()?.signature.split('<').next()?.trim();
+                    Array(
+                        arguments(signature)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|s| Id(s.trim_start_matches('*').into()))
+                            .collect(),
+                    )
+                }
+            }
+            ("union?", []) => Bool(unions::members(ty).len() > 1),
+            ("nilable?", []) => Bool(unions::members(ty).contains(&"Nil")),
+            ("union_types", []) => Array(
+                unions::members(ty)
+                    .into_iter()
+                    .map(|a| Type(a.into()))
+                    .collect(),
+            ),
+            ("struct?", []) => Bool(!class && kind()? == 23),
+            ("class?", []) => Bool(!class && kind()? == 5),
+            ("module?", []) => Bool(
+                !class && kind()? == 2 && !decl().is_some_and(|d| d.signature.starts_with("lib ")),
+            ),
+            ("abstract?", []) => Bool(
+                decl()?
+                    .signature
+                    .split_whitespace()
+                    .any(|word| word == "abstract"),
+            ),
+            ("private?", []) => Bool(decl()?.private),
+            ("public?", []) => Bool(!decl()?.private),
+            ("visibility", []) => visibility(decl()?),
+            ("constants", []) => return self.constants(path),
+            ("has_constant?" | "constant", [key_arg]) => {
+                let full = qualify(path, key(key_arg)?);
+                let exists = self.definitions(&full).next().is_some() || builtin(&full).is_some();
+                if name == "has_constant?" {
+                    Bool(exists)
+                } else if exists {
+                    self.resolve(&format!("::{full}"))?
+                } else {
+                    Nil
+                }
+            }
+            ("methods" | "all_methods" | "instance_vars", []) | ("has_method?", [_]) => {
+                return self.members(ty, name, args);
+            }
+            ("class_vars", []) => {
+                let mut vars = vec![];
+                let mut seen = BTreeSet::new();
+                for (f, &(uri, idx)) in self.files.iter().enumerate() {
+                    for (i, d) in idx.declarations.iter().enumerate() {
+                        if d.kind == 13
+                            && d.owner == path
+                            && d.name.starts_with("@@")
+                            && self.visible(uri, d)
+                            && seen.insert(&d.name)
+                        {
+                            if vars.len() >= MAX_ITEMS {
+                                return None;
+                            }
+                            vars.push(Field(f, i));
+                        }
+                    }
+                }
+                Array(vars)
+            }
+            ("ancestors", []) => Array(
+                self.hierarchy(path)?
+                    .into_iter()
+                    .skip(1)
+                    .map(Type)
+                    .collect(),
+            ),
+            ("superclass", []) => self.superclass(path).map_or(Nil, Type),
+            ("<" | "<=" | ">" | ">=", [Type(other)]) => {
+                let (child, parent) = if name.starts_with('<') {
+                    (ty, other.as_str())
+                } else {
+                    (other.as_str(), ty)
+                };
+                Bool(
+                    self.hierarchy(child)?
+                        .iter()
+                        .skip(usize::from(!name.ends_with('=')))
+                        .any(|s| s == parent),
+                )
+            }
+            ("annotations" | "annotation", _) => {
+                return self.annotations(
+                    self.definitions(path)
+                        .filter_map(|d| d.annotations.as_deref().map(|a| (d.owner.as_str(), a))),
+                    name,
+                    args,
+                );
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn reflect(&self, recv: &Value, name: &str, args: &[Value]) -> Option<Value> {
+        use Value::*;
+        let (f, i) = match recv {
+            Type(ty) => return self.reflect_type(ty, name, args),
+            Ast(kind, text) if kind == "Annotation" => return annotation(text, name, args),
+            Method(f, i) | Arg(f, i, _) | Field(f, i) => (*f, *i),
+            _ => return None,
+        };
+        let d = self.declaration(f, i)?;
+        if matches!(name, "annotation" | "annotations") && !matches!(recv, Arg(..)) {
+            return self.annotations(
+                d.annotations
+                    .as_deref()
+                    .map(|a| (d.owner.as_str(), a))
+                    .into_iter(),
+                name,
+                args,
+            );
+        }
+        if let Arg(_, _, p) = *recv {
+            let param = d.parameters.get(p)?;
+            if matches!(name, "annotation" | "annotations") {
+                return self.annotations(
+                    std::iter::once((d.owner.as_str(), param.label.as_str())),
+                    name,
+                    args,
+                );
+            }
+        }
+        if !args.is_empty() {
+            return None;
+        }
+        if let Arg(_, _, p) = *recv {
+            let param = d.parameters.get(p)?;
+            return Some(match name {
+                "name" => Id(param.name.clone()),
+                "restriction" => type_expr(param.ty.as_deref()),
+                "internal_name" | "default_value" => {
+                    let doc = syntax(&format!("def call({})\nend", param.label))?;
+                    let arg = doc
+                        .tree
+                        .root_node()
+                        .named_child(0)?
+                        .child_by_field_name("params")?
+                        .named_child(0)?;
+                    if name == "internal_name" {
+                        Id(doc
+                            .source(arg.child_by_field_name("name")?)
+                            .trim_start_matches('@')
+                            .into())
+                    } else {
+                        let value = arg
+                            .children_by_field_name("default", &mut arg.walk())
+                            .find(|n| n.is_named());
+                        if let Some(node) = value {
+                            Value::syntax(&doc, node)?
+                        } else {
+                            Nop
+                        }
+                    }
+                }
+                _ => return None,
+            });
+        }
+        if matches!(recv, Field(..)) {
+            return Some(match name {
+                "name" | "id" => Id(d.name.trim_start_matches('@').into()),
+                "type" => {
+                    let Summary::Named(ty) = d.ty.as_ref()? else {
+                        return None;
+                    };
+                    Type(self.lookup(&d.owner, ty).unwrap_or_else(|| ty.clone()))
+                }
+                "has_default_value?" => Bool(d.value.is_some()),
+                "default_value" => {
+                    if let Some(text) = &d.value {
+                        literal(text)?
+                    } else {
+                        Nil
+                    }
+                }
+                _ => return None,
+            });
+        }
+        let position = |kind| d.parameters.iter().position(|p| p.kind == kind);
+        Some(match name {
+            "name" => Id(d.name.clone()),
+            "visibility" => visibility(d),
+            "abstract?" => Bool(d.signature.contains("abstract def ")),
+            "receiver" => {
+                if d.class_method {
+                    Ast("Var".into(), "self".into())
+                } else {
+                    Nop
+                }
+            }
+            "accepts_block?" => Bool(d.accepts_block()),
+            "args" => Array(
+                d.parameters
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        !matches!(p.kind, ParameterKind::Block | ParameterKind::Keywords)
+                    })
+                    .map(|(p, _)| Arg(f, i, p))
+                    .collect(),
+            ),
+            "splat_index" => position(ParameterKind::Splat).map_or(Nil, |p| Int(p as i64)),
+            "double_splat" => position(ParameterKind::Keywords).map_or(Nop, |p| Arg(f, i, p)),
+            "block_arg" => position(ParameterKind::Block).map_or(Nop, |p| Arg(f, i, p)),
+            "return_type" => {
+                let doc = syntax(&format!("{}\nend", d.signature))?;
+                let mut node = doc.tree.root_node().named_child(0)?;
+                if node.kind() == "visibility_modifier" {
+                    node = node.named_child(1)?;
+                }
+                type_expr(declared_type(&doc, node))
+            }
+            _ => return None,
+        })
+    }
+
+    fn annotations<'a>(
+        &self,
+        definitions: impl Iterator<Item = (&'a str, &'a str)>,
+        name: &str,
+        args: &[Value],
+    ) -> Option<Value> {
+        let wanted = match args {
+            [] if name == "annotations" => None,
+            [a] => Some(key(a)?),
+            _ => return None,
+        };
+        let mut values = Vec::new();
+        for (owner, source) in definitions {
+            let doc = syntax(source)?;
+            let root = doc.tree.root_node();
+            for node in root
+                .named_children(&mut root.walk())
+                .filter(|n| n.kind() == "annotation")
+            {
+                let path = doc.source(node.named_child(0)?);
+                if let Some(wanted) = wanted
+                    && path != wanted
+                    && self.lookup(owner, path).as_deref() != Some(wanted.trim_start_matches("::"))
+                {
+                    continue;
+                }
+                if values.len() >= MAX_ITEMS {
+                    return None;
+                }
+                values.push(Value::Ast("Annotation".into(), doc.source(node).into()));
+            }
+        }
+        Some(if name == "annotation" {
+            values.pop().unwrap_or(Value::Nil)
+        } else {
+            Value::Array(values)
+        })
+    }
+}
+
+fn annotation(text: &str, name: &str, args: &[Value]) -> Option<Value> {
+    use Value::*;
+    let doc = syntax(text)?;
+    let node = doc.tree.root_node().named_child(0)?;
+    if name == "name" {
+        return Some(Ast("Path".into(), doc.source(node.named_child(0)?).into()));
+    }
+    let mut positional = Vec::new();
+    let mut named = Vec::new();
+    if let Some(list) = node.child_by_field_name("arguments") {
+        for arg in list
+            .named_children(&mut list.walk())
+            .filter(|a| !a.is_extra())
+        {
+            if arg.kind() == "named_expr" {
+                let name = doc.source(arg.child_by_field_name("name")?);
+                named.push((
+                    Id(name.trim_matches('"').into()),
+                    Value::syntax(&doc, arg.named_child(1)?)?,
+                ));
+            } else {
+                positional.push(Value::syntax(&doc, arg)?);
+            }
+        }
+    }
+    Some(match (name, args) {
+        ("args", []) => Tuple(positional),
+        ("named_args", []) => Pairs(named, true),
+        ("[]", [Int(i)]) => {
+            let i = if *i < 0 {
+                *i + positional.len() as i64
+            } else {
+                *i
+            };
+            positional.get(i as usize).cloned().unwrap_or(Nil)
+        }
+        ("[]", [arg]) => {
+            let k = key(arg)?;
+            named
+                .into_iter()
+                .find(|(n, _)| key(n) == Some(k))
+                .map_or(Nil, |(_, v)| v)
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::Index;
+    use Value::*;
+
+    fn index(text: &str) -> Index {
+        Index::collect(&syntax(text).unwrap())
+    }
+
+    fn context<'a>(files: &'a [(&'a str, &'a Index)]) -> Context<'a> {
+        Context {
+            files,
+            owner: "App::Child",
+            uri: "app.cr",
+            before: usize::MAX,
+            flags: &[],
+        }
+    }
+
+    fn names(ctx: &Context, ty: &Value, name: &str) -> Vec<String> {
+        let Some(Array(items)) = ctx.reflect(ty, name, &[]) else {
+            panic!("no {name}")
+        };
+        items
+            .iter()
+            .map(|item| {
+                key(&ctx.reflect(item, "name", &[]).unwrap())
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn constants_follow_lexical_scope_and_source_order() {
+        let source = r#"TOP = 1
+module App
+  TOP = 2
+  class Child
+    FIRST = ["one", "two"]
+    class Box(T)
+    end
+    alias Alias = Box
+    snapshot
+    LATER = 4
+  end
+end"#;
+        let idx = index(source);
+        let files = [("app.cr", &idx)];
+        let mut ctx = context(&files);
+        ctx.before = source.find("snapshot").unwrap();
+        let ty = ctx.resolve("Child").unwrap();
+        assert_eq!(ctx.resolve("TOP"), Some(Int(2)));
+        assert_eq!(ctx.resolve("::TOP"), Some(Int(1)));
+        assert_eq!(
+            ctx.reflect(&ty, "constants", &[]),
+            Some(Array(vec![
+                Id("FIRST".into()),
+                Id("Box".into()),
+                Id("Alias".into())
+            ]))
+        );
+        assert_eq!(
+            ctx.reflect(&ty, "constant", &[Symbol("FIRST".into())]),
+            Some(Array(vec![Str("one".into()), Str("two".into())]))
+        );
+        assert_eq!(
+            ctx.reflect(&ty, "has_constant?", &[Id("LATER".into())]),
+            Some(Bool(false))
+        );
+        assert_eq!(
+            ctx.reflect(&ty, "constant", &[Str("TOP".into())]),
+            Some(Nil)
+        );
+        assert_eq!(ctx.resolve("LATER"), None);
+        assert_eq!(ctx.resolve("Alias"), ctx.resolve("Box"));
+        let generic = ctx.resolve("Box").unwrap();
+        assert_eq!(
+            ctx.reflect(&generic, "type_vars", &[]),
+            Some(Array(vec![Id("T".into())]))
+        );
+        let applied = ctx.resolve("Box(Int32)").unwrap();
+        assert_eq!(
+            ctx.reflect(&applied, "name", &[Bool(false)]),
+            Some(Id("App::Child::Box".into()))
+        );
+        assert_eq!(
+            ctx.reflect(&applied, "type_vars", &[]),
+            Some(Array(vec![Type("Int32".into())]))
+        );
+    }
+
+    #[test]
+    fn methods_respect_reopenings_includes_metaclasses_and_parameters() {
+        let inherited = index(
+            "module App\nmodule Feature\n def extra; end\nend\nclass Parent\n def base; end\nend\nend",
+        );
+        let idx = index(
+            "module App\nclass Child < Parent\n include Feature\n private def method(outside inside : Int32 = 3, *tail, **options, &block) : String\n end\n def self.create; end\nend\nclass Child\n def other; end\nend\nend",
+        );
+        let files = [("app.cr", &idx), ("features.cr", &inherited)];
+        let ctx = context(&files);
+        let ty = ctx.resolve("Child").unwrap();
+        let class = ctx.reflect(&ty, "class", &[]).unwrap();
+        assert_eq!(ctx.reflect(&class, "instance", &[]).as_ref(), Some(&ty));
+        assert_eq!(names(&ctx, &class, "methods"), ["create"]);
+        assert_eq!(names(&ctx, &ty, "methods"), ["method", "other"]);
+        assert_eq!(
+            names(&ctx, &ty, "all_methods"),
+            ["method", "other", "extra", "base"]
+        );
+        assert_eq!(
+            names(&ctx, &ty, "ancestors"),
+            ["App::Feature", "App::Parent", "Reference", "Object"]
+        );
+        assert_eq!(
+            ctx.reflect(&ty, "has_method?", &[Symbol("base".into())]),
+            Some(Bool(true))
+        );
+        assert_eq!(ctx.reflect(&ty, "superclass", &[]), ctx.resolve("Parent"));
+        let Some(Array(methods)) = ctx.reflect(&ty, "methods", &[]) else {
+            panic!()
+        };
+        let m = &methods[0];
+        assert_eq!(
+            ctx.reflect(m, "visibility", &[]),
+            Some(Symbol("private".into()))
+        );
+        assert_eq!(
+            ctx.reflect(m, "return_type", &[]),
+            Some(Ast("Path".into(), "String".into()))
+        );
+        assert_eq!(ctx.reflect(m, "accepts_block?", &[]), Some(Bool(true)));
+        assert_eq!(ctx.reflect(m, "splat_index", &[]), Some(Int(1)));
+        assert_eq!(names(&ctx, m, "args"), ["outside", "tail"]);
+        let Some(Array(args)) = ctx.reflect(m, "args", &[]) else {
+            panic!()
+        };
+        assert_eq!(
+            ctx.reflect(&args[0], "internal_name", &[]),
+            Some(Id("inside".into()))
+        );
+        assert_eq!(
+            ctx.reflect(&args[0], "restriction", &[]),
+            Some(Ast("Path".into(), "Int32".into()))
+        );
+        assert_eq!(ctx.reflect(&args[0], "default_value", &[]), Some(Int(3)));
+        assert_eq!(
+            ctx.render(&args[0]).as_deref(),
+            Some("outside inside : Int32 = 3")
+        );
+        for (field, expected) in [("double_splat", "options"), ("block_arg", "block")] {
+            let arg = ctx.reflect(m, field, &[]).unwrap();
+            assert_eq!(ctx.reflect(&arg, "name", &[]), Some(Id(expected.into())));
+        }
+    }
+
+    #[test]
+    fn field_types_and_annotation_arguments_preserve_syntax() {
+        let idx = index(
+            r#"annotation Mark
+end
+module App
+  @[Mark("old")]
+  @[Mark("new", enabled: true)]
+  class Child
+    @[Mark("count")]
+    @count : Int32 = 42
+    @@label : String = "ok"
+    def initialize(@name : String)
+    end
+  end
+end"#,
+        );
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        let ty = ctx.resolve("Child").unwrap();
+        assert_eq!(names(&ctx, &ty, "instance_vars"), ["count", "name"]);
+        assert_eq!(names(&ctx, &ty, "class_vars"), ["label"]);
+        let Some(Array(fields)) = ctx.reflect(&ty, "instance_vars", &[]) else {
+            panic!()
+        };
+        assert_eq!(
+            ctx.reflect(&fields[0], "type", &[]),
+            Some(Type("Int32".into()))
+        );
+        assert_eq!(ctx.reflect(&fields[0], "default_value", &[]), Some(Int(42)));
+        let marker = [Type("Mark".into())];
+        let annotation = ctx.reflect(&ty, "annotation", &marker).unwrap();
+        assert_eq!(
+            ctx.reflect(&annotation, "[]", &[Int(0)]),
+            Some(Str("new".into()))
+        );
+        assert_eq!(
+            ctx.reflect(&annotation, "[]", &[Symbol("enabled".into())]),
+            Some(Bool(true))
+        );
+        let field = ctx.reflect(&fields[0], "annotation", &marker).unwrap();
+        assert_eq!(
+            ctx.reflect(&field, "[]", &[Int(0)]),
+            Some(Str("count".into()))
+        );
+        assert_eq!(ctx.reflect(&fields[1], "annotation", &marker), Some(Nil));
+    }
+
+    #[test]
+    fn actual_expansion_combines_annotations_constants_and_method_metadata() {
+        let idx = index(
+            r#"annotation Mark
+end
+module App
+  class Child
+    PREFIX = "read"
+    @[Mark(suffix: "value")]
+    def fetch(number : Int32) : String; end
+    def skipped; end
+  end
+end"#,
+        );
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        let doc = syntax("build").unwrap();
+        let call = doc.tree.root_node().named_child(0).unwrap();
+        let macro_def = r#"macro build
+          {% for m in @type.methods %}
+            {% if tag = m.annotation(Mark) %}
+              def {{ @type.constant("PREFIX").id }}_{{ tag[:suffix].id }}({{m.args.first}}) : {{m.return_type}}
+                {{m.name}}({{m.args.first.name}})
+              end
+            {% end %}
+          {% end %}
+        end"#;
+        let code = super::super::expand(&ctx, macro_def, &doc, call).unwrap();
+        assert_eq!(
+            code.split_whitespace().collect::<Vec<_>>().join(" "),
+            "def read_value(number : Int32) : String fetch(number) end"
+        );
+    }
+
+    #[test]
+    fn compiler_types_are_available_without_a_prelude_and_respect_lexical_names() {
+        let idx = index("module App\nclass String\nend\nend");
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        assert_eq!(ctx.resolve("String"), Some(Type("App::String".into())));
+        assert_eq!(ctx.resolve("::String"), Some(Type("String".into())));
+        let ty = ctx.resolve("Int32").unwrap();
+        assert_eq!(ctx.reflect(&ty, "struct?", &[]), Some(Bool(true)));
+        assert_eq!(
+            ctx.reflect(&ty, "<", &[Type("Number".into())]),
+            Some(Bool(true))
+        );
+        let nilable = ctx.resolve("String?").unwrap();
+        assert_eq!(ctx.reflect(&nilable, "nilable?", &[]), Some(Bool(true)));
+        assert_eq!(
+            ctx.reflect(&nilable, "union_types", &[]),
+            Some(Array(vec![Type("App::String".into()), Type("Nil".into())]))
+        );
+        assert_eq!(ctx.resolve("NoSuchClass | Nil"), None);
+        assert_eq!(ctx.resolve("App::Int32"), None);
+    }
+
+    #[test]
+    fn incomplete_and_cyclic_sources_stop() {
+        let idx = index("alias A = B\nalias B = A\nmodule M\n include M\nend\nLARGE = ");
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        assert_eq!(ctx.resolve("A"), None);
+        assert_eq!(ctx.resolve("LARGE"), None);
+        assert_eq!(ctx.resolve("Unknown"), None);
+        assert_eq!(
+            ctx.reflect(&Type("M".into()), "ancestors", &[]),
+            Some(Array(vec![]))
+        );
+        assert_eq!(ctx.reflect(&Method(99, 0), "name", &[]), None);
+    }
+}
