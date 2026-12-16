@@ -1,4 +1,5 @@
 mod blocks;
+mod conditions;
 mod macros;
 pub(crate) mod templates;
 use crate::{
@@ -178,6 +179,7 @@ impl<'a> Analysis<'a> {
     fn bindings(&self, node: Node<'a>, byte: usize) -> Vec<Node<'a>> {
         let mut visible = Vec::new();
         for outer in ancestors(node) {
+            self.condition_bindings(outer, byte, &mut visible);
             if matches!(outer.kind(), "expressions" | "then" | "ERROR") {
                 let body = outer;
                 let start = visible.len();
@@ -570,8 +572,14 @@ impl<'a> Analysis<'a> {
                     return value(self.resolve_in(&field.owner, ty));
                 };
                 let def = id.parent()?;
+                let narrow = |mut recv: Receiver| {
+                    if !recv.class && recv.name.ends_with('?') && self.guarded(id, node) {
+                        recv.name.pop();
+                    }
+                    recv
+                };
                 if let Some(ty) = declared_type(self.doc, def) {
-                    return value(self.resolve_type(node, ty));
+                    return value(self.resolve_type(node, ty)).map(narrow);
                 }
                 if matches!(def.kind(), "param" | "block_body_param")
                     && def
@@ -579,7 +587,7 @@ impl<'a> Analysis<'a> {
                         .and_then(|n| n.parent())
                         .is_some_and(|n| n.kind() == "block")
                 {
-                    return value(self.block_parameter_type(def, depth + 1)?);
+                    return value(self.block_parameter_type(def, depth + 1)?).map(narrow);
                 }
                 if def.kind() == "param" {
                     let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
@@ -593,7 +601,7 @@ impl<'a> Analysis<'a> {
                     .children_by_field_name("rhs", &mut def.walk())
                     .filter(Node::is_named)
                     .nth(index)?;
-                self.receiver(rhs, depth + 1)
+                self.receiver(rhs, depth + 1).map(narrow)
             }
             "call" | "index_call" => self.call_result(node, depth),
             _ => value(literal_type(self.doc, node)?.into()),
