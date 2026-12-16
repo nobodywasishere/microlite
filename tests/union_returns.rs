@@ -278,3 +278,85 @@ target.read
     let def=server.request(json!({"method":"textDocument/definition","id":2,"params":{"textDocument":{"uri":uri},"position":{"line":13,"character":8}}})).unwrap();
     assert_eq!(def["result"][0]["range"]["start"]["line"], 1, "{def}");
 }
+
+#[test]
+fn closed_methods_can_return_a_member_of_a_field_or_getter() {
+    let lib = r#"module Shop
+  class Page(T)
+    def entry : T; end
+    def entry(&) : Bool; end
+    def entry(i : Int32) : String; end
+  end
+  class Index(T)
+    getter page : Page(T)
+    def read; @page.entry; end
+    def from_getter; page.entry; end
+    def from_alias; current = @page; current.entry; end
+    def choose; flag ? page.entry : missing; end
+    def with_arg; page.entry(0); end
+    def with_block; page.entry { 1 }; end
+    def shadow(page); page.entry; end
+    def changed; page = @page; page = unknown; page.entry; end
+    def ambiguous; page = @page; page = unknown if flag; page.entry; end
+    def cycle; cycle.entry; end
+  end
+end"#;
+    for (call, ty) in [
+        ("read", "Int32"),
+        ("from_getter", "Int32"),
+        ("from_alias", "Int32"),
+        ("choose", "Int32 | ?"),
+        ("with_arg", "?"),
+        ("with_block", "?"),
+        ("shadow(something)", "?"),
+        ("changed", "?"),
+        ("ambiguous", "?"),
+        ("cycle", "?"),
+    ] {
+        returned(lib, &format!("Shop::Index(Int32).new.{call}"), ty);
+    }
+    returned(
+        &lib.replace("def entry : T", "private def entry : T"),
+        "Shop::Index(Int32).new.read",
+        "?",
+    );
+}
+
+#[test]
+fn closed_methods_refine_a_field_alias_inside_its_guard_only() {
+    let lib = r#"class Row
+  def entry : String; end
+end
+class Wrapper
+  getter row : Row?
+  def read
+    if current = @row
+      if valid?
+        return current.entry
+      else
+        ::raise "invalid"
+      end
+    end
+    ::raise "missing"
+  end
+  def read?
+    if current = @row
+      current.entry
+    end
+  end
+  def unchecked
+    current = @row
+    current.entry
+  end
+  def after_guard
+    if current = @row
+      notify
+    end
+    current.entry
+  end
+end"#;
+    returned(lib, "Wrapper.new.read", "String");
+    returned(lib, "Wrapper.new.read?", "String?");
+    returned(lib, "Wrapper.new.unchecked", "String | ?");
+    returned(lib, "Wrapper.new.after_guard", "String | ?");
+}

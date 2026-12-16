@@ -12,7 +12,15 @@ pub struct Exit {
 pub enum Source {
     Unknown,
     Member(String),
-    Index { member: String, optional: bool },
+    Call {
+        member: String,
+        name: String,
+        guarded: bool,
+    },
+    Index {
+        member: String,
+        optional: bool,
+    },
     Constant(String),
     Literal(&'static str),
 }
@@ -107,6 +115,39 @@ pub(super) fn collect(doc: &Document, method: Node, expr: Node) -> Option<Summar
     Some(Summary::Paths(exits.into_boxed_slice()))
 }
 
+// Follow one local alias of a field. A parameter, shadowing block or
+// competing write must not turn into a same-named getter.
+fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option<(Node<'a>, bool)> {
+    if recv.kind() != "identifier" {
+        return Some((recv, false));
+    }
+    let body = method.child_by_field_name("body")?;
+    let writes = doc.writes_before(body, recv, &mut 64)?;
+    let id = match writes.as_slice() {
+        [None] => return Some((recv, false)),
+        [Some(id)] => id,
+        _ => return None,
+    };
+    let assignment = id.parent()?;
+    let field = assignment.child_by_field_name("rhs")?;
+    if field.kind() != "instance_var"
+        || assignment
+            .named_children(&mut assignment.walk())
+            .filter(|n| !n.is_extra())
+            .count()
+            != 2
+    {
+        return None;
+    }
+    let guard = assignment.parent()?;
+    let guarded = matches!(guard.kind(), "if" | "elsif" | "conditional" | "modifier_if")
+        && guard.child_by_field_name("cond") == Some(assignment)
+        && guard
+            .child_by_field_name("then")
+            .is_some_and(|then| then.byte_range().contains(&recv.start_byte()));
+    Some((field, guarded))
+}
+
 fn collect_expr(
     doc: &Document,
     method: Node,
@@ -178,6 +219,21 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
             Source::Index {
                 member: member(expr.child_by_field_name("receiver")?)?,
                 optional: true,
+            }
+        }
+        "call"
+            if expr.child_by_field_name("arguments").is_none()
+                && expr.child_by_field_name("block").is_none() =>
+        {
+            let accessor = expr
+                .child_by_field_name("method")
+                .filter(|n| n.kind() == "identifier")?;
+            let (recv, guarded) =
+                call_receiver(doc, method, expr.child_by_field_name("receiver")?)?;
+            Source::Call {
+                member: member(recv)?,
+                name: doc.source(accessor).into(),
+                guarded,
             }
         }
         _ => Source::Literal(literal_type(doc, expr)?),

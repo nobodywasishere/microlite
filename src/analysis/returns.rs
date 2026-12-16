@@ -5,11 +5,17 @@ use tree_sitter::Node;
 pub(super) use super::unions::Results;
 
 impl<'a> Analysis<'a> {
-    fn member_type(&self, target: &Receiver, name: &str, budget: &mut u8) -> Option<Receiver> {
+    fn member_type(
+        &self,
+        target: &Receiver,
+        name: &str,
+        external: bool,
+        budget: &mut u8,
+    ) -> Option<Receiver> {
         if name.starts_with('@') {
             return self.field_type(target, name);
         }
-        let mut matches = self.lookup(target, name, false);
+        let mut matches = self.lookup(target, name, external);
         matches.retain(|(_, d)| !d.accepts_block() && d.parameters.iter().all(|p| !p.required));
         let member = Self::unique_result(&matches)?;
         self.method_result(target, member, budget)
@@ -100,7 +106,7 @@ impl<'a> Analysis<'a> {
             }),
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
             Summary::NonNilGetter(name) => {
-                let mut result = self.member_type(target, name, budget)?;
+                let mut result = self.member_type(target, name, false, budget)?;
                 result.name = unions::non_nil(&result.name)?;
                 Some(result)
             }
@@ -233,7 +239,7 @@ impl<'a> Analysis<'a> {
     ) -> Option<String> {
         Some(match source {
             Source::Unknown => return None,
-            Source::Member(name) => self.member_type(target, name, budget)?.name,
+            Source::Member(name) => self.member_type(target, name, false, budget)?.name,
             Source::Constant(name) => {
                 let key = self.resolve_in(&method.owner, name);
                 let mut constants = self
@@ -254,8 +260,20 @@ impl<'a> Analysis<'a> {
                 }
                 self.method_result(target, value, budget)?.name
             }
+            Source::Call {
+                member,
+                name,
+                guarded,
+            } => {
+                let mut recv = self.member_type(target, member, false, budget)?;
+                if *guarded {
+                    recv.name = unions::non_nil(&recv.name)?;
+                }
+                recv.distribute(|arm| self.member_type(arm, name, true, budget))?
+                    .name
+            }
             Source::Index { member, optional } => {
-                let store = self.member_type(target, member, budget)?;
+                let store = self.member_type(target, member, false, budget)?;
                 store
                     .distribute(|arm| {
                         if *optional && arm.name == "Nil" {
