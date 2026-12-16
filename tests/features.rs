@@ -844,3 +844,33 @@ fn constructor_fields_survive_across_methods_and_keep_generic_block_types() {
         json!({"line":5,"character":4})
     );
 }
+
+#[test]
+fn inherited_methods_and_fields_retain_applied_generic_arguments() {
+    let model = r#"module Catalog
+  class Product
+    def «price» : Int32; end
+  end
+  class Pair(K, V)
+    @second : V
+    getter second
+    def read : V; end
+  end
+  class Reversed(A, B) < Pair(B, A); end
+  class Order < Reversed(Product, String); end
+  module Lookup(T)
+    def item : T; end
+  end
+  class Cart
+    include Lookup(Product)
+  end
+end
+"#;
+    for expr in [
+        "Catalog::Order.new.read",
+        "Catalog::Order.new.second",
+        "Catalog::Cart.new.item",
+    ] {
+        resolves(&format!("{model}{expr}.pr¦ice"), "def price : Int32");
+    }
+}

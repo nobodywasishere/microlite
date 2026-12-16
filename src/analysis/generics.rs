@@ -1,0 +1,97 @@
+//! Instantiate restrictions in the namespace that declared them. A derived
+//! class can bind its parent's parameters even if it has no parameters itself.
+use super::{Analysis, Receiver, blocks::types};
+
+fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
+    let (base, params) = name.split_once('(')?;
+    Some((base, types(params.strip_suffix(')')?)?))
+}
+
+impl Analysis<'_> {
+    pub(super) fn collection_element(&self, target: &Receiver) -> Option<String> {
+        if target.class {
+            return None;
+        }
+        let (base, args) = applied(&target.name)?;
+        match (base, args.as_slice()) {
+            ("Hash", [_, value]) => Some((*value).to_owned()),
+            _ => None,
+        }
+    }
+
+    // A field can itself be a generic type, e.g. Hash(K, V). Substitute
+    // individual type arguments, never substrings of unrelated names.
+    fn substitute(&self, concrete: &str, scope: &str, ty: &str, depth: u8) -> Option<String> {
+        if depth >= 8 || ty.len() > 4096 {
+            return None;
+        }
+        if let Some((base, args)) = applied(ty) {
+            let args = args
+                .into_iter()
+                .map(|arg| self.substitute(concrete, scope, arg, depth + 1))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(format!(
+                "{}({})",
+                self.resolve_in(scope, base),
+                args.join(", ")
+            ));
+        }
+        let key = ty.trim_end_matches('?');
+        let actual = if key == "self" {
+            concrete.to_owned()
+        } else if let Some((base, args)) = applied(concrete)
+            && let Some(i) = self.type_parameter(base, key)
+        {
+            args.get(i)?.to_string()
+        } else {
+            self.resolve_in(scope, key)
+        };
+        Some(if ty.ends_with('?') {
+            format!("{actual}?")
+        } else {
+            actual
+        })
+    }
+
+    pub(super) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
+        if owner.is_empty()
+            || (!ty.contains('(')
+                && !ty.starts_with("self")
+                && self
+                    .type_parameter(owner, ty.trim_end_matches('?'))
+                    .is_none())
+        {
+            return Some(self.resolve_in(owner, ty));
+        }
+        if matches!(ty, "self" | "self?") {
+            return Some(format!("{}{}", recv.name, &ty[4..]));
+        }
+        let mut pending = vec![recv.name.clone()];
+        let mut seen = Vec::new();
+        while let Some(concrete) = pending.pop() {
+            let base = concrete.split('(').next()?;
+            if base == owner {
+                return self.substitute(&concrete, owner, ty, 0);
+            }
+            if seen.len() >= 24 || seen.iter().any(|s| s == base) {
+                continue;
+            }
+            seen.push(base.to_string());
+            for (_, index) in &self.files {
+                let Some(ids) = index.constants.get(base) else {
+                    continue;
+                };
+                for &i in ids {
+                    let d = &index.declarations[i];
+                    if let Some(parent) = &d.superclass {
+                        pending.push(self.substitute(&concrete, &d.owner, parent, 0)?);
+                    }
+                    for mixin in &d.includes {
+                        pending.push(self.substitute(&concrete, base, mixin, 0)?);
+                    }
+                }
+            }
+        }
+        None
+    }
+}

@@ -3,7 +3,7 @@ use crate::index::ParameterKind;
 use tree_sitter::Node;
 
 // The index keeps restriction text, including commas inside generics and tuples.
-fn types(text: &str) -> Option<Vec<&str>> {
+pub(super) fn types(text: &str) -> Option<Vec<&str>> {
     let mut depth = 0usize;
     let mut args = vec![];
     let mut start = 0;
@@ -128,7 +128,7 @@ impl<'a> Analysis<'a> {
         result
     }
 
-    fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
+    pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
         self.files.iter().find_map(|(_, index)| {
             index.constants.get(owner)?.iter().find_map(|id| {
                 let decl = &index.declarations[*id];

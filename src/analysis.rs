@@ -1,5 +1,7 @@
 mod blocks;
+mod collections;
 mod conditions;
+mod generics;
 mod macros;
 pub(crate) mod templates;
 use crate::{
@@ -284,7 +286,7 @@ impl<'a> Analysis<'a> {
                 for id in ids {
                     let d = &index.declarations[*id];
                     if let Some(base) = &d.superclass {
-                        parent = Some(self.resolve_in(&d.owner, base));
+                        parent = Some(self.resolve_in(&d.owner, base.split('(').next().unwrap()));
                     }
                     if d.signature.starts_with("alias ")
                         && let Some(Summary::Named(ty)) = &d.ty
@@ -294,7 +296,7 @@ impl<'a> Analysis<'a> {
                     }
                     if !recv.class {
                         for mixin in &d.includes {
-                            includes.push(self.resolve_in(&name, mixin));
+                            includes.push(self.resolve_in(&name, mixin.split('(').next().unwrap()));
                         }
                         fallback = match (name.as_str(), d.kind) {
                             ("Object", _) => None,
@@ -643,12 +645,24 @@ impl<'a> Analysis<'a> {
                     d.kind == 8 && d.name == field && d.ty.is_some() && owners.contains(&d.owner)
                 })
                 .collect();
-            return self.result_type(Self::unique_result(&fields)?, depth + 1);
+            let field = Self::unique_result(&fields)?;
+            let Summary::Named(ty) = field.ty.as_ref()? else {
+                return None;
+            };
+            return Some(Receiver {
+                name: self.specialize(&target, &field.owner, ty)?,
+                class: false,
+            });
+        }
+        if method.ty.is_none() {
+            return self.collection_result(node, &target, method, depth + 1);
         }
         match method.ty.as_ref()? {
-            Summary::Named(_) | Summary::NonNilGetter(_) | Summary::ClassCall { .. } => {
-                self.result_type(method, depth)
-            }
+            Summary::Named(ty) => Some(Receiver {
+                name: self.specialize(&target, &method.owner, ty)?,
+                class: false,
+            }),
+            Summary::NonNilGetter(_) | Summary::ClassCall { .. } => self.result_type(method, depth),
             Summary::Receiver => Some(target.clone()),
             Summary::Argument { index, arity } => {
                 let args = node.child_by_field_name("arguments")?;

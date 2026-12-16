@@ -589,7 +589,7 @@ impl Index {
         } else {
             (doc.source(id), doc.span(id))
         };
-        let base_name = |ty: Node| doc.source(ty).split('(').next().unwrap().to_owned();
+        let type_name = |ty: Node| doc.source(ty).to_owned();
         let mut includes = Vec::new();
         if matches!(node.kind(), "class_def" | "struct_def" | "module_def")
             && let Some(body) = body
@@ -601,7 +601,7 @@ impl Index {
                 if let Some(ty) = include.named_child(0)
                     && matches!(ty.kind(), "constant" | "generic_instance_type")
                 {
-                    includes.push(base_name(ty));
+                    includes.push(type_name(ty));
                 }
             }
         }
@@ -628,7 +628,7 @@ impl Index {
             None
         };
         let declaration = Declaration {
-            superclass: node.child_by_field_name("superclass").map(base_name),
+            superclass: node.child_by_field_name("superclass").map(type_name),
             includes,
             name: name.to_string(),
             owner: match class.map(|n| doc.source(n)) {

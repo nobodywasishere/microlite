@@ -1,0 +1,158 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const LIB: &str = r#"class Hash(K, V)
+  def [](key); end
+  def []?(key); end
+  def fetch(key, default); fetch(key) { default }; end
+  def fetch(key, &)
+    entry = find_entry(key)
+    entry ? entry.value : yield key
+  end
+end
+class Entry
+end
+class Other(K, V)
+  def fetch(key, &); end
+end
+class String
+  def size : Int32; 1; end
+end
+"#;
+
+fn query(method: &str, expression: &str, probe: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{"uri":"file:///hash.cr","text":LIB}}));
+    let uri = "file:///loader.cr";
+    let source = format!(
+        r#"require "./hash"
+class App::Loader
+  def initialize
+    @cache = Hash(String, Entry).new
+  end
+
+  struct Entry
+    property source
+    def initialize(@source : String); end
+  end
+
+  def load(key)
+    result = {expression}
+    {probe}
+  end
+end
+"#
+    );
+    let (left, right) = source.split_once('¦').unwrap();
+    let pos = json!({"line":left.matches('\n').count(),
+        "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":format!("{left}{right}")}
+    }}));
+    let answer = server
+        .request(json!({"id":1,"method":format!("textDocument/{method}"),
+        "params":{"textDocument":{"uri":uri},"position":pos}}))
+        .unwrap();
+    assert!(answer.get("error").is_none(), "{answer}");
+    answer["result"].clone()
+}
+
+#[test]
+fn nested_cache_entry_survives_assignment_and_nonreturning_rescue() {
+    let fetch = r#"@cache.fetch(key) do
+      data = "🌸#{key}"
+      @cache[key] = Entry.new(data) # inserted on a miss
+    rescue error : IO::Error | File::Error
+      raise LoadError.new(error)
+    rescue Other
+      raise
+    end"#;
+    let definition = query("definition", fetch, "result.so¦urce");
+    assert_eq!(definition[0]["uri"], "file:///loader.cr");
+    assert_eq!(
+        definition[0]["range"]["start"],
+        json!({"line":7,"character":13})
+    );
+    let items = query("completion", fetch, "result.¦");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "source"),
+        "{items}"
+    );
+    assert_eq!(
+        query("hover", fetch, "result.source.si¦ze")["contents"]["value"],
+        "def size : Int32"
+    );
+}
+
+#[test]
+fn indexed_reads_and_matching_defaults_resolve_in_the_callers_namespace() {
+    for expression in [
+        "@cache[key]",
+        "@cache.[](key)",
+        "@cache.fetch(key, Entry.new(key))",
+        "@cache.fetch(default: Entry.new(key), key: key)",
+        "@cache.fetch(key) { Entry.new(key) }",
+        "@cache.fetch(key) { |miss| @cache[miss] = Entry.new(miss) }",
+        "@cache.fetch(key) { raise \"missing\" }",
+        "@cache.fetch(key) do\n item = Entry.new(key)\n item\nrescue Err\n Entry.new(key)\nend",
+        "@cache[key]?.not_nil!",
+        "Hash(String, Hash(String, Entry)).new[key][key]",
+    ] {
+        assert_eq!(
+            query("hover", expression, "res¦ult")["contents"]["value"],
+            "result : App::Loader::Entry",
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn optional_reads_and_nil_fallbacks_need_narrowing_before_member_lookup() {
+    for expression in [
+        "@cache[key]?",
+        "@cache.fetch(key, nil)",
+        "@cache.fetch(key) { nil }",
+        "@cache.fetch(key) do\n Entry.new(key)\nrescue Err\n nil\nend",
+    ] {
+        assert_eq!(
+            query("hover", expression, "res¦ult")["contents"]["value"],
+            "result : App::Loader::Entry?",
+            "{expression}"
+        );
+        assert!(
+            query("definition", expression, "result.so¦urce")
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            query("definition", expression, "result.not_nil!.so¦urce")[0]["uri"],
+            "file:///loader.cr"
+        );
+    }
+}
+
+#[test]
+fn mismatched_unknown_and_early_alternatives_do_not_guess_the_hit_type() {
+    for expression in [
+        "@cache.fetch(key, false)",
+        "@cache.fetch(key) { unknown }",
+        "@cache.fetch(key) { next nil if stop; Entry.new(key) }",
+        "@cache.fetch(key) { break 0 if stop; Entry.new(key) }",
+        "@cache.fetch(key) { Entry }",
+        "@cache.fetch(key) do\n Entry.new(key)\nrescue Err\n raise\nrescue Other\n false\nend",
+        "@cache.fetch(key) { error.raise }",
+        "@cache.fetch(key)",
+        "@cache.fetch(*args)",
+        "Other(String, Entry).new.fetch(key) { Entry.new(key) }",
+    ] {
+        assert!(
+            query("hover", expression, "res¦ult").is_null(),
+            "{expression}"
+        );
+    }
+}
