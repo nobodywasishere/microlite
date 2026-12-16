@@ -1076,3 +1076,27 @@ fn callers_reuse_locally_narrowed_exits_and_calculated_results() {
         "answer : Int32 | Symbol"
     );
 }
+
+#[test]
+fn rooted_calls_bypass_shadowing_and_keep_the_global_return_type() {
+    let body = "def «pick»(x : Int32) : Global\nend\nclass Global\n  def landed; end\nend\nclass Local\n  def pick(x : Int32) : Local\n  end\n  def pick_other; end\n  def run\n    HERE\n  end\nend";
+    for call in ["::pi¦ck(1)", "::pi¦ck 1"] {
+        resolves(&body.replace("HERE", call), "def pick(x : Int32) : Global");
+    }
+    let answer = query(&body.replace("HERE", "::pi¦"));
+    assert_eq!(answer.labels(), ["pick"]);
+    assert_eq!(
+        answer.completion("pick")["detail"],
+        "def pick(x : Int32) : Global"
+    );
+    let answer = query(&body.replace("HERE", "::pick(1).¦"));
+    answer.completion("landed");
+    assert!(!answer.labels().contains(&"pick_other"));
+    let answer = query(&body.replace("HERE", "pick(1).¦"));
+    answer.completion("pick_other");
+    assert!(!answer.labels().contains(&"landed"));
+    resolves(
+        "def «pick» : Global\nend\nclass Local\n  def pick : Local; end\n  def run\n    ::pi¦ck\n  end\nend",
+        "def pick : Global",
+    );
+}

@@ -391,12 +391,18 @@ impl<'a> Analysis<'a> {
                 true,
             ));
         }
+        let method = expr.child_by_field_name("method").unwrap_or(expr);
         let obj = expr.child_by_field_name("receiver");
         let mut target = match obj {
             Some(obj) => self.receiver(obj, depth + 1)?,
+            // A leading :: binds a call to the top level even inside a
+            // class with a method of the same name.
+            None if method.prev_sibling().is_some_and(|n| n.kind() == "::") => Receiver {
+                name: String::new(),
+                class: false,
+            },
             None => self.implicit(expr),
         };
-        let method = expr.child_by_field_name("method").unwrap_or(expr);
         let name = match expr.kind() {
             "assign_call" => format!("{}=", self.doc.source(method)),
             "index_call"
@@ -1243,8 +1249,10 @@ impl<'a> Analysis<'a> {
                         };
                         add(leaf, kind, &d.signature, d.documentation.as_deref());
                     }
-                } else if namespace.is_some() {
-                    continue;
+                } else if let Some(scope) = &namespace {
+                    if scope.is_empty() && d.owner.is_empty() && d.callable() {
+                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                    }
                 } else if d.kind == 8
                     && owner
                         .as_ref()

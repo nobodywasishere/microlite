@@ -488,3 +488,26 @@ fn one_search_resolves_a_shared_import_with_each_callers_flags() {
         );
     }
 }
+
+#[test]
+fn global_and_instance_methods_with_the_same_name_rename_separately() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        "def emit; end\nclass Sink\n  def emit; end\n  def run\n    emit()\n    ::emit()\n  end\nend",
+    );
+    for (decl, call, col) in [(0, 5, 6), (2, 4, 4)] {
+        assert_eq!(
+            refs(&mut server, ENTRY, decl, 7, false),
+            [location(ENTRY, call, col, col + 4)]
+        );
+        let reply = rename(&mut server, ENTRY, decl, 7, Some("write"));
+        let edits = &reply["result"]["documentChanges"][0]["edits"];
+        assert_eq!(edits.as_array().map(Vec::len), Some(2), "{reply}");
+        assert_eq!(
+            edits[0]["range"],
+            location(ENTRY, call, col, col + 4)["range"]
+        );
+    }
+}
