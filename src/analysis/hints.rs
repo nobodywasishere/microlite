@@ -4,7 +4,7 @@
 use super::{Analysis, Node, Receiver, ancestors, declared_type, in_text};
 use serde_json::{Value, json};
 
-fn display(ty: Option<Receiver>) -> String {
+pub(super) fn display(ty: Option<Receiver>) -> String {
     match ty {
         Some(Receiver { name, class }) if !name.is_empty() && name != "_" => {
             let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -288,7 +288,7 @@ impl<'a> Analysis<'a> {
             }
             "if" | "unless" | "elsif" | "conditional" | "case" | "begin" | "modifier_rescue"
             | "modifier_if" | "modifier_unless" => self.block_result(expr),
-            "array" | "hash" => value(self.collection_literal(expr)?),
+            "array" | "hash" | "range" => value(self.collection_literal(expr)?),
             "tuple" | "named_tuple" => {
                 if expr.named_child_count() > 32 {
                     return None;
@@ -310,11 +310,6 @@ impl<'a> Analysis<'a> {
                     parts.push(part);
                 }
                 value(format!("{{{}}}", parts.join(", ")))
-            }
-            "range" => {
-                let first = next(expr.child_by_field_name("begin")?)?;
-                let last = next(expr.child_by_field_name("end")?)?;
-                value(format!("Range({first}, {last})"))
             }
             "proc" => {
                 let mut types = Vec::new();

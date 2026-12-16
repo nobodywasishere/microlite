@@ -673,7 +673,7 @@ fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {
         Some(doc.source(ty))
     };
     match expr.kind() {
-        "array" | "hash" => {
+        "array" | "hash" | "range" => {
             if let Some(ty) = annotation("of") {
                 return Some(format!("Array({ty})"));
             }

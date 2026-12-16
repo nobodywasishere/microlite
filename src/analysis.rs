@@ -701,7 +701,7 @@ impl<'a> Analysis<'a> {
             | "modifier_if" | "modifier_unless" | "modifier_rescue" => self.hint_type(node),
             // Reuse the same bounded element inference as the type label.
             // A mixed literal still has a base class for method completion.
-            "array" | "hash" | "tuple" | "named_tuple" => self
+            "array" | "hash" | "tuple" | "named_tuple" | "range" => self
                 .hint_type(node)
                 .or_else(|| value(literal_type(self.doc, node)?.into())),
             "call"

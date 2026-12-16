@@ -18,6 +18,13 @@ end
 class String
   def size : Int32; 1; end
 end
+struct Range(B, E)
+  def lower : B; end
+  def upper : E; end
+end
+def window; 1...3_i64; end
+def take(span : Range(Int32, Int32), label); end
+def take(item : Entry, label); end
 "#;
 
 fn query(method: &str, expression: &str, probe: &str) -> Value {
@@ -184,6 +191,40 @@ fn malformed_calls_and_unrelated_methods_do_not_guess_the_hit_type() {
         assert!(
             query("hover", expression, "res¦ult").is_null(),
             "{expression}"
+        );
+    }
+}
+
+#[test]
+fn range_arguments_select_overloads_and_retain_both_endpoint_types() {
+    for arg in ["0..3", "1...3", "0...result.size"] {
+        let call = format!("\"str\"\n    take_it = {arg}");
+        for value in [arg, "take_it"] {
+            let source = format!("ta¦ke({value}, :title)");
+            let targets = query("definition", &call, &source);
+            assert_eq!(targets.as_array().unwrap().len(), 1, "{value} / {arg}: {targets}");
+            assert_eq!(
+                targets[0]["range"]["start"]["line"],
+                LIB.lines()
+                    .position(|l| l.starts_with("def take(span"))
+                    .unwrap()
+            );
+        }
+    }
+    for (expr, ty) in [
+        ("1...3_i64", "Range(Int32, Int64)"),
+        ("window", "Range(Int32, Int64)"),
+        ("(1..)", "Range(Int32, Nil)"),
+        ("(...3)", "Range(Nil, Int32)"),
+        ("1..missing", "Range(Int32, ?)"),
+        ("missing...3", "Range(?, Int32)"),
+        ("(1...3_i64).upper", "Int64"),
+        ("window.lower", "Int32"),
+    ] {
+        assert_eq!(
+            query("hover", expr, "res¦ult")["contents"]["value"],
+            format!("result : {ty}"),
+            "{expr}"
         );
     }
 }

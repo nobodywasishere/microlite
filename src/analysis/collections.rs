@@ -10,6 +10,14 @@ pub(crate) fn collection_literal<'a>(
     if !(1..=32).contains(&expr.named_child_count()) {
         return None;
     }
+    if expr.kind() == "range" {
+        // Omitted endpoints are Nil. An endpoint with no inferred type is unknown.
+        let mut endpoint = |field| match expr.child_by_field_name(field) {
+            Some(node) => super::hints::display(infer(node)),
+            None => "Nil".to_owned(),
+        };
+        return Some(format!("Range({}, {})", endpoint("begin"), endpoint("end")));
+    }
     let mut keys = unions::Results::default();
     let mut values = unions::Results::default();
     for child in expr
