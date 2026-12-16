@@ -13,6 +13,7 @@ mod owners;
 mod references;
 pub(crate) use references::CachedReferences;
 mod returns;
+pub(crate) mod super_calls;
 pub(crate) mod templates;
 pub(crate) mod unions;
 use crate::{
@@ -524,6 +525,9 @@ impl<'a> Analysis<'a> {
             "index_call" => "[]".into(),
             _ => self.doc.source(method).into(),
         };
+        if name == "super" && super_calls::is_super(self.doc, expr) {
+            return self.super_target(&target, expr);
+        }
         if obj.is_none() && !target.name.is_empty() && name != "new" {
             target = self.implicit_target(target, expr, &name);
         }
@@ -879,10 +883,12 @@ impl<'a> Analysis<'a> {
         let mut dispatch = crate::parameters::Dispatch::default();
         let matches = self.select_overloads(
             node,
-            self.lookup(target, name, external),
+            self.call_targets(node, target, name, external),
             depth,
             &mut dispatch,
         );
+        let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
+        let target = scope.as_ref().unwrap_or(target);
         if dispatch.distributed {
             let mut result = unions::Results::default();
             if dispatch.partial {
@@ -1054,7 +1060,7 @@ impl<'a> Analysis<'a> {
         let Some((target, name, external)) = self.dispatch(expr, 0) else {
             return vec![];
         };
-        self.lookup(&target, &name, external)
+        self.call_targets(expr, &target, &name, external)
     }
 
     fn local(&self, node: Node<'a>) -> Option<Node<'a>> {

@@ -67,9 +67,9 @@ impl Dispatch<'_> {
     }
 }
 
-struct Argument<'a> {
-    node: Node<'a>,
-    name: Option<&'a str>,
+pub(crate) struct Argument<'a> {
+    pub(crate) node: Node<'a>,
+    pub(crate) name: Option<&'a str>,
 }
 
 // Crystal orders viable non-splat overloads ahead of variadic fallbacks.
@@ -85,11 +85,11 @@ fn specificity(d: &Declaration) -> (bool, usize) {
     (!keywords, splat.unwrap_or(usize::MAX))
 }
 
-struct Call<'a> {
-    method: Node<'a>,
-    args: Vec<Argument<'a>>,
+pub(crate) struct Call<'a> {
+    pub(crate) method: Node<'a>,
+    pub(crate) args: Vec<Argument<'a>>,
     active: usize,
-    block: Option<Node<'a>>,
+    pub(crate) block: Option<Node<'a>>,
 }
 
 impl<'a> Call<'a> {
@@ -108,7 +108,7 @@ impl<'a> Call<'a> {
         })
     }
 
-    fn from_expr(doc: &'a Document, expr: Node<'a>) -> Option<Self> {
+    pub(crate) fn from_expr(doc: &'a Document, expr: Node<'a>) -> Option<Self> {
         if expr.has_error() {
             return None;
         }
@@ -153,15 +153,44 @@ impl<'a> Call<'a> {
             if parent.is_error() || parent.child_by_field_name("name") == Some(expr) {
                 return None;
             }
-            return Self::new(expr);
-        }
-        if !matches!(expr.kind(), "call" | "implicit_object_call") {
+        } else if !matches!(expr.kind(), "call" | "implicit_object_call") {
             return None;
         }
-        match expr.child_by_field_name("arguments") {
-            Some(args) => Self::from_list(doc, args, 0),
-            None => Self::new(expr.child_by_field_name("method")?),
+        if let Some(args) = expr.child_by_field_name("arguments") {
+            return Self::from_list(doc, args, 0);
         }
+        let mut call = Self::new(expr.child_by_field_name("method").unwrap_or(expr))?;
+        if crate::analysis::super_calls::is_super(doc, expr) {
+            call.forward_parameters(doc, expr)?;
+        }
+        Some(call)
+    }
+
+    // The normalizer expands bare super to the enclosing method's local
+    // parameters. super() is an explicit argument list and bypasses this.
+    fn forward_parameters(&mut self, doc: &'a Document, expr: Node<'a>) -> Option<()> {
+        let method = ancestors(expr).find(|n| n.kind() == "method_def")?;
+        let Some(params) = method.child_by_field_name("params") else {
+            return Some(());
+        };
+        let mut named = false;
+        for param in params.named_children(&mut params.walk()) {
+            match param.kind() {
+                "param" => {
+                    let node = param.child_by_field_name("name")?;
+                    let name = named.then(|| {
+                        let id = param.child_by_field_name("extern_name").unwrap_or(node);
+                        doc.source(id).trim_start_matches('@')
+                    });
+                    self.args.push(Argument { node, name });
+                }
+                "splat_param" if param.child_by_field_name("name").is_none() => named = true,
+                // An unknown number of arguments cannot select one overload.
+                "splat_param" | "double_splat_param" => return None,
+                _ => {}
+            }
+        }
+        Some(())
     }
 
     // Only direct commas count. Commas inside a nested call, literal or
