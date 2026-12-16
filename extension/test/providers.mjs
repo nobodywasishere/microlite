@@ -95,7 +95,7 @@ async function activate(t, {
       }
     },
     async findFiles() {
-      return [...files.keys()].filter(f => f.endsWith(".cr") && folders.some(dir => f.startsWith(dir + "/")));
+      return [...files.keys()].filter(f => /\.(cr|ecr)$/.test(f) && folders.some(dir => f.startsWith(dir + "/")));
     },
     createFileSystemWatcher: () => ({
       onDidCreate: watch("create"), onDidChange: watch("disk"), onDidDelete: watch("delete"),
@@ -155,6 +155,7 @@ async function activate(t, {
         };
       },
       registerCodeActionsProvider: register("actions"),
+      registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
       registerDocumentSymbolProvider: register("symbols"),
@@ -261,7 +262,7 @@ async function activate(t, {
   } finally {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
-  assert.equal(providers.size, 8);
+  assert.equal(providers.size, 9);
   return host;
 }
 
@@ -997,7 +998,7 @@ for (const [file, language, browser] of [
     host.events.get("save")(template);
     host.events.get("close")(template);
     if (browser) {
-      assert.ok(!host.sent.some(m => m.method === "uvite/file"));
+      assert.equal(host.sent.find(m => m.method === "uvite/file").params.text, template.getText());
       assert.equal(host.sent.at(-1).method, "textDocument/didClose");
     }
   });
@@ -1173,3 +1174,25 @@ test("stale diagnostics cannot reappear after an edit or close", async t => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(host.diagnostics.size, 0);
 });
+
+for (const browser of [true, false]) {
+  test((browser ? "web" : "desktop") + " finds callers in closed Crystal and ECR files", async t => {
+    const model = doc(userUri, user);
+    const template = workspaceUri + "/row.ecr";
+    const files = new Map([
+      [sourceUri, caller.replace("  user.ready?", '  user.ready?\n  ECR.render("row.ecr")')],
+      [template, "💎 <%= user.ready? %>"]
+    ]);
+    const host = await activate(t, { browser, files, documents: [model] });
+    await host.indexing.closed.promise;
+    const references = includeDeclaration => host.providers.get("references")(
+      model, pos(2, 9), { includeDeclaration }, {}
+    ).then(items => items.map(i => [String(i.uri), structuredClone(i.range)]));
+    assert.deepEqual(await references(true), [
+      [sourceUri, span(2, 7, 13)], [template, span(0, 12, 18)], [userUri, span(2, 6, 12)]
+    ]);
+    await host.events.get("delete")(template);
+    assert.deepEqual(await references(false), [[sourceUri, span(2, 7, 13)]]);
+  });
+}
+

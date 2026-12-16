@@ -347,7 +347,7 @@ function languageId(doc) {
 }
 
 function syncFiles(context, client, library) {
-  const pattern = "**/*.cr";
+  const pattern = "**/*.{cr,ecr}";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
   let stopped = false;
@@ -369,14 +369,14 @@ function syncFiles(context, client, library) {
     // An open buffer wins until didClose. Its watcher event can arrive
     // in the middle of a request for another file, long after the save.
     const shadowed = indexing || workspace.textDocuments.some(doc =>
-      !doc.isClosed && languageId(doc) === "crystal" && doc.uri.toString() === key);
+      !doc.isClosed && languageId(doc) && doc.uri.toString() === key);
     client.notify("uvite/file", { uri: key, text }, shadowed);
   }
 
   context.subscriptions.push(watcher,
     { dispose: () => { stopped = true; } },
     workspace.onDidSaveTextDocument(doc => {
-      if (languageId(doc) !== "crystal") return;
+      if (!languageId(doc)) return;
       if (doc.isDirty) return refresh(doc.uri);
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
@@ -540,6 +540,14 @@ exports.activate = async context => {
         });
       }
     }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+    languages.registerReferenceProvider(selector, {
+      async provideReferences(doc, pos, context, token) {
+        const items = await request("references", doc, token, {
+          position: point(pos), context: { includeDeclaration: context.includeDeclaration }
+        });
+        return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
+      }
+    }),
     languages.registerDefinitionProvider(selector, {
       async provideDefinition(doc, pos, token) {
         const items = await request("definition", doc, token, { position: point(pos) });
