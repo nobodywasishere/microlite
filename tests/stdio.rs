@@ -892,3 +892,30 @@ fn unsupported_refused_or_unanswered_progress_never_interrupts_the_session() {
         assert!(c.replies.recv_timeout(Duration::from_secs(1)).is_err());
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn encoded_windows_drives_share_the_native_disk_and_open_document_index() {
+    fn editor(uri: &str) -> String {
+        let (drive, tail) = uri
+            .strip_prefix("file:///")
+            .unwrap()
+            .split_once(":/")
+            .unwrap();
+        format!("file:///{}%3A/{tail}", drive.to_ascii_lowercase())
+    }
+
+    let project = Project::new();
+    let main = editor(&project.write("main.cr", SOURCE));
+    let user = project.write("user.cr", USER);
+    let mut c = Client::init(json!({"rootUri":editor(&project.uri(""))}));
+    c.open(&main, SOURCE);
+    assert_eq!(c.at(&main, "definition", 2, 5)[0]["uri"], user);
+    c.open(&editor(&user), &USER.replace("name", "draft"));
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "draft");
+    c.close(&editor(&user));
+    project.write("user.cr", USER.replace("name", "saved"));
+    c.watched(&editor(&user), 2);
+    assert_eq!(c.at(&main, "completion", 2, 4)[0]["label"], "saved");
+    c.finish();
+}

@@ -84,6 +84,39 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     Url::parse(uri).ok()?.to_file_path().ok()
 }
 
+// Native disk indexing emits file:///C:/... while clients can send
+// file:///c%3A/... for the same document. Keep one key for open and disk
+// overlays. Only normalize the drive, never the path or a UNC authority.
+#[cfg(any(windows, test))]
+fn normalize_drives(params: &mut Value) {
+    let normalize = |value: Option<&mut Value>| {
+        let Some(Value::String(uri)) = value else {
+            return;
+        };
+        let Some(path) = uri.strip_prefix("file:///") else {
+            return;
+        };
+        let (drive, rest) = path.split_once('/').unwrap_or((path, ""));
+        if let [letter, b':'] | [letter, b'%', b'3', b'A' | b'a'] = drive.as_bytes()
+            && letter.is_ascii_alphabetic()
+        {
+            *uri = format!(
+                "file:///{}:/{rest}",
+                char::from(letter.to_ascii_uppercase())
+            );
+        }
+    };
+    normalize(params.get_mut("rootUri"));
+    normalize(params.pointer_mut("/textDocument/uri"));
+    for field in ["workspaceFolders", "changes"] {
+        if let Some(items) = params.get_mut(field).and_then(Value::as_array_mut) {
+            for item in items {
+                normalize(item.get_mut("uri"));
+            }
+        }
+    }
+}
+
 fn config(root: &Path) -> Option<Value> {
     let path = root.join(".uvite.json");
     if !path.is_file() {
@@ -501,6 +534,10 @@ fn serve() -> io::Result<()> {
             write_message(&mut output, &rpc_error(&Value::Null, -32700, "Parse error"))?;
             continue;
         };
+        #[cfg(windows)]
+        if let Some(params) = message.get_mut("params") {
+            normalize_drives(params);
+        }
         let Some(method) = message["method"].as_str() else {
             if message["id"] == INDEX_TOKEN {
                 // Accept only a successful create response. A rejection,
@@ -716,6 +753,27 @@ mod tests {
         assert!(read_frame(&mut b"Content-Length: -1\r\n\r\n".as_slice()).is_err());
         let excessive = format!("X: {}\r\nContent-Length: 2\r\n\r\n{{}}", "x".repeat(8192));
         assert!(read_frame(&mut excessive.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn drive_aliases_keep_the_case_and_encoding_of_every_path_component() {
+        let mut params = json!({
+            "rootUri":"file:///c%3A/My%20App",
+            "workspaceFolders":[{"uri":"file:///c:/My%20App"}, {"uri":"file://host/C:/App"}],
+            "textDocument":{"uri":"file:///c%3a/My%20App/Draft.cr"},
+            "changes":[{"uri":"file:///d:/SDK/String.cr"}, {"uri":"file:///home/else.cr"}, {"uri":"untitled:d:/Edit"}]
+        });
+        normalize_drives(&mut params);
+        assert_eq!(params["rootUri"], "file:///C:/My%20App");
+        assert_eq!(params["workspaceFolders"][0]["uri"], params["rootUri"]);
+        assert_eq!(params["workspaceFolders"][1]["uri"], "file://host/C:/App");
+        assert_eq!(
+            params["textDocument"]["uri"],
+            "file:///C:/My%20App/Draft.cr"
+        );
+        assert_eq!(params["changes"][0]["uri"], "file:///D:/SDK/String.cr");
+        assert_eq!(params["changes"][1]["uri"], "file:///home/else.cr");
+        assert_eq!(params["changes"][2]["uri"], "untitled:d:/Edit");
     }
 
     #[test]
