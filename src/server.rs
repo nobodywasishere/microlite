@@ -14,7 +14,7 @@ pub struct Server {
     parser: Parser,
     pub(crate) projects: Vec<Project>,
     pub(crate) disk: BTreeMap<String, Index>,
-    pub(crate) stdlib: BTreeSet<String>,
+    pub(crate) stdlib_root: Option<String>,
     pub(crate) open: BTreeMap<String, OpenFile>,
 }
 
@@ -24,7 +24,7 @@ impl Default for Server {
             parser: crate::parser(),
             projects: vec![],
             disk: BTreeMap::new(),
-            stdlib: BTreeSet::new(),
+            stdlib_root: None,
             open: BTreeMap::new(),
         }
     }
@@ -68,14 +68,25 @@ impl Server {
                             Document::new(&mut self.parser, text.clone(), 0)
                         };
                         self.disk
-                            .insert(uri.into(), Project::collect(&self.projects, uri, &doc));
-                        if method == "uvite/stdlib" {
-                            self.stdlib.insert(uri.into());
+                            .insert(uri.into(), Project::collect(&self.projects, &doc));
+                        if method == "uvite/stdlib" && self.stdlib_root.is_none() {
+                            // A nested file can arrive first. Hosts know the root,
+                            // older clients only sent the original core files.
+                            self.stdlib_root = params["rootUri"]
+                                .as_str()
+                                .map(|root| format!("{}/", root.trim_end_matches('/')))
+                                .filter(|root| uri.starts_with(root))
+                                .or_else(|| {
+                                    include_str!("../stdlib.txt").lines().find_map(|name| {
+                                        uri.strip_suffix(name)
+                                            .filter(|s| s.ends_with('/'))
+                                            .map(str::to_owned)
+                                    })
+                                });
                         }
                     }
                     Some(Value::Null) => {
                         self.disk.remove(uri);
-                        self.stdlib.remove(uri);
                     }
                     _ => return Err(invalid),
                 }
@@ -102,7 +113,7 @@ impl Server {
                     uri.to_owned(),
                     OpenFile {
                         tokens: OnceCell::new(),
-                        index: Project::collect(&self.projects, uri, &doc),
+                        index: Project::collect(&self.projects, &doc),
                         doc,
                     },
                 );
@@ -123,7 +134,7 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    f.index = Project::collect(&self.projects, uri, &f.doc);
+                    f.index = Project::collect(&self.projects, &f.doc);
                     f.tokens.take();
                 }
             }
@@ -189,7 +200,7 @@ impl Server {
             .or_else(|| self.disk.get(uri))
     }
 
-    fn graph(&self, root: &str) -> Vec<(String, &Index)> {
+    fn graph(&self, root: &str, project: Option<&Project>) -> Vec<(String, &Index)> {
         let mut files = Vec::new();
         let mut seen = BTreeSet::new();
         let mut pending = vec![root.to_owned()];
@@ -200,7 +211,7 @@ impl Server {
             let Some(index) = self.index(&uri) else {
                 continue;
             };
-            for path in index.requires.iter().rev() {
+            for path in index.imports_for(project).iter().rev() {
                 pending.extend(self.imports(&uri, path).into_iter().rev());
             }
             files.push((uri, index));
@@ -211,7 +222,8 @@ impl Server {
     fn reachable(&self, uri: &str) -> Vec<(String, &Index)> {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
-        let mut files = Project::find(&self.projects, uri)
+        let project = Project::find(&self.projects, uri);
+        let mut files = project
             .and_then(|project| {
                 project
                     .entries
@@ -226,27 +238,43 @@ impl Server {
                             self.index(entry).map(|_| entry.clone())
                         }
                     })
-                    .map(|entry| self.graph(&entry))
+                    .map(|entry| self.graph(&entry, Some(project)))
                     .find(|files| {
                         uri.ends_with(".ecr") || files.iter().any(|(path, _)| path == uri)
                     })
             })
-            .unwrap_or_else(|| self.graph(uri));
+            .unwrap_or_else(|| self.graph(uri, project));
         // ECR templates are embedded by macros, outside the require graph.
         // Include their own declarations and explicit relative imports too.
         if uri.ends_with(".ecr") && !files.iter().any(|(path, _)| path == uri) {
-            let mut local = self.graph(uri);
+            let mut local = self.graph(uri, project);
             local.extend(files.into_iter().filter(|(path, _)| path != uri));
             let mut seen = BTreeSet::new();
             local.retain(|(path, _)| seen.insert(path.clone()));
             files = local;
         }
-        for uri in &self.stdlib {
-            if !files.iter().any(|(path, _)| path == uri)
-                && let Some(index) = self.index(uri)
-            {
-                files.push((uri.clone(), index));
-            }
+        // The SDK is a search path, not an implicit require of every
+        // optional library, compiler tool and platform implementation.
+        if let Some(root) = &self.stdlib_root {
+            let prelude = format!("{root}prelude.cr");
+            let implicit = if self.index(&prelude).is_some() {
+                self.graph(&prelude, project)
+            } else {
+                // Small SDK fixtures and incomplete installations can lack a prelude.
+                include_str!("../stdlib.txt")
+                    .lines()
+                    .filter_map(|name| {
+                        let uri = format!("{root}{name}");
+                        self.index(&uri).map(|index| (uri, index))
+                    })
+                    .collect()
+            };
+            let mut seen: BTreeSet<_> = files.iter().map(|(uri, _)| uri.clone()).collect();
+            files.extend(
+                implicit
+                    .into_iter()
+                    .filter(|(uri, _)| seen.insert(uri.clone())),
+            );
         }
         files
     }

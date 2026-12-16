@@ -2,6 +2,15 @@ use crate::{document::Document, index::Index};
 use serde_json::Value;
 use tree_sitter::Node;
 
+impl Index {
+    pub(crate) fn imports_for(&self, project: Option<&Project>) -> &[String] {
+        project
+            .and_then(|p| self.project_requires.get(&p.root))
+            .unwrap_or(&self.requires)
+    }
+}
+
+#[derive(Default)]
 pub struct Project {
     pub root: String,
     pub entries: Vec<String>,
@@ -58,11 +67,26 @@ impl Project {
         projects.iter().find(|p| uri.starts_with(&p.root))
     }
 
-    pub fn collect(projects: &[Self], uri: &str, doc: &Document) -> Index {
+    pub fn collect(projects: &[Self], doc: &Document) -> Index {
         let mut index = Index::collect(doc);
-        let Some(project) = Self::find(projects, uri) else {
+        if !doc.text.contains("flag?(") || !doc.text.contains("require") {
             return index;
-        };
+        }
+        // An SDK source can be shared by workspaces with different flags.
+        // Keep one set of declarations and only store differing import lists.
+        for project in projects.iter().filter(|p| !p.flags.is_empty()) {
+            let mut paths = index.requires.clone();
+            project.add_imports(doc, &mut paths);
+            index.project_requires.insert(project.root.clone(), paths);
+        }
+        Self::default().add_imports(doc, &mut index.requires);
+        index
+            .project_requires
+            .retain(|_, paths| *paths != index.requires);
+        index
+    }
+
+    fn add_imports(&self, doc: &Document, requires: &mut Vec<String>) {
         let root = doc.tree.root_node();
         let mut cursor = root.walk();
         // Index::collect already has the unconditional requires. Insert each
@@ -72,15 +96,14 @@ impl Project {
             if node.kind() == "require" {
                 offset += 1;
             } else if matches!(node.kind(), "macro_if" | "macro_unless")
-                && let Some(branch) = project.branch(doc, node)
+                && let Some(branch) = self.branch(doc, node)
                 && let Some(paths) = literal_imports(doc.source(branch))
             {
-                let at = offset.min(index.requires.len());
+                let at = offset.min(requires.len());
                 offset = at + paths.len();
-                index.requires.splice(at..at, paths);
+                requires.splice(at..at, paths);
             }
         }
-        index
     }
 
     fn branch<'a>(&self, doc: &Document, mut n: Node<'a>) -> Option<Node<'a>> {

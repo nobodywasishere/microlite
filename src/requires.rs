@@ -151,17 +151,10 @@ impl Server {
                     .or_else(|| uri.rsplit_once('/'))
                     .map(|(dir, _)| dir)
             });
-        let sdk = self.stdlib.first().and_then(|key| {
-            // A nested manifest entry can arrive before the top-level files.
-            include_str!("../stdlib.txt")
-                .lines()
-                .find_map(|path| key.strip_suffix(path).filter(|dir| dir.ends_with('/')))
-                .or_else(|| key.rsplit_once('/').map(|(dir, _)| &key[..dir.len() + 1]))
-        });
         project
             .map(|root| format!("{root}/lib/"))
             .into_iter()
-            .chain(sdk.map(str::to_owned))
+            .chain(self.stdlib_root.clone())
     }
 
     fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a String> {

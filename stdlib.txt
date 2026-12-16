@@ -1,3 +1,4 @@
+prelude.cr
 string.cr
 bool.cr
 array.cr

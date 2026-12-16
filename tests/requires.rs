@@ -296,3 +296,99 @@ fn unsaved_siblings_can_be_required_until_closed() {
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":draft}}}));
     assert_eq!(complete(&mut s, "require \"./d¦\""), json!([]));
 }
+
+fn sdk(s: &mut Server, name: &str, source: &str) {
+    let root = "file:///SDK%20root/src";
+    let name = name.replace('λ', "%CE%BB");
+    s.request(json!({"method":"uvite/stdlib","params":{
+        "rootUri":root, "uri":format!("{root}/{name}.cr"),"text":source
+    }}));
+}
+
+#[test]
+fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedence() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
+    sdk(&mut s, "alpha/deep/client", "class Client; end");
+    sdk(&mut s, "alpha/λ+1", "class Special; end");
+    sdk(&mut s, "alpha", "require \"./alpha/**\"");
+    assert_eq!(
+        labels(&complete(&mut s, "require \"al¦\"")),
+        ["alpha", "alpha/deep/client", "alpha/λ+1"]
+    );
+    resolves(
+        &mut s,
+        "alpha/deep/client",
+        "file:///SDK%20root/src/alpha/deep/client.cr",
+    );
+    resolves(
+        &mut s,
+        "alpha/λ+1",
+        "file:///SDK%20root/src/alpha/%CE%BB+1.cr",
+    );
+    let shard = "file:///app/lib/alpha/src/alpha.cr";
+    add(&mut s, shard);
+    resolves(&mut s, "alpha", shard);
+    assert!(
+        query(&mut s, MAIN, "require \"alpha\"\nCli¦ent", "definition")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s.request(json!({"method":"uvite/file","params":{"uri":shard,"text":null}}));
+    let defs = query(&mut s, MAIN, "require \"alpha\"\nCli¦ent", "definition");
+    assert_eq!(
+        defs[0]["uri"],
+        "file:///SDK%20root/src/alpha/deep/client.cr"
+    );
+}
+
+#[test]
+fn prelude_imports_follow_the_requesting_workspace_flags_and_live_edits() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[
+        {"uri":"file:///app","uvite":{"flags":["unix"]}},{"uri":"file:///other"}
+    ]}}));
+    sdk(&mut s, "prelude", "require \"core\"\nrequire \"base/*\"");
+    sdk(&mut s, "base/shared", "require \"core\"\nclass Common; end");
+    sdk(
+        &mut s,
+        "core",
+        r#"{% if flag?(:unix) %}
+  require "./unix"
+{% else %}
+  require "./portable"
+{% end %}
+require "./prelude""#,
+    );
+    for name in ["unix", "portable", "unrelated"] {
+        sdk(&mut s, name, "class Platform; end");
+    }
+    let other = "file:///other/main.cr";
+    for (uri, name) in [(MAIN, "unix"), (other, "portable")] {
+        let result = query(&mut s, uri, "Plat¦form", "definition");
+        assert_eq!(result.as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(
+            result[0]["uri"],
+            format!("file:///SDK%20root/src/{name}.cr")
+        );
+        let result = query(
+            &mut s,
+            uri,
+            "require \"base/shared\"\nCo¦mmon",
+            "definition",
+        );
+        assert_eq!(result.as_array().unwrap().len(), 1, "{result}");
+    }
+    let prelude = "file:///SDK%20root/src/prelude.cr";
+    open(&mut s, prelude, "require \"unrelated\"");
+    assert_eq!(
+        query(&mut s, MAIN, "Plat¦form", "definition")[0]["uri"],
+        "file:///SDK%20root/src/unrelated.cr"
+    );
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":prelude}}}));
+    assert_eq!(
+        query(&mut s, MAIN, "Plat¦form", "definition")[0]["uri"],
+        "file:///SDK%20root/src/unix.cr"
+    );
+}

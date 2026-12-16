@@ -7,6 +7,7 @@ use tree_sitter::Node;
 pub struct Index {
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
+    pub(crate) project_requires: BTreeMap<String, Vec<String>>,
     pub(crate) templates: Vec<crate::analysis::templates::Site>,
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
