@@ -1,5 +1,6 @@
 use crate::document::Document;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 #[derive(Default)]
@@ -7,6 +8,10 @@ pub struct Index {
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
     last_doc: Option<usize>,
+    // Keep source order for outlines, with cheap lookups for the owners
+    // visited by a query. Method bodies are not retained here.
+    pub constants: BTreeMap<String, Vec<usize>>,
+    pub methods: BTreeMap<String, Vec<usize>>,
 }
 
 // Closed files retain only the evidence needed to answer a call.
@@ -195,6 +200,7 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
         "float" => "Float64",
         "string" => "String",
         "char" => "Char",
+        "regex" => "Regex",
         "boolean" | "true" | "false" => "Bool",
         "nil" => "Nil",
         "symbol" => "Symbol",
@@ -434,6 +440,17 @@ impl Index {
         };
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
+        if declaration.is_type() || matches!(kind, 14 | 22) {
+            self.constants
+                .entry(declaration.qualified())
+                .or_default()
+                .push(pos);
+        } else if kind == 6 {
+            self.methods
+                .entry(declaration.owner.clone())
+                .or_default()
+                .push(pos);
+        }
         self.declarations.push(declaration);
         if kind == 6
             && class.is_none()

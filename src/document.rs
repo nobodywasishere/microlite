@@ -69,27 +69,49 @@ impl Document {
         self.recover(parser);
     }
 
-    // A trailing dot may turn the next line's "end" into a method call.
-    // Only repair an erroneous tree where that actually happened. Reuse
-    // unaffected subtrees and preserve byte offsets and the user's source.
+    // A trailing dot can consume the next control keyword as a method,
+    // leaving an "end" parsed as a bare identifier and later methods in
+    // the wrong scope. Reuse unaffected subtrees and preserve byte offsets.
     fn recover(&mut self, parser: &mut Parser) {
         let root = self.tree.root_node();
-        if !root.has_error() {
+        if !root.has_error()
+            && !root
+                .named_child(root.named_child_count().saturating_sub(1))
+                .is_some_and(|last| last.kind() == "identifier" && self.source(last) == "end")
+        {
             return;
         }
         let mut repaired = None;
         for (start, _) in self.text.match_indices('.') {
             let tail = &self.text[start + 1..];
             let name = tail.trim_start();
-            if !name.starts_with("end") || !tail[..tail.len() - name.len()].contains('\n') {
+            if !tail[..tail.len() - name.len()].contains('\n') {
                 continue;
             }
             let at = self.text.len() - name.len();
-            let Some(id) = root.named_descendant_for_byte_range(at, at + 3) else {
+            let Some(id) = root.named_descendant_for_byte_range(at, at + 1) else {
                 continue;
             };
             if id.kind() != "identifier"
-                || self.source(id) != "end"
+                || !matches!(
+                    self.source(id),
+                    "if" | "elsif"
+                        | "unless"
+                        | "while"
+                        | "until"
+                        | "case"
+                        | "when"
+                        | "begin"
+                        | "rescue"
+                        | "else"
+                        | "ensure"
+                        | "end"
+                        | "def"
+                        | "return"
+                        | "yield"
+                        | "break"
+                        | "next"
+                )
                 || !id
                     .parent()
                     .is_some_and(|call| call.child_by_field_name("method") == Some(id))

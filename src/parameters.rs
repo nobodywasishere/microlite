@@ -1,7 +1,7 @@
 use crate::{
     analysis::{Analysis, ancestors},
     document::Document,
-    index::{Declaration, ParameterKind},
+    index::{Declaration, ParameterKind, literal_type},
 };
 use serde_json::{Value, json};
 use tree_sitter::Node;
@@ -158,6 +158,48 @@ impl<'a> Call<'a> {
         Some(result)
     }
 
+    // Only prefer exact restrictions when every supplied value is a known
+    // literal. Unknowns, aliases and conversions need more evidence.
+    fn exact_literals(&self, doc: &Document, d: &Declaration, map: &[usize]) -> bool {
+        !map.is_empty()
+            && self.args.iter().zip(map).all(|(arg, &index)| {
+                let value = if arg.node.kind() == "named_expr" {
+                    arg.node.named_child(1)
+                } else {
+                    Some(arg.node)
+                };
+                value.and_then(|n| literal_type(doc, n)).is_some_and(|ty| {
+                    d.parameters[index]
+                        .ty
+                        .as_deref()
+                        .is_some_and(|restriction| restriction.trim_start_matches("::") == ty)
+                })
+            })
+    }
+
+    fn matching<'b>(
+        &self,
+        doc: &Document,
+        candidates: impl Iterator<Item = (&'b str, &'b Declaration)>,
+    ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
+        let mut result = Vec::new();
+        let mut exact = false;
+        for (uri, d) in candidates {
+            let Some(map) = self.mapping(d, true) else {
+                continue;
+            };
+            let matches = self.exact_literals(doc, d, &map);
+            if matches && !exact {
+                result.clear();
+                exact = true;
+            }
+            if matches == exact {
+                result.push((uri, d, map));
+            }
+        }
+        result
+    }
+
     fn active_parameter(&self, d: &Declaration) -> Option<usize> {
         let mapped = self.mapping(d, false)?;
         mapped.get(self.active).copied().or_else(|| {
@@ -170,7 +212,34 @@ impl<'a> Call<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    fn candidates(&self, call: &Call<'a>) -> impl Iterator<Item = &Declaration> {
+    pub(crate) fn narrow_overloads<'b>(
+        &self,
+        expr: Node<'a>,
+        targets: Vec<(&'b str, &'b Declaration)>,
+    ) -> Vec<(&'b str, &'b Declaration)> {
+        if targets.len() < 2 || targets.iter().any(|(_, d)| d.kind != 6) {
+            return targets;
+        }
+        let expr = expr
+            .parent()
+            .filter(|parent| parent.child_by_field_name("method") == Some(expr))
+            .unwrap_or(expr);
+        let Some(call) = expr
+            .child_by_field_name("arguments")
+            .filter(|list| !list.has_error())
+            .and_then(|list| Call::from_list(self.doc, list, 0))
+        else {
+            return targets;
+        };
+        let matches = call.matching(self.doc, targets.iter().copied());
+        if matches.is_empty() {
+            targets
+        } else {
+            matches.into_iter().map(|(uri, d, _)| (uri, d)).collect()
+        }
+    }
+
+    fn candidates(&self, call: &Call<'a>) -> impl Iterator<Item = (&str, &Declaration)> {
         // A missing ')' can flatten "user.search(" into ERROR children.
         // The field names vanish but the dot still identifies the receiver.
         let method = call.method;
@@ -189,7 +258,7 @@ impl<'a> Analysis<'a> {
         } else {
             self.targets(method, method.start_byte())
         };
-        targets.into_iter().map(|(_, d)| d).filter(|d| d.kind == 6)
+        targets.into_iter().filter(|(_, d)| d.kind == 6)
     }
 
     pub fn signature_help(&self, byte: usize) -> Value {
@@ -197,8 +266,8 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         };
         let mut signatures = Vec::new();
-        let mut best: Option<(usize, usize, bool)> = None;
-        for d in self.candidates(&call) {
+        let mut best: Option<(usize, usize, u8)> = None;
+        for (_, d) in self.candidates(&call) {
             let parameters: Vec<_> = d
                 .parameters
                 .iter()
@@ -210,9 +279,11 @@ impl<'a> Analysis<'a> {
             }
             if let Some(i) = call.active_parameter(d) {
                 signature["activeParameter"] = json!(i);
-                let complete = call.mapping(d, true).is_some();
-                if best.is_none() || (complete && best.is_some_and(|(_, _, old)| !old)) {
-                    best = Some((signatures.len(), i, complete));
+                let rank = call.mapping(d, true).map_or(0, |map| {
+                    1 + u8::from(call.exact_literals(self.doc, d, &map))
+                });
+                if best.is_none_or(|(_, _, old)| rank > old) {
+                    best = Some((signatures.len(), i, rank));
                 }
             }
             signatures.push(signature);
@@ -262,11 +333,8 @@ impl<'a> Analysis<'a> {
         end: usize,
         hints: &mut Vec<(usize, Value)>,
     ) {
-        let matches: Vec<_> = self
-            .candidates(call)
-            .filter_map(|d| Some((d, call.mapping(d, true)?)))
-            .collect();
-        let Some((first, indices)) = matches.first() else {
+        let matches = call.matching(self.doc, self.candidates(call));
+        let Some((_, first, indices)) = matches.first() else {
             return;
         };
         for (i, arg) in call.args.iter().enumerate() {
@@ -277,7 +345,7 @@ impl<'a> Analysis<'a> {
             let param = &first.parameters[indices[i]];
             if param.kind != ParameterKind::Positional
                 || matches!(param.name.as_str(), "" | "_")
-                || matches.iter().any(|(d, map)| {
+                || matches.iter().any(|(_, d, map)| {
                     let p = &d.parameters[map[i]];
                     p.kind != param.kind || p.name != param.name
                 })

@@ -4,7 +4,7 @@ use crate::{
     server::Server,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
@@ -14,7 +14,7 @@ pub struct Analysis<'a> {
     pub files: Vec<(String, &'a Index)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Receiver {
     name: String,
     class: bool,
@@ -103,8 +103,9 @@ impl<'a> Analysis<'a> {
         while !scope.is_empty() {
             let path = qualify(scope, name);
             if self
-                .declarations()
-                .any(|(_, d)| constant(d) && d.qualified() == path)
+                .files
+                .iter()
+                .any(|(_, idx)| idx.constants.contains_key(&path))
             {
                 return path;
             }
@@ -194,10 +195,160 @@ impl<'a> Analysis<'a> {
             .find(|id| self.doc.source(*id) == name)
     }
 
-    fn methods<'b>(&'b self, recv: &Receiver) -> impl Iterator<Item = (&'b str, &'b Declaration)> {
-        let owner = recv.name.split('(').next().unwrap();
-        self.declarations()
-            .filter(move |(_, d)| d.kind == 6 && d.owner == owner && d.class_method == recv.class)
+    // Direct definitions precede includes and superclasses. Reopened types
+    // may contribute methods even when only one declaration names the parent.
+    fn lineage(&self, recv: &Receiver) -> Vec<String> {
+        if recv.name.is_empty() {
+            return vec![String::new()];
+        }
+        if !recv.class && recv.name.ends_with('?') {
+            // A nilable receiver can safely use Object methods before a
+            // narrowing operation such as not_nil!.
+            return vec!["Object".into()];
+        }
+        let mut owners = Vec::new();
+        let mut pending = vec![recv.name.split('(').next().unwrap().to_owned()];
+        while let Some(name) = pending.pop() {
+            if owners.len() >= 64 || owners.contains(&name) {
+                continue;
+            }
+            let mut parent = None;
+            let mut fallback =
+                (!recv.class && matches!(name.as_str(), "Reference" | "Value")).then_some("Object");
+            let mut includes = vec![];
+            for (_, index) in &self.files {
+                let Some(ids) = index.constants.get(&name) else {
+                    continue;
+                };
+                for id in ids {
+                    let d = &index.declarations[*id];
+                    if let Some(base) = &d.superclass {
+                        parent = Some(self.resolve_in(&d.owner, base));
+                    }
+                    if !recv.class {
+                        for mixin in &d.includes {
+                            includes.push(self.resolve_in(&name, mixin));
+                        }
+                        fallback = match (name.as_str(), d.kind) {
+                            ("Object", _) => None,
+                            ("Value" | "Reference", _) => fallback,
+                            (_, 23) => Some("Value"),
+                            (_, 5) if d.signature.contains("class ") => Some("Reference"),
+                            _ => fallback,
+                        };
+                    }
+                }
+            }
+            owners.push(name);
+            if let Some(parent) = parent.or_else(|| fallback.map(str::to_owned)) {
+                pending.push(parent);
+            }
+            pending.extend(includes);
+        }
+        owners
+    }
+
+    fn methods<'b>(
+        &'b self,
+        recv: &Receiver,
+    ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
+        let class = recv.class;
+        self.lineage(recv).into_iter().flat_map(move |name| {
+            self.files.iter().flat_map(move |(uri, index)| {
+                index
+                    .methods
+                    .get(&name)
+                    .into_iter()
+                    .flatten()
+                    .map(move |i| (uri.as_str(), &index.declarations[*i]))
+                    .filter(move |(_, d)| d.class_method == class)
+            })
+        })
+    }
+
+    // Restrict this backward query to directly forwarded parameters of a
+    // single local definition. No global call graph or speculative execution.
+    fn forwarded_type(
+        &self,
+        param: Node<'a>,
+        budget: &mut usize,
+        stack: &mut Vec<usize>,
+    ) -> Option<String> {
+        if let Some(ty) = declared_type(self.doc, param) {
+            return Some(self.resolve_type(param, ty));
+        }
+        if stack.len() >= 8 || stack.contains(&param.id()) {
+            return None;
+        }
+        let params = param.parent()?;
+        let method = params.parent().filter(|n| n.kind() == "method_def")?;
+        let name = self.doc.source(method.child_by_field_name("name")?);
+        if name.is_empty() {
+            return None;
+        }
+        let owner = self.implicit(param);
+        if self
+            .methods(&owner)
+            .filter(|(_, d)| d.owner == owner.name && d.name == name)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let pos = params
+            .named_children(&mut params.walk())
+            .filter(|p| p.kind() != "comment")
+            .position(|p| p == param)?;
+        stack.push(param.id());
+        let mut common: Option<Vec<String>> = None;
+        let root = self.doc.tree.root_node();
+        for (start, _) in self.doc.text.match_indices(name) {
+            let Some(id) = root.named_descendant_for_byte_range(start, start + name.len()) else {
+                continue;
+            };
+            let Some(call) = id
+                .parent()
+                .filter(|n| n.kind() == "call" && n.child_by_field_name("method") == Some(id))
+            else {
+                continue;
+            };
+            if self.doc.source(id) != name
+                || call
+                    .child_by_field_name("receiver")
+                    .is_some_and(|o| o.kind() != "self")
+                || self.implicit(call) != owner
+            {
+                continue;
+            }
+            *budget = budget.checked_sub(1)?;
+            let args = call.child_by_field_name("arguments")?;
+            let arg = args
+                .named_children(&mut args.walk())
+                .filter(|a| a.kind() != "comment")
+                .nth(pos)?;
+            let ty = if arg.kind() == "identifier" {
+                let source = self.binding(arg, self.doc.source(arg))?.parent()?;
+                if source.kind() != "param" {
+                    return None;
+                }
+                self.forwarded_type(source, budget, stack)?
+            } else {
+                literal_type(self.doc, arg)?.into()
+            };
+            let types = self.lineage(&Receiver {
+                name: ty,
+                class: false,
+            });
+            if let Some(shared) = &mut common {
+                shared.retain(|name| types.contains(name));
+            } else {
+                common = Some(types);
+            }
+        }
+        stack.pop();
+        common?
+            .into_iter()
+            .find(|n| !matches!(n.as_str(), "Value" | "Reference" | "Object"))
     }
 
     // Calls, setters and index operations have different syntax but need
@@ -235,8 +386,28 @@ impl<'a> Analysis<'a> {
         Some((target, name, obj.is_some_and(|o| o.kind() != "self")))
     }
 
-    pub(crate) fn lookup(&self, recv: &Receiver, name: &str, external: bool) -> Vec<(&str, &Declaration)> {
-        let methods: Vec<_> = self.methods(recv).filter(|(_, d)| d.name == name).collect();
+    pub(crate) fn lookup(
+        &self,
+        recv: &Receiver,
+        name: &str,
+        external: bool,
+    ) -> Vec<(&str, &Declaration)> {
+        let mut methods: Vec<(&str, &Declaration)> = Vec::new();
+        for (uri, d) in self.methods(recv).filter(|(_, d)| d.name == name) {
+            // A local override hides its inherited signature, but distinct
+            // overloads on ancestors remain candidates.
+            if !methods.iter().any(|(_, earlier)| {
+                earlier.owner != d.owner
+                    && earlier.parameters.len() == d.parameters.len()
+                    && earlier
+                        .parameters
+                        .iter()
+                        .zip(&d.parameters)
+                        .all(|(a, b)| a.ty == b.ty && a.kind == b.kind)
+            }) {
+                methods.push((uri, d));
+            }
+        }
         if !methods.is_empty() {
             return methods
                 .into_iter()
@@ -316,6 +487,9 @@ impl<'a> Analysis<'a> {
                 if let Some(ty) = declared_type(self.doc, def) {
                     return value(self.resolve_type(node, ty));
                 }
+                if def.kind() == "param" {
+                    return value(self.forwarded_type(def, &mut 64, &mut Vec::new())?);
+                }
                 let index = def
                     .children_by_field_name("lhs", &mut def.walk())
                     .filter(Node::is_named)
@@ -333,7 +507,16 @@ impl<'a> Analysis<'a> {
 
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         let (target, name, external) = self.dispatch(node, depth)?;
-        let matches = self.lookup(&target, &name, external);
+        if name == "not_nil!"
+            && !target.class
+            && let Some(ty) = target.name.strip_suffix('?')
+        {
+            return Some(Receiver {
+                name: ty.into(),
+                class: false,
+            });
+        }
+        let matches = self.narrow_overloads(node, self.lookup(&target, &name, external));
         if target.class && name == "new" && !self.methods(&target).any(|(_, d)| d.name == "new") {
             return Some(Receiver {
                 name: target.name,
@@ -467,7 +650,7 @@ impl<'a> Analysis<'a> {
             return json!([{"uri":self.uri,"range":self.doc.range(id)}]);
         }
         Value::Array(
-            self.targets(node, byte)
+            self.narrow_overloads(node, self.targets(node, byte))
                 .into_iter()
                 .map(|(uri, d)| json!({"uri":uri,"range":d.selection}))
                 .collect(),
@@ -490,7 +673,7 @@ impl<'a> Analysis<'a> {
                 if recv.class { ".class" } else { "" }
             )
         } else {
-            let targets = self.targets(node, byte);
+            let targets = self.narrow_overloads(node, self.targets(node, byte));
             docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
             targets
                 .iter()
@@ -542,10 +725,24 @@ impl<'a> Analysis<'a> {
         }
         let range = self.doc.edit_range(start, end.max(byte));
         let prefix = &before[start..];
-        let mut items = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut items: Vec<Value> = Vec::new();
+        let mut seen = BTreeMap::<String, usize>::new();
         let mut add = |name: &str, kind: u8, detail: &str, docs: Option<&str>| {
-            if name.starts_with(prefix) && seen.insert(name.to_owned()) {
+            if !name.starts_with(prefix) {
+                return;
+            }
+            if let Some(&i) = seen.get(name) {
+                // Prefer a documented overload when a project reopens a core type.
+                if let Some(text) = docs
+                    && items[i]["documentation"].is_null()
+                    && kind == 2
+                    && items[i]["kind"] == 2
+                {
+                    items[i]["documentation"] = json!({"kind":"markdown","value":text});
+                    items[i]["detail"] = json!(detail);
+                }
+            } else {
+                seen.insert(name.to_owned(), items.len());
                 let mut item = json!({"label":name,"kind":kind,"detail":detail,
                     "textEdit":{"newText":name,"range":range}});
                 if let Some(docs) = docs {
@@ -599,6 +796,28 @@ impl<'a> Analysis<'a> {
                     if d.name != "initialize" && (!d.private || obj.kind() == "self") {
                         add(&d.name, 2, &d.signature, d.documentation.as_deref());
                     }
+                }
+                if !recv.class
+                    && self
+                        .files
+                        .iter()
+                        .any(|(_, index)| index.constants.contains_key("Object"))
+                {
+                    // These two casts are language operations with method syntax.
+                    add(
+                        "as",
+                        2,
+                        "as(Type)",
+                        Some("Casts the receiver to the given type. Raises if the cast fails."),
+                    );
+                    add(
+                        "as?",
+                        2,
+                        "as?(Type)",
+                        Some(
+                            "Casts the receiver to the given type, returning nil if the cast fails.",
+                        ),
+                    );
                 }
                 if recv.class
                     && !self.methods(&recv).any(|(_, d)| d.name == "new")

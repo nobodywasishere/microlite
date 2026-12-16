@@ -81,7 +81,12 @@ for (const [root, entry, anchor, target, signature] of [
     assert.equal(selected(targetLines, initial[0].range), "run");
     assert.equal(targetLines[initial[0].range.start.line].trim(), signature);
     const hover = ask("hover");
-    assert.equal(hover.contents.value, signature);
+    if (root === ameba) {
+      assert.equal(hover.contents.kind, "markdown");
+      assert.ok(hover.contents.value.startsWith("```crystal\n" + signature + "\n```\n\nPerforms the inspection."));
+    } else {
+      assert.equal(hover.contents.value, signature);
+    }
     assert.equal(selected(lines, hover.range), "run");
     const labels = () => ask("completion").map(i => i.label);
     assert.ok(labels().includes("run"));

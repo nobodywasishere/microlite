@@ -161,3 +161,107 @@ fn configured_entrypoints_use_the_same_uri_encoding_as_requires() {
         );
     }
 }
+
+#[test]
+fn editing_a_leaf_uses_the_entrypoint_and_forwarded_argument_types_without_configuration() {
+    let mut server = Server::default();
+    server.request(
+        json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}),
+    );
+    let main = "file:///app/src/views/page.cr";
+    disk(
+        &mut server,
+        "file:///app/src/entrypoint.cr",
+        Some("require \"../common/models\"\nrequire \"./views/*\""),
+    );
+    disk(
+        &mut server,
+        "file:///app/spec/unrelated.cr",
+        Some("class App::Unrelated; end"),
+    );
+    let models = "file:///app/common/models.cr";
+    disk(
+        &mut server,
+        models,
+        Some(
+            r#"module App
+  abstract struct Context
+    # Requested phrase.
+    def query : String?; end
+    def locale : String; end
+  end
+  struct First < Context
+    def first_only; end
+  end
+  struct Second < Context
+    def second_only; end
+  end
+end"#,
+        ),
+    );
+    for (name, text) in [
+        (
+            "string",
+            "class String\n def starts_with?(prefix : String); end\nend",
+        ),
+        ("object", "class Object\n def not_nil!; self; end\nend"),
+    ] {
+        server.request(json!({"method":"uvite/stdlib","params":{
+            "uri":format!("file:///sdk/{name}.cr"),"text":text
+        }}));
+    }
+    let source = r#"struct App::Page
+  def check(ctx)
+    q = ctx.query.not_nil!
+    if ctx.locale
+      return
+    else
+      HERE
+      if q.starts_with?("x")
+        return
+      end
+    end
+  end
+  def relay(ctx)
+    check(ctx)
+  end
+  def render(value : First)
+    relay(value)
+  end
+  def render(value : Second)
+    self.relay(value)
+  end
+end"#;
+    open(&mut server, main, &source.replace("HERE", ""));
+    for (version, (expr, yes, no)) in [
+        ("App::", "Context", "Unrelated"),
+        ("ctx.", "query", "first_only"),
+        ("ctx.qu", "query", "locale"),
+        ("ctx.query.", "not_nil!", "starts_with?"),
+        ("q.", "starts_with?", "locale"),
+        ("ctx.", "locale", "second_only"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        server.request(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":main,"version":version+2},
+            "contentChanges":[{"text":source.replace("HERE",expr)}]
+        }}));
+        let items = at(&mut server, main, "completion", 6, 6 + expr.len());
+        let list = items.as_array().unwrap();
+        assert!(list.iter().any(|i| i["label"] == yes), "{expr}: {items}");
+        assert!(!list.iter().any(|i| i["label"] == no), "{expr}: {items}");
+        if yes == "query" {
+            assert_eq!(
+                list.iter().find(|i| i["label"] == "query").unwrap()["documentation"]["value"],
+                "Requested phrase."
+            );
+            assert_eq!(at(&mut server, main, "definition", 2, 14)[0]["uri"], models);
+            assert_eq!(
+                at(&mut server, main, "hover", 2, 10)["contents"]["value"],
+                "ctx : App::Context"
+            );
+        }
+    }
+}

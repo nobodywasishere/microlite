@@ -375,3 +375,106 @@ fn an_inner_closing_parenthesis_cannot_close_an_unfinished_outer_call() {
     assert_eq!(result["signatures"][0]["label"], "def outer(item)");
     assert!(signature(&format!("{defs}outer 1\n¦")).is_null());
 }
+
+fn destinations(source: &str) -> Vec<u64> {
+    run(&mut Server::default(), "definition", source)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|location| location["range"]["start"]["line"].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn literal_overloads_select_the_same_definition_hover_hint_and_active_signature() {
+    let defs = "class String
+  def starts_with?(str : String) : Bool; end
+  def starts_with?(char : Char) : Bool; end
+  def starts_with?(re : Regex, *, options : Int32 = 0) : Bool; end
+  def starts_with?(ch : Char, times : Int32) : Bool; end
+end\n";
+    for (arg, line, name) in [("\"x\"", 1, "str:"), ("'x'", 2, "char:"), ("/x/", 3, "re:")] {
+        let call = format!("{defs}\"xyz\".starts_w¦ith?({arg})");
+        assert_eq!(destinations(&call), [line], "{arg}");
+        let hover = run(&mut Server::default(), "hover", &call);
+        let expected = defs
+            .lines()
+            .nth(line as usize)
+            .unwrap()
+            .trim()
+            .split(';')
+            .next()
+            .unwrap();
+        assert_eq!(hover["contents"]["value"], expected);
+        assert_eq!(labels(&hints(&call.replace('¦', ""))), [name]);
+        let help = signature(&format!("{defs}\"xyz\".starts_with?({arg}¦)"));
+        assert_eq!(help["signatures"].as_array().unwrap().len(), 4);
+        assert_eq!(help["activeSignature"], line - 1);
+    }
+    assert_eq!(
+        destinations(&format!("{defs}\"xyz\".starts_w¦ith?('x', 2)")),
+        [4]
+    );
+}
+
+#[test]
+fn named_argument_order_and_defaults_use_the_mapped_parameter_types() {
+    let defs = "def find(key : String, active : Bool = true); end\ndef find(key : Int32, active : Bool = false); end\n";
+    for (args, line) in [("active: true, key: 12", 1), ("key: \"id\"", 0), ("-12", 1)] {
+        assert_eq!(destinations(&format!("{defs}fi¦nd({args})")), [line]);
+    }
+}
+
+#[test]
+fn ambiguous_incomplete_or_expanded_values_do_not_guess_a_literal_type() {
+    let defs = "def fetch(path : String); end\ndef fetch(count : Int32); end\n";
+    for args in [
+        "(unknown)",
+        "(1, ",
+        "(\"ab\"",
+        "(*args)",
+        "(**opts)",
+        "(nil)",
+        "()",
+    ] {
+        let source = format!("{defs}fet¦ch{args}");
+        assert_eq!(destinations(&source), [0, 1], "{source}");
+        assert_eq!(hints(&source.replace('¦', "")), json!([]));
+    }
+    let tie = "def fetch(x : String); end\ndef fetch(y : String); end\n";
+    assert_eq!(destinations(&format!("{tie}fet¦ch(\"x\")")), [0, 1]);
+    assert_eq!(hints(&format!("{tie}fetch(\"x\")")), json!([]));
+}
+
+#[test]
+fn overload_result_types_flow_into_chained_calls() {
+    let defs = "class User
+  def name : String; end
+end
+def find(path : String) : String; end
+def find(id : Int32) : User; end\n";
+    assert_eq!(destinations(&format!("{defs}find(42).n¦ame")), [1]);
+    assert!(destinations(&format!("{defs}find(\"42\").n¦ame")).is_empty());
+}
+
+#[test]
+fn exact_primitive_restrictions_beat_a_generic_fallback() {
+    let values = [
+        ("nil", "Nil"),
+        ("true", "Bool"),
+        (":ok", "Symbol"),
+        ("12_u8", "UInt8"),
+        ("1.0_f32", "Float32"),
+    ];
+    let mut defs = String::from("def check(value); end\n");
+    for (_, ty) in values {
+        defs.push_str(&format!("def check(typed : {ty}); end\n"));
+    }
+    for (i, (arg, _)) in values.iter().enumerate() {
+        assert_eq!(
+            destinations(&format!("{defs}ch¦eck {arg}")),
+            [i as u64 + 1],
+            "{arg}"
+        );
+    }
+}

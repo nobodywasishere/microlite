@@ -591,3 +591,117 @@ fn blank_lines_at_the_end_of_branch_bodies_keep_only_live_bindings() {
         assert!(!query(code).labels().contains(&"hidden"), "{code}");
     }
 }
+
+#[test]
+fn typed_receivers_complete_casts_and_documented_overloads_without_global_noise() {
+    let src = r#"class Object
+  def not_nil!; self; end
+end
+struct Bool
+  def to_s : String; end
+end
+class String
+  def starts_with?(value, options); end
+  # Tests the given prefix.
+  def starts_with?(prefix : String) : Bool; end
+end
+def absolutely_unrelated; end
+def search(q : String)
+  lucky = false
+  HERE
+  if q.starts_with?("x")
+    true
+  end
+end"#;
+    for expr in ["lucky.a¦", "false.a¦"] {
+        let answer = query(&src.replace("HERE", expr));
+        assert_eq!(answer.labels(), ["as", "as?"]);
+        assert!(answer.completion("as?")["documentation"]["value"].is_string());
+    }
+    let boolean = query(&src.replace("HERE", "lucky.¦"));
+    for label in ["as", "as?", "to_s", "not_nil!"] {
+        boolean.completion(label);
+    }
+    assert!(!boolean.labels().contains(&"starts_with?"));
+    let text = query(&src.replace("HERE", "q.sta¦"));
+    let item = text.completion("starts_with?");
+    assert_eq!(item["detail"], "def starts_with?(prefix : String) : Bool");
+    assert_eq!(item["documentation"]["value"], "Tests the given prefix.");
+}
+
+#[test]
+fn literal_suggestions_replace_only_the_typed_word_in_expression_positions() {
+    for (prefix, word) in [("fal", "false"), ("tr", "true"), ("ni", "nil")] {
+        for template in ["answer = HERE", "test(HERE)", "if HERE\nend", "return HERE"] {
+            let answer = query(&template.replace("HERE", &format!("{prefix}¦")));
+            let item = answer.completion(word);
+            assert_eq!(item["kind"], 12);
+            let start = template.find("HERE").unwrap();
+            assert_eq!(
+                item["textEdit"],
+                json!({"newText":word,"range":{
+                    "start":{"line":0,"character":start}, "end":{"line":0,"character":start+prefix.len()}
+                }})
+            );
+        }
+    }
+    for code in ["X::fal¦", "# fal¦", "x = \"fal¦\"", "unknown.fal¦"] {
+        assert!(!query(code).labels().contains(&"false"));
+    }
+}
+
+#[test]
+fn inherited_and_included_members_respect_namespaces_visibility_and_cycles() {
+    let src = r#"module App
+  module Tools
+    include Tools
+    def render : String; end
+    private def hidden; end
+  end
+  class Parent
+    include Tools
+    def self.build; end
+    def inherited; end
+  end
+  class Child < Parent
+    def local; end
+  end
+end
+class Parent
+  def unrelated; end
+end
+"#;
+    let instance = query(&format!("{src}App::Child.new.¦"));
+    for label in ["render", "inherited", "local"] {
+        instance.completion(label);
+    }
+    for label in ["hidden", "unrelated", "build"] {
+        assert!(!instance.labels().contains(&label));
+    }
+    let class = query(&format!("{src}App::Child.¦"));
+    class.completion("build");
+    assert!(!class.labels().contains(&"render"));
+    resolves(
+        &format!(
+            "{}App::Child.new.ren¦der",
+            src.replace("def render", "def «render»")
+        ),
+        "def render : String",
+    );
+}
+
+#[test]
+fn incomplete_forwarding_cycles_unknown_callers_and_unrelated_types_stay_unknown() {
+    let src = "class One\n def one; end\nend\nclass Two\n def two; end\nend\ndef helper(value)\n value.¦\nend\n";
+    for callers in [
+        "def run(arg : One); helper(arg); end\ndef other(arg : Two); helper(arg); end",
+        "def run(arg : One); helper(arg); end\nhelper(unknown)",
+        "def relay(x); helper(x); end\n",
+        "def helper(value : Two); end\ndef run(arg : One); helper(arg); end",
+    ] {
+        let result = query(&format!("{src}{callers}"));
+        assert!(result.items.is_empty(), "{callers} {:?}", result.labels());
+    }
+    let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
+    assert!(query(&cycle).items.is_empty());
+}
