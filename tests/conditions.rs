@@ -93,7 +93,7 @@ fn only_truthy_paths_remove_nil() {
     }
     assert_eq!(
         query("hover", "(x = find) || ¦x")["contents"]["value"],
-        "x : User?"
+        "x : Nil"
     );
 }
 
@@ -175,7 +175,10 @@ fn fallback_values_preserve_agreeing_types_and_remove_only_the_left_nil() {
             format!("u : {ty}")
         );
     }
-    assert!(query("hover", "u = find || 1\n¦u").is_null());
+    assert_eq!(
+        query("hover", "u = find || 1\n¦u")["contents"]["value"],
+        "u : Int32 | User"
+    );
     assert_eq!(
         query("definition", "u = find || User.new\nu.re¦ady?")[0]["uri"],
         "file:///lib.cr"

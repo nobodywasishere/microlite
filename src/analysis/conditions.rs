@@ -1,4 +1,5 @@
-use super::{Analysis, Node, ancestors, is_scope};
+use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
+use crate::index::flow::Flow;
 
 pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
     let mut cursor = node.walk();
@@ -36,88 +37,272 @@ fn condition(outer: Node, byte: usize) -> Option<(Node, bool)> {
     }
 }
 
-// Visit guaranteed evaluations, latest first. In a true (x || y), x ran
-// but its value is unknown and y may have been skipped. In a true (x && y)
-// both ran and were truthy. Reverse those roles on a false branch.
-fn checks<'a>(outer: Node<'a>, byte: usize, mut visit: impl FnMut(Node<'a>, bool)) {
-    let Some((test, yes)) = condition(outer, byte) else {
-        return;
-    };
-    let mut pending = vec![(test, Some(yes))];
-    while let Some((n, truth)) = pending.pop() {
-        match n.kind() {
-            "expressions" if n.named_child_count() == 1 => {
-                pending.push((n.named_child(0).unwrap(), truth));
-            }
-            "not" => {
-                if let Some(inner) = n
-                    .named_children(&mut n.walk())
-                    .find(|c| c.kind() != "operator" && !c.is_extra())
-                {
-                    pending.push((inner, truth.map(|b| !b)));
-                }
-            }
-            "and" | "or" => {
-                if let Some((left, right)) = operands(n) {
-                    if truth == Some(n.kind() == "and") {
-                        pending.push((left, truth));
-                        pending.push((right, truth));
-                    } else {
-                        pending.push((left, None));
-                    }
-                }
-            }
-            "assign" | "identifier" => visit(n, truth == Some(true)),
-            _ => {}
-        }
-    }
-}
-
 impl<'a> Analysis<'a> {
+    // Visit guaranteed evaluations, latest first. A true && and a false ||
+    // both require evaluating the right side. Other paths may skip it.
     pub(super) fn condition_bindings(
         &self,
         outer: Node<'a>,
         byte: usize,
         visible: &mut Vec<Node<'a>>,
     ) {
-        checks(outer, byte, |test, _| {
-            if test.kind() == "assign"
-                && let Some(lhs) = test.child_by_field_name("lhs")
-                && lhs.kind() == "identifier"
-            {
-                visible.push(lhs);
+        let Some((test, yes)) = condition(outer, byte) else {
+            return;
+        };
+        let mut pending = vec![(test, Some(yes))];
+        while let Some((n, truth)) = pending.pop() {
+            match n.kind() {
+                "expressions" if n.named_child_count() == 1 => {
+                    pending.push((n.named_child(0).unwrap(), truth));
+                }
+                "not" => {
+                    if let Some(inner) = n
+                        .named_children(&mut n.walk())
+                        .find(|c| c.kind() != "operator" && !c.is_extra())
+                    {
+                        pending.push((inner, truth.map(|b| !b)));
+                    }
+                }
+                "and" | "or" => {
+                    if let Some((left, right)) = operands(n) {
+                        if truth == Some(n.kind() == "and") {
+                            pending.push((left, truth));
+                            pending.push((right, truth));
+                        } else {
+                            pending.push((left, None));
+                        }
+                    }
+                }
+                "call" => {
+                    if let Some(receiver) = n.child_by_field_name("receiver") {
+                        pending.push((receiver, None));
+                    }
+                }
+                "assign" => {
+                    if let Some(lhs) = n.child_by_field_name("lhs")
+                        && lhs.kind() == "identifier"
+                    {
+                        visible.push(lhs);
+                    }
+                }
+                _ => {}
             }
-        });
+        }
     }
 
-    // Captures have no declaration node in the template. A guard must
-    // still refer to the same name without an intervening local binding.
-    pub(super) fn guarded(&self, id: Option<Node<'a>>, use_site: Node<'a>) -> bool {
-        if id.is_some_and(|id| id.kind() != "identifier" || id == use_site) {
-            return false;
+    // Test the binding, not just the spelling. An ECR capture has no local
+    // declaration, so a later assignment or a block parameter shadows it.
+    pub(super) fn narrow(
+        &self,
+        id: Option<Node<'a>>,
+        use_site: Node<'a>,
+        ty: Receiver,
+    ) -> Option<Receiver> {
+        if ty.class
+            || id.is_some_and(|n| n == use_site || n.kind() != "identifier")
+            || !ty.name.contains(['|', '?']) && !ty.name.starts_with("Union(")
+        {
+            return Some(ty);
         }
-        for outer in ancestors(use_site) {
-            if is_scope(outer.kind()) && outer.kind() != "block" {
+        let members = unions::members(&ty.name);
+        if members.len() < 2 {
+            return Some(ty);
+        }
+        let mut values = members.into_iter().map(str::to_owned).collect();
+        let name = self.doc.source(use_site);
+        let same = |mut test: Node<'a>| {
+            while test.kind() == "expressions" && test.named_child_count() == 1 {
+                test = test.named_child(0).unwrap();
+            }
+            match test.kind() {
+                "assign" => id.is_some() && test.child_by_field_name("lhs") == id,
+                "identifier" => self.doc.source(test) == name && self.binding(test, name) == id,
+                _ => false,
+            }
+        };
+        let byte = use_site.start_byte();
+        for node in ancestors(use_site) {
+            if is_scope(node.kind()) && node.kind() != "block" {
                 break;
             }
-            let mut guarded = false;
-            checks(outer, use_site.start_byte(), |test, positive| {
-                if positive && !guarded {
-                    guarded = match test.kind() {
-                        "assign" => id.is_some() && test.child_by_field_name("lhs") == id,
-                        "identifier" => {
-                            self.doc.source(test) == self.doc.source(use_site)
-                                && self.binding(test, self.doc.source(test)) == id
-                        }
-                        _ => false,
-                    };
+            if let Some((test, yes)) = condition(node, byte) {
+                self.restrict(test, yes, &same, &mut values, 0);
+            }
+            if node.kind() == "case" && node.child_by_field_name("cond").is_some_and(same) {
+                self.case_guards(node, byte, &mut values);
+            }
+            // Prior siblings can establish a fact only if the other path exits.
+            if node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "expressions" | "then"))
+            {
+                let prior =
+                    std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling());
+                for stmt in prior.take(32) {
+                    if self.doc.source(stmt).contains(name)
+                        && let Some((test, yes)) = self.continuation(stmt)
+                    {
+                        self.restrict(test, yes, &same, &mut values, 0);
+                    }
                 }
-            });
-            if guarded {
-                return true;
             }
         }
-        false
+        Some(Receiver {
+            name: unions::join(values)?,
+            class: false,
+        })
+    }
+
+    fn continuation(&self, stmt: Node<'a>) -> Option<(Node<'a>, bool)> {
+        let exits = |branch| Flow::exits(self.doc, branch);
+        match stmt.kind() {
+            "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
+                let yes = stmt.child_by_field_name("then").is_some_and(exits);
+                let no = stmt.child_by_field_name("else").is_some_and(exits);
+                let unless = matches!(stmt.kind(), "unless" | "modifier_unless");
+                (yes != no).then_some((stmt.child_by_field_name("cond")?, no != unless))
+            }
+            "and" | "or" => {
+                let (left, right) = operands(stmt)?;
+                exits(right).then_some((left, stmt.kind() == "or"))
+            }
+            _ => None,
+        }
+    }
+
+    fn restrict(
+        &self,
+        test: Node<'a>,
+        yes: bool,
+        same: &impl Fn(Node<'a>) -> bool,
+        values: &mut Vec<String>,
+        depth: u8,
+    ) {
+        if depth >= 16 || values.is_empty() || test.has_error() {
+            return;
+        }
+        match test.kind() {
+            "not" | "expressions" => {
+                if let Some(inner) = test
+                    .named_children(&mut test.walk())
+                    .filter(|c| c.kind() != "operator" && !c.is_extra())
+                    .last()
+                {
+                    self.restrict(
+                        inner,
+                        yes != (test.kind() == "not"),
+                        same,
+                        values,
+                        depth + 1,
+                    );
+                }
+            }
+            "and" | "or" => {
+                let Some((left, right)) = operands(test) else {
+                    return;
+                };
+                // Both tests hold for a true && or a false ||. Otherwise
+                // either outcome suffices and we take their union.
+                let either = yes != (test.kind() == "and");
+                let alternatives = either.then(|| values.clone());
+                self.restrict(left, yes, same, values, depth + 1);
+                if let Some(mut other) = alternatives {
+                    self.restrict(right, yes, same, &mut other, depth + 1);
+                    for ty in other {
+                        if !values.contains(&ty) {
+                            values.push(ty)
+                        }
+                    }
+                } else {
+                    self.restrict(right, yes, same, values, depth + 1);
+                }
+            }
+            "identifier" | "assign" if same(test) => {
+                values.retain(|ty| matches!(ty.as_str(), "Bool" | "?") || (ty != "Nil") == yes);
+            }
+            "call" if test.child_by_field_name("receiver").is_some_and(same) => {
+                let Some(method) = test.child_by_field_name("method") else {
+                    return;
+                };
+                match self.doc.source(method) {
+                    "nil?" => self.restrict_type("Nil", yes, values),
+                    "is_a?" => {
+                        if let Some(arg) = test
+                            .child_by_field_name("arguments")
+                            .and_then(|a| a.named_child(0))
+                        {
+                            self.restrict_type(
+                                &self.resolve_type(arg, self.doc.source(arg)),
+                                yes,
+                                values,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn restrict_type(&self, wanted: &str, yes: bool, values: &mut Vec<String>) {
+        let targets = unions::members(wanted);
+        let mut unknown = false;
+        values.retain(|name| {
+            // A successful type test establishes a bound for an unknown arm,
+            // but its complement still admits unknown types.
+            if name == "?" {
+                unknown = true;
+                return !yes;
+            }
+            let matches = targets.contains(&name.as_str())
+                || self
+                    .lineage(&Receiver {
+                        name: name.clone(),
+                        class: false,
+                    })
+                    .iter()
+                    .any(|parent| targets.contains(&parent.as_str()));
+            matches == yes
+        });
+        if unknown && yes {
+            values.extend(targets.into_iter().map(str::to_owned));
+        }
+    }
+
+    fn case_guards(&self, node: Node<'a>, byte: usize, values: &mut Vec<String>) {
+        for arm in node
+            .named_children(&mut node.walk())
+            .filter(|n| matches!(n.kind(), "when" | "in"))
+        {
+            if arm.start_byte() > byte {
+                break;
+            }
+            let inside = arm.end_byte() >= byte;
+            if inside
+                && arm
+                    .child_by_field_name("body")
+                    .is_none_or(|body| body.start_byte() > byte)
+            {
+                break;
+            }
+            let types = arm
+                .children_by_field_name("cond", &mut arm.walk())
+                .map(|test| match test.kind() {
+                    "constant" | "generic_instance_type" => {
+                        Some(self.resolve_type(test, self.doc.source(test)))
+                    }
+                    "nil" => Some("Nil".into()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(wanted) = types.and_then(unions::join) {
+                self.restrict_type(&wanted, inside, values);
+            }
+            if inside {
+                break;
+            }
+        }
     }
 }
 
@@ -193,37 +378,29 @@ fn merge<'a>(into: &mut Writes<'a>, from: Writes<'a>) {
 }
 
 impl<'a> Analysis<'a> {
-    pub(super) fn joined_type(
-        &self,
-        root: Node<'a>,
-        id: Node<'a>,
-        depth: u8,
-    ) -> Option<super::Receiver> {
+    pub(super) fn joined_type(&self, root: Node<'a>, id: Node<'a>, depth: u8) -> Option<Receiver> {
         if depth >= 24 {
             return None;
         }
         let name = self.doc.source(id);
         let mut writes = vec![None];
         self.follow(root, name, &mut writes, &mut vec![], &mut 128)?;
-        let mut result = super::returns::Results::default();
+        let mut result = unions::Results::default();
         for write in writes {
             let ty = match write {
-                Some(binding) => self.hint_type(binding)?,
+                Some(binding) => self.hint_type(binding),
                 None => {
                     let Some(prev) = self.binding(root, name) else {
                         result.add("Nil", false)?;
                         continue;
                     };
                     match joined_at(prev, root) {
-                        Some(earlier) => self.joined_type(earlier, prev, depth + 1)?,
-                        None => self.hint_type(prev)?,
+                        Some(earlier) => self.joined_type(earlier, prev, depth + 1),
+                        None => self.hint_type(prev),
                     }
                 }
             };
-            if ty.class {
-                return None;
-            }
-            result.add(&ty.name, false)?;
+            result.add_type(ty)?;
         }
         result.finish()
     }

@@ -676,15 +676,10 @@ impl<'a> Analysis<'a> {
             }
             "identifier" | "instance_var" => {
                 let binding = self.binding(node, self.doc.source(node));
-                let narrow = |mut recv: Receiver| {
-                    if !recv.class && recv.name.ends_with('?') && self.guarded(binding, node) {
-                        recv.name.pop();
-                    }
-                    recv
-                };
+                let narrow = |recv| self.narrow(binding, node, recv);
                 let Some(id) = binding else {
                     if self.captured(node) {
-                        return value(self.capture_type(self.doc.source(node))?).map(narrow);
+                        return value(self.capture_type(self.doc.source(node))?).and_then(narrow);
                     }
                     if node.kind() == "identifier" {
                         if let Some(local) = self.injected(node) {
@@ -703,11 +698,11 @@ impl<'a> Analysis<'a> {
                     return value(self.resolve_in(&field.owner, ty));
                 };
                 if let Some(root) = conditions::joined_at(id, node) {
-                    return self.joined_type(root, id, depth).map(narrow);
+                    return self.joined_type(root, id, depth).and_then(narrow);
                 }
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def) {
-                    return value(self.resolve_type(node, ty)).map(narrow);
+                    return value(self.resolve_type(node, ty)).and_then(narrow);
                 }
                 if matches!(def.kind(), "param" | "block_body_param")
                     && def
@@ -715,16 +710,17 @@ impl<'a> Analysis<'a> {
                         .and_then(|n| n.parent())
                         .is_some_and(|n| n.kind() == "block")
                 {
-                    return value(self.block_parameter_type(def, depth + 1)?).map(narrow);
+                    return value(self.block_parameter_type(def, depth + 1)?).and_then(narrow);
                 }
                 if def.kind() == "param" {
                     let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
-                    return value(self.common_type(types)?).map(narrow);
+                    return value(self.common_type(types)?).and_then(narrow);
                 }
                 self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1))
-                    .map(narrow)
+                    .and_then(narrow)
             }
-            "or" => self.hint_type(node),
+            "or" | "and" | "conditional" | "if" | "unless" | "case" | "begin" | "modifier_if"
+            | "modifier_unless" => self.hint_type(node),
             // Reuse the same bounded element inference as the type label.
             // A mixed literal still has a base class for method completion.
             "array" | "hash" | "tuple" | "named_tuple" => self

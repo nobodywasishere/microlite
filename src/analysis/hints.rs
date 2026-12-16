@@ -220,7 +220,7 @@ impl<'a> Analysis<'a> {
                         return self.receiver(expr, depth);
                     }
                     let def = id.parent()?;
-                    let mut ty = match def.kind() {
+                    let ty = match def.kind() {
                         kind if parameter(kind) => infer(def)?,
                         "assign" => self.assignment_type(def, id, infer)?,
                         "rescue" if declared_type(self.doc, def).is_none() => {
@@ -228,10 +228,7 @@ impl<'a> Analysis<'a> {
                         }
                         _ => return self.receiver(expr, depth),
                     };
-                    if ty.name.ends_with('?') && self.guarded(Some(id), expr) {
-                        ty.name.pop();
-                    }
-                    return Some(ty);
+                    return self.narrow(Some(id), expr, ty);
                 }
                 self.receiver(expr, depth)
             }

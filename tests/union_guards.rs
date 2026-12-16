@@ -1,0 +1,198 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn query(method: &str, marked: &str) -> Value {
+    let mut server = Server::default();
+    let uri = "file:///main.cr";
+    let (before, after) = marked.split_once('¦').unwrap();
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri": uri, "version":1, "text":format!("{before}{after}")
+        }}}),
+    );
+    server.request(json!({"id":1, "method":format!("textDocument/{method}"), "params":{
+        "textDocument":{"uri":uri},
+        "position":{"line":before.matches('\n').count(),"character":before.rsplit('\n').next().unwrap().encode_utf16().count()},
+        "range":{"start":{"line":0,"character":0},"end":{"line":marked.lines().count(),"character":0}}
+    }})).unwrap()["result"].clone()
+}
+
+fn check(ty: &str, body: &str, expected: &str) {
+    let text = format!("def scan(& : Int32 ->); end\ndef test(x : {ty})\n  {body}\nend\n");
+    assert_eq!(
+        query("hover", &text)["contents"]["value"],
+        format!("x : {expected}"),
+        "{text}"
+    );
+}
+
+#[test]
+fn type_tests_narrow_both_branches_and_short_circuit_operands() {
+    for (body, ty) in [
+        ("if x.is_a?(String); ¦x; end", "String"),
+        ("if x.is_a?(String); nil; else; ¦x; end", "Int32?"),
+        ("if x.nil?; ¦x; end", "Nil"),
+        (
+            "if x.nil?; nil; elsif x.is_a?(Int32); nil; else; ¦x; end",
+            "String",
+        ),
+        ("¦x unless x.is_a?(String)", "Int32?"),
+        ("x.is_a?(String) && ¦x", "String"),
+        ("x.nil? || ¦x", "Int32 | String"),
+        ("x.is_a?(Number) ? ¦x : 0", "Int32"),
+        ("x.is_a?(String | Int32) ? 0 : ¦x", "Nil"),
+        ("if !x.nil? && !x.is_a?(String); ¦x; end", "Int32"),
+        ("if x.nil? || x.is_a?(Int32); ¦x; end", "Int32?"),
+        ("if x.nil? || other; ¦x; end", "Int32 | String | Nil"),
+    ] {
+        check("String | Int32 | Nil", body, ty);
+    }
+}
+
+#[test]
+fn false_is_a_possible_bool_on_either_side_of_a_truth_check() {
+    check("Bool | Nil | String", "if x; ¦x; end", "Bool | String");
+    check("Bool | Nil | String", "unless x; ¦x; end", "Bool?");
+    check("Bool?", "x || ¦x", "Bool?");
+    check("Bool?", "x && ¦x", "Bool");
+    check("Bool?", "if x.nil?; ¦x; end", "Nil");
+    check("Bool?", "unless x.nil?; ¦x; end", "Bool");
+}
+
+#[test]
+fn only_paths_past_guaranteed_exits_keep_the_guard() {
+    for body in [
+        "return if x.nil?; ¦x",
+        "return unless x; other; ¦x",
+        "raise \"missing\" unless x; ¦x",
+        "if x.nil?; return; end; ¦x",
+        "if x; other; else; return; end; ¦x",
+        "if x.nil?; if other; return; else; raise; end; end; ¦x",
+        "unless x; return; end; ¦x",
+        "x || return; ¦x",
+        "list.each { next unless x; ¦x }",
+    ] {
+        check("String?", body, "String");
+    }
+    check("Int32 | String", "return if x.is_a?(Int32); ¦x", "String");
+    check(
+        "Int32 | String",
+        "return unless x.is_a?(Int32); ¦x",
+        "Int32",
+    );
+    check("String?", "if x.nil?; return if other; end; ¦x", "String?");
+    check("String?", "if other; return unless x; end; ¦x", "String?");
+    check("String?", "list.each { next unless x }; ¦x", "String?");
+}
+
+#[test]
+fn type_cases_apply_prior_exclusions_and_preserve_type_arguments() {
+    for (body, expected) in [
+        ("case x; when String, Int32 then ¦x; end", "Int32 | String"),
+        ("case x; when nil then ¦x; end", "Nil"),
+        ("case x; when Array then ¦x; end", "Array(Int32)"),
+        (
+            "case x; when String then 1; when Array(Int32) then 2; else ¦x; end",
+            "Int32?",
+        ),
+        (
+            "case x; when Int32 then 1; when Number, String then ¦x; end",
+            "String",
+        ),
+        ("case x; when 1 then 2; when Int32 then ¦x; end", "Int32"),
+        (
+            "case x; in String then 1; in Array(Int32) then ¦x; in Int32, Nil then 2; end",
+            "Array(Int32)",
+        ),
+    ] {
+        check("Array(Int32) | String | Int32 | Nil", body, expected);
+    }
+}
+
+#[test]
+fn guards_follow_the_binding_and_respect_reassignment() {
+    check(
+        "Int32 | String",
+        "if x.is_a?(String); x = 1; ¦x; end",
+        "Int32",
+    );
+    check(
+        "Int32 | String",
+        "if x.is_a?(String); x; end; ¦x",
+        "Int32 | String",
+    );
+    check("String?", "return unless x; x = nil; ¦x", "Nil");
+    check("String?", "if y; ¦x; end", "String?");
+    check("String?", "if x.empty?; ¦x; end", "String?");
+    check("String?", "if x; scan { |x| ¦x }; end", "Int32");
+    let assignment = "def get(a : String | Int32)\n if (x = a).is_a?(String)\n  ¦x\n end\nend\n";
+    assert_eq!(
+        query("hover", assignment)["contents"]["value"],
+        "x : String"
+    );
+}
+
+#[test]
+fn type_checks_use_declared_parents_and_do_not_erase_generic_arguments() {
+    let source = "module App; class Pet; end; class Cat < Pet; end; class Tree; end\ndef test(x : Tree | Cat)\n if x.is_a?(Pet)\n  ¦x\n end\nend\nend\n";
+    assert_eq!(query("hover", source)["contents"]["value"], "x : App::Cat");
+    check(
+        "Array(String) | Array(Int32)",
+        "if x.is_a?(Array(String)); ¦x; end",
+        "Array(String)",
+    );
+    check(
+        "Array(String) | Array(Int32)",
+        "if x.is_a?(Array(String)); return; end; ¦x",
+        "Array(Int32)",
+    );
+}
+
+#[test]
+fn joined_local_narrowing_drives_navigation_and_type_hints() {
+    let text = "class A; def alpha : Int32; 1; end; end\nclass B; end\ndef test(flag : Bool)\n x = flag ? A.new : B.new\n if x.is_a?(A)\n  result = x.al¦pha\n end\nend\n";
+    assert_eq!(query("definition", text)[0]["range"]["start"]["line"], 0);
+    let hints = query("inlayHint", text);
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["position"]["line"] == 5 && h["label"] == ": Int32"),
+        "{hints}"
+    );
+}
+
+#[test]
+fn unresolved_writes_keep_known_alternatives_and_type_tests_bound_unknowns() {
+    for (assign, body, ty) in [
+        ("x = unknown if flag", "¦x", "Nil | ?"),
+        ("x = 1; x = unknown if flag", "¦x", "Int32 | ?"),
+        ("x = unknown; x = 1 if flag", "¦x", "Int32 | ?"),
+        ("if flag; x = unknown; else; x = 1; end", "¦x", "Int32 | ?"),
+        ("x = 1; x = unknown if flag", "if x; ¦x; end", "Int32 | ?"),
+        (
+            "x = 1; x = unknown if flag",
+            "unless x.nil?; ¦x; end",
+            "Int32 | ?",
+        ),
+        ("x = 1; x = unknown if flag", "if x.nil?; ¦x; end", "Nil"),
+        (
+            "x = 1; x = unknown if flag",
+            "if x.is_a?(String); ¦x; end",
+            "String",
+        ),
+        (
+            "x = 1; x = unknown if flag",
+            "unless x.is_a?(String); ¦x; end",
+            "Int32 | ?",
+        ),
+    ] {
+        let text = format!("def test(flag : Bool)\n  {assign}\n  {body}\nend\n");
+        assert_eq!(
+            query("hover", &text)["contents"]["value"],
+            format!("x : {ty}"),
+            "{text}"
+        );
+    }
+}
