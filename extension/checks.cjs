@@ -28,11 +28,11 @@ async function exists(file) {
   }
 }
 
-async function target(root, saved, settings) {
-  if (settings.entrypoint) {
-    const file = path.resolve(root, settings.entrypoint.replaceAll("\\", "/"));
+async function target(root, saved, entrypoint) {
+  if (entrypoint) {
+    const file = path.resolve(root, entrypoint.replaceAll("\\", "/"));
     if (!inside(root, file) || !await exists(file)) {
-      throw new Error("Cannot find a Crystal entrypoint inside this folder at " + settings.entrypoint);
+      throw new Error("Cannot find a Crystal entrypoint inside this folder at " + entrypoint);
     }
     return file;
   }
@@ -126,7 +126,8 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
     let report;
     try {
       const settings = await settingsFor(root);
-      const entry = await target(cwd, saved, settings);
+      const selected = settings.entrypoints?.find(e => e.name === settings.activeEntrypoint);
+      const entry = await target(cwd, saved, selected?.path);
       if (signal.aborted) return;
       if (!entry) return state.diagnostics.clear();
       anchor = entry;
@@ -138,7 +139,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
         return;
       }
       const args = ["build", "--no-codegen", "--no-debug", "--no-color", "--error-trace", "--format", "json"];
-      for (const flag of settings.flags || []) {
+      for (const flag of selected?.flags || []) {
         if (!targetFlags.has(flag)) args.push("-D", flag);
       }
       args.push(entry);
@@ -151,7 +152,9 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
       }
       if (signal.aborted || !enabled(root)) return;
       let result;
-      if (client && workspace.workspaceFolders?.some(f => f.uri.toString() === root.toString())) {
+      // A configured language level can differ from the installed compiler.
+      // Keep its diagnostics, but never merge its expansions into that index.
+      if (!selected?.crystalVersion && client && workspace.workspaceFolders?.some(f => f.uri.toString() === root.toString())) {
         // Wait for the disk index before taking a ticket. A later file event
         // invalidates this build even when it came from outside the editor.
         const rootUri = root.toString();

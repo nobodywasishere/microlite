@@ -110,6 +110,7 @@ async function activate(t, {
     workspace: ws,
     StatusBarAlignment: { Left: 1 },
     window: {
+      showErrorMessage(message) { host.errors.push(message); },
       createStatusBarItem(id, alignment) {
         assert.equal(id, "uvite.indexing");
         assert.equal(alignment, vscode.StatusBarAlignment.Left);
@@ -193,7 +194,7 @@ async function activate(t, {
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, probes, reads, directories, executions, delay: false, stopped: false, refreshes: 0,
+    files, events, providers, sent, replies, probes, reads, directories, executions, errors: [], delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -647,11 +648,11 @@ test("a slow scan pauses between batches and does not invalidate interactive que
 
 test("only .uvite.json in each workspace root supplies entrypoint and build flags", async t => {
   const otherRoot = "memfs://editor/alternate";
-  const config = { entrypoint: "boot/custom.cr", flags: ["editor"] };
+  const config = { entrypoints: [{ path: "boot/custom.cr", flags: ["editor"] }] };
   const files = new Map([
     [workspaceUri + "/.uvite.json", JSON.stringify({ ...config, ignored: true })],
-    [workspaceUri + "/uvite.json", '{"entrypoint":"wrong.cr"}'],
-    [otherRoot + "/.uvite.json", '{"entrypoint":"other.cr","flags":[1],"stdlibPath":false}']
+    [workspaceUri + "/uvite.json", '{"entrypoints":[{"path":"wrong.cr"}]}'],
+    [otherRoot + "/.uvite.json", '{"entrypoints":[{"name":"other","path":"other.cr","crystalVersion":"1.16.0-dev.1+abc"}]}']
   ]);
   const main = doc(sourceUri, "def greet(user : User)\n  user.ready?\nend\n");
   const entry = doc(workspaceUri + "/boot/custom.cr",
@@ -660,8 +661,14 @@ test("only .uvite.json in each workspace root supplies entrypoint and build flag
     folders: [workspaceUri, otherRoot], files, documents: [main, entry, doc(userUri, user)]
   });
   assert.deepEqual(host.sent[0].params.workspaceFolders, [
-    { name: "files0", uri: workspaceUri, uvite: config },
-    { name: "files1", uri: otherRoot, uvite: { entrypoint: "other.cr" } }
+    { name: "files0", uri: workspaceUri, uvite: {
+      entrypoints: [{ name: "boot/custom.cr", path: "boot/custom.cr", flags: ["editor"] }],
+      activeEntrypoint: "boot/custom.cr"
+    } },
+    { name: "files1", uri: otherRoot, uvite: {
+      entrypoints: [{ name: "other", path: "other.cr", crystalVersion: "1.16.0-dev.1+abc" }],
+      activeEntrypoint: "other"
+    } }
   ]);
   assert.ok(!host.reads.includes(workspaceUri + "/uvite.json"));
   const [definition] = await host.providers.get("definition")(main, pos(1, 9), {});
@@ -1104,10 +1111,13 @@ test("formatting preserves CRLF, respects cancellation and ignores stale or fail
   }
 });
 
-test("save checks share navigation's project reader and compiler discovery, with fresh settings on save", async t => {
+test("save checks share navigation's active entrypoint, flags and compiler discovery", async t => {
   const root = Uri.file(resolve("/ws")), bin = resolve("/opt/bin");
   const config = root + "/.uvite.json";
-  const uvite = { entrypoint: "my target.cr", flags: ["unix", "darwin", "one", "id=two"] };
+  const uvite = { entrypoints: [
+    { name: "app", path: "app.cr" },
+    { name: "cli", path: "my target.cr", flags: ["unix", "darwin", "one", "id=two"], crystalVersion: "1.16.0" }
+  ], activeEntrypoint: "cli" };
   const files = new Map([[config, JSON.stringify(uvite)]]);
   const checked = await activate(t, {
     folders: [root.href], trusted: true, browser: false, env: { PATH: bin }, files
@@ -1115,17 +1125,36 @@ test("save checks share navigation's project reader and compiler discovery, with
   assert.deepEqual(await checked.checks.settingsFor(root), uvite);
   const command = await checked.checks.compiler();
   assert.equal(command.file, resolve(bin, process.platform === "win32" ? "crystal.exe" : "crystal"));
-  files.set(config, JSON.stringify({ entrypoint: "two.cr", flags: ["other"] }));
-  assert.deepEqual(await checked.checks.settingsFor(root), { entrypoint: "two.cr", flags: ["other"] });
-  for (const invalid of ["{", '{"entrypoint":"/tmp/outside.cr"}', '{"flags":"-D one"}']) {
-    files.set(config, invalid);
-    await assert.rejects(checked.checks.settingsFor(root));
-  }
-  files.delete(config);
-  assert.deepEqual(await checked.checks.settingsFor(root), {});
   for (const overrides of [{ trusted: false }, { browser: true }, { remoteName: "ssh-remote" }]) {
     const host = await activate(t, { folders: [root.href], trusted: true, browser: false, ...overrides });
     assert.equal(host.checks, undefined);
+  }
+});
+
+test("invalid configuration disables discovery and builds and reports the offending setting", async t => {
+  const cases = [
+    ["{", /JSON|property name/],
+    ...[{ entrypoint: "old.cr" }, { flags: [] }, { crystalVersion: "1.16.0", entrypoints: [{ path: "app.cr" }] }]
+      .map(value => [JSON.stringify(value), /Move .*entrypoints/]),
+    ...[{ entrypoints: [] }, { entrypoints: {} }, { activeEntrypoint: "missing" }]
+      .map(value => [JSON.stringify(value), /entrypoints/]),
+    [JSON.stringify({ entrypoints: [{ path: "cli.cr" }], activeEntrypoint: "missing" }), /activeEntrypoint/],
+    [JSON.stringify({ entrypoints: [{ path: "main.cr" }, { name: "main.cr", path: "other.cr" }] }), /unique/],
+    ...["", " ", "/tmp/main.cr", "D:\\main.cr", "\\main.cr", "src/../outside.cr", "..\\main.cr", null]
+      .map(path => [JSON.stringify({ entrypoints: [{ path }] }), /path/]),
+    ...["", "  ", 9, null].map(name => [JSON.stringify({ entrypoints: [{ name, path: "app.cr" }] }), /name/]),
+    ...["flag", [1], [""], [" "], null].map(flags => [JSON.stringify({ entrypoints: [{ path: "a.cr", flags }] }), /flags/]),
+    ...["1.2", "1.2.03", "v1.2.3", "1.2.3 ", "1.2.3-01", "1.2.3+build.", "1.2.3-a_b", "2147483648.0.0", null]
+      .map(crystalVersion => [JSON.stringify({ entrypoints: [{ path: "a.cr", crystalVersion }] }), /crystalVersion/])
+  ];
+  const folders = cases.map((_, i) => Uri.file(resolve("/test" + i)).href);
+  const files = new Map(folders.map((folder, i) => [folder + "/.uvite.json", cases[i][0]]));
+  const host = await activate(t, { folders, files, browser: false, trusted: true });
+  assert.equal(host.errors.length, cases.length);
+  for (const [i, folder] of folders.entries()) {
+    const error = host.errors.find(message => message.includes(folder + "/.uvite.json"));
+    assert.match(error, cases[i][1]);
+    await assert.rejects(host.checks.settingsFor(uri(folder)), cases[i][1]);
   }
 });
 

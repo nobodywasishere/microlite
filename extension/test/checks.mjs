@@ -83,7 +83,8 @@ test("compiler target flags stay out of builds, including when saving a required
   await h.write(h.a, "sdk/prelude.cr", "");
   const flags = ["unix", "darwin", "linux", "win32", "windows", "msvc", "bits64", "x86_64", "aarch64",
     "preview", "name=with spaces & dots", "unix_socket", "darwin_preview"];
-  h.settings[h.a] = { entrypoint: "apps\\my app.cr", flags, stdlibPath: "sdk" };
+  h.settings[h.a] = { entrypoints: [{ name: "app", path: "apps\\my app.cr", flags }],
+    activeEntrypoint: "app", stdlibPath: "sdk" };
   h.save(other);
   const call = await h.next(view);
   assert.equal(h.calls.length, 1);
@@ -161,7 +162,7 @@ test("a bad target never builds an unrelated file; specs and ordinary files use 
   const saved = await h.write(h.a, "src/leaf.cr", "");
   await h.write(h.a, "main.cr", "");
   const entry = await h.write(h.a, "src/entrypoint.cr", "");
-  h.settings[h.a] = { entrypoint: "../outside.cr" };
+  h.settings[h.a] = { entrypoints: [{ name: "bad", path: "../outside.cr" }], activeEntrypoint: "bad" };
   h.save(saved);
   await until(() => h.errors.size);
   assert.ok(h.errors.has(path.join(h.a, ".uvite.json")));
@@ -230,7 +231,7 @@ test("a trusted compiler check imports only its own valid macro records even if 
   const h = await host(t, client);
   const app = await h.write(h.a, "src/main.cr", "make_methods :hello\n");
   const other = await h.write(h.b, "other.cr", "");
-  h.settings[h.a] = { flags: ["unix", "custom"] };
+  h.settings[h.a] = { entrypoints: [{ name: "app", path: "src/main.cr", flags: ["unix", "custom"] }], activeEntrypoint: "app" };
   const check = await h.next(app);
   assert.deepEqual(check.args.slice(-4), ["-D", "custom", "--stdin-filename", app]);
   assert.ok(check.command.input.startsWith("make_methods :hello\n\n"));
@@ -248,6 +249,26 @@ test("a trusted compiler check imports only its own valid macro records even if 
   h.enabled = false;
   h.configure();
   assert.equal(client.messages.at(-1).method, "uvite/beginExpansions");
+});
+
+test("a pinned target checks the selected entry with its flags and skips compiler reflection", async t => {
+  const client = snapshotClient();
+  client.request = () => { assert.fail("pinned entry took an expansion ticket"); };
+  const h = await host(t, client);
+  const app = await h.write(h.a, "src/main.cr", "1");
+  const cli = await h.write(h.a, "src/cli.cr", "2");
+  h.settings[h.a] = { entrypoints: [
+    { name: "app", path: "src/main.cr", flags: ["web"] },
+    { name: "cli", path: "src/cli.cr", flags: ["unix", "preview"], crystalVersion: "1.16.0" }
+  ], activeEntrypoint: "cli" };
+  const check = await h.next(app);
+  assert.deepEqual(check.args.slice(7), ["-D", "preview", cli]);
+  assert.equal(check.command.input, undefined);
+  check.resolve(failure(frame(cli, "real error")));
+  await until(() => h.errors.has(cli));
+  assert.equal(h.errors.get(cli)[0].message, "real error");
+  assert.deepEqual(client.messages, []);
+  assert.equal(h.log, undefined);
 });
 
 test("a syntax error inside the appended hook falls back to the unmodified entrypoint", async t => {

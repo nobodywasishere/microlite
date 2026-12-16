@@ -5,24 +5,68 @@ const decoder = new TextDecoder();
 const read = async uri => decoder.decode(await workspace.fs.readFile(uri));
 const absolute = path => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
 
-// Navigation and builds share one settings reader. A malformed target can
-// still allow editing, but must not silently build a different program.
+// Crystal's SemanticVersion stores the three numeric components as Int32.
+function validVersion(text) {
+  if (typeof text !== "string") return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(text);
+  return !!match &&
+    match.slice(1, 4).every(n => !/^0\d/.test(n) && Number(n) <= 2147483647) &&
+    !match[4]?.split(".").some(n => /^0\d+$/.test(n));
+}
+
+const nonempty = value => typeof value === "string" && value.trim() && !value.includes("\0");
+
+function settingsForProject(config) {
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Expected a JSON object.");
+  if (["entrypoint", "flags", "crystalVersion"].some(key => key in config)) {
+    throw new Error("Move entrypoint, flags and crystalVersion into the entrypoints array. Use path for each entrypoint.");
+  }
+  const settings = {};
+  if (config.stdlibPath !== undefined) {
+    if (!nonempty(config.stdlibPath)) throw new Error("Expected a standard library path.");
+    settings.stdlibPath = config.stdlibPath;
+  }
+  if (config.entrypoints === undefined && config.activeEntrypoint === undefined) return settings;
+  if (!Array.isArray(config.entrypoints) || !config.entrypoints.length) {
+    throw new Error("Expected a non-empty entrypoints array.");
+  }
+  const names = new Set();
+  settings.entrypoints = config.entrypoints.map((item, i) => {
+    const { path, name = path, flags, crystalVersion } = item || {};
+    const label = "entrypoints[" + i + "]";
+    if (!nonempty(path) || /^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes("..")) {
+      throw new Error(label + ".path must be a relative file path inside the workspace.");
+    }
+    if (!nonempty(name) || names.has(name)) throw new Error(label + ".name must be non-empty and unique.");
+    names.add(name);
+    const entry = { name, path };
+    if (flags !== undefined) {
+      if (!Array.isArray(flags) || !flags.every(nonempty)) throw new Error(label + ".flags must be an array of flag names.");
+      entry.flags = flags;
+    }
+    if (crystalVersion !== undefined) {
+      if (!validVersion(crystalVersion)) throw new Error(label + ".crystalVersion must be a semantic version such as 1.16.0.");
+      entry.crystalVersion = crystalVersion;
+    }
+    return entry;
+  });
+  const { activeEntrypoint = settings.entrypoints[0].name } = config;
+  if (!names.has(activeEntrypoint)) throw new Error("activeEntrypoint must name an entry in entrypoints.");
+  settings.activeEntrypoint = activeEntrypoint;
+  return settings;
+}
+
+// A malformed target can still allow editing, but must never silently build a different program.
 async function projectSettings(root, strict = false) {
   const file = Uri.joinPath(root, ".uvite.json");
   try {
-    const { entrypoint, flags, stdlibPath, crystalVersion } = JSON.parse(await read(file));
-    const settings = {};
-    if (typeof entrypoint === "string" && !absolute(entrypoint)) settings.entrypoint = entrypoint;
-    else if (strict && entrypoint !== undefined) throw new Error("Expected a workspace-relative entrypoint.");
-    if (Array.isArray(flags) && flags.every(f => typeof f === "string")) settings.flags = flags;
-    else if (strict && flags !== undefined) throw new Error("Expected an array of Crystal flag names.");
-    if (typeof stdlibPath === "string") settings.stdlibPath = stdlibPath;
-    if (typeof crystalVersion === "string") settings.crystalVersion = crystalVersion;
-    return settings;
+    return settingsForProject(JSON.parse(await read(file)));
   } catch (error) {
     if (error.code === "FileNotFound") return;
     if (strict) throw error;
-    console.warn("Uvite:", file.toString(), error);
+    vscode.window.showErrorMessage("Uvite could not load " + file.toString() + ". " + error.message);
+    // Tell the worker the target is invalid so automatic discovery stays off.
+    return { entrypoints: [] };
   }
 }
 
