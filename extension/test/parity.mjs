@@ -314,3 +314,42 @@ test("Path.each_parent chooses the non-block String overload and Tuple's Enumera
     assert.equal(lines.get(location.uri)[location.range.start.line].trim(), signature);
   }
 });
+
+test("macro block bindings follow unsaved library edits and undo in native and WASM", { skip: !process.env.UVITE }, async () => {
+  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const main = "file:///macro-client.cr", lib = "file:///builder.cr";
+  const source = [
+    "module Builder", "  class Row", "    def render : String; end", "  end",
+    "  macro wrap", "    %fn = ->(row : Builder::Row) do", "      {{ yield }}", "    end", "  end",
+    "  macro view(&block)", "    Builder.wrap do", "      {{ block.body }}", "    end", "  end",
+    "end", "alias UI = Builder", ""
+  ].join("\n");
+  const caller = 'require "./builder"\nUI.view do\n  row.render\nend\n';
+  const messages = [{ id: 0, method: "initialize", params: isolated }];
+  for (const [uri, text] of [[lib, source], [main, caller]]) {
+    messages.push({ method: "textDocument/didOpen", params: { textDocument: { uri, version: 1, text } } });
+  }
+  for (const version of [1, 2, 3]) {
+    if (version > 1) {
+      const text = version === 2 ? source.replace("row :", "other :") : source;
+      messages.push({ method: "textDocument/didChange", params: {
+        textDocument: { uri: lib, version }, contentChanges: [{ text }]
+      } });
+    }
+    for (const [method, character] of [["definition", 7], ["hover", 3], ["completion", 6]]) {
+      messages.push({ id: messages.length, method: "textDocument/" + method, params: {
+        textDocument: { uri: main }, position: { line: 2, character }
+      } });
+    }
+  }
+  const frames = messages.map(m => ({ jsonrpc: "2.0", ...m }));
+  const replies = frames.map(m => run(m)).filter(Boolean);
+  assert.deepEqual(replies, native(frames));
+  const results = replies.slice(1).map(r => r.result);
+  assert.equal(results[0][0].uri, lib);
+  assert.equal(results[0][0].range.start.line, 2);
+  assert.equal(results[1].contents.value, "row : Builder::Row");
+  assert.equal(results[2][0].label, "render");
+  assert.deepEqual(results.slice(3, 6), [[], null, []]);
+  assert.deepEqual(results.slice(6), results.slice(0, 3));
+});
