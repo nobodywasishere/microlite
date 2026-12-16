@@ -1,4 +1,4 @@
-use super::{Analysis, Node, Receiver, returns::Results, unions};
+use super::{Analysis, Declaration, Node, Receiver, Summary, returns::Results, unions};
 use crate::analysis::unions::UNKNOWN;
 use crate::{
     document::Document,
@@ -137,6 +137,93 @@ impl<'a> Analysis<'a> {
             .finish()
             .filter(|ty| ty.name != "Nil" || default.is_none())
             .or_else(inherited)
+            .or_else(|| {
+                if ctor || owner.class || owner.name.is_empty() || default.is_some() {
+                    return None;
+                }
+                self.cross_file_parameter(param, &owner, method_name)
+            })
+    }
+
+    // A declaration in an imported file may be called through a base-typed
+    // receiver. Only use a site if its shape selects one public method both
+    // there and on this receiver. Never dispatch a concrete Base.new to a child.
+    fn cross_file_parameter(
+        &self,
+        param: Node,
+        owner: &Receiver,
+        method: Node,
+    ) -> Option<Receiver> {
+        let name = self.doc.source(method);
+        let sites: Vec<_> = self
+            .files
+            .iter()
+            .filter(|(uri, _)| *uri != self.uri)
+            .filter_map(|(_, idx)| Some((idx, idx.call_sites.get(name)?)))
+            .flat_map(|(idx, sites)| {
+                sites
+                    .iter()
+                    .map(move |site| (&idx.declarations[site.caller], site))
+            })
+            .take(65)
+            .collect();
+        if sites.is_empty() || sites.len() > 64 {
+            return None;
+        }
+        let params = param.parent()?;
+        let slot = params
+            .named_children(&mut params.walk())
+            .filter(|p| p.kind() == "param")
+            .position(|p| p == param)?;
+        let methods = self.lookup(owner, name, true);
+        let selection = self.doc.span(method);
+        let lineage = std::cell::OnceCell::new();
+        let mut types = Results::default();
+        // Other callers, including unknown runtime subtypes, can always exist.
+        types.add(UNKNOWN, false)?;
+        let mut budget = 64_usize;
+        for (caller, site) in sites {
+            let Some(argument) = site.args.get(slot) else {
+                continue;
+            };
+            let Some((uri, local)) = positional_target(&methods, site.args.len()) else {
+                continue;
+            };
+            if uri != self.uri || local.owner != owner.name || local.selection != selection {
+                continue;
+            }
+            let context = Receiver {
+                name: caller.owner.clone(),
+                class: caller.class_method,
+            };
+            let resolve = |summary| self.summary_result(&context, caller, summary, None, &mut 8);
+            let Some(receiver) = resolve(&site.receiver) else {
+                continue;
+            };
+            let arms = receiver.alternatives().unwrap_or_else(|| vec![receiver]);
+            budget = budget.checked_sub(arms.len())?;
+            if arms.iter().any(|arm| {
+                if arm == owner {
+                    return true;
+                }
+                if arm.class {
+                    return false;
+                }
+                let candidates = self.lookup(arm, name, true);
+                let Some((_, resolved)) = positional_target(&candidates, site.args.len()) else {
+                    return false;
+                };
+                std::ptr::eq(local, resolved)
+                    || (!matches!(site.receiver, Summary::ClassCall { .. })
+                        && lineage
+                            .get_or_init(|| self.lineage(owner))
+                            .contains(&arm.name)
+                        && self.overrides(owner, local, resolved))
+            }) {
+                types.add_type(resolve(argument))?;
+            }
+        }
+        types.finish()
     }
 
     // An ancestor's positional restriction is evidence for one path into
@@ -225,4 +312,29 @@ impl<'a> Analysis<'a> {
         // Keep a missing argument type as an open alternative.
         types.add_type(self.hint_type(value))
     }
+}
+
+// Detached calls carry positional arguments only. A splat or a competing
+// restricted overload can change dispatch, so leave those cases to live calls.
+fn positional_target<'a>(
+    methods: &[(&'a str, &'a Declaration)],
+    count: usize,
+) -> Option<(&'a str, &'a Declaration)> {
+    let mut viable = methods.iter().copied().filter(|(_, d)| {
+        !d.accepts_block()
+            && (d
+                .parameters
+                .iter()
+                .any(|p| p.kind != ParameterKind::Positional)
+                || (d.parameters.len() >= count
+                    && d.parameters[count..].iter().all(|p| !p.required)))
+    });
+    let selected = viable.next()?;
+    let method = selected.1;
+    (viable.next().is_none()
+        && method.kind == 6
+        && method.parameters.iter().all(|p| {
+            p.kind == ParameterKind::Positional && p.ty.as_deref().is_none_or(|ty| ty == UNKNOWN)
+        }))
+    .then_some(selected)
 }

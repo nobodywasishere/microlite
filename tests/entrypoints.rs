@@ -360,3 +360,46 @@ Api.new"#
         assert_eq!(at(&mut s, "definition", 5, 1), json!([]), "{expr}");
     }
 }
+
+#[test]
+fn parameter_evidence_tracks_the_active_callers_and_unsaved_edits() {
+    let mut s = start(json!({"entrypoints":[
+        {"name":"one","path":"one.cr"}, {"name":"two","path":"two.cr"}
+    ]}));
+    let caller = |value: &str| {
+        format!(
+            "require \"./view\"\nclass Driver\n def send\n View.new.display({value})\n end\nend"
+        )
+    };
+    file(&mut s, "one", &caller("1"));
+    file(&mut s, "two", &caller("false"));
+    let view = "class View\n def display(value)\n  value\n end\nend";
+    file(&mut s, "view", view);
+    open(&mut s, view);
+    let hover = |s: &mut Server| at(s, "hover", 2, 4)["contents"]["value"].clone();
+    assert_eq!(hover(&mut s), "value : ~Int32");
+    select(&mut s, "two");
+    assert_eq!(hover(&mut s), "value : ~Bool");
+    let uri = "file:///app/two.cr";
+    rpc(
+        &mut s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":caller("false")}}),
+    );
+    rpc(
+        &mut s,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":caller("\"changed\"")}]}),
+    );
+    assert_eq!(hover(&mut s), "value : ~String");
+    select(&mut s, "one");
+    assert_eq!(hover(&mut s), "value : ~Int32");
+    select(&mut s, "two");
+    assert_eq!(hover(&mut s), "value : ~String");
+    rpc(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    assert_eq!(hover(&mut s), "value : ~Bool");
+}

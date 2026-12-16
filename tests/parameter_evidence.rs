@@ -128,3 +128,78 @@ end"#;
         assert!(lookup(BASE, &code, "hover").is_null(), "{code}");
     }
 }
+
+#[test]
+fn calls_through_a_base_field_reach_overrides_and_keep_open_world_evidence() {
+    let lib = r#"module Draw
+  class Canvas
+    def pixels : Int32; 1; end
+  end
+  class Painter
+    def paint(values); end
+  end
+  class Sibling < Painter; end
+  class Driver
+    @sink : Painter
+    getter canvases : Array(Canvas)
+    def run(other : Sibling)
+      other.paint(false)
+      Painter.new.paint(0)
+    ensure
+      @sink.paint(@canvases)
+    end
+  end
+end
+class Array(T)
+  def each(& : T ->); end
+end"#;
+    let method = r#"class Preview < Draw::Painter
+  def paint(canvases)
+    canvases.each do |canvas|
+      canvas.pix¦els
+    end
+  end
+end"#;
+    let target = lookup(lib, method, "definition");
+    assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+    assert_eq!(target[0]["range"]["start"], json!({"line":2,"character":8}));
+    let body = method.replace("canvas.pix¦els", "can¦vases");
+    let hint = lookup(lib, &body, "hover");
+    assert_eq!(
+        hint["contents"]["value"], "canvases : ~Array(Draw::Canvas)",
+        "{hint}"
+    );
+    let unrelated = body.replace(" < Draw::Painter", "");
+    assert!(lookup(lib, &unrelated, "hover").is_null());
+    let missing = lib.replace("def paint(values); end", "");
+    assert!(lookup(&missing, &body, "hover").is_null());
+}
+
+#[test]
+fn direct_calls_join_values_only_for_unique_public_positional_targets() {
+    let lib = r#"class Job
+  def self.run(reporter : Output, value : Bool)
+    reporter.show(value)
+    Output.new.show(1)
+    Output.new.show(unknown)
+    Output.new.show("ignored", 2)
+  end
+end"#;
+    let method = "class Output\n  def show(item); it¦em; end\n  def show(item, mode); end\nend";
+    let hint = lookup(lib, method, "hover");
+    assert_eq!(
+        hint["contents"]["value"], "item : ~(Bool | Int32)",
+        "{hint}"
+    );
+    for overload in ["item : Bool", "item, mode = nil", "*args"] {
+        let ambiguous = method.replace("item, mode", overload);
+        assert!(lookup(lib, &ambiguous, "hover").is_null(), "{ambiguous}");
+    }
+    let private = method.replace("def show(item);", "private def show(item);");
+    assert!(lookup(lib, &private, "hover").is_null());
+    let many = format!(
+        "class Job\n def run\n{}end\nend",
+        "Output.new.show(true)\n".repeat(65)
+    );
+    assert!(lookup(&many, method, "hover").is_null());
+}
