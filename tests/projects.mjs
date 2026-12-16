@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createEngine } from "../extension/engine.js";
 
 const bytes = readFileSync(new URL("../extension/uvite.wasm", import.meta.url));
@@ -104,3 +104,53 @@ for (const [root, entry, anchor, target, signature] of [
     assert.deepEqual(ask("hover"), hover);
   });
 }
+
+test("Ameba properties follow edits to Crystal syntax in WASM alone", async t => {
+  const run = await createEngine(bytes);
+  const app = pathToFileURL(ameba).href;
+  const sdk = new URL("../extension/stdlib/", import.meta.url);
+  run({ id: 1, method: "initialize", params: {
+    workspaceFolders: [{ uri: app, uvite: { entrypoint: "src/ameba.cr" } }]
+  } });
+  for (const url of sources(fileURLToPath(sdk))) {
+    run({ method: "uvite/stdlib", params: {
+      rootUri: sdk.href, uri: url.href, text: readFileSync(url, "utf8")
+    } });
+  }
+  for (const url of sources(join(ameba, "src"))) {
+    run({ method: "uvite/file", params: { uri: url.href, text: readFileSync(url, "utf8") } });
+  }
+  const file = pathToFileURL(join(ameba, "src/ameba/rule/naming/binary_operator_parameter_name.cr"));
+  const uri = file.href;
+  const source = readFileSync(file, "utf8");
+  // A single properties block includes a continued string, %w literals
+  // and implicit defaults. Search the unsaved use as well as the declaration.
+  function check(text, name) {
+    const lines = text.split(/\r?\n/);
+    const line = lines.findIndex(l => l.includes("name.in?(" + name + ")"));
+    assert.ok(line >= 0, name);
+    const position = { line, character: lines[line].indexOf(name) + 2 };
+    const start = performance.now();
+    const answer = run({ id: 2, method: "textDocument/definition", params: {
+      textDocument: { uri }, position
+    } });
+    t.diagnostic(name + " in " + (performance.now() - start).toFixed(1) + " ms");
+    assert.ifError(answer.error);
+    assert.equal(answer.result.length, 1, JSON.stringify(answer.result));
+    assert.equal(answer.result[0].uri, uri);
+    assert.equal(selected(lines, answer.result[0].range), "properties");
+  }
+  run({ method: "textDocument/didOpen", params: { textDocument: { uri, text: source, version: 1 } } });
+  check(source, "allowed_names");
+  const edited = source.replaceAll("allowed_names", "custom_names");
+  run({ method: "textDocument/didChange", params: {
+    textDocument: { uri, version: 2 }, contentChanges: [{ text: edited }]
+  } });
+  check(edited, "custom_names");
+  const body = edited.replace("return unless node.args", "return unless  node.args");
+  assert.notEqual(body, edited);
+  run({ method: "textDocument/didChange", params: {
+    textDocument: { uri, version: 3 }, contentChanges: [{ text: body }]
+  } });
+  check(body, "custom_names");
+});
