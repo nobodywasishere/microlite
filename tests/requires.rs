@@ -1,0 +1,298 @@
+//! Resolve accepted path edits through the same public API as the editor.
+use serde_json::{Value, json};
+use uvite::Server;
+
+const MAIN: &str = "file:///app/src/main.cr";
+
+fn add(s: &mut Server, uri: &str) {
+    s.request(json!({"method":"uvite/file","params":{"uri":uri,"text":"class User; end"}}));
+}
+
+fn open(s: &mut Server, uri: &str, text: &str) {
+    s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
+}
+
+fn query(s: &mut Server, uri: &str, marked: &str, method: &str) -> Value {
+    let (left, right) = marked.split_once('¦').unwrap();
+    open(s, uri, &format!("{left}{right}"));
+    let mut reply=s.request(json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+        "textDocument":{"uri":uri},
+        "position":{"line":left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()}
+    }})).unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].take()
+}
+
+fn complete(s: &mut Server, source: &str) -> Value {
+    query(s, MAIN, source, "completion")
+}
+
+fn labels(v: &Value) -> Vec<&str> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect()
+}
+
+fn resolves(s: &mut Server, path: &str, uri: &str) {
+    let result = query(s, MAIN, &format!("require \"¦{path}\""), "definition");
+    assert_eq!(result.as_array().unwrap().len(), 1, "{path}: {result}");
+    assert_eq!(result[0]["uri"], uri, "{path}");
+}
+
+#[test]
+fn relative_path_replaces_the_whole_literal_without_overwriting_quotes_or_comments() {
+    let mut s = Server::default();
+    let user = "file:///app/src/user.cr";
+    add(&mut s, user);
+    open(&mut s, user, "class User; end");
+    add(&mut s, MAIN);
+    add(&mut s, "file:///app/src/user.txt");
+    add(&mut s, "file:///elsewhere/src/user.cr");
+    let result = complete(&mut s, "require \"./us¦eless\" # keep");
+    assert_eq!(labels(&result), ["./user"]);
+    assert_eq!(result[0]["kind"], 17);
+    assert_eq!(
+        result[0]["textEdit"],
+        json!({
+            "newText":"./user","range":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}}
+        })
+    );
+    assert_eq!(labels(&complete(&mut s, "require \"¦\"")), ["./user"]);
+    assert_eq!(complete(&mut s, "require \"us¦\""), json!([]));
+    resolves(&mut s, "./user", user);
+}
+
+#[test]
+fn unfinished_paths_close_the_quote_on_the_current_line_only() {
+    let mut s = Server::default();
+    add(&mut s, "file:///app/src/user.cr");
+    for source in [
+        "require \"¦",
+        "require \"./u¦\r\nUser.new",
+        "require \"./u¦\nrequire \"./other\"",
+    ] {
+        let items = complete(&mut s, source);
+        assert_eq!(labels(&items), ["./user"], "{source}");
+        assert_eq!(items[0]["textEdit"]["newText"], "./user\"");
+        assert_eq!(items[0]["textEdit"]["range"]["end"]["line"], 0);
+    }
+}
+
+#[test]
+fn package_paths_are_resolved_in_the_current_workspaces_lib_and_indexed_sdk() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
+    let web = "file:///app/lib/web/src/web.cr";
+    let route = "file:///app/lib/web/src/web/route.cr";
+    let pages = "file:///app/lib/web/src/pages.cr";
+    let builder = "file:///sdk/string/builder.cr";
+    for key in [
+        web,
+        route,
+        pages,
+        "file:///other/lib/web/src/web/foreign.cr",
+    ] {
+        add(&mut s, key);
+    }
+    s.request(
+        json!({"method":"uvite/stdlib","params":{"uri":builder,"text":"class Builder; end"}}),
+    );
+    assert_eq!(
+        labels(&complete(&mut s, "require \"we¦\"")),
+        ["web", "web/pages", "web/route"]
+    );
+    assert_eq!(
+        labels(&complete(&mut s, "require \"web/r¦\"")),
+        ["web/route"]
+    );
+    assert_eq!(
+        labels(&complete(&mut s, "require \"str¦\"")),
+        ["string/builder"]
+    );
+    assert_eq!(complete(&mut s, "require \"buil¦\""), json!([]));
+    for (name, uri) in [
+        ("web", web),
+        ("web/route", route),
+        ("web/pages", pages),
+        ("string/builder", builder),
+    ] {
+        resolves(&mut s, name, uri);
+    }
+}
+
+#[test]
+fn parent_segments_globs_and_nested_modules_use_the_existing_resolver() {
+    let mut s = Server::default();
+    let model = "file:///app/models/models.cr";
+    let person = "file:///app/models/user.cr";
+    let nested = "file:///app/models/admin/user.cr";
+    for key in [model, person, nested] {
+        add(&mut s, key);
+    }
+    let list = complete(&mut s, "require \"../mod¦\"");
+    assert_eq!(
+        labels(&list),
+        ["../models", "../models/admin/user", "../models/user"]
+    );
+    assert_eq!(
+        labels(&complete(&mut s, "require \"../models/u¦\"")),
+        ["../models/user"]
+    );
+    assert_eq!(
+        labels(&complete(&mut s, "require \"../models/user.c¦\"")),
+        ["../models/user.cr"]
+    );
+    for (path, file) in [
+        ("../models", model),
+        ("../models/user", person),
+        ("../models/admin/user", nested),
+    ] {
+        resolves(&mut s, path, file);
+    }
+    let items = query(&mut s, MAIN, "require \"../models/¦**\"", "definition");
+    let paths: Vec<_> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, [model, person, nested]);
+    add(&mut s, "file:///app/models.cr");
+    resolves(&mut s, "../models", "file:///app/models.cr");
+    assert!(labels(&complete(&mut s, "require \"../mod¦\"")).contains(&"../models/models"));
+}
+
+#[test]
+fn paths_use_literal_crystal_text_and_utf16_ranges_even_for_escaped_hosts() {
+    for base in [
+        "file:///work%20area",
+        "file:///c%3A/work",
+        "vscode-remote://ssh-remote%2Bdev/work",
+        "memfs:/work",
+    ] {
+        let main = format!("{base}/main.cr");
+        for (literal, encoded) in [
+            ("user name", "user%20name"),
+            ("user+id", "user%2Bid"),
+            ("user@host", "user@host"),
+            ("user#1?", "user%231%3F"),
+            ("user%2B", "user%252B"),
+            ("user💎", "user%F0%9F%92%8E"),
+            ("user list/猫", "user%20list/%E7%8C%AB"),
+        ] {
+            let mut s = Server::default();
+            let dest = format!("{base}/{encoded}.cr");
+            add(&mut s, &dest);
+            add(&mut s, "memfs://elsewhere/work/user.cr");
+            let entries = query(
+                &mut s,
+                &main,
+                "# header\r\n\"🚀\"; require \"./u¦💎\"",
+                "completion",
+            );
+            assert_eq!(
+                labels(&entries),
+                [format!("./{literal}")],
+                "{main} {literal}"
+            );
+            let item = &entries[0];
+            assert_eq!(item["textEdit"]["newText"], item["label"]);
+            assert_eq!(
+                item["textEdit"]["range"],
+                json!({"start":{"line":1,"character":15},"end":{"line":1,"character":20}})
+            );
+            let targets = query(
+                &mut s,
+                &main,
+                &format!("require \"./¦{literal}\""),
+                "definition",
+            );
+            assert_eq!(targets[0]["uri"], dest);
+        }
+    }
+}
+
+#[test]
+fn shard_layout_collisions_follow_crystal_search_order_and_update_on_delete() {
+    let mut s = Server::default();
+    let direct = "file:///app/lib/pkg/mod.cr";
+    let bare = "file:///app/lib/pkg/src/mod.cr";
+    let namespaced = "file:///app/lib/pkg/src/pkg/mod.cr";
+    let nested = "file:///app/lib/pkg/mod/mod.cr";
+    let shard_nested = "file:///app/lib/pkg/src/mod/mod.cr";
+    let namespace_nested = "file:///app/lib/pkg/src/pkg/mod/mod.cr";
+    let files = [
+        direct,
+        bare,
+        namespaced,
+        nested,
+        shard_nested,
+        namespace_nested,
+    ];
+    for key in files {
+        add(&mut s, key);
+    }
+    for key in files {
+        resolves(&mut s, "pkg/mod", key);
+        let items = complete(&mut s, "require \"pkg/mo¦\"");
+        assert_eq!(
+            labels(&items)
+                .iter()
+                .filter(|&&name| name == "pkg/mod")
+                .count(),
+            1
+        );
+        s.request(json!({"method":"uvite/file","params":{"uri":key,"text":null}}));
+    }
+    assert_eq!(complete(&mut s, "require \"pkg/mo¦\""), json!([]));
+}
+
+#[test]
+fn bare_shard_paths_connect_the_import_graph_without_leaking_another_project() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"},{"uri":"file:///other"}]}}));
+    let path = "file:///app/lib/accounts/src/accounts.cr";
+    add(&mut s, "file:///other/lib/accounts/src/accounts.cr");
+    assert_eq!(complete(&mut s, "require \"acc¦\""), json!([]));
+    add(&mut s, path);
+    let answer = query(
+        &mut s,
+        MAIN,
+        "require \"accounts\"\nUse¦r.new",
+        "definition",
+    );
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["uri"], path);
+    resolves(&mut s, "accounts", path);
+}
+
+#[test]
+fn ordinary_strings_dynamic_paths_and_invalid_prefixes_offer_no_imports() {
+    let mut s = Server::default();
+    add(&mut s, "file:///app/src/user.cr");
+    for source in [
+        "# require \"./¦\"",
+        "puts \"./¦\"",
+        "obj.require \"./¦\"",
+        "require \"./¦#{folder}\"",
+        "require \"../../../¦\"",
+        "require \"./unknown/¦\"",
+        "require \"./user\"¦",
+        "require \"./¦\\\\user\"",
+    ] {
+        assert_eq!(complete(&mut s, source), json!([]), "{source}");
+    }
+}
+
+#[test]
+fn unsaved_siblings_can_be_required_until_closed() {
+    let mut s = Server::default();
+    let draft = "file:///app/src/draft.cr";
+    open(&mut s, draft, "class Draft; end");
+    assert_eq!(labels(&complete(&mut s, "require \"./d¦\"")), ["./draft"]);
+    resolves(&mut s, "./draft", draft);
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":draft}}}));
+    assert_eq!(complete(&mut s, "require \"./d¦\""), json!([]));
+}

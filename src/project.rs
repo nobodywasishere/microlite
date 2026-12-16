@@ -155,9 +155,7 @@ fn literal_imports(body: &str) -> Option<Vec<String>> {
         {
             return None;
         }
-        if path.starts_with('.') {
-            paths.push(path.to_owned());
-        }
+        paths.push(path.to_owned());
     }
     Some(paths)
 }
