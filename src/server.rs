@@ -55,6 +55,8 @@ impl Server {
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"hoverProvider":true,
                         "documentSymbolProvider":true,"inlayHintProvider":true,
+                        "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
+                        "codeActionProvider":{"codeActionKinds":["quickfix"]},
                         "semanticTokensProvider":{"legend":syntax::legend(),"full":true},
                         "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/"]}},
                     "serverInfo":{"name":"Uvite","version":env!("CARGO_PKG_VERSION")}
@@ -143,6 +145,28 @@ impl Server {
             }
             "textDocument/didClose" => {
                 self.open.remove(uri);
+            }
+            "textDocument/diagnostic" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                return Ok(crate::diagnostics::report(&f.doc));
+            }
+            "textDocument/codeAction" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                let start = f.doc.offset(&params["range"]["start"]).ok_or(invalid)?;
+                let end = f.doc.offset(&params["range"]["end"]).ok_or(invalid)?;
+                if start > end {
+                    return Err(invalid);
+                }
+                if let Some(only) = params["context"].get("only")
+                    && !only
+                        .as_array()
+                        .ok_or(invalid)?
+                        .iter()
+                        .any(|kind| kind == "quickfix" || kind == "")
+                {
+                    return Ok(json!([]));
+                }
+                return Ok(crate::diagnostics::actions(uri, &f.doc, start, end));
             }
             "textDocument/semanticTokens/full" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

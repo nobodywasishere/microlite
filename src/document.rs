@@ -23,13 +23,14 @@ impl Span {
     }
 }
 
-/// Only open buffers retain their text and parse tree.
+/// Only open buffers retain their parse tree.
 pub struct Document {
     pub text: String,
     pub tree: Tree,
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
-    template: Option<Template>,
+    pub(crate) recovered_dots: Vec<usize>,
+    pub(crate) template: Option<Template>,
     pub version: i64,
 }
 
@@ -40,6 +41,7 @@ impl Document {
             text,
             tree,
             original: None,
+            recovered_dots: Vec::new(),
             template: None,
             version,
         };
@@ -141,6 +143,7 @@ impl Document {
     // leaving an "end" parsed as a bare identifier and later methods in
     // the wrong scope. Reuse unaffected subtrees and preserve byte offsets.
     fn recover(&mut self, parser: &mut Parser) {
+        self.recovered_dots.clear();
         let root = self.tree.root_node();
         // A swallowed else is syntactically valid even though it changes
         // the branches. Check line-ending dots in clean trees as well.
@@ -192,6 +195,7 @@ impl Document {
             }
             let (text, tree) =
                 repaired.get_or_insert_with(|| (self.text.clone(), self.tree.clone()));
+            self.recovered_dots.push(start);
             text.replace_range(start..start + 1, " ");
             let end = point(text, start + 1);
             tree.edit(&InputEdit {

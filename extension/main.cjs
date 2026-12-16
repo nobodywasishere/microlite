@@ -423,16 +423,72 @@ function symbol(item) {
   return result;
 }
 
+// Live parser diagnostics own a separate collection from Crystal's save checks.
+// A reply is valid only for this particular open buffer and edit.
+function liveDiagnostics(context, client) {
+  const collection = languages.createDiagnosticCollection("uvite");
+  const pending = new Map();
+  function clear(doc) {
+    const key = doc.uri.toString();
+    clearTimeout(pending.get(key));
+    pending.delete(key);
+    collection.delete(doc.uri);
+  }
+  function schedule(doc) {
+    clear(doc);
+    const uri = doc.uri.toString();
+    const timer = setTimeout(async () => {
+      try {
+        const { items } = await client.request("textDocument/diagnostic", { textDocument: { uri } });
+        if (pending.get(uri) === timer && !doc.isClosed) {
+          collection.set(doc.uri, items.map(diagnostic));
+        }
+      } catch (error) {
+        if (!client.stopped) console.warn("Uvite:", error);
+      } finally {
+        if (pending.get(uri) === timer) pending.delete(uri);
+      }
+    }, 150);
+    pending.set(uri, timer);
+  }
+  context.subscriptions.push(collection, { dispose() {
+    for (const timer of pending.values()) clearTimeout(timer);
+    pending.clear();
+  } });
+  return { schedule, clear };
+}
+
+function diagnostic(item) {
+  const result = new vscode.Diagnostic(range(item.range), item.message, (item.severity ?? 1) - 1);
+  result.source = item.source;
+  result.code = item.code;
+  return result;
+}
+
+function workspaceEdit(edit) {
+  const result = new vscode.WorkspaceEdit();
+  for (const { textDocument: { uri, version }, edits } of edit.documentChanges) {
+    const current = workspace.textDocuments.find(doc => !doc.isClosed && doc.uri.toString() === uri);
+    if (version != null && version !== current?.version) return;
+    if (version == null && current?.isDirty) return;
+    for (const change of edits) result.replace(Uri.parse(uri), range(change.range), change.newText);
+  }
+  return result;
+}
+
 exports.activate = async context => {
   const client = await connect(context);
   const library = await loadLibrary(context, client).catch(error => console.warn("Uvite:", error));
   if (client.stopped) return;
+  const live = liveDiagnostics(context, client);
   const documentId = doc => ({ uri: doc.uri.toString() });
   const opened = doc => {
     const id = languageId(doc);
-    if (id) client.notify("textDocument/didOpen", {
+    if (!id) return;
+    client.notify("textDocument/didOpen", {
       textDocument: { ...documentId(doc), languageId: id, version: doc.version, text: doc.getText() }
     });
+    live.schedule(doc);
   };
   const request = async (method, doc, token, params) => {
     if (token.isCancellationRequested) return;
@@ -453,10 +509,12 @@ exports.activate = async context => {
           textDocument: { ...documentId(doc), version: doc.version },
           contentChanges: [{ text: doc.getText() }]
         });
+        live.schedule(doc);
       }
     }),
     workspace.onDidCloseTextDocument(doc => {
       if (languageId(doc)) {
+        live.clear(doc);
         client.notify("textDocument/didClose", { textDocument: documentId(doc) });
       }
     }),
@@ -466,6 +524,22 @@ exports.activate = async context => {
         if (result) return new vscode.SemanticTokens(Uint32Array.from(result.data));
       }
     }, new vscode.SemanticTokensLegend(client.legend.tokenTypes, client.legend.tokenModifiers)),
+    languages.registerCodeActionsProvider(selector, {
+      async provideCodeActions(doc, selection, context, token) {
+        if (context.only && !context.only.contains(vscode.CodeActionKind.QuickFix)) return [];
+        const items = await request("codeAction", doc, token, {
+          range: { start: point(selection.start), end: point(selection.end) },
+          context: { only: ["quickfix"], diagnostics: [] }
+        });
+        return items?.flatMap(item => {
+          const action = new vscode.CodeAction(item.title, vscode.CodeActionKind.QuickFix);
+          action.edit = workspaceEdit(item.edit);
+          action.diagnostics = item.diagnostics.map(diagnostic);
+          action.isPreferred = item.isPreferred;
+          return action.edit ? [action] : [];
+        });
+      }
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     languages.registerDefinitionProvider(selector, {
       async provideDefinition(doc, pos, token) {
         const items = await request("definition", doc, token, { position: point(pos) });

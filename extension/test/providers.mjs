@@ -145,12 +145,28 @@ async function activate(t, {
         host.legend = legend;
         return register("tokens")(selector, provider);
       },
+      createDiagnosticCollection(name) {
+        assert.equal(name, "uvite");
+        const entries = host.diagnostics = new Map();
+        return {
+          set(uri, items) { entries.set(String(uri), items); },
+          delete(uri) { entries.delete(String(uri)); },
+          dispose() { entries.clear(); }
+        };
+      },
+      registerCodeActionsProvider: register("actions"),
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
       registerDocumentSymbolProvider: register("symbols"),
       registerCompletionItemProvider: register("completion"),
       registerSignatureHelpProvider: register("signature"),
       registerInlayHintsProvider: register("hints")
+    },
+    Diagnostic: args("range", "message", "severity"),
+    CodeAction: args("title", "kind"), CodeActionKind: { QuickFix: "quickfix" },
+    WorkspaceEdit: class {
+      edits = [];
+      replace(uri, range, text) { this.edits.push({ uri: String(uri), range, text }); }
     },
     EndOfLine: { LF: 1, CRLF: 2 }, TextEdit: { replace: (range, newText) => ({ range, newText }) },
     SemanticTokens: args("data"), SemanticTokensLegend: args("tokenTypes", "tokenModifiers"),
@@ -245,7 +261,7 @@ async function activate(t, {
   } finally {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
-  assert.equal(providers.size, 7);
+  assert.equal(providers.size, 8);
   return host;
 }
 
@@ -1105,4 +1121,55 @@ test("a save and its delayed watcher event cannot drop F12 while the buffer is o
   host.delay = false;
   host.events.get("close")(b);
   assert.ok((await host.labels(a)).includes("other?"));
+});
+
+for (const browser of [true, false]) {
+  test((browser ? "web" : "desktop") + " checks unsaved source and fixes missing delimiters", async t => {
+    const a = doc(sourceUri, "foo(1");
+    const host = await activate(t, { browser, documents: [a] });
+    const checked = async () => {
+      for (let i = 0; i < 100 && !host.diagnostics.has(sourceUri); ++i) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return host.diagnostics.get(sourceUri);
+    };
+    const issues = await checked();
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].source, "Uvite");
+    assert.equal(issues[0].severity, 0);
+    const actions = host.providers.get("actions");
+    const [fix] = await actions(a, span(0, 0, 5), {}, {});
+    assert.deepEqual(fix.diagnostics, issues);
+    assert.equal(fix.kind, "quickfix");
+    assert.deepEqual(structuredClone(fix.edit.edits), [{ uri: sourceUri, range: span(0, 5, 5), text: ")" }]);
+    assert.deepEqual(await actions(a, span(0, 0, 5), { only: { contains: () => false } }, {}), []);
+    host.edit(a, "foo(1)");
+    assert.deepEqual(await checked(), []);
+    host.edit(a, "foo.");
+    assert.equal((await checked())[0].code, "missing-method");
+    host.events.get("close")(a);
+    assert.equal(host.diagnostics.size, 0);
+  });
+}
+
+test("stale diagnostics cannot reappear after an edit or close", async t => {
+  const a = doc(sourceUri, "foo.");
+  const host = await activate(t, { documents: [a] });
+  host.delay = true;
+  async function waitForReport() {
+    for (let i = 0; i < 100 && !host.replies.length; ++i) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(host.sent.at(-1).method, "textDocument/diagnostic");
+    return host.replies.shift();
+  }
+  const first = await waitForReport();
+  host.edit(a, "foo.bar");
+  first();
+  const second = await waitForReport();
+  assert.equal(host.diagnostics.size, 0);
+  host.events.get("close")(a);
+  second();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.diagnostics.size, 0);
 });
