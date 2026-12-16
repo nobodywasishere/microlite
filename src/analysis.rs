@@ -11,6 +11,7 @@ mod method_returns;
 pub(crate) mod numbers;
 mod owners;
 mod references;
+pub(crate) use references::CachedReferences;
 mod returns;
 pub(crate) mod templates;
 pub(crate) mod unions;

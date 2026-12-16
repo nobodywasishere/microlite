@@ -11,16 +11,6 @@ pub(crate) struct OpenFile {
     tokens: OnceCell<Vec<u32>>,
 }
 
-// Reference searches can span thousands of files. Keep recent answers in
-// compact wire form (32 x 64 KiB at most), never parse trees. Rename always
-// reruns semantic checks and never relies on this cache.
-struct References {
-    uri: String,
-    byte: usize,
-    include: bool,
-    data: Vec<u8>,
-}
-
 pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
 
 // A reference search visits many callers of the same program. Borrow the
@@ -32,7 +22,7 @@ pub(crate) struct SearchGraphs<'a> {
 }
 
 pub struct Server {
-    references: VecDeque<References>,
+    pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
@@ -259,29 +249,7 @@ impl Server {
                 let include = params["context"]["includeDeclaration"]
                     .as_bool()
                     .ok_or(invalid)?;
-                if let Some(hit) = self
-                    .references
-                    .iter()
-                    .find(|r| r.uri == uri && r.byte == byte && r.include == include)
-                    && let Ok(result) = serde_json::from_slice(&hit.data)
-                {
-                    return Ok(result);
-                }
-                let result = self.references(uri, &f.doc, byte, include);
-                if let Ok(data) = serde_json::to_vec(&result)
-                    && data.len() + uri.len() <= 64 * 1024
-                {
-                    if self.references.len() == 32 {
-                        self.references.pop_front();
-                    }
-                    self.references.push_back(References {
-                        uri: uri.to_owned(),
-                        byte,
-                        include,
-                        data,
-                    });
-                }
-                return Ok(result);
+                return Ok(self.references(uri, byte, include));
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

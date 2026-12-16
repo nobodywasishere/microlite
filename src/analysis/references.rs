@@ -6,6 +6,23 @@ use crate::{document::Document, server::Server};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+// Share answers only for the same spelling, binding and exact target set.
+// A repeated request at the same position skips resolution altogether.
+// Rename always rechecks the program without consulting this cache.
+pub(crate) struct CachedReferences {
+    uri: String,
+    byte: usize,
+    include: bool,
+    key: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl CachedReferences {
+    fn size(&self) -> usize {
+        self.uri.len() + self.key.len() + self.data.len()
+    }
+}
+
 struct Symbol {
     name: String,
     range: Value,
@@ -248,17 +265,98 @@ impl Server {
         Ok(hits)
     }
 
-    pub(crate) fn references(
-        &self,
-        uri: &str,
-        doc: &Document,
-        byte: usize,
-        include: bool,
-    ) -> Value {
-        let analysis = Analysis::new(uri, doc, self.reachable(uri));
+    pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
+        if let Some(hit) = self
+            .references
+            .iter()
+            .find(|r| r.uri == uri && r.byte == byte && r.include == include)
+            && let Ok(value) = serde_json::from_slice(&hit.data)
+        {
+            return value;
+        }
+        let analysis = Analysis::new(uri, &self.open[uri].doc, self.reachable(uri));
         let Some(symbol) = analysis.symbol(byte, self, None) else {
             return json!([]);
         };
-        Value::Array(self.search(&symbol, include, None).unwrap_or_default())
+        if symbol.targets.is_empty() {
+            return json!([]);
+        }
+        let key = serde_json::to_vec(&(&symbol.name, symbol.local, &symbol.targets)).unwrap();
+        if let Some(hit) = self
+            .references
+            .iter()
+            .find(|r| r.include == include && r.key == key)
+            && let Ok(value) = serde_json::from_slice(&hit.data)
+        {
+            return value;
+        }
+        let result = Value::Array(self.search(&symbol, include, None).unwrap_or_default());
+        // Charge the whole cache, so a large list can use free space while
+        // preserving the original 2 MiB ceiling.
+        const LIMIT: usize = 2 * 1024 * 1024;
+        if let Ok(data) = serde_json::to_vec(&result)
+            && data.len() + key.len() + uri.len() <= LIMIT
+        {
+            let entry = CachedReferences {
+                uri: uri.to_owned(),
+                byte,
+                include,
+                key,
+                data,
+            };
+            let mut used = self
+                .references
+                .iter()
+                .map(CachedReferences::size)
+                .sum::<usize>()
+                + entry.size();
+            while self.references.len() >= 32 || used > LIMIT {
+                used -= self.references.pop_front().unwrap().size();
+            }
+            self.references.push_back(entry);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_large_reference_lists_only_for_the_same_binding_and_mode() {
+        let mut server = Server::default();
+        let text = format!(
+            "def act(n : Int32); end\ndef act(n : String); end\nact(1)\nact(2)\nact(\"s\")\n{}",
+            "act(3)\n".repeat(16)
+        );
+        // Use long paths to exceed 64 KiB without a large syntax tree.
+        let uri = format!("file:///app/{}main.cr", "x".repeat(4096));
+        server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
+        let at = |needle: &str| text.find(needle).unwrap();
+        let first = server.references(&uri, at("act(1)"), false);
+        assert_eq!(first.as_array().unwrap().len(), 18);
+        assert_eq!(server.references(&uri, at("act(2)"), false), first);
+        assert_eq!(server.references.len(), 1);
+        assert!(server.references[0].data.len() > 64 * 1024);
+        assert_eq!(
+            server
+                .references(&uri, at("act(\""), false)
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            server
+                .references(&uri, at("act(2)"), true)
+                .as_array()
+                .unwrap()
+                .len(),
+            19
+        );
+        assert_eq!(server.references.len(), 3);
+        server.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"act(1)"}]}}));
+        assert!(server.references.is_empty());
     }
 }
