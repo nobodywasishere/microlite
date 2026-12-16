@@ -11,8 +11,8 @@ exports.run = async function () {
   await vscode.window.showTextDocument(doc);
   await vscode.extensions.getExtension("nobodywasishere.uvite").activate();
 
-  const at = (cmd, col) => vscode.commands.executeCommand(
-    "vscode.execute" + cmd + "Provider", main, new vscode.Position(2, col)
+  const at = (cmd, col, line = 2) => vscode.commands.executeCommand(
+    "vscode.execute" + cmd + "Provider", main, new vscode.Position(line, col)
   );
   const labels = async () => (await at("CompletionItem", 7)).items.map(i => i.label);
   const edit = async (uri, range, text) => {
@@ -47,6 +47,28 @@ exports.run = async function () {
   const other = await vscode.workspace.openTextDocument(user);
   assert.equal(other.getText(targets[0].range), "name");
   assert.equal(doc.getText(hover[0].range), "name");
+  const [search] = await at("Hover", 9, 8);
+  assert.equal(doc.getText(search.range), "search");
+  assert.match(search.contents[0].value, /Search records/);
+  const matches = (await at("CompletionItem", 10, 8)).items;
+  const docs = matches.find(i => i.label === "search").documentation;
+  assert.match(docs.value ?? docs, /Search records/);
+  for (const [column, active] of [[14, 0], [20, 1]]) {
+    const help = await at("SignatureHelp", column, 8);
+    const signature = help.signatures[help.activeSignature];
+    assert.match(signature.label, /search\(q : String, limit : Int32\)/);
+    assert.match(signature.documentation.value ?? signature.documentation, /Search records/);
+    assert.equal(help.activeParameter, active);
+  }
+  const hints = await vscode.commands.executeCommand(
+    "vscode.executeInlayHintProvider", main, doc.lineAt(8).range
+  );
+  assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind, h.paddingRight]),
+    [[14, "q:", vscode.InlayHintKind.Parameter, true], [20, "limit:", vscode.InlayHintKind.Parameter, true]]);
+  await edit(main, new vscode.Range(8, 20, 8, 22), "");
+  assert.equal((await at("SignatureHelp", 20, 8))?.activeParameter, 1, "unfinished call");
+  await edit(main, new vscode.Range(8, 20, 8, 20), "7)");
+
   const checkEdit = async (document, line, column, label, before) => {
     const list = await vscode.commands.executeCommand(
       "vscode.executeCompletionItemProvider", document.uri, new vscode.Position(line, column)

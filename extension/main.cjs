@@ -39,13 +39,18 @@ async function connect(context) {
     worker.on("error", fail);
     worker.on("exit", code => fail(new Error("Uvite worker exited with code " + code)));
   }
-  context.subscriptions.push({ dispose: () => fail(new Error("Uvite stopped")) });
+  const hints = new vscode.EventEmitter();
+  context.subscriptions.push(hints, { dispose: () => fail(new Error("Uvite stopped")) });
 
   // A reply may refer to a different document than the one under the cursor.
   // Don't invalidate requests merely because the initial scan is progressing.
   function notify(method, params, indexing = false) {
-    if (!indexing) revision++;
-    if (!failure) worker.postMessage({ jsonrpc: "2.0", method, params });
+    if (failure) return;
+    worker.postMessage({ jsonrpc: "2.0", method, params });
+    if (!indexing) {
+      revision++;
+      hints.fire();
+    }
   }
 
   function request(method, params, token) {
@@ -75,7 +80,7 @@ async function connect(context) {
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
-  return { notify, request, get revision() { return revision; } };
+  return { notify, request, hints, get revision() { return revision; } };
 }
 
 function syncFiles(context, client) {
@@ -125,12 +130,19 @@ function syncFiles(context, client) {
       await Promise.all(files.slice(i, i + 8).map(uri => refresh(uri, false, true)));
       await client.request("uvite/barrier");
     }
+    if (!stopped && files.length) client.hints.fire();
   }
   index().catch(error => { if (!stopped) console.error(error); });
 }
 
+const point = p => ({ line: p.line, character: p.character });
 const position = p => new vscode.Position(p.line, p.character);
 const range = r => new vscode.Range(position(r.start), position(r.end));
+
+function documentation(doc) {
+  if (typeof doc === "string") return doc;
+  return doc?.kind === "markdown" ? new vscode.MarkdownString(doc.value) : doc?.value;
+}
 
 function symbol(item) {
   const result = new vscode.DocumentSymbol(
@@ -149,12 +161,11 @@ exports.activate = async context => {
       textDocument: { ...documentId(doc), languageId: language, version: doc.version, text: doc.getText() }
     });
   };
-  const request = async (method, doc, token, cursor) => {
+  const request = async (method, doc, token, params) => {
     if (token.isCancellationRequested) return;
     const revision = client.revision, version = doc.version;
     const result = await client.request("textDocument/" + method, {
-      textDocument: documentId(doc),
-      position: cursor && { line: cursor.line, character: cursor.character }
+      textDocument: documentId(doc), ...params
     }, token);
     if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
     if (revision === client.revision) return result;
@@ -177,25 +188,27 @@ exports.activate = async context => {
     }),
     languages.registerDefinitionProvider(language, {
       async provideDefinition(doc, pos, token) {
-        const items = await request("definition", doc, token, pos);
+        const items = await request("definition", doc, token, { position: point(pos) });
         return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
       }
     }),
     languages.registerHoverProvider(language, {
       async provideHover(doc, pos, token) {
-        const hover = await request("hover", doc, token, pos);
+        const hover = await request("hover", doc, token, { position: point(pos) });
         if (!hover) return;
-        const { kind, value } = hover.contents;
-        const content = kind === "markdown" ? new vscode.MarkdownString(value) : new vscode.MarkdownString().appendCodeblock(value, "crystal");
+        const content = hover.contents.kind === "markdown"
+          ? documentation(hover.contents)
+          : new vscode.MarkdownString().appendCodeblock(hover.contents.value, "crystal");
         return new vscode.Hover(content, hover.range && range(hover.range));
       }
     }),
     languages.registerCompletionItemProvider(language, {
       async provideCompletionItems(doc, pos, token) {
-        const items = await request("completion", doc, token, pos);
+        const items = await request("completion", doc, token, { position: point(pos) });
         return items?.map(item => {
           const result = new vscode.CompletionItem(item.label, item.kind - 1);
           result.detail = item.detail;
+          result.documentation = documentation(item.documentation);
           if (item.textEdit) {
             result.range = range(item.textEdit.range);
             result.insertText = item.textEdit.newText;
@@ -204,6 +217,38 @@ exports.activate = async context => {
         });
       }
     }, ".", ":"),
+    languages.registerSignatureHelpProvider(language, {
+      async provideSignatureHelp(doc, pos, token) {
+        const help = await request("signatureHelp", doc, token, { position: point(pos) });
+        if (!help?.signatures.length) return;
+        const result = new vscode.SignatureHelp();
+        result.activeSignature = help.activeSignature ?? 0;
+        result.activeParameter = help.activeParameter ?? 0;
+        result.signatures = help.signatures.map(item => {
+          const signature = new vscode.SignatureInformation(item.label, documentation(item.documentation));
+          signature.activeParameter = item.activeParameter;
+          signature.parameters = (item.parameters || []).map(p =>
+            new vscode.ParameterInformation(p.label, documentation(p.documentation)));
+          return signature;
+        });
+        return result;
+      }
+    }, { triggerCharacters: ["(", ",", ":"], retriggerCharacters: [")"] }),
+    languages.registerInlayHintsProvider(language, {
+      onDidChangeInlayHints: client.hints.event,
+      async provideInlayHints(doc, visible, token) {
+        const items = await request("inlayHint", doc, token, {
+          range: { start: point(visible.start), end: point(visible.end) }
+        });
+        return items?.map(item => {
+          const hint = new vscode.InlayHint(position(item.position), item.label, item.kind);
+          hint.paddingLeft = item.paddingLeft;
+          hint.paddingRight = item.paddingRight;
+          hint.tooltip = documentation(item.tooltip);
+          return hint;
+        });
+      }
+    }),
     languages.registerDocumentSymbolProvider(language, {
       async provideDocumentSymbols(doc, token) {
         return (await request("documentSymbol", doc, token))?.map(symbol);

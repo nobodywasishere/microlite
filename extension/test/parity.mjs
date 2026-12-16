@@ -88,7 +88,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   assert.deepEqual(messages.map(fresh).at(-1), replies[5]);
 });
 
-test("all four providers agree across native stdio and the WASM worker as the cursor moves", {
+test("all six providers agree across native stdio and the WASM worker as the cursor moves", {
   skip: !process.env.UVITE, timeout: 15000,
 }, async t => {
   const worker = new Worker(new URL("../worker.js", import.meta.url));
@@ -120,7 +120,7 @@ test("all four providers agree across native stdio and the WASM worker as the cu
   }, true);
 
   const init = await send("initialize", { capabilities: {} }, true);
-  for (const provider of ["definition", "hover", "completion", "documentSymbol"]) {
+  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint"]) {
     assert.ok(init.capabilities[provider + "Provider"]);
   }
   await send("initialized", {});
@@ -157,6 +157,26 @@ test("all four providers agree across native stdio and the WASM worker as the cu
       assert.deepEqual(hover.range, items[0].textEdit.range);
     }
   }
+  // An unsaved edit introduces a documented method with a named argument.
+  await send("textDocument/didChange", {
+    textDocument: { uri: model, version: 2 }, contentChanges: [{
+      text: "module Data\n  class User\n    # Find a record.\n    def find(id : Int32, *, key : String)\n    end\n  end\nend\n"
+    }]
+  });
+  const call = '  user.find(42, key: "🔍")';
+  await send("textDocument/didChange", {
+    textDocument: { uri: main, version: ++version }, contentChanges: [{
+      text: ['require "./records 💎"', "def draft(user : Data::User)", call, "end", ""].join("\n")
+    }]
+  });
+  const help = await at("signatureHelp", 2, call.indexOf("🔍"));
+  assert.equal(help.activeParameter, 1);
+  assert.equal(help.signatures[help.activeSignature].documentation.value, "Find a record.");
+  const hints = await send("textDocument/inlayHint", {
+    textDocument: { uri: main },
+    range: { start: { line: 2, character: 0 }, end: { line: 2, character: call.length } }
+  }, true);
+  assert.deepEqual(hints.map(h => [h.label, h.position.character]), [["id:", call.indexOf("42")]]);
   await send("shutdown", null, true);
   await send("exit");
   assert.deepEqual(native(messages), replies);

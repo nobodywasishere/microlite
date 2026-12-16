@@ -17,9 +17,23 @@ class User
   def complete
     @sta
   end
+  # Search records in **order**.
+  def search(q : String, limit : Int32)
+  end
 end
 CR
-printf 'require "./user"\ndef greet(user : User)\n  user.name\nend\ndef next_method\n  User.new\nend\n' >"$dir/sample/main.cr"
+cat >"$dir/sample/main.cr" <<'CR'
+require "./user"
+def greet(user : User)
+  user.name
+end
+def next_method
+  User.new
+end
+def query(user : User)
+  user.search("🔍", 7)
+end
+CR
 "${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \
   --extensionTestsPath="$PWD/extension/test/editor.cjs" \
   --user-data-dir="$dir/profile" --extensions-dir="$dir/extensions" \

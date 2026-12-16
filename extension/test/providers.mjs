@@ -32,8 +32,12 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
   const register = key => (selector, provider, ...triggers) => {
     assert.equal(selector, "crystal");
     if (key === "completion") assert.deepEqual(triggers, [".", ":"]);
+    if (key === "signature") assert.deepEqual(triggers, [{
+      triggerCharacters: ["(", ",", ":"], retriggerCharacters: [")"]
+    }]);
+    if (key === "hints") provider.onDidChangeInlayHints(() => host.refreshes++);
     assert.ok(!providers.has(key));
-    providers.set(key, Object.values(provider)[0]);
+    providers.set(key, Object.entries(provider).find(([name]) => name.startsWith("provide"))[1]);
     return { dispose: () => providers.delete(key) };
   };
   const ws = {
@@ -62,17 +66,29 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
       registerDocumentSymbolProvider: register("symbols"),
-      registerCompletionItemProvider: register("completion")
+      registerCompletionItemProvider: register("completion"),
+      registerSignatureHelpProvider: register("signature"),
+      registerInlayHintsProvider: register("hints")
     },
     Uri: { joinPath: (base, name) => new URL(name, base), parse: uri => uri },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
-    MarkdownString: class { appendCodeblock(value, language) { return { value, language }; } },
+    EventEmitter: class {
+      event = listener => { this.listener = listener; };
+      fire() { this.listener?.(); }
+      dispose() { this.listener = undefined; }
+    },
+    MarkdownString: class {
+      constructor(value) { this.value = value; }
+      appendCodeblock(value, language) { return { value, language }; }
+    },
+    SignatureHelp: class {}, SignatureInformation: args("label", "documentation"),
+    ParameterInformation: args("label", "documentation"), InlayHint: args("position", "label", "kind"),
     Hover: args("contents", "range"), CompletionItem: args("label", "kind"),
     DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, delay: false, stopped: false,
+    files, events, providers, sent, replies, delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -87,7 +103,9 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
     constructor(url) {
       assert.equal(url, new URL("worker.js", root).href);
       this.port = { postMessage: data => {
-        const deliver = () => this.onmessage({ data });
+        const deliver = result => this.onmessage({
+          data: result === undefined ? data : { id: data.id, result }
+        });
         if (host.delay) replies.push(deliver);
         else deliver();
       } };
@@ -122,12 +140,12 @@ async function activate(t, { browser = true, documents = [], files = new Map(), 
   } finally {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
-  assert.equal(providers.size, 4);
+  assert.equal(providers.size, 6);
   return host;
 }
 
 for (const browser of [true, false]) {
-  test(`${browser ? "web" : "desktop"} binds all four providers to already-open unsaved virtual files`, async t => {
+  test(`${browser ? "web" : "desktop"} binds navigation and completion to already-open unsaved virtual files`, async t => {
     const a = doc(sourceUri, caller), b = doc(userUri, user);
     const host = await activate(t, { browser, documents: [a, b] });
     const { providers } = host;
@@ -160,6 +178,77 @@ for (const browser of [true, false]) {
     assert.equal(host.providers.size, 0);
   });
 }
+
+for (const browser of [true, false]) {
+  test(`${browser ? "web" : "desktop"} shows docs, the current parameter and visible argument labels`, async t => {
+    const a = doc(sourceUri, caller.replace("ready?", 'search("🔍", 7)'));
+    const b = doc(userUri, "class User\n  # Search records in **order**.\n  def search(q : String, limit : Int32)\n  end\nend\n");
+    const host = await activate(t, { browser, documents: [a, b] });
+    const { providers } = host;
+    const hover = await providers.get("hover")(a, pos(2, 9), {});
+    assert.match(hover.contents.value, /def search/);
+    assert.match(hover.contents.value, /Search records/);
+    assert.ok(!hover.contents.isTrusted);
+    const items = await providers.get("completion")(a, pos(2, 10), {});
+    const docs = items.find(i => i.label === "search").documentation;
+    assert.match(docs.value ?? docs, /Search records/);
+    for (const [column, expected] of [[14, 0], [20, 1]]) {
+      const help = await providers.get("signature")(a, pos(2, column), {});
+      assert.equal(help.activeParameter, expected);
+      const selected = help.signatures[help.activeSignature];
+      assert.match(selected.label, /search\(q : String, limit : Int32\)/);
+      assert.match(selected.documentation.value ?? selected.documentation, /Search records/);
+      assert.deepEqual(selected.parameters.map(p => p.label), ["q : String", "limit : Int32"]);
+    }
+    const hints = await providers.get("hints")(a, span(2, 0, 22), {});
+    assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind, h.paddingRight]),
+      [[14, "q:", 2, true], [20, "limit:", 2, true]]);
+    const visible = await providers.get("hints")(a, span(2, 18, 22), {});
+    assert.deepEqual(visible.map(h => h.label), ["limit:"]);
+    const before = host.refreshes;
+    host.edit(b, b.getText().replace("limit", "count"));
+    assert.ok(host.refreshes > before);
+    assert.equal((await providers.get("hints")(a, span(2, 18, 22), {}))[0].label, "count:");
+    host.edit(a, caller.replace("ready?", 'search("🔍", '));
+    assert.equal((await providers.get("signature")(a, pos(2, 20), {}))?.activeParameter, 1, "unfinished call");
+    host.edit(a, caller.replace("user.ready?", "unknown."));
+    assert.equal(await providers.get("signature")(a, pos(2, 10), {}), undefined);
+    assert.deepEqual(await providers.get("hints")(a, span(2, 0, 10), {}), []);
+    assert.deepEqual(await host.labels(a, pos(2, 10)), []);
+  });
+}
+
+test("plain documentation stays literal and signature offsets survive conversion", async t => {
+  const a = doc(sourceUri, caller);
+  const host = await activate(t, { documents: [a] });
+  host.delay = true;
+  const items = host.providers.get("completion")(a, pos(2, 7), {});
+  await new Promise(resolve => setImmediate(resolve));
+  const literal = "[link](command:run)";
+  host.replies.shift()([
+    { label: "a", kind: 2, documentation: literal },
+    { label: "b", kind: 2, documentation: { kind: "plaintext", value: literal } },
+    { label: "c", kind: 2, documentation: { kind: "markdown", value: literal } }
+  ]);
+  const [first, second, third] = await items;
+  assert.equal(first.documentation, literal);
+  assert.equal(second.documentation, literal);
+  assert.equal(third.documentation.value, literal);
+  assert.ok(!third.documentation.isTrusted);
+  const signature = host.providers.get("signature")(a, pos(2, 7), {});
+  await new Promise(resolve => setImmediate(resolve));
+  host.replies.shift()({
+    activeSignature: 1, activeParameter: 0,
+    signatures: [{ label: "f()" }, {
+      label: "f(a, b)", activeParameter: 1, parameters: [{ label: [2, 3], documentation: literal }, { label: "b" }]
+    }]
+  });
+  const help = await signature;
+  assert.equal(help.activeSignature, 1);
+  assert.equal(help.signatures[1].activeParameter, 1);
+  assert.deepEqual(help.signatures[1].parameters[0].label, [2, 3]);
+  assert.equal(help.signatures[1].parameters[0].documentation, literal);
+});
 
 test("applying completion edits cannot duplicate Crystal @ or ? punctuation", async t => {
   const a = doc(sourceUri, caller), b = doc(userUri, user);
@@ -302,6 +391,7 @@ test("a slow scan pauses between batches and does not invalidate interactive que
   const indexed = () => host.sent.filter(m => m.method === "uvite/file").length;
   slow.resolve("class Dependency\nend");
   await new Promise(resolve => setImmediate(resolve));
+  const before = host.refreshes;
   assert.equal(indexed(), 8);
   assert.equal(host.sent.at(-1).method, "uvite/barrier");
   host.replies.shift()();
@@ -310,4 +400,5 @@ test("a slow scan pauses between batches and does not invalidate interactive que
   host.replies.shift()();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indexed(), 9);
+  assert.equal(host.refreshes, before + 1);
 });
