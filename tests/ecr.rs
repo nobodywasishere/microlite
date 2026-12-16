@@ -286,3 +286,44 @@ fn completing_an_unterminated_require_never_replaces_markup_or_another_tag() {
         );
     }
 }
+
+#[test]
+fn captures_keep_complete_generic_types_and_reject_conflicting_renderers() {
+    let mut s = project();
+    let host =
+        |ty: &str| format!("def show(items : {ty})\n  ECR.render(\"views/show.ecr\")\nend\n");
+    let view = "<%= items %>";
+    open(&mut s, VIEW, "ecr", view);
+    for ty in [
+        "Array(User)",
+        "Array(String?)",
+        "Array(Hash(String, User?))?",
+        "User?",
+    ] {
+        disk(&mut s, HOST, &host(ty));
+        assert_eq!(
+            at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+            format!("items : {ty}")
+        );
+    }
+    let one = host("Array(User)");
+    let two = host("Array(Guest)").replace("show(", "preview(");
+    disk(&mut s, HOST, &format!("{one}{two}"));
+    assert!(at(&mut s, VIEW, "hover", 0, 5).is_null());
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5)
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    disk(
+        &mut s,
+        HOST,
+        &format!("{one}{}", two.replace("Guest", "User")),
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "items : Array(User)"
+    );
+}

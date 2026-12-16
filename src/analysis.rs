@@ -416,6 +416,16 @@ impl<'a> Analysis<'a> {
     }
 
     fn common_type(&self, names: Vec<String>) -> Option<String> {
+        // Lineage is for method lookup and deliberately erases arguments.
+        // Preserve a known application (including nested nilability) and
+        // never collapse conflicting applications into an open generic.
+        let first = names.first()?;
+        if names.iter().all(|other| other == first) {
+            return Some(first.clone());
+        }
+        if names.iter().any(|name| name.contains('(')) {
+            return None;
+        }
         let mut common: Option<Vec<String>> = None;
         for ty in names {
             let types = self.lineage(&Receiver {

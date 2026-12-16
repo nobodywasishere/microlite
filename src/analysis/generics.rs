@@ -25,6 +25,13 @@ impl Analysis<'_> {
         if depth >= 8 || ty.len() > 4096 {
             return None;
         }
+        if let Some(inner) = ty.strip_suffix('?') {
+            let mut name = self.substitute(concrete, scope, inner, depth + 1)?;
+            if !name.ends_with('?') {
+                name.push('?');
+            }
+            return Some(name);
+        }
         if let Some((base, args)) = applied(ty) {
             let args = args
                 .into_iter()
@@ -36,21 +43,16 @@ impl Analysis<'_> {
                 args.join(", ")
             ));
         }
-        let key = ty.trim_end_matches('?');
-        let actual = if key == "self" {
+        let actual = if ty == "self" {
             concrete.to_owned()
         } else if let Some((base, args)) = applied(concrete)
-            && let Some(i) = self.type_parameter(base, key)
+            && let Some(i) = self.type_parameter(base, ty)
         {
             args.get(i)?.to_string()
         } else {
-            self.resolve_in(scope, key)
+            self.resolve_in(scope, ty)
         };
-        Some(if ty.ends_with('?') {
-            format!("{actual}?")
-        } else {
-            actual
-        })
+        Some(actual)
     }
 
     pub(super) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
