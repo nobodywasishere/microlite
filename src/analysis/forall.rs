@@ -85,7 +85,7 @@ impl<'a> Analysis<'a> {
         {
             return Some(result);
         }
-        // Bind one method variable from direct restrictions. A conflicting
+        // Bind one method variable from argument or block restrictions. A conflicting
         // argument or a missing block result must not escape as Array(U).
         if vars.contains(',') || node.has_error() {
             return None;
@@ -99,6 +99,13 @@ impl<'a> Analysis<'a> {
             let actual = match param.kind {
                 ParameterKind::Positional | ParameterKind::Named if ty == vars => {
                     actual_argument(i)
+                }
+                ParameterKind::Positional | ParameterKind::Named
+                    if ty.split(separator).any(|part| part == vars) =>
+                {
+                    let restriction = self.specialize(target, &method.owner, ty)?;
+                    actual_argument(i)
+                        .and_then(|arg| self.method_binding(&arg, &restriction, vars, 0))
                 }
                 ParameterKind::Block => {
                     let Some((_, output)) = ty.split_once("->") else {

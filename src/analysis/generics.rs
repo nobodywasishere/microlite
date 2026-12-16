@@ -198,6 +198,46 @@ impl Analysis<'_> {
         self.substitute(Some(&concrete), owner, ty, 0)
     }
 
+    // Match a method variable at its actual slot, e.g. U in List(Pair(K, U)).
+    // Only descend through matching constructors and require repeated slots
+    // and the fixed parts of the restriction to agree.
+    pub(super) fn method_binding(
+        &self,
+        actual: &Receiver,
+        restriction: &str,
+        var: &str,
+        depth: u8,
+    ) -> Option<Receiver> {
+        if depth >= 8 || actual.class {
+            return None;
+        }
+        if restriction == var {
+            return Some(actual.clone());
+        }
+        let (owner, slots) = applied(restriction)?;
+        actual.distribute(|arm| {
+            let concrete = self.as_ancestor(&arm.name, owner)?;
+            let (_, args) = applied(&concrete)?;
+            if args.len() != slots.len() {
+                return None;
+            }
+            let mut binding = None;
+            for (arg, &slot) in args.into_iter().zip(&slots) {
+                if slot.split(super::forall::separator).any(|s| s == var) {
+                    let next =
+                        self.method_binding(&Receiver::from_member(arg), slot, var, depth + 1)?;
+                    if binding.as_ref().is_some_and(|old| old != &next) {
+                        return None;
+                    }
+                    binding = Some(next);
+                } else if slot != "_" && slot != arg {
+                    return None;
+                }
+            }
+            binding
+        })
+    }
+
     // Keep generic arguments along each superclass or include edge. Both
     // result substitution and overload restrictions need the same binding.
     fn as_ancestor(&self, actual: &str, owner: &str) -> Option<String> {

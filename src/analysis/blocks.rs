@@ -308,7 +308,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         // A method variable shadows constants of the same name. Bind it only
-        // when every directly restricted argument agrees on a concrete type.
+        // when every corresponding argument agrees on a concrete type.
         if let Some((_, vars)) = method.signature.rsplit_once("forall") {
             for var in vars.split(',').map(str::trim) {
                 if !ty.split(super::forall::separator).any(|word| word == var) {
@@ -319,13 +319,22 @@ impl<'a> Analysis<'a> {
                 }
                 let mut binding = None;
                 for (i, param) in method.parameters.iter().enumerate() {
-                    if param.ty.as_deref() != Some(var)
-                        || !matches!(param.kind, ParameterKind::Positional | ParameterKind::Named)
+                    let Some(pattern) = param.ty.as_deref() else {
+                        continue;
+                    };
+                    if !matches!(param.kind, ParameterKind::Positional | ParameterKind::Named)
+                        || !pattern.split(super::forall::separator).any(|s| s == var)
                     {
                         continue;
                     }
                     let arg = argument_for(self.doc, call, method, i)??;
                     let actual = self.receiver(arg, depth + 1)?;
+                    let actual = if pattern == var {
+                        actual
+                    } else {
+                        let restriction = self.specialize(recv, &method.owner, pattern)?;
+                        self.method_binding(&actual, &restriction, var, 0)?
+                    };
                     if actual.class || binding.as_ref().is_some_and(|name| name != &actual.name) {
                         return None;
                     }
