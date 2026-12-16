@@ -1,4 +1,4 @@
-use super::{Analysis, Node, Receiver, returns::Results};
+use super::{Analysis, Node, Receiver, returns::Results, unions};
 use crate::{
     document::Document,
     index::{ParameterKind, declared_type},
@@ -134,7 +134,8 @@ impl<'a> Analysis<'a> {
         let pos = params.iter().position(|&n| n == param)?;
         let id = self.doc.source(param.child_by_field_name("name")?);
         let mut evidence = None;
-        for (_, d) in self
+        let mut covered = false;
+        'candidate: for (_, d) in self
             .methods(owner)
             .filter(|(_, d)| d.owner != owner.name && d.name == name)
         {
@@ -151,30 +152,42 @@ impl<'a> Analysis<'a> {
                     .any(|p| p.kind != ParameterKind::Splat)
                 || (params.len() > fixed && d.parameters.len() == fixed)
                 || d.parameters.iter().skip(params.len()).any(|p| p.required)
-                || params
-                    .iter()
-                    .zip(&d.parameters[..fixed])
-                    .any(|(&node, parent)| {
-                        declared_type(self.doc, node)
-                            .zip(parent.ty.as_deref())
-                            .is_some_and(|(actual, wanted)| {
-                                self.restriction_rank(
-                                    node,
-                                    &d.owner,
-                                    &self.resolve_type(node, actual),
-                                    wanted,
-                                ) == 0
-                            })
-                    })
             {
                 continue;
             }
+            // All arms must fit one inherited signature. Other overloads
+            // that cover only some arms can still conflict on this slot.
+            let mut complete = true;
+            for (&node, parent) in params.iter().zip(&d.parameters[..fixed]) {
+                let Some((actual, wanted)) =
+                    declared_type(self.doc, node).zip(parent.ty.as_deref())
+                else {
+                    continue;
+                };
+                let actual = self.resolve_type(node, actual);
+                let arms = unions::members(&actual);
+                if arms.len() > 64 {
+                    return None;
+                }
+                let matching = arms
+                    .iter()
+                    .filter(|arm| self.restriction_rank(node, &d.owner, arm, wanted) != 0)
+                    .count();
+                if matching == 0 {
+                    continue 'candidate;
+                }
+                complete &= matching == arms.len();
+            }
+            covered |= complete;
             let p = &d.parameters[pos];
             let ty = self.specialize(owner, &d.owner, p.ty.as_deref()?)?;
             if p.name != id || evidence.as_ref().is_some_and(|prev| prev != &ty) {
                 return None;
             }
             evidence = Some(ty);
+        }
+        if !covered {
+            return None;
         }
         let mut result = Results::default();
         result.add(&evidence?, false)?;
