@@ -14,7 +14,7 @@ Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crys
 
 Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source.
 
-Uvite reads macro definitions without running them. Arbitrary generated members, conditional expansions and indirect yields can remain unresolved. No special flags are required for this analysis.
+Uvite reads macro definitions without running them. It recognizes declarations in simple loops over literal tables and follows local assignments passed to `yield`. F12 on a generated method opens its template. Arbitrary generated members, conditional expansions and indirect yields can remain unresolved. No special flags are required for this analysis.
 
 ## Live diagnostics and quick fixes
 
@@ -100,7 +100,7 @@ Put `.uvite.json` in the workspace folder. Reload the VS Code window or restart 
 ```
 
 * `entrypoint` is a path relative to that folder. An explicit entrypoint replaces automatic selection.
-* `flags` lists names or `name=value` strings without `-D`. Uvite can select top-level `if`, `unless`, `elsif` and `else` macro branches containing literal requires and comments. It recognizes a single `flag?(:name)` or `flag?("name")` with optional `!`. Missing flags are false, including platform flags. Compound conditions and general macro expansion are unsupported.
+* `flags` lists names or `name=value` strings without `-D`. Uvite follows literal requires in nested `if`, `unless`, `elsif` and `else` macro branches. Conditions can combine `flag?(:name)` and `flag?("name")` using `!`, `&&`, `||` and parentheses. Missing flags are false, including platform flags. Unsupported selected branches contribute no imports.
 * `stdlibPath` can point to a Crystal source directory containing `string.cr`, using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
 The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
