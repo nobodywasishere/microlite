@@ -87,6 +87,7 @@ impl Index {
             "module_def" => 2,
             "method_def" | "abstract_method_def" => 6,
             "macro_def" => 12,
+            "type_declaration" | "param" => 8,
             "expressions" | "visibility_modifier" | "ERROR" => {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
@@ -96,10 +97,17 @@ impl Index {
             }
             _ => return,
         };
-        let Some(name) = node.child_by_field_name("name") else {
+        let field = if node.kind() == "type_declaration" {
+            "var"
+        } else {
+            "name"
+        };
+        let Some(name) = node.child_by_field_name(field) else {
             return;
         };
-        if name.is_missing() {
+        if name.is_missing()
+            || (kind == 8 && (name.kind() != "instance_var" || declared_type(doc, node).is_none()))
+        {
             return;
         }
         let mut id = name;
@@ -141,6 +149,17 @@ impl Index {
         };
         let nested = declaration.is_type().then(|| declaration.qualified());
         self.declarations.push(declaration);
+        if kind == 6
+            && class.is_none()
+            && let Some(params) = node.child_by_field_name("params")
+        {
+            let mut cursor = params.walk();
+            for param in params.named_children(&mut cursor) {
+                if param.kind() == "param" {
+                    self.visit(doc, param, owner);
+                }
+            }
+        }
         if let (Some(owner), Some(body)) = (nested, body) {
             self.visit(doc, body, &owner);
         }

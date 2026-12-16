@@ -169,3 +169,32 @@ fn relative_globs_include_open_files_once_and_visit_files_before_directories() {
     );
     assert_eq!(at(&mut server, "definition", 1, 2)[0]["uri"], nested);
 }
+
+#[test]
+fn annotated_fields_and_constructor_parameters_are_visible_across_methods() {
+    let mut server = Server::default();
+    disk(&mut server, USER, LIB);
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\nclass View\n  @editor : User\n  def initialize(@author : User)\n  end\n  def show\n    @author.name\n    @editor.name\n  end\nend\n",
+    );
+    for (line, declaration) in [(6, 3), (7, 2)] {
+        let field = at(&mut server, "definition", line, 6);
+        assert_eq!(field[0]["range"]["start"]["line"], declaration);
+        assert_eq!(at(&mut server, "definition", line, 13)[0]["uri"], USER);
+        assert_eq!(at(&mut server, "completion", line, 12)[0]["label"], "name");
+    }
+}
+
+#[test]
+fn return_restrictions_are_resolved_where_the_method_is_defined() {
+    let mut server = Server::default();
+    disk(&mut server, USER, &format!("module App\n{LIB}end\n"));
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\nApp::User.fetch.name\n",
+    );
+    assert_eq!(at(&mut server, "definition", 1, 18)[0]["uri"], USER);
+}

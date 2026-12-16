@@ -65,11 +65,14 @@ impl<'a> Analysis<'a> {
     }
 
     fn resolve_type(&self, node: Node, name: &str) -> String {
+        self.resolve_in(&self.owner(node), name)
+    }
+
+    fn resolve_in(&self, owner: &str, name: &str) -> String {
         if name.starts_with("::") {
             return name.trim_start_matches("::").to_owned();
         }
-        let owner = self.owner(node);
-        let mut scope = owner.as_str();
+        let mut scope = owner;
         while !scope.is_empty() {
             let path = qualify(scope, name);
             if self
@@ -161,7 +164,17 @@ impl<'a> Analysis<'a> {
             }),
             "self" => Some(self.implicit(node)),
             "identifier" | "instance_var" => {
-                let id = self.binding(node, self.doc.source(node))?;
+                let Some(id) = self.binding(node, self.doc.source(node)) else {
+                    if node.kind() != "instance_var" {
+                        return None;
+                    }
+                    let fields = self.targets(node);
+                    let field = fields.first()?.1;
+                    if fields.iter().any(|(_, d)| d.ty != field.ty) {
+                        return None;
+                    }
+                    return value(self.resolve_in(&field.owner, field.ty.as_ref()?));
+                };
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def) {
                     return value(self.resolve_type(node, ty));
@@ -186,7 +199,7 @@ impl<'a> Analysis<'a> {
                 if matches.any(|(_, d)| d.ty.as_ref() != Some(ty)) {
                     return None;
                 }
-                value(self.resolve_type(node, ty))
+                value(self.resolve_in(&method.owner, ty))
             }
             _ => value(literal_type(node)?.into()),
         }
@@ -204,6 +217,15 @@ impl<'a> Analysis<'a> {
 
     fn targets(&self, node: Node<'a>) -> Vec<(&str, &Declaration)> {
         let name = self.doc.source(node);
+        if node.kind() == "instance_var" {
+            let owner = self.implicit(node);
+            return self
+                .declarations()
+                .filter(|(_, d)| {
+                    !owner.class && d.kind == 8 && d.owner == owner.name && d.name == name
+                })
+                .collect();
+        }
         if node.kind() == "constant" {
             let path = self.resolve_type(node, name);
             return self
@@ -304,7 +326,7 @@ impl<'a> Analysis<'a> {
     pub fn completion(&self, byte: usize) -> Value {
         let before = &self.doc.text[..byte];
         let start = before
-            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!'))
+            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | '@'))
             .len();
         let prefix = &before[start..];
         let mut items = Vec::new();
@@ -358,6 +380,12 @@ impl<'a> Analysis<'a> {
             for (_, d) in self.declarations() {
                 if d.is_type() {
                     add(&d.name, 7, &d.signature);
+                } else if d.kind == 8
+                    && owner
+                        .as_ref()
+                        .is_some_and(|r| !r.class && r.name == d.owner)
+                {
+                    add(&d.name, 5, &d.signature);
                 } else if d.kind == 6
                     && owner
                         .as_ref()
