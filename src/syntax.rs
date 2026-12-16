@@ -53,21 +53,24 @@ struct Collector<'a> {
 }
 
 fn scope(node: Node) -> bool {
-    matches!(
-        node.kind(),
-        "module_def"
-            | "class_def"
-            | "struct_def"
-            | "enum_def"
-            | "lib_def"
-            | "method_def"
-            | "abstract_method_def"
-            | "macro_def"
-            | "fun_def"
-            | "block"
-            | "proc"
-            | "rescue"
-    )
+    // The anonymous `rescue` keyword shares its kind with the named clause.
+    node.is_named()
+        && !node.is_missing()
+        && matches!(
+            node.kind(),
+            "module_def"
+                | "class_def"
+                | "struct_def"
+                | "enum_def"
+                | "lib_def"
+                | "method_def"
+                | "abstract_method_def"
+                | "macro_def"
+                | "fun_def"
+                | "block"
+                | "proc"
+                | "rescue"
+        )
 }
 
 pub(crate) fn tokens(doc: &Document, index: &Index) -> Vec<u32> {
@@ -130,7 +133,7 @@ pub(crate) fn tokens(doc: &Document, index: &Index) -> Vec<u32> {
             }
         }
         loop {
-            if scope(cursor.node()) && !cursor.node().is_missing() {
+            if scope(cursor.node()) {
                 c.scopes.pop();
             }
             if cursor.goto_next_sibling() {
@@ -190,9 +193,36 @@ impl<'a> Collector<'a> {
             return;
         };
         let grand = parents.iter().rev().nth(1).map(|n| n.kind()).unwrap_or("");
-        let name = self.doc.source(n);
         let field = field.unwrap_or("");
+        // A hygienic variable can contain expressions (%tmp{arg}). Classify
+        // its name here using the outer context, then visit its arguments.
+        if p.kind() == "macro_var" && field == "name" {
+            return;
+        }
+        let token = if n.kind() == "macro_var" {
+            let Some(token) = n.child_by_field_name("name") else {
+                return;
+            };
+            token
+        } else {
+            n
+        };
+        let mut name = self.doc.source(token);
+        if p.kind() == "implicit_object_call" {
+            // These identifier tokens include the dot in &.foo and when .foo.
+            name = name.strip_prefix('.').unwrap_or(name).trim_start();
+        }
+        if matches!(name, "@type" | "@caller" | "@top_level" | "@def")
+            && parents.iter().any(|p| p.kind().starts_with("macro_"))
+        {
+            return;
+        }
         if n.kind() == "constant" {
+            // Foo::{{name}}::Bar has its own nested tokens. Emitting the
+            // whole path now would overlap them and put Bar before name.
+            if n.named_child_count() != 0 {
+                return;
+            }
             let mut at = n.start_byte();
             for segment in name.split("::") {
                 let last = at + segment.len() == n.end_byte();
@@ -292,7 +322,7 @@ impl<'a> Collector<'a> {
                 (kind, 0)
             }
         };
-        self.emit(n.start_byte(), name, kind, flags);
+        self.emit(token.end_byte() - name.len(), name, kind, flags);
     }
 
     fn constant(&mut self, name: &'a str, p: Node, grand: &str, field: &str) -> (Kind, u32) {

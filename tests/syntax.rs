@@ -230,3 +230,76 @@ fn edits_refresh_the_highlights_and_stale_edits_do_not_roll_them_back() {
     open(&mut s, "");
     assert_eq!(read(&mut s), json!({"data":[]}));
 }
+
+#[test]
+fn implicit_receivers_leave_dots_and_whitespace_to_the_grammar() {
+    let source = "xs.map(&.   café.upcase)\nxs.each(&.@name)\nxs.map(&.as?(String))\ncase x\nwhen .present? then 1\nend";
+    assert_eq!(
+        tokens(source),
+        [
+            "map:method",
+            "café:method",
+            "upcase:method",
+            "each:method",
+            "@name:property",
+            "map:method",
+            "as?:method",
+            "String:type",
+            "present?:method",
+        ]
+    );
+}
+
+#[test]
+fn macro_builtins_leave_real_instance_variables_alone() {
+    let source = "@type = 1\n{{ @type.name }}\n{{ @def }}\n{% if @caller %}\n{{ @top_level }}\n{% end %}\n@type";
+    assert_eq!(
+        tokens(source),
+        [
+            "@type:property.declaration",
+            "name:method",
+            "@type:property"
+        ]
+    );
+}
+
+#[test]
+fn generated_names_never_overlap_tokens_in_their_arguments() {
+    let source = "macro f(a)\n{% %tmp{a} = a %}\n{{ %tmp{a} }}\nend";
+    assert_eq!(
+        tokens(source),
+        [
+            "f:macro.declaration",
+            "a:parameter.declaration",
+            "%tmp:variable.declaration",
+            "a:parameter",
+            "a:parameter",
+            "%tmp:variable",
+            "a:parameter",
+        ]
+    );
+    assert_eq!(
+        tokens("name = :Foo\nFoo::{{name}}::More.new\n::Foo::Bar"),
+        [
+            "name:variable.declaration",
+            "name:variable",
+            "new:method",
+            "Foo:namespace",
+            "Bar:type"
+        ]
+    );
+}
+
+#[test]
+fn rescue_clauses_do_not_pop_the_enclosing_scope() {
+    let source = "begin\n  value\nrescue ex\n  ex\nend\nx = 1\nx\nex";
+    assert_eq!(
+        tokens(source),
+        [
+            "ex:variable.declaration",
+            "ex:variable",
+            "x:variable.declaration",
+            "x:variable"
+        ]
+    );
+}
