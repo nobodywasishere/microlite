@@ -656,7 +656,7 @@ impl<'a> Analysis<'a> {
                 let narrow = |recv| self.narrow(binding, node, recv);
                 let Some(id) = binding else {
                     if self.captured(node) {
-                        return value(self.capture_type(self.doc.source(node))?).and_then(narrow);
+                        return narrow(self.capture_type(self.doc.source(node)).and_then(value));
                     }
                     if node.kind() == "identifier" {
                         if let Some(local) = self.injected(node) {
@@ -671,11 +671,11 @@ impl<'a> Analysis<'a> {
                     return self.field_type(&owner, self.doc.source(node));
                 };
                 if let Some(root) = conditions::joined_at(id, node) {
-                    return self.joined_type(root, id, depth).and_then(narrow);
+                    return narrow(self.joined_type(root, id, depth));
                 }
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def) {
-                    return value(self.resolve_type(node, ty)).and_then(narrow);
+                    return narrow(value(self.resolve_type(node, ty)));
                 }
                 if matches!(def.kind(), "param" | "block_body_param")
                     && def
@@ -683,13 +683,12 @@ impl<'a> Analysis<'a> {
                         .and_then(|n| n.parent())
                         .is_some_and(|n| n.kind() == "block")
                 {
-                    return value(self.block_parameter_type(def, depth + 1)?).and_then(narrow);
+                    return narrow(self.block_parameter_type(def, depth + 1).and_then(value));
                 }
                 if def.kind() == "param" {
-                    return self.hint_type(def).and_then(narrow);
+                    return narrow(self.hint_type(def));
                 }
-                self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1))
-                    .and_then(narrow)
+                narrow(self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1)))
             }
             "or" | "and" | "op_assign" | "conditional" | "if" | "unless" | "case" | "begin"
             | "modifier_if" | "modifier_unless" | "modifier_rescue" => self.hint_type(node),

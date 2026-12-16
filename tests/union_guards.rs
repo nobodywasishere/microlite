@@ -245,3 +245,77 @@ fn subjectless_cases_apply_each_previous_failure_and_current_condition() {
         check("String | Int32 | Nil", body, expected);
     }
 }
+
+#[test]
+fn single_declared_bases_narrow_to_the_tested_subtype() {
+    check("Number", "x.is_a?(Int32) && ¦x", "Int32");
+    check("Number", "return if x.is_a?(Int32); ¦x", "Number");
+    check("Array(Int32)", "if x.is_a?(Array); ¦x; end", "Array(Int32)");
+    let text = "module App; class Node; end; class Leaf < Node; end\ndef read(x : Node)\n case x\n when Leaf then ¦x\n end\nend\nend\n";
+    assert_eq!(query("hover", text)["contents"]["value"], "x : App::Leaf");
+}
+
+#[test]
+fn guards_supply_types_for_unresolved_values_without_leaking_across_paths() {
+    for (body, ty) in [
+        ("x.is_a?(String) && ¦x", "String"),
+        ("return unless x.is_a?(String); ¦x", "String"),
+        ("case x; when String, Int32 then ¦x; end", "Int32 | String"),
+        ("if x.is_a?(String) || flag; ¦x; end", "String | ?"),
+        ("x = missing; if x.is_a?(String); ¦x; end", "String"),
+        ("if (x = missing).is_a?(String); ¦x; end", "String"),
+        ("unknown.each { |y| ¦y if y.is_a?(String) }", "String"),
+    ] {
+        let text = format!("def read(x)\n  {body}\nend\n");
+        let name = if body.contains("¦y") { "y" } else { "x" };
+        assert_eq!(
+            query("hover", &text)["contents"]["value"],
+            format!("{name} : {ty}"),
+            "{text}"
+        );
+    }
+    for body in [
+        "if x.is_a?(String); use(x); end; ¦x",
+        "if x.is_a?(String); x = missing; ¦x; end",
+        "if x.is_a?(String); other.each { |x| ¦x }; end",
+        "unless x.is_a?(String); ¦x; end",
+        "if x; ¦x; end",
+    ] {
+        let text = format!("def read(x)\n  {body}\nend\n");
+        assert!(query("hover", &text).is_null(), "{text}");
+    }
+}
+
+#[test]
+fn guards_on_unknown_locals_drive_navigation_completion_and_hints() {
+    let text = "class Item\n def price : Int32; 1; end\nend\ndef read\n x = unknown\n return unless x.is_a?(Item)\n amount = x.pr¦ice\nend\n";
+    assert_eq!(query("definition", text)[0]["range"]["start"]["line"], 1);
+    let items = query("completion", text);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "price"),
+        "{items}"
+    );
+    let hints = query("inlayHint", text);
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["position"]["line"] == 6 && h["label"] == ": Int32"),
+        "{hints}"
+    );
+}
+
+#[test]
+fn case_value_constants_are_not_types() {
+    for pattern in ["ANSWER", "State::Ready"] {
+        let text = format!(
+            "ANSWER = 42\nenum State; Ready; end\ndef read(x)\n case x\n when {pattern} then ¦x\n end\nend\n"
+        );
+        assert!(query("hover", &text).is_null(), "{text}");
+    }
+}

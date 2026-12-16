@@ -96,19 +96,20 @@ impl<'a> Analysis<'a> {
         &self,
         id: Option<Node<'a>>,
         use_site: Node<'a>,
-        ty: Receiver,
+        ty: Option<Receiver>,
     ) -> Option<Receiver> {
-        if ty.class
+        if ty.as_ref().is_some_and(|ty| ty.class)
             || id.is_some_and(|n| n == use_site || n.kind() != "identifier")
-            || !ty.name.contains(['|', '?']) && !ty.name.starts_with("Union(")
         {
-            return Some(ty);
+            return ty;
         }
-        let members = unions::members(&ty.name);
-        if members.len() < 2 {
-            return Some(ty);
-        }
-        let mut values = members.into_iter().map(str::to_owned).collect();
+        // A positive guard can supply the first known type of a local,
+        // or refine a single declared base class to a subtype.
+        let initial = ty.as_ref().map_or("?", |ty| ty.name.as_str());
+        let mut values = unions::members(initial)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let name = self.doc.source(use_site);
         let same = |mut test: Node<'a>| {
             while test.kind() == "expressions" && test.named_child_count() == 1 {
@@ -143,6 +144,9 @@ impl<'a> Analysis<'a> {
                 let prior =
                     std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling());
                 for stmt in prior.take(32) {
+                    if id.is_some_and(|id| stmt.end_byte() <= id.start_byte()) {
+                        break;
+                    }
                     if self.doc.source(stmt).contains(name)
                         && let Some((test, yes)) = self.continuation(stmt)
                     {
@@ -333,9 +337,12 @@ impl<'a> Analysis<'a> {
             let types = arm
                 .children_by_field_name("cond", &mut arm.walk())
                 .map(|test| match test.kind() {
-                    "constant" | "generic_instance_type" => {
-                        Some(self.resolve_type(test, self.doc.source(test)))
-                    }
+                    // A value constant or enum member performs an equality
+                    // check, not a test for a type named after the value.
+                    "constant" | "generic_instance_type" => self
+                        .receiver(test, 0)
+                        .filter(|ty| ty.class)
+                        .map(|ty| ty.name),
                     "nil" => Some("Nil".into()),
                     _ => None,
                 })

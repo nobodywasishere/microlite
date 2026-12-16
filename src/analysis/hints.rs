@@ -237,8 +237,8 @@ impl<'a> Analysis<'a> {
                     }
                     let def = id.parent()?;
                     let ty = match def.kind() {
-                        kind if parameter(kind) => infer(def)?,
-                        "assign" => self.assignment_type(def, id, infer)?,
+                        kind if parameter(kind) => infer(def),
+                        "assign" => self.assignment_type(def, id, infer),
                         "rescue" if declared_type(self.doc, def).is_none() => {
                             return value("Exception".into());
                         }
