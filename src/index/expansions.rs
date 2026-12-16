@@ -19,6 +19,28 @@ fn invocation(doc: &Document, line: usize, column: usize) -> Option<Node<'_>> {
     (!token.is_error() && !crate::analysis::in_text(token)).then_some(token)
 }
 
+// Only reuse a saved expansion when the text through its whole invocation
+// still matches. A multiline argument may change without moving the name.
+pub(crate) fn invocation_end(doc: &Document, line: usize, column: usize) -> Option<usize> {
+    let token = invocation(doc, line, column)?;
+    let end = crate::analysis::ancestors(token)
+        .take_while(|n| {
+            !matches!(
+                n.kind(),
+                "expressions" | "class_def" | "struct_def" | "module_def" | "enum_def"
+            )
+        })
+        .last()?
+        .end_position()
+        .row;
+    Some(
+        doc.line_starts()
+            .get(end + 1)
+            .copied()
+            .unwrap_or(doc.text.len()),
+    )
+}
+
 impl Declaration {
     fn same_signature(&self, other: &Self) -> bool {
         self.kind == other.kind

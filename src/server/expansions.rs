@@ -6,7 +6,19 @@ use super::*;
 pub(super) struct Expansions {
     next: u64,
     pending: BTreeMap<String, u64>,
-    files: BTreeMap<String, Index>,
+    files: BTreeMap<String, Snapshot>,
+}
+
+struct Snapshot {
+    index: Index,
+    records: Vec<Record>,
+}
+
+struct Record {
+    end: usize,
+    position: (usize, usize),
+    owner: String,
+    source: String,
 }
 
 impl Server {
@@ -20,15 +32,44 @@ impl Server {
     }
 
     pub(super) fn expanded_index(&self, uri: &str) -> Option<(&str, &Index)> {
-        let (key, index) = self.expansions.files.get_key_value(uri)?;
-        if self
-            .open
-            .get(uri)
-            .is_some_and(|f| !self.matches_disk(uri, &f.doc))
-        {
-            return None;
+        let (key, snapshot) = self.expansions.files.get_key_value(uri)?;
+        Some((key.as_str(), &snapshot.index))
+    }
+
+    pub(super) fn refresh_expansions(&mut self, uri: &str) {
+        let Some(snapshot) = self.expansions.files.get_mut(uri) else {
+            return;
+        };
+        let saved = &self.sources[uri].text;
+        let original;
+        let doc = if let Some(file) = self.open.get(uri) {
+            &file.doc
+        } else {
+            original = Document::new(&mut self.parser, saved.clone(), 0);
+            &original
+        };
+        let prefix = doc
+            .text
+            .bytes()
+            .zip(saved.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        snapshot.index = Project::collect(&self.projects, doc);
+        let empty = HashSet::new();
+        for record in &snapshot.records {
+            if record.end <= prefix
+                && (record.end < saved.len() || saved.ends_with('\n') || doc.text == *saved)
+            {
+                snapshot.index.add_expansion(
+                    doc,
+                    &mut self.parser,
+                    record.position,
+                    &record.owner,
+                    &record.source,
+                    &empty,
+                );
+            }
         }
-        Some((key.as_str(), index))
     }
 
     pub(super) fn expansion_request(&mut self, method: &str, params: &Value) -> Option<Value> {
@@ -90,20 +131,39 @@ impl Server {
         for (uri, entries) in grouped {
             let doc = Document::new(&mut self.parser, self.sources[uri].text.clone(), 0);
             let mut index = Project::collect(&self.projects, &doc);
-            let before = index.declarations.len();
+            let mut records = Vec::new();
             for (line, col, owner, text) in entries {
-                index.add_expansion(
+                if index.add_expansion(
                     &doc,
                     &mut self.parser,
                     (line, col),
                     owner,
                     text,
                     &known_types,
-                );
+                ) && let Some(end) = crate::index::expansions::invocation_end(&doc, line, col)
+                {
+                    records.push(Record {
+                        end,
+                        position: (line, col),
+                        owner: owner.into(),
+                        source: text.into(),
+                    });
+                }
             }
-            if index.declarations.len() != before {
-                self.expansions.files.insert(uri.to_owned(), index);
+            if !records.is_empty() {
+                self.expansions
+                    .files
+                    .insert(uri.to_owned(), Snapshot { index, records });
             }
+        }
+        for uri in self
+            .open
+            .keys()
+            .filter(|uri| uri.starts_with(&root))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.refresh_expansions(&uri);
         }
         self.references.clear();
         self.graphs.get_mut().unwrap().clear();

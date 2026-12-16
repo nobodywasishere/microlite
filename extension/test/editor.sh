@@ -39,6 +39,7 @@ class Imported
 
   macro expose(*names)
     {% for name in names %}
+      {{name.id.upcase}}_LABEL = "available"
       def self.{{name.id}}_score(value : Int32) : Int32
         value + 1
       end
@@ -48,6 +49,7 @@ class Imported
 end
 
 def never_called
+  Imported::JOURNAL_LABEL
   Imported.journal_score(4)
 end
 CR

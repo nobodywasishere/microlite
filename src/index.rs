@@ -1,6 +1,6 @@
 mod begin;
 mod enums;
-mod expansions;
+pub(crate) mod expansions;
 pub(crate) mod flow;
 mod loops;
 pub(crate) mod macros;

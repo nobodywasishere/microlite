@@ -180,6 +180,7 @@ impl Server {
                         doc,
                     },
                 );
+                self.refresh_expansions(uri);
             }
             "textDocument/didChange" => {
                 let f = self.open.get_mut(uri).ok_or(invalid)?;
@@ -206,6 +207,7 @@ impl Server {
                     }
                     f.index = next;
                     f.tokens.take();
+                    self.refresh_expansions(uri);
                 }
             }
             "textDocument/didClose" => {
@@ -214,6 +216,7 @@ impl Server {
                 {
                     self.references.clear();
                     self.graphs.get_mut().unwrap().clear();
+                    self.refresh_expansions(uri);
                 }
             }
             "textDocument/diagnostic" => {

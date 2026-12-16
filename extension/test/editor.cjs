@@ -302,6 +302,17 @@ exports.run = async function () {
   const [generatedHover] = await run("vscode.executeHoverProvider", model.uri, call);
   assert.match(generatedHover.contents[0].value, /journal_score\(value : Int32\) : Int32/);
 
+  const constant = model.positionAt(model.getText().indexOf("JOURNAL_LABEL") + 2);
+  const [label] = await run("vscode.executeDefinitionProvider", model.uri, constant);
+  assert.equal(model.getText(label.range), "expose");
+  const methodStart = model.positionAt(model.getText().indexOf("journal_score(4)"));
+  const methodInput = new vscode.Range(methodStart, model.lineAt(methodStart.line).range.end);
+  const methodTail = model.getText(methodInput);
+  await edit(model.uri, methodInput, "");
+  const methodSuggestions = await run("vscode.executeCompletionItemProvider", model.uri, methodStart);
+  assert.ok(methodSuggestions.items.some(item => item.label === "journal_score"));
+  await edit(model.uri, new vscode.Range(methodStart, methodStart), methodTail);
+
   // A save inside an ECR file checks its host and maps macro output back into the tag.
   const ecr = vscode.Uri.joinPath(root, "saved.ecr");
   const rendered = await vscode.workspace.openTextDocument(ecr);

@@ -173,3 +173,49 @@ fn a_reflected_owner_does_not_shadow_its_real_type_declaration_in_another_file()
     assert_eq!(ty[0]["uri"], SOURCE);
     assert_eq!(query(&mut s, "definition", 12)[0]["uri"], origin);
 }
+
+#[test]
+fn a_partial_call_after_a_multiline_invocation_keeps_its_generated_members() {
+    let mut s = setup();
+    let code = "class Widget\n  add_fields(\n    :price\n  )\nend\nWidget.new.price(1)\n";
+    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":code}));
+    open(&mut s, SOURCE, code);
+    let ticket = begin(&mut s);
+    let partial = code.replace("price(1)", "");
+    let edit = |s: &mut Server, version: i64, text: &str| {
+        rpc(
+            s,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":SOURCE,"version":version},"contentChanges":[{"text":text}]}),
+        );
+    };
+    let completes = |s: &mut Server| {
+        let items = rpc(
+            s,
+            "textDocument/completion",
+            json!({"textDocument":{"uri":SOURCE},"position":{"line":5,"character":11}}),
+        );
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "price")
+    };
+    edit(&mut s, 2, &partial);
+    // An edit can also arrive after the compiler has started.
+    assert_eq!(apply(&mut s, ticket), true);
+    assert!(completes(&mut s));
+    edit(&mut s, 3, &partial.replace(":price", ":total"));
+    assert!(!completes(&mut s));
+    assert_eq!(query(&mut s, "definition", 9), json!([]));
+    edit(&mut s, 4, &partial);
+    assert!(completes(&mut s));
+    edit(&mut s, 5, &code.replace("price(1)", "new_member(1)"));
+    assert_eq!(query(&mut s, "definition", 9)[0]["uri"], SOURCE);
+    rpc(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":SOURCE}}),
+    );
+    assert_eq!(query(&mut s, "definition", 9)[0]["uri"], SOURCE);
+}
