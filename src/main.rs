@@ -346,6 +346,48 @@ fn update(server: &mut Server, message: &Value) {
     }
 }
 
+// The native host scans lazily, so the final file count is unknown until
+// both iterators finish. Never pause the scan for the client's token reply.
+const INDEX_TOKEN: &str = "uvite/indexing";
+
+enum Progress {
+    Off,
+    Ready,
+    Requested,
+    Active(usize),
+}
+
+impl Progress {
+    fn update(&mut self, output: &mut impl Write, indexed: usize, more: bool) -> io::Result<()> {
+        let Self::Active(last) = self else {
+            return Ok(());
+        };
+        if !more {
+            *self = Self::Off;
+            progress(output, "end", indexed)
+        } else if indexed - *last >= 64 {
+            *last = indexed;
+            progress(output, "report", indexed)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn progress(output: &mut impl Write, kind: &str, files: usize) -> io::Result<()> {
+    let unit = if files == 1 { "file" } else { "files" };
+    let mut value = json!({"kind":kind,"message":format!("{files} {unit}")});
+    if kind == "begin" {
+        value["title"] = json!("Uvite · Indexing…");
+        value["cancellable"] = json!(false);
+    }
+    write_message(
+        output,
+        &json!({"jsonrpc":"2.0","method":"$/progress",
+        "params":{"token":INDEX_TOKEN,"value":value}}),
+    )
+}
+
 fn serve() -> io::Result<()> {
     // Only stdin blocks. Bound the queue and give incoming edits priority
     // between small batches of disk files.
@@ -374,6 +416,8 @@ fn serve() -> io::Result<()> {
         Shutdown,
     }
     let mut state = State::Starting;
+    let mut indicator = Progress::Off;
+    let mut indexed = 0;
     let mut server = Server::default();
     let mut output = io::stdout().lock();
     let mut pending = files(Vec::new()).peekable();
@@ -381,11 +425,15 @@ fn serve() -> io::Result<()> {
     loop {
         for (root, path) in stdlib.by_ref().take(2) {
             index(&mut server, &path, Some(&root));
+            indexed += 1;
         }
         for path in pending.by_ref().take(8) {
             index(&mut server, &path, None);
+            indexed += 1;
         }
-        let bytes = if stdlib.peek().is_some() || pending.peek().is_some() {
+        let indexing = stdlib.peek().is_some() || pending.peek().is_some();
+        indicator.update(&mut output, indexed, indexing)?;
+        let bytes = if indexing {
             match rx.try_recv() {
                 Ok(message) => message?,
                 Err(mpsc::TryRecvError::Empty) => continue,
@@ -400,6 +448,21 @@ fn serve() -> io::Result<()> {
             continue;
         };
         let Some(method) = message["method"].as_str() else {
+            if message["id"] == INDEX_TOKEN {
+                // Accept only a successful create response. A rejection,
+                // duplicate or late reply must not trigger a JSON-RPC error.
+                if matches!(indicator, Progress::Requested) {
+                    indicator = if message.get("result") == Some(&Value::Null)
+                        && message.get("error").is_none()
+                    {
+                        progress(&mut output, "begin", indexed)?;
+                        Progress::Active(indexed)
+                    } else {
+                        Progress::Off
+                    };
+                }
+                continue;
+            }
             write_message(
                 &mut output,
                 &rpc_error(&Value::Null, -32600, "Invalid request"),
@@ -410,6 +473,9 @@ fn serve() -> io::Result<()> {
             (State::Shutdown, "exit") => break,
             (_, "exit") => return Err(io::Error::other("exit before shutdown")),
             (State::Starting, "initialize") if message.get("id").is_some() => {
+                if message["params"]["capabilities"]["window"]["workDoneProgress"] == true {
+                    indicator = Progress::Ready;
+                }
                 let (roots, setting) = workspace(&mut message["params"]);
                 stdlib = stdlib_files(setting, roots.clone()).peekable();
                 pending = files(roots).peekable();
@@ -430,7 +496,19 @@ fn serve() -> io::Result<()> {
                 }
                 continue;
             }
+            (State::Running, "initialized") if matches!(indicator, Progress::Ready) => {
+                if indexing || indexed != 0 {
+                    write_message(
+                        &mut output,
+                        &json!({"jsonrpc":"2.0","id":INDEX_TOKEN,
+                        "method":"window/workDoneProgress/create","params":{"token":INDEX_TOKEN}}),
+                    )?;
+                    indicator = Progress::Requested;
+                }
+            }
             (_, "shutdown") if message.get("id").is_some() => {
+                indicator.update(&mut output, indexed, false)?;
+                indicator = Progress::Off;
                 state = State::Shutdown;
                 pending = files(Vec::new()).peekable();
                 stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
@@ -507,6 +585,28 @@ fn inspect(location: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_reports_are_batched_and_finish_exactly_once() {
+        let mut bytes = vec![];
+        let mut indicator = Progress::Active(8);
+        for files in [16, 64, 72, 80] {
+            indicator.update(&mut bytes, files, true).unwrap();
+        }
+        indicator.update(&mut bytes, 80, false).unwrap();
+        indicator.update(&mut bytes, 80, false).unwrap();
+        let mut input = bytes.as_slice();
+        for (kind, count) in [("report", "72 files"), ("end", "80 files")] {
+            let message: Value =
+                serde_json::from_slice(&read_frame(&mut input).unwrap().unwrap()).unwrap();
+            assert_eq!(message["method"], "$/progress");
+            assert_eq!(
+                message["params"]["value"],
+                json!({"kind":kind,"message":count})
+            );
+        }
+        assert!(input.is_empty());
+    }
 
     #[test]
     fn frames_use_byte_length_and_do_not_consume_the_next_request() {

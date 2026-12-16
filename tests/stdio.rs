@@ -808,3 +808,87 @@ printf 'lib:%s/absent:%s/crystal sdk/src\n' "$SDK" "$SDK"
     let fallback = project.inspect_with("main.cr:1:8", command().env("HOMEBREW_PREFIX", &tools.0));
     assert_eq!(fallback["definition"][0]["uri"], backup);
 }
+
+#[test]
+fn stdio_index_progress_needs_both_client_support_and_creation_approval() {
+    let project = Project::new();
+    let sdk = Project::new();
+    let user = project.write("user.cr", USER);
+    sdk.write("string.cr", STRING);
+    sdk.write("extra/other.cr", "class Other; end");
+    let main = project.uri("main.cr");
+    let mut c = Client::start();
+    c.call(
+        "initialize",
+        json!({
+            "rootUri":project.uri(""),
+            "capabilities":{"window":{"workDoneProgress":true}},
+            "initializationOptions":{"stdlibPath":sdk.0}
+        }),
+    );
+    // No server request may precede initialized.
+    c.notify("initialized", json!({}));
+    let create = c.recv();
+    assert_eq!(create["method"], "window/workDoneProgress/create");
+    let token = &create["params"]["token"];
+    assert!(token.is_string());
+    // Indexing and ordinary requests continue before the client replies.
+    c.open(&main, SOURCE);
+    assert_eq!(c.at(&main, "definition", 2, 5)[0]["uri"], user);
+    let ack = json!({"jsonrpc":"2.0","id":create["id"],"result":null}).to_string();
+    c.frame(&ack);
+    let begin = c.recv();
+    assert_eq!(begin["method"], "$/progress");
+    assert_eq!(&begin["params"]["token"], token);
+    assert_eq!(begin["params"]["value"]["kind"], "begin");
+    assert_eq!(begin["params"]["value"]["title"], "Uvite · Indexing…");
+    assert_eq!(begin["params"]["value"]["cancellable"], false);
+    assert!(begin["params"]["value"].get("percentage").is_none());
+    let end = c.recv();
+    assert_eq!(end["method"], "$/progress");
+    assert_eq!(&end["params"]["token"], token);
+    assert_eq!(
+        end["params"]["value"],
+        json!({"kind":"end","message":"3 files"})
+    );
+    c.frame(&ack);
+    c.notify("initialized", json!({}));
+    c.finish();
+}
+
+#[test]
+fn unsupported_refused_or_unanswered_progress_never_interrupts_the_session() {
+    let project = Project::new();
+    let user = project.write("user.cr", USER);
+    for mode in ["unsupported", "rejected", "pending"] {
+        let mut c = Client::init(json!({
+            "rootUri":project.uri(""),
+            "capabilities":{"window":{"workDoneProgress":mode != "unsupported"}}
+        }));
+        let mut late = None;
+        if mode != "unsupported" {
+            let create = c.recv();
+            assert_eq!(create["method"], "window/workDoneProgress/create");
+            if mode == "rejected" {
+                c.frame(
+                    &json!({"jsonrpc":"2.0","id":create["id"],"error":{
+                        "code":-32601,"message":"not available"
+                    }})
+                    .to_string(),
+                );
+            } else {
+                late = Some(json!({"jsonrpc":"2.0","id":create["id"],"result":null}));
+            }
+        }
+        let main = project.uri("main.cr");
+        c.open(&main, SOURCE);
+        assert_eq!(c.at(&main, "definition", 2, 5)[0]["uri"], user);
+        c.call("shutdown", Value::Null);
+        if let Some(reply) = late {
+            c.frame(&reply.to_string());
+        }
+        c.notify("exit", Value::Null);
+        assert!(c.child.wait().unwrap().success());
+        assert!(c.replies.recv_timeout(Duration::from_secs(1)).is_err());
+    }
+}
