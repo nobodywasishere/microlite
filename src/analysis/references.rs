@@ -23,6 +23,8 @@ impl CachedReferences {
     }
 }
 
+type MethodList<'a> = Vec<(&'a str, &'a super::Declaration)>;
+
 struct Symbol {
     name: String,
     range: Value,
@@ -74,6 +76,55 @@ impl<'a> Analysis<'a> {
             }
         }
         first
+    }
+
+    // Ordinary calls have no local binding. Reject disjoint receiver
+    // methods before typing their arguments. Only sibling calls without an
+    // explicit receiver can reuse the same lexical method lookup.
+    fn direct_reference<'b>(
+        &'b self,
+        symbol: &Symbol,
+        byte: usize,
+        siblings: &mut Option<(usize, MethodList<'b>)>,
+    ) -> Option<bool> {
+        let id = self.token(byte)?;
+        let call = id.parent()?;
+        if call.kind() != "call"
+            || call.child_by_field_name("method") != Some(id)
+            || id.start_byte() != byte
+            || self.doc.source(id) != symbol.name
+        {
+            return None;
+        }
+        let methods;
+        let targets = if call.child_by_field_name("receiver").is_none()
+            && call.start_byte() == byte
+            && let Some(body) = call.parent()
+        {
+            if siblings.as_ref().is_none_or(|(last, _)| *last != body.id()) {
+                *siblings = Some((body.id(), self.targets(id, byte)));
+            }
+            &siblings.as_ref().unwrap().1
+        } else {
+            methods = self.targets(id, byte);
+            &methods
+        };
+        let relevant = |(uri, d): &(&str, &super::Declaration)| {
+            symbol
+                .targets
+                .iter()
+                .any(|t| t["uri"] == *uri && t["range"] == d.selection.json())
+        };
+        if !targets.iter().any(relevant) {
+            return Some(false);
+        }
+        Some(
+            targets.len() == 1
+                || self
+                    .narrow_overloads(id, targets.clone(), 0)
+                    .iter()
+                    .any(relevant),
+        )
     }
 
     fn symbol(&self, byte: usize, workspace: &Server, expected: Option<&str>) -> Option<Symbol> {
@@ -208,7 +259,23 @@ impl Server {
                 if let Some(new) = predicate {
                     analysis.check_predicates(&symbol.name, new)?;
                 }
+                let mut siblings = None;
                 for &byte in &candidates {
+                    if new_name.is_none()
+                        && !symbol.local
+                        && analysis.hosts.is_empty()
+                        && let Some(matched) =
+                            analysis.direct_reference(symbol, byte, &mut siblings)
+                    {
+                        if matched {
+                            let range = doc.edit_range(byte, byte + symbol.name.len());
+                            let hit = json!({"uri":uri, "range":range});
+                            if !symbol.targets.contains(&hit) {
+                                hits.push(hit);
+                            }
+                        }
+                        continue;
+                    }
                     let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
                         if new_name.is_some()
                             && !symbol.local

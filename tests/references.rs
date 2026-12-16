@@ -601,3 +601,49 @@ fn closed_uses_can_depend_on_other_methods_and_keep_original_utf16_columns() {
         assert_eq!(run(true), expected, "{usage}");
     }
 }
+
+#[test]
+fn sibling_calls_share_lookup_but_keep_their_own_receiver_and_overload() {
+    let mut server = Server::default();
+    let source = r#"def emit(value); end
+module Events
+  def self.emit(value : Int32); end
+  def self.emit(value : String); end
+  def self.process
+    emit(1)
+    emit("two")
+    ::emit(3)
+    Other.emit(4)
+    emit(5)
+  end
+end
+module Other
+  def self.emit(value); end
+  def self.process
+    emit(6)
+    Events.emit(7)
+  end
+end
+"#;
+    open(&mut server, ENTRY, source);
+    let numbers = vec![
+        location(ENTRY, 5, 4, 8),
+        location(ENTRY, 9, 4, 8),
+        location(ENTRY, 16, 11, 15),
+    ];
+    for (line, col) in [(2, 12), (5, 5), (16, 12)] {
+        assert_eq!(refs(&mut server, ENTRY, line, col, false), numbers);
+    }
+    assert_eq!(
+        refs(&mut server, ENTRY, 3, 12, false),
+        [location(ENTRY, 6, 4, 8)]
+    );
+    assert_eq!(
+        refs(&mut server, ENTRY, 0, 5, false),
+        [location(ENTRY, 7, 6, 10)]
+    );
+    assert_eq!(
+        refs(&mut server, ENTRY, 13, 12, false),
+        [location(ENTRY, 8, 10, 14), location(ENTRY, 15, 4, 8)]
+    );
+}
