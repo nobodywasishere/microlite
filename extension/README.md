@@ -21,6 +21,16 @@ To format Crystal files on save, merge this into VS Code's settings.
 }
 ```
 
+## Build checks on save
+
+In a trusted local VS Code workspace with `crystal` on PATH, saving a `.cr` or `.ecr` file runs `crystal build --no-codegen` in the background by default. Errors appear in **Problems** with links to the call chain. A successful check clears them. Saves within 300 ms are grouped per folder, and a newer save cancels the previous check. Uvite uses files on disk and leaves unsaved tabs alone.
+
+Each check reads the folder's `.uvite.json`. An explicit `entrypoint` wins, even for specs and templates. Without one, a saved `_spec.cr` checks itself. Otherwise Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order, then the saved Crystal file. ECR needs a host program that renders the template.
+
+Custom flags such as `preview` and `mode=dev` go to Crystal as `-D` arguments. Platform flags such as `unix`, `darwin` and `win32` guide Uvite's static analysis only. Crystal determines its own target. If `stdlibPath` contains `prelude.cr`, Uvite adds it to the compiler's search path after `lib`.
+
+The compiler checks code reachable from the target and can **run compile-time macros**. It skips code generation and linking, so those errors still require a full build. To disable checks, set `"uvite.checkOnSave": false` in VS Code.
+
 ## Try it
 
 Save this in `user.cr`.
@@ -53,9 +63,9 @@ Type `greet(` for signature help. With `editor.inlayHints.enabled` set to `on`, 
 
 ## Project settings
 
-Open the project root. Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
+Open the project root. For navigation, Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
 
-For a different target, put an optional `.uvite.json` in the workspace folder and reload the VS Code window or restart the server. All fields are optional.
+Put `.uvite.json` in the workspace folder. Reload the VS Code window or restart the server to update navigation. Build checks pick up changes on the next source save. All fields are optional.
 
 ```json
 {
@@ -80,6 +90,6 @@ Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerab
 
 ## Scope
 
-This preview provides highlighting, formatting, definition, hover, completion, signature help, parameter inlays and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
+This preview provides highlighting, formatting, compiler checks on save, definition, hover, completion, signature help, parameter inlays and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
-Type inference and overload selection are partial. General macro expansion, diagnostics and rename are still ahead. Uvite never runs project code. Other installed Crystal language servers can supply additional or duplicate results.
+Type inference and overload selection are partial. Interactive analysis lacks general macro expansion, live diagnostics and rename. Other installed Crystal language servers can supply additional or duplicate results.

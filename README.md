@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.4.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.5.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -18,11 +18,15 @@ uvite inspect src/main.cr:12:5
 
 The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. The native server and extension also supply semantic tokens for Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
 
+## Build checks on save
+
+With Crystal on PATH, trusted local VS Code workspaces check saved Crystal and ECR files using `crystal build --no-codegen`. Checks use the folder's `.uvite.json` entrypoint and custom flags. Crystal supplies platform flags such as `unix` and `darwin` itself. The compiler can **run compile-time macros**. Set `"uvite.checkOnSave": false` to opt out. See [target selection and diagnostics](extension/README.md#build-checks-on-save).
+
 ## Project settings
 
-Open the project root. Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
+Open the project root. For navigation, Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
 
-For a different target, put an optional `.uvite.json` in the workspace folder and reload the VS Code window or restart the server. All fields are optional.
+Put `.uvite.json` in the workspace folder. Reload the VS Code window or restart the server to update navigation. Build checks pick up changes on the next source save. All fields are optional.
 
 ```json
 {
@@ -50,9 +54,9 @@ Uvite indexes 39 core sources, including `String`, `Bool`, `Tuple` and `Enumerab
 * The pinned [Crystal grammar](grammar/README.md) generates a C parser in Cargo's build directory. Each open file retains a tree. A text update becomes one UTF-8 edit and an incremental parse. Uvite rebuilds the changed file's index and discards closed files' trees.
 * Requests walk relative requires in the selected program, including `/*` and `/**`. Open documents override disk entries. Background discovery stops at 10,000 Crystal files. Results can be partial while indexing.
 * Definition, hover, documented completion, signature help, parameter hints and document symbols use declarations and lexical scope. Simple type queries follow annotations, assignments, constructor calls, literals, includes, inheritance and methods returning a parameter or `self`. Directly forwarded parameters can inherit a common type from same-file callers. Literal arguments and the presence of a block help select overloads. Uvite recognizes core getter, setter and property macros, including their predicate and bang variants. Ambiguous results can remain unknown. A syntax error can retain usable parameters and statements.
-* The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Neither host executes project code.
+* The extension reads files through VS Code and sends text to a dedicated WASM worker. The native host reads files and speaks JSON-RPC over stdio. Interactive analysis runs without executing project code.
 
-This is an early preview. There is no full standard library index, general macro expansion, complete constraint solver, full overload resolution, diagnostics, references or rename yet.
+This is an early preview. There is no full standard library index, general macro expansion, complete constraint solver, full overload resolution, live diagnostics, references or rename yet.
 
 ## Build
 
@@ -74,7 +78,7 @@ UVITE="$PWD/target/release/uvite" node --test extension/test/*.mjs
 sh extension/test/editor.sh
 ```
 
-The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test uses `crystal tool format` from PATH and runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
+The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test uses `crystal tool format` and `crystal build` from PATH and runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
 
 Package locally with `@vscode/vsce` on a compatible Node LTS release. The extension has no npm runtime dependencies. See [third-party notices](extension/THIRD_PARTY_NOTICES.md).
 
@@ -99,7 +103,8 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, all seven providers, Unicode and unsaved edits. Set `UVITE` as above to enable the native comparisons. |
 | [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. The TextMate tests use the optional test dependencies documented in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
-| [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion replacement ranges and changes to unsaved files. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
+| [Save checks](extension/test/checks.mjs) and [compiler process](extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
+| [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion ranges, unsaved edits and compiler errors that should appear and clear on save. Set `UVITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
 
 For a read-only check against local Crystal and Ameba checkouts, build the WASM module and run the command below. The two paths are repository roots. The test verifies the names and ranges of every emitted symbol and follows a known call in each repository through an in-memory rename and discard. If an upstream anchor moves, check the new declaration before changing the expectation.
 
