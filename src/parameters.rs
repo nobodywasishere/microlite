@@ -259,8 +259,7 @@ impl<'a> Call<'a> {
     }
 
     fn block_matches(&self, d: &Declaration) -> bool {
-        let accepts = d.yields || d.parameters.iter().any(|p| p.kind == ParameterKind::Block);
-        self.block.is_some() == accepts
+        self.block.is_some() == d.accepts_block()
     }
 
     // Match shape, not types. An unknown expansion makes later positions

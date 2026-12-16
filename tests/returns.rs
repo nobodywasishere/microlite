@@ -166,3 +166,36 @@ fn closed_file_return_summaries_include_rescue_alternatives() {
         "copy : Bool | Int32"
     );
 }
+
+#[test]
+fn summarized_class_calls_distinguish_ordinary_and_block_overloads() {
+    let lib = r#"class Source
+  def initialize(*, enabled : Bool = true); end
+  def self.new(*, enabled : Bool = true, &) : String; yield "ok"; end
+  def self.open : Int32; 1; end
+  def self.open(&) : Bool; yield false; end
+  DEFAULT = new
+  CONFIGURED = new { |x| x }
+end
+def build; Source.new(enabled: false); end
+def build_with; Source.new(&.to_s); end
+def read; Source.open; end
+def read_with; Source.open(&.itself); end
+def read_attached; Source.open { |x| x }; end"#;
+    for (expr, expected) in [
+        ("build", "Source"),
+        ("Source::DEFAULT", "Source"),
+        ("Source::CONFIGURED", "String"),
+        ("build_with", "String"),
+        ("read", "Int32"),
+        ("read_with", "Bool"),
+        ("read_attached", "Bool"),
+    ] {
+        let src = format!("copy = {expr}\nco¦py");
+        assert_eq!(
+            query(lib, &src, "hover")["contents"]["value"],
+            format!("copy : {expected}"),
+            "{expr}"
+        );
+    }
+}

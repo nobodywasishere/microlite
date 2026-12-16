@@ -107,5 +107,6 @@ pub(super) fn constant(doc: &Document, node: Node, owner: &str) -> Option<Summar
     Some(Summary::ClassCall {
         owner: class,
         name: "new".into(),
+        block: super::passes_block(rhs),
     })
 }

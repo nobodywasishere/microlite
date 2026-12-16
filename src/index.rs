@@ -37,8 +37,15 @@ pub enum Summary {
     Alternatives(Box<[Summary]>),
     Recursion,
     Unknown,
-    ClassCall { owner: String, name: String },
-    Argument { index: usize, arity: usize },
+    ClassCall {
+        owner: String,
+        name: String,
+        block: bool,
+    },
+    Argument {
+        index: usize,
+        arity: usize,
+    },
 }
 
 #[derive(PartialEq, Eq)]
@@ -83,6 +90,14 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    pub(crate) fn accepts_block(&self) -> bool {
+        self.yields
+            || self
+                .parameters
+                .iter()
+                .any(|p| p.kind == ParameterKind::Block)
+    }
+
     pub(crate) fn callable(&self) -> bool {
         self.kind == 6 || self.macro_scope.is_some()
     }
@@ -450,6 +465,14 @@ fn checked_getter(doc: &Document, expr: Node) -> Option<Summary> {
     None
 }
 
+fn passes_block(call: Node) -> bool {
+    call.child_by_field_name("block").is_some()
+        || call.child_by_field_name("arguments").is_some_and(|args| {
+            args.named_children(&mut args.walk())
+                .any(|n| n.kind() == "block_argument")
+        })
+}
+
 fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
     summarize_value(doc, method, expr, 0)
 }
@@ -485,7 +508,7 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
         {
             Some(Summary::Receiver)
         }
-        "call" if expr.child_by_field_name("block").is_none() => {
+        "call" => {
             let class = expr
                 .child_by_field_name("receiver")
                 .filter(|n| n.kind() == "constant")?;
@@ -493,6 +516,7 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             Some(Summary::ClassCall {
                 owner: doc.source(class).to_owned(),
                 name: name.to_owned(),
+                block: passes_block(expr),
             })
         }
         "self" => Some(Summary::Receiver),

@@ -10,7 +10,7 @@ impl<'a> Analysis<'a> {
             return self.field_type(target, name);
         }
         let mut matches = self.lookup(target, name, false);
-        matches.retain(|(_, d)| !d.yields && d.parameters.iter().all(|p| !p.required));
+        matches.retain(|(_, d)| !d.accepts_block() && d.parameters.iter().all(|p| !p.required));
         let member = Self::unique_result(&matches)?;
         self.method_result(target, member, budget)
     }
@@ -98,22 +98,25 @@ impl<'a> Analysis<'a> {
                 result.name = unions::non_nil(&result.name)?;
                 Some(result)
             }
-            Summary::ClassCall { owner, name } => {
+            Summary::ClassCall { owner, name, block } => {
                 let class = Receiver {
                     name: self.resolve_in(&method.owner, owner),
                     class: true,
                 };
+                let mut candidates = self.lookup(&class, name, true);
+                candidates.retain(|(_, d)| d.accepts_block() == *block);
                 if name == "new"
-                    && self.methods(&class).filter(|(_, d)| d.name == "new").all(
-                        |(_, d)| matches!(d.ty.as_ref(), Some(Summary::Named(ty)) if ty == "self"),
-                    )
+                    && (!*block || !candidates.is_empty())
+                    && candidates.iter().all(|(_, d)| {
+                        d.name != "new"
+                            || matches!(d.ty.as_ref(), Some(Summary::Named(ty)) if ty == "self")
+                    })
                 {
                     return Some(Receiver {
                         name: class.name,
                         class: false,
                     });
                 }
-                let candidates = self.lookup(&class, name, true);
                 self.method_result(&class, Self::unique_result(&candidates)?, budget)
             }
             Summary::Recursion => {
