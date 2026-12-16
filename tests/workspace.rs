@@ -139,3 +139,25 @@ fn changing_the_import_itself_invalidates_every_provider_and_undo_restores_it() 
         );
     }
 }
+
+#[test]
+fn configured_entrypoints_use_the_same_uri_encoding_as_requires() {
+    for boot in ["%2B", "+"] {
+        let mut server = Server::default();
+        server.request(json!({"method":"initialize","params":{"workspaceFolders":[
+            {"uri":"file:///app", "uvite":{"entrypoint":"src/空 + %.cr"}}
+        ]}}));
+        disk(
+            &mut server,
+            &format!("file:///app/src/%E7%A9%BA%20{boot}%20%25.cr"),
+            Some("require \"./user\"\nrequire \"./main\"\n"),
+        );
+        disk(&mut server, "file:///app/src/user.cr", Some(USER));
+        let main = "file:///app/src/main.cr";
+        open(&mut server, main, "User.new.name");
+        assert_eq!(
+            at(&mut server, main, "definition", 0, 10)[0]["uri"],
+            "file:///app/src/user.cr"
+        );
+    }
+}

@@ -79,7 +79,11 @@ fn file_path(uri: &str) -> Option<PathBuf> {
 }
 
 fn config(root: &Path) -> Option<Value> {
-    let bytes = fs::read(root.join(".uvite.json")).ok()?;
+    let path = root.join(".uvite.json");
+    if !path.is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
     let mut settings: Value = serde_json::from_slice(&bytes).ok()?;
     settings
         .as_object_mut()?

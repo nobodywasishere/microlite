@@ -269,8 +269,17 @@ impl Server {
                 project
                     .entries
                     .iter()
-                    .filter(|entry| self.index(entry).is_some())
-                    .map(|entry| self.graph(entry))
+                    .filter_map(|entry| {
+                        if entry.starts_with("./") {
+                            self.imports(&project.root, entry)
+                                .into_iter()
+                                .next()
+                                .filter(|uri| uri.starts_with(&project.root))
+                        } else {
+                            self.index(entry).map(|_| entry.clone())
+                        }
+                    })
+                    .map(|entry| self.graph(&entry))
                     .find(|files| files.iter().any(|(path, _)| path == uri))
             })
             .unwrap_or_else(|| self.graph(uri));

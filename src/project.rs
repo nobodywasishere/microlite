@@ -5,6 +5,8 @@ use tree_sitter::Node;
 pub struct Project {
     pub root: String,
     pub entries: Vec<String>,
+    // Only explicit project flags count. The editor's host need not be the
+    // compilation target, so platform flags such as unix must be configured.
     flags: Vec<String>,
 }
 
@@ -30,10 +32,8 @@ impl Project {
                 .collect();
             let entries =
                 if let Some(path) = option("entrypoint").as_str().filter(|s| !s.is_empty()) {
-                    vec![format!(
-                        "{root}{}",
-                        path.trim_start_matches("./").replace(' ', "%20")
-                    )]
+                    // Reuse the host-specific URI escaping used for requires.
+                    vec![format!("./{}", path.replace('\\', "/"))]
                 } else {
                     let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or("");
                     vec![
@@ -65,26 +65,19 @@ impl Project {
         };
         let root = doc.tree.root_node();
         let mut cursor = root.walk();
+        // Index::collect already has the unconditional requires. Insert each
+        // selected arm where it appears so definition results stay in order.
+        let mut offset = 0;
         for node in root.named_children(&mut cursor) {
-            if matches!(node.kind(), "macro_if" | "macro_unless")
+            if node.kind() == "require" {
+                offset += 1;
+            } else if matches!(node.kind(), "macro_if" | "macro_unless")
                 && let Some(branch) = project.branch(doc, node)
+                && let Some(paths) = literal_imports(doc.source(branch))
             {
-                // Only accept an entire arm made up of literal relative imports.
-                // Unknown conditions and arbitrary macro bodies stay opaque.
-                let paths: Option<Vec<_>> = doc
-                    .source(branch)
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                    .map(|line| {
-                        let path = line.strip_prefix("require \"")?.strip_suffix('"')?;
-                        (path.starts_with('.') && !path.contains(['"', '#']))
-                            .then(|| path.to_owned())
-                    })
-                    .collect();
-                if let Some(paths) = paths {
-                    index.requires.extend(paths);
-                }
+                let at = offset.min(index.requires.len());
+                offset = at + paths.len();
+                index.requires.splice(at..at, paths);
             }
         }
         index
@@ -96,14 +89,75 @@ impl Project {
                 return n.child_by_field_name("body");
             }
             let cond = doc.source(n.child_by_field_name("cond")?);
-            let flag = cond.strip_prefix("flag?(:")?.strip_suffix(')')?;
-            if !flag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                return None;
-            }
-            if self.flags.iter().any(|f| f == flag) != (n.kind() == "macro_unless") {
+            if self.condition(cond)? != (n.kind() == "macro_unless") {
                 return n.child_by_field_name("then");
             }
             n = n.child_by_field_name("else")?;
         }
     }
+
+    fn condition(&self, cond: &str) -> Option<bool> {
+        let negated = cond.strip_prefix('!');
+        let arg = negated
+            .unwrap_or(cond)
+            .trim_start()
+            .strip_prefix("flag?(")?
+            .strip_suffix(')')?
+            .trim();
+        let flag = if let Some(symbol) = arg.strip_prefix(':') {
+            if !symbol
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return None;
+            }
+            symbol
+        } else {
+            let text = arg.strip_prefix('"')?.strip_suffix('"')?;
+            if text.contains(['"', '\\']) || text.contains("#{") {
+                return None;
+            }
+            text
+        };
+        if flag.is_empty() {
+            return None;
+        }
+        // Crystal treats a configured name=value flag as truthy for flag?(:name).
+        let set = self
+            .flags
+            .iter()
+            .any(|f| f == flag || f.split_once('=').is_some_and(|(key, _)| key == flag));
+        Some(set != negated.is_some())
+    }
+}
+
+// Keep an entire arm opaque if it contains more than literal requires and
+// comments. Bare package imports don't invalidate neighboring local imports.
+fn literal_imports(body: &str) -> Option<Vec<String>> {
+    if body.contains("{{") || body.contains("{%") {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for line in body.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (path, tail) = line
+            .strip_prefix("require")?
+            .strip_prefix(char::is_whitespace)?
+            .trim_start()
+            .strip_prefix('"')?
+            .split_once('"')?;
+        let tail = tail.trim_start();
+        if path.contains('\\')
+            || path.contains("#{")
+            || (!tail.is_empty() && !tail.starts_with('#'))
+        {
+            return None;
+        }
+        if path.starts_with('.') {
+            paths.push(path.to_owned());
+        }
+    }
+    Some(paths)
 }

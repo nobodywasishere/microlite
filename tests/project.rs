@@ -1,0 +1,102 @@
+//! Each candidate defines the same class. Its definition locations tell us
+//! which require edges the editor actually follows.
+use serde_json::json;
+use uvite::Server;
+
+fn selected(source: &str, flags: &[&str]) -> Vec<String> {
+    let mut server = Server::default();
+    server.request(json!({"method":"initialize","params":{"workspaceFolders":[
+        {"uri":"file:///app","uvite":{"flags":flags}}
+    ]}}));
+    for file in ["on", "off", "common"] {
+        server.request(json!({"method":"uvite/file","params":{
+            "uri":format!("file:///app/{file}.cr"), "text":"class Marker\nend\n"
+        }}));
+    }
+    let uri = "file:///app/main.cr";
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri, "version":1, "text":format!("{source}\nMarker.new\n")
+        }}}),
+    );
+    let response = server
+        .request(json!({"id":1,"method":"textDocument/definition","params":{
+            "textDocument":{"uri":uri}, "position":{"line":source.split('\n').count(),"character":2}
+        }}))
+        .unwrap();
+    response["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            item["uri"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("file:///app/")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn conditional(condition: &str) -> String {
+    format!("{{% {condition} %}}\nrequire \"./on\"\n{{% else %}}\nrequire \"./off\"\n{{% end %}}")
+}
+
+#[test]
+fn configured_flags_match_literal_names_and_assignments_with_optional_negation() {
+    for (condition, flags, expected) in [
+        ("if flag?(:feature)", &["feature=1"][..], "on.cr"),
+        ("if flag?(:feature)", &["feature_set=1"], "off.cr"),
+        ("if flag?(\"feature\")", &["feature"], "on.cr"),
+        ("if flag?(\"my-feature\")", &["my-feature=yes"], "on.cr"),
+        ("if !flag?(:feature)", &["feature"], "off.cr"),
+        ("if !flag?(\"feature\")", &[], "on.cr"),
+        ("unless !flag?(:feature)", &["feature=1"], "on.cr"),
+        ("if flag?(:unix)", &[], "off.cr"),
+    ] {
+        assert_eq!(
+            selected(&conditional(condition), flags),
+            [expected],
+            "{condition} {flags:?}"
+        );
+    }
+}
+
+#[test]
+fn active_import_arms_allow_comments_and_nonrelative_requires() {
+    let source = r#"{% if flag?(:other) %}
+  require "./off"
+{% elsif flag?(:feature) %}
+  # A local file alongside the standard library and a shard
+  require "json"
+  require "./on" # chosen
+  require "custom_shard"
+{% else %}
+  require "./off"
+{% end %}
+require "./common""#;
+    assert_eq!(selected(source, &["feature"]), ["on.cr", "common.cr"]);
+}
+
+#[test]
+fn dynamic_conditions_and_executable_arms_remain_opaque() {
+    for condition in [
+        "if flag?(name)",
+        "if flag?(\"#{name}\")",
+        "if flag?(:feature) || flag?(:other)",
+    ] {
+        assert!(
+            selected(&conditional(condition), &["feature"]).is_empty(),
+            "{condition}"
+        );
+    }
+    for line in [
+        "puts 1",
+        "require \"./off\"; puts 1",
+        "require \"./#{name}\"",
+        "require \"./{{name}}\"",
+    ] {
+        let source = format!("{{% if flag?(:feature) %}}\nrequire \"./on\"\n{line}\n{{% end %}}");
+        assert!(selected(&source, &["feature"]).is_empty(), "{line}");
+    }
+}
