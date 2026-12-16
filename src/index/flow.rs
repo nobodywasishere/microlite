@@ -13,6 +13,7 @@ pub(crate) struct Flow<'a> {
     doc: &'a Document,
     scope: Scope,
     budget: usize,
+    pub incomplete: bool,
     pub values: Vec<Option<Node<'a>>>,
     pub breaks: Vec<Option<Node<'a>>>,
     pub writes: Vec<Node<'a>>,
@@ -24,6 +25,7 @@ impl<'a> Flow<'a> {
             doc,
             scope,
             budget,
+            incomplete: false,
             values: vec![],
             breaks: vec![],
             writes: vec![],
@@ -35,6 +37,21 @@ impl<'a> Flow<'a> {
     }
 
     pub fn collect(doc: &'a Document, node: Node<'a>, budget: usize) -> Option<Self> {
+        // An unfinished expression can swallow the closing end. Only
+        // collect explicit exits from intact statements after the signature.
+        if node.is_error() && node.child(0)?.kind() == "def" {
+            let mut paths = Self::new(doc, Scope::Method, budget);
+            paths.incomplete = true;
+            for stmt in node
+                .named_children(&mut node.walk())
+                .filter(|n| n.kind() != "param_list")
+            {
+                if stmt.has_error() || !paths.return_paths(Some(stmt), false)? {
+                    break;
+                }
+            }
+            return Some(paths);
+        }
         if node.has_error() || node.child_by_field_name("ensure").is_some() {
             return None;
         }
@@ -191,10 +208,13 @@ impl<'a> Flow<'a> {
                     }
                 }
                 if tail {
+                    // Dot recovery kept the receiver, but its type says
+                    // nothing about the result of the unfinished call.
                     if self.doc.text[node.end_byte()..].starts_with('.') {
-                        return None;
+                        self.incomplete = true;
+                    } else {
+                        self.values.push(Some(node));
                     }
-                    self.values.push(Some(node));
                 }
                 Some(true)
             }

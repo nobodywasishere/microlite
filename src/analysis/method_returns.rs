@@ -24,20 +24,9 @@ impl<'a> Analysis<'a> {
         if method.has_error() || method.child_by_field_name("ensure").is_some() {
             return None;
         }
-        let body = method.child_by_field_name("body");
-        if let Some(body) = body {
-            // The parser can recover a dangling dot by substituting a space.
-            let end = body
-                .named_child(body.named_child_count().saturating_sub(1))
-                .unwrap_or(body)
-                .end_byte();
-            if self.doc.text[end..method.end_byte()]
-                .trim_start()
-                .starts_with('.')
-            {
-                return None;
-            }
-        } else if let Some(params) = method.child_by_field_name("params") {
+        if method.child_by_field_name("body").is_none()
+            && let Some(params) = method.child_by_field_name("params")
+        {
             // Crystal lowers shorthand parameters to assignments at the start
             // of the body. In an empty method the last assignment is the result.
             if let Some(id) = params
@@ -80,7 +69,9 @@ impl<'a> Analysis<'a> {
     pub(super) fn block_result(&self, node: Node<'a>) -> Option<Receiver> {
         let flow = Flow::collect(self.doc, node, 256)?;
         let mut result = Results::default();
-        if flow.values.is_empty() {
+        if flow.incomplete {
+            result.add("?", false)?;
+        } else if flow.values.is_empty() {
             result.add("NoReturn", false)?;
         }
         for exit in flow.values {

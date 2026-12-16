@@ -277,7 +277,7 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
         return None;
     }
     if paths.values.is_empty() {
-        return Some(Summary::Named("NoReturn".into()));
+        return (!paths.incomplete).then(|| Summary::Named("NoReturn".into()));
     }
     if body.named_child_count() == 1
         && method.child_by_field_name("rescue").is_none()
@@ -286,6 +286,9 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
         return Some(getter);
     }
     let mut arms = Vec::new();
+    if paths.incomplete {
+        arms.push(Summary::Unknown);
+    }
     for exit in paths.values {
         let Some(expr) = exit else {
             arms.push(Summary::Named("Nil".into()));
@@ -347,7 +350,11 @@ fn summarize_local(
         {
             return None;
         }
-        for rhs in flow::Flow::collect(doc, assign, 32)?.values {
+        let flow = flow::Flow::collect(doc, assign, 32)?;
+        if flow.incomplete {
+            arms.push(Summary::Unknown);
+        }
+        for rhs in flow.values {
             arms.push(match rhs {
                 Some(n) => summarize_expr(doc, method, n).unwrap_or(Summary::Unknown),
                 None => Summary::Named("Nil".into()),

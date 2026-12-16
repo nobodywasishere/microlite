@@ -142,7 +142,11 @@ impl Document {
     // the wrong scope. Reuse unaffected subtrees and preserve byte offsets.
     fn recover(&mut self, parser: &mut Parser) {
         let root = self.tree.root_node();
+        // A swallowed else is syntactically valid even though it changes
+        // the branches. Check line-ending dots in clean trees as well.
         if !root.has_error()
+            && !self.text.contains(".\n")
+            && !self.text.contains(".\r")
             && !root
                 .named_child(root.named_child_count().saturating_sub(1))
                 .is_some_and(|last| last.kind() == "identifier" && self.source(last) == "end")

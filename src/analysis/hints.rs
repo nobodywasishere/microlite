@@ -56,10 +56,24 @@ impl<'a> Analysis<'a> {
             ));
         };
         match node.kind() {
-            "method_def" | "abstract_method_def" if node.child_by_field_name("type").is_none() => {
+            "method_def" | "abstract_method_def" | "ERROR"
+                if node.child_by_field_name("type").is_none()
+                    && (!node.is_error() || node.child(0).is_some_and(|n| n.kind() == "def")) =>
+            {
                 // Empty () has no param_list. Inspect only direct children
                 // so parentheses in a default or in the body cannot win.
-                let Some(name) = node.child_by_field_name("name") else {
+                // ERROR nodes can retain field labels on the child cursor
+                // even when child_by_field_name is unavailable.
+                let field = |key| {
+                    node.children(&mut node.walk())
+                        .enumerate()
+                        .find(|(i, _)| node.field_name_for_child(*i as u32) == Some(key))
+                        .map(|(_, n)| n)
+                };
+                if node.is_error() && field("type").is_some() {
+                    return;
+                }
+                let Some(name) = node.child_by_field_name("name").or_else(|| field("name")) else {
                     return;
                 };
                 let mut anchor = name;
@@ -71,9 +85,11 @@ impl<'a> Analysis<'a> {
                     anchor = close;
                 }
                 if visible(anchor) && !name.is_missing() {
-                    let ty = (node.kind() == "method_def")
-                        .then(|| self.hint_type(node))
-                        .flatten();
+                    let ty = match node.kind() {
+                        "method_def" => self.hint_type(node),
+                        "ERROR" => self.block_result(node),
+                        _ => None,
+                    };
                     add(anchor, ty);
                 }
             }

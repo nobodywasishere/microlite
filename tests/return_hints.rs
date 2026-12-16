@@ -190,12 +190,7 @@ fn unresolved_alternatives_keep_known_information() {
 
 #[test]
 fn unresolved_paths_do_not_claim_a_type() {
-    for body in [
-        "unresolved",
-        "name = \"hello\"\n if ready\n name.\nend",
-        "1 +",
-        "name = \"hello\"\n name.",
-    ] {
+    for body in ["unresolved", "1 +", "name = \"hello\"\n name."] {
         hint(&format!("def parse(ready : Bool)¦\n {body}\nend"), "?");
     }
 }
@@ -241,5 +236,19 @@ fn caller_and_copy_use_the_types_reaching_the_end_of_a_branch_or_loop() {
             let before = marker.trim_end_matches(" =");
             hint(&source.replacen(before, &format!("{before}¦"), 1), ty);
         }
+    }
+}
+
+#[test]
+fn a_half_typed_exit_does_not_hide_other_reachable_values() {
+    for (body, expected) in [
+        ("return 1 if flag\n  item.", "Int32 | ?"),
+        ("name = \"hello\"\n if flag\n name.\nend", "Nil | ?"),
+        ("if flag\n    item.\n  else\n    :ok\n  end", "Symbol | ?"),
+        ("if flag\n    return 5\n  end\n  item.", "Int32 | ?"),
+        ("return 1 if flag\n  2 +", "Int32 | ?"),
+        ("return :ok if flag\n  foo(", "Symbol | ?"),
+    ] {
+        hint(&format!("def pick(flag : Bool)¦\n  {body}\nend"), expected);
     }
 }
