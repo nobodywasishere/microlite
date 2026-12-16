@@ -1,0 +1,389 @@
+//! Local diagnostics from the current buffer. Never run macros or a compiler.
+use crate::document::Document;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::ops::Range;
+use tree_sitter::Node;
+
+const LIMIT: usize = 64;
+
+struct Problem {
+    span: Range<usize>,
+    code: &'static str,
+    message: String,
+    fix: Option<Fix>,
+}
+
+struct Fix {
+    title: String,
+    span: Range<usize>,
+    text: String,
+}
+
+impl Problem {
+    fn new(span: Range<usize>, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            span,
+            code,
+            message: message.into(),
+            fix: None,
+        }
+    }
+
+    fn replace(mut self, span: Range<usize>, text: impl Into<String>, title: String) -> Self {
+        self.fix = Some(Fix {
+            title,
+            span,
+            text: text.into(),
+        });
+        self
+    }
+
+    fn diagnostic(&self, doc: &Document) -> Value {
+        json!({
+            "range": doc.edit_range(self.span.start, self.span.end),
+            "source": "Uvite", "severity": 1, "code": self.code, "message": self.message
+        })
+    }
+}
+
+pub(crate) fn report(doc: &Document) -> Value {
+    let items: Vec<_> = problems(doc).iter().map(|p| p.diagnostic(doc)).collect();
+    json!({"kind": "full", "items": items})
+}
+
+pub(crate) fn actions(uri: &str, doc: &Document, start: usize, end: usize) -> Value {
+    let issues = problems(doc);
+    let mut actions = Vec::new();
+    // Recovery can propose a delimiter at the wrong site. Verify only local
+    // candidates, on demand, without changing the open document or its index.
+    for issue in issues
+        .iter()
+        .filter(|p| p.fix.is_some() && p.span.end >= start && p.span.start <= end)
+        .take(4)
+    {
+        let fix = issue.fix.as_ref().unwrap();
+        let mut text = doc.text.clone();
+        text.replace_range(fix.span.clone(), &fix.text);
+        let parse = if doc.template.is_some() {
+            Document::new_ecr
+        } else {
+            Document::new
+        };
+        let patched = parse(&mut crate::parser(), text, doc.version);
+        if problems(&patched).len() >= issues.len() {
+            continue;
+        }
+        let range = doc.edit_range(fix.span.start, fix.span.end);
+        actions.push(json!({
+            "title": fix.title, "kind": "quickfix", "isPreferred": true,
+            "diagnostics": [issue.diagnostic(doc)],
+            "edit": {"documentChanges": [{
+                "textDocument": {"uri": uri, "version": doc.version},
+                "edits": [{"range": range, "newText": fix.text}]
+            }]}
+        }));
+    }
+    Value::Array(actions)
+}
+
+fn problems(doc: &Document) -> Vec<Problem> {
+    let mut issues: Vec<_> = doc
+        .recovered_dots
+        .iter()
+        .take(LIMIT)
+        .map(|&at| missing_method(at))
+        .collect();
+    let mut cursor = doc.tree.walk();
+    // Tree-sitter can return a single ERROR spanning many lines. Diagnose its
+    // cause once and keep checking independent siblings, even in nested code.
+    'walk: while issues.len() < LIMIT {
+        let node = cursor.node();
+        if node.is_missing() || node.is_error() {
+            if let Some(issue) = syntax_problem(doc, &cursor) {
+                issues.push(issue);
+            }
+        } else {
+            match node.kind() {
+                "param_list" | "argument_list" | "named_tuple"
+                    if !node.has_error() && node.named_child_count() > 1 =>
+                {
+                    duplicates(doc, node, &mut issues);
+                }
+                "identifier"
+                    if doc.source(node) == "end"
+                        && node.parent().is_some_and(|n| n.kind() == "expressions") =>
+                {
+                    issues.push(Problem::new(
+                        node.byte_range(),
+                        "unexpected-end",
+                        "Unexpected 'end'",
+                    ));
+                }
+                _ => {}
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    let end = doc.text.len();
+    if doc.template.is_some() && doc.code_end(end).is_some() {
+        issues.push(
+            Problem::new(
+                end..end,
+                "unclosed-ecr",
+                "Expected '%>' to close this ECR tag",
+            )
+            .replace(end..end, "%>", "Close ECR tag".into()),
+        );
+    }
+    issues.sort_by_key(|p| p.span.start);
+    issues.dedup_by(|a, b| a.span == b.span && a.message == b.message);
+    issues.truncate(LIMIT);
+    issues
+}
+
+// These names are unique by Crystal syntax, independent of overloads, target
+// flags, macro expansion and the state of background indexing.
+fn duplicates(doc: &Document, list: Node, issues: &mut Vec<Problem>) {
+    let mut seen = BTreeSet::new();
+    let mut external = BTreeSet::new();
+    let mut cursor = list.walk();
+    for child in list.named_children(&mut cursor) {
+        if issues.len() >= LIMIT {
+            break;
+        }
+        if list.kind() != "param_list" && child.kind() != "named_expr" {
+            continue;
+        }
+        let Some(name) = child.child_by_field_name("name") else {
+            continue;
+        };
+        if !matches!(
+            name.kind(),
+            "identifier" | "instance_var" | "class_var" | "string"
+        ) {
+            continue;
+        }
+        let key = doc.source(name).trim_start_matches('@').trim_matches('"');
+        if key == "_" || key.is_empty() {
+            continue;
+        }
+        let label = match list.kind() {
+            "param_list" => "parameter",
+            "named_tuple" => "named tuple key",
+            _ => "named argument",
+        };
+        if !seen.insert(key) {
+            issues.push(Problem::new(
+                name.byte_range(),
+                "duplicate-name",
+                format!("Duplicate {label} '{key}'"),
+            ));
+        } else if list.kind() == "param_list" && child.kind() == "param" {
+            let alias = child.child_by_field_name("extern_name").unwrap_or(name);
+            let key = doc.source(alias).trim_start_matches('@').trim_matches('"');
+            if key != "_" && !external.insert(key) {
+                issues.push(Problem::new(
+                    alias.byte_range(),
+                    "duplicate-name",
+                    format!("Duplicate external parameter name '{key}'"),
+                ));
+            }
+        }
+    }
+}
+
+fn missing_method(dot: usize) -> Problem {
+    Problem::new(
+        dot..dot + 1,
+        "missing-method",
+        "Expected a method name after '.'",
+    )
+}
+
+fn insert(at: usize, token: &str) -> Problem {
+    Problem::new(at..at, "missing-token", format!("Expected '{token}'")).replace(
+        at..at,
+        token,
+        format!("Insert '{token}'"),
+    )
+}
+
+fn close_block(doc: &Document, block: Node) -> Problem {
+    let keyword = block.child(0).unwrap_or(block);
+    // Incomplete expressions such as `x =\nend` can consume the closing
+    // keyword as an identifier. Appending another 'end' hides the real error.
+    let last = block.end_byte();
+    if let Some(at) = last.checked_sub(3)
+        && doc.text.get(at..last) == Some("end")
+        && let Some(id) = block.descendant_for_byte_range(at, last)
+        && id.kind() == "identifier"
+        && id
+            .parent()
+            .is_some_and(|n| matches!(n.kind(), "assign" | "argument_list"))
+    {
+        return Problem::new(
+            at..last,
+            "missing-expression",
+            "Expected an expression before 'end'",
+        );
+    }
+    let text = &doc.text;
+    let at = text.len();
+    let closing = if doc.template.is_some() {
+        "<% end %>".into()
+    } else {
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let line = text[..keyword.start_byte()].rsplit('\n').next().unwrap();
+        let indent = &line[..line.len() - line.trim_start().len()];
+        if text.ends_with('\n') {
+            format!("{indent}end{newline}")
+        } else {
+            format!("{newline}{indent}end")
+        }
+    };
+    Problem::new(
+        keyword.byte_range(),
+        "missing-token",
+        "Expected 'end' to close this block",
+    )
+    .replace(at..at, closing, "Insert 'end'".into())
+}
+
+fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Problem> {
+    let node = cursor.node();
+    let at = node.start_byte();
+    if node.is_missing() {
+        // Node::parent can choose a sibling ending at the same zero-width
+        // position. The cursor retains the actual ancestor path.
+        let mut up = cursor.clone();
+        up.goto_parent();
+        let parent = up.node();
+        // A missing quote can swallow following HTML. Never offer an edit in
+        // the markup or in the synthetic separators between ECR expressions.
+        let at = if matches!(node.kind(), "\"" | "'") {
+            at.min(doc.code_end(parent.start_byte())?)
+        } else {
+            at
+        };
+        if node.kind() == "end" {
+            return Some(close_block(doc, parent));
+        }
+        doc.code_end(at)?;
+        return Some(match node.kind() {
+            "identifier" if doc.text[..at].ends_with('.') => missing_method(at - 1),
+            "identifier" => Problem::new(at..at, "missing-expression", "Expected an expression"),
+            ")" | "]" | "}" | "\"" | "'" => insert(at, node.kind()),
+            _ => Problem::new(at..at, "missing-token", format!("Expected {}", node.kind())),
+        });
+    }
+
+    let limit = doc.code_end(at)?;
+    let end = node.end_byte().min(limit);
+    let token = doc.text.get(at..end)?.trim_end();
+    if token.is_empty() {
+        return None;
+    }
+    let span = at..at + token.len();
+    if let Some(first) = node.child(0) {
+        let mut cursor = node.walk();
+        if let Some(open) = node
+            .children(&mut cursor)
+            .find(|n| matches!(n.kind(), "(" | "[" | "{"))
+        {
+            let closer = match open.kind() {
+                "(" => ")",
+                "[" => "]",
+                _ => "}",
+            };
+            let from = open.start_byte();
+            let stop = doc.code_end(from)?.min(node.end_byte());
+            let line = doc.text.get(from..stop)?.split('\n').next()?.trim_end();
+            if matches!(line, "[]" | "{}") {
+                let hint = if line == "[]" {
+                    "[] of ElementType"
+                } else {
+                    "{} of KeyType => ValueType"
+                };
+                return Some(Problem::new(
+                    from..from + 2,
+                    "empty-collection",
+                    format!("Specify the type of an empty collection with '{hint}'"),
+                ));
+            }
+            let finish = from + line.len();
+            if line.ends_with([')', ']', '}']) && !line.ends_with(closer) {
+                return Some(
+                    Problem::new(
+                        finish - 1..finish,
+                        "mismatched-delimiter",
+                        format!("Expected '{closer}'"),
+                    )
+                    .replace(
+                        finish - 1..finish,
+                        closer,
+                        format!("Replace delimiter with '{closer}'"),
+                    ),
+                );
+            }
+            if !line.ends_with(closer) {
+                return Some(insert(finish, closer));
+            }
+        }
+        if matches!(
+            first.kind(),
+            "def"
+                | "class"
+                | "struct"
+                | "module"
+                | "enum"
+                | "macro"
+                | "if"
+                | "unless"
+                | "while"
+                | "until"
+                | "begin"
+                | "case"
+                | "select"
+                | "lib"
+        ) && token.len() > first.byte_range().len()
+        {
+            return Some(close_block(doc, node));
+        }
+    }
+    Some(match token {
+        "." => missing_method(at),
+        "::" => Problem::new(span, "missing-constant", "Expected a constant after '::'"),
+        "=" => Problem::new(
+            span,
+            "missing-expression",
+            "Expected an expression after '='",
+        ),
+        ")" | "]" | "}" => Problem::new(
+            span.clone(),
+            "unexpected-token",
+            format!("Unexpected '{token}'"),
+        )
+        .replace(span, "", format!("Remove '{token}'")),
+        _ => {
+            let word = token
+                .split_whitespace()
+                .next()?
+                .chars()
+                .take(32)
+                .collect::<String>();
+            Problem::new(
+                at..at + word.len(),
+                "syntax",
+                format!("Unexpected syntax near '{word}'"),
+            )
+        }
+    })
+}
