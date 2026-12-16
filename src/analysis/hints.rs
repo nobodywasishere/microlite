@@ -293,19 +293,8 @@ impl<'a> Analysis<'a> {
                 result.add(&no.name, false)?;
                 result.finish()
             }
-            "array" | "hash" | "tuple" | "named_tuple" => {
-                let annotation = |field| {
-                    let ty = expr
-                        .children_by_field_name(field, &mut expr.walk())
-                        .find(Node::is_named)?;
-                    Some(self.resolve_type(expr, self.doc.source(ty)))
-                };
-                if let Some(ty) = annotation("of") {
-                    return value(format!("Array({ty})"));
-                }
-                if let Some(k) = annotation("of_key") {
-                    return value(format!("Hash({k}, {})", annotation("of_value")?));
-                }
+            "array" | "hash" => value(self.collection_literal(expr, next)?),
+            "tuple" | "named_tuple" => {
                 if expr.named_child_count() > 32 {
                     return None;
                 }
@@ -314,35 +303,18 @@ impl<'a> Analysis<'a> {
                     .named_children(&mut expr.walk())
                     .filter(|n| !n.is_extra())
                 {
-                    let part = match child.kind() {
-                        "hash_entry" => format!(
-                            "{}, {}",
-                            next(child.named_child(0)?)?,
-                            next(child.named_child(1)?)?
-                        ),
-                        "named_expr" => format!(
+                    let part = if child.kind() == "named_expr" {
+                        format!(
                             "{}: {}",
                             self.doc.source(child.child_by_field_name("name")?),
                             next(child.named_child(1)?)?
-                        ),
-                        _ => next(child)?,
+                        )
+                    } else {
+                        next(child)?
                     };
                     parts.push(part);
                 }
-                if matches!(expr.kind(), "array" | "hash") {
-                    let first = parts.first()?;
-                    if parts.iter().any(|s| s != first) {
-                        return None;
-                    }
-                    let container = if expr.kind() == "array" {
-                        "Array"
-                    } else {
-                        "Hash"
-                    };
-                    value(format!("{container}({first})"))
-                } else {
-                    value(format!("{{{}}}", parts.join(", ")))
-                }
+                value(format!("{{{}}}", parts.join(", ")))
             }
             "range" => {
                 let first = next(expr.child_by_field_name("begin")?)?;

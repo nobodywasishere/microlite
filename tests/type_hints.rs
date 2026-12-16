@@ -114,8 +114,11 @@ items«Array(String)» = [a, "there"]
 table«Hash(Int32, String)» = {1 => "one", 2 => "two"}
 strings«Array(String)» = [] of String
 flags«Hash(String, Bool)» = {} of String => Bool
-ambiguous«?» = [1, "two"]
-choice«?» = x > 0 ? 1 : "missing"
+mixed«Array(Int32 | String)» = [1, "two"]
+nullable«Array(String?)» = ["x", nil, "x"]
+mapping«Hash(Int32 | String, Bool | Symbol)» = {1 => true, "two" => :maybe}
+unresolved«?» = [1, unknown]
+choice«Int32 | String» = x > 0 ? 1 : "missing"
 typed«Int32?» = nil.as(Int32?)
 xs«Range(Int32, Int32)» = 1..2
 pattern«Regex» = /hi/
@@ -184,10 +187,10 @@ unknown«?» = cycle
 "#,
     );
     check(
-        r#"def choose(flag«Bool»)«?»
+        r#"def choose(flag«Bool»)«Int32 | String»
   flag ? 1 : "other"
 end
-result«?» = choose(true)
+result«Int32 | String» = choose(true)
 "#,
     );
 }
@@ -294,9 +297,9 @@ fn tuples_specialize_before_destructuring_and_literal_arrays_retain_their_elemen
         r#"
 values«Array(Int32)» = [1, 2]
 first«Int32» = values[0]
-mixed«?» = [1, "two"]
-uncertain«?» = mixed[0]
-uncertain_slice«?» = mixed[0..1]
+mixed«Array(Int32 | String)» = [1, "two"]
+element«Int32 | String» = mixed[0]
+subset«Array(Int32 | String)» = mixed[0..1]
 small«Int32», large«Int32» = values.minmax
 both«{Int32?, Int32?}» = values.minmax?
 left«Int32?», right«Int32?» = both
