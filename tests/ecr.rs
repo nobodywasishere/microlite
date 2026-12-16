@@ -327,3 +327,46 @@ fn captures_keep_complete_generic_types_and_reject_conflicting_renderers() {
         "items : Array(User)"
     );
 }
+
+#[test]
+fn captured_defaults_and_nil_guards_match_local_bindings() {
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        r#"def show(user : User?, height = 160)
+  ECR.render("views/show.ecr")
+end
+show(nil)
+"#,
+    );
+    open(
+        &mut s,
+        VIEW,
+        "ecr",
+        "<%= height %>\n<% if user %>\n<%= user.name %>\n<% end %>\n<%= user %>",
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "height : Int32"
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 2, 5)["contents"]["value"],
+        "user : User"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 2, 10)[0]["uri"], MODEL);
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 4, 5)["contents"]["value"],
+        "user : User?"
+    );
+    disk(
+        &mut s,
+        HOST,
+        r#"def show(user : User?, height = 160)
+  ECR.render("views/show.ecr")
+end
+show(nil, "tall")
+"#,
+    );
+    assert!(at(&mut s, VIEW, "hover", 0, 5).is_null());
+}

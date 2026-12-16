@@ -90,8 +90,10 @@ impl<'a> Analysis<'a> {
         });
     }
 
-    pub(super) fn guarded(&self, id: Node<'a>, use_site: Node<'a>) -> bool {
-        if id.kind() != "identifier" || id == use_site {
+    // Captures have no declaration node in the template. A guard must
+    // still refer to the same name without an intervening local binding.
+    pub(super) fn guarded(&self, id: Option<Node<'a>>, use_site: Node<'a>) -> bool {
+        if id.is_some_and(|id| id.kind() != "identifier" || id == use_site) {
             return false;
         }
         for outer in ancestors(use_site) {
@@ -102,10 +104,10 @@ impl<'a> Analysis<'a> {
             checks(outer, use_site.start_byte(), |test, positive| {
                 if positive && !guarded {
                     guarded = match test.kind() {
-                        "assign" => test.child_by_field_name("lhs") == Some(id),
+                        "assign" => id.is_some() && test.child_by_field_name("lhs") == id,
                         "identifier" => {
-                            self.doc.source(test) == self.doc.source(id)
-                                && self.binding(test, self.doc.source(test)) == Some(id)
+                            self.doc.source(test) == self.doc.source(use_site)
+                                && self.binding(test, self.doc.source(test)) == id
                         }
                         _ => false,
                     };

@@ -225,7 +225,7 @@ impl<'a> Analysis<'a> {
                         }
                         _ => return self.receiver(expr, depth),
                     };
-                    if ty.name.ends_with('?') && self.guarded(id, expr) {
+                    if ty.name.ends_with('?') && self.guarded(Some(id), expr) {
                         ty.name.pop();
                     }
                     return Some(ty);

@@ -381,6 +381,11 @@ impl<'a> Analysis<'a> {
         if let Some(ty) = declared_type(self.doc, param) {
             return Some(vec![self.resolve_type(param, ty)]);
         }
+        // Defaults and explicit arguments must agree, just as for the
+        // parameter's inlay. This also accounts for omitted arguments.
+        if param.child_by_field_name("default").is_some() {
+            return Some(vec![self.hint_type(param)?.name]);
+        }
         if stack.len() >= 8 || stack.contains(&param.id()) {
             return None;
         }
@@ -657,9 +662,16 @@ impl<'a> Analysis<'a> {
                 self.receiver(node.named_child(0)?, depth + 1)
             }
             "identifier" | "instance_var" => {
-                let Some(id) = self.binding(node, self.doc.source(node)) else {
+                let binding = self.binding(node, self.doc.source(node));
+                let narrow = |mut recv: Receiver| {
+                    if !recv.class && recv.name.ends_with('?') && self.guarded(binding, node) {
+                        recv.name.pop();
+                    }
+                    recv
+                };
+                let Some(id) = binding else {
                     if self.captured(node) {
-                        return value(self.capture_type(self.doc.source(node))?);
+                        return value(self.capture_type(self.doc.source(node))?).map(narrow);
                     }
                     if node.kind() == "identifier" {
                         if let Some(local) = self.injected(node) {
@@ -678,12 +690,6 @@ impl<'a> Analysis<'a> {
                     return value(self.resolve_in(&field.owner, ty));
                 };
                 let def = id.parent()?;
-                let narrow = |mut recv: Receiver| {
-                    if !recv.class && recv.name.ends_with('?') && self.guarded(id, node) {
-                        recv.name.pop();
-                    }
-                    recv
-                };
                 if let Some(ty) = declared_type(self.doc, def) {
                     return value(self.resolve_type(node, ty)).map(narrow);
                 }
@@ -697,7 +703,7 @@ impl<'a> Analysis<'a> {
                 }
                 if def.kind() == "param" {
                     let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
-                    return value(self.common_type(types)?);
+                    return value(self.common_type(types)?).map(narrow);
                 }
                 self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1))
                     .map(narrow)
