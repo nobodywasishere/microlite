@@ -1,0 +1,1178 @@
+//! Values in Crystal macros are syntax nodes. A StringLiteral, a SymbolLiteral
+//! and a MacroId can have identical text and still interpolate differently.
+use crate::document::Document;
+use Value::*;
+use tree_sitter::Node;
+
+use super::{DEPTH as MAX_DEPTH, MAX_ITEMS, MAX_SOURCE as MAX_BYTES};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Value {
+    Nil,
+    Nop,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Id(String),
+    Symbol(String),
+    Ast(String, String),
+    Array(Vec<Value>),
+    Tuple(Vec<Value>),
+    Pairs(Vec<(Value, Value)>, bool),
+    Type(String),
+    Method(usize, usize),
+    Arg(usize, usize, usize),
+    Field(usize, usize),
+}
+
+impl Value {
+    pub(crate) fn syntax(doc: &Document, node: Node) -> Option<Self> {
+        Self::read(doc, node, MAX_DEPTH)
+    }
+
+    fn read(doc: &Document, node: Node, depth: usize) -> Option<Self> {
+        if depth == 0
+            || node.is_missing()
+            || node.has_error()
+            || node.byte_range().len() > MAX_BYTES
+            || node.named_child_count() > MAX_ITEMS
+        {
+            return None;
+        }
+        let text = doc.source(node);
+        let read = |n| Self::read(doc, n, depth - 1);
+        let ast = |class: &str| Ast(class.into(), text.into());
+        let mut cursor = node.walk();
+        let children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
+        Some(match node.kind() {
+            "nil" => Nil,
+            "true" | "false" => Bool(text == "true"),
+            "integer" => integer(text)
+                .map(Int)
+                .unwrap_or_else(|| ast("NumberLiteral")),
+            "float" => ast("NumberLiteral"),
+            "char" => ast("CharLiteral"),
+            "regex" => ast("RegexLiteral"),
+            "string" | "symbol" => {
+                let mut s = String::new();
+                for n in children {
+                    match n.kind() {
+                        "interpolation" => return Some(ast("StringInterpolation")),
+                        "literal_content" => s.push_str(doc.source(n)),
+                        "escape_sequence" => s.push(escape(doc.source(n))?),
+                        _ => return None,
+                    }
+                }
+                if node.kind() == "symbol" {
+                    Symbol(s)
+                } else {
+                    Str(s)
+                }
+            }
+            "array" | "tuple" => {
+                let of = node.child_by_field_name("of");
+                let items = children
+                    .filter(|n| Some(*n) != of)
+                    .map(read)
+                    .collect::<Option<_>>()?;
+                if node.kind() == "array" {
+                    Array(items)
+                } else {
+                    Tuple(items)
+                }
+            }
+            "named_tuple" | "hash" => {
+                let named = node.kind() == "named_tuple";
+                let mut entries = Vec::new();
+                for n in children.filter(|n| matches!(n.kind(), "named_expr" | "hash_entry")) {
+                    let key = n.named_child(0)?;
+                    let key = if named {
+                        Id(key_name(doc, key)?)
+                    } else {
+                        read(key)?
+                    };
+                    entries.push((key, read(n.named_child(1)?)?));
+                }
+                Pairs(entries, named)
+            }
+            "expressions" if node.named_child_count() == 1 => read(node.named_child(0)?)?,
+            "parenthesized_statements" if node.named_child_count() == 1 => {
+                read(node.named_child(0)?)?
+            }
+            kind => ast(match kind {
+                "identifier" if is_local(doc, node) => "Var",
+                "identifier" | "call" | "index_call" => "Call",
+                "self" => "Var",
+                "instance_var" => "InstanceVar",
+                "class_var" => "ClassVar",
+                "constant" => "Path",
+                "type_declaration" => "TypeDeclaration",
+                "assign" => "Assign",
+                "generic_instance_type" | "tuple_type" | "named_tuple_type" => "Generic",
+                "union_type" | "nilable_type" | "nilable_constant" => "Union",
+                "range" => "RangeLiteral",
+                "named_expr" => "NamedArgument",
+                "splat" => "Splat",
+                "double_splat" => "DoubleSplat",
+                "macro_expression" => "MacroExpression",
+                "method_def" => "Def",
+                "macro_def" => "Macro",
+                "param" | "block_param" | "splat_param" | "double_splat_param" => "Arg",
+                "class_def" | "struct_def" => "ClassDef",
+                "module_def" => "ModuleDef",
+                "enum_def" => "EnumDef",
+                "block" => "Block",
+                "expressions" => "Expressions",
+                "if" | "conditional" => "If",
+                "unless" => "Unless",
+                "case" => "Case",
+                "while" => "While",
+                "until" => "Until",
+                "and" => "And",
+                "or" => "Or",
+                "not" => "Not",
+                "return" => "Return",
+                "break" => "Break",
+                "next" => "Next",
+                "yield" => "Yield",
+                _ => return None,
+            }),
+        })
+    }
+
+    pub(crate) fn truthy(&self) -> bool {
+        !matches!(self, Nil | Nop | Bool(false))
+    }
+
+    pub(crate) fn class_name(&self) -> &str {
+        match self {
+            Nil => "NilLiteral",
+            Nop => "Nop",
+            Bool(_) => "BoolLiteral",
+            Int(_) => "NumberLiteral",
+            Str(_) => "StringLiteral",
+            Symbol(_) => "SymbolLiteral",
+            Id(_) => "MacroId",
+            Ast(class, _) => class,
+            Array(_) => "ArrayLiteral",
+            Tuple(_) => "TupleLiteral",
+            Pairs(_, true) => "NamedTupleLiteral",
+            Pairs(_, false) => "HashLiteral",
+            Type(_) => "TypeNode",
+            Method(..) => "Def",
+            Arg(..) => "Arg",
+            Field(..) => "MetaVar",
+        }
+    }
+
+    fn id(&self) -> Option<String> {
+        match self {
+            Str(s) | Id(s) | Symbol(s) => Some(s.clone()),
+            Ast(c, s) if c == "CharLiteral" => Some(character(s)?.to_string()),
+            Ast(c, s) if c == "Call" && s.ends_with("()") && !s.contains('.') => {
+                Some(s.strip_suffix("()")?.trim_start_matches("::").into())
+            }
+            _ => self.render(),
+        }
+    }
+
+    pub(crate) fn render(&self) -> Option<String> {
+        let mut out = String::new();
+        self.write(&mut out, MAX_DEPTH)?;
+        Some(out)
+    }
+
+    fn write(&self, out: &mut String, depth: usize) -> Option<()> {
+        if depth == 0 {
+            return None;
+        }
+        match self {
+            Nop => (),
+            Nil => out.push_str("nil"),
+            Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+            Int(n) => out.push_str(&n.to_string()),
+            Id(s) | Ast(_, s) | Type(s) => out.push_str(s),
+            Str(s) => out.push_str(&quote(s)?),
+            Symbol(s) => {
+                out.push(':');
+                const OPERATORS: &[&str] = &[
+                    "+", "-", "*", "&+", "&-", "&*", "/", "//", "==", "<", "<=", ">", ">=", "!",
+                    "!=", "=~", "!~", "&", "|", "^", "~", "**", "&**", ">>", "<<", "%", "[]",
+                    "<=>", "===", "[]?", "[]=",
+                ];
+                if identifier(s) || OPERATORS.contains(&s.as_str()) {
+                    out.push_str(s);
+                } else {
+                    out.push_str(&quote(s)?);
+                }
+            }
+            Array(_) | Tuple(_) | Pairs(..) => {
+                let array = matches!(self, Array(_));
+                let inner = self.members(depth - 1)?;
+                if array {
+                    out.push('[');
+                    out.push_str(&inner);
+                    out.push(']');
+                } else if inner.is_empty() && matches!(self, Tuple(_) | Pairs(_, true)) {
+                    out.push_str(if matches!(self, Tuple(_)) {
+                        "::Tuple.new"
+                    } else {
+                        "::NamedTuple.new"
+                    });
+                } else {
+                    out.push('{');
+                    if inner.starts_with('{') {
+                        out.push(' ');
+                    }
+                    out.push_str(&inner);
+                    if inner.starts_with('{') {
+                        out.push(' ');
+                    }
+                    out.push('}');
+                }
+            }
+            Method(..) | Arg(..) | Field(..) => return None,
+        }
+        (out.len() <= MAX_BYTES).then_some(())
+    }
+
+    fn members(&self, depth: usize) -> Option<String> {
+        let mut out = String::new();
+        match self {
+            Array(xs) | Tuple(xs) => {
+                for (i, v) in xs.iter().enumerate() {
+                    if i != 0 {
+                        out.push_str(", ");
+                    }
+                    v.write(&mut out, depth)?;
+                }
+            }
+            Pairs(xs, named) => {
+                for (i, (key, v)) in xs.iter().enumerate() {
+                    if i != 0 {
+                        out.push_str(", ");
+                    }
+                    if *named {
+                        let key = key.id()?;
+                        if identifier(&key) && key != "_" {
+                            out.push_str(&key);
+                        } else {
+                            out.push_str(&quote(&key)?);
+                        }
+                        out.push_str(": ");
+                    } else {
+                        key.write(&mut out, depth)?;
+                        out.push_str(" => ");
+                    }
+                    v.write(&mut out, depth)?;
+                }
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+
+    pub(crate) fn intrinsic(&self, name: &str, args: &[Self]) -> Option<Self> {
+        let result = match (name, args) {
+            ("id", []) => Id(self.id()?),
+            ("stringify", []) => Str(self.render()?),
+            ("symbolize", []) => Symbol(self.render()?),
+            ("class_name", []) => Str(self.class_name().into()),
+            ("truthy?", []) => Bool(self.truthy()),
+            ("!", []) => Bool(!self.truthy()),
+            ("nil?", []) => Bool(matches!(self, Nil | Nop)),
+            ("is_a?", [Id(ty)]) => Bool(ty.split('|').any(|name| {
+                let ty = name.trim().trim_start_matches("::");
+                ty == self.class_name()
+                    || ty == "ASTNode"
+                    || matches!(
+                        (ty, self.class_name()),
+                        ("BinaryOp", "And" | "Or")
+                            | ("ControlExpression", "Break" | "Return" | "Next")
+                            | (
+                                "UnaryExpression",
+                                "Not"
+                                    | "Splat"
+                                    | "DoubleSplat"
+                                    | "Out"
+                                    | "PointerOf"
+                                    | "SizeOf"
+                                    | "InstanceSizeOf"
+                            )
+                    )
+            })),
+            ("==" | "!=", [other]) => {
+                let same = match (self, other) {
+                    (Id(a), Str(b) | Symbol(b)) | (Str(a) | Symbol(a), Id(b)) => a == b,
+                    _ => self == other,
+                };
+                Bool(same == (name == "=="))
+            }
+            ("splat", [] | [Str(_)]) if matches!(self, Array(_) | Tuple(_)) => self.splat(args)?,
+            ("double_splat", [] | [Str(_)]) if matches!(self, Pairs(..)) => self.splat(args)?,
+            _ => match self {
+                Int(n) => number(*n, name, args)?,
+                Str(s) | Symbol(s) | Id(s) => match string(s, name, args)? {
+                    Str(result) if matches!(self, Symbol(_)) => Symbol(result),
+                    Str(result) if matches!(self, Id(_)) => Id(result),
+                    result => result,
+                },
+                Array(xs) | Tuple(xs) => self.sequence(xs, name, args)?,
+                Pairs(xs, named) => pairs(xs, *named, name, args)?,
+                Ast(class, raw) if args.is_empty() => self.property(class, raw, name)?,
+                _ => return None,
+            },
+        };
+        let mut remaining = MAX_BYTES;
+        result.charge(&mut remaining, MAX_DEPTH)?;
+        Some(result)
+    }
+
+    // Count storage as well as emitted bytes. Lists of empty strings, nested
+    // collections and opaque reflection handles can grow without emitting text.
+    pub(super) fn charge(&self, remaining: &mut usize, depth: usize) -> Option<()> {
+        if depth == 0 {
+            return None;
+        }
+        let bytes = match self {
+            Id(s) | Symbol(s) | Str(s) | Ast(_, s) | Type(s) => s.len(),
+            Array(xs) | Tuple(xs) => {
+                for x in xs {
+                    x.charge(remaining, depth - 1)?;
+                }
+                0
+            }
+            Pairs(xs, _) => {
+                for (k, v) in xs {
+                    k.charge(remaining, depth - 1)?;
+                    v.charge(remaining, depth - 1)?;
+                }
+                0
+            }
+            _ => 0,
+        };
+        *remaining = remaining.checked_sub(bytes + 32)?;
+        Some(())
+    }
+
+    fn splat(&self, args: &[Self]) -> Option<Self> {
+        let mut out = self.members(MAX_DEPTH)?;
+        if !out.is_empty()
+            && let [Str(s)] = args
+        {
+            out.push_str(s);
+        }
+        Some(Id(out))
+    }
+}
+
+fn identifier(s: &str) -> bool {
+    s.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && s.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+fn quote(s: &str) -> Option<String> {
+    Some(serde_json::to_string(s).ok()?.replace("#{", "\\#{"))
+}
+
+fn integer(s: &str) -> Option<i64> {
+    let s = s.replace('_', "");
+    let digits = s.strip_prefix('-').unwrap_or(&s);
+    for (prefix, radix) in [("0x", 16), ("0b", 2), ("0o", 8)] {
+        if let Some(raw) = digits.strip_prefix(prefix) {
+            let n = i64::from_str_radix(raw, radix).ok()?;
+            return if s.starts_with('-') {
+                n.checked_neg()
+            } else {
+                Some(n)
+            };
+        }
+    }
+    s.parse().ok()
+}
+
+fn escape(s: &str) -> Option<char> {
+    Some(match s.strip_prefix('\\')? {
+        "n" => '\n',
+        "t" => '\t',
+        "r" => '\r',
+        "b" => '\x08',
+        "f" => '\x0c',
+        "v" => '\x0b',
+        "a" => '\x07',
+        "e" => '\x1b',
+        "0" => '\0',
+        hex if hex.starts_with(['u', 'x']) => {
+            char::from_u32(u32::from_str_radix(hex[1..].trim_matches(['{', '}']), 16).ok()?)?
+        }
+        c if c.chars().count() == 1 => c.chars().next()?,
+        _ => return None,
+    })
+}
+
+fn character(raw: &str) -> Option<char> {
+    let c = raw.strip_prefix('\'')?.strip_suffix('\'')?;
+    if c.starts_with('\\') {
+        escape(c)
+    } else {
+        c.chars().next()
+    }
+}
+
+fn key_name(doc: &Document, node: Node) -> Option<String> {
+    if node.kind() == "string" {
+        Value::syntax(doc, node)?.id()
+    } else {
+        Some(doc.source(node).into())
+    }
+}
+
+fn is_local(doc: &Document, mut node: Node) -> bool {
+    let name = doc.source(node);
+    for _ in 0..MAX_DEPTH {
+        let Some(parent) = node.parent() else {
+            break;
+        };
+        if let Some(params) = parent.child_by_field_name("params")
+            && params
+                .named_children(&mut params.walk())
+                .take(MAX_ITEMS)
+                .any(|p| {
+                    p.child_by_field_name("name")
+                        .is_some_and(|n| doc.source(n) == name)
+                })
+        {
+            return true;
+        }
+        if parent.kind() == "expressions"
+            && parent
+                .named_children(&mut parent.walk())
+                .take(MAX_ITEMS)
+                .take_while(|s| s.start_byte() < node.start_byte())
+                .any(|s| {
+                    matches!(s.kind(), "assign" | "type_declaration")
+                        && s.named_child(0).is_some_and(|n| doc.source(n) == name)
+                })
+        {
+            return true;
+        }
+        if matches!(
+            parent.kind(),
+            "method_def" | "macro_def" | "class_def" | "module_def"
+        ) {
+            break;
+        }
+        node = parent;
+    }
+    false
+}
+
+fn number(n: i64, name: &str, args: &[Value]) -> Option<Value> {
+    Some(match (name, args) {
+        ("+", []) => Int(n),
+        ("-", []) => Int(n.checked_neg()?),
+        ("~", []) => Int(!n),
+        ("zero?", []) => Bool(n == 0),
+        ("kind", []) => Symbol(
+            if i32::try_from(n).is_ok() {
+                "i32"
+            } else {
+                "i64"
+            }
+            .into(),
+        ),
+        ("to_number", []) => Id(n.to_string()),
+        ("chr", []) => char_literal(char::from_u32(n.try_into().ok()?)?),
+        (_, [Int(b)]) => match name {
+            "+" => Int(n.checked_add(*b)?),
+            "-" => Int(n.checked_sub(*b)?),
+            "*" => Int(n.checked_mul(*b)?),
+            "**" => Int(n.checked_pow((*b).try_into().ok()?)?),
+            "/" if *b != 0 => Ast(
+                "NumberLiteral".into(),
+                format!("{:?}", n as f64 / *b as f64),
+            ),
+            "//" | "%" => {
+                let q = n.checked_div(*b)?;
+                let r = n.checked_rem(*b)?;
+                let floor = r != 0 && (n < 0) != (*b < 0);
+                Int(if name == "//" {
+                    q - i64::from(floor)
+                } else if floor {
+                    r + b
+                } else {
+                    r
+                })
+            }
+            "&" => Int(n & b),
+            "|" => Int(n | b),
+            "^" => Int(n ^ b),
+            "<<" => Int(n.checked_shl((*b).try_into().ok()?)?),
+            ">>" => Int(n.checked_shr((*b).try_into().ok()?)?),
+            ">" => Bool(n > *b),
+            "<" => Bool(n < *b),
+            ">=" => Bool(n >= *b),
+            "<=" => Bool(n <= *b),
+            "<=>" => Int(n.cmp(b) as i64),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn char_literal(c: char) -> Value {
+    Ast("CharLiteral".into(), format!("{c:?}"))
+}
+
+fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
+    let strings = |parts: Vec<&str>| {
+        (parts.len() <= MAX_ITEMS)
+            .then(|| Array(parts.into_iter().map(|part| Str(part.into())).collect()))
+    };
+    let piece = |v: &Value| match v {
+        Str(_) => v.id(),
+        Ast(c, _) if c == "CharLiteral" => v.id(),
+        _ => None,
+    };
+    Some(match (name, args) {
+        ("+", [v]) => Str(format!("{s}{}", piece(v)?)),
+        ("*", [Int(n)]) => {
+            let times = usize::try_from(*n).ok()?;
+            if times > MAX_BYTES / s.len().max(1) {
+                return None;
+            }
+            Str(s.repeat(times))
+        }
+        (">", [Str(t) | Id(t)]) => Bool(s > t.as_str()),
+        ("<", [Str(t) | Id(t)]) => Bool(s < t.as_str()),
+        ("includes?", [v]) => Bool(s.contains(&piece(v)?)),
+        ("starts_with?", [v]) => Bool(s.starts_with(&piece(v)?)),
+        ("ends_with?", [v]) => Bool(s.ends_with(&piece(v)?)),
+        ("count", [Ast(c, ch)]) if c == "CharLiteral" => {
+            Int(s.matches(character(ch)?).count() as i64)
+        }
+        ("empty?", []) => Bool(s.is_empty()),
+        ("size", []) => Int(s.chars().count() as i64),
+        ("bytesize", []) => Int(s.len() as i64),
+        ("upcase", []) => Str(s.to_uppercase()),
+        ("downcase", []) => Str(s.to_lowercase()),
+        ("strip", []) => Str(s.trim().into()),
+        ("chomp", []) => Str(s
+            .strip_suffix("\r\n")
+            .or_else(|| s.strip_suffix(['\n', '\r']))
+            .unwrap_or(s)
+            .into()),
+        ("identify", []) => Str(s.replace(':', "_")),
+        ("camelcase" | "underscore" | "capitalize" | "titleize", []) => {
+            Str(convert_case(s, name, false))
+        }
+        ("camelcase", [Bool(lower)]) => Str(convert_case(s, name, *lower)),
+        ("chars", []) if s.chars().count() <= MAX_ITEMS => {
+            Array(s.chars().map(char_literal).collect())
+        }
+        ("lines", []) => strings(s.lines().take(MAX_ITEMS + 1).collect())?,
+        ("split", []) => strings(s.split_whitespace().take(MAX_ITEMS + 1).collect())?,
+        ("split", [Str(x)]) if x.is_empty() && s.chars().count() <= MAX_ITEMS => {
+            Array(s.chars().map(|c| Str(c.into())).collect())
+        }
+        ("split", [v]) => strings(s.split(&piece(v)?).take(MAX_ITEMS + 1).collect())?,
+        ("to_i", []) => Int(s.trim().parse().ok()?),
+        ("to_i", [Int(base @ 2..=36)]) => Int(i64::from_str_radix(s.trim(), *base as u32).ok()?),
+        ("tr", [Str(from), Str(to)]) if from.len() <= MAX_ITEMS && !from.contains('-') => {
+            let mut map = std::collections::BTreeMap::new();
+            let mut replacements = to.chars();
+            let last = to.chars().next_back();
+            for c in from.chars() {
+                map.insert(c, replacements.next().or(last));
+            }
+            Str(s
+                .chars()
+                .filter_map(|c| map.get(&c).copied().unwrap_or(Some(c)))
+                .collect())
+        }
+        ("[]", [range]) => {
+            let chars = s.chars().collect::<Vec<_>>();
+            Str(chars.get(slice(range, chars.len())?)?.iter().collect())
+        }
+        _ => return None,
+    })
+}
+
+fn convert_case(s: &str, name: &str, lower: bool) -> String {
+    let mut result = String::new();
+    let mut prev: Option<char> = None;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match name {
+            "camelcase" if prev.is_none() && lower => result.extend(c.to_lowercase()),
+            "camelcase" if prev.is_some() && c == '_' => (),
+            "camelcase" if prev.is_none() || prev == Some('_') => result.extend(c.to_uppercase()),
+            "camelcase" => result.push(c),
+            "underscore" => {
+                if let Some(p) = prev
+                    && c.is_uppercase()
+                    && (p.is_lowercase()
+                        || p.is_numeric()
+                        || (p.is_uppercase() && chars.peek().is_some_and(|c| c.is_lowercase())))
+                {
+                    result.push('_');
+                }
+                result.extend(c.to_lowercase());
+            }
+            _ if prev.is_none()
+                || (name == "titleize" && prev.is_some_and(char::is_whitespace)) =>
+            {
+                result.extend(c.to_uppercase())
+            }
+            _ => result.extend(c.to_lowercase()),
+        }
+        prev = Some(c);
+    }
+    result
+}
+
+fn offset(index: i64, len: usize) -> Option<usize> {
+    usize::try_from(if index < 0 { index + len as i64 } else { index }).ok()
+}
+
+fn slice(range: &Value, len: usize) -> Option<std::ops::Range<usize>> {
+    let Ast(class, raw) = range else {
+        return None;
+    };
+    if class != "RangeLiteral" {
+        return None;
+    }
+    let (start, end) = raw.split_once("..")?;
+    let exclusive = end.starts_with('.');
+    let end = end.strip_prefix('.').unwrap_or(end).trim();
+    let start = if start.trim().is_empty() {
+        0
+    } else {
+        offset(integer(start.trim())?, len)?
+    };
+    let end = if end.is_empty() {
+        len
+    } else {
+        offset(integer(end)?, len)?.checked_add(usize::from(!exclusive))?
+    };
+    Some(start..start.max(end.min(len)))
+}
+
+impl Value {
+    fn sequence(&self, xs: &[Self], name: &str, args: &[Self]) -> Option<Self> {
+        let list = if matches!(self, Tuple(_)) {
+            Tuple
+        } else {
+            Array
+        };
+        Some(match (name, args) {
+            ("size", []) => Int(xs.len() as i64),
+            ("empty?", []) => Bool(xs.is_empty()),
+            ("of" | "type", []) if matches!(self, Array(_)) => Nop,
+            ("first", []) => xs.first().cloned().unwrap_or(Nil),
+            ("last", []) => xs.last().cloned().unwrap_or(Nil),
+            ("includes?", [v]) => Bool(xs.contains(v)),
+            ("[]", [Int(i)]) => offset(*i, xs.len())
+                .and_then(|i| xs.get(i))
+                .cloned()
+                .unwrap_or(Nil),
+            ("[]", [Int(i), Int(count)]) => {
+                let count = usize::try_from(*count).ok()?;
+                offset(*i, xs.len())
+                    .and_then(|i| xs.get(i..))
+                    .map(|rest| list(rest[..count.min(rest.len())].to_vec()))
+                    .unwrap_or(Nil)
+            }
+            ("[]", [range]) => xs
+                .get(slice(range, xs.len())?)
+                .map(|part| list(part.to_vec()))
+                .unwrap_or(Nil),
+            ("join", [sep]) => {
+                let sep = sep.id()?;
+                let mut out = String::new();
+                for (i, v) in xs.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(&sep);
+                    }
+                    out.push_str(&v.id()?);
+                    if out.len() > MAX_BYTES {
+                        return None;
+                    }
+                }
+                Str(out)
+            }
+            ("+" | "-", [Array(rhs) | Tuple(rhs)]) => {
+                if name == "+" {
+                    list([xs, rhs].concat())
+                } else {
+                    list(xs.iter().filter(|x| !rhs.contains(x)).cloned().collect())
+                }
+            }
+            ("*", [Int(n)]) => {
+                let times = usize::try_from(*n).ok()?;
+                if times > MAX_ITEMS / xs.len().max(1) {
+                    return None;
+                }
+                let mut allowance = MAX_BYTES / times.max(1);
+                self.charge(&mut allowance, MAX_DEPTH)?;
+                list(xs.iter().cycle().take(times * xs.len()).cloned().collect())
+            }
+            ("uniq", []) => {
+                let mut unique = Vec::new();
+                for x in xs {
+                    if !unique.contains(x) {
+                        unique.push(x.clone());
+                    }
+                }
+                list(unique)
+            }
+            ("sort", []) => {
+                let mut sorted = xs.to_vec();
+                if xs.iter().all(|v| matches!(v, Int(_))) {
+                    sorted.sort_by_key(|x| if let Int(n) = x { *n } else { 0 });
+                } else if xs.iter().all(|v| matches!(v, Str(_) | Id(_))) {
+                    sorted.sort_by_cached_key(|v| v.id());
+                } else {
+                    return None;
+                }
+                list(sorted)
+            }
+            ("push" | "<<", [_]) => list([xs, args].concat()),
+            ("unshift", [_]) => list([args, xs].concat()),
+            ("clear", []) if matches!(self, Array(_)) => Array(vec![]),
+            _ => return None,
+        })
+    }
+}
+
+fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Option<Value> {
+    let matches_key = |k: &Value| {
+        args.iter().any(|arg| {
+            if named {
+                matches!((k,arg),(Id(k),Id(a)|Str(a)|Symbol(a)) if k==a)
+            } else {
+                k == arg
+            }
+        })
+    };
+    Some(match (name, args) {
+        ("size", []) => Int(xs.len() as i64),
+        ("empty?", []) => Bool(xs.is_empty()),
+        ("of_key" | "of_value" | "type", []) if !named => Nop,
+        ("keys", []) => Array(xs.iter().map(|(k, _)| k.clone()).collect()),
+        ("values", []) => Array(xs.iter().map(|(_, v)| v.clone()).collect()),
+        ("to_a", []) => Array(
+            xs.iter()
+                .map(|(k, v)| Tuple(vec![k.clone(), v.clone()]))
+                .collect(),
+        ),
+        ("has_key?", [_]) => Bool(xs.iter().any(|(k, _)| matches_key(k))),
+        ("[]", [_]) => xs
+            .iter()
+            .find(|(k, _)| matches_key(k))
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Nil),
+        ("select" | "reject", [_, ..]) => Pairs(
+            xs.iter()
+                .filter(|(k, _)| matches_key(k) == (name == "select"))
+                .cloned()
+                .collect(),
+            named,
+        ),
+        _ => return None,
+    })
+}
+
+impl Value {
+    // Keep syntax arguments as source while binding. Only inspect their
+    // children when a macro explicitly reads one of the AST properties.
+    fn property(&self, class: &str, raw: &str, name: &str) -> Option<Self> {
+        match (class, name) {
+            ("InstanceVar" | "ClassVar" | "Global", "name") => return Some(Id(raw.into())),
+            ("Path", "names") => {
+                return Some(Array(
+                    raw.trim_start_matches("::")
+                        .split("::")
+                        .map(|s| Id(s.into()))
+                        .collect(),
+                ));
+            }
+            ("Path" | "Call", "global?") => return Some(Bool(raw.starts_with("::"))),
+            ("Path" | "Generic", "types") => return Some(Array(vec![self.clone()])),
+            ("CharLiteral", "ord") => return Some(Int(character(raw)? as i64)),
+            ("RangeLiteral", "excludes_end?") => return Some(Bool(raw.contains("..."))),
+            _ => (),
+        }
+
+        // Some nodes are valid only inside another construct.
+        let text = match class {
+            "NamedArgument" => format!("f({raw})"),
+            "Arg" => format!("def f({raw}); end"),
+            "Block" => format!("f {raw}"),
+            "Generic" | "Union" => format!("v : {raw}"),
+            _ => raw.to_owned(),
+        };
+        let doc = Document::new(&mut crate::parser(), text, 0);
+        let root = doc.tree.root_node();
+        if root.has_error() || !doc.recovered_dots.is_empty() {
+            return None;
+        }
+        let first = root.named_child(0)?;
+        let node = match class {
+            "NamedArgument" => first.child_by_field_name("arguments")?.named_child(0)?,
+            "Arg" => first.child_by_field_name("params")?.named_child(0)?,
+            "Block" => first.child_by_field_name("block")?,
+            "Generic" | "Union" => first.child_by_field_name("type")?,
+            "Expressions" => root,
+            _ => first,
+        };
+        let read = |n: Node| Value::syntax(&doc, n);
+        // A field may start with an anonymous separator (e.g. Arg#restriction).
+        let field = |key: &str| {
+            node.children_by_field_name(key, &mut node.walk())
+                .find(|n| n.is_named())
+        };
+        let optional = |n: Option<Node>| n.map_or(Some(Nop), read);
+        let id = |n| Some(Id(key_name(&doc, n)?));
+        fn children(n: Node) -> Option<Vec<Node>> {
+            let items: Vec<_> = n
+                .named_children(&mut n.walk())
+                .filter(|c| !c.is_extra())
+                .take(MAX_ITEMS + 1)
+                .collect();
+            (items.len() <= MAX_ITEMS).then_some(items)
+        }
+        fn list(n: Option<Node>) -> Option<Vec<Node>> {
+            n.map_or(Some(Vec::new()), children)
+        }
+        let values =
+            |items: Vec<Node>| Some(Array(items.into_iter().map(read).collect::<Option<_>>()?));
+
+        match (class, name) {
+            ("Call", "name") => match node.kind() {
+                "index_call" => Some(Id(if raw.ends_with('?') { "[]?" } else { "[]" }.into())),
+                "identifier" => id(node),
+                _ => id(field("method")?),
+            },
+            ("Call", "receiver" | "block") => optional(field(name)),
+            ("Call", "args" | "named_args" | "block_arg") => {
+                let mut args = list(field("arguments"))?;
+                if name == "block_arg" {
+                    return optional(
+                        args.iter()
+                            .find(|n| n.kind() == "block_argument")
+                            .and_then(|n| n.named_child(0)),
+                    );
+                }
+                args.retain(|n| {
+                    n.kind() != "block_argument"
+                        && (n.kind() == "named_expr") == (name == "named_args")
+                });
+                if name == "named_args" && args.is_empty() {
+                    Some(Nop)
+                } else {
+                    values(args)
+                }
+            }
+            ("NamedArgument", "name") => id(field("name")?),
+            ("NamedArgument", "value") => read(node.named_child(1)?),
+            ("TypeDeclaration", "var") => {
+                let var = field("var")?;
+                if var.kind() == "identifier" {
+                    id(var)
+                } else {
+                    read(var)
+                }
+            }
+            ("TypeDeclaration", "type" | "value")
+            | ("RangeLiteral", "begin" | "end")
+            | ("Block" | "Def" | "Macro", "body") => optional(field(name)),
+            ("Assign", "value") => read(field("rhs")?),
+            ("Assign", "target") => {
+                let target = field("lhs")?;
+                if target.kind() == "identifier" {
+                    Some(Ast("Var".into(), doc.source(target).into()))
+                } else {
+                    read(target)
+                }
+            }
+            ("Block", "args") => Some(Array(
+                list(field("params"))?
+                    .into_iter()
+                    .map(|n| id(n.child_by_field_name("name")?))
+                    .collect::<Option<_>>()?,
+            )),
+            ("Block" | "Def" | "Macro", "splat_index") => Some(
+                list(field("params"))?
+                    .iter()
+                    .position(|n| n.kind() == "splat_param")
+                    .map_or(Nil, |i| Int(i as i64)),
+            ),
+            ("Expressions", "expressions") => values(children(node)?),
+            ("Def" | "Macro", "args") => values(
+                list(field("params"))?
+                    .into_iter()
+                    .filter(|n| matches!(n.kind(), "param" | "splat_param"))
+                    .collect(),
+            ),
+            ("Def" | "Macro", "name") | ("Arg", "internal_name") => id(field("name")?),
+            ("Arg", "name") => id(field("extern_name").or_else(|| field("name"))?),
+            ("Arg", "default_value") => optional(field("default")),
+            ("Arg", "restriction") => optional(field("type")),
+            ("Generic", "name") => match node.kind() {
+                "tuple_type" => Some(Ast("Path".into(), "::Tuple".into())),
+                "named_tuple_type" => Some(Ast("Path".into(), "::NamedTuple".into())),
+                _ => read(node.named_child(0)?),
+            },
+            ("Generic", "type_vars" | "named_args") => {
+                let args = children(field("params").unwrap_or(node))?;
+                if name == "type_vars" {
+                    values(
+                        args.into_iter()
+                            .filter(|a| a.kind() != "named_type")
+                            .collect(),
+                    )
+                } else {
+                    let mut named = Vec::new();
+                    for arg in args.iter().filter(|a| a.kind() == "named_type") {
+                        named.push((id(arg.named_child(0)?)?, read(arg.named_child(1)?)?));
+                    }
+                    Some(if named.is_empty() {
+                        Nil
+                    } else {
+                        Pairs(named, true)
+                    })
+                }
+            }
+            ("Union", "types") => {
+                let mut types = children(node)?
+                    .into_iter()
+                    .map(read)
+                    .collect::<Option<Vec<_>>>()?;
+                if node.kind() == "nilable_type" {
+                    types.push(Ast("Path".into(), "::Nil".into()));
+                }
+                Some(Array(types))
+            }
+            ("And" | "Or", "left") => read(node.named_child(0)?),
+            ("And" | "Or", "right") => read(node.named_child(2)?),
+            ("Not" | "Splat" | "DoubleSplat", "exp") => read(
+                children(node)?
+                    .into_iter()
+                    .find(|n| n.kind() != "operator")?,
+            ),
+            ("If" | "Unless", "cond" | "then" | "else") => {
+                let Some(branch) = field(name) else {
+                    return Some(Nop);
+                };
+                match branch.kind() {
+                    "else" => optional(branch.child_by_field_name("body")),
+                    "then" if branch.named_child_count() == 1 => read(branch.named_child(0)?),
+                    _ => read(branch),
+                }
+            }
+            ("RegexLiteral", "source") if node.named_child(0)?.kind() == "literal_content" => {
+                Some(Str(doc.source(node.named_child(0)?).into()))
+            }
+            ("RegexLiteral", "options") => {
+                let opts = children(node)?
+                    .into_iter()
+                    .find(|n| n.kind() == "regex_modifier")
+                    .map_or("", |n| doc.source(n));
+                Some(Array(
+                    ['i', 'm', 'x']
+                        .into_iter()
+                        .filter(|c| opts.contains(*c))
+                        .map(|c| Symbol(c.into()))
+                        .collect(),
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Value {
+        let doc = Document::new(&mut crate::parser(), text.into(), 0);
+        let root = doc.tree.root_node();
+        assert!(!root.has_error(), "{}: {}", text, root.to_sexp());
+        Value::syntax(&doc, root.named_child(0).unwrap()).unwrap()
+    }
+
+    fn prop(v: &Value, name: &str) -> Value {
+        v.intrinsic(name, &[])
+            .unwrap_or_else(|| panic!("{v:?}.{name}"))
+    }
+
+    #[test]
+    fn ids_strings_and_symbols_keep_their_interpolation_semantics() {
+        let s = parse(r#""a\n\"b""#);
+        assert_eq!(s, Str("a\n\"b".into()));
+        assert_eq!(s.render().as_deref(), Some(r#""a\n\"b""#));
+        assert_eq!(Str("#{x}".into()).render().as_deref(), Some(r#""\#{x}""#));
+        let sym = parse(":http_server");
+        let id = prop(&sym, "id");
+        assert_eq!(id, Id("http_server".into()));
+        assert_eq!(prop(&sym, "stringify"), Str(":http_server".into()));
+        assert_eq!(prop(&id, "symbolize"), sym);
+        assert_eq!(prop(&sym, "camelcase"), Symbol("HttpServer".into()));
+        assert_eq!(prop(&id, "camelcase"), Id("HttpServer".into()));
+        assert_eq!(prop(&Id("HTTPServer".into()), "underscore"), id);
+        assert_eq!(prop(&parse(r#""A::B""#), "identify"), Str("A__B".into()));
+        assert_eq!(
+            parse(":x").intrinsic("==", &[Str("x".into())]),
+            Some(Bool(false))
+        );
+        assert_eq!(
+            parse(":x").intrinsic("==", &[Id("x".into())]),
+            Some(Bool(true))
+        );
+        assert_eq!(
+            parse(":x").intrinsic("is_a?", &[Id("SymbolLiteral".into())]),
+            Some(Bool(true))
+        );
+        assert_eq!(
+            parse(":x").intrinsic("is_a?", &[Id("StringLiteral".into())]),
+            Some(Bool(false))
+        );
+        assert_eq!(prop(&parse("'é'"), "ord"), Int(233));
+        assert_eq!(prop(&Int(233), "chr"), parse("'é'"));
+        assert_eq!(
+            Str("åßç".into()).intrinsic("[]", &[parse("1..-1")]),
+            Some(Str("ßç".into()))
+        );
+    }
+
+    #[test]
+    fn splats_render_source_while_join_uses_macro_ids() {
+        let symbols = parse("%i(one two)");
+        let words = parse("%w(one two)");
+        assert_eq!(
+            symbols,
+            Array(vec![Symbol("one".into()), Symbol("two".into())])
+        );
+        assert_eq!(words, Array(vec![Str("one".into()), Str("two".into())]));
+        assert_eq!(
+            symbols.intrinsic("join", &[Str("_".into())]),
+            Some(Str("one_two".into()))
+        );
+        assert_eq!(prop(&symbols, "splat"), Id(":one, :two".into()));
+        assert_eq!(
+            words.intrinsic("splat", &[Str(", ".into())]),
+            Some(Id(r#""one", "two", "#.into()))
+        );
+        assert_eq!(
+            Tuple(vec![]).intrinsic("splat", &[Str(", ".into())]),
+            Some(Id(String::new()))
+        );
+        assert_eq!(
+            parse("{ {1, 2}, {3, 4} }").render().as_deref(),
+            Some("{ {1, 2}, {3, 4} }")
+        );
+    }
+
+    #[test]
+    fn indexing_preserves_container_and_key_kinds() {
+        let xs = parse("{3, 1, 3}");
+        assert_eq!(xs.intrinsic("[]", &[Int(-2)]), Some(Int(1)));
+        assert_eq!(xs.intrinsic("[]", &[Int(3)]), Some(Nil));
+        assert_eq!(xs.intrinsic("[]", &[parse("0...2")]), Some(parse("{3, 1}")));
+        assert_eq!(prop(&prop(&xs, "uniq"), "sort"), parse("{1, 3}"));
+        let pairs = parse(r#"{a: 1, "b c": "ok"}"#);
+        assert_eq!(pairs.intrinsic("[]", &[Symbol("a".into())]), Some(Int(1)));
+        assert_eq!(
+            prop(&pairs, "keys"),
+            Array(vec![Id("a".into()), Id("b c".into())])
+        );
+        assert_eq!(
+            prop(&pairs, "double_splat"),
+            Id(r#"a: 1, "b c": "ok""#.into())
+        );
+        assert_eq!(
+            pairs.intrinsic("reject", &[Str("b c".into())]),
+            Some(parse("{a: 1}"))
+        );
+        let hash = parse("{:a => 1}");
+        assert_eq!(hash.intrinsic("[]", &[Str("a".into())]), Some(Nil));
+        assert_eq!(hash.intrinsic("[]", &[Symbol("a".into())]), Some(Int(1)));
+    }
+
+    #[test]
+    fn properties_project_syntax_without_executing_a_call() {
+        let call = parse("items.fetch(1, fallback: 2) { |x| x.size }");
+        assert_eq!(prop(&call, "name"), Id("fetch".into()));
+        assert_eq!(prop(&call, "receiver"), parse("items"));
+        assert_eq!(prop(&call, "args"), Array(vec![Int(1)]));
+        let named = prop(&prop(&call, "named_args"), "first");
+        assert_eq!(prop(&named, "name"), Id("fallback".into()));
+        assert_eq!(prop(&named, "value"), Int(2));
+        let block = prop(&call, "block");
+        assert_eq!(prop(&block, "args"), Array(vec![Id("x".into())]));
+        assert_eq!(prop(&block, "body"), parse("x.size"));
+        assert_eq!(prop(&parse("items[1]?"), "name"), Id("[]?".into()));
+        assert_eq!(prop(&parse("foo"), "receiver"), Nop);
+        assert_eq!(prop(&parse("foo"), "named_args"), Nop);
+        assert_eq!(prop(&parse("foo"), "block"), Nop);
+        assert_eq!(prop(&parse("foo()"), "id"), Id("foo".into()));
+        assert_eq!(prop(&parse("x = 42"), "value"), Int(42));
+        let def = parse("def f(label x : Int32 = 0); x; end");
+        let arg = prop(&prop(&def, "args"), "first");
+        assert_eq!(prop(&arg, "name"), Id("label".into()));
+        assert_eq!(prop(&arg, "internal_name"), Id("x".into()));
+        assert_eq!(prop(&arg, "restriction"), parse("Int32"));
+        assert_eq!(prop(&arg, "default_value"), Int(0));
+        assert_eq!(prop(&def, "body").class_name(), "Var");
+    }
+
+    #[test]
+    fn typed_declarations_have_optional_defaults_and_structured_type_arguments() {
+        let decl = parse("items : Array(String?)");
+        assert_eq!(prop(&decl, "var"), Id("items".into()));
+        assert_eq!(prop(&decl, "value"), Nop);
+        assert!(!prop(&decl, "value").truthy());
+        let ty = prop(&decl, "type");
+        assert_eq!(prop(&ty, "name"), parse("Array"));
+        let union = prop(&prop(&ty, "type_vars"), "first");
+        assert_eq!(union.class_name(), "Union");
+        assert_eq!(
+            prop(&union, "types"),
+            Array(vec![parse("String"), parse("::Nil")])
+        );
+        let decl = parse("@value : Foo::Bar | Int32 = 3");
+        assert_eq!(prop(&decl, "var"), parse("@value"));
+        assert_eq!(prop(&decl, "value"), Int(3));
+        let variants = prop(&prop(&decl, "type"), "types");
+        assert_eq!(
+            prop(&prop(&variants, "first"), "names"),
+            Array(vec![Id("Foo".into()), Id("Bar".into())])
+        );
+        assert_eq!(prop(&variants, "last"), parse("Int32"));
+    }
+
+    #[test]
+    fn operators_and_expansion_limits_fail_closed() {
+        assert_eq!(Int(-5).intrinsic("//", &[Int(2)]), Some(Int(-3)));
+        assert_eq!(Int(-5).intrinsic("%", &[Int(2)]), Some(Int(1)));
+        assert_eq!(Int(5).intrinsic("**", &[Int(3)]), Some(Int(125)));
+        assert_eq!(Int(i64::MIN).intrinsic("//", &[Int(-1)]), None);
+        assert_eq!(Int(1).intrinsic("//", &[Int(0)]), None);
+        assert_eq!(Int(i64::MAX).intrinsic("+", &[Int(1)]), None);
+        assert_eq!(Str("x".into()).intrinsic("to_i", &[Int(99)]), None);
+        assert_eq!(
+            Array(vec![Str("x".repeat(2048))]).intrinsic("*", &[Int(128)]),
+            None
+        );
+        assert_eq!(Str("x".into()).intrinsic("*", &[Int(i64::MAX)]), None);
+        assert_eq!(parse("foo").intrinsic("run", &[]), None);
+        let nested = (0..MAX_DEPTH).fold(Nil, |v, _| Array(vec![v]));
+        assert_eq!(nested.render(), None);
+        assert_eq!(Method(0, 0).render(), None);
+        assert!(Int(0).truthy());
+        assert!(!Bool(false).truthy());
+        assert_eq!(prop(&Nop, "nil?"), Bool(true));
+    }
+}
