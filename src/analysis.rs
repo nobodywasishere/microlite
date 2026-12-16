@@ -1,3 +1,4 @@
+mod blocks;
 pub(crate) mod templates;
 use crate::{
     document::Document,
@@ -554,6 +555,14 @@ impl<'a> Analysis<'a> {
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def) {
                     return value(self.resolve_type(node, ty));
+                }
+                if matches!(def.kind(), "param" | "block_body_param")
+                    && def
+                        .parent()
+                        .and_then(|n| n.parent())
+                        .is_some_and(|n| n.kind() == "block")
+                {
+                    return value(self.block_parameter_type(def, depth + 1)?);
                 }
                 if def.kind() == "param" {
                     let types = self.parameter_types(def, &mut 64, &mut Vec::new())?;
