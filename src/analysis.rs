@@ -28,6 +28,25 @@ fn is_namespace(kind: &str) -> bool {
     matches!(kind, "class_def" | "struct_def" | "module_def" | "enum_def")
 }
 
+fn named_key(node: Node) -> bool {
+    node.parent().is_some_and(|parent| {
+        parent.kind() == "named_expr" && parent.child_by_field_name("name") == Some(node)
+    })
+}
+
+// Interpolation re-enters Crystal even though it has a string ancestor.
+fn in_text(node: Node) -> bool {
+    for n in ancestors(node) {
+        match n.kind() {
+            "interpolation" => return false,
+            "comment" | "literal_content" | "string" | "regex" | "symbol" | "char"
+            | "heredoc_body" | "command" => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn is_scope(kind: &str) -> bool {
     is_namespace(kind) || matches!(kind, "method_def" | "block" | "macro_def")
 }
@@ -249,6 +268,15 @@ impl<'a> Analysis<'a> {
     }
 
     fn targets(&self, node: Node<'a>) -> Vec<(&str, &Declaration)> {
+        if !matches!(
+            node.kind(),
+            "constant" | "identifier" | "instance_var" | "operator" | "class_var"
+        ) || named_key(node)
+            || in_text(node)
+            || node.is_missing()
+        {
+            return vec![];
+        }
         let name = self.doc.source(node);
         if node.kind() == "instance_var" {
             let owner = self.implicit(node);
@@ -289,7 +317,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn local(&self, node: Node<'a>) -> Option<Node<'a>> {
-        if node.kind() != "identifier" {
+        if node.kind() != "identifier" || named_key(node) || in_text(node) {
             return None;
         }
         if let Some(parent) = node.parent()
@@ -359,15 +387,37 @@ impl<'a> Analysis<'a> {
 
     pub fn completion(&self, byte: usize) -> Value {
         let before = &self.doc.text[..byte];
-        let start = before
-            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | '@'))
-            .len();
+        let root = self.doc.tree.root_node();
+        if byte > 0
+            && root
+                .named_descendant_for_byte_range(byte - 1, byte)
+                .is_some_and(in_text)
+        {
+            return json!([]);
+        }
+        // Editors disagree on whether @, ? and ! belong to a word. Supply
+        // the full replacement, including any suffix to the right of the caret.
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let stem = before.strip_suffix(['?', '!']).unwrap_or(before);
+        let mut start = stem.trim_end_matches(word).len();
+        if start == stem.len() {
+            start = byte;
+        }
+        start = before[..start].trim_end_matches('@').len();
+        let rest = self.doc.text[start..]
+            .trim_start_matches('@')
+            .trim_start_matches(word);
+        let mut end = self.doc.text.len() - rest.len();
+        if end > start && rest.starts_with(['?', '!']) && !rest.starts_with("!=") {
+            end += 1;
+        }
+        let range = self.doc.edit_range(start, end.max(byte));
         let prefix = &before[start..];
         let mut items = Vec::new();
         let mut seen = BTreeSet::new();
         let mut add = |name: &str, kind: u8, detail: &str| {
             if name.starts_with(prefix) && seen.insert(name.to_owned()) {
-                items.push(json!({"label":name,"kind":kind,"detail":detail}));
+                items.push(json!({"label":name,"kind":kind,"detail":detail,"textEdit":{"newText":name,"range":range}}));
             }
         };
         if let Some(left) = before[..start].strip_suffix('.') {

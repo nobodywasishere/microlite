@@ -69,6 +69,11 @@ impl Document {
                "end":position(&self.text, node.end_byte(), node.end_position())})
     }
 
+    pub fn edit_range(&self, start: usize, end: usize) -> Value {
+        json!({"start":position(&self.text,start,point(&self.text,start)),
+               "end":position(&self.text,end,point(&self.text,end))})
+    }
+
     pub fn offset(&self, position: &Value) -> Option<usize> {
         let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
         let mut units = usize::try_from(position.get("character")?.as_u64()?).ok()?;
