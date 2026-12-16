@@ -9,6 +9,20 @@ struct Flow<'a> {
 }
 
 impl<'a> Analysis<'a> {
+    pub(super) fn local_return_hint(&self, method: &super::Declaration) -> Option<Receiver> {
+        let start = self.doc.offset(&method.selection.json()["start"])?;
+        let name = self
+            .doc
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(start, start)?;
+        let def = name.parent()?;
+        if def.kind() != "method_def" || def.child_by_field_name("name")? != name {
+            return None;
+        }
+        self.hint_type(def)
+    }
+
     pub(super) fn inferred_return(&self, method: Node<'a>) -> Option<Receiver> {
         if method.has_error()
             || method.child_by_field_name("rescue").is_some()

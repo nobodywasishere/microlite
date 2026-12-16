@@ -96,6 +96,15 @@ impl<'a> Analysis<'a> {
                     );
                 }
             }
+            "out" => {
+                if let Some(id) = node.named_child(0)
+                    && id.kind() == "identifier"
+                    && visible(id)
+                    && self.binding(id, self.doc.source(id)).is_none()
+                {
+                    add(id, None);
+                }
+            }
             "assign" | "const_assign" | "op_assign" => {
                 for lhs in node
                     .children_by_field_name("lhs", &mut node.walk())
@@ -223,7 +232,7 @@ impl<'a> Analysis<'a> {
                 }
                 self.hint_parameter(expr)
             }
-            "identifier" | "instance_var" => {
+            "identifier" | "instance_var" | "class_var" => {
                 if let Some(id) = self.binding(expr, self.doc.source(expr)) {
                     let def = id.parent()?;
                     let mut ty = match def.kind() {

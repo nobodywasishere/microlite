@@ -204,11 +204,9 @@ impl<'a> Analysis<'a> {
                         _ => continue,
                     };
                     let mut walk = statement.walk();
-                    visible.extend(
-                        statement
-                            .children_by_field_name(field, &mut walk)
-                            .filter(|t| matches!(t.kind(), "identifier" | "instance_var")),
-                    );
+                    visible.extend(statement.children_by_field_name(field, &mut walk).filter(
+                        |t| matches!(t.kind(), "identifier" | "instance_var" | "class_var"),
+                    ));
                 }
                 // The most recent assignment in this scope shadows earlier ones.
                 visible[start..].reverse();
@@ -643,6 +641,17 @@ impl<'a> Analysis<'a> {
         }
         let method = Self::unique_result(&matches)?;
         if method.ty.is_none() && !method.generated {
+            // Only an inlay request retains body results. Reuse the exact
+            // resolved definition even if its signature is outside the viewport.
+            if self.hint_depth.get() > 0
+                && matches.len() == 1
+                && matches[0].0 == self.uri
+                && method.kind == 6
+                && method.name == name
+                && let Some(ty) = self.local_return_hint(method)
+            {
+                return Some(ty);
+            }
             return self.collection_result(node, &target, method, depth + 1);
         }
         match &method.ty {

@@ -163,3 +163,54 @@ abstract def load(key«?»)«?»
 "#,
     );
 }
+
+#[test]
+fn use_the_resolved_method_body_at_local_calls_without_guessing_on_cycles() {
+    check(
+        r#"def echo(input«String»)«String»
+  saved«String» = input
+  saved
+end
+copy«String» = echo("hi")
+def twice«Int32»
+  base«Int32» = 2
+  base + base
+end
+answer«Int32» = twice
+def cycle«?»
+  cycle
+end
+unknown«?» = cycle
+"#,
+    );
+    check(
+        r#"def choose(flag«Bool»)«?»
+  flag ? 1 : "other"
+end
+result«?» = choose(true)
+"#,
+    );
+}
+
+#[test]
+fn proc_captures_and_untyped_output_bindings() {
+    check(
+        r#"increment«Int32» = 1
+callback«Proc(Int32, Int32)» = ->(n : Int32) { n + increment }
+LibC.read(out result«?»)
+LibC.read(out _)
+"#,
+    );
+}
+
+#[test]
+fn class_fields_are_visible_after_assignment_and_not_reannotated() {
+    check(
+        r#"class Store
+  @@total«Int32» = 0
+  @@total = 1
+  count«Int32» = @@total
+end
+"#,
+    );
+}
