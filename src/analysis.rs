@@ -136,6 +136,17 @@ impl<'a> Analysis<'a> {
     }
 
     fn resolve_in(&self, owner: &str, name: &str) -> String {
+        // Resolve arguments where they were written, before a later lookup
+        // substitutes them into another namespace's method restriction.
+        if name.contains(['(', '{'])
+            && let Some(ty) = self.substitute(None, owner, name, 0)
+        {
+            return ty;
+        }
+        self.resolve_leaf(owner, name)
+    }
+
+    fn resolve_leaf(&self, owner: &str, name: &str) -> String {
         // A reopened namespace can itself have an aliased prefix.
         if owner.contains("::") && !name.starts_with("::") {
             let expanded = self.resolve_path("", owner, false);
@@ -633,28 +644,25 @@ impl<'a> Analysis<'a> {
         match node.kind() {
             "constant" => {
                 let name = self.resolve_type(node, self.doc.source(node));
-                // An enum member is a value, even in a qualified expression
-                // like Color::Red.red?. The enum itself remains a class.
                 for (_, index) in &self.files {
                     if let Some(ids) = index.constants.get(&name)
-                        && let Some(member) = ids
+                        && let Some(d) = ids
                             .iter()
                             .map(|i| &index.declarations[*i])
-                            .find(|d| d.kind == 22)
+                            .find(|d| !d.is_type())
                     {
-                        return value(member.owner.clone());
+                        if d.kind == 22 {
+                            return value(d.owner.clone());
+                        }
+                        return self.method_result(&self.implicit(node), d, &mut (24 - depth));
                     }
                 }
                 Some(Receiver { name, class: true })
             }
-            "generic_instance_type" => {
-                let base = node.named_child(0)?;
-                let mut target = self.receiver(base, depth + 1)?;
-                target
-                    .name
-                    .push_str(&self.doc.text[base.end_byte()..node.end_byte()]);
-                Some(target)
-            }
+            "generic_instance_type" => Some(Receiver {
+                name: self.resolve_type(node, self.doc.source(node)),
+                class: true,
+            }),
             "self" => Some(self.implicit(node)),
             "expressions"
                 if self.doc.source(node).starts_with('(') && node.named_child_count() == 1 =>

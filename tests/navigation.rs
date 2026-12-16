@@ -299,3 +299,69 @@ fn namespace_aliases_respect_scope_and_terminate_on_cycles() {
     );
     assert_eq!(at(&mut server, "definition", 8, 5), json!([]));
 }
+
+#[test]
+fn ordinary_constants_are_values_and_type_names_remain_classes() {
+    let mut s = Server::default();
+    open(
+        &mut s,
+        MAIN,
+        "struct Int32\n  def round : Int32; self; end\nend\nLIMIT = 5\ncopy = LIMIT\ncopy.round\nLIMIT.round\nklass = Int32\nklass\n",
+    );
+    assert_eq!(
+        at(&mut s, "hover", 5, 0)["contents"]["value"],
+        "copy : Int32"
+    );
+    for (line, col) in [(5, 6), (6, 7)] {
+        assert_eq!(
+            at(&mut s, "definition", line, col)[0]["range"]["start"]["line"],
+            1
+        );
+    }
+    assert_eq!(
+        at(&mut s, "hover", 8, 0)["contents"]["value"],
+        "klass : Int32.class"
+    );
+}
+
+#[test]
+fn generic_arguments_keep_the_lexical_namespace_of_their_declaration() {
+    let mut s = Server::default();
+    open(
+        &mut s,
+        MAIN,
+        r#"class Item
+  def size : Int32; 0; end
+end
+class Box(T)
+  def [](i : Int) : T; raise ""; end
+  def first : T; raise ""; end
+end
+module Shop
+  class Item
+    def size : Bool; false; end
+  end
+  def self.test(xs : Box(Item), ys : Box(::Item), boxes : Box(Box(Item)))
+    xs[0].size
+    xs.first.size
+    ys.first.size
+    boxes.first.first.size
+    Box(Item).new.first.size
+  end
+end
+"#,
+    );
+    for (line, col, expected) in [
+        (12, 11, 9),
+        (13, 14, 9),
+        (14, 14, 1),
+        (15, 23, 9),
+        (16, 25, 9),
+    ] {
+        assert_eq!(
+            at(&mut s, "definition", line, col)[0]["range"]["start"]["line"],
+            expected,
+            "line {line}"
+        );
+    }
+}

@@ -21,7 +21,13 @@ impl Analysis<'_> {
 
     // A field can itself be a generic type, e.g. Hash(K, V). Substitute
     // individual type arguments, never substrings of unrelated names.
-    fn substitute(&self, concrete: &str, scope: &str, ty: &str, depth: u8) -> Option<String> {
+    pub(super) fn substitute(
+        &self,
+        concrete: Option<&str>,
+        scope: &str,
+        ty: &str,
+        depth: u8,
+    ) -> Option<String> {
         if depth >= 8 || ty.len() > 4096 {
             return None;
         }
@@ -46,10 +52,13 @@ impl Analysis<'_> {
                 .collect::<Option<Vec<_>>>()?;
             return Some(format!(
                 "{}({})",
-                self.resolve_in(scope, base),
+                self.resolve_leaf(scope, base),
                 args.join(", ")
             ));
         }
+        let Some(concrete) = concrete else {
+            return Some(self.resolve_leaf(scope, ty));
+        };
         let actual = if ty == "self" {
             concrete.to_owned()
         } else if let Some(i) = self.type_parameter(concrete.split('(').next()?, ty) {
@@ -57,7 +66,7 @@ impl Analysis<'_> {
             let (_, args) = applied(concrete)?;
             args.get(i)?.to_string()
         } else {
-            self.resolve_in(scope, ty)
+            self.resolve_leaf(scope, ty)
         };
         Some(actual)
     }
@@ -80,7 +89,7 @@ impl Analysis<'_> {
         while let Some(concrete) = pending.pop() {
             let base = concrete.split('(').next()?;
             if base == owner {
-                return self.substitute(&concrete, owner, ty, 0);
+                return self.substitute(Some(&concrete), owner, ty, 0);
             }
             if seen.len() >= 24 || seen.iter().any(|s| s == base) {
                 continue;
@@ -93,10 +102,10 @@ impl Analysis<'_> {
                 for &i in ids {
                     let d = &index.declarations[i];
                     if let Some(parent) = &d.superclass {
-                        pending.push(self.substitute(&concrete, &d.owner, parent, 0)?);
+                        pending.push(self.substitute(Some(&concrete), &d.owner, parent, 0)?);
                     }
                     for mixin in &d.includes {
-                        pending.push(self.substitute(&concrete, base, mixin, 0)?);
+                        pending.push(self.substitute(Some(&concrete), base, mixin, 0)?);
                     }
                 }
             }

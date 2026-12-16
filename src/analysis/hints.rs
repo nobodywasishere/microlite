@@ -232,23 +232,6 @@ impl<'a> Analysis<'a> {
                 }
                 self.receiver(expr, depth)
             }
-            "constant" => {
-                let path = self.resolve_type(expr, self.doc.source(expr));
-                let d = self.files.iter().find_map(|(_, index)| {
-                    let id = index.constants.get(&path)?.first()?;
-                    Some(&index.declarations[*id])
-                })?;
-                if d.is_type() {
-                    return Some(Receiver {
-                        name: path,
-                        class: true,
-                    });
-                }
-                if d.kind == 22 {
-                    return value(d.owner.clone());
-                }
-                self.method_result(&self.implicit(expr), d, &mut (24 - depth))
-            }
             "assign" | "const_assign" => {
                 let mut cursor = expr.walk();
                 let mut rhs = expr
