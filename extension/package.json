@@ -1,0 +1,23 @@
+{
+  "name": "uvite",
+  "displayName": "Uvite",
+  "description": "Crystal code navigation with the Uvite WebAssembly engine.",
+  "publisher": "nobodywasishere",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages"],
+  "type": "module",
+  "main": "./main.cjs",
+  "browser": "./main.cjs",
+  "activationEvents": ["onLanguage:crystal"],
+  "contributes": {
+    "languages": [
+      { "id": "crystal", "aliases": ["Crystal"], "extensions": [".cr"] }
+    ]
+  },
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": { "supported": true }
+  },
+  "scripts": { "test": "node --test test/*.mjs" }
+}

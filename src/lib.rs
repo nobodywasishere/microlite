@@ -33,3 +33,6 @@ pub mod index;
 mod analysis;
 mod server;
 pub use server::Server;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;

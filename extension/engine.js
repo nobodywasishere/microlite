@@ -1,0 +1,37 @@
+// No WASI filesystem, environment, or subprocess access. The host sends source.
+export async function createEngine(bytes) {
+  const badFd = () => 8; // WASI EBADF
+  const memory = () => new DataView(instance.exports.memory.buffer);
+  const { instance } = await WebAssembly.instantiate(bytes, {
+    wasi_snapshot_preview1: {
+      fd_read: badFd, fd_write: badFd, fd_close: badFd, fd_seek: badFd,
+      fd_fdstat_get: badFd, fd_fdstat_set_flags: badFd,
+      fd_prestat_get: badFd, fd_prestat_dir_name: badFd,
+      environ_get: () => 0,
+      environ_sizes_get(count, size) {
+        memory().setUint32(count, 0, true);
+        memory().setUint32(size, 0, true);
+        return 0;
+      },
+      clock_time_get(id, precision, out) {
+        const ms = id === 0 ? Date.now() : performance.now();
+        memory().setBigUint64(out, BigInt(Math.floor(ms * 1e6)), true);
+        return 0;
+      },
+      proc_exit(code) { throw new Error("Uvite exited with code " + code); }
+    }
+  });
+
+  const wasm = instance.exports;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  return request => {
+    const payload = encoder.encode(JSON.stringify(request));
+    const ptr = wasm.request_buffer(payload.length);
+    new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
+    const length = wasm.dispatch();
+    if (!length) return null;
+    const response = new Uint8Array(wasm.memory.buffer, wasm.response_buffer(), length);
+    return JSON.parse(decoder.decode(response));
+  };
+}
