@@ -35,6 +35,12 @@ done
 
 The score is the number of exact declaration file and line matches divided by **all** probes. Returning extra targets counts as incorrect. Null or empty replies count as unanswered. `includesExpected` separately counts every reply that contains the expected target. With `SDK_COPY` set, two SDK paths count as identical only if their relative paths and file contents agree. The client aborts on timeout, failed RPCs and invalid messages. Discard partial output if a command fails.
 
+Compare complete runs with the same anchors in the same order. The comparison reports how many previously correct locations were retained, gained or lost. It rejects partial runs and mismatched expected targets.
+
+```sh
+node bench/compare.mjs "$stage/probes.txt" "$stage/crystalline-probes.txt.jsonl" "$stage/uvite-probes.txt.jsonl"
+```
+
 Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
 
 ## Navigation after removing the call from the entrypoint
@@ -95,4 +101,4 @@ sh bench/editor.sh "$project"
 
 The test waits for a rename proposal to establish that indexing finished and checks inferred union hints on an uncalled method and its local variable. It saves an intentionally invalid call, waits for the real Crystal diagnostic, removes the call and waits for the diagnostic to clear. While waiting, it asks VS Code for a definition in the compiler source and verifies the exact destination on every reply.
 
-Save time runs through the editor's save promise. Diagnostic time includes the debounce, compilation and polling. The definition sample includes the whole wait, including time before the compiler starts. It measures VS Code command latency, not UI frame rate. Each invocation leaves an isolated profile with logs and a report in `target/editor-bench.*/`.
+Save time runs through the editor's save promise. Diagnostic time includes the debounce, compilation and polling. The definition sample includes the whole wait, including time before the compiler starts. It measures VS Code command latency. UI frame rate is outside the test. Each invocation leaves an isolated profile with logs and a report in `target/editor-bench.*/`.

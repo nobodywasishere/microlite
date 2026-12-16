@@ -69,3 +69,26 @@ test("compare only shared hits at identical sites in matching workload order", t
   write(b, [second, first, building]);
   assert.throws(compare, /probe mismatch/);
 });
+
+test("definition comparisons require complete runs and matching source and target anchors", t => {
+  const dir = fixture(t);
+  const probes = join(dir, "probes.txt"), a = join(dir, "a.jsonl"), b = join(dir, "b.jsonl");
+  const compare = () => execFileSync(process.execPath,
+    [fileURLToPath(new URL("./compare.mjs", import.meta.url)), probes, a, b],
+    { encoding: "utf8", stdio: "pipe" });
+  const first = { source: "a.cr:1:1", name: "go", expected: "b.cr:1", actual: ["b.cr:1"] };
+  const second = { ...first, source: "a.cr:2:1", actual: [] };
+  const write = (path, rows) => writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n"));
+  writeFileSync(probes, "a.cr:1:1 go b.cr:1 implicit\na.cr:2:1 go b.cr:1 receiver\n");
+  write(a, [first, second]);
+  write(b, [{ ...first, actual: ["b.cr:1", "c.cr:3"] }, { ...second, actual: ["b.cr:1"] }]);
+  const output = compare();
+  assert.match(output, /exact: 1, incorrect: 1, empty: 0, includes: 2/);
+  assert.match(output, /total: 2, retained: 0, gained: 1, lost: 1/);
+  write(b, [first]);
+  assert.throws(compare, /incomplete/);
+  write(b, [first, { ...second, expected: "c.cr:3" }]);
+  assert.throws(compare, /probe mismatch/);
+  write(b, [second, first]);
+  assert.throws(compare, /probe mismatch/);
+});
