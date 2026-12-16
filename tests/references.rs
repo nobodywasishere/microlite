@@ -332,3 +332,44 @@ fn reject_generated_ambiguous_conflicting_and_stdlib_targets() {
         -32803
     );
 }
+
+#[test]
+fn repeated_reference_results_follow_overlay_edits_imports_and_new_callers() {
+    let mut server = workspace();
+    open(&mut server, MODEL, TYPES);
+    let count = |s: &mut Server| refs(s, MODEL, 1, 8, false).len();
+    for _ in 0..2 {
+        assert_eq!(count(&mut server), 2);
+        assert_eq!(refs(&mut server, MODEL, 1, 8, true).len(), 3);
+    }
+    open(&mut server, ENTRY, CALLER);
+    assert_eq!(count(&mut server), 2);
+    server.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":ENTRY,"version":8},
+        "contentChanges":[{"text":CALLER.replace("p.title","p.inspect")}]
+    }}));
+    assert_eq!(count(&mut server), 1);
+    server
+        .request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":ENTRY}}}));
+    assert_eq!(count(&mut server), 2);
+    disk(
+        &mut server,
+        "file:///app/more.cr",
+        "require \"./model\"\nPost.new.title\n",
+    );
+    assert_eq!(count(&mut server), 3);
+    disk(&mut server, ENTRY, "# no imports");
+    assert_eq!(count(&mut server), 1);
+    disk(
+        &mut server,
+        "file:///app/more.cr",
+        "require \"./model\"\nPost.new.title # edited\n",
+    );
+    assert_eq!(count(&mut server), 1);
+    disk(
+        &mut server,
+        "file:///app/more.cr",
+        "require \"./model\"\nPost.new.inspect\n",
+    );
+    assert_eq!(count(&mut server), 0);
+}

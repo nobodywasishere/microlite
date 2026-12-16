@@ -1,7 +1,7 @@
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use tree_sitter::Parser;
 
 pub(crate) struct OpenFile {
@@ -10,7 +10,18 @@ pub(crate) struct OpenFile {
     tokens: OnceCell<Vec<u32>>,
 }
 
+// Reference searches can span thousands of files. Keep recent answers in
+// compact wire form (32 x 64 KiB at most), never parse trees. Rename always
+// reruns semantic checks and never relies on this cache.
+struct References {
+    uri: String,
+    byte: usize,
+    include: bool,
+    data: Vec<u8>,
+}
+
 pub struct Server {
+    references: VecDeque<References>,
     parser: Parser,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
@@ -28,6 +39,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Self {
+            references: VecDeque::new(),
             parser: crate::parser(),
             graphs: RefCell::default(),
             projects: vec![],
@@ -59,6 +71,7 @@ impl Server {
         let invalid = (-32602, "Invalid parameters");
         match method {
             "initialize" => {
+                self.references.clear();
                 self.graphs.get_mut().clear();
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
@@ -80,6 +93,14 @@ impl Server {
             }
             "uvite/file" | "uvite/stdlib" => {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
+                if method == "uvite/file"
+                    && params["text"]
+                        .as_str()
+                        .is_some_and(|text| self.sources.get(uri).is_some_and(|last| last == text))
+                {
+                    return Ok(Value::Null);
+                }
+                self.references.clear();
                 self.graphs.get_mut().clear();
                 match params.get("text") {
                     Some(Value::String(text)) => {
@@ -134,7 +155,10 @@ impl Server {
                 } else {
                     Document::new(&mut self.parser, text, version()?)
                 };
-                self.graphs.get_mut().clear();
+                if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
+                    self.references.clear();
+                    self.graphs.get_mut().clear();
+                }
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
@@ -155,6 +179,7 @@ impl Server {
                     if change.get("range").is_some() {
                         return Err(invalid);
                     }
+                    self.references.clear();
                     f.doc.change(
                         &mut self.parser,
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
@@ -171,8 +196,12 @@ impl Server {
                 }
             }
             "textDocument/didClose" => {
-                self.graphs.get_mut().clear();
-                self.open.remove(uri);
+                if let Some(file) = self.open.remove(uri)
+                    && !self.matches_disk(uri, &file.doc)
+                {
+                    self.references.clear();
+                    self.graphs.get_mut().clear();
+                }
             }
             "textDocument/diagnostic" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
@@ -219,7 +248,29 @@ impl Server {
                 let include = params["context"]["includeDeclaration"]
                     .as_bool()
                     .ok_or(invalid)?;
-                return Ok(self.references(uri, &f.doc, byte, include));
+                if let Some(hit) = self
+                    .references
+                    .iter()
+                    .find(|r| r.uri == uri && r.byte == byte && r.include == include)
+                    && let Ok(result) = serde_json::from_slice(&hit.data)
+                {
+                    return Ok(result);
+                }
+                let result = self.references(uri, &f.doc, byte, include);
+                if let Ok(data) = serde_json::to_vec(&result)
+                    && data.len() + uri.len() <= 64 * 1024
+                {
+                    if self.references.len() == 32 {
+                        self.references.pop_front();
+                    }
+                    self.references.push_back(References {
+                        uri: uri.to_owned(),
+                        byte,
+                        include,
+                        data,
+                    });
+                }
+                return Ok(result);
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
@@ -266,6 +317,10 @@ impl Server {
             _ => return Err((-32601, "Unknown method")),
         }
         Ok(Value::Null)
+    }
+
+    fn matches_disk(&self, uri: &str, doc: &Document) -> bool {
+        uri.ends_with(".ecr") == doc.template.is_some() && self.sources.get(uri) == Some(&doc.text)
     }
 
     pub(crate) fn index(&self, uri: &str) -> Option<&Index> {
