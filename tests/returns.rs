@@ -199,3 +199,74 @@ def read_attached; Source.open { |x| x }; end"#;
         );
     }
 }
+
+#[test]
+fn delegated_constructors_keep_the_class_that_received_the_factory_call() {
+    let lib = r#"module Feed
+  class Entry
+    def initialize(names : Array, strict = false); end
+    def self.new(name : String, strict = false)
+      new [name], strict
+    end
+    def self.build(name)
+      self.new(name, true)
+    end
+    def describe : String; end
+  end
+  class Special < Entry
+    def extra : Bool; end
+  end
+end
+class Store(T)
+  def initialize(seed : T); end
+  def self.build(item : T)
+    new(item)
+  end
+  def value : T; end
+end"#;
+    for (call, ty) in [
+        ("Feed::Entry.new(\"x\")", "Feed::Entry"),
+        ("Feed::Entry.new(unknown)", "Feed::Entry"),
+        ("Feed::Entry.build(\"x\")", "Feed::Entry"),
+        ("Feed::Special.build(\"x\")", "Feed::Special"),
+        ("Store(String).build(\"x\").value", "String"),
+    ] {
+        let expr = format!("value = {call}\nval¦ue");
+        assert_eq!(
+            query(lib, &expr, "hover")["contents"]["value"],
+            format!("value : {ty}"),
+            "{call}"
+        );
+    }
+    assert_eq!(
+        query(lib, "Feed::Entry.new(\"x\").des¦cribe", "definition")[0]["range"]["start"]["line"],
+        9
+    );
+    assert_eq!(
+        query(lib, "Feed::Special.build(\"x\").ex¦tra", "definition")[0]["range"]["start"]["line"],
+        12
+    );
+}
+
+#[test]
+fn delegated_factories_need_a_compatible_constructor_and_cannot_assume_arbitrary_new_returns_self()
+{
+    for body in [
+        "def self.new(x); new(x); end",
+        "def initialize(x, y); end",
+        "def initialize(x, &); end",
+        "def self.new(x) : String; \"other\"; end",
+        "def initialize(x : Int32); end; def self.new(x : String) : String; x; end",
+    ] {
+        let lib =
+            format!("class Entry\n {body}\n def self.build(x); new(x); end\n def own; end\nend");
+        assert_eq!(
+            query(&lib, "Entry.build(\"x\").o¦wn", "definition"),
+            json!([]),
+            "{body}"
+        );
+    }
+    let lib =
+        "class Entry; def initialize(x); end; def self.build(x); ::new(x); end; def own; end; end";
+    assert_eq!(query(lib, "Entry.build(1).o¦wn", "definition"), json!([]));
+}

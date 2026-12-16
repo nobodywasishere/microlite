@@ -820,9 +820,9 @@ impl<'a> Analysis<'a> {
     ) -> Option<Receiver> {
         if target.class
             && name == "new"
-            && matches.iter().all(|(_, d)| {
-                d.name != "new" || matches!(d.ty.as_ref(), Some(Summary::Named(ty)) if ty == "self")
-            })
+            && matches
+                .iter()
+                .all(|(_, d)| self.constructs_receiver(target, d))
         {
             return Some(Receiver {
                 name: target.name.clone(),

@@ -1,5 +1,5 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
-use crate::index::returns::{Exit, Source};
+use crate::index::returns::{Constructor, Exit, Source};
 use tree_sitter::Node;
 
 pub(super) use super::unions::Results;
@@ -104,6 +104,7 @@ impl<'a> Analysis<'a> {
                 result.name = unions::non_nil(&result.name)?;
                 Some(result)
             }
+            Summary::Construct(shape) => self.delegated_type(target, *shape),
             Summary::ClassCall { owner, name, block } => {
                 let class = Receiver {
                     name: self.resolve_in(&method.owner, owner),
@@ -113,10 +114,9 @@ impl<'a> Analysis<'a> {
                 candidates.retain(|(_, d)| d.accepts_block() == *block);
                 if name == "new"
                     && (!*block || !candidates.is_empty())
-                    && candidates.iter().all(|(_, d)| {
-                        d.name != "new"
-                            || matches!(d.ty.as_ref(), Some(Summary::Named(ty)) if ty == "self")
-                    })
+                    && candidates
+                        .iter()
+                        .all(|(_, d)| self.constructs_receiver(&class, d))
                 {
                     return Some(Receiver {
                         name: class.name,
@@ -155,6 +155,58 @@ impl<'a> Analysis<'a> {
                 })
             }
         }
+    }
+
+    pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
+        d.name != "new"
+            || match &d.ty {
+                Some(Summary::Named(ty)) => ty == "self",
+                Some(Summary::Construct(shape)) => self.delegated_type(target, *shape).is_some(),
+                _ => false,
+            }
+    }
+
+    // Follow overload shapes, not method bodies. An initializer or a
+    // declared self result must anchor the chain. An unrelated factory
+    // with the same call shape makes the result uncertain.
+    fn delegated_type(&self, target: &Receiver, shape: Constructor) -> Option<Receiver> {
+        if !target.class {
+            return None;
+        }
+        let constructors = self.lookup(target, "new", false);
+        let mut pending = vec![shape];
+        let mut seen = Vec::new();
+        let mut anchored = false;
+        while let Some(call) = pending.pop() {
+            if seen.contains(&call) {
+                continue;
+            }
+            if seen.len() == 8 {
+                return None;
+            }
+            seen.push(call);
+            let mut matched = false;
+            for (_, d) in &constructors {
+                if !call.accepts(d) {
+                    continue;
+                }
+                matched = true;
+                if d.name != "new" || matches!(&d.ty, Some(Summary::Named(ty)) if ty == "self") {
+                    anchored = true;
+                } else if let Some(Summary::Construct(next)) = d.ty {
+                    pending.push(next);
+                } else {
+                    return None;
+                }
+            }
+            if !matched {
+                return None;
+            }
+        }
+        anchored.then(|| Receiver {
+            name: target.name.clone(),
+            class: false,
+        })
     }
 
     fn path_result(

@@ -1,6 +1,6 @@
 //! Keep only simple return paths. Resolve their members on the actual
 //! receiver at query time, including overrides from other files.
-use super::{Document, Node, Summary, literal_type};
+use super::{Declaration, Document, Node, ParameterKind, Summary, literal_type};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -14,6 +14,66 @@ pub enum Source {
     Index { member: String, optional: bool },
     Constant(String),
     Literal(&'static str),
+}
+
+// A bare new in a class method constructs the dynamic receiver. Keep
+// enough call shape to distinguish other factories and reject cycles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Constructor {
+    count: usize,
+    splat: bool,
+    block: bool,
+}
+
+impl Constructor {
+    pub(crate) fn accepts(&self, d: &Declaration) -> bool {
+        use ParameterKind::*;
+        if self.block != d.accepts_block() {
+            return false;
+        }
+        let required = d.parameters.iter().filter(|p| p.required).count();
+        let capacity = d.parameters.iter().filter(|p| p.kind != Block).count();
+        (self.splat || self.count >= required)
+            && (self.count <= capacity
+                || d.parameters
+                    .iter()
+                    .any(|p| matches!(p.kind, Splat | Keywords)))
+    }
+}
+
+pub(super) fn constructor(doc: &Document, expr: Node) -> Option<Constructor> {
+    let name = match expr.kind() {
+        "identifier" => expr,
+        "call"
+            if expr
+                .child_by_field_name("receiver")
+                .is_none_or(|n| n.kind() == "self") =>
+        {
+            expr.child_by_field_name("method")?
+        }
+        _ => return None,
+    };
+    if doc.source(name) != "new" || name.prev_sibling().is_some_and(|s| s.kind() == "::") {
+        return None;
+    }
+    let mut call = Constructor {
+        count: 0,
+        splat: false,
+        block: expr.child_by_field_name("block").is_some(),
+    };
+    if let Some(args) = expr.child_by_field_name("arguments") {
+        for arg in args
+            .named_children(&mut args.walk())
+            .filter(|n| !n.is_extra())
+        {
+            match arg.kind() {
+                "splat" | "double_splat" => call.splat = true,
+                "block_argument" => call.block = true,
+                _ => call.count += 1,
+            }
+        }
+    }
+    Some(call)
 }
 
 pub(super) fn collect(doc: &Document, method: Node, expr: Node) -> Option<Summary> {

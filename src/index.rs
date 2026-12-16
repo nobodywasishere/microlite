@@ -40,6 +40,7 @@ pub enum Summary {
         operands: Box<[Summary; 2]>,
     },
     Recursion,
+    Construct(returns::Constructor),
     Unknown,
     ClassCall {
         owner: String,
@@ -544,6 +545,12 @@ fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
 fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
     if depth > 4 {
         return None;
+    }
+    // A factory can delegate to a different new overload with the same arity.
+    if method.child_by_field_name("class").is_some()
+        && let Some(call) = returns::constructor(doc, expr)
+    {
+        return Some(Summary::Construct(call));
     }
     // Resolve overloads against the complete index before treating a call
     // as recursive. A same-name overload can have a different result.
