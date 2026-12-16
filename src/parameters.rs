@@ -391,12 +391,36 @@ impl<'a> Call<'a> {
                 dispatch.partial = true;
                 return result;
             };
+            // A shared unrestricted parameter must not cap the minimum
+            // rank of an otherwise more specific overload. Keep the real
+            // argument types for return substitution and union dispatch.
+            let common: Vec<_> = (0..types.len())
+                .filter(|&i| {
+                    result
+                        .iter()
+                        .all(|(_, d, map)| d.parameters[map[i]].ty.is_none())
+                })
+                .collect();
             let mut keep = vec![false; result.len()];
             for row in rows {
+                let mut ranked;
+                let evidence = if compare_shapes && !common.is_empty() && common.len() < row.len() {
+                    ranked = row.clone();
+                    for &i in &common {
+                        ranked[i] = None;
+                    }
+                    if ranked.iter().any(Option::is_some) {
+                        &ranked
+                    } else {
+                        &row
+                    }
+                } else {
+                    &row
+                };
                 let ranks: Vec<_> = result
                     .iter()
                     .map(|(_, d, map)| {
-                        let rank = self.rank(analysis, &row, d, map);
+                        let rank = self.rank(analysis, evidence, d, map);
                         (
                             rank > 0,
                             rank > 1,

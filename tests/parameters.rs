@@ -810,3 +810,22 @@ fn alternative_types_can_match_parent_and_included_module_restrictions() {
         "y : Bool | Int32"
     );
 }
+
+#[test]
+fn common_unrestricted_slots_do_not_erase_evidence_from_other_arguments() {
+    let candidates = |defs: &str, args: &str| {
+        let src = format!("{defs}\nfi¦nd({args})");
+        run(&mut Server::default(), "definition", &src)
+    };
+    let defs = "def find(x, context); end\ndef find(x : String, context); end";
+    for args in [r#""hello", 1"#, r#"context: true, x: "hello""#] {
+        let hits = candidates(defs, args);
+        assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+        assert_eq!(hits[0]["range"]["start"]["line"], 1);
+    }
+    let unknown = candidates(defs, "unknown, 1");
+    assert_eq!(unknown.as_array().unwrap().len(), 2, "{unknown}");
+    let split = "def find(x : String, y, ctx); end\ndef find(x, y : Int32, ctx); end";
+    let both = candidates(split, r#""hello", 1, true"#);
+    assert_eq!(both.as_array().unwrap().len(), 2, "{both}");
+}
