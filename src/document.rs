@@ -5,17 +5,22 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 pub struct Document {
     pub text: String,
     pub tree: Tree,
+    // Only populated if a partial expression swallowed a block delimiter.
+    original: Option<Tree>,
     pub version: i64,
 }
 
 impl Document {
     pub fn new(parser: &mut Parser, text: String, version: i64) -> Self {
         let tree = parser.parse(&text, None).expect("parser configured");
-        Self {
+        let mut doc = Self {
             text,
             tree,
+            original: None,
             version,
-        }
+        };
+        doc.recover(parser);
+        doc
     }
 
     pub fn change(&mut self, parser: &mut Parser, text: String, version: i64) {
@@ -46,6 +51,9 @@ impl Document {
             .sum();
         let old_end = old.len() - suffix;
         let new_end = text.len() - suffix;
+        if let Some(original) = self.original.take() {
+            self.tree = original;
+        }
         self.tree.edit(&InputEdit {
             start_byte: start,
             old_end_byte: old_end,
@@ -58,6 +66,54 @@ impl Document {
             .parse(&text, Some(&self.tree))
             .expect("parser configured");
         self.text = text;
+        self.recover(parser);
+    }
+
+    // A trailing dot may turn the next line's "end" into a method call.
+    // Only repair an erroneous tree where that actually happened. Reuse
+    // unaffected subtrees and preserve byte offsets and the user's source.
+    fn recover(&mut self, parser: &mut Parser) {
+        let root = self.tree.root_node();
+        if !root.has_error() {
+            return;
+        }
+        let mut repaired = None;
+        for (start, _) in self.text.match_indices('.') {
+            let tail = &self.text[start + 1..];
+            let name = tail.trim_start();
+            if !name.starts_with("end") || !tail[..tail.len() - name.len()].contains('\n') {
+                continue;
+            }
+            let at = self.text.len() - name.len();
+            let Some(id) = root.named_descendant_for_byte_range(at, at + 3) else {
+                continue;
+            };
+            if id.kind() != "identifier"
+                || self.source(id) != "end"
+                || !id
+                    .parent()
+                    .is_some_and(|call| call.child_by_field_name("method") == Some(id))
+            {
+                continue;
+            }
+            let (text, tree) =
+                repaired.get_or_insert_with(|| (self.text.clone(), self.tree.clone()));
+            text.replace_range(start..start + 1, " ");
+            let end = point(text, start + 1);
+            tree.edit(&InputEdit {
+                start_byte: start,
+                old_end_byte: start + 1,
+                new_end_byte: start + 1,
+                start_position: Point::new(end.row, end.column - 1),
+                old_end_position: end,
+                new_end_position: end,
+            });
+        }
+        if let Some((text, old)) = repaired
+            && let Some(tree) = parser.parse(&text, Some(&old))
+        {
+            self.original = Some(std::mem::replace(&mut self.tree, tree));
+        }
     }
 
     pub fn source(&self, node: Node) -> &str {
