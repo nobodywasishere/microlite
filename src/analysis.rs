@@ -491,6 +491,11 @@ impl<'a> Analysis<'a> {
     // Calls, setters and index operations have different syntax but need
     // the same dispatch for navigation and for subsequent calls in a chain.
     fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
+        if expr.kind() == "implicit_object_call" {
+            let source = self.shorthand_receiver(expr, depth)?;
+            let method = self.doc.source(expr.child_by_field_name("method")?);
+            return Some((source, method.trim_start_matches('.').into(), true));
+        }
         let obj = expr.child_by_field_name("receiver");
         let mut target = match obj {
             Some(obj) => self.receiver(obj, depth + 1)?,
@@ -766,6 +771,9 @@ impl<'a> Analysis<'a> {
                 name: target.name,
                 class: false,
             });
+        }
+        if let Some(contract) = forall::contract(&matches) {
+            return self.forall_result(node, &target, contract, depth + 1);
         }
         let method = Self::unique_result(&matches)?;
         if method

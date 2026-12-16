@@ -189,3 +189,25 @@ xs = [1, 2]
         assert!(query("hover", &source).is_null(), "{source}");
     }
 }
+
+#[test]
+fn shorthand_navigation_starts_at_the_first_yield_and_follows_chained_readers() {
+    let prefix = "class Person\n getter row : Source::Row\n private def secret; end\nend\ndef greet : Bool; false; end\nrows = [Person.new]\n";
+    for expr in ["rows.map(&.gr¦eet)", "rows.each &.gr¦eet"] {
+        let source = format!("{prefix}{expr}");
+        hover(&source, "def greet : String");
+        let result = query("definition", &source);
+        assert_eq!(result.as_array().unwrap().len(), 1);
+        assert_eq!(result[0]["uri"], "file:///lib.cr");
+        assert_eq!(result[0]["range"]["start"]["line"], 1);
+    }
+    hover(&format!("{prefix}rows.map(&.row.i¦d)"), "def id : Int32");
+    hover("Source.scan(&.i¦d)", "def id : Int32");
+    for expr in [
+        "rows.map(&.se¦cret)",
+        "rows.map(&.unknown.gr¦eet)",
+        "unknown.map(&.gr¦eet)",
+    ] {
+        assert_eq!(query("definition", &format!("{prefix}{expr}")), json!([]));
+    }
+}

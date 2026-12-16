@@ -3,7 +3,7 @@ use crate::index::Declaration;
 use tree_sitter::Node;
 
 // A next or break can supply a different value before the last expression.
-fn exits_early(node: Node, budget: &mut usize) -> bool {
+pub(super) fn exits_early(node: Node, budget: &mut usize) -> bool {
     if *budget == 0 || matches!(node.kind(), "next" | "break") {
         return true;
     }

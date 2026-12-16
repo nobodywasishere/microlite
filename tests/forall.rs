@@ -1,7 +1,23 @@
 use serde_json::json;
 use uvite::Server;
 
-const LIB: &str = r#"class Array(T)
+const LIB: &str = r#"module Enumerable(T)
+  def map_with_index(offset = 0, & : T, Int32 -> U) : Array(U) forall U; end
+  def indexed(& : T -> U) : Array(U) forall U; end
+  def changed(& : T -> U) : Array(U) forall U; end
+  def join(separator : String) : String; end
+end
+class Array(T)
+  include Enumerable(T)
+  def map_with_index(offset = 0, & : T, Int32 -> _)
+    Array.new(size) { |i| yield @buffer[i], offset + i }
+  end
+  def indexed(& : T -> _)
+    Array.new(size) { |i| yield @buffer[i] }
+  end
+  def changed(& : Int32 -> _)
+    Array.new(size) { |i| yield i }
+  end
   def map(& : T -> U) : Array(U) forall U; end
   def extract(& : T -> U) : U? forall U; end
   def keep(& : T -> U) : Array(T) forall U; end
@@ -37,7 +53,7 @@ fn check(expression: &str, expected: Option<&str>) {
     }}));
     let reply = server
         .request(json!({"id":1,"method":"textDocument/hover","params":{
-            "textDocument":{"uri":uri},"position":{"line":3,"character":3}
+            "textDocument":{"uri":uri},"position":{"line":3 + expression.matches('\n').count(),"character":3}
         }}))
         .unwrap();
     assert!(reply.get("error").is_none(), "{reply}");
@@ -95,4 +111,44 @@ fn missing_or_ambiguous_evidence_never_displays_the_placeholder() {
     ] {
         check(call, None);
     }
+}
+
+#[test]
+fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
+    for (expr, ty) in [
+        ("samples.map { |s| s.reading }", "Array(Float64)"),
+        (
+            "samples.map do |s|\n text = s.detail.title\n text\nend",
+            "Array(String)",
+        ),
+        ("samples.map { |s| s.label }", "Array(String?)"),
+        ("samples.map { |s| s }", "Array(Station::Sample)"),
+        (
+            "samples.group { |s| s.reading }",
+            "Hash(Float64, Station::Sample)",
+        ),
+        ("samples.map { |s| [s.reading] }", "Array(Array(Float64))"),
+        ("samples.map { |s| s.detail }.map(&.title)", "Array(String)"),
+    ] {
+        check(expr, Some(ty));
+    }
+    for expr in [
+        "samples.map { |s| break if stop; s.reading }",
+        "samples.map { |s| next 1 if stop; s.label }",
+        "samples.map do |s|\n s.reading\nrescue\n nil\nend",
+        "samples.sample(2) { |s| s.label }",
+    ] {
+        check(expr, None);
+    }
+}
+
+#[test]
+fn an_untyped_yielding_override_can_use_a_matching_ancestor_contract() {
+    check("samples.map_with_index { |s, i| i }", Some("Array(Int32)"));
+    check(
+        r##"samples.map_with_index { |s,i| "#{i},#{s.reading}" }.join(" ")"##,
+        Some("String"),
+    );
+    check("samples.indexed { |s| s.reading }", Some("Array(Float64)"));
+    check("samples.changed { |s| 1 }", None);
 }

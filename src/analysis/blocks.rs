@@ -24,7 +24,7 @@ pub(super) fn types(text: &str) -> Option<Vec<&str>> {
     (depth == 0).then_some(args)
 }
 
-fn input(restriction: &str, count: usize, pos: usize) -> Option<&str> {
+pub(super) fn input(restriction: &str, count: usize, pos: usize) -> Option<&str> {
     let mut inputs = if let Some(proc) = restriction.strip_prefix("Proc(") {
         let mut args = types(proc.strip_suffix(')')?)?;
         args.pop()?; // Return type
@@ -61,6 +61,36 @@ impl<'a> Analysis<'a> {
             .filter(|n| n.kind() != "comment")
             .collect::<Vec<_>>();
         let pos = params.iter().position(|n| *n == param)?;
+        self.block_input(call, params.len(), pos, depth)
+    }
+
+    // In &.a.b the first receiver is the first yielded value. The second
+    // receiver is the result of a, not the object running the outer call.
+    pub(super) fn shorthand_receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
+        if depth >= 24 {
+            return None;
+        }
+        let mut outer = expr;
+        while let Some(parent) = outer
+            .parent()
+            .filter(|n| n.kind() == "implicit_object_call")
+        {
+            outer = parent;
+        }
+        let arg = outer.parent().filter(|n| n.kind() == "block_argument")?;
+        let call = arg.parent()?.parent().filter(|n| n.kind() == "call")?;
+        let source = Receiver {
+            name: self.block_input(call, 1, 0, depth + 1)?,
+            class: false,
+        };
+        if let Some(inner) = expr.child_by_field_name("receiver") {
+            self.project_member(source, inner, depth + 1)
+        } else {
+            Some(source)
+        }
+    }
+
+    fn block_input(&self, call: Node<'a>, count: usize, pos: usize, depth: u8) -> Option<String> {
         let (recv, name, external) = self.dispatch(call, depth)?;
         let mut candidates =
             self.narrow_overloads(call, self.lookup(&recv, &name, external), depth);
@@ -82,7 +112,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let ty = if let Some(restriction) = block.and_then(|p| p.ty.as_deref()) {
-                let ty = input(restriction, params.len(), pos)?;
+                let ty = input(restriction, count, pos)?;
                 self.yielded_type(call, &recv, method, ty, depth)?
             } else if method.owner == "Enumerable" && method.name == "each_with_index" {
                 // The SDK yields T and a counter starting at offset = 0
@@ -144,7 +174,7 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    fn yielded_type(
+    pub(super) fn yielded_type(
         &self,
         call: Node<'a>,
         recv: &Receiver,
