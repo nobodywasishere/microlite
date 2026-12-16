@@ -67,13 +67,14 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut binding = None;
+        let mut unknown = false;
         for (i, param) in method.parameters.iter().enumerate() {
             let Some(ty) = param.ty.as_deref() else {
                 continue;
             };
             let actual = match param.kind {
                 ParameterKind::Positional | ParameterKind::Named if ty == vars => {
-                    self.receiver(argument_for(self.doc, node, method, i)??, depth)?
+                    self.receiver(argument_for(self.doc, node, method, i)??, depth)
                 }
                 ParameterKind::Block => {
                     let Some((_, output)) = ty.split_once("->") else {
@@ -86,7 +87,7 @@ impl<'a> Analysis<'a> {
                     // lookup produced a single method.
                     argument_for(self.doc, node, method, i)?;
                     if let Some(block) = node.child_by_field_name("block") {
-                        self.block_result(block)?
+                        self.block_result(block)
                     } else {
                         let args = node.child_by_field_name("arguments")?;
                         let block = args
@@ -97,10 +98,14 @@ impl<'a> Analysis<'a> {
                             name: self.yielded_type(node, target, method, input, depth)?,
                             class: false,
                         };
-                        self.project_member(source, block.named_child(0)?, depth)?
+                        self.project_member(source, block.named_child(0)?, depth)
                     }
                 }
                 _ => continue,
+            };
+            let Some(actual) = actual else {
+                unknown = true;
+                continue;
             };
             if actual.class
                 || actual.name.len() > 4096
@@ -110,7 +115,13 @@ impl<'a> Analysis<'a> {
             }
             binding = Some(actual.name);
         }
-        let actual = binding?;
+        // Keep the declared container even if the block's result is unknown.
+        let actual = match (binding, unknown) {
+            (Some(ty), true) => unions::join([ty.as_str(), "?"])?,
+            (Some(ty), false) => ty,
+            (None, true) => "?".into(),
+            (None, false) => return None,
+        };
         let mut name = String::new();
         for token in result.name.split_inclusive(separator) {
             if token.trim_end_matches(separator) == vars {
@@ -130,7 +141,7 @@ impl<'a> Analysis<'a> {
             }
         }
         result.name = self.resolve_in("", &name);
-        Some(result)
+        (result.name != "?").then_some(result)
     }
 
     // &.field is a call on the element yielded to the block. Only follow

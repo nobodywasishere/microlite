@@ -279,7 +279,7 @@ end
 def render(hours : Array(Forecast::Hour), attrs : Array(String?)) : Nil
   readings«Array(Float64)» = hours.map(&.temperature)
   low«Float64», high«Float64» = readings.minmax
-  missing«?» = hours.map(&.unknown)
+  missing«Array(?)» = hours.map(&.unknown)
   readings.each_with_index do |reading«Float64», i«Int32»|
     current«Time» = hours[i].time
     attr«String?» = attrs[i]

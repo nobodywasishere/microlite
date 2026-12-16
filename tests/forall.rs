@@ -96,15 +96,20 @@ fn direct_restrictions_bind_whole_type_names_and_require_agreement() {
 }
 
 #[test]
-fn missing_or_ambiguous_evidence_never_displays_the_placeholder() {
+fn missing_evidence_preserves_declared_shape_but_never_leaks_free_variables() {
     for call in [
         "samples.map(&.missing)",
         "samples.map(&.hidden)",
-        "samples.map(1, &.reading)",
-        "samples.sample(false, &.reading)",
         "samples.map(&.needs)",
         "samples.map(&unknown)",
         "samples.map { |x| mystery(x) }",
+        "wrap(unknown)",
+    ] {
+        check(call, Some("Array(?)"));
+    }
+    for call in [
+        "samples.map(1, &.reading)",
+        "samples.sample(false, &.reading)",
         "identity(unknown)",
         "choose(1, true)",
         "pair(1, true)",
@@ -131,6 +136,19 @@ fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
             "Array(Float64?)",
         ),
         ("samples.map { |s| next 1; false }", "Array(Int32)"),
+        ("samples.sample(1) { |s| unknown }", "Int32 | ?"),
+        (
+            "samples.map { |s| break if stop; s.reading }",
+            "Array(Float64)?",
+        ),
+        (
+            "samples.map { |s| break :halt if stop; s.reading }",
+            "Array(Float64) | Symbol",
+        ),
+        (
+            "samples.map { |s| next unknown if stop; s.reading }",
+            "Array(Float64 | ?)",
+        ),
         (
             "samples.map { |s| stop ? 1 : s.reading }",
             "Array(Float64 | Int32)",
@@ -149,12 +167,7 @@ fn explicit_blocks_bind_the_last_value_and_keep_nullable_outputs() {
     ] {
         check(expr, Some(ty));
     }
-    for expr in [
-        "samples.map { |s| break if stop; s.reading }",
-        "samples.sample(2) { |s| s.label }",
-    ] {
-        check(expr, None);
-    }
+    check("samples.sample(2) { |s| s.label }", None);
 }
 
 #[test]

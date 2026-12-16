@@ -140,6 +140,19 @@ fn optional_reads_and_nil_fallbacks_need_narrowing_before_member_lookup() {
 fn a_miss_contributes_all_reachable_values_to_the_result() {
     for (expression, ty) in [
         ("@cache.fetch(key, false)", "App::Loader::Entry | Bool"),
+        ("@cache.fetch(key) { unknown }", "App::Loader::Entry | ?"),
+        (
+            "@cache.fetch(key) { break 0 if stop; Entry.new(key) }",
+            "App::Loader::Entry | Int32",
+        ),
+        (
+            "@cache.fetch(key) { Entry }",
+            "App::Loader::Entry | App::Loader::Entry.class",
+        ),
+        (
+            "@cache.fetch(key) { error.raise }",
+            "App::Loader::Entry | ?",
+        ),
         (
             "@cache.fetch(key) { next nil if stop; Entry.new(key) }",
             "App::Loader::Entry?",
@@ -162,12 +175,8 @@ fn a_miss_contributes_all_reachable_values_to_the_result() {
 }
 
 #[test]
-fn unknown_alternatives_do_not_guess_the_hit_type() {
+fn malformed_calls_and_unrelated_methods_do_not_guess_the_hit_type() {
     for expression in [
-        "@cache.fetch(key) { unknown }",
-        "@cache.fetch(key) { break 0 if stop; Entry.new(key) }",
-        "@cache.fetch(key) { Entry }",
-        "@cache.fetch(key) { error.raise }",
         "@cache.fetch(key)",
         "@cache.fetch(*args)",
         "Other(String, Entry).new.fetch(key) { Entry.new(key) }",

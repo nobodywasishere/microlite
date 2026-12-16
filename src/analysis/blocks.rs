@@ -12,6 +12,10 @@ pub(super) fn types(text: &str) -> Option<Vec<&str>> {
 pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
     let mut result = unions::Results::default();
     for tuple in unions::members(name) {
+        if tuple == "?" {
+            result.add("?", false)?;
+            continue;
+        }
         let fields = tuple
             .strip_prefix('{')
             .and_then(|s| s.strip_suffix('}'))
