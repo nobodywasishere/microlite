@@ -88,7 +88,10 @@ impl<'a> Call<'a> {
             method,
             args: vec![],
             active: 0,
-            block: method.parent()?.child_by_field_name("block"),
+            block: method
+                .parent()
+                .filter(|p| p.child_by_field_name("method") == Some(method))
+                .and_then(|p| p.child_by_field_name("block")),
         })
     }
 
@@ -122,15 +125,24 @@ impl<'a> Call<'a> {
                 block: None,
             });
         }
-        if !matches!(expr.kind(), "call" | "implicit_object_call") {
-            return None;
-        }
         // While typing "foo(1) {" the unfinished block can be a sibling.
         if expr.next_named_sibling().is_some_and(|next| {
             next.is_error()
                 && next.start_position().row == expr.end_position().row
                 && matches!(next.child(0).map(|n| n.kind()), Some("(" | "{" | "do"))
         }) {
+            return None;
+        }
+        // An unqualified zero-argument call is a bare identifier. Name
+        // lookup has already excluded locals. Declarations are not calls.
+        if expr.kind() == "identifier" {
+            let parent = expr.parent()?;
+            if parent.is_error() || parent.child_by_field_name("name") == Some(expr) {
+                return None;
+            }
+            return Self::new(expr);
+        }
+        if !matches!(expr.kind(), "call" | "implicit_object_call") {
             return None;
         }
         match expr.child_by_field_name("arguments") {
