@@ -219,3 +219,56 @@ fn a_partial_call_after_a_multiline_invocation_keeps_its_generated_members() {
     );
     assert_eq!(query(&mut s, "definition", 9)[0]["uri"], SOURCE);
 }
+
+#[test]
+fn saved_and_live_declarations_share_the_literal_location_and_keep_distinct_overloads() {
+    let mut s = Server::default();
+    rpc(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{"uri":ROOT}]}),
+    );
+    let source = r#"class Widget
+  {% unless flag?(:disabled) %}
+    def convert(input : Int32*, callback : Void* -> Void*); end
+    def convert(input : UInt8*, callback : Void* -> Void*); end
+    def size; end
+  {% end %}
+end"#;
+    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":source}));
+    open(
+        &mut s,
+        MAIN,
+        "require \"./widget\"\nw = Widget.new\nw.convert(input, callback)\nw.size",
+    );
+    let targets = |s: &mut Server, line| {
+        rpc(
+            s,
+            "textDocument/definition",
+            json!({
+                "textDocument":{"uri":MAIN},"position":{"line":line,"character":3}
+            }),
+        )
+    };
+    let overloads = targets(&mut s, 2);
+    assert_eq!(overloads.as_array().unwrap().len(), 2, "{overloads}");
+    let size = targets(&mut s, 3);
+    assert_eq!(size[0]["range"]["start"]["line"], 4);
+    let ticket = begin(&mut s);
+    let records = [
+        "def convert(input : ::Pointer(Int32), callback : ::Pointer(Void) -> ::Pointer(Void)); end",
+        "def convert(input : ::Pointer(UInt8), callback : ::Pointer(Void) -> ::Pointer(Void)); end",
+        "def size; end",
+    ]
+    .map(|method| json!([SOURCE, 2, 3, "Widget", method]));
+    assert_eq!(
+        rpc(
+            &mut s,
+            "uvite/expansions",
+            json!({"rootUri":ROOT,"ticket":ticket,"records":records})
+        ),
+        true
+    );
+    assert_eq!(targets(&mut s, 2), overloads);
+    assert_eq!(targets(&mut s, 3), size);
+}

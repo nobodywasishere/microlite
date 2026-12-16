@@ -41,6 +41,35 @@ pub(crate) fn invocation_end(doc: &Document, line: usize, column: usize) -> Opti
     )
 }
 
+// Crystal's macro printer expands pointer suffixes even on the input
+// and result of a proc restriction. Compare those spellings structurally,
+// without erasing the pointee or conflating differently typed overloads.
+fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    fn part(mut ty: &str) -> (&str, usize) {
+        let mut depth = 0;
+        ty = ty.trim();
+        while let Some(inner) = ty
+            .strip_suffix('*')
+            .or_else(|| ty.strip_prefix("::Pointer(")?.strip_suffix(')'))
+        {
+            ty = inner.trim();
+            depth += 1;
+        }
+        (ty, depth)
+    }
+    // Don't move a suffix across a union, a parameter list or a nested proc.
+    if a.contains(['|', ',']) || b.contains(['|', ',']) {
+        return false;
+    }
+    a.split("->").map(part).eq(b.split("->").map(part))
+}
+
 impl Declaration {
     fn same_signature(&self, other: &Self) -> bool {
         self.kind == other.kind
@@ -53,7 +82,7 @@ impl Declaration {
                 // A setter's synthetic 'value' and the compiler's '@field'
                 // are the same positional argument. Named-only labels matter.
                 a.kind == b.kind
-                    && a.ty == b.ty
+                    && same_restriction(a.ty.as_deref(), b.ty.as_deref())
                     && a.required == b.required
                     && (a.kind != ParameterKind::Named || a.name == b.name)
             })
@@ -101,24 +130,24 @@ impl Index {
         *self = refreshed;
     }
 
-    fn contains_expansion(&self, d: &Declaration) -> bool {
+    fn matching_expansion(&self, d: &Declaration) -> Option<usize> {
         let ids = if d.callable() {
             self.methods.get(&d.owner)
         } else if d.kind == 8 {
             self.fields.get(&d.owner)
         } else if d.kind == 13 {
             // Class variables are kept only in the source-order list.
-            return self.declarations.iter().any(|old| old.same_signature(d));
+            return self
+                .declarations
+                .iter()
+                .position(|old| old.same_signature(d));
         } else {
             self.constants.get(&d.qualified())
         };
-        ids.is_some_and(|ids| {
-            ids.iter().any(|&i| {
-                let old = &self.declarations[i];
-                // A type shell can spell the same qualified path as either
-                // "class A::B" at top level or "class B" inside A.
-                (d.is_type() && old.is_type()) || old.same_signature(d)
-            })
+        ids?.iter().copied().find(|&i| {
+            let old = &self.declarations[i];
+            // Reopened types may spell the same qualified path differently.
+            (d.is_type() && old.is_type()) || old.same_signature(d)
         })
     }
 
@@ -177,9 +206,17 @@ impl Index {
     ) -> bool {
         let before = self.declarations.len();
         for mut d in generated.declarations {
-            if (d.is_type() && known_types.contains(d.qualified().as_str()))
-                || self.contains_expansion(&d)
-            {
+            if d.is_type() && known_types.contains(d.qualified().as_str()) {
+                continue;
+            }
+            if let Some(i) = self.matching_expansion(&d) {
+                // A snapshot knows the macro invocation. Live expansion can
+                // additionally locate the actual name inside a literal arm.
+                let old = &mut self.declarations[i];
+                if old.generated && old.start == start && old.range == old.selection {
+                    old.range = map(d.range);
+                    old.selection = map(d.selection);
+                }
                 continue;
             }
             d.generated = true;
