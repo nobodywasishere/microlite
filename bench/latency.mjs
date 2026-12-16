@@ -1,7 +1,7 @@
 // Trusted workspaces only. The concurrent compiler can execute project macros.
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { promisify } from "node:util";
+import { memory } from "./memory.mjs";
 import { connect } from "./lsp.mjs";
 import { probes } from "./probes.mjs";
 import { scorer } from "./score.mjs";
@@ -40,37 +40,6 @@ async function startBuild() {
   await Promise.race([started, done]);
   if (child.exitCode !== null) throw Error("compiler exited before measurement could start");
   return { child, done };
-}
-
-// Resident size of the language server process only. A denied or unsupported
-// ps reports null, never zero. Sampling is asynchronous to avoid stalling IPC.
-const execute = promisify(execFile);
-function memory(pid) {
-  const samples = [];
-  let pending, failed = false;
-  async function sample() {
-    if (failed) return;
-    if (pending) return pending;
-    pending = (async () => {
-      try {
-        const { stdout } = await execute("ps", ["-o", "rss=", "-p", String(pid)]);
-        const kib = Number(stdout.trim());
-        if (kib > 0) samples.push(kib / 1024);
-      } catch {
-        failed = true;
-      }
-    })();
-    await pending;
-    pending = undefined;
-  }
-  const timer = setInterval(sample, 500);
-  return {
-    sample,
-    stop() {
-      clearInterval(timer);
-      return samples.length ? { samples: samples.length, firstMiB: samples[0], peakMiB: Math.max(...samples), lastMiB: samples.at(-1) } : null;
-    }
-  };
 }
 
 function answered(method, reply, name, expected) {

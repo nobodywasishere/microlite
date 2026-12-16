@@ -55,3 +55,13 @@ The harness reports startup separately, then the first request for each supporte
 Times include native stdio and any queued document processing, excluding editor UI and WASM worker costs. Completion runs only after a dot. A hit means an exact definition, nonempty hover, nonempty reference list with declaration requested, or completion containing the method name. A hit alone cannot establish hover accuracy or reference completeness. The individual summaries include misses. The paired comparison uses common hits at identical positions and reports sample sizes alongside nearest-rank p50/p95. Inspect both before making performance claims.
 
 When available, `ps` samples server RSS every 500 ms after initialization. These snapshots exclude the external compiler, descendants and startup peak. They cannot establish long-term memory stability or save responsiveness. For timing comparisons use an idle machine, repeat with server order reversed, and keep the raw outputs.
+
+## Long edit and save run
+
+```sh
+node bench/stress.mjs "$project" target/release/uvite 2000 > "$stage/stress.jsonl"
+```
+
+This runs one native Uvite process against its own disposable copy of the prepared project. Each cycle opens a file, asks for a definition, removes the rest of the call line, requests completion, saves a valid buffer with shifted line numbers, checks definition locations, closes and reopens, requests hover, saves the original text, verifies the original definition result and closes again. The 24 reviewed locations rotate across six files. Every 25 cycles it also verifies that reference ranges move with the edited lines. Both saves write to the temporary copy and send save and file watcher notifications. The script rejects stale answers, including changed or missing results after reverting, and reports how many initial targets were correct.
+
+The JSONL stream records RSS every 100 cycles when available. Stderr includes the executable SHA-256, peak sampled RSS, and timing distributions. Save and revert latency run from the save notification through the definition response, including queued edit and file processing. This measures native service responsiveness in isolation. VS Code, the extension's compiler subprocess and editor UI timing are outside this run.
