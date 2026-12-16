@@ -54,9 +54,14 @@ impl Template {
         for span in &self.code {
             bytes[span.clone()].copy_from_slice(&text.as_bytes()[span.clone()]);
             if span.end < bytes.len() {
-                // Separate adjacent statements, including a line comment
-                // followed by another tag on the same template line.
-                bytes[span.end..span.end + 2].copy_from_slice(b";\n");
+                // Control tags share a Crystal statement stream. A semicolon
+                // between case/select and when is a syntax error. Output tags
+                // are independent expressions, so keep incomplete calls from
+                // consuming the next tag. A newline ends line comments in both.
+                if text.as_bytes()[span.start - 1] == b'=' {
+                    bytes[span.end] = b';';
+                }
+                bytes[span.end + 1] = b'\n';
             }
         }
         String::from_utf8(bytes).expect("ECR delimiters are ASCII")
@@ -89,6 +94,31 @@ mod tests {
     fn ecr_ends_at_the_first_closing_marker_including_inside_a_string() {
         assert_eq!(bodies("<% \"-%\" %>"), [" \"-%\" "]);
         assert_eq!(bodies("<% \"a%>b\" %><%= x %>"), [" \"a", " x "]);
+    }
+
+    #[test]
+    fn control_flow_spans_tags_but_output_expressions_stay_separate() {
+        let mut parser = crate::parser();
+        for (text, kind) in [
+            ("<% case x %><% when 1 %>a<% else %>b<% end %>", "case"),
+            (
+                "<% case x %><% in Int32 %>a<% in String %>b<% end %>",
+                "case",
+            ),
+            ("<% select %><% when ch.receive %>x<% end %>", "select"),
+        ] {
+            let source = Template::new(text).crystal(text);
+            let tree = parser.parse(&source, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{}", root.to_sexp());
+            assert_eq!(root.named_child(0).unwrap().kind(), kind);
+        }
+        let text = "<%-= user. -%><%= other %>";
+        let tree = parser
+            .parse(Template::new(text).crystal(text), None)
+            .unwrap();
+        assert!(tree.root_node().has_error());
+        assert_eq!(tree.root_node().named_child_count(), 2);
     }
 
     #[test]
