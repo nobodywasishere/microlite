@@ -63,7 +63,8 @@ impl Analysis<'_> {
             if arms.as_slice() != [ty] {
                 let mut result = unions::Results::default();
                 for arm in arms {
-                    result.add(&self.substitute(concrete, scope, arm, depth + 1)?, false)?;
+                    let name = self.substitute(concrete, scope, arm, depth + 1);
+                    result.add(name.as_deref().unwrap_or("?"), false)?;
                 }
                 return result.name();
             }
@@ -236,6 +237,19 @@ impl<'a> Analysis<'a> {
         {
             return rank(actual, &ty, 0);
         }
-        rank(actual, &self.resolve_in(owner, wanted), 0)
+        let restriction = self.resolve_in(owner, wanted);
+        let score = rank(actual, &restriction, 0);
+        if score != 0 || restriction.contains('(') {
+            return score;
+        }
+        // A concrete union arm can satisfy a parameter through an include
+        // or a superclass even if the argument and restriction differ.
+        let parents = self.lineage(&Receiver::from_member(actual));
+        let wanted = unions::members(&restriction);
+        if parents.iter().any(|p| wanted.contains(&p.as_str())) {
+            if wanted.len() > 1 { 1 } else { 2 }
+        } else {
+            0
+        }
     }
 }

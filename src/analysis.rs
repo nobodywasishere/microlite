@@ -715,12 +715,13 @@ impl<'a> Analysis<'a> {
                     target,
                     name,
                     std::slice::from_ref(method),
+                    &dispatch,
                     depth,
                 ))?;
             }
             return result.finish();
         }
-        self.selected_result(node, target, name, &matches, depth)
+        self.selected_result(node, target, name, &matches, &dispatch, depth)
     }
 
     fn selected_result(
@@ -729,6 +730,7 @@ impl<'a> Analysis<'a> {
         target: &Receiver,
         name: &str,
         matches: &[(&str, &Declaration)],
+        dispatch: &crate::parameters::Dispatch,
         depth: u8,
     ) -> Option<Receiver> {
         if target.class
@@ -743,7 +745,7 @@ impl<'a> Analysis<'a> {
             });
         }
         if let Some(contract) = forall::contract(matches) {
-            return self.forall_result(node, target, contract, depth + 1);
+            return self.forall_result(node, target, contract, dispatch, depth + 1);
         }
         let method = Self::unique_result(matches)?;
         if method
@@ -754,7 +756,7 @@ impl<'a> Analysis<'a> {
             if matches.len() != 1 {
                 return None;
             }
-            return self.forall_result(node, target, method, depth + 1);
+            return self.forall_result(node, target, method, dispatch, depth + 1);
         }
         if method.ty.is_none()
             && !method.generated
@@ -762,7 +764,7 @@ impl<'a> Analysis<'a> {
         {
             return Some(ty);
         }
-        let indexed = self.call_summary_result(target, method, node, depth);
+        let indexed = self.call_summary_result(target, method, (node, dispatch), depth);
         // A closed-file summary may omit a calculation or the guard on a
         // returned parameter. In the current file we can query the actual
         // method, keeping a more specific call-site result when available.

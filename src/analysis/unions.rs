@@ -121,7 +121,7 @@ impl Results {
     }
 }
 
-pub(super) fn join(types: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
+pub(crate) fn join(types: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
     let mut result = Results::default();
     for name in types {
         result.add(name.as_ref(), false)?;

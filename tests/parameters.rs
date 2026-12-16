@@ -751,3 +751,62 @@ def join(x : Int32, y : Int32) : UInt8; end\n";
         "answer : Bool | Int64 | String | Symbol"
     );
 }
+
+#[test]
+fn forwarded_results_only_include_arguments_routed_to_that_overload() {
+    for (first, other, expected) in [
+        (
+            "def pick(x : Int32); x; end",
+            "def pick(x : String); false; end",
+            "Bool | Int32",
+        ),
+        (
+            "def pick(x : Int32); false; end",
+            "def pick(x); x; end",
+            "Bool | String",
+        ),
+        (
+            "def pick(x : String); :ok; end",
+            "def pick(x); x; end",
+            "Int32 | Symbol",
+        ),
+        (
+            "def pick(x : String); :ok; end",
+            "def pick(x : T) : Array(T) forall T; [x]; end",
+            "Array(Int32) | Symbol",
+        ),
+    ] {
+        let src = format!(
+            "{first}\n{other}\ndef read(value : String | Int32)\n y = pick(value)\n ¦y\nend"
+        );
+        assert_eq!(
+            run(&mut Server::default(), "hover", &src)["contents"]["value"],
+            format!("y : {expected}"),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn an_unbound_type_argument_leaves_other_restrictions_intact() {
+    let src = "class Box(T)\n def read : T | Nil | String; end\nend\ndef test(box : Box)\n x = box.read\n ¦x\nend";
+    assert_eq!(
+        run(&mut Server::default(), "hover", src)["contents"]["value"],
+        "x : String | Nil | ?"
+    );
+}
+
+#[test]
+fn alternative_types_can_match_parent_and_included_module_restrictions() {
+    let src = "module Tags; end\nclass Base; end\nclass A < Base; end\nclass B; include Tags; end\n\
+    def pick(x : Base); 1; end\ndef pick(x : Tags); true; end\ndef pick(x); false; end\n\
+    def read(value : A | B)\n y = pick(value)\n ¦y\nend";
+    assert_eq!(
+        destinations(&src.replace('¦', "").replace("= pick", "= pi¦ck")),
+        [4, 5]
+    );
+    assert_eq!(
+        run(&mut Server::default(), "hover", src)["contents"]["value"],
+        "y : Bool | Int32"
+    );
+}

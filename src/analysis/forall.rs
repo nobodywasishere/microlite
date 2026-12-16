@@ -44,13 +44,20 @@ impl<'a> Analysis<'a> {
         node: Node<'a>,
         target: &Receiver,
         method: &Declaration,
+        dispatch: &crate::parameters::Dispatch,
         depth: u8,
     ) -> Option<Receiver> {
         if depth >= 24 {
             return None;
         }
+        let actual_argument = |index| {
+            if let Some(ty) = dispatch.argument(method, index) {
+                return Some(Receiver::from_member(&ty));
+            }
+            self.receiver(argument_for(self.doc, node, method, index)??, depth)
+        };
         if let Some(Summary::Argument { index, .. }) = method.ty {
-            return self.receiver(argument_for(self.doc, node, method, index)??, depth);
+            return actual_argument(index);
         }
         let mut result = self.method_result(target, method, &mut (24 - depth))?;
         let (_, vars) = method.signature.rsplit_once("forall")?;
@@ -74,7 +81,7 @@ impl<'a> Analysis<'a> {
             };
             let actual = match param.kind {
                 ParameterKind::Positional | ParameterKind::Named if ty == vars => {
-                    self.receiver(argument_for(self.doc, node, method, i)??, depth)
+                    actual_argument(i)
                 }
                 ParameterKind::Block => {
                     let Some((_, output)) = ty.split_once("->") else {

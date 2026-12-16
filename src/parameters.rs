@@ -7,12 +7,23 @@ use serde_json::{Value, json};
 use tree_sitter::Node;
 
 #[derive(Default)]
-pub(crate) struct Dispatch {
+pub(crate) struct Dispatch<'a> {
+    bindings: Vec<(&'a Declaration, usize, String)>,
     pub distributed: bool,
     pub partial: bool,
 }
 
-impl Dispatch {
+impl Dispatch<'_> {
+    // A method returning its argument sees only the runtime types that
+    // actually selected it, including when it is the fallback overload.
+    pub(crate) fn argument(&self, method: &Declaration, index: usize) -> Option<String> {
+        unions::join(
+            self.bindings.iter().filter_map(|(d, slot, ty)| {
+                (std::ptr::eq(*d, method) && *slot == index).then_some(ty)
+            }),
+        )
+    }
+
     // Evaluate overload specificity for each runtime combination. Unknown
     // arms add uncertainty without pulling every unrelated overload back in.
     fn combinations<'t>(
@@ -305,6 +316,13 @@ impl<'a> Call<'a> {
                 // but ahead of one for a different type.
                 Some(match d.parameters[slot].ty.as_deref() {
                     None => 1,
+                    Some(restriction)
+                        if d.signature.rsplit_once("forall").is_some_and(|(_, vars)| {
+                            vars.split(',').any(|v| v.trim() == restriction)
+                        }) =>
+                    {
+                        1
+                    }
                     Some(restriction) => {
                         match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
                             0 => 0,
@@ -322,7 +340,7 @@ impl<'a> Call<'a> {
         analysis: &Analysis<'a>,
         candidates: impl Iterator<Item = (&'b str, &'b Declaration)>,
         depth: u8,
-        dispatch: &mut Dispatch,
+        dispatch: &mut Dispatch<'b>,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
         let mut result: Vec<_> = candidates
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
@@ -344,8 +362,19 @@ impl<'a> Call<'a> {
                     dispatch.partial = true;
                     continue;
                 }
-                for (selected, score) in keep.iter_mut().zip(ranks) {
-                    *selected |= score == best;
+                for (i, score) in ranks.into_iter().enumerate() {
+                    if score != best {
+                        continue;
+                    }
+                    keep[i] = true;
+                    if dispatch.distributed {
+                        let (_, method, map) = &result[i];
+                        for (arg, slot) in row.iter().zip(map) {
+                            if let Some(ty) = arg {
+                                dispatch.bindings.push((method, *slot, ty.to_string()));
+                            }
+                        }
+                    }
                 }
             }
             let mut keep = keep.into_iter();
@@ -409,7 +438,7 @@ impl<'a> Analysis<'a> {
         expr: Node<'a>,
         targets: Vec<(&'b str, &'b Declaration)>,
         depth: u8,
-        dispatch: &mut Dispatch,
+        dispatch: &mut Dispatch<'b>,
     ) -> Vec<(&'b str, &'b Declaration)> {
         if targets.len() < 2 || targets.iter().any(|(_, d)| !d.callable()) {
             return targets;

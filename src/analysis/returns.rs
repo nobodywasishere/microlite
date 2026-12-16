@@ -51,7 +51,7 @@ impl<'a> Analysis<'a> {
         &self,
         target: &Receiver,
         method: &Declaration,
-        node: Node<'a>,
+        call: (Node<'a>, &crate::parameters::Dispatch),
         depth: u8,
     ) -> Option<Receiver> {
         let mut budget = 24u8.checked_sub(depth)?;
@@ -59,7 +59,7 @@ impl<'a> Analysis<'a> {
             return self.method_result(target, method, &mut budget);
         };
         budget = budget.checked_sub(1)?;
-        self.summary_result(target, method, summary, Some(node), &mut budget)
+        self.summary_result(target, method, summary, Some(call), &mut budget)
     }
 
     fn summary_result(
@@ -67,7 +67,7 @@ impl<'a> Analysis<'a> {
         target: &Receiver,
         method: &Declaration,
         summary: &Summary,
-        call: Option<Node<'a>>,
+        call: Option<(Node<'a>, &crate::parameters::Dispatch)>,
         budget: &mut u8,
     ) -> Option<Receiver> {
         match summary {
@@ -118,7 +118,12 @@ impl<'a> Analysis<'a> {
             Summary::Argument { index, .. } => {
                 // An argument may supply just one branch of a result. Keep
                 // its call-site type even when other branches are unrelated.
-                if let Some(node) = call
+                if let Some((_, dispatch)) = call
+                    && let Some(ty) = dispatch.argument(method, *index)
+                {
+                    return Some(Receiver::from_member(&ty));
+                }
+                if let Some((node, _)) = call
                     && let Some(arg) =
                         crate::parameters::argument_for(self.doc, node, method, *index)?
                     && let Some(value) = self.receiver(arg, 24 - *budget)
