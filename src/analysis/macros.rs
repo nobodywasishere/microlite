@@ -41,9 +41,18 @@ impl Analysis<'_> {
             Some(n) if n.kind() == "constant" => {
                 self.find_macro(&self.resolve_type(n, self.doc.source(n)), name)
             }
-            None => self
-                .find_macro(&self.owner(call), name)
-                .or_else(|| self.find_macro("", name)),
+            None => {
+                let scope = if call.child(0)?.kind() == "::" {
+                    String::new()
+                } else {
+                    let recv = self.implicit_target(self.implicit(call), call, name);
+                    if !recv.class && !recv.name.is_empty() {
+                        return None;
+                    }
+                    recv.name
+                };
+                self.find_macro(&scope, name)
+            }
             _ => None,
         }
     }

@@ -388,23 +388,70 @@ impl<'a> Analysis<'a> {
         recv: &Receiver,
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
         let class = recv.class;
-        self.lineage(recv).into_iter().flat_map(move |name| {
-            let extended = class
-                && self.contributing(&name).any(|(_, index)| {
-                    index
-                        .constants
-                        .get(&name)
-                        .is_some_and(|ids| ids.iter().any(|&i| index.declarations[i].extends_self))
-                });
-            self.contributing(&name).flat_map(move |(uri, index)| {
+        self.lineage(recv)
+            .into_iter()
+            .flat_map(move |name| self.owner_methods(name, class, false))
+    }
+
+    fn owner_methods<'b>(
+        &'b self,
+        name: String,
+        class: bool,
+        implicit: bool,
+    ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
+        let extended = class
+            && self.contributing(&name).any(|(_, index)| {
                 index
-                    .methods
+                    .constants
                     .get(&name)
-                    .into_iter()
-                    .flatten()
-                    .map(move |i| (*uri, &index.declarations[*i]))
-                    .filter(move |(_, d)| d.class_method == class || extended)
-            })
+                    .is_some_and(|ids| ids.iter().any(|&i| index.declarations[i].extends_self))
+            });
+        self.contributing(&name).flat_map(move |(uri, index)| {
+            index
+                .methods
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .map(move |i| (*uri, &index.declarations[*i]))
+                .filter(move |(_, d)| {
+                    d.class_method == class || extended || (implicit && d.macro_scope.is_some())
+                })
+        })
+    }
+
+    // Crystal stores macros on the metaclass but looks up bare calls in
+    // instance scope too. A matching macro wins within one owner. A def
+    // there stops the search before any macro on a parent or at top level.
+    fn implicit_target(&self, recv: Receiver, expr: Node, name: &str) -> Receiver {
+        let mut fallback = None;
+        for owner in self.lineage(&recv) {
+            let mut has_method = false;
+            for (_, d) in self
+                .owner_methods(owner.clone(), recv.class, true)
+                .filter(|(_, d)| d.name == name)
+            {
+                if d.macro_scope.is_none() {
+                    has_method = true;
+                } else if crate::parameters::accepts_call(self.doc, expr, d) {
+                    return Receiver {
+                        name: owner,
+                        class: true,
+                    };
+                } else if fallback.is_none() {
+                    // Keep signature help available while typing arguments.
+                    fallback = Some(Receiver {
+                        name: owner.clone(),
+                        class: true,
+                    });
+                }
+            }
+            if has_method {
+                return recv;
+            }
+        }
+        fallback.unwrap_or_else(|| Receiver {
+            name: String::new(),
+            class: false,
         })
     }
 
@@ -445,15 +492,8 @@ impl<'a> Analysis<'a> {
             "index_call" => "[]".into(),
             _ => self.doc.source(method).into(),
         };
-        if obj.is_none()
-            && !target.name.is_empty()
-            && name != "new"
-            && !self.methods(&target).any(|(_, d)| d.name == name)
-        {
-            target = Receiver {
-                name: String::new(),
-                class: false,
-            };
+        if obj.is_none() && !target.name.is_empty() && name != "new" {
+            target = self.implicit_target(target, expr, &name);
         }
         Some((target, name, obj.is_some_and(|o| o.kind() != "self")))
     }
@@ -1297,6 +1337,21 @@ impl<'a> Analysis<'a> {
                 }
                 self.implicit(node)
             });
+            if namespace.is_none()
+                && let Some(recv) = &owner
+                && !recv.name.is_empty()
+            {
+                for scope in self.lineage(recv) {
+                    let mut items = self
+                        .owner_methods(scope, recv.class, true)
+                        .filter(|(_, d)| d.name.starts_with(prefix))
+                        .collect::<Vec<_>>();
+                    items.sort_by_key(|(_, d)| d.macro_scope.is_none());
+                    for (_, d) in items {
+                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                    }
+                }
+            }
             for (_, d) in self.declarations() {
                 if constant(d) {
                     let path = d.qualified();
@@ -1333,11 +1388,7 @@ impl<'a> Analysis<'a> {
                         .is_some_and(|r| !r.class && r.name == d.owner)
                 {
                     add(&d.name, 5, &d.signature, d.documentation.as_deref());
-                } else if d.callable()
-                    && owner.as_ref().is_some_and(|r| {
-                        d.owner.is_empty() || (d.owner == r.name && d.class_method == r.class)
-                    })
-                {
+                } else if d.callable() && d.owner.is_empty() && owner.is_some() {
                     add(&d.name, 2, &d.signature, d.documentation.as_deref());
                 }
             }

@@ -212,3 +212,77 @@ end"#;
             .any(|item| item["label"] == "Unknown")
     );
 }
+
+#[test]
+fn implicit_macros_follow_instance_scope_includes_and_shadowing() {
+    let test = |body: &str| {
+        format!(
+            r#"module Helpers
+  macro from_mixin(x)
+    {{{{ x }}}}
+  end
+end
+class Base
+  macro inherited_value(x)
+    {{{{ x }}}}
+  end
+  macro shadowed(x)
+    {{{{ x }}}}
+  end
+end
+class Test < Base
+  include Helpers
+  include Render
+  def shadowed(x); "method"; end
+  def local(x); "other"; end
+  macro local(x)
+    {{{{ x }}}}
+  end
+  def run
+    {body}
+  end
+end"#
+        )
+    };
+    for (expr, expected) in [
+        ("wrap(1) do\n in¦put\nend", "input : Render::Input"),
+        ("lo¦cal(1)", "macro local(x)"),
+        ("lo¦cal(1, 2)", "def local(x)"),
+        ("from_mi¦xin(1)", "macro from_mixin(x)"),
+        ("inheri¦ted_value(1)", "macro inherited_value(x)"),
+        ("shad¦owed(1)", "def shadowed(x)"),
+        ("self.lo¦cal(1)", "def local(x)"),
+    ] {
+        assert_eq!(
+            query("hover", &test(expr))["contents"]["value"],
+            expected,
+            "{expr}"
+        );
+    }
+    for expr in ["Test.new.from_mi¦xin(1)", "::lo¦cal(1)"] {
+        assert_eq!(query("definition", &test(expr)), json!([]), "{expr}");
+    }
+    for (expr, expected) in [
+        ("loc¦", "macro local(x)"),
+        ("from_mi¦", "macro from_mixin(x)"),
+        ("inheri¦", "macro inherited_value(x)"),
+    ] {
+        let items = query("completion", &test(expr));
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["detail"] == expected),
+            "{expr} {items}"
+        );
+    }
+    let items = query("completion", &test("Test.new.¦"));
+    assert!(
+        !items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "from_mixin")
+    );
+}

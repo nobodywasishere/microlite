@@ -474,6 +474,12 @@ impl<'a> Call<'a> {
     }
 }
 
+pub(crate) fn accepts_call<'a>(doc: &'a Document, expr: Node<'a>, d: &Declaration) -> bool {
+    Call::from_expr(doc, expr)
+        .and_then(|call| call.mapping(d, true))
+        .is_some()
+}
+
 // Use the same positional and named argument mapping for inferring a
 // declaration's parameters as for the labels at its call sites.
 pub(crate) fn argument_for<'a>(
