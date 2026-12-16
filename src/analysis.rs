@@ -1,0 +1,346 @@
+use crate::{
+    document::Document,
+    index::{Declaration, Index, declared_type, literal_type, qualify},
+    server::relative,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use tree_sitter::Node;
+
+pub struct Analysis<'a> {
+    pub doc: &'a Document,
+    pub uri: &'a str,
+    pub files: Vec<(String, &'a Index)>,
+}
+
+struct Receiver {
+    name: String,
+    class: bool,
+}
+
+fn ancestors(node: Node) -> impl Iterator<Item = Node> {
+    std::iter::successors(Some(node), |n| n.parent())
+}
+
+fn is_namespace(kind: &str) -> bool {
+    matches!(kind, "class_def" | "struct_def" | "module_def" | "enum_def")
+}
+
+fn is_scope(kind: &str) -> bool {
+    is_namespace(kind) || matches!(kind, "method_def" | "block" | "macro_def")
+}
+
+impl<'a> Analysis<'a> {
+    fn token(&self, byte: usize) -> Option<Node<'a>> {
+        let root = self.doc.tree.root_node();
+        let at = root.named_descendant_for_byte_range(byte, byte);
+        if at.is_some_and(|n| {
+            matches!(
+                n.kind(),
+                "identifier" | "constant" | "instance_var" | "operator"
+            )
+        }) {
+            return at;
+        }
+        byte.checked_sub(1)
+            .and_then(|i| root.named_descendant_for_byte_range(i, byte))
+            .or(at)
+    }
+
+    fn declarations(&self) -> impl Iterator<Item = (&str, &Declaration)> {
+        self.files
+            .iter()
+            .flat_map(|(uri, idx)| idx.declarations.iter().map(move |d| (uri.as_str(), d)))
+    }
+
+    fn owner(&self, node: Node) -> String {
+        let mut names: Vec<_> = ancestors(node)
+            .filter(|n| is_namespace(n.kind()))
+            .filter_map(|n| n.child_by_field_name("name"))
+            .map(|n| self.doc.source(n).split('(').next().unwrap())
+            .collect();
+        names.reverse();
+        names.join("::")
+    }
+
+    fn resolve_type(&self, node: Node, name: &str) -> String {
+        if name.starts_with("::") {
+            return name.trim_start_matches("::").to_owned();
+        }
+        let owner = self.owner(node);
+        let mut scope = owner.as_str();
+        while !scope.is_empty() {
+            let path = qualify(scope, name);
+            if self
+                .declarations()
+                .any(|(_, d)| d.is_type() && d.qualified() == path)
+            {
+                return path;
+            }
+            scope = scope.rsplit_once("::").map_or("", |s| s.0);
+        }
+        name.to_owned()
+    }
+
+    // Look backward through enclosing bodies, stopping at lexical boundaries.
+    fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
+        for outer in ancestors(node) {
+            if outer.kind() == "expressions" {
+                let mut cursor = outer.walk();
+                let mut best = None;
+                for statement in outer.named_children(&mut cursor) {
+                    if statement.end_byte() > node.start_byte() {
+                        break;
+                    }
+                    let target = match statement.kind() {
+                        "assign" => statement.child_by_field_name("lhs"),
+                        "type_declaration" => statement.child_by_field_name("var"),
+                        _ => None,
+                    };
+                    if target.is_some_and(|t| self.doc.source(t) == name) {
+                        best = target;
+                    }
+                }
+                if best.is_some() {
+                    return best;
+                }
+            }
+            if is_scope(outer.kind()) {
+                if let Some(params) = outer.child_by_field_name("params") {
+                    let mut cursor = params.walk();
+                    for param in params.named_children(&mut cursor) {
+                        if let Some(id) = param.child_by_field_name("name")
+                            && self.doc.source(id) == name
+                        {
+                            return Some(id);
+                        }
+                    }
+                }
+                if outer.kind() != "block" {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
+    fn methods<'b>(
+        &'b self,
+        recv: &'b Receiver,
+    ) -> impl Iterator<Item = (&'b str, &'b Declaration)> {
+        self.declarations().filter(move |(_, d)| {
+            d.kind == 6 && d.owner == recv.name && d.class_method == recv.class
+        })
+    }
+
+    fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
+        if depth >= 24 {
+            return None;
+        }
+        let value = |name: String| Some(Receiver { name, class: false });
+        match node.kind() {
+            "constant" => Some(Receiver {
+                name: self.resolve_type(node, self.doc.source(node)),
+                class: true,
+            }),
+            "self" => Some(self.implicit(node)),
+            "identifier" | "instance_var" => {
+                let id = self.binding(node, self.doc.source(node))?;
+                let def = id.parent()?;
+                if let Some(ty) = declared_type(self.doc, def) {
+                    return value(self.resolve_type(node, ty));
+                }
+                self.receiver(def.child_by_field_name("rhs")?, depth + 1)
+            }
+            "call" => {
+                let name = self.doc.source(node.child_by_field_name("method")?);
+                let target = match node.child_by_field_name("receiver") {
+                    Some(obj) => self.receiver(obj, depth + 1)?,
+                    None => self.implicit(node),
+                };
+                let mut matches = self.methods(&target).filter(|(_, d)| d.name == name);
+                let Some((_, method)) = matches.next() else {
+                    return if target.class && name == "new" {
+                        value(target.name.clone())
+                    } else {
+                        None
+                    };
+                };
+                let ty = method.ty.as_ref()?;
+                if matches.any(|(_, d)| d.ty.as_ref() != Some(ty)) {
+                    return None;
+                }
+                value(self.resolve_type(node, ty))
+            }
+            _ => value(literal_type(node)?.into()),
+        }
+    }
+
+    fn implicit(&self, node: Node) -> Receiver {
+        let class = ancestors(node)
+            .find(|n| n.kind() == "method_def")
+            .is_some_and(|n| n.child_by_field_name("class").is_some());
+        Receiver {
+            name: self.owner(node),
+            class,
+        }
+    }
+
+    fn targets(&self, node: Node<'a>) -> Vec<(&str, &Declaration)> {
+        let name = self.doc.source(node);
+        if node.kind() == "constant" {
+            let path = self.resolve_type(node, name);
+            return self
+                .declarations()
+                .filter(|(_, d)| d.is_type() && d.qualified() == path)
+                .collect();
+        }
+        let target = if let Some(call) = node
+            .parent()
+            .filter(|n| n.kind() == "call" && n.child_by_field_name("method") == Some(node))
+            && let Some(obj) = call.child_by_field_name("receiver")
+        {
+            let Some(recv) = self.receiver(obj, 0) else {
+                return vec![];
+            };
+            recv
+        } else {
+            self.implicit(node)
+        };
+        self.declarations()
+            .filter(|(_, d)| {
+                d.kind == 6
+                    && d.owner == target.name
+                    && d.class_method == target.class
+                    && d.name == name
+            })
+            .collect()
+    }
+
+    fn local(&self, node: Node<'a>) -> Option<Node<'a>> {
+        if node.kind() != "identifier" {
+            return None;
+        }
+        if let Some(parent) = node.parent()
+            && (parent.child_by_field_name("method") == Some(node)
+                || parent.child_by_field_name("name") == Some(node))
+        {
+            return None;
+        }
+        self.binding(node, self.doc.source(node))
+    }
+
+    pub fn definition(&self, byte: usize) -> Value {
+        let Some(node) = self.token(byte) else {
+            return json!([]);
+        };
+        if let Some(req) = ancestors(node).find(|n| n.kind() == "require")
+            && let Some(string) = req.named_child(0)
+            && let Some(uri) = relative(self.uri, self.doc.source(string).trim_matches('"'))
+            && self.files.iter().any(|(path, _)| path == &uri)
+        {
+            let start = json!({"line":0,"character":0});
+            return json!([{"uri":uri,"range":{"start":start,"end":start}}]);
+        }
+        if let Some(id) = self.local(node) {
+            return json!([{"uri":self.uri,"range":self.doc.range(id)}]);
+        }
+        Value::Array(
+            self.targets(node)
+                .into_iter()
+                .map(|(uri, d)| json!({"uri":uri,"range":d.selection}))
+                .collect(),
+        )
+    }
+
+    pub fn hover(&self, byte: usize) -> Value {
+        let Some(node) = self.token(byte) else {
+            return Value::Null;
+        };
+        let content = if self.local(node).is_some() {
+            let Some(recv) = self.receiver(node, 0) else {
+                return Value::Null;
+            };
+            format!(
+                "{} : {}{}",
+                self.doc.source(node),
+                recv.name,
+                if recv.class { ".class" } else { "" }
+            )
+        } else {
+            self.targets(node)
+                .iter()
+                .map(|(_, d)| d.signature.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if content.is_empty() {
+            return Value::Null;
+        }
+        json!({"contents":{"kind":"plaintext","value":content},"range":self.doc.range(node)})
+    }
+
+    pub fn completion(&self, byte: usize) -> Value {
+        let before = &self.doc.text[..byte];
+        let start = before
+            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '?' | '!'))
+            .len();
+        let prefix = &before[start..];
+        let mut items = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut add = |name: &str, kind: u8, detail: &str| {
+            if name.starts_with(prefix) && seen.insert(name.to_owned()) {
+                items.push(json!({"label":name,"kind":kind,"detail":detail}));
+            }
+        };
+        if let Some(left) = before[..start].strip_suffix('.') {
+            let end = left.trim_end().len();
+            if end == 0 || left.ends_with('.') {
+                return json!([]);
+            }
+            // A dangling dot can consume the next line as the method name.
+            // Locate the expression immediately to its left even in an ERROR node.
+            let Some(leaf) = self
+                .doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(end - 1, end)
+            else {
+                return json!([]);
+            };
+            let Some(obj) = ancestors(leaf)
+                .filter(|n| {
+                    n.end_byte() == end
+                        && matches!(
+                            n.kind(),
+                            "call" | "constant" | "identifier" | "instance_var" | "self" | "string"
+                        )
+                })
+                .last()
+            else {
+                return json!([]);
+            };
+            if let Some(recv) = self.receiver(obj, 0) {
+                for (_, d) in self.methods(&recv) {
+                    if d.name != "initialize" {
+                        add(&d.name, 2, &d.signature);
+                    }
+                }
+            }
+        } else {
+            let owner = self.token(byte).map(|n| self.implicit(n));
+            for (_, d) in self.declarations() {
+                if d.is_type() {
+                    add(&d.name, 7, &d.signature);
+                } else if d.kind == 6
+                    && owner
+                        .as_ref()
+                        .is_some_and(|r| d.owner == r.name && d.class_method == r.class)
+                {
+                    add(&d.name, 2, &d.signature);
+                }
+            }
+        }
+        Value::Array(items)
+    }
+}

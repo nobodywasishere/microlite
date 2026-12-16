@@ -21,3 +21,6 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+url = "2.5"

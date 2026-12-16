@@ -1,0 +1,110 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const MAIN: &str = "file:///app/src/main.cr";
+const USER: &str = "file:///app/user.cr";
+const LIB: &str = "class User\n  def name : String\n    \"hello\"\n  end\n  def self.fetch : User\n    new\n  end\nend\n";
+
+fn open(server: &mut Server, uri: &str, text: &str) {
+    server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
+}
+fn disk(server: &mut Server, uri: &str, text: &str) {
+    server.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+}
+fn at(server: &mut Server, method: &str, line: u32, character: u32) -> Value {
+    let response = server
+        .request(
+            json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+                "textDocument":{"uri":MAIN},"position":{"line":line,"character":character}
+            }}),
+        )
+        .unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    response["result"].clone()
+}
+
+#[test]
+fn unsaved_overrides_are_versioned_and_close_restores_disk() {
+    let mut server = Server::default();
+    disk(&mut server, USER, LIB);
+    disk(&mut server, "file:///app/spec.cr", LIB);
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\nu = User.new\nu.name\n",
+    );
+    let target = at(&mut server, "definition", 2, 3);
+    assert_eq!(target.as_array().unwrap().len(), 1);
+    assert_eq!(target[0]["uri"], USER);
+    assert_eq!(target[0]["range"]["start"]["line"], 1);
+    assert_eq!(
+        at(&mut server, "hover", 2, 0)["contents"]["value"],
+        "u : User"
+    );
+    open(&mut server, USER, LIB);
+    for (version, text) in [(3, LIB.replace("name", "nickname")), (2, LIB.to_owned())] {
+        server.request(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":USER,"version":version},"contentChanges":[{"text":text}]
+        }}));
+    }
+    assert_eq!(at(&mut server, "definition", 2, 3), json!([]));
+    assert_eq!(at(&mut server, "completion", 2, 2)[0]["label"], "nickname");
+    server
+        .request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":USER}}}));
+    assert_eq!(at(&mut server, "definition", 2, 3), target);
+}
+
+#[test]
+fn uncalled_method_uses_parameter_type_and_local_alias() {
+    let mut server = Server::default();
+    disk(&mut server, USER, LIB);
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\ndef show(x : User)\n  u = x\n  u.name\nend\n",
+    );
+    assert_eq!(
+        at(&mut server, "definition", 3, 2)[0]["range"]["start"]["line"],
+        2
+    );
+    assert_eq!(at(&mut server, "definition", 3, 5)[0]["uri"], USER);
+    assert_eq!(
+        at(&mut server, "hover", 3, 5)["contents"]["value"],
+        "def name : String"
+    );
+}
+
+#[test]
+fn follows_cyclic_requires_and_distinguishes_class_methods() {
+    let mut server = Server::default();
+    disk(&mut server, USER, &format!("require \"./src/main\"\n{LIB}"));
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user.cr\"\nUser.fetch.name\n",
+    );
+    assert_eq!(at(&mut server, "definition", 0, 13)[0]["uri"], USER);
+    assert_eq!(at(&mut server, "completion", 1, 5)[0]["label"], "fetch");
+    assert_eq!(at(&mut server, "completion", 1, 11)[0]["label"], "name");
+    assert_eq!(at(&mut server, "definition", 1, 13)[0]["uri"], USER);
+}
+
+#[test]
+fn typing_dot_at_end_of_buffer_completes() {
+    let mut server = Server::default();
+    disk(&mut server, USER, LIB);
+    open(&mut server, MAIN, "require \"../user\"\nu = User.new\nu.");
+    assert_eq!(at(&mut server, "completion", 2, 2)[0]["label"], "name");
+}
+
+#[test]
+fn nested_names_and_unicode_offsets() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        MAIN,
+        "module App\nclass User\nend\n\"🚀\"; User.new\nend\n",
+    );
+    let target = at(&mut server, "definition", 3, 7);
+    assert_eq!(target[0]["range"]["start"], json!({"line":1,"character":6}));
+}

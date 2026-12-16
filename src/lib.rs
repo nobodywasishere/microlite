@@ -29,3 +29,7 @@ fn accepts_a_method_and_recovers_after_an_edit() {
 
 pub mod document;
 pub mod index;
+
+mod analysis;
+mod server;
+pub use server::Server;
