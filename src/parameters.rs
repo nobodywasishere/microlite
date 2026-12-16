@@ -72,6 +72,19 @@ struct Argument<'a> {
     name: Option<&'a str>,
 }
 
+// Crystal orders viable non-splat overloads ahead of variadic fallbacks.
+// Among splats, a longer fixed prefix wins. A bare * is represented by
+// the first named-only parameter in the declaration index.
+fn specificity(d: &Declaration) -> (bool, usize) {
+    use ParameterKind::*;
+    let keywords = d.parameters.iter().any(|p| p.kind == Keywords);
+    let splat = d
+        .parameters
+        .iter()
+        .position(|p| matches!(p.kind, Splat | Named));
+    (!keywords, splat.unwrap_or(usize::MAX))
+}
+
 struct Call<'a> {
     method: Node<'a>,
     args: Vec<Argument<'a>>,
@@ -359,6 +372,16 @@ impl<'a> Call<'a> {
             .collect();
         if result.len() > 1 {
             let types = self.evidence(analysis, depth);
+            // Distinct receivers in a union dispatch independently. If an
+            // unknown argument could rule out the fixed overload, keep the
+            // variadic candidate too.
+            let (_, first, slots) = &result[0];
+            let compare_shapes = result.iter().skip(1).all(|(_, d, map)| {
+                d.owner == first.owner
+                    && types.iter().enumerate().all(|(i, ty)| {
+                        ty.is_some() || first.parameters[slots[i]].ty == d.parameters[map[i]].ty
+                    })
+            });
             let Some(rows) = dispatch.combinations(&types) else {
                 dispatch.partial = true;
                 return result;
@@ -367,10 +390,13 @@ impl<'a> Call<'a> {
             for row in rows {
                 let ranks: Vec<_> = result
                     .iter()
-                    .map(|(_, d, map)| self.rank(analysis, &row, d, map))
+                    .map(|(_, d, map)| {
+                        let rank = self.rank(analysis, &row, d, map);
+                        (rank > 0, compare_shapes.then(|| specificity(d)), rank)
+                    })
                     .collect();
                 let best = *ranks.iter().max().unwrap();
-                if best == 0 && dispatch.distributed {
+                if !best.0 && dispatch.distributed {
                     dispatch.partial = true;
                     continue;
                 }
@@ -532,11 +558,15 @@ impl<'a> Analysis<'a> {
                 signature["activeParameter"] = json!(i);
             }
             if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
+                let score = call
+                    .mapping(d, false)
+                    .map_or(0, |map| call.rank(self, &types, d, &map));
                 let rank = (
                     call.block_matches(d),
-                    call.mapping(d, false)
-                        .map_or(0, |map| call.rank(self, &types, d, &map)),
+                    score > 0,
                     call.mapping(d, true).is_some(),
+                    specificity(d),
+                    score,
                 );
                 if best.is_none_or(|(_, old)| rank > old) {
                     best = Some((signatures.len(), rank));
