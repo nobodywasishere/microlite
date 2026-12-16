@@ -1,7 +1,7 @@
 use crate::{
     document::Document,
     index::{Declaration, Index, declared_type, literal_type, qualify},
-    server::relative,
+    server::Server,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -10,6 +10,7 @@ use tree_sitter::Node;
 pub struct Analysis<'a> {
     pub doc: &'a Document,
     pub uri: &'a str,
+    pub workspace: &'a Server,
     pub files: Vec<(String, &'a Index)>,
 }
 
@@ -251,11 +252,16 @@ impl<'a> Analysis<'a> {
         };
         if let Some(req) = ancestors(node).find(|n| n.kind() == "require")
             && let Some(string) = req.named_child(0)
-            && let Some(uri) = relative(self.uri, self.doc.source(string).trim_matches('"'))
-            && self.files.iter().any(|(path, _)| path == &uri)
         {
+            let path = self.doc.source(string).trim_matches('"');
             let start = json!({"line":0,"character":0});
-            return json!([{"uri":uri,"range":{"start":start,"end":start}}]);
+            return Value::Array(
+                self.workspace
+                    .imports(self.uri, path)
+                    .into_iter()
+                    .map(|uri| json!({"uri":uri,"range":{"start":start,"end":start}}))
+                    .collect(),
+            );
         }
         if let Some(id) = self.local(node) {
             return json!([{"uri":self.uri,"range":self.doc.range(id)}]);

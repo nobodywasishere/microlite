@@ -122,6 +122,7 @@ impl Server {
                 let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
                 let analysis = Analysis {
                     doc: &f.doc,
+                    workspace: self,
                     uri,
                     files: self.reachable(uri),
                 };
@@ -143,7 +144,50 @@ impl Server {
             .or_else(|| self.disk.get(uri))
     }
 
-    // Keep app and spec roots separate. Walk only the current file's literal require graph.
+    pub(crate) fn imports(&self, uri: &str, path: &str) -> Vec<String> {
+        let Some(base) = relative(uri, path) else {
+            return vec![];
+        };
+        if path.ends_with("/*") || path.ends_with("/**") {
+            let prefix = base.trim_end_matches('*').to_string();
+            let recursive = path.ends_with("/**");
+            let mut paths = Vec::new();
+            for key in self
+                .disk
+                .range(prefix.clone()..)
+                .map(|(k, _)| k)
+                .take_while(|k| k.starts_with(&prefix))
+                .chain(self.open.keys().filter(|k| k.starts_with(&prefix)))
+            {
+                let suffix = &key[prefix.len()..];
+                if suffix.ends_with(".cr") && (recursive || !suffix.contains('/')) {
+                    paths.push(key.clone());
+                }
+            }
+            // Crystal visits sorted files first, then subdirectories.
+            paths.sort_unstable_by(|a, b| {
+                let (adir, afile) = a.rsplit_once('/').unwrap();
+                let (bdir, bfile) = b.rsplit_once('/').unwrap();
+                adir.split('/').cmp(bdir.split('/')).then(afile.cmp(bfile))
+            });
+            paths.dedup();
+            return paths;
+        }
+        let name = base.rsplit('/').next().unwrap();
+        let file = if base.ends_with(".cr") {
+            base.clone()
+        } else {
+            format!("{base}.cr")
+        };
+        let nested = format!("{base}/{}.cr", name.trim_end_matches(".cr"));
+        [file, nested]
+            .into_iter()
+            .find(|candidate| self.index(candidate).is_some())
+            .into_iter()
+            .collect()
+    }
+
+    // Keep app and spec roots separate. Walk only the current file's require graph.
     fn reachable(&self, root: &str) -> Vec<(String, &Index)> {
         let mut files = Vec::new();
         let mut seen = BTreeSet::new();
@@ -155,10 +199,8 @@ impl Server {
             let Some(index) = self.index(&uri) else {
                 continue;
             };
-            for path in &index.requires {
-                if let Some(child) = relative(&uri, path) {
-                    pending.push(child);
-                }
+            for path in index.requires.iter().rev() {
+                pending.extend(self.imports(&uri, path).into_iter().rev());
             }
             files.push((uri, index));
         }
@@ -166,7 +208,7 @@ impl Server {
     }
 }
 
-pub(crate) fn relative(uri: &str, path: &str) -> Option<String> {
+fn relative(uri: &str, path: &str) -> Option<String> {
     if !path.starts_with('.') {
         return None;
     }
@@ -183,6 +225,5 @@ pub(crate) fn relative(uri: &str, path: &str) -> Option<String> {
             _ => parts.push(component),
         }
     }
-    let ext = if path.ends_with(".cr") { "" } else { ".cr" };
-    Some(format!("{scheme}://{authority}/{}{ext}", parts.join("/")))
+    Some(format!("{scheme}://{authority}/{}", parts.join("/")))
 }

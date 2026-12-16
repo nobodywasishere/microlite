@@ -142,3 +142,30 @@ fn local_completion_respects_declaration_order_and_method_boundaries() {
             .any(|i| i["label"] == "other")
     );
 }
+
+#[test]
+fn relative_globs_include_open_files_once_and_visit_files_before_directories() {
+    let mut server = Server::default();
+    let nested = "file:///app/src/models/a/user.cr";
+    let root = "file:///app/src/models/base.cr";
+    let later = "file:///app/src/models/zebra.cr";
+    disk(&mut server, nested, LIB);
+    disk(&mut server, root, "class Base\nend");
+    open(&mut server, root, "class Updated\nend");
+    open(&mut server, later, "class Zebra\nend");
+    disk(&mut server, "file:///app/src/models_spec/user.cr", LIB);
+    open(&mut server, MAIN, "require \"./models/*\"\nUser.new\n");
+    assert_eq!(at(&mut server, "definition", 1, 2), json!([]));
+    open(&mut server, MAIN, "require \"./models/**\"\nUser.new\n");
+    let paths = at(&mut server, "definition", 0, 12);
+    assert_eq!(
+        paths
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["uri"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [root, later, nested]
+    );
+    assert_eq!(at(&mut server, "definition", 1, 2)[0]["uri"], nested);
+}
