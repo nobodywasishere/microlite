@@ -32,16 +32,36 @@ pub(crate) fn record_name<'a>(doc: &Document, call: Node<'a>) -> Option<Node<'a>
     let mut cursor = args.walk();
     let mut fields = args.named_children(&mut cursor).filter(|n| !n.is_extra());
     let name = fields.next()?;
-    (!args.has_error() && name.kind() == "constant" && fields.all(|f| field_name(f).is_some()))
-        .then_some(name)
+    // A macro argument is parsed as an application (Packet(T)), but each
+    // argument has to be a bare type variable in the generated struct.
+    match name.kind() {
+        "constant" => {}
+        "generic_instance_type" => {
+            let params = name.child_by_field_name("params")?;
+            if params
+                .named_children(&mut params.walk())
+                .filter(|n| !n.is_extra())
+                .any(|n| n.kind() != "constant" || doc.source(n).contains("::"))
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    (!args.has_error() && fields.all(|f| field_name(f).is_some())).then_some(name)
 }
 
 impl Index {
     pub(super) fn record(&mut self, doc: &Document, call: Node, name: Node, owner: &str) {
         let pos = self.declarations.len();
-        self.declare(doc, call, name, owner, 23);
+        let id = if name.kind() == "generic_instance_type" {
+            name.named_child(0).unwrap()
+        } else {
+            name
+        };
+        self.declare(doc, call, id, owner, 23);
         let record = &mut self.declarations[pos];
-        record.signature = format!("struct {}", record.name);
+        record.signature = format!("struct {}", doc.source(name));
         let scope = record.qualified();
 
         let args = call.child_by_field_name("arguments").unwrap();
@@ -74,7 +94,7 @@ impl Index {
                 required: arg.kind() != "assign" && arg.child_by_field_name("value").is_none(),
             });
         }
-        self.declare(doc, name, name, &scope, 6);
+        self.declare(doc, id, id, &scope, 6);
         let init = self.declarations.last_mut().unwrap();
         init.generated = true;
         init.name = "initialize".into();

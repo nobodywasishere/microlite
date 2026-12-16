@@ -19,6 +19,17 @@ const MODEL: &str = r#"module Feed
     def summary : String; label; end
     record Detail, id : Int64
   end
+  record Packet(T, U), payload : T, fallback : U? = nil do
+    def previous : U?; fallback; end
+  end
+  alias ClockPacket = Packet(Stamp, Stamp)
+  class Store
+    getter packets = [] of Packet(Stamp, Bool)
+  end
+end
+
+class Array(T)
+  def update(& : T -> _); end
 end
 "#;
 
@@ -110,10 +121,82 @@ fn constructor_parameters_preserve_defaults_and_source_order() {
 }
 
 #[test]
+fn generic_records_bind_their_type_parameters_on_getters_and_nested_methods() {
+    for (expr, row, source) in [
+        ("Feed::Pac¦ket", 17, "Packet"),
+        (
+            "def read(p : Feed::Packet(T, Bool)) forall T; p.pay¦load; end",
+            17,
+            "payload",
+        ),
+        (
+            "Feed::Store.new.packets.update { |p| p.payload.mi¦nute }",
+            2,
+            "minute",
+        ),
+        (
+            "def read(p : Feed::Packet(Feed::Stamp, Bool)); p.pay¦load; end",
+            17,
+            "payload",
+        ),
+        (
+            "def read(p : Feed::Packet(Bool, Feed::Stamp)); p.fall¦back; end",
+            17,
+            "fallback",
+        ),
+        (
+            "Feed::Packet(Feed::Stamp, Bool).new(Feed::Stamp.new).payload.mi¦nute",
+            2,
+            "minute",
+        ),
+        (
+            "def read(p : Feed::Packet(Bool, Feed::Stamp)); p.previous.not_nil!.mi¦nute; end",
+            2,
+            "minute",
+        ),
+        (
+            "def read(p : Feed::ClockPacket); p.payload.mi¦nute; end",
+            2,
+            "minute",
+        ),
+        (
+            "def read(p : Feed::ClockPacket); p.previous.not_nil!.mi¦nute; end",
+            2,
+            "minute",
+        ),
+    ] {
+        let line = MODEL.lines().nth(row).unwrap();
+        let column = line.find(source).unwrap();
+        assert_eq!(
+            request("definition", expr),
+            json!([{"uri":URI,"range":{
+                "start":{"line":row,"character":column}, "end":{"line":row,"character":column + source.len()}
+            }}]),
+            "{expr}"
+        );
+    }
+    let info = request(
+        "signatureHelp",
+        "Feed::Packet(Feed::Stamp, Bool).new(Feed::Stamp.new, ¦true)",
+    );
+    assert_eq!(
+        info["signatures"][0]["parameters"],
+        json!([
+            {"label":"@payload : T"}, {"label":"@fallback : U? = nil"}
+        ])
+    );
+}
+
+#[test]
 fn unknown_argument_shapes_are_not_partial_type_declarations() {
     for text in [
         "other.record User, id : Int32",
         "record make_name(), id : Int32",
+        "record User(), id : Int32",
+        "record User(T?), id : T",
+        "record User(Array(T)), id : T",
+        "record User(App::T), id : T",
+        "record User(T), id : T, *more",
         "record User, id : Int32, *more",
         "record User, id: Int32",
         "record User, id :",
