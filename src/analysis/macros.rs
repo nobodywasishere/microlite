@@ -118,3 +118,102 @@ impl Analysis<'_> {
         locals
     }
 }
+
+// Generated expressions borrow the caller's lexical environment. A local
+// with an unknown type still shadows a method with the same name.
+pub(super) struct Expansion<'a> {
+    pub owner: Receiver,
+    pub lookup: &'a dyn Fn(&str) -> Option<Option<Receiver>>,
+    before: usize,
+    remaining: &'a std::cell::Cell<u8>,
+}
+
+impl<'a> Analysis<'a> {
+    fn captured_at(&self, call: Node<'a>, name: &str, depth: u8) -> Option<Option<Receiver>> {
+        if let Some(id) = self.binding(call, name) {
+            let value = match super::conditions::joined_at(id, call) {
+                Some(root) => self.joined_type(root, id, depth + 1),
+                None => self.hint_type(id),
+            };
+            return Some(self.narrow(Some(id), call, value));
+        }
+        if let Some(local) = self.macro_locals(call).remove(name) {
+            return Some(local.ty);
+        }
+        if let Some(frame) = &self.expansion {
+            return (frame.lookup)(name);
+        }
+        if !self.hosts.is_empty()
+            && self
+                .hosts
+                .iter()
+                .all(|(_, site)| site.locals.contains_key(name))
+        {
+            return Some(
+                self.capture_type(name)
+                    .map(|name| Receiver { name, class: false }),
+            );
+        }
+        None
+    }
+
+    pub(super) fn expanded_result(
+        &self,
+        node: Node<'a>,
+        method: Option<&Declaration>,
+        depth: u8,
+    ) -> Option<Receiver> {
+        let depth = depth.max(self.hint_depth.get());
+        if depth >= 24 || node.has_error() {
+            return None;
+        }
+        // Nested expansions share a work limit, including sibling calls.
+        let budget = std::cell::Cell::new(8u8);
+        let parent = self.expansion.as_ref();
+        let remaining = parent.map_or(&budget, |frame| frame.remaining);
+        remaining.set(remaining.get().checked_sub(1)?);
+        let before = parent.map_or(node.start_byte(), |frame| frame.before);
+        let caller = self.implicit(node);
+        let owner = method
+            .filter(|_| node.child_by_field_name("receiver").is_some())
+            .map_or(caller.name.as_str(), |d| d.owner.as_str());
+        let ctx = crate::macros::Context {
+            files: &self.files,
+            owner,
+            flags: self
+                .files
+                .iter()
+                .find(|(uri, _)| *uri == self.uri)
+                .map_or(&[], |(_, index)| index.macro_flags.as_slice()),
+            uri: self.uri,
+            before,
+        };
+        let source = match method {
+            Some(d) => crate::macros::expand(
+                &ctx,
+                d.macro_scope.as_ref()?.template.as_deref()?,
+                self.doc,
+                node,
+            )?,
+            None => crate::macros::inline(&ctx, self.doc, node)?,
+        };
+        if source.trim().is_empty() || source.trim() == self.doc.source(node).trim() {
+            return None;
+        }
+        let fragment = crate::document::Document::new(&mut crate::parser(), source, 0);
+        let root = fragment.tree.root_node();
+        if root.has_error() || !fragment.recovered_dots.is_empty() {
+            return None;
+        }
+        let lookup = |name: &str| self.captured_at(node, name, depth);
+        let mut generated = Analysis::new(self.uri, &fragment, self.files.clone());
+        generated.expansion = Some(Expansion {
+            owner: caller,
+            lookup: &lookup,
+            before,
+            remaining,
+        });
+        generated.hint_depth.set(depth + 1);
+        generated.hint_type(root)
+    }
+}

@@ -54,17 +54,25 @@ impl<'a> Analysis<'a> {
         call: (Node<'a>, &crate::parameters::Dispatch),
         depth: u8,
     ) -> Option<Receiver> {
-        if method.macro_scope.is_some()
-            && !crate::parameters::accepts_call(self.doc, call.0, method)
-        {
+        let is_macro = method.macro_scope.is_some();
+        if is_macro && !crate::parameters::accepts_call(self.doc, call.0, method) {
             return None;
         }
         let mut budget = 24u8.checked_sub(depth)?;
-        let Some(summary) = &method.ty else {
-            return self.method_result(target, method, &mut budget);
-        };
-        budget = budget.checked_sub(1)?;
-        self.summary_result(target, method, summary, Some(call), &mut budget)
+        if let Some(summary) = &method.ty {
+            budget = budget.checked_sub(1)?;
+            let value = self.summary_result(target, method, summary, Some(call), &mut budget);
+            if value.is_some() || !is_macro {
+                return value;
+            }
+        }
+        // Fast summaries skip fragment parsing, but may lack evidence
+        // such as the expansion of a default argument.
+        if is_macro {
+            self.expanded_result(call.0, Some(method), depth)
+        } else {
+            self.method_result(target, method, &mut budget)
+        }
     }
 
     pub(super) fn summary_result(

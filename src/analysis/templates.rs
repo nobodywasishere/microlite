@@ -7,12 +7,14 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
+#[derive(Clone)]
 pub(crate) struct Site {
     path: String,
     pub(super) owner: Receiver,
     pub(super) locals: BTreeMap<String, Capture>,
 }
 
+#[derive(Clone)]
 pub(super) struct Capture {
     pub ty: Option<String>,
     pub range: Value,
@@ -35,6 +37,7 @@ impl<'a> Analysis<'a> {
             hosts.retain(|(_, s)| s.path.len() == best);
         }
         Self {
+            expansion: None,
             missing_body: Default::default(),
             visible: None,
             aliases: Default::default(),
@@ -158,6 +161,9 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn host_owner(&self) -> Option<&Receiver> {
+        if let Some(frame) = &self.expansion {
+            return Some(&frame.owner);
+        }
         let (_, first) = self.hosts.first()?;
         self.hosts
             .iter()

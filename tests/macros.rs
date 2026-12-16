@@ -307,6 +307,8 @@ fn expression_macros_feed_chains_in_uncalled_code_across_files() {
         "item = R.pick(other: 0, value: input.object!)\n  item.sh¦ow",
         "item = R.fetch_item(input)\n  item.sh¦ow",
         "R.fetch_item(input).sh¦ow",
+        "R.dynamic_method(input, :object!).sh¦ow",
+        "R.conditional(input).sh¦ow",
         "R.build(Render::Item).sh¦ow",
         "R.value { input.object! }.sh¦ow",
     ] {
@@ -334,8 +336,6 @@ fn expression_macros_feed_chains_in_uncalled_code_across_files() {
         "R.pick(*values).sh¦ow",
         "R.fetch_item(input, 2).sh¦ow",
         "R.inspect_node(input).sh¦ow",
-        "R.conditional(input).sh¦ow",
-        "R.dynamic_method(input, :object!).sh¦ow",
         "R.more_than_one(input).sh¦ow",
         "R.value.sh¦ow",
     ] {

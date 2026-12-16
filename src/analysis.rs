@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
+    expansion: Option<macros::Expansion<'a>>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
@@ -715,6 +716,12 @@ impl<'a> Analysis<'a> {
                 let binding = self.binding(node, self.doc.source(node));
                 let narrow = |recv| self.narrow(binding, node, recv);
                 let Some(id) = binding else {
+                    if node.kind() == "identifier"
+                        && let Some(frame) = &self.expansion
+                        && let Some(value) = (frame.lookup)(self.doc.source(node))
+                    {
+                        return narrow(value);
+                    }
                     if self.captured(node) {
                         return narrow(self.capture_type(self.doc.source(node)).and_then(value));
                     }
@@ -776,6 +783,9 @@ impl<'a> Analysis<'a> {
                     return value(unions::optional(&name)?);
                 }
                 value(name)
+            }
+            "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for" => {
+                self.expanded_result(node, None, depth)
             }
             "call" | "index_call" => self.call_result(node, depth),
             _ => value(literal_type(self.doc, node)?.into()),
@@ -886,6 +896,9 @@ impl<'a> Analysis<'a> {
             return self.forall_result(node, target, contract, dispatch, depth + 1);
         }
         let method = Self::unique_result(matches)?;
+        if method.macro_scope.is_some() && matches.len() != 1 {
+            return None;
+        }
         if method
             .signature
             .split_whitespace()
@@ -909,7 +922,8 @@ impl<'a> Analysis<'a> {
         // A closed-file summary may omit a calculation or the guard on a
         // returned parameter. In the current file we can query the actual
         // method, keeping a more specific call-site result when available.
-        if matches.len() == 1
+        if self.expansion.is_none()
+            && matches.len() == 1
             && matches[0].0 == self.uri
             && !method.generated
             && method.kind == 6
