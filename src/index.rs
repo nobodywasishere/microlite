@@ -21,6 +21,8 @@ pub struct Declaration {
     pub owner: String,
     pub kind: u8,
     pub class_method: bool,
+    pub private: bool,
+    descendants: usize,
     pub signature: String,
     pub ty: Option<Summary>,
     pub range: Value,
@@ -29,15 +31,20 @@ pub struct Declaration {
 
 impl Declaration {
     pub fn is_type(&self) -> bool {
-        matches!(self.kind, 2 | 5 | 10 | 23)
+        matches!(self.kind, 2 | 5 | 10 | 11 | 23)
     }
 
     pub fn qualified(&self) -> String {
         qualify(&self.owner, &self.name)
     }
 
-    pub fn symbol(&self) -> Value {
-        json!({"name":self.name,"kind":self.kind,"detail":self.signature,
+    fn symbol(&self) -> Value {
+        let kind = match self.kind {
+            6 if self.owner.is_empty() => 12, // top-level function
+            6 if self.name == "initialize" && !self.class_method => 9,
+            other => other,
+        };
+        json!({"name":self.name,"kind":kind,"detail":self.signature,
             "range":self.range,"selectionRange":self.selection})
     }
 }
@@ -147,8 +154,32 @@ impl Index {
         index
     }
 
+    pub fn symbols(&self) -> Value {
+        // The index is in source order. Link children by lexical nesting so
+        // reopening a class produces two distinct entries in the outline.
+        fn outline(mut declarations: &[Declaration]) -> Value {
+            let mut result = Vec::new();
+            while let Some((item, rest)) = declarations.split_first() {
+                let mut symbol = item.symbol();
+                let (children, remaining) = rest.split_at(item.descendants);
+                if !children.is_empty() {
+                    symbol["children"] = outline(children);
+                }
+                result.push(symbol);
+                declarations = remaining;
+            }
+            Value::Array(result)
+        }
+        outline(&self.declarations)
+    }
+
     fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
-        let kind = match node.kind() {
+        let in_enum = || {
+            node.parent()
+                .and_then(|n| n.parent())
+                .is_some_and(|n| n.kind() == "enum_def")
+        };
+        let (kind, field) = match node.kind() {
             "require" => {
                 if let Some(path) = node.named_child(0) {
                     let path = doc.source(path);
@@ -158,13 +189,32 @@ impl Index {
                 }
                 return;
             }
-            "class_def" => 5,
-            "struct_def" => 23,
-            "enum_def" => 10,
-            "module_def" => 2,
-            "method_def" | "abstract_method_def" => 6,
-            "macro_def" => 12,
-            "type_declaration" | "param" => 8,
+            "class_def" | "alias" | "type_def" => (5, "name"),
+            "struct_def" | "c_struct_def" | "union_def" => (23, "name"),
+            "enum_def" => (10, "name"),
+            "module_def" | "lib_def" => (2, "name"),
+            "annotation_def" => (11, "name"),
+            "method_def" | "abstract_method_def" => (6, "name"),
+            "macro_def" | "fun_def" => (12, "name"),
+            "type_declaration" => (8, "var"),
+            "param" => (8, "name"),
+            "assign" => (8, "lhs"),
+            "const_assign" => (if in_enum() { 22 } else { 14 }, "lhs"),
+            "global_var" => (13, "name"),
+            "constant" if in_enum() => {
+                self.declare(doc, node, node, owner, 22);
+                return;
+            }
+            "c_struct_fields" | "union_fields" => {
+                let mut cursor = node.walk();
+                for id in node
+                    .children_by_field_name("name", &mut cursor)
+                    .filter(|n| n.is_named())
+                {
+                    self.declare(doc, node, id, owner, 8);
+                }
+                return;
+            }
             "expressions" | "visibility_modifier" | "ERROR" => {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
@@ -174,33 +224,55 @@ impl Index {
             }
             _ => return,
         };
-        let field = if node.kind() == "type_declaration" {
-            "var"
-        } else {
-            "name"
-        };
-        let Some(name) = node.child_by_field_name(field) else {
+        let Some(id) = node
+            .child_by_field_name(field)
+            .and_then(|n| match n.kind() {
+                "generic_type" => n.named_child(0),
+                "$" => n.next_named_sibling(),
+                _ => Some(n),
+            })
+        else {
             return;
         };
-        if name.is_missing()
-            || (kind == 8 && (name.kind() != "instance_var" || declared_type(doc, node).is_none()))
-        {
+        let kind = match (kind, id.kind()) {
+            (8, "class_var") => 13,
+            (8, "instance_var") => 8,
+            (8, _) => return,
+            _ => kind,
+        };
+        self.declare(doc, node, id, owner, kind);
+    }
+
+    fn declare(&mut self, doc: &Document, node: Node, id: Node, owner: &str, kind: u8) {
+        if id.is_missing() || id.start_byte() == id.end_byte() {
             return;
-        }
-        let mut id = name;
-        if name.kind() == "generic_type"
-            && let Some(base) = name.named_child(0)
-        {
-            id = base;
         }
         let class = node.child_by_field_name("class");
-        let signature = doc
-            .source(node)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(';');
+        let full = node
+            .parent()
+            .filter(|n| n.kind() == "visibility_modifier")
+            .unwrap_or(node);
+        let private = full
+            .child_by_field_name("visibility")
+            .is_some_and(|n| n.kind() == "private");
         let body = node.child_by_field_name("body");
+        let mut cursor = node.walk();
+        // Stop at the declaration's own terminator, never inside a parameter
+        // default or a return type. Retain multiline signatures and visibility.
+        let end = node
+            .children(&mut cursor)
+            .find(|c| {
+                Some(*c) == body
+                    || matches!(c.kind(), ";" | "end" | "comment" | "rescue" | "ensure")
+            })
+            .map_or(node.end_byte(), |n| n.start_byte());
+        let mut signature = doc.text[full.start_byte()..end].trim_end();
+        // Avoid keeping a whole table or heredoc in the closed-file index.
+        if matches!(node.kind(), "const_assign" | "assign" | "type_declaration")
+            && signature.contains('\n')
+        {
+            signature = &doc.text[full.start_byte()..id.end_byte()];
+        }
         let ty = declared_type(doc, node)
             .map(|name| Summary::Named(name.to_owned()))
             .or_else(|| {
@@ -210,20 +282,33 @@ impl Index {
                     None
                 }
             });
+        // The grammar splits an external variable's '$' from its identifier.
+        let (name, selection) = if node.kind() == "global_var" {
+            let start = node.start_byte();
+            (
+                &doc.text[start..id.end_byte()],
+                doc.edit_range(start, id.end_byte()),
+            )
+        } else {
+            (doc.source(id), doc.range(id))
+        };
         let declaration = Declaration {
-            name: doc.source(id).to_string(),
+            name: name.to_string(),
             owner: match class.map(|n| doc.source(n)) {
                 Some(target) if target != "self" => qualify(owner, target),
                 _ => owner.to_string(),
             },
             kind,
+            private,
+            descendants: 0,
             class_method: class.is_some(),
             signature: signature.to_string(),
             ty,
-            range: doc.range(node),
-            selection: doc.range(id),
+            range: doc.range(full),
+            selection,
         };
         let nested = declaration.is_type().then(|| declaration.qualified());
+        let pos = self.declarations.len();
         self.declarations.push(declaration);
         if kind == 6
             && class.is_none()
@@ -238,6 +323,23 @@ impl Index {
         }
         if let (Some(owner), Some(body)) = (nested, body) {
             self.visit(doc, body, &owner);
+        }
+        self.declarations[pos].descendants = self.declarations.len() - pos - 1;
+        // Missing an 'end' can leave the next method inside this body.
+        // Recover it as a sibling. Crystal methods cannot nest.
+        if kind == 6
+            && doc.tree.root_node().has_error()
+            && let Some(body) = body
+        {
+            let mut cursor = body.walk();
+            for child in body.named_children(&mut cursor) {
+                if matches!(
+                    child.kind(),
+                    "method_def" | "abstract_method_def" | "visibility_modifier"
+                ) {
+                    self.visit(doc, child, owner);
+                }
+            }
         }
     }
 }

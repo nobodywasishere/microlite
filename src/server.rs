@@ -109,13 +109,7 @@ impl Server {
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                return Ok(Value::Array(
-                    f.index
-                        .declarations
-                        .iter()
-                        .map(|decl| decl.symbol())
-                        .collect(),
-                ));
+                return Ok(f.index.symbols());
             }
             "textDocument/hover" | "textDocument/definition" | "textDocument/completion" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
