@@ -165,7 +165,7 @@ pub fn declared_type<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
 
 // A comment on the first member can sit outside its body node. Read the
 // adjacent source lines so the same rule works for first and later members.
-fn documentation(doc: &Document, mut node: Node) -> Option<String> {
+pub(crate) fn documentation(doc: &Document, mut node: Node) -> Option<String> {
     while let Some(annotation) = node.prev_named_sibling().filter(|n| {
         n.kind() == "annotation" && n.end_position().row + 1 >= node.start_position().row
     }) {
