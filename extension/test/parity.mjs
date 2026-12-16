@@ -343,6 +343,33 @@ test("bundled standard library imports and navigation agree across WASM and nati
     assert.deepEqual(method?.selectionRange, locations[0].range, call);
     send("textDocument/didClose", { textDocument: { uri: source.uri } });
   }
+  // The SDK generates these overloads from literal loops. Navigate to the
+  // correct declaration template and show the instantiated signature.
+  const generated = [
+    ['HTTP::Client.get("https://example.org")', "http/client", /def self.get\(url : String \| URI/, /def self\.\{\{method\.id\}\}\(url .* : HTTP::Client::Response$/],
+    ['client.get("/")', "http/client", /def get\(path, headers/, /def \{\{method\.id\}\}\(path, headers .* : HTTP::Client::Response$/],
+    ['client.post("/") { |response| response }', "http/client", /def post\(path, headers/, /def \{\{method\.id\}\}\(path, headers .*body : BodyType = nil\)$/],
+    ['Log.info { "starting" }', "log/main", /def self.info\(\*, exception : Exception\? = nil\)/, /def self\.\{\{method\.id\}\}/],
+    ['logger.warn { "retry" }', "log/log", /def warn\(\*, exception : Exception\? = nil\)/, /def \{\{method\.id\}\}/],
+  ];
+  const generatedText = [
+    'require "http/client"', 'require "log"', "def report(client : HTTP::Client, logger : Log)",
+    ...generated.map(([call]) => call), "end", ""
+  ].join("\n");
+  send("textDocument/didChange", { textDocument: { ...textDocument, version: 3 }, contentChanges: [{ text: generatedText }] });
+  for (const [i, [call, target, signature, template]] of generated.entries()) {
+    const cursor = call.indexOf(".") + 2;
+    const method = call.slice(call.indexOf(".") + 1).split(/[ (]/)[0];
+    assert.ok(at("completion", 3 + i, cursor).some(item => item.label === method), call);
+    assert.match(at("hover", 3 + i, cursor).contents.value, signature, call);
+    const locations = at("definition", 3 + i, cursor);
+    const source = file(target);
+    assert.deepEqual(locations.map(d => d.uri), [source.uri], call);
+    const { start, end } = locations[0].range;
+    const line = source.text.split("\n")[start.line];
+    assert.match(line, template, call);
+    assert.equal(line.slice(start.character, end.character), "{{method.id}}", call);
+  }
   // Exercise the real prelude, inherited block restrictions and optional
   // overloads together, with the arguments captured from a render site.
   const renderer = "file:///reports/src/main.cr";

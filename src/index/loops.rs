@@ -1,13 +1,14 @@
 //! Expand finite declaration templates using literal evidence only. The
 //! regular parser and index still decide what constitutes a declaration.
 use super::{Document, Index, Node, Span};
+use std::collections::BTreeMap;
 
 impl Index {
     pub(super) fn macro_for(&mut self, doc: &Document, node: Node, owner: &str) -> Option<()> {
         let table = node.child_by_field_name("cond")?;
         let body = node.child_by_field_name("body")?;
         if node.has_error()
-            || !matches!(table.kind(), "array" | "tuple")
+            || !matches!(table.kind(), "array" | "tuple" | "hash" | "named_tuple")
             || table.named_child_count() > 128
             || table.byte_range().len() > 4096
             || body.byte_range().len() > 16 * 1024
@@ -28,16 +29,31 @@ impl Index {
             .filter(|n| !n.is_extra())
             .enumerate()
         {
-            let value = Literal::read(doc, item)?;
+            let mut values = match item.kind() {
+                "hash_entry" | "named_expr" => {
+                    let key = item.named_child(0)?;
+                    let key = if item.kind() == "named_expr" && key.kind() == "identifier" {
+                        Literal {
+                            kind: "id",
+                            word: doc.source(key).to_owned(),
+                        }
+                    } else {
+                        Literal::read(doc, key)?
+                    };
+                    vec![key, Literal::read(doc, item.named_child(1)?)?]
+                }
+                _ => vec![Literal::read(doc, item)?],
+            };
             let index = Literal {
                 kind: "integer",
                 word: i.to_string(),
             };
-            let values = [value, index];
+            values.push(index);
             if vars.len() > values.len() {
                 return None;
             }
-            let (text, origins) = expand(doc, body, &vars, &values, &mut budget)?;
+            let bindings = vars.iter().copied().zip(values).collect();
+            let (text, origins) = expand(doc, body, bindings, &mut budget)?;
             let fragment = Document::new(&mut parser, text, 0);
             if fragment.tree.root_node().has_error() || !fragment.recovered_dots.is_empty() {
                 return None;
@@ -96,6 +112,34 @@ impl Literal {
         })
     }
 
+    // Only pure word transformations of an existing binding. In particular,
+    // a call with arguments, a free identifier or an assignment is opaque.
+    fn resolve(expr: &str, bindings: &BTreeMap<&str, Self>) -> Option<Self> {
+        let mut path = expr.split('.');
+        let mut value = bindings.get(path.next()?)?.clone();
+        for (depth, op) in path.enumerate() {
+            if depth >= 4 {
+                return None;
+            }
+            match op {
+                "id" => value.kind = "id",
+                _ if matches!(value.kind, "integer" | "constant") => return None,
+                "upcase" => value.word = value.word.to_uppercase(),
+                "downcase" => value.word = value.word.to_lowercase(),
+                "camelcase" if value.word.is_ascii() && !value.word.starts_with('_') => {
+                    let mut out = String::new();
+                    for part in value.word.split('_').filter(|s| !s.is_empty()) {
+                        out.push_str(&part[..1].to_ascii_uppercase());
+                        out.push_str(&part[1..]);
+                    }
+                    value.word = out;
+                }
+                _ => return None,
+            }
+        }
+        Some(value)
+    }
+
     fn render(&self) -> String {
         match self.kind {
             "string" => format!("\"{}\"", self.word),
@@ -108,34 +152,43 @@ impl Literal {
 // An output byte points either to a literal byte or to the start of its
 // splice. The next byte after a splice maps just past the closing braces.
 // This preserves overloaded headers, prefixes, suffixes and UTF-16 offsets.
-fn expand(
-    doc: &Document,
+fn expand<'a>(
+    doc: &'a Document,
     body: Node,
-    vars: &[&str],
-    values: &[Literal],
+    mut bindings: BTreeMap<&'a str, Literal>,
     budget: &mut usize,
 ) -> Option<(String, Vec<usize>)> {
     let mut text = String::new();
     let mut origins = Vec::new();
     let mut start = body.start_byte();
     for part in body.named_children(&mut body.walk()) {
-        match part.kind() {
+        let (bind, expr) = match part.kind() {
             "macro_content" => continue,
-            "macro_expression" if part.named_child_count() == 1 => {}
-            _ => return None,
-        }
-        let mut expr = doc.source(part.named_child(0)?).split('.');
-        let name = expr.next()?;
-        let mut value = values[vars.iter().position(|v| *v == name)?].clone();
-        for op in expr {
-            match op {
-                "id" => value.kind = "id",
-                "upcase" => value.word = value.word.to_uppercase(),
-                "downcase" => value.word = value.word.to_lowercase(),
-                _ => return None,
+            "macro_expression" if part.named_child_count() == 1 => (None, part.named_child(0)?),
+            "macro_statement" if bindings.len() < 16 => {
+                let statements = part.named_child(0)?;
+                let assign = statements.named_child(0)?;
+                if statements.named_child_count() != 1 || assign.kind() != "assign" {
+                    return None;
+                }
+                let lhs = assign.child_by_field_name("lhs")?;
+                if lhs.kind() != "identifier" {
+                    return None;
+                }
+                let name = doc.source(lhs);
+                (Some(name), assign.child_by_field_name("rhs")?)
             }
-        }
-        let replacement = value.render();
+            _ => return None,
+        };
+        let value = Literal::resolve(doc.source(expr), &bindings)?;
+        let replacement = if let Some(name) = bind {
+            if bindings.insert(name, value).is_some() {
+                return None;
+            }
+            String::new()
+        } else {
+            value.render()
+        };
         *budget = budget.checked_sub(part.start_byte() - start + replacement.len())?;
         text.push_str(&doc.text[start..part.start_byte()]);
         origins.extend(start..part.start_byte());

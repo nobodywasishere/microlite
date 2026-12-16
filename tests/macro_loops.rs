@@ -151,3 +151,52 @@ fn unsupported_inputs_or_templates_never_invent_members_or_imports() {
     );
     assert!(index(&huge).declarations.is_empty());
 }
+
+#[test]
+fn literal_tables_and_local_transforms_keep_each_iterations_types() {
+    let source = r#"module Reports
+  {% for verb, type in {first_page: Front, last_page: Back} %}
+    {% label = verb.id.camelcase %}
+    # Fetches {{label}}.
+    def self.{{verb.id}}(data : {{type}}) : {{type}}
+      data
+    end
+  {% end %}
+  {% for name, type, i in {"high" => UInt32, "low" => UInt16} %}
+    def {{name.id}}_{{i}} : {{type}}; end
+  {% end %}
+end"#;
+    let idx = index(source);
+    let items: Vec<_> = idx
+        .declarations
+        .iter()
+        .skip(1)
+        .map(|d| d.signature.as_str())
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "def self.first_page(data : Front) : Front",
+            "def self.last_page(data : Back) : Back",
+            "def high_0 : UInt32",
+            "def low_1 : UInt16"
+        ]
+    );
+    assert_eq!(
+        idx.declarations[1].documentation.as_deref(),
+        Some("Fetches FirstPage.")
+    );
+    assert_eq!(
+        idx.declarations[2].documentation.as_deref(),
+        Some("Fetches LastPage.")
+    );
+    for statement in [
+        "{% name = run(\"build\") %}",
+        "{% name = verb; other = 5 %}",
+        "{% verb = verb.id %}",
+    ] {
+        let text =
+            format!("{{% for verb in %w(x y) %}}{statement}def {{{{verb.id}}}}; end{{% end %}}");
+        assert!(index(&text).declarations.is_empty());
+    }
+}
