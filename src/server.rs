@@ -1,4 +1,5 @@
 mod expansions;
+mod guards;
 use crate::occurrences::Source;
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
@@ -10,6 +11,13 @@ pub(crate) struct OpenFile {
     pub(crate) doc: Document,
     index: Index,
     tokens: OnceLock<Vec<u32>>,
+    view: OnceLock<Option<guards::View>>,
+}
+
+impl OpenFile {
+    pub(crate) fn view(&self, target: &crate::project::Target) -> Option<&guards::View> {
+        self.view.get_or_init(|| target.view(&self.doc)).as_ref()
+    }
 }
 
 pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
@@ -113,6 +121,11 @@ impl Server {
                     .find(|p| p.root == root)
                     .ok_or(invalid)?;
                 project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
+                for (uri, file) in &mut self.open {
+                    if uri.starts_with(&root) {
+                        file.view.take();
+                    }
+                }
                 self.invalidate_expansions(&root);
                 self.sdk = Default::default();
                 return Ok(Value::Bool(true));
@@ -232,6 +245,7 @@ impl Server {
                     uri.to_owned(),
                     OpenFile {
                         tokens: OnceLock::new(),
+                        view: OnceLock::new(),
                         index: Project::collect(&self.projects, &doc),
                         doc,
                     },
@@ -271,6 +285,7 @@ impl Server {
                     }
                     f.index = next;
                     f.tokens.take();
+                    f.view.take();
                     self.refresh_expansions(uri);
                 }
             }
@@ -344,30 +359,32 @@ impl Server {
             | "textDocument/signatureHelp"
             | "textDocument/inlayHint" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
+                let view = f.view(self.target(uri));
+                let doc = view.map_or(&f.doc, |v| &v.doc);
                 if method == "textDocument/inlayHint" {
-                    let start = f.doc.offset(&params["range"]["start"]).ok_or(invalid)?;
-                    let end = f.doc.offset(&params["range"]["end"]).ok_or(invalid)?;
+                    let start = doc.offset(&params["range"]["start"]).ok_or(invalid)?;
+                    let end = doc.offset(&params["range"]["end"]).ok_or(invalid)?;
                     if start > end {
                         return Err(invalid);
                     }
                     return Ok(
-                        Analysis::new(uri, &f.doc, self.reachable(uri), self.target(uri))
+                        Analysis::new(uri, doc, self.reachable(uri), self.target(uri))
                             .inlay_hints(start, end),
                     );
                 }
-                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
-                if !f.doc.in_code(byte) {
+                let byte = doc.offset(&params["position"]).ok_or(invalid)?;
+                if !doc.in_code(byte) || view.is_some_and(|v| v.hidden(byte)) {
                     return Ok(match method {
                         "textDocument/definition" | "textDocument/completion" => json!([]),
                         _ => Value::Null,
                     });
                 }
                 if method == "textDocument/completion"
-                    && let Some(items) = self.require_completion(uri, &f.doc, byte)
+                    && let Some(items) = self.require_completion(uri, doc, byte)
                 {
                     return Ok(items);
                 }
-                let analysis = Analysis::new(uri, &f.doc, self.reachable(uri), self.target(uri));
+                let analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
                 return Ok(match method {
                     "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),

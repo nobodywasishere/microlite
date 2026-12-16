@@ -249,7 +249,9 @@ impl Server {
             let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
             // Rename also inspects opaque macro bodies and predicates.
             // Open buffers already have a tree and can differ from disk.
-            let candidates = if new_name.is_none() && !self.open.contains_key(uri) {
+            // Raw macro content has no identifier nodes in the disk index.
+            let guarded = self.sources.get(uri).is_some_and(|s| s.guarded);
+            let candidates = if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
                 self.sources[uri].candidates(&symbol.name)
             } else {
                 let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
@@ -265,7 +267,7 @@ impl Server {
             if candidates.is_empty() && !predicate.is_some_and(|new| text.contains(new)) {
                 continue;
             }
-            jobs.push((uri, text, predicate, candidates));
+            jobs.push((uri, text, predicate, candidates, guarded));
         }
 
         // Each worker has a parser and import traversal. All read the same
@@ -281,7 +283,9 @@ impl Server {
             let mut parser = crate::parser();
             let mut graphs = crate::server::SearchGraphs::default();
             let mut hits = Vec::new();
-            for &(uri, text, predicate, ref offsets) in jobs.iter().skip(worker).step_by(threads) {
+            for &(uri, text, predicate, ref offsets, guarded) in
+                jobs.iter().skip(worker).step_by(threads)
+            {
                 let mut candidates = offsets.clone();
                 let context = self.reachable_in(uri, &mut graphs);
                 if !context
@@ -365,10 +369,16 @@ impl Server {
                     Ok(analysis.hint_calls.get().is_none() && !analysis.missing_body.get())
                 };
                 if let Some(file) = self.open.get(uri) {
-                    scan(&file.doc, &mut hits)?;
+                    let view = if new_name.is_none() {
+                        file.view(self.target(uri))
+                    } else {
+                        None
+                    };
+                    scan(view.map_or(&file.doc, |v| &v.doc), &mut hits)?;
                     continue;
                 }
                 if new_name.is_none()
+                    && !guarded
                     && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
                 {
                     let start = hits.len();
@@ -382,7 +392,12 @@ impl Server {
                 } else {
                     Document::new(&mut parser, text.to_owned(), 0)
                 };
-                scan(&full, &mut hits)?;
+                let view = if new_name.is_none() && guarded {
+                    self.target(uri).view(&full)
+                } else {
+                    None
+                };
+                scan(view.as_ref().map_or(&full, |v| &v.doc), &mut hits)?;
             }
             Ok(hits)
         };
@@ -428,7 +443,9 @@ impl Server {
         }
         let analysis = Analysis::new(
             uri,
-            &self.open[uri].doc,
+            self.open[uri]
+                .view(self.target(uri))
+                .map_or(&self.open[uri].doc, |v| &v.doc),
             self.reachable(uri),
             self.target(uri),
         );

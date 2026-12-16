@@ -254,3 +254,105 @@ fn failed_selection_preserves_the_active_program_and_switching_rejects_old_ticke
     select(&mut s, "first.cr");
     assert_eq!(s.reflection_inputs(ROOT).unwrap().0, Some("first.cr"));
 }
+
+#[test]
+fn selected_code_keeps_lexical_bindings_and_reference_positions_across_switches() {
+    let mut s = start(json!({"entrypoints":[
+        {"path":"main.cr","name":"legacy","crystalVersion":"1.22.3"},
+        {"path":"main.cr","name":"next","crystalVersion":"1.23.0-dev","flags":["new_api"]}
+    ]}));
+    file(&mut s, "main", "require \"./view\"\nrequire \"./caller\"");
+    file(
+        &mut s,
+        "caller",
+        r#"{% if flag?(:new_api) %}
+  Api.new.fetch
+{% else %}
+  Api.new.fetch
+{% end %}"#,
+    );
+    let source = r#"class Api
+  def fetch : Bool; true; end
+end
+def read(api : Api)
+  {% if compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0 %}
+    {% if flag?(:new_api) %}
+      api.fetch
+    {% end %}
+  {% else %}
+    "💎"; api.fetch
+  {% end %}
+end"#
+        .replace('\n', "\r\n");
+    open(&mut s, &source);
+    for (name, active, col, inactive, other) in [
+        ("legacy", 9, 14, 6, 3),
+        ("next", 6, 10, 9, 1),
+        ("legacy", 9, 14, 6, 3),
+    ] {
+        select(&mut s, name);
+        let hit = at(&mut s, "definition", active, col + 1);
+        assert_eq!(
+            hit[0]["range"]["start"],
+            json!({"line":1,"character":6}),
+            "{name} {hit}"
+        );
+        assert_eq!(
+            at(&mut s, "hover", active, col + 1)["contents"]["value"],
+            "def fetch : Bool"
+        );
+        assert_eq!(
+            at(
+                &mut s,
+                "definition",
+                inactive,
+                if inactive == 9 { 15 } else { 11 }
+            ),
+            json!([])
+        );
+        let refs = rpc(
+            &mut s,
+            "textDocument/references",
+            json!({"textDocument":{"uri":DOC},"position":{"line":active,"character":col+1},"context":{"includeDeclaration":false}}),
+        );
+        assert_eq!(refs.as_array().unwrap().len(), 2, "{name} {refs}");
+        assert_eq!(
+            refs[0]["range"]["start"],
+            json!({"line":other,"character":10})
+        );
+        assert_eq!(
+            refs[1]["range"]["start"],
+            json!({"line":active,"character":col})
+        );
+    }
+    rpc(
+        &mut s,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":DOC,"version":2},
+        "contentChanges":[{"text":source.replace("1.23.0-dev","1.21.0")}]}),
+    );
+    assert_eq!(at(&mut s, "definition", 9, 15), json!([]));
+}
+
+#[test]
+fn bad_versions_and_dynamic_guards_do_not_choose_a_fallback_arm() {
+    for expr in [
+        r#"compare_versions(Crystal::VERSION, "1.2")"#,
+        r#"compare_versions(config(), "1.0.0")"#,
+    ] {
+        let mut s = start(json!({"entrypoints":[{"path":"view.cr","crystalVersion":"1.22.3"}]}));
+        file(&mut s, "bad", "class Api; end");
+        open(
+            &mut s,
+            &format!(
+                r#"{{% if {expr} < 0 %}}
+  require "./bad"
+{{% else %}}
+  require "./bad"
+{{% end %}}
+Api.new"#
+            ),
+        );
+        assert_eq!(at(&mut s, "definition", 5, 1), json!([]), "{expr}");
+    }
+}
