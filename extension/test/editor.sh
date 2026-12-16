@@ -36,6 +36,19 @@ cat >"$dir/sample/model.cr" <<'CR'
 class Imported
   def selected
   end
+
+  macro expose(*names)
+    {% for name in names %}
+      def self.{{name.id}}_score(value : Int32) : Int32
+        value + 1
+      end
+    {% end %}
+  end
+  expose :book, :journal
+end
+
+def never_called
+  Imported.journal_score(4)
 end
 CR
 cat >"$dir/sample/user.cr" <<'CR'

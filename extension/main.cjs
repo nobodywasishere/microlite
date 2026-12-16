@@ -640,7 +640,8 @@ exports.activate = async context => {
   );
   workspace.textDocuments.forEach(opened);
   if (!library) client.indexing.library(0, 0);
-  Promise.allSettled([syncFiles(context, client, library), library?.index()]).then(results => {
+  client.filesReady = syncFiles(context, client, library);
+  Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
     client.indexing.dispose();
     for (const result of results) {
@@ -652,6 +653,6 @@ exports.activate = async context => {
     context.subscriptions.push(formatter(client.workspaceFolders));
     require("./checks.cjs").register(context, vscode,
       async root => await projectSettings(root, true) || {},
-      () => crystalCommand(client.workspaceFolders, require("node:path")));
+      () => crystalCommand(client.workspaceFolders, require("node:path")), undefined, client);
   }
 };

@@ -22,7 +22,7 @@ async function until(read) {
   }
 }
 
-async function host(t) {
+async function host(t, client) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "UV test 💎 ")));
   const a = path.join(root, "app"), b = path.join(root, "other");
   const context = { subscriptions: [] };
@@ -65,7 +65,7 @@ async function host(t) {
       const pending = Promise.withResolvers();
       h.calls.push({ command, args, cwd, signal, ...pending });
       return pending.promise;
-    });
+    }, client);
   h.next = async file => {
     h.save(file);
     const i = h.calls.length;
@@ -210,4 +210,70 @@ test("missing compilers and templates without a host clear earlier errors", asyn
   await until(() => h.errors.size === 0);
   assert.match(h.log, /compiler on PATH/);
   assert.equal(h.calls.length, 2);
+});
+
+function snapshotClient() {
+  const messages = [];
+  let ticket = 0;
+  return { messages,
+    async request(method, { rootUri }) {
+      assert.equal(method, "uvite/beginExpansions");
+      assert.match(rootUri, /^file:/);
+      return ++ticket;
+    },
+    notify(method, params) { messages.push({ method, ...params }); }
+  };
+}
+
+test("a trusted compiler check imports only its own valid macro records even if type checking fails", async t => {
+  const client = snapshotClient();
+  const h = await host(t, client);
+  const app = await h.write(h.a, "src/main.cr", "make_methods :hello\n");
+  const other = await h.write(h.b, "other.cr", "");
+  h.settings[h.a] = { flags: ["unix", "custom"] };
+  const check = await h.next(app);
+  assert.deepEqual(check.args.slice(-4), ["-D", "custom", "--stdin-filename", app]);
+  assert.ok(check.command.input.startsWith("make_methods :hello\n\n"));
+  const marker = check.command.input.match(/marker = "(UVITE_[a-f0-9-]+)"/)[1];
+  const record = [app, 1, 1, "", "def hello; 42; end"];
+  const encode = row => marker + JSON.stringify(row);
+  const stdout = ["noise", encode([other, ...record.slice(1)]), "wrong" + encode(record),
+    marker + "INVALID", encode([app, -1, 4, "", "x"]), encode(record)].join("\r\n");
+  check.resolve({ ...failure(frame(app, "real error")), stdout });
+  await until(() => h.errors.has(app));
+  assert.deepEqual(client.messages, [{ method: "uvite/expansions", rootUri: uri(h.a).toString(),
+    ticket: 1, records: [[uri(app).toString(), ...record.slice(1)]] }]);
+  assert.equal(h.errors.get(app)[0].message, "real error");
+  assert.equal(h.calls.length, 1);
+  h.enabled = false;
+  h.configure();
+  assert.equal(client.messages.at(-1).method, "uvite/beginExpansions");
+});
+
+test("a syntax error inside the appended hook falls back to the unmodified entrypoint", async t => {
+  const client = snapshotClient();
+  const h = await host(t, client);
+  const entry = await h.write(h.a, "main.cr", "def broken\n");
+  const check = await h.next(entry);
+  check.resolve(failure({ ...frame(entry, "inside hook"), line: 8 }));
+  await until(() => h.calls.length === 2);
+  assert.equal(h.calls[1].args.at(-1), entry);
+  assert.ok(!h.calls[1].args.includes("--stdin-filename"));
+  assert.equal(h.calls[1].command.input, undefined);
+  h.calls[1].resolve(failure(frame(entry, "missing end")));
+  await until(() => h.errors.has(entry));
+  assert.equal(h.errors.get(entry)[0].message, "missing end");
+  assert.deepEqual(client.messages, []);
+});
+
+test("a late compiler cannot publish declarations for a superseded save", async t => {
+  const client = snapshotClient();
+  const h = await host(t, client);
+  const entry = await h.write(h.a, "main.cr", "1");
+  const old = await h.next(entry);
+  const current = await h.next(entry);
+  old.resolve(success);
+  current.resolve(success);
+  await until(() => client.messages.length);
+  assert.deepEqual(client.messages.map(m => m.ticket), [2]);
 });

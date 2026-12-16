@@ -3,6 +3,7 @@
 const path = require("node:path");
 const { readFile, stat } = require("node:fs/promises");
 const { runBuild } = require("./build-process.cjs");
+const { reflection, declarations } = require("./expansions.cjs");
 
 // These names can describe the target to Uvite's static analysis. Passing
 // them as -D would force foreign platform branches on a different machine.
@@ -108,7 +109,7 @@ async function failure(vscode, root, entry, result) {
   return report;
 }
 
-function register(context, vscode, settingsFor, compiler, build = runBuild) {
+function register(context, vscode, settingsFor, compiler, build = runBuild, client) {
   const { workspace, languages, Uri } = vscode;
   const projects = new Map();
   const log = vscode.window.createOutputChannel("Uvite Build");
@@ -149,7 +150,38 @@ function register(context, vscode, settingsFor, compiler, build = runBuild) {
         }
       }
       if (signal.aborted || !enabled(root)) return;
-      const result = await build(command, args, cwd, signal);
+      let result;
+      if (client && workspace.workspaceFolders?.some(f => f.uri.toString() === root.toString())) {
+        // Wait for the disk index before taking a ticket. A later file event
+        // invalidates this build even when it came from outside the editor.
+        const rootUri = root.toString();
+        try {
+          await client.filesReady;
+          if (signal.aborted || !enabled(root)) return;
+          const ticket = await client.request("uvite/beginExpansions", { rootUri });
+          const probe = await reflection(entry, cwd);
+          if (signal.aborted || !enabled(root)) return;
+          const instrumented = [...args.slice(0, -1), "--stdin-filename", entry];
+          result = await build({ ...command, input: probe.input }, instrumented, cwd, signal);
+          if (signal.aborted || !enabled(root) || !result) return;
+          const frames = trace(result);
+          if (result.code !== 0 && (!frames.length || frames.some(frame =>
+            frame.file && path.resolve(cwd, frame.file) === entry && frame.line > probe.lines))) {
+            // An unsupported compiler or a failure inside the probe must
+            // never surface as an error in the project.
+            result = undefined;
+          } else {
+            const records = declarations(result.stdout, probe.marker, cwd, Uri);
+            client.notify("uvite/expansions", { rootUri, ticket, records });
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          log.appendLine("Macro reflection skipped: " + error.message);
+          result = undefined;
+        }
+      }
+      if (signal.aborted || !enabled(root)) return;
+      result ??= await build(command, args, cwd, signal);
       if (signal.aborted || !result) return;
       if (result.code !== 0) report = await failure(vscode, cwd, entry, result);
     } catch (error) {
@@ -175,6 +207,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild) {
     let state = projects.get(key);
     if (file === path.join(root.fsPath, ".uvite.json")) {
       if (state) {
+        client?.notify("uvite/beginExpansions", { rootUri: key });
         cancel(state);
         state.diagnostics.clear();
       }
@@ -191,6 +224,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild) {
   }
 
   function remove(key, state) {
+    client?.notify("uvite/beginExpansions", { rootUri: key });
     cancel(state);
     state.diagnostics.dispose();
     projects.delete(key);

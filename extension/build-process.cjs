@@ -37,7 +37,7 @@ function runBuild(command, args, cwd, signal, timeout = 300000) {
     const child = spawn(command.file, args, {
       cwd, env: { ...command.options.env, PWD: cwd },
       detached: !windows, windowsHide: true, shell: false,
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: [command.input == null ? "ignore" : "pipe", "pipe", "pipe"]
     });
     const stdout = [], stderr = [];
     let bytes = 0, finished = false;
@@ -73,6 +73,13 @@ function runBuild(command, args, cwd, signal, timeout = 300000) {
     collect(child.stdout, stdout);
     collect(child.stderr, stderr);
     child.on("error", stop);
+    if (child.stdin) {
+      child.stdin.on("error", error => {
+        // A compiler rejecting its arguments can exit before reading stdin.
+        if (error.code !== "EPIPE") stop(error);
+      });
+      child.stdin.end(command.input);
+    }
     child.once("exit", (_, reason) => {
       if (reason) stop(new Error("Crystal build terminated by " + reason));
     });

@@ -290,6 +290,18 @@ exports.run = async function () {
   const boot = vscode.Uri.joinPath(root, "boot.cr");
   await waitFor(() => !errors(saved).length && !errors(boot).length, "Compiler errors survived a fix");
 
+  // A user-defined macro with a computed name, in a required file and
+  // called only from a method the compiler never instantiates.
+  const model = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, "model.cr"));
+  const call = model.positionAt(model.getText().indexOf("journal_score") + 3);
+  const generated = await waitFor(async () => {
+    const items = await run("vscode.executeDefinitionProvider", model.uri, call);
+    return items.find(item => item.uri.toString() === model.uri.toString() && model.getText(item.range) === "expose");
+  }, "Missing compiler-generated method");
+  assert.match(model.lineAt(generated.range.start.line).text, /expose :book, :journal/);
+  const [generatedHover] = await run("vscode.executeHoverProvider", model.uri, call);
+  assert.match(generatedHover.contents[0].value, /journal_score\(value : Int32\) : Int32/);
+
   // A save inside an ECR file checks its host and maps macro output back into the tag.
   const ecr = vscode.Uri.joinPath(root, "saved.ecr");
   const rendered = await vscode.workspace.openTextDocument(ecr);
