@@ -731,7 +731,7 @@ impl<'a> Analysis<'a> {
         Value::Array(
             self.narrow_overloads(node, self.targets(node, byte))
                 .into_iter()
-                .map(|(uri, d)| json!({"uri":uri,"range":d.selection}))
+                .map(|(uri, d)| json!({"uri":uri,"range":d.selection.json()}))
                 .collect(),
         )
     }

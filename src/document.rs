@@ -2,6 +2,27 @@ use crate::ecr::Template;
 use serde_json::{Value, json};
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
+// Two spans per declaration add up across an entire SDK. Store just the
+// UTF-16 coordinates and allocate JSON objects only for requested results.
+pub struct Span {
+    start: Position,
+    end: Position,
+}
+
+struct Position {
+    line: usize,
+    character: usize,
+}
+
+impl Span {
+    pub fn json(&self) -> Value {
+        json!({
+            "start":{"line":self.start.line, "character":self.start.character},
+            "end":{"line":self.end.line, "character":self.end.character}
+        })
+    }
+}
+
 /// Only open buffers retain their text and parse tree.
 pub struct Document {
     pub text: String,
@@ -190,17 +211,29 @@ impl Document {
     }
 
     pub fn range(&self, node: Node) -> Value {
+        self.span(node).json()
+    }
+
+    pub(crate) fn span(&self, node: Node) -> Span {
         if self.template.is_some() {
             // Template separators add newlines only in the parser input.
-            return self.edit_range(node.start_byte(), node.end_byte());
+            return self.byte_span(node.start_byte(), node.end_byte());
         }
-        json!({"start":position(&self.text, node.start_byte(), node.start_position()),
-               "end":position(&self.text, node.end_byte(), node.end_position())})
+        Span {
+            start: position(&self.text, node.start_byte(), node.start_position()),
+            end: position(&self.text, node.end_byte(), node.end_position()),
+        }
     }
 
     pub fn edit_range(&self, start: usize, end: usize) -> Value {
-        json!({"start":position(&self.text,start,point(&self.text,start)),
-               "end":position(&self.text,end,point(&self.text,end))})
+        self.byte_span(start, end).json()
+    }
+
+    pub(crate) fn byte_span(&self, start: usize, end: usize) -> Span {
+        Span {
+            start: position(&self.text, start, point(&self.text, start)),
+            end: position(&self.text, end, point(&self.text, end)),
+        }
     }
 
     pub fn offset(&self, position: &Value) -> Option<usize> {
@@ -231,8 +264,11 @@ fn point(text: &str, byte: usize) -> Point {
     )
 }
 
-fn position(text: &str, byte: usize, point: Point) -> Value {
-    json!({"line": point.row, "character": text[byte-point.column..byte].encode_utf16().count()})
+fn position(text: &str, byte: usize, point: Point) -> Position {
+    Position {
+        line: point.row,
+        character: text[byte - point.column..byte].encode_utf16().count(),
+    }
 }
 
 #[cfg(test)]

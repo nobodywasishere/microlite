@@ -1,4 +1,4 @@
-use crate::document::Document;
+use crate::document::{Document, Span};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -57,8 +57,8 @@ pub struct Declaration {
     pub superclass: Option<String>,
     pub includes: Vec<String>,
     pub ty: Option<Summary>,
-    pub range: Value,
-    pub selection: Value,
+    pub range: Span,
+    pub selection: Span,
 }
 
 impl Declaration {
@@ -77,7 +77,7 @@ impl Declaration {
             other => other,
         };
         json!({"name":self.name,"kind":kind,"detail":self.signature,
-            "range":self.range,"selectionRange":self.selection})
+            "range":self.range.json(),"selectionRange":self.selection.json()})
     }
 }
 
@@ -519,10 +519,10 @@ impl Index {
             let start = node.start_byte();
             (
                 &doc.text[start..id.end_byte()],
-                doc.edit_range(start, id.end_byte()),
+                doc.byte_span(start, id.end_byte()),
             )
         } else {
-            (doc.source(id), doc.range(id))
+            (doc.source(id), doc.span(id))
         };
         let base_name = |ty: Node| doc.source(ty).split('(').next().unwrap().to_owned();
         let mut includes = Vec::new();
@@ -578,7 +578,7 @@ impl Index {
                 vec![]
             },
             ty,
-            range: doc.range(full),
+            range: doc.span(full),
             selection,
         };
         let nested = declaration.is_type().then(|| declaration.qualified());
@@ -648,5 +648,5 @@ fn index_uses_owners_and_real_source_spans() {
     let name = &index.declarations[2];
     assert_eq!(name.owner, "App::User");
     assert_eq!(name.ty, Some(Summary::Named("String".into())));
-    assert_eq!(name.selection["start"]["character"], 5);
+    assert_eq!(name.selection.json()["start"]["character"], 5);
 }
