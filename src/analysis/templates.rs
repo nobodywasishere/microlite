@@ -35,6 +35,7 @@ impl<'a> Analysis<'a> {
             hosts.retain(|(_, s)| s.path.len() == best);
         }
         Self {
+            missing_body: Default::default(),
             visible: None,
             aliases: Default::default(),
             hint_calls: Default::default(),

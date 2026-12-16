@@ -29,6 +29,7 @@ pub struct Analysis<'a> {
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     hint_depth: std::cell::Cell<u8>,
     hint_types: std::cell::RefCell<BTreeMap<usize, Option<Receiver>>>,
+    missing_body: std::cell::Cell<bool>,
     visible: Option<owners::Visible<'a>>,
     pub doc: &'a Document,
     pub uri: &'a str,

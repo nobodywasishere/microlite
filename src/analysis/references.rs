@@ -182,47 +182,61 @@ impl Server {
             {
                 continue;
             }
-            let parsed;
-            let doc = if let Some(file) = self.open.get(uri) {
-                &file.doc
-            } else {
-                parsed = if uri.ends_with(".ecr") {
-                    Document::new_ecr(&mut parser, text.to_owned(), 0)
-                } else {
-                    Document::new(&mut parser, text.to_owned(), 0)
-                };
-                &parsed
-            };
-            let mut analysis = Analysis::new(uri, doc, context);
-            if !symbol.local && analysis.files.len() > 32 {
-                analysis.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
-            }
-            if let Some(new) = predicate {
-                analysis.check_predicates(&symbol.name, new)?;
-            }
-            for byte in candidates {
-                let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
-                    if new_name.is_some()
-                        && !symbol.local
-                        && analysis
-                            .token(byte)
-                            .is_some_and(|n| n.kind() == "macro_content")
-                    {
-                        return Err("A macro body may refer to this name");
+            let scan = |doc: &Document, hits: &mut Vec<Value>| -> rename::Checked<bool> {
+                let mut analysis = Analysis::new(uri, doc, context.clone());
+                if !symbol.local && analysis.files.len() > 32 {
+                    analysis
+                        .use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
+                }
+                if let Some(new) = predicate {
+                    analysis.check_predicates(&symbol.name, new)?;
+                }
+                for &byte in &candidates {
+                    let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
+                        if new_name.is_some()
+                            && !symbol.local
+                            && analysis
+                                .token(byte)
+                                .is_some_and(|n| n.kind() == "macro_content")
+                        {
+                            return Err("A macro body may refer to this name");
+                        }
+                        continue;
+                    };
+                    if let Some(new) = new_name {
+                        analysis.check_use(symbol, &found, byte, new)?;
                     }
-                    continue;
-                };
-                if let Some(new) = new_name {
-                    analysis.check_use(symbol, &found, byte, new)?;
+                    if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
+                        continue;
+                    }
+                    let hit = json!({"uri":uri, "range":found.range});
+                    if !symbol.targets.contains(&hit) {
+                        hits.push(hit);
+                    }
                 }
-                if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
-                    continue;
-                }
-                let hit = json!({"uri":uri, "range":found.range});
-                if !symbol.targets.contains(&hit) {
-                    hits.push(hit);
-                }
+                // Untyped parameter inference reads calls throughout the
+                // file. A local result may also need a skipped definition.
+                Ok(analysis.hint_calls.get().is_none() && !analysis.missing_body.get())
+            };
+            if let Some(file) = self.open.get(uri) {
+                scan(&file.doc, &mut hits)?;
+                continue;
             }
+            if new_name.is_none()
+                && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+            {
+                let start = hits.len();
+                if scan(&doc, &mut hits)? {
+                    continue;
+                }
+                hits.truncate(start);
+            }
+            let full = if uri.ends_with(".ecr") {
+                Document::new_ecr(&mut parser, text.to_owned(), 0)
+            } else {
+                Document::new(&mut parser, text.to_owned(), 0)
+            };
+            scan(&full, &mut hits)?;
         }
         if include_declaration {
             for target in &symbol.targets {

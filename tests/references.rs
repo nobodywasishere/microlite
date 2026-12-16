@@ -562,9 +562,42 @@ fn large_program_search_uses_visible_owners_in_require_order_and_live_overlays()
     disk(&mut server, ENTRY, &requires);
     open(&mut server, MODEL, TYPES);
     let usage = location(ENTRY, 42, 12, 17);
-    assert_eq!(refs(&mut server, MODEL, 6, 7, false), [usage.clone()]);
+    assert_eq!(
+        refs(&mut server, MODEL, 6, 7, false),
+        std::slice::from_ref(&usage)
+    );
     assert!(refs(&mut server, MODEL, 1, 7, false).is_empty());
     open(&mut server, alias, "alias Article = Post\n");
     assert_eq!(refs(&mut server, MODEL, 1, 7, false), [usage]);
     assert!(refs(&mut server, MODEL, 6, 7, false).is_empty());
+}
+
+#[test]
+fn closed_uses_can_depend_on_other_methods_and_keep_original_utf16_columns() {
+    for usage in [
+        "def visit(item)\n  item.title\nend\ndef invoke\n  visit(Post.new)\nend",
+        "def build\n  pass(Post.new)\nend\ndef pass(arg)\n  arg\nend\ndef visit\n  build.title\nend",
+        "class View\n  private def other; \"💎\"; end; def use(item : Post); item.title; end\nend",
+        "def unused\n  2\nend\nclass View\n  def use(item : Post)\n    item.title\n  end\nend\n",
+        "def unused\n  2\nend\ndef use(item : Post)\n  item.title\n  broken(\nend\n",
+    ] {
+        // Large unrelated methods make this file eligible for range parsing.
+        let others = (0..30)
+            .map(|i| format!("def other{i}; {i}; end\n"))
+            .collect::<String>();
+        let text = format!("require \"./model\"\n{others}{usage}").replace('\n', "\r\n");
+        let run = |closed: bool| {
+            let mut server = Server::default();
+            open(&mut server, MODEL, TYPES);
+            if closed {
+                disk(&mut server, ENTRY, &text);
+            } else {
+                open(&mut server, ENTRY, &text);
+            }
+            refs(&mut server, MODEL, 1, 7, false)
+        };
+        let expected = run(false);
+        assert_eq!(expected.len(), 1, "{usage}");
+        assert_eq!(run(true), expected, "{usage}");
+    }
 }

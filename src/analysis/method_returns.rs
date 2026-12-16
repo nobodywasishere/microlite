@@ -5,16 +5,21 @@ use tree_sitter::Node;
 impl<'a> Analysis<'a> {
     pub(super) fn local_return_hint(&self, method: &super::Declaration) -> Option<Receiver> {
         let start = self.doc.offset(&method.selection.json()["start"])?;
-        let name = self
+        let def = self
             .doc
             .tree
             .root_node()
-            .named_descendant_for_byte_range(start, start)?;
-        let def = name.parent()?;
-        if def.kind() != "method_def"
-            || def.child_by_field_name("name")? != name
-            || def.child_by_field_name("type").is_some()
-        {
+            .named_descendant_for_byte_range(start, start)
+            .and_then(|name| {
+                name.parent().filter(|def| {
+                    def.kind() == "method_def" && def.child_by_field_name("name") == Some(name)
+                })
+            });
+        let Some(def) = def else {
+            self.missing_body.set(true);
+            return None;
+        };
+        if def.child_by_field_name("type").is_some() {
             return None;
         }
         self.hint_type(def)
