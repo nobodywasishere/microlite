@@ -69,6 +69,7 @@ pub struct Declaration {
     pub signature: String,
     pub documentation: Option<String>,
     pub yields: bool,
+    pub(crate) block_inputs: BlockInputs,
     pub(crate) macro_scope: Option<Box<macros::MacroScope>>,
     pub parameters: Vec<Parameter>,
     pub superclass: Option<String>,
@@ -247,23 +248,77 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
     })
 }
 
-// A method can take a block through yield without an explicit & parameter.
-fn yields(doc: &Document, body: Node) -> bool {
+// A declared restriction wins. For untyped blocks keep bounded argument
+// summaries for each yield, evaluated later against the actual receiver.
+pub(crate) enum BlockInputs {
+    Unknown,
+    Unused,
+    Sites(Box<[Box<[Summary]>]>),
+}
+
+fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bool, BlockInputs) {
+    let block = params.iter().find(|p| p.kind == ParameterKind::Block);
     if !doc.source(body).contains("yield") {
-        return false;
+        // A method that accepts a block without ever invoking it contributes
+        // no values to a union receiver's block inputs (e.g. Nil#try).
+        if let Some(param) = block
+            && param.ty.is_none()
+            && !param.name.is_empty()
+            && !doc.source(body).contains(&param.name)
+            && !body.has_error()
+            && method.child_by_field_name("rescue").is_none()
+            && method.child_by_field_name("ensure").is_none()
+        {
+            return (false, BlockInputs::Unused);
+        }
+        return (false, BlockInputs::Unknown);
     }
+    let mut sites = Vec::new();
     let mut cursor = body.walk();
     loop {
         let node = cursor.node();
-        if node.kind() == "yield" {
-            return true;
+        if node.is_named() && node.kind() == "yield" {
+            if block.is_some_and(|p| p.ty.is_some()) || sites.len() >= 8 {
+                return (true, BlockInputs::Unknown);
+            }
+            let Some(args) = node
+                .named_children(&mut node.walk())
+                .find(|n| n.kind() == "argument_list")
+            else {
+                return (true, BlockInputs::Unknown);
+            };
+            if args.named_child_count() > 8 {
+                return (true, BlockInputs::Unknown);
+            }
+            let mut values = Vec::new();
+            for arg in args
+                .named_children(&mut args.walk())
+                .filter(|n| !n.is_extra())
+            {
+                if arg.kind() == "splat" {
+                    return (true, BlockInputs::Unknown);
+                }
+                let summary = summarize_expr(doc, method, arg)
+                    .or_else(|| {
+                        (arg.kind() == "instance_var")
+                            .then(|| returns::collect(doc, method, arg))
+                            .flatten()
+                    })
+                    .unwrap_or(Summary::Unknown);
+                values.push(summary);
+            }
+            sites.push(values.into_boxed_slice());
         }
         if !matches!(node.kind(), "method_def" | "macro_def") && cursor.goto_first_child() {
             continue;
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return false;
+                return if sites.is_empty() {
+                    (false, BlockInputs::Unknown)
+                } else {
+                    (true, BlockInputs::Sites(sites.into_boxed_slice()))
+                };
             }
         }
     }
@@ -436,6 +491,9 @@ fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
             let mut cursor = params.walk();
             let mut index = None;
             for (i, param) in params.named_children(&mut cursor).enumerate() {
+                if param.kind() == "block_param" {
+                    continue;
+                }
                 if param.kind() != "param" {
                     return None;
                 }
@@ -857,6 +915,18 @@ impl Index {
         } else {
             None
         };
+        let parameters = if matches!(kind, 6 | 12) {
+            parameters(doc, node)
+        } else {
+            vec![]
+        };
+        let (yields, block_inputs) = match (kind, body) {
+            (6, Some(body)) => yields(doc, node, body, &parameters),
+            _ => (
+                scope.as_ref().is_some_and(|s| s.yields),
+                BlockInputs::Unknown,
+            ),
+        };
         let declaration = Declaration {
             superclass: node.child_by_field_name("superclass").map(type_name),
             includes,
@@ -881,14 +951,10 @@ impl Index {
             class_method: class.is_some() || (is_macro && !owner.is_empty()),
             signature: signature.to_string(),
             documentation: docs,
-            yields: scope.as_ref().is_some_and(|s| s.yields)
-                || (kind == 6 && body.is_some_and(|b| yields(doc, b))),
+            yields,
+            block_inputs,
             macro_scope: is_macro.then(|| Box::new(scope.unwrap_or_default())),
-            parameters: if matches!(kind, 6 | 12) {
-                parameters(doc, node)
-            } else {
-                vec![]
-            },
+            parameters,
             ty,
             range: doc.span(full),
             selection,

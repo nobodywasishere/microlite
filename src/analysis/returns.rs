@@ -44,7 +44,7 @@ impl<'a> Analysis<'a> {
         self.summary_result(target, method, summary, Some(call), &mut budget)
     }
 
-    fn summary_result(
+    pub(super) fn summary_result(
         &self,
         target: &Receiver,
         method: &Declaration,

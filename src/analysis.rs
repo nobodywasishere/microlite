@@ -675,6 +675,13 @@ impl<'a> Analysis<'a> {
         external: bool,
         depth: u8,
     ) -> Option<Receiver> {
+        // Crystal exposes the dynamic class of an instance as a metaclass.
+        if !target.class && name == "class" && !target.name.is_empty() {
+            return Some(Receiver {
+                name: target.name.clone(),
+                class: true,
+            });
+        }
         // Primitive arithmetic is more specific than e.g. a Number
         // overload accepting a BigFloat, even if only the latter is indexed.
         if !target.class

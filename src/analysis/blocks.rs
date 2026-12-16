@@ -92,6 +92,7 @@ impl<'a> Analysis<'a> {
             let methods = self.narrow_overloads(call, self.lookup(recv, &name, external), depth);
             self.block_input_for(call, recv, methods, count, pos, depth)
         })
+        .filter(|ty| ty.name != "NoReturn")
         .map(|ty| ty.name)
     }
 
@@ -169,6 +170,10 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
                 builder
+            } else if let Some(ty) =
+                self.inferred_block_input(method, call, recv, pos, count, depth)
+            {
+                ty
             } else {
                 return None;
             };
@@ -181,6 +186,43 @@ impl<'a> Analysis<'a> {
             name: result?,
             class: false,
         })
+    }
+
+    fn inferred_block_input(
+        &self,
+        method: &Declaration,
+        call: Node<'a>,
+        recv: &Receiver,
+        pos: usize,
+        count: usize,
+        depth: u8,
+    ) -> Option<String> {
+        use crate::index::BlockInputs;
+        let sites = match &method.block_inputs {
+            BlockInputs::Unknown => return None,
+            BlockInputs::Unused => return Some("NoReturn".into()),
+            BlockInputs::Sites(sites) => sites,
+        };
+        let mut result = unions::Results::default();
+        let mut budget = 23u8.checked_sub(depth)?;
+        for site in sites {
+            let unpack = count > 1 && site.len() == 1;
+            let summary = site.get(if unpack { 0 } else { pos })?;
+            let value = self.summary_result(
+                recv,
+                method,
+                summary,
+                Some((call, &Default::default())),
+                &mut budget,
+            );
+            if unpack {
+                let field = value.and_then(|ty| tuple_field(&ty.name, pos, count));
+                result.add(field.as_deref().unwrap_or("?"), false)?;
+            } else {
+                result.add_type(value)?;
+            }
+        }
+        result.name()
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {

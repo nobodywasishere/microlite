@@ -211,3 +211,61 @@ fn shorthand_navigation_starts_at_the_first_yield_and_follows_chained_readers() 
         assert_eq!(query("definition", &format!("{prefix}{expr}")), json!([]));
     }
 }
+
+#[test]
+fn untyped_yields_follow_receivers_literals_fields_and_named_call_arguments() {
+    let defs = "class Person\n getter count : Int32\n def pass(&); yield self; end\n def data(label, &); yield label, @count; end\nend\n";
+    hover(
+        &format!("{defs}Person.new.pass {{ |p| p.gr¦eet }}"),
+        "def greet : String",
+    );
+    hover(
+        &format!("{defs}Person.new.pass(&.gr¦eet)"),
+        "def greet : String",
+    );
+    hover(
+        &format!("{defs}Person.new.data(label: \"hey\") {{ |v, n| ¦v }}"),
+        "v : String",
+    );
+    hover(
+        &format!("{defs}Person.new.data(:hi) {{ |v, n| ¦n }}"),
+        "n : Int32",
+    );
+    hover(
+        "def twice; yield 1; yield \"two\"; end\ntwice { |value| va¦lue }",
+        "value : Int32 | String",
+    );
+    hover(
+        "def twice; yield 1; yield unknown; end\ntwice { |value| va¦lue }",
+        "value : Int32 | ?",
+    );
+}
+
+#[test]
+fn a_non_yielding_overload_does_not_add_an_unknown_block_input() {
+    let defs = "class Person\n def pass(&); yield self; end\nend\nstruct Nil\n def pass(&block); self; end\nend\ndef read(p : Person?)\n";
+    hover(
+        &format!("{defs}p.pass {{ |item| ite¦m }}\nend"),
+        "item : Person",
+    );
+    hover(
+        &format!("{defs}p.pass(&.gr¦eet)\nend"),
+        "def greet : String",
+    );
+    let unknown = defs.replace(
+        "def pass(&block); self",
+        "def pass(&block); block.call(missing)",
+    );
+    hover(
+        &format!("{unknown}p.pass {{ |item| ite¦m }}\nend"),
+        "item : Person | ?",
+    );
+}
+
+#[test]
+fn class_receiver_and_inferred_yield_forward_into_an_untyped_class_method() {
+    hover(
+        "class Person\n def pass(&); yield self; end\n def show\n pass { |obj| self.class.format(obj) }\n end\n def self.format(row)\n ro¦w\n end\nend",
+        "row : Person",
+    );
+}
