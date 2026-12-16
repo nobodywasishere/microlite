@@ -310,13 +310,30 @@ exports.run = async function () {
   const constant = model.positionAt(model.getText().indexOf("JOURNAL_LABEL") + 2);
   const [label] = await run("vscode.executeDefinitionProvider", model.uri, constant);
   assert.equal(model.getText(label.range), "expose");
-  const methodStart = model.positionAt(model.getText().indexOf("journal_score(4)"));
+  const originalModel = model.getText();
+  const methodStart = model.positionAt(originalModel.indexOf("journal_score(4)"));
   const methodInput = new vscode.Range(methodStart, model.lineAt(methodStart.line).range.end);
   const methodTail = model.getText(methodInput);
   await edit(model.uri, methodInput, "");
-  const methodSuggestions = await run("vscode.executeCompletionItemProvider", model.uri, methodStart);
-  assert.ok(methodSuggestions.items.some(item => item.label === "journal_score"));
+  const expectGenerated = (present, absent) => waitFor(async () => {
+    const list = await run("vscode.executeCompletionItemProvider", model.uri, methodStart);
+    const names = list.items.map(item => item.label);
+    return names.includes(present) && !names.includes(absent);
+  }, `Expected Imported. to offer ${present} without ${absent}`);
+  await expectGenerated("journal_score", "journal_rating");
+
+  // The saved compiler snapshot still says _score. Only the live template
+  // changes, leaving the invocation and the completion cursor untouched.
+  const suffix = originalModel.indexOf("_score(value");
+  assert.ok(suffix >= 0);
+  const suffixRange = text => new vscode.Range(model.positionAt(suffix), model.positionAt(suffix + text.length));
+  await edit(model.uri, suffixRange("_score"), "_rating");
+  assert.ok(model.isDirty);
+  await expectGenerated("journal_rating", "journal_score");
+  await edit(model.uri, suffixRange("_rating"), "_score");
+  await expectGenerated("journal_score", "journal_rating");
   await edit(model.uri, new vscode.Range(methodStart, methodStart), methodTail);
+  assert.equal(model.getText(), originalModel);
 
   // A save inside an ECR file checks its host and maps macro output back into the tag.
   const ecr = vscode.Uri.joinPath(root, "saved.ecr");
