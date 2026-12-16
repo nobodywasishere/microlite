@@ -7,7 +7,41 @@ use crate::{
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+// Narrow lookups to files that can contribute a declaration. Macros may
+// append members to an earlier file after later files have been registered.
+#[derive(Default)]
+pub(crate) struct Owners(HashMap<String, Vec<usize>>);
+
+impl Owners {
+    pub(super) fn register(&mut self, file: usize, index: &crate::index::Index, from: usize) {
+        for d in index.declarations.iter().skip(from) {
+            if d.is_type() || matches!(d.kind, 14 | 22) {
+                let path = d.qualified();
+                self.add(
+                    path.rsplit_once("::").map_or("", |(parent, _)| parent),
+                    file,
+                );
+                self.add(&path, file);
+            } else if d.callable() || matches!(d.kind, 8 | 13) {
+                self.add(&d.owner, file);
+            }
+        }
+    }
+
+    fn add(&mut self, owner: &str, file: usize) {
+        if let Some(files) = self.0.get_mut(owner) {
+            if files.last() != Some(&file)
+                && let Err(i) = files.binary_search(&file)
+            {
+                files.insert(i, file);
+            }
+        } else {
+            self.0.insert(owner.into(), vec![file]);
+        }
+    }
+}
 
 fn syntax(text: &str) -> Option<Document> {
     (text.len() <= 16384).then(|| Document::new(&mut crate::parser(), text.into(), 0))
@@ -94,8 +128,19 @@ impl Context<'_> {
         uri != self.uri || d.start == 0 || d.start < self.before
     }
 
+    fn files_for(&self, path: &str) -> impl Iterator<Item = (usize, &str, &crate::index::Index)> {
+        let subset = self
+            .owners
+            .map(|map| map.0.get(path).map(Vec::as_slice).unwrap_or_default());
+        (0..subset.map_or(self.files.len(), <[usize]>::len)).map(move |i| {
+            let file = subset.map_or(i, |files| files[i]);
+            let (uri, index) = self.files[file];
+            (file, uri, index)
+        })
+    }
+
     fn definitions<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Declaration> {
-        self.files.iter().flat_map(move |&(uri, index)| {
+        self.files_for(path).flat_map(move |(_, uri, index)| {
             index
                 .constants
                 .get(path)
@@ -314,7 +359,7 @@ impl Context<'_> {
         };
         for scope in scopes {
             let owner = base(&scope);
-            for (f, &(uri, index)) in self.files.iter().enumerate() {
+            for (f, uri, index) in self.files_for(owner) {
                 let ids = if fields {
                     &index.fields
                 } else {
@@ -355,7 +400,7 @@ impl Context<'_> {
     fn constants(&self, owner: &str) -> Option<Value> {
         let mut seen = BTreeSet::new();
         let mut out = vec![];
-        for &(uri, index) in self.files {
+        for (_, uri, index) in self.files_for(owner) {
             for d in &index.declarations {
                 if !(d.is_type() || matches!(d.kind, 14 | 22)) || !self.visible(uri, d) {
                     continue;
@@ -462,7 +507,7 @@ impl Context<'_> {
             ("class_vars", []) => {
                 let mut vars = vec![];
                 let mut seen = BTreeSet::new();
-                for (f, &(uri, idx)) in self.files.iter().enumerate() {
+                for (f, uri, idx) in self.files_for(path) {
                     for (i, d) in idx.declarations.iter().enumerate() {
                         if d.kind == 13
                             && d.owner == path
@@ -743,6 +788,7 @@ mod tests {
     fn context<'a>(files: &'a [(&'a str, &'a Index)]) -> Context<'a> {
         Context {
             files,
+            owners: None,
             owner: "App::Child",
             uri: "app.cr",
             before: usize::MAX,
@@ -762,6 +808,71 @@ mod tests {
                     .into()
             })
             .collect()
+    }
+
+    #[test]
+    fn owner_lookup_preserves_order_and_visibility_after_generated_members() {
+        let doc = syntax("module App\n  generate\nend").unwrap();
+        let mut app = Index::collect(&doc);
+        let other = index("class Other; end");
+        let nested = index("class App::Child::Nested; end");
+        let child = index("class App::Child\n  def later; end\nend");
+        let mut owners = Owners::default();
+        owners.register(0, &app, 0);
+        let mut files = vec![("other.cr", &other); 1024];
+        files.push(("nested.cr", &nested));
+        files.push(("child.cr", &child));
+        for (i, &(_, index)) in files.iter().enumerate() {
+            owners.register(i + 1, index, 0);
+        }
+
+        let from = app.declarations.len();
+        let fragment = Index::fragment(
+            &mut crate::parser(),
+            "def first; end\n@value : Int32\n@@count : Int32\nSCORE = 42".into(),
+            "App::Child",
+        )
+        .unwrap();
+        assert!(app.merge_generated(fragment, doc.byte_span(13, 21), 13, &Default::default()));
+        owners.register(0, &app, from);
+        files.insert(0, ("app.cr", &app));
+        let child = Type("App::Child".into());
+        for before in [13, 14] {
+            let full = Context {
+                before,
+                ..context(&files)
+            };
+            let fast = Context {
+                owners: Some(&owners),
+                ..full
+            };
+            let providers = fast
+                .files_for("App::Child")
+                .map(|(i, _, _)| i)
+                .collect::<Vec<_>>();
+            assert_eq!(providers, [0, 1025, 1026]);
+            assert_eq!(fast.files_for("Missing").count(), 0);
+            for name in ["methods", "instance_vars", "class_vars", "constants"] {
+                assert_eq!(
+                    fast.reflect(&child, name, &[]),
+                    full.reflect(&child, name, &[]),
+                    "{name}"
+                );
+            }
+            assert_eq!(
+                fast.resolve("Nested"),
+                Some(Type("App::Child::Nested".into()))
+            );
+            assert_eq!(fast.resolve("SCORE"), (before > 13).then_some(Int(42)));
+            assert_eq!(
+                names(&fast, &child, "methods"),
+                if before > 13 {
+                    vec!["first", "later"]
+                } else {
+                    vec!["later"]
+                }
+            );
+        }
     }
 
     #[test]
