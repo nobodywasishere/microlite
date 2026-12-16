@@ -240,10 +240,19 @@ fn close_block(doc: &Document, block: Node) -> Problem {
     let closing = if doc.template.is_some() {
         "<% end %>".into()
     } else {
-        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-        let line = text[..keyword.start_byte()].rsplit('\n').next().unwrap();
+        let newline = if text.contains("\r\n") {
+            "\r\n"
+        } else if text.contains('\r') {
+            "\r"
+        } else {
+            "\n"
+        };
+        let line = text[..keyword.start_byte()]
+            .rsplit(['\n', '\r'])
+            .next()
+            .unwrap();
         let indent = &line[..line.len() - line.trim_start().len()];
-        if text.ends_with('\n') {
+        if text.ends_with(['\n', '\r']) {
             format!("{indent}end{newline}")
         } else {
             format!("{newline}{indent}end")
@@ -287,7 +296,10 @@ fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Pr
 
     let limit = doc.code_end(at)?;
     let end = node.end_byte().min(limit);
-    let token = doc.text.get(at..end)?.trim_end();
+    // ERROR nodes sometimes start on the LF within a CRLF pair.
+    let raw = doc.text.get(at..end)?;
+    let at = end - raw.trim_start().len();
+    let token = raw.trim();
     if token.is_empty() {
         return None;
     }
@@ -305,7 +317,12 @@ fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Pr
             };
             let from = open.start_byte();
             let stop = doc.code_end(from)?.min(node.end_byte());
-            let line = doc.text.get(from..stop)?.split('\n').next()?.trim_end();
+            let line = doc
+                .text
+                .get(from..stop)?
+                .split(['\n', '\r'])
+                .next()?
+                .trim_end();
             if matches!(line, "[]" | "{}") {
                 let hint = if line == "[]" {
                     "[] of ElementType"

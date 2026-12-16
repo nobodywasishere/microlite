@@ -47,7 +47,7 @@ struct Collector<'a> {
     index: &'a Index,
     scopes: Vec<Scope<'a>>,
     calls: BTreeMap<&'a str, Kind>,
-    lines: Vec<usize>,
+    lines: &'a [usize],
     previous: (usize, usize),
     data: Vec<u32>,
 }
@@ -96,15 +96,11 @@ pub(crate) fn tokens(doc: &Document, index: &Index) -> Vec<u32> {
             _ => {}
         }
     }
-    // Tree-sitter line numbers can differ from the original in ECR.
-    let lines = std::iter::once(0)
-        .chain(doc.text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
     let mut c = Collector {
         doc,
         index,
         calls,
-        lines,
+        lines: doc.line_starts(),
         scopes: vec![Scope::default()],
         previous: (0, 0),
         data: Vec::new(),

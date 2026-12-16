@@ -1,5 +1,6 @@
 use crate::ecr::Template;
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 // Two spans per declaration add up across an entire SDK. Store just the
@@ -27,6 +28,7 @@ impl Span {
 pub struct Document {
     pub text: String,
     pub tree: Tree,
+    lines: OnceCell<Vec<usize>>,
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
     pub(crate) recovered_dots: Vec<usize>,
@@ -35,17 +37,22 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(parser: &mut Parser, text: String, version: i64) -> Self {
+    pub fn new(parser: &mut Parser, mut text: String, version: i64) -> Self {
+        let source = normalize_cr(&mut text);
         let tree = parser.parse(&text, None).expect("parser configured");
         let mut doc = Self {
             text,
             tree,
+            lines: OnceCell::new(),
             original: None,
             recovered_dots: Vec::new(),
             template: None,
             version,
         };
         doc.recover(parser);
+        if let Some(source) = source {
+            doc.text = source;
+        }
         doc
     }
 
@@ -85,6 +92,7 @@ impl Document {
             return;
         }
 
+        self.lines.take();
         if let Some(template) = &self.template {
             // A delimiter edit can change the meaning of the rest of the file.
             // Diff the two Crystal projections and retain only the original text.
@@ -101,7 +109,10 @@ impl Document {
         }
     }
 
-    fn replace(&mut self, parser: &mut Parser, text: String) {
+    fn replace(&mut self, parser: &mut Parser, mut text: String) {
+        normalize_cr(&mut self.text);
+        let source = normalize_cr(&mut text);
+
         // Full LSP synchronization, one minimal UTF-8 edit for tree-sitter.
         let old = &self.text;
         let mut start = old
@@ -137,6 +148,9 @@ impl Document {
             .expect("parser configured");
         self.text = text;
         self.recover(parser);
+        if let Some(source) = source {
+            self.text = source;
+        }
     }
 
     // A trailing dot can consume the next control keyword as a method,
@@ -238,20 +252,33 @@ impl Document {
     }
 
     pub(crate) fn byte_span(&self, start: usize, end: usize) -> Span {
+        let lines = self.line_starts();
+        let at = |byte| {
+            let line = lines.partition_point(|&n| n <= byte) - 1;
+            position(&self.text, byte, Point::new(line, byte - lines[line]))
+        };
         Span {
-            start: position(&self.text, start, point(&self.text, start)),
-            end: position(&self.text, end, point(&self.text, end)),
+            start: at(start),
+            end: at(end),
         }
+    }
+
+    // LSP recognizes CRLF, LF and CR. Use the original template boundaries
+    // even though projection inserts additional separators in the parser.
+    pub(crate) fn line_starts(&self) -> &[usize] {
+        self.lines.get_or_init(|| {
+            std::iter::once(0)
+                .chain(self.text.match_indices(['\r', '\n']).filter_map(|(i, ch)| {
+                    (ch == "\n" || self.text.as_bytes().get(i + 1) != Some(&b'\n')).then_some(i + 1)
+                }))
+                .collect()
+        })
     }
 
     pub fn offset(&self, position: &Value) -> Option<usize> {
         let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
         let mut units = usize::try_from(position.get("character")?.as_u64()?).ok()?;
-        let start = if line == 0 {
-            0
-        } else {
-            self.text.match_indices('\n').nth(line - 1)?.0 + 1
-        };
+        let start = *self.line_starts().get(line)?;
         let mut offset = start;
         for c in self.text[start..].chars() {
             if units == 0 || c == '\n' || c == '\r' {
@@ -264,6 +291,20 @@ impl Document {
     }
 }
 
+// Tree-sitter counts only LF. Project lone CR as LF without changing any
+// byte offsets, then restore the original source after parsing and recovery.
+// Ordinary LF and CRLF buffers need no extra copy.
+fn normalize_cr(text: &mut String) -> Option<String> {
+    let mut projected = None;
+    for (i, _) in text.match_indices('\r') {
+        if text.as_bytes().get(i + 1) != Some(&b'\n') {
+            projected.get_or_insert_with(|| text.as_bytes().to_vec())[i] = b'\n';
+        }
+    }
+    let projection = String::from_utf8(projected?).expect("line endings are ASCII");
+    Some(std::mem::replace(text, projection))
+}
+
 fn point(text: &str, byte: usize) -> Point {
     let before = &text[..byte];
     Point::new(
@@ -273,9 +314,11 @@ fn point(text: &str, byte: usize) -> Point {
 }
 
 fn position(text: &str, byte: usize, point: Point) -> Position {
+    // The cursor between CR and LF shares the preceding line's end.
+    let prefix = &text[byte - point.column..byte];
     Position {
         line: point.row,
-        character: text[byte - point.column..byte].encode_utf16().count(),
+        character: prefix.trim_end_matches('\r').encode_utf16().count(),
     }
 }
 
@@ -300,6 +343,33 @@ mod tests {
             assert_eq!(doc.tree.root_node().to_sexp(), fresh.root_node().to_sexp());
         }
     }
+    #[test]
+    fn mixed_newlines_use_the_same_positions_after_reparse() {
+        let mut parser = crate::parser();
+        let mut doc = Document::new(&mut parser, String::new(), 0);
+        for (i, text) in [
+            "# ignored\rval = 1\r\n\"🍂\"; val\n",
+            "# ignored\r\nval = 1\r\n\"🌈\"; val\r",
+            "# ignored\nval = 1\r\"🌈\"; val\r\n",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            doc.change(&mut parser, text.to_owned(), 1 + i as i64);
+            assert_eq!(doc.text, text);
+            let root = doc.tree.root_node();
+            assert!(!root.has_error(), "{}", root.to_sexp());
+            let id = root.named_child(3).unwrap();
+            assert_eq!(doc.source(id), "val");
+            assert_eq!(doc.range(id)["start"], json!({"line":2, "character":6}));
+            for at in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+                let pos = doc.edit_range(at, at);
+                let middle = text[..at].ends_with('\r') && text[at..].starts_with('\n');
+                assert_eq!(doc.offset(&pos["start"]), Some(at - usize::from(middle)));
+            }
+        }
+    }
+
     #[test]
     fn positions_are_utf16() {
         let mut parser = crate::parser();

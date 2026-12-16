@@ -274,3 +274,49 @@ fn diagnostics_are_bounded_on_repeated_errors() {
     assert_eq!(items.len(), 64);
     assert!(items.iter().all(|item| item["code"] == "missing-method"));
 }
+
+#[test]
+fn mixed_line_endings_survive_unsaved_edits_in_crystal_and_ecr() {
+    for (uri, prefix, broken, fixed, at) in [
+        (CR, "# 🍂", "f(\"💎\"", "f(\"💎\")", 6),
+        (ECR, "🍂", "🎈<%= f(\"💎\" %>", "🎈<%= f(\"💎\") %>", 12),
+    ] {
+        let mut s = open(uri, "");
+        for (i, sep) in ["\r", "\r\n", "\n", "\r"].into_iter().enumerate() {
+            let version = 2 + 2 * i as u32;
+            let text = format!("{prefix}\r\n{sep}{broken}\n");
+            change(&mut s, uri, version, &text);
+            let items = report(&mut s, uri);
+            assert_eq!(items.len(), 1, "{text:?} {items:?}");
+            assert_eq!(items[0]["range"], range(2, at, at));
+            let choices = actions(&mut s, uri, &items[0]);
+            let edit = &choices[0]["edit"]["documentChanges"][0]["edits"][0];
+            assert_eq!(edit["range"], items[0]["range"]);
+            assert_eq!(edit["newText"], ")");
+            let text = format!("{prefix}\r\n{sep}{fixed}\n");
+            change(&mut s, uri, version + 1, &text);
+            assert!(report(&mut s, uri).is_empty(), "{text:?}");
+            let tokens = query(&mut s, uri, "semanticTokens/full", json!({}));
+            assert_eq!(tokens["data"][0], 2, "{text:?}: {tokens}");
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_crlf_keeps_the_fix_at_the_next_line_start() {
+    let mut s = open(CR, "def display(input : String)\r");
+    let issue = &report(&mut s, CR)[0];
+    let choices = actions(&mut s, CR, issue);
+    let edit = &choices[0]["edit"]["documentChanges"][0]["edits"][0];
+    assert_eq!(edit["range"], range(1, 0, 0));
+    assert_eq!(edit["newText"], "end\r");
+}
+
+#[test]
+fn unexpected_tokens_after_a_crlf_start_on_the_new_line() {
+    let mut s = open(CR, "def f\r\n  x\r\n%>end");
+    let issues = report(&mut s, CR);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["range"], range(2, 0, 2));
+    assert_eq!(actions(&mut s, CR, &issues[0]), json!([]));
+}
