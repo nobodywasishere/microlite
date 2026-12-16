@@ -1,15 +1,11 @@
 //! Crystal gives method_missing a call on implicit self. Its arguments are
 //! names of generated parameters, never the caller's source expressions.
 use super::{Analysis, Declaration, Document, Node, Receiver, in_text, named_key, super_calls};
-use crate::{
-    index::Index,
-    macros,
-    parameters::{self, Call},
-};
+use crate::{index::Index, macros, parameters::Call};
 
 type Bindings<'a> = Vec<(String, Node<'a>)>;
 
-struct Missing<'a, 'b> {
+pub(super) struct Missing<'a, 'b> {
     hook: (&'b str, &'b Declaration),
     owner: Receiver,
     body: Document,
@@ -17,14 +13,14 @@ struct Missing<'a, 'b> {
     definition: Option<Declaration>,
 }
 
-fn invocation<'a>(call: Call<'a>, name: &str) -> Option<(Document, Bindings<'a>)> {
+fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(Document, Bindings<'a>)> {
     if call.args.len() > 512 {
         return None;
     }
     let mut bindings = vec![];
     let mut args = vec![];
     let mut named = 0;
-    for arg in call.args {
+    for arg in &call.args {
         if matches!(arg.node.kind(), "splat" | "double_splat") {
             return None;
         }
@@ -66,17 +62,44 @@ fn invocation<'a>(call: Call<'a>, name: &str) -> Option<(Document, Bindings<'a>)
 }
 
 impl<'a> Analysis<'a> {
-    fn missing<'b>(
+    pub(super) fn has_missing_hooks(&self) -> bool {
+        *self
+            .missing_hooks
+            .get_or_init(|| self.files.iter().any(|(_, index)| index.has_method_missing))
+    }
+
+    fn missing_hook(&self, owner: &Receiver) -> Option<(&str, &Declaration)> {
+        for scope in self.lineage(owner) {
+            let mut shadowed = false;
+            for item @ (_, d) in self
+                .owner_methods(scope, false, true)
+                .filter(|(_, d)| d.name == "method_missing")
+            {
+                if d.macro_scope.is_some() && d.parameters.len() == 1 {
+                    return Some(item);
+                }
+                shadowed |= d.macro_scope.is_none();
+            }
+            if shadowed {
+                return None;
+            }
+        }
+        None
+    }
+
+    pub(super) fn missing<'b>(
         &'b self,
         expr: Node<'a>,
         target: &Receiver,
         name: &str,
         external: bool,
+        methods: &[(&str, &Declaration)],
+        depth: u8,
     ) -> Option<Missing<'a, 'b>> {
         if target.class
             || name == "initialize"
             || super_calls::is_super(self.doc, expr)
-            || !self.files.iter().any(|(_, index)| index.has_method_missing)
+            || depth >= 24
         {
             return None;
         }
@@ -95,18 +118,18 @@ impl<'a> Analysis<'a> {
         if owner.class || owner.name.is_empty() || owner.name == "?" {
             return None;
         }
-        let hook = self
-            .lineage(&owner)
-            .into_iter()
-            .flat_map(|scope| self.owner_methods(scope, false, true))
-            .find(|(_, d)| {
-                d.name == "method_missing" && d.macro_scope.is_some() && d.parameters.len() == 1
-            })?;
-        if external && !self.lookup(&owner, name, false).is_empty() {
+        let hook = self.missing_hook(&owner)?;
+        if methods.iter().any(|(_, d)| call.viable(self, d, depth))
+            || (external
+                && self
+                    .lookup(&owner, name, false)
+                    .iter()
+                    .any(|(_, d)| d.private && call.viable(self, d, depth)))
+        {
             return None;
         }
-        self.charge_expansion(0)?;
-        let (invocation, arguments) = invocation(call, name)?;
+        self.charge_expansion(depth)?;
+        let (invocation, arguments) = invocation(&call, name)?;
         let ctx = macros::Context {
             owners: None,
             files: &self.files,
@@ -134,13 +157,11 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
                 let mut method = Index::collect(&body).declarations.into_iter().next()?;
-                if method.name != name
-                    || method.class_method
-                    || !parameters::accepts_call(self.doc, expr, &method)
+                method.owner = owner.name.clone();
+                if method.name != name || method.class_method || !call.viable(self, &method, depth)
                 {
                     return None;
                 }
-                method.owner = owner.name.clone();
                 Some(method)
             } else {
                 None
@@ -158,15 +179,9 @@ impl<'a> Analysis<'a> {
     pub(super) fn missing_result(
         &self,
         expr: Node<'a>,
-        target: &Receiver,
-        name: &str,
-        external: bool,
+        expansion: Missing<'a, '_>,
         depth: u8,
     ) -> Option<Receiver> {
-        if depth >= 24 {
-            return None;
-        }
-        let expansion = self.missing(expr, target, name, external)?;
         if let Some(method) = expansion.definition {
             return self.call_summary_result(
                 &expansion.owner,
@@ -189,31 +204,30 @@ impl<'a> Analysis<'a> {
         node: Node<'a>,
         byte: usize,
     ) -> Vec<(&str, &Declaration)> {
-        let matches = self.narrow_overloads(node, self.targets(node, byte), 0);
-        if !matches.is_empty()
-            || node.kind() != "identifier"
+        if node.kind() != "identifier"
             || named_key(node)
             || in_text(node)
             || node.is_missing()
-            || !self.files.iter().any(|(_, index)| index.has_method_missing)
+            || !self.has_missing_hooks()
         {
-            return matches;
+            return self.narrow_overloads(node, self.targets(node, byte), 0);
         }
         let expr = node
             .parent()
             .filter(|p| p.child_by_field_name("method") == Some(node))
             .unwrap_or(node);
         let Some((target, name, external)) = self.dispatch(expr, 0) else {
-            return matches;
+            return vec![];
         };
         let mut results: Vec<(&str, &Declaration)> = vec![];
         for arm in target.alternatives().unwrap_or_else(|| vec![target]) {
-            let mut methods = self.lookup(&arm, &name, external);
+            let mut methods =
+                self.narrow_overloads(expr, self.call_targets(expr, &arm, &name, external), 0);
+            if let Some(expansion) = self.missing(expr, &arm, &name, external, &methods, 0) {
+                methods = vec![expansion.hook];
+            }
             if methods.is_empty() {
-                let Some(expansion) = self.missing(expr, &arm, &name, external) else {
-                    return matches;
-                };
-                methods.push(expansion.hook);
+                return vec![];
             }
             for item in methods {
                 if !results

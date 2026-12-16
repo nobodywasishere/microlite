@@ -45,6 +45,7 @@ impl<'a> Analysis<'a> {
             target,
             expansion: None,
             missing_body: Default::default(),
+            missing_hooks: Default::default(),
             visible: None,
             aliases: Default::default(),
             hint_calls: Default::default(),

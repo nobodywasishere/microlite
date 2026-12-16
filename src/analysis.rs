@@ -35,6 +35,7 @@ pub struct Analysis<'a> {
     hint_depth: std::cell::Cell<u8>,
     hint_types: std::cell::RefCell<BTreeMap<usize, Option<Receiver>>>,
     missing_body: std::cell::Cell<bool>,
+    missing_hooks: std::cell::OnceCell<bool>,
     visible: Option<owners::Visible<'a>>,
     pub doc: &'a Document,
     pub uri: &'a str,
@@ -888,8 +889,11 @@ impl<'a> Analysis<'a> {
             depth,
             &mut dispatch,
         );
-        if matches.is_empty() && !target.class {
-            return self.missing_result(node, target, name, external, depth);
+        if !target.class
+            && self.has_missing_hooks()
+            && let Some(expansion) = self.missing(node, target, name, external, &matches, depth)
+        {
+            return self.missing_result(node, expansion, depth);
         }
         let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
         let target = scope.as_ref().unwrap_or(target);

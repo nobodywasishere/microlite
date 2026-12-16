@@ -236,3 +236,47 @@ end"#;
         json!([])
     );
 }
+
+#[test]
+fn a_same_name_method_has_priority_only_for_matching_calls() {
+    let lib = r#"class Proxy
+  def fetch(id : String) : Bool; false; end
+  def fetch(*, key : String) : Bool; false; end
+  macro method_missing(call)
+    42
+  end
+end"#;
+    for expr in [
+        "fetch()",
+        "fetch(1)",
+        "fetch(\"a\") { 42 }",
+        "fetch(other: \"id\")",
+    ] {
+        assert_type(lib, &format!("Proxy.new.{expr}"), "Int32");
+        let def = run(lib, "definition", &format!("Proxy.new.¦{expr}"));
+        assert_eq!(def[0]["range"]["start"]["line"], 3, "{expr}: {def}");
+    }
+    for expr in ["fetch(\"a\")", "fetch(key: \"a\")"] {
+        assert_type(lib, &format!("Proxy.new.{expr}"), "Bool");
+    }
+    let incompatible = r#"class Proxy
+  macro method_missing(call)
+    def {{call.name.id}}(value : String)
+      value
+    end
+  end
+end"#;
+    assert_eq!(
+        run(incompatible, "definition", "Proxy.new.ec¦ho(1)"),
+        json!([])
+    );
+}
+
+#[test]
+fn a_child_method_can_shadow_an_inherited_macro() {
+    let lib = format!("{LIB}\nclass Child\n  def method_missing(call); end\nend");
+    assert_eq!(
+        run(&lib, "definition", "Child.new(Store.new).fet¦ch(1)"),
+        json!([])
+    );
+}

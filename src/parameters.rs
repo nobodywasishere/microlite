@@ -394,6 +394,24 @@ impl<'a> Call<'a> {
             .unwrap_or(0)
     }
 
+    // When deciding whether to invoke a fallback, unknown evidence must
+    // leave a real method viable. Reject only incompatible call shapes or
+    // concrete arguments that fail the existing overload restrictions.
+    pub(crate) fn viable(&self, analysis: &Analysis<'a>, d: &Declaration, depth: u8) -> bool {
+        let Some(map) = self.mapping(d, true) else {
+            return false;
+        };
+        if map.iter().all(|&i| d.parameters[i].ty.is_none()) {
+            return true;
+        }
+        let types = self.evidence(analysis, depth);
+        let row: Vec<_> = types
+            .iter()
+            .map(|ty| ty.as_deref().filter(|t| !t.contains(['?', '|'])))
+            .collect();
+        row.iter().all(Option::is_none) || self.rank(analysis, &row, d, &map) > 0
+    }
+
     fn matching<'b>(
         &self,
         analysis: &Analysis<'a>,
