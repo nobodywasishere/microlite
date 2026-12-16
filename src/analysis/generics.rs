@@ -1,6 +1,7 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
-use super::{Analysis, Receiver, blocks::types};
+use super::{Analysis, Receiver, blocks::types, numbers};
+use tree_sitter::Node;
 
 fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
     let (base, params) = name.split_once('(')?;
@@ -111,5 +112,85 @@ impl Analysis<'_> {
             }
         }
         None
+    }
+}
+
+// A restriction can be less specific than the argument, e.g. Array(Array)
+// for Array(Array(Int32)). A conflicting type argument is never a match.
+fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
+    let wanted = wanted.trim_start_matches("::");
+    if actual == wanted {
+        return 4;
+    }
+    if depth >= 8 {
+        return 0;
+    }
+    if wanted.contains('|') && !wanted.contains(['(', '{']) {
+        return u8::from(
+            wanted
+                .split('|')
+                .any(|part| rank(actual, part.trim(), depth + 1) > 0),
+        );
+    }
+    if let Some((base, args)) = applied(actual) {
+        if wanted == base {
+            return 1;
+        }
+        if let Some((other, params)) = applied(wanted)
+            && base == other
+            && args.len() == params.len()
+            && args
+                .iter()
+                .zip(params)
+                .all(|(arg, param)| rank(arg, param, depth + 1) > 0)
+        {
+            return 2;
+        }
+    }
+    let parent = numbers::parent(actual);
+    if parent == Some(wanted) {
+        return 3;
+    }
+    u8::from(parent.and_then(numbers::parent) == Some(wanted)) * 2
+}
+
+impl<'a> Analysis<'a> {
+    pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
+        let ty = self.receiver(node, depth)?;
+        if ty.class {
+            return None;
+        }
+        if let Some(parts) = ty.name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            let base = if parts.contains(": ") {
+                "NamedTuple"
+            } else {
+                "Tuple"
+            };
+            return Some(format!("{base}({parts})"));
+        }
+        Some(ty.name)
+    }
+
+    pub(crate) fn restriction_rank(
+        &self,
+        method: Node<'a>,
+        owner: &str,
+        actual: &str,
+        wanted: &str,
+    ) -> u8 {
+        // Use the cached receiver only when a restriction needs substitution.
+        if !owner.is_empty()
+            && (wanted.contains('(')
+                || wanted == "self"
+                || self.type_parameter(owner, wanted).is_some())
+            && let Some(node) = method
+                .parent()
+                .and_then(|call| call.child_by_field_name("receiver"))
+            && let Some(recv) = self.hint_type(node)
+            && let Some(ty) = self.specialize(&recv, owner, wanted)
+        {
+            return rank(actual, &ty, 0);
+        }
+        rank(actual, &self.resolve_in(owner, wanted), 0)
     }
 }

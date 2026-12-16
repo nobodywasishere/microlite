@@ -1,7 +1,7 @@
 use crate::{
-    analysis::{Analysis, ancestors, numbers},
+    analysis::{Analysis, ancestors},
     document::Document,
-    index::{Declaration, ParameterKind, literal_type},
+    index::{Declaration, ParameterKind},
 };
 use serde_json::{Value, json};
 use tree_sitter::Node;
@@ -20,7 +20,7 @@ struct Call<'a> {
 
 impl<'a> Call<'a> {
     fn new(method: Node<'a>) -> Option<Self> {
-        if method.kind() != "identifier" || method.is_missing() {
+        if !matches!(method.kind(), "identifier" | "operator") || method.is_missing() {
             return None;
         }
         Some(Self {
@@ -39,11 +39,21 @@ impl<'a> Call<'a> {
         // turning [] into a normal call for signature or parameter hints.
         if expr.kind() == "index_call" {
             let list = expr.child_by_field_name("arguments")?;
-            let args = list
+            let mut args: Vec<_> = list
                 .named_children(&mut list.walk())
                 .filter(|n| !n.is_extra())
                 .map(|node| Argument { node, name: None })
                 .collect();
+            if let Some(parent) = expr.parent()
+                && parent.kind() == "assign"
+                && parent.child_by_field_name("lhs") == Some(expr)
+            {
+                let rhs = parent.child_by_field_name("rhs")?;
+                args.push(Argument {
+                    node: rhs,
+                    name: None,
+                });
+            }
             return Some(Self {
                 method: expr.child_by_field_name("method")?,
                 args,
@@ -51,7 +61,7 @@ impl<'a> Call<'a> {
                 block: None,
             });
         }
-        if expr.kind() != "call" {
+        if !matches!(expr.kind(), "call" | "implicit_object_call") {
             return None;
         }
         // While typing "foo(1) {" the unfinished block can be a sibling.
@@ -96,7 +106,9 @@ impl<'a> Call<'a> {
             }
             (id, open.end_byte())
         } else {
-            let call = list.parent().filter(|n| n.kind() == "call")?;
+            let call = list
+                .parent()
+                .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
             (call.child_by_field_name("method")?, list.start_byte())
         };
         let mut call = Self::new(method)?;
@@ -212,9 +224,8 @@ impl<'a> Call<'a> {
         Some(result)
     }
 
-    // Resolve arguments once per overloaded call. Without evidence for
-    // every argument, leave all shape-compatible overloads in play.
-    fn evidence(&self, analysis: &Analysis<'a>, depth: u8) -> Option<Vec<String>> {
+    // Keep useful evidence even when the next argument is still being typed.
+    fn evidence(&self, analysis: &Analysis<'a>, depth: u8) -> Vec<Option<String>> {
         self.args
             .iter()
             .map(|arg| {
@@ -223,32 +234,27 @@ impl<'a> Call<'a> {
                 } else {
                     arg.node
                 };
-                if let Some(ty) = literal_type(analysis.doc, node) {
-                    return Some(ty.into());
-                }
-                analysis.receiver(node, depth + 1)?.numeric_name()
+                analysis.argument_type(node, depth + 1)
             })
             .collect()
     }
 
-    fn rank(types: Option<&[String]>, d: &Declaration, map: &[usize]) -> u8 {
-        let Some(types) = types else { return 0 };
+    fn rank(
+        &self,
+        analysis: &Analysis<'a>,
+        types: &[Option<String>],
+        d: &Declaration,
+        map: &[usize],
+    ) -> u8 {
         types
             .iter()
             .zip(map)
-            .map(|(ty, &slot)| {
-                let Some(wanted) = d.parameters[slot].ty.as_deref() else {
-                    return 0;
-                };
-                let wanted = wanted.trim_start_matches("::");
-                if ty == wanted {
-                    return 3;
-                }
-                let parent = numbers::parent(ty);
-                if parent == Some(wanted) {
-                    return 2;
-                }
-                u8::from(parent.and_then(numbers::parent) == Some(wanted))
+            .filter_map(|(ty, &slot)| {
+                let ty = ty.as_deref()?;
+                let wanted = d.parameters[slot].ty.as_deref();
+                Some(wanted.map_or(0, |restriction| {
+                    analysis.restriction_rank(self.method, &d.owner, ty, restriction)
+                }))
             })
             .min()
             .unwrap_or(0)
@@ -263,12 +269,15 @@ impl<'a> Call<'a> {
         let mut result: Vec<_> = candidates
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
             .collect();
-        if result.len() > 1
-            && let Some(types) = self.evidence(analysis, depth)
-        {
-            let rank = |d: &Declaration, map: &[usize]| Self::rank(Some(&types), d, map);
-            let best = result.iter().map(|(_, d, map)| rank(d, map)).max().unwrap();
-            result.retain(|(_, d, map)| rank(d, map) == best);
+        if result.len() > 1 {
+            let types = self.evidence(analysis, depth);
+            let ranks: Vec<_> = result
+                .iter()
+                .map(|(_, d, map)| self.rank(analysis, &types, d, map))
+                .collect();
+            let best = *ranks.iter().max().unwrap();
+            let mut ranks = ranks.into_iter();
+            result.retain(|_| ranks.next() == Some(best));
         }
         result
     }
@@ -378,8 +387,11 @@ impl<'a> Analysis<'a> {
         let Some(call) = Call::at(self.doc, byte) else {
             return Value::Null;
         };
+        if call.method.kind() == "operator" {
+            return Value::Null;
+        }
         let mut signatures = Vec::new();
-        let mut best: Option<(usize, u8)> = None;
+        let mut best = None;
         let types = call.evidence(self, 0);
         for (_, d) in self.candidates(&call) {
             let parameters: Vec<_> = d
@@ -396,9 +408,11 @@ impl<'a> Analysis<'a> {
                 signature["activeParameter"] = json!(i);
             }
             if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
-                let rank = call.mapping(d, true).map_or_else(
-                    || u8::from(call.block_matches(d)),
-                    |map| 2 + Call::rank(types.as_deref(), d, &map),
+                let rank = (
+                    call.block_matches(d),
+                    call.mapping(d, false)
+                        .map_or(0, |map| call.rank(self, &types, d, &map)),
+                    call.mapping(d, true).is_some(),
                 );
                 if best.is_none_or(|(_, old)| rank > old) {
                     best = Some((signatures.len(), rank));
@@ -431,6 +445,7 @@ impl<'a> Analysis<'a> {
                 if node.kind() == "argument_list"
                     && !node.has_error()
                     && let Some(call) = Call::from_list(self.doc, node, 0)
+                    && call.method.kind() != "operator"
                     && call.args.iter().any(|arg| arg.name.is_none())
                 {
                     self.hints_for_call(&call, start, end, &mut hints);

@@ -28,9 +28,3 @@ pub(super) fn arithmetic<'a>(lhs: &'a str, op: &str, rhs: &'a str) -> Option<&'a
         _ => None,
     }
 }
-
-impl super::Receiver {
-    pub(crate) fn numeric_name(self) -> Option<String> {
-        (!self.class && parent(&self.name).is_some()).then_some(self.name)
-    }
-}

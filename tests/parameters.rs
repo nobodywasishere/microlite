@@ -578,3 +578,80 @@ fn unfinished_block_does_not_force_the_non_block_target() {
         assert_eq!(destinations(&format!("{defs}{call}")), [0, 1], "{call}");
     }
 }
+
+#[test]
+fn typed_arguments_and_unfinished_calls_select_the_same_signature_as_literals() {
+    let defs = "def set(id : Int32, amount : Int32); end\ndef set(name : String, allowed : Bool); end\ndef run(enabled : Bool)\n";
+    for arg in ["enabled", "false", ""] {
+        let call = format!("{defs}set(\"cat\", ¦{arg})\nend");
+        let help = signature(&call);
+        assert_eq!(help["activeSignature"], 1, "{call}: {help}");
+        assert_eq!(help["activeParameter"], 1);
+        if !arg.is_empty() {
+            assert_eq!(
+                labels(&hints(&call.replace('¦', ""))),
+                ["name:", "allowed:"]
+            );
+            assert_eq!(
+                destinations(&format!("{defs}se¦t(\"cat\", {arg})\nend")),
+                [1]
+            );
+        }
+    }
+    let defs = "class Stamp\n def write(io : IO) : Nil; end\n def write(format : String) : String; end\nend\ndef draw(t : Stamp, fmt : String)\n";
+    let call = format!("{defs}t.wr¦ite(fmt)\nend");
+    assert_eq!(destinations(&call), [2]);
+    assert_eq!(
+        run(&mut Server::default(), "hover", &call)["contents"]["value"],
+        "def write(format : String) : String"
+    );
+}
+
+#[test]
+fn overloads_retain_literal_type_arguments_and_match_union_members() {
+    for (ty, value, specialized) in [
+        ("Array", "[1, 2]", "Array(Int32)"),
+        ("Array", "[] of Int32", "Array(Int32)"),
+        ("Array", "[[1], [2]]", "Array(Array)"),
+        ("Hash", "{1 => true}", "Hash(Int32, Bool)"),
+        ("Tuple", "{1, true}", "Tuple(Int32, Bool)"),
+    ] {
+        let defs =
+            format!("def pick(v : {ty}) : String; end\ndef pick(v : {specialized}) : Int32; end\n");
+        assert_eq!(
+            destinations(&format!("{defs}pi¦ck({value})")),
+            [1],
+            "{value}"
+        );
+        let probe = format!("{defs}x = pick({value})\n¦x");
+        assert_eq!(
+            run(&mut Server::default(), "hover", &probe)["contents"]["value"],
+            "x : Int32"
+        );
+    }
+    let defs = "def build(io : IO); end\ndef build(sep); end\ndef build(sep : String | Char | Number); end\n";
+    assert_eq!(destinations(&format!("{defs}bui¦ld(\"/\")")), [2]);
+    assert_eq!(destinations(&format!("{defs}bui¦ld(42)")), [2]);
+}
+
+#[test]
+fn index_writes_match_the_rhs_against_specialized_restrictions() {
+    let defs = "class Buffer(T)
+  def []=(range : Range, value : T); end
+  def []=(i : Int, n : Int, value : T); end
+  def []=(i : Int, n : Int, values : Array(T)); end
+  def [](i : Int, n : Int); end
+end
+def test(xs : Buffer(String))\n";
+    for (expr, line) in [
+        ("xs¦[0, 2] = \"x\"", 2),
+        ("xs¦[0, 2] = [\"x\"]", 3),
+        ("xs¦[0, 2]", 4),
+    ] {
+        assert_eq!(
+            destinations(&format!("{defs}{expr}\nend")),
+            [line],
+            "{expr}"
+        );
+    }
+}
