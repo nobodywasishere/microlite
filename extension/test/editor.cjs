@@ -197,5 +197,47 @@ exports.run = async function () {
   assert.match(source[char.range.start.line], /char : Char/);
   assert.ok(doc.isDirty && other.isDirty && template.isDirty);
   assert.deepEqual(await fromDisk(), original);
+
+  // Only boot.cr with -Deditor calls this method. The helper builds on its own.
+  const saved = vscode.Uri.joinPath(root, "saved.cr");
+  const helper = await vscode.workspace.openTextDocument(saved);
+  assert.equal(vscode.workspace.getConfiguration("uvite", helper).get("checkOnSave"), true);
+  const errors = uri => vscode.languages.getDiagnostics(uri).filter(d =>
+    d.source === "Crystal" && d.severity === vscode.DiagnosticSeverity.Error);
+  const waitFor = async (read, message) => {
+    for (let i = 0; i < 200; i++) {
+      const result = read();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail(message + " " + JSON.stringify(vscode.languages.getDiagnostics()));
+  };
+  await edit(saved, new vscode.Range(1, 7, 1, 11), "missing_for_check");
+  assert.ok(await helper.save());
+  const error = await waitFor(() => errors(saved).find(d => d.message.includes("missing_for_check")),
+    "No compiler error on saved.cr");
+  assert.match(error.message, /undefined method/);
+  assert.equal(error.range.start.line, 1);
+  assert.equal(error.range.start.character, 7, "the emoji occupies two UTF-16 code units");
+  assert.equal(helper.getText(error.range), "missing_for_check");
+  assert.deepEqual(await fromDisk(), original);
+  await edit(saved, error.range, "size");
+  assert.ok(await helper.save());
+  const boot = vscode.Uri.joinPath(root, "boot.cr");
+  await waitFor(() => !errors(saved).length && !errors(boot).length, "Compiler errors survived a fix");
+
+  // A save inside an ECR file checks its host and maps macro output back into the tag.
+  const ecr = vscode.Uri.joinPath(root, "saved.ecr");
+  const rendered = await vscode.workspace.openTextDocument(ecr);
+  await edit(ecr, new vscode.Range(0, 15, 0, 19), "missing_in_ecr");
+  assert.ok(await rendered.save());
+  const templateError = await waitFor(() => errors(ecr).find(d => d.message.includes("missing_in_ecr")),
+    "No compiler error on saved.ecr");
+  assert.equal(rendered.getText(templateError.range), "missing_in_ecr");
+  await edit(ecr, templateError.range, "size");
+  assert.ok(await rendered.save());
+  await waitFor(() => !errors(ecr).length && !errors(boot).length, "ECR errors survived a fix");
+  assert.ok(doc.isDirty && other.isDirty && template.isDirty);
+  assert.deepEqual(await fromDisk(), original);
   require("node:fs").writeFileSync(vscode.Uri.joinPath(root, "passed").fsPath, "Editor checks passed\n");
 };

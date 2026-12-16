@@ -1,9 +1,9 @@
 {
   "name": "uvite",
   "displayName": "Uvite",
-  "description": "Crystal language support with built-in highlighting, navigation and optional formatting.",
+  "description": "Crystal language support with highlighting, navigation, formatting and compiler checks on save.",
   "publisher": "nobodywasishere",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Formatters"],
   "type": "module",
@@ -11,6 +11,17 @@
   "browser": "./main.cjs",
   "activationEvents": ["onLanguage:crystal", "onLanguage:html.ecr", "onLanguage:ecr"],
   "contributes": {
+    "configuration": {
+      "title": "Uvite",
+      "properties": {
+        "uvite.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Check saved Crystal and ECR files with the Crystal compiler in trusted local workspaces. Compile-time macros can run project code."
+        }
+      }
+    },
     "configurationDefaults": {
       "[crystal]": { "editor.wordBasedSuggestions": "off" }
     },

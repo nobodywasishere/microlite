@@ -5,19 +5,30 @@ const decoder = new TextDecoder();
 const read = async uri => decoder.decode(await workspace.fs.readFile(uri));
 const absolute = path => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
 
-async function project(folder) {
-  const result = { uri: folder.uri.toString(), name: folder.name };
-  const file = Uri.joinPath(folder.uri, ".uvite.json");
+// Navigation and builds share one settings reader. A malformed target can
+// still allow editing, but must not silently build a different program.
+async function projectSettings(root, strict = false) {
+  const file = Uri.joinPath(root, ".uvite.json");
   try {
     const { entrypoint, flags, stdlibPath } = JSON.parse(await read(file));
     const settings = {};
     if (typeof entrypoint === "string" && !absolute(entrypoint)) settings.entrypoint = entrypoint;
+    else if (strict && entrypoint !== undefined) throw new Error("Expected a workspace-relative entrypoint.");
     if (Array.isArray(flags) && flags.every(f => typeof f === "string")) settings.flags = flags;
+    else if (strict && flags !== undefined) throw new Error("Expected an array of Crystal flag names.");
     if (typeof stdlibPath === "string") settings.stdlibPath = stdlibPath;
-    result.uvite = settings;
+    return settings;
   } catch (error) {
-    if (error.code !== "FileNotFound") console.warn("Uvite:", file.toString(), error);
+    if (error.code === "FileNotFound") return;
+    if (strict) throw error;
+    console.warn("Uvite:", file.toString(), error);
   }
+}
+
+async function project(folder) {
+  const result = { uri: folder.uri.toString(), name: folder.name };
+  const settings = await projectSettings(folder.uri);
+  if (settings) result.uvite = settings;
   return result;
 }
 
@@ -416,5 +427,8 @@ exports.activate = async context => {
   if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
       client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
     context.subscriptions.push(formatter(client.workspaceFolders));
+    require("./checks.cjs").register(context, vscode,
+      async root => await projectSettings(root, true) || {},
+      () => crystalCommand(client.workspaceFolders, require("node:path")));
   }
 };

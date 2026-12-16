@@ -10,13 +10,25 @@ printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 printf '\n' >"$dir/sample/format.cr"
 # A missing explicit SDK makes this independent of Crystal installations on the host.
 cat >"$dir/sample/.uvite.json" <<'JSON'
-{"entrypoint":"boot.cr","flags":["editor"],"stdlibPath":"missing-sdk"}
+{"entrypoint":"boot.cr","flags":["editor","unix","darwin","win32"],"stdlibPath":"missing-sdk"}
 JSON
+printf '%s\n' '<p><%= "hello".size %></p>' >"$dir/sample/saved.ecr"
 cat >"$dir/sample/boot.cr" <<'CR'
+require "ecr"
 {% if flag?(:editor) %}
   require "./model"
+  require "./saved"
+{% end %}
+{% if flag?(:editor) %}
+  editor_check
+  ECR.render("saved.ecr")
 {% end %}
 require "./main"
+CR
+cat >"$dir/sample/saved.cr" <<'CR'
+def editor_check
+  "🌗".size
+end
 CR
 cat >"$dir/sample/model.cr" <<'CR'
 class Imported
@@ -29,7 +41,7 @@ class User
   def name : String
     "hello"
   end
-  @status : String
+  @status : String = "ready"
   def ready?
     true
   end

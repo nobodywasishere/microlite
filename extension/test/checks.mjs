@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { register } from "../checks.cjs";
+
+const uri = fsPath => ({ fsPath, scheme: "file", toString: () => pathToFileURL(fsPath).href });
+const success = { code: 0, stdout: "", stderr: "" };
+const failure = (...frames) => ({
+  code: 1, stdout: "", stderr: "ld: warning: output before JSON\r\n" + JSON.stringify(frames) + "\r\n"
+});
+const frame = (file, message, column = 1, size = null) => ({ file, message, line: 1, column, size });
+
+async function until(read) {
+  const end = Date.now() + 4000;
+  while (!read()) {
+    if (Date.now() >= end) assert.fail("No build or editor response");
+    await wait(10);
+  }
+}
+
+async function host(t) {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "UV test 💎 ")));
+  const a = path.join(root, "app"), b = path.join(root, "other");
+  const context = { subscriptions: [] };
+  const h = { a, b, enabled: true, settings: {}, calls: [], errors: new Map(),
+    compiler: { file: "crystal", options: { env: {} } },
+    async write(folder, name, text) {
+      const file = path.join(folder, name);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, text);
+      return file;
+    },
+    dispose() { context.subscriptions.splice(0).forEach(d => d.dispose()); }
+  };
+  t.after(async () => { h.dispose(); await rm(root, { recursive: true, force: true }); });
+  const disposable = { dispose() {} };
+  const workspace = h.workspace = {
+    isTrusted: true, textDocuments: [], workspaceFolders: [a, b].map(dir => ({ uri: uri(dir) })),
+    getWorkspaceFolder: u => workspace.workspaceFolders.find(f => u.fsPath.startsWith(f.uri.fsPath + path.sep)),
+    getConfiguration: () => ({ get: name => { assert.equal(name, "checkOnSave"); return h.enabled; } }),
+    onDidSaveTextDocument(fn) { h.save = file => fn({ uri: uri(file) }); h.saveDoc = fn; return disposable; },
+    onDidChangeWorkspaceFolders(fn) { h.remove = folder => fn({ removed: [{ uri: uri(folder) }] }); return disposable; },
+    onDidChangeConfiguration(fn) { h.configure = () => fn({ affectsConfiguration: () => true }); return disposable; }
+  };
+  const vscode = {
+    workspace, Uri: { file: uri },
+    window: { createOutputChannel: () => ({ ...disposable, appendLine(text) { h.log = text; } }) },
+    languages: { createDiagnosticCollection() {
+      const files = new Set();
+      const clear = () => { for (const file of files) h.errors.delete(file); files.clear(); };
+      return { clear, dispose: clear, set(u, list) { files.add(u.fsPath); h.errors.set(u.fsPath, list); } };
+    } },
+    DiagnosticSeverity: { Error: 0 },
+    Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
+    Range: class { constructor(...args) { this.args = args; } },
+    Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
+    DiagnosticRelatedInformation: class { constructor(location, message) { Object.assign(this, { location, message }); } }
+  };
+  register(context, vscode, async folder => h.settings[folder.fsPath] || {}, async () => h.compiler,
+    async (command, args, cwd, signal) => {
+      const pending = Promise.withResolvers();
+      h.calls.push({ command, args, cwd, signal, ...pending });
+      return pending.promise;
+    });
+  h.next = async file => {
+    h.save(file);
+    const i = h.calls.length;
+    await until(() => h.calls[i]);
+    return h.calls[i];
+  };
+  return h;
+}
+
+test("compiler target flags stay out of builds, including when saving a required file or ECR", async t => {
+  const h = await host(t);
+  const app = await h.write(h.a, "apps/my app.cr", "render");
+  const view = await h.write(h.a, "views/home.ecr", "🌗<%= text.foo %>\r\n");
+  const other = await h.write(h.a, "src/main.cr", "");
+  await h.write(h.a, "sdk/prelude.cr", "");
+  const flags = ["unix", "darwin", "linux", "win32", "windows", "msvc", "bits64", "x86_64", "aarch64",
+    "preview", "name=with spaces & dots", "unix_socket", "darwin_preview"];
+  h.settings[h.a] = { entrypoint: "apps\\my app.cr", flags, stdlibPath: "sdk" };
+  h.save(other);
+  const call = await h.next(view);
+  assert.equal(h.calls.length, 1);
+  assert.equal(call.cwd, h.a);
+  assert.deepEqual(call.args, ["build", "--no-codegen", "--no-debug", "--no-color", "--error-trace",
+    "--format", "json", "-D", "preview", "-D", "name=with spaces & dots", "-D", "unix_socket",
+    "-D", "darwin_preview", app]);
+  assert.deepEqual(call.command.options.env.CRYSTAL_PATH.split(path.delimiter), ["lib", path.join(h.a, "sdk")]);
+  assert.deepEqual(flags.slice(0, 2), ["unix", "darwin"]);
+  call.resolve(failure(frame(app, "expanding macro"), frame("views/home.ecr", "unknown method", 11, 3)));
+  await until(() => h.errors.has(view));
+  const [error] = h.errors.get(view);
+  assert.equal(error.message, "unknown method");
+  assert.equal(error.source, "Crystal");
+  assert.deepEqual(error.range.args, [0, 11, 0, 14]);
+  assert.equal(error.relatedInformation[0].location.uri.fsPath, app);
+  assert.equal(h.errors.size, 1);
+});
+
+test("latest save wins even if a cancelled compiler responds late, independently in each folder", async t => {
+  const h = await host(t);
+  const a = await h.write(h.a, "src/app.cr", "old");
+  const b = await h.write(h.b, "src/main.cr", "other");
+  const old = await h.next(a);
+  h.save(b);
+  const latest = await h.next(a);
+  await until(() => h.calls.length === 3);
+  assert.equal(old.signal.aborted, true);
+  const current = h.calls.slice(1).find(c => c.cwd === h.a);
+  const other = h.calls.find(c => c.cwd === h.b);
+  assert.ok(latest === current || latest === other);
+  current.resolve(failure(frame(a, "new")));
+  other.resolve(failure(frame(b, "second")));
+  await until(() => h.errors.size === 2);
+  old.resolve(failure(frame(a, "stale")));
+  await wait(30);
+  assert.equal(h.errors.get(a)[0].message, "new");
+  const fixed = await h.next(a);
+  fixed.resolve(success);
+  await until(() => !h.errors.has(a));
+  assert.equal(h.errors.get(b)[0].message, "second");
+  h.remove(h.b);
+  assert.equal(h.errors.size, 0);
+});
+
+test("checks honor the opt-out, workspace trust, file scheme and cancellation on disposal", async t => {
+  const h = await host(t);
+  const a = await h.write(h.a, "src/main.cr", "");
+  h.workspace.isTrusted = false;
+  h.save(a);
+  h.workspace.isTrusted = true;
+  h.saveDoc({ uri: { ...uri(a), scheme: "untitled" } });
+  h.save(path.join(h.b, "README.md"));
+  h.enabled = false;
+  h.save(a);
+  await wait(360);
+  assert.equal(h.calls.length, 0);
+  h.enabled = true;
+  const call = await h.next(a);
+  h.enabled = false;
+  h.configure();
+  assert.ok(call.signal.aborted);
+  h.enabled = true;
+  const next = await h.next(a);
+  h.dispose();
+  assert.ok(next.signal.aborted);
+  next.resolve(failure(frame(a, "too late")));
+  await wait(20);
+  assert.equal(h.errors.size, 0);
+});
+
+test("a bad target never builds an unrelated file; specs and ordinary files use sensible fallbacks", async t => {
+  const h = await host(t);
+  const spec = await h.write(h.a, "spec/leaf_spec.cr", "");
+  const saved = await h.write(h.a, "src/leaf.cr", "");
+  await h.write(h.a, "main.cr", "");
+  const entry = await h.write(h.a, "src/entrypoint.cr", "");
+  h.settings[h.a] = { entrypoint: "../outside.cr" };
+  h.save(saved);
+  await until(() => h.errors.size);
+  assert.ok(h.errors.has(path.join(h.a, ".uvite.json")));
+  assert.equal(h.calls.length, 0);
+  h.settings[h.a] = {};
+  const app = await h.next(saved);
+  assert.equal(app.args.at(-1), entry);
+  app.resolve(success);
+  await until(() => h.errors.size === 0);
+  const test = await h.next(spec);
+  assert.equal(test.args.at(-1), spec);
+  test.resolve({ code: 1, stderr: "compiler failed before producing JSON", stdout: "" });
+  await until(() => h.errors.has(spec));
+  assert.match(h.errors.get(spec)[0].message, /compiler failed/);
+});
+
+test("generated locations and edited buffers do not receive misleading ranges", async t => {
+  const h = await host(t);
+  const source = await h.write(h.a, "main.cr", "  generate\nother\n");
+  const call = await h.next(source);
+  call.resolve(failure(frame(source, "expanding macro", 3, 8),
+    { ...frame(source, "unknown macro method", 2, 2), line: 2 }));
+  await until(() => h.errors.size);
+  assert.deepEqual(h.errors.get(source)[0].range.args, [0, 2, 0, 10]);
+  assert.equal(h.errors.get(source)[0].message, "unknown macro method");
+  const dirty = await h.next(source);
+  h.workspace.textDocuments.push({ uri: uri(source), isDirty: true });
+  dirty.resolve(failure(frame(source, "stale")));
+  await until(() => h.errors.size === 0);
+});
+
+test("missing compilers and templates without a host clear earlier errors", async t => {
+  const h = await host(t);
+  const source = await h.write(h.a, "leaf.cr", "broken");
+  const view = await h.write(h.a, "view.ecr", "<%= text %>");
+  const first = await h.next(source);
+  first.resolve(failure(frame(source, "previous")));
+  await until(() => h.errors.has(source));
+  h.save(view);
+  await until(() => h.errors.size === 0);
+  const second = await h.next(source);
+  second.resolve(failure(frame(source, "second")));
+  await until(() => h.errors.has(source));
+  h.compiler = undefined;
+  h.save(source);
+  await until(() => h.errors.size === 0);
+  assert.match(h.log, /compiler on PATH/);
+  assert.equal(h.calls.length, 2);
+});

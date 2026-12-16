@@ -181,6 +181,13 @@ async function activate(t, {
   const nodeRequire = createRequire(import.meta.url);
   function hostRequire(name) {
     if (name === "vscode") return vscode;
+    if (name === "./checks.cjs") {
+      assert.ok(trusted && !browser && !remoteName && folders.every(uri => uri.startsWith("file:")));
+      return { register(_, api, settingsFor, compiler) {
+        assert.equal(api, vscode);
+        host.checks = { settingsFor, compiler };
+      } };
+    }
     if (name === "node:fs/promises") return { realpath: async path => links.get(path) ?? path };
     if (name === "node:child_process") return {
       execFile(file, args, options, done) {
@@ -765,5 +772,30 @@ test("formatting preserves CRLF, respects cancellation and ignores stale or fail
       assert.equal(edits[0].newText, "answer = 42\r\n");
       assert.deepEqual(structuredClone(edits[0].range), { start: pos(0, 0), end: pos(1, 0) });
     } else assert.deepEqual(edits, []);
+  }
+});
+
+test("save checks share navigation's project reader and compiler discovery, with fresh settings on save", async t => {
+  const root = Uri.file(resolve("/ws")), bin = resolve("/opt/bin");
+  const config = root + "/.uvite.json";
+  const uvite = { entrypoint: "my target.cr", flags: ["unix", "darwin", "one", "id=two"] };
+  const files = new Map([[config, JSON.stringify(uvite)]]);
+  const checked = await activate(t, {
+    folders: [root.href], trusted: true, browser: false, env: { PATH: bin }, files
+  });
+  assert.deepEqual(await checked.checks.settingsFor(root), uvite);
+  const command = await checked.checks.compiler();
+  assert.equal(command.file, resolve(bin, process.platform === "win32" ? "crystal.exe" : "crystal"));
+  files.set(config, JSON.stringify({ entrypoint: "two.cr", flags: ["other"] }));
+  assert.deepEqual(await checked.checks.settingsFor(root), { entrypoint: "two.cr", flags: ["other"] });
+  for (const invalid of ["{", '{"entrypoint":"/tmp/outside.cr"}', '{"flags":"-D one"}']) {
+    files.set(config, invalid);
+    await assert.rejects(checked.checks.settingsFor(root));
+  }
+  files.delete(config);
+  assert.deepEqual(await checked.checks.settingsFor(root), {});
+  for (const overrides of [{ trusted: false }, { browser: true }, { remoteName: "ssh-remote" }]) {
+    const host = await activate(t, { folders: [root.href], trusted: true, browser: false, ...overrides });
+    assert.equal(host.checks, undefined);
   }
 });
