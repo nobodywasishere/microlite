@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 
-test("the packaged worker answers against unsaved Crystal files", { timeout: 10000 }, async t => {
+async function workspace(t) {
   const worker = new Worker(new URL("../worker.js", import.meta.url));
   t.after(() => worker.terminate());
 
@@ -22,16 +22,20 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
     return response.result;
   }
 
+  await query("initialize", { capabilities: {}, workspaceFolders: [
+    { uri: "file:///workspace", name: "workspace" }
+  ] });
+  notify("initialized", {});
+  return { query, notify };
+}
+
+test("the packaged worker answers against unsaved Crystal files", { timeout: 10000 }, async t => {
+  const { query, notify } = await workspace(t);
   const main = "file:///workspace/main.cr";
   const user = "file:///workspace/user.cr";
   const text = 'class User\n  def name : String\n    "hello"\n  end\nend\n';
   const at = character => ({ textDocument: { uri: main }, position: { line: 2, character } });
   const names = async () => (await query("textDocument/completion", at(5))).map(i => i.label);
-
-  await query("initialize", { capabilities: {}, workspaceFolders: [
-    { uri: "file:///workspace", name: "workspace" }
-  ] });
-  notify("initialized", {});
   notify("uvite/file", { uri: user, text });
   notify("textDocument/didOpen", { textDocument: {
     uri: main, version: 1, languageId: "crystal",
@@ -53,4 +57,45 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
   assert.ok(!changed.includes("name"));
   notify("textDocument/didClose", { textDocument: { uri: user } });
   assert.ok((await names()).includes("name"));
+});
+
+test("the worker updates generated definitions across unsaved files", { timeout: 10000 }, async t => {
+  const { query, notify } = await workspace(t);
+  const scores = "file:///workspace/scores.cr";
+  const report = "file:///workspace/report.cr";
+  const source = `macro expose(*names)
+  {% for name in names %}
+    def self.{{ name.id }}_score : Int32
+      1
+    end
+  {% end %}
+end
+class Scores
+  expose :first, :second
+end`;
+  const caller = `require "./scores"
+def report
+  Scores.first_score
+  Scores.second_score
+  Scores.next_score
+end`;
+  for (const [uri, text] of [[scores, source], [report, caller]]) {
+    notify("textDocument/didOpen", { textDocument: { uri, text, version: 1, languageId: "crystal" } });
+  }
+  const definition = line => query("textDocument/definition", {
+    textDocument: { uri: report }, position: { line, character: 10 }
+  });
+  const targets = async line => (await definition(line)).map(hit => [hit.uri, hit.range.start.line]);
+  const invocation = [[scores, 8]];
+  assert.deepEqual(await targets(2), invocation);
+  assert.deepEqual(await targets(3), invocation);
+  assert.deepEqual(await targets(4), []);
+
+  notify("textDocument/didChange", {
+    textDocument: { uri: scores, version: 2 },
+    contentChanges: [{ text: source.replace(":first", ":next") }]
+  });
+  assert.deepEqual(await targets(2), []);
+  assert.deepEqual(await targets(3), invocation);
+  assert.deepEqual(await targets(4), invocation);
 });
