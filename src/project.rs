@@ -12,16 +12,24 @@ impl Index {
 
 // These are analysis inputs. Crystal derives its own platform and version
 // when the optional build check runs.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Target {
     pub flags: Vec<String>,
     pub crystal_version: Option<Box<str>>,
+    pub compact_unknowns: bool,
 }
 
 pub(crate) static DEFAULT_TARGET: Target = Target {
     flags: Vec::new(),
     crystal_version: None,
+    compact_unknowns: true,
 };
+
+impl Default for Target {
+    fn default() -> Self {
+        DEFAULT_TARGET.clone()
+    }
+}
 
 impl Target {
     pub(crate) fn version(&self) -> &str {
@@ -87,6 +95,7 @@ impl Program {
             target: Target {
                 flags,
                 crystal_version,
+                ..Target::default()
             },
         })
     }
@@ -127,6 +136,12 @@ impl Project {
                 libc_target: libc_target(params, &[]),
                 target: Target::default(),
             });
+        }
+        if let Some(value) = option("compactUnknowns") {
+            let compact = value.as_bool()?;
+            for program in &mut programs {
+                program.target.compact_unknowns = compact;
+            }
         }
         let mut project = Self {
             root: root.into(),
@@ -401,4 +416,52 @@ pub(crate) fn libc_target(params: &Value, flags: &[String]) -> Option<String> {
         return Some(format!("{}-{os}", arch?));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Server;
+    use serde_json::json;
+
+    #[test]
+    fn compact_unknowns_applies_to_every_entrypoint_in_its_workspace() {
+        let mut server = Server::default();
+        server.request(json!({"method":"initialize","params":{"workspaceFolders":[
+            {"uri":"file:///app", "uvite":{"compactUnknowns":false,
+                "entrypoints":[{"path":"one.cr"},{"path":"two.cr","flags":["preview"]}]}},
+            {"uri":"file:///app/tools"},
+            {"uri":"file:///lib", "uvite":{"compactUnknowns":false}}
+        ]}}));
+        let doc = "file:///app/view.cr";
+        assert!(!server.target(doc).compact_unknowns);
+        assert!(!server.target("file:///lib/main.cr").compact_unknowns);
+        assert!(server.target("file:///app/tools/tool.cr").compact_unknowns);
+        assert!(server.target("untitled:example").compact_unknowns);
+        server.request(json!({"method":"uvite/selectEntrypoint","params":{
+            "rootUri":"file:///app", "name":"two.cr"
+        }}));
+        assert!(server.target(doc).flag("preview"));
+        assert!(!server.target(doc).compact_unknowns);
+    }
+
+    #[test]
+    fn compact_unknowns_honors_initialization_options_and_requires_a_boolean() {
+        let mut server = Server::default();
+        let init = |value| {
+            json!({"method":"initialize","params":{
+                "initializationOptions":{"compactUnknowns":value},
+                "workspaceFolders":[{"uri":"file:///app","uvite":{
+                    "compactUnknowns":false,"entrypoints":[{"path":"main.cr"}]
+                }}]
+            }})
+        };
+        server.request(init(json!(true)));
+        assert!(server.target("file:///app/main.cr").compact_unknowns);
+        assert_eq!(
+            server.reflection_inputs("file:///app").unwrap().0,
+            Some("main.cr")
+        );
+        server.request(init(json!("false")));
+        assert!(server.reflection_inputs("file:///app").is_none());
+    }
 }

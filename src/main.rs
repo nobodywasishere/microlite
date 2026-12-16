@@ -721,6 +721,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_workspace_forwards_compact_unknowns_without_requiring_entrypoints() {
+        let root = env::temp_dir().join(format!("uvite config {}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(".uvite.json"), r#"{"compactUnknowns":false}"#).unwrap();
+        let uri = Url::from_file_path(&root).unwrap();
+        let mut params = json!({"rootUri":uri.as_str()});
+        workspace(&mut params);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            params["workspaceFolders"][0]["uvite"],
+            json!({"compactUnknowns":false})
+        );
+    }
+
+    #[test]
     fn workspace_scans_include_templates_and_report_failures_and_truncation() {
         let root = env::temp_dir().join(format!("uvite scan {}", std::process::id()));
         fs::create_dir(&root).unwrap();
