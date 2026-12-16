@@ -237,3 +237,52 @@ def choose(item : String); end
         [7]
     );
 }
+
+#[test]
+fn literal_symbol_casts_use_real_enum_members_and_the_declaring_scope() {
+    let source = r#"module App
+  enum Status
+    HTTPStatus = 2
+    OK
+  end
+  enum Mode
+    OK
+    Delayed
+  end
+  alias Result = Status | Nil
+  def self.check(code : Array(Status)) : Nil; end
+  def self.check(code : Result) : String; end
+  def self.check(code : Mode) : Bool; end
+end
+"#;
+    for (arg, expected) in [
+        (":HTTPStatus", vec![11]),
+        (":http_status", vec![11]),
+        ("code: :\"http_status\"", vec![11]),
+        (":delayed", vec![12]),
+        (":ok", vec![11, 12]),
+        (":absent", vec![10, 11, 12]),
+        ("code", vec![10, 11, 12]),
+    ] {
+        assert_eq!(
+            definitions(&format!("{source}code = :delayed\nApp.ch¦eck({arg})")),
+            expected,
+            "{arg}"
+        );
+    }
+    assert_eq!(
+        ask(
+            &format!("{source}value = App.check(:delayed)\n¦value"),
+            "hover"
+        )["contents"]["value"],
+        "value : Bool"
+    );
+    assert_eq!(
+        ask(&format!("{source}App.check(:delayed¦)"), "signatureHelp")["activeSignature"],
+        2
+    );
+    for param in ["code", "code : Symbol", "*code : Symbol"] {
+        let with_direct = format!("{source}def App.check({param}); end\nApp.ch¦eck(:ok)");
+        assert_eq!(definitions(&with_direct), [14]);
+    }
+}

@@ -34,6 +34,24 @@ fn flags(doc: &Document, node: Node) -> bool {
 }
 
 impl Index {
+    // The compiler compares both spellings with String#underscore. Check
+    // the members themselves, since a predicate can be overridden or absent.
+    pub(crate) fn accepts_symbol(&self, owner: &str, word: &str) -> bool {
+        self.constants.get(owner).is_some_and(|ids| {
+            ids.iter().any(|&id| {
+                let decl = &self.declarations[id];
+                if decl.kind != 10 {
+                    return false;
+                }
+                let wanted = predicate(word);
+                self.declarations[id + 1..]
+                    .iter()
+                    .take(decl.descendants)
+                    .any(|d| d.kind == 22 && d.owner == owner && predicate(&d.name) == wanted)
+            })
+        })
+    }
+
     pub(super) fn enum_predicates(
         &mut self,
         doc: &Document,

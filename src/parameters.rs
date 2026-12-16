@@ -334,23 +334,29 @@ impl<'a> Call<'a> {
         types
             .iter()
             .zip(map)
-            .filter_map(|(ty, &slot)| {
+            .zip(&self.args)
+            .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
-                // Unrestricted parameters rank below a matching restriction,
-                // but ahead of one for a different type.
+                // Direct matches (including unrestricted arguments) precede
+                // Crystal's implicit casts, which only apply to literals.
                 Some(match d.parameters[slot].ty.as_deref() {
-                    None => 1,
+                    None => 2,
                     Some(restriction)
                         if d.signature.rsplit_once("forall").is_some_and(|(_, vars)| {
                             vars.split(',').any(|v| v.trim() == restriction)
                         }) =>
                     {
-                        1
+                        2
                     }
                     Some(restriction) => {
                         match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
+                            0 if ty == "Symbol"
+                                && analysis.enum_cast(arg.node, &d.owner, restriction) =>
+                            {
+                                1
+                            }
                             0 => 0,
-                            rank => rank + 1,
+                            rank => rank + 2,
                         }
                     }
                 })
@@ -391,7 +397,12 @@ impl<'a> Call<'a> {
                     .iter()
                     .map(|(_, d, map)| {
                         let rank = self.rank(analysis, &row, d, map);
-                        (rank > 0, compare_shapes.then(|| specificity(d)), rank)
+                        (
+                            rank > 0,
+                            rank > 1,
+                            compare_shapes.then(|| specificity(d)),
+                            rank,
+                        )
                     })
                     .collect();
                 let best = *ranks.iter().max().unwrap();
@@ -563,6 +574,7 @@ impl<'a> Analysis<'a> {
                 let rank = (
                     call.block_matches(d),
                     score > 0,
+                    score > 1,
                     call.mapping(d, true).is_some(),
                     specificity(d),
                     score,

@@ -250,6 +250,25 @@ impl<'a> Analysis<'a> {
         Some(ty.name)
     }
 
+    pub(crate) fn enum_cast(&self, mut arg: Node<'a>, owner: &str, wanted: &str) -> bool {
+        if arg.kind() == "named_expr" {
+            let Some(value) = arg.named_child(1) else {
+                return false;
+            };
+            arg = value;
+        }
+        if arg.kind() != "symbol" || arg.named_child_count() != 1 || arg.has_error() {
+            return false;
+        }
+        let word = self.doc.source(arg.named_child(0).unwrap());
+        unions::members(&self.resolve_in(owner, wanted))
+            .into_iter()
+            .any(|ty| {
+                self.contributing(ty)
+                    .any(|(_, idx)| idx.accepts_symbol(ty, word))
+            })
+    }
+
     pub(crate) fn restriction_rank(
         &self,
         method: Node<'a>,
