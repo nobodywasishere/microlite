@@ -712,3 +712,42 @@ fn indexed_generic_receivers_include_matching_initializers_and_exclude_other_cla
     open(&mut server, ENTRY, caller);
     assert_eq!(refs(&mut server, query, 1, 12, false), hits);
 }
+
+#[test]
+fn large_searches_preserve_file_order_and_overlay_visibility_across_changes() {
+    let mut server = Server::default();
+    let lib = "module Catalog\n  def self.fetch; end\nend\n";
+    open(&mut server, MODEL, lib);
+    let caller = "require \"./model\"\nCatalog.fetch\nCatalog.fetch\n";
+    let mut expected = Vec::new();
+    for index in (0..80).rev() {
+        let uri = format!("file:///app/caller{index:02}.cr");
+        disk(&mut server, &uri, caller);
+    }
+    let overlay = "file:///app/caller43.cr";
+    open(
+        &mut server,
+        overlay,
+        "require \"./model\"\n# changed\n\nCatalog.fetch\n",
+    );
+    for index in 0..80 {
+        let uri = format!("file:///app/caller{index:02}.cr");
+        if uri == overlay {
+            expected.push(location(&uri, 3, 8, 13));
+        } else {
+            expected.push(location(&uri, 1, 8, 13));
+            expected.push(location(&uri, 2, 8, 13));
+        }
+    }
+    assert_eq!(refs(&mut server, MODEL, 1, 13, false), expected);
+    let mut with_decl = expected.clone();
+    with_decl.push(location(MODEL, 1, 11, 16));
+    assert_eq!(refs(&mut server, MODEL, 1, 13, true), with_decl);
+    server.request(
+        json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":overlay}}}),
+    );
+    let restored = refs(&mut server, MODEL, 1, 13, false);
+    assert_eq!(restored.len(), 160);
+    assert_eq!(restored[86], location(overlay, 1, 8, 13));
+    assert_eq!(restored[87], location(overlay, 2, 8, 13));
+}

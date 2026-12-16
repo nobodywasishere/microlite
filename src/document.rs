@@ -1,6 +1,6 @@
 use crate::ecr::Template;
 use serde_json::{Value, json};
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 // Two spans per declaration add up across an entire SDK. Store just the
@@ -28,7 +28,7 @@ impl Span {
 pub struct Document {
     pub text: String,
     pub tree: Tree,
-    lines: OnceCell<Vec<usize>>,
+    lines: OnceLock<Vec<usize>>,
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
     pub(crate) recovered_dots: Vec<usize>,
@@ -43,7 +43,7 @@ impl Document {
         let mut doc = Self {
             text,
             tree,
-            lines: OnceCell::new(),
+            lines: OnceLock::new(),
             original: None,
             recovered_dots: Vec::new(),
             template: None,

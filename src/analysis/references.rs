@@ -232,13 +232,10 @@ impl Server {
         include_declaration: bool,
         new_name: Option<&str>,
     ) -> rename::Checked<Vec<Value>> {
-        let mut hits = Vec::new();
-        let mut graphs = crate::server::SearchGraphs::default();
         if symbol.targets.is_empty() {
-            return Ok(hits);
+            return Ok(Vec::new());
         }
-        let owners = std::cell::OnceCell::new();
-        let mut parser = crate::parser();
+        let mut jobs = Vec::new();
         let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
         for uri in files {
             if symbol.local && symbol.targets[0]["uri"] != *uri && !uri.ends_with(".ecr") {
@@ -251,7 +248,7 @@ impl Server {
             let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
             // Rename also inspects opaque macro bodies and predicates.
             // Open buffers already have a tree and can differ from disk.
-            let mut candidates = if new_name.is_none() && !self.open.contains_key(uri) {
+            let candidates = if new_name.is_none() && !self.open.contains_key(uri) {
                 self.sources[uri].candidates(&symbol.name)
             } else {
                 let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
@@ -267,106 +264,148 @@ impl Server {
             if candidates.is_empty() && !predicate.is_some_and(|new| text.contains(new)) {
                 continue;
             }
-            let context = self.reachable_in(uri, &mut graphs);
-            if !context
-                .iter()
-                .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
-            {
-                continue;
-            }
-            if new_name.is_none() && !symbol.local && !self.open.contains_key(uri) {
-                let source = &self.sources[uri];
-                if candidates.iter().any(|&b| source.class_call(b).is_some()) {
-                    // No source nodes are read here. Scope and spelling come
-                    // from the disk index and targets from current imports.
-                    let mut env = Analysis::new("", query, context.clone());
-                    env.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
-                    let mut possible = std::collections::HashMap::new();
-                    candidates.retain(|&b| {
-                        let Some((scope, recv)) = source.class_call(b) else {
-                            return true;
-                        };
-                        *possible
-                            .entry((scope, recv))
-                            .or_insert_with(|| env.class_candidate(symbol, scope, recv))
-                    });
-                    if candidates.is_empty() {
-                        continue;
-                    }
-                }
-            }
-            let scan = |doc: &Document, hits: &mut Vec<Value>| -> rename::Checked<bool> {
-                let mut analysis = Analysis::new(uri, doc, context.clone());
-                if !symbol.local && analysis.files.len() > 32 {
-                    analysis
-                        .use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
-                }
-                if let Some(new) = predicate {
-                    analysis.check_predicates(&symbol.name, new)?;
-                }
-                let mut siblings = None;
-                for &byte in &candidates {
-                    if new_name.is_none()
-                        && !symbol.local
-                        && analysis.hosts.is_empty()
-                        && let Some(matched) =
-                            analysis.direct_reference(symbol, byte, &mut siblings)
-                    {
-                        if matched {
-                            let range = doc.edit_range(byte, byte + symbol.name.len());
-                            let hit = json!({"uri":uri, "range":range});
-                            if !symbol.targets.contains(&hit) {
-                                hits.push(hit);
-                            }
-                        }
-                        continue;
-                    }
-                    let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
-                        if new_name.is_some()
-                            && !symbol.local
-                            && analysis
-                                .token(byte)
-                                .is_some_and(|n| n.kind() == "macro_content")
-                        {
-                            return Err("A macro body may refer to this name");
-                        }
-                        continue;
-                    };
-                    if let Some(new) = new_name {
-                        analysis.check_use(symbol, &found, byte, new)?;
-                    }
-                    if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
-                        continue;
-                    }
-                    let hit = json!({"uri":uri, "range":found.range});
-                    if !symbol.targets.contains(&hit) {
-                        hits.push(hit);
-                    }
-                }
-                // Untyped parameter inference reads calls throughout the
-                // file. A local result may also need a skipped definition.
-                Ok(analysis.hint_calls.get().is_none() && !analysis.missing_body.get())
-            };
-            if let Some(file) = self.open.get(uri) {
-                scan(&file.doc, &mut hits)?;
-                continue;
-            }
-            if new_name.is_none()
-                && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
-            {
-                let start = hits.len();
-                if scan(&doc, &mut hits)? {
+            jobs.push((uri, text, predicate, candidates));
+        }
+
+        // Each worker has a parser and import traversal. All read the same
+        // immutable overlay snapshot. Keep small queries, rename and WASM serial.
+        let owners = std::sync::OnceLock::new();
+        let threads = if !cfg!(target_family = "wasm") && new_name.is_none() && jobs.len() >= 24 {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get().saturating_sub(1).clamp(1, 4))
+        } else {
+            1
+        };
+        let run = |worker| -> rename::Checked<Vec<Value>> {
+            let mut parser = crate::parser();
+            let mut graphs = crate::server::SearchGraphs::default();
+            let mut hits = Vec::new();
+            for &(uri, text, predicate, ref offsets) in jobs.iter().skip(worker).step_by(threads) {
+                let mut candidates = offsets.clone();
+                let context = self.reachable_in(uri, &mut graphs);
+                if !context
+                    .iter()
+                    .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
+                {
                     continue;
                 }
-                hits.truncate(start);
+                if new_name.is_none() && !symbol.local && !self.open.contains_key(uri) {
+                    let source = &self.sources[uri];
+                    if candidates.iter().any(|&b| source.class_call(b).is_some()) {
+                        // No source nodes are read here. Scope and spelling come
+                        // from the disk index and targets from current imports.
+                        let mut env = Analysis::new("", query, context.clone());
+                        env.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
+                        let mut possible = std::collections::HashMap::new();
+                        candidates.retain(|&b| {
+                            let Some((scope, recv)) = source.class_call(b) else {
+                                return true;
+                            };
+                            *possible
+                                .entry((scope, recv))
+                                .or_insert_with(|| env.class_candidate(symbol, scope, recv))
+                        });
+                        if candidates.is_empty() {
+                            continue;
+                        }
+                    }
+                }
+                let scan = |doc: &Document, hits: &mut Vec<Value>| -> rename::Checked<bool> {
+                    let mut analysis = Analysis::new(uri, doc, context.clone());
+                    if !symbol.local && analysis.files.len() > 32 {
+                        analysis.use_owners(
+                            owners.get_or_init(|| super::owners::Owners::collect(self)),
+                        );
+                    }
+                    if let Some(new) = predicate {
+                        analysis.check_predicates(&symbol.name, new)?;
+                    }
+                    let mut siblings = None;
+                    for &byte in &candidates {
+                        if new_name.is_none()
+                            && !symbol.local
+                            && analysis.hosts.is_empty()
+                            && let Some(matched) =
+                                analysis.direct_reference(symbol, byte, &mut siblings)
+                        {
+                            if matched {
+                                let range = doc.edit_range(byte, byte + symbol.name.len());
+                                let hit = json!({"uri":uri, "range":range});
+                                if !symbol.targets.contains(&hit) {
+                                    hits.push(hit);
+                                }
+                            }
+                            continue;
+                        }
+                        let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
+                            if new_name.is_some()
+                                && !symbol.local
+                                && analysis
+                                    .token(byte)
+                                    .is_some_and(|n| n.kind() == "macro_content")
+                            {
+                                return Err("A macro body may refer to this name");
+                            }
+                            continue;
+                        };
+                        if let Some(new) = new_name {
+                            analysis.check_use(symbol, &found, byte, new)?;
+                        }
+                        if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
+                            continue;
+                        }
+                        let hit = json!({"uri":uri, "range":found.range});
+                        if !symbol.targets.contains(&hit) {
+                            hits.push(hit);
+                        }
+                    }
+                    // Untyped parameter inference reads calls throughout the
+                    // file. A local result may also need a skipped definition.
+                    Ok(analysis.hint_calls.get().is_none() && !analysis.missing_body.get())
+                };
+                if let Some(file) = self.open.get(uri) {
+                    scan(&file.doc, &mut hits)?;
+                    continue;
+                }
+                if new_name.is_none()
+                    && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+                {
+                    let start = hits.len();
+                    if scan(&doc, &mut hits)? {
+                        continue;
+                    }
+                    hits.truncate(start);
+                }
+                let full = if uri.ends_with(".ecr") {
+                    Document::new_ecr(&mut parser, text.to_owned(), 0)
+                } else {
+                    Document::new(&mut parser, text.to_owned(), 0)
+                };
+                scan(&full, &mut hits)?;
             }
-            let full = if uri.ends_with(".ecr") {
-                Document::new_ecr(&mut parser, text.to_owned(), 0)
-            } else {
-                Document::new(&mut parser, text.to_owned(), 0)
-            };
-            scan(&full, &mut hits)?;
-        }
+            Ok(hits)
+        };
+        let mut hits = if threads == 1 {
+            run(0)?
+        } else {
+            std::thread::scope(|scope| -> rename::Checked<Vec<Value>> {
+                let mut work = Vec::new();
+                for i in 1..threads {
+                    work.push(std::thread::Builder::new().spawn_scoped(scope, move || run(i)));
+                }
+                let mut hits = run(0)?;
+                for (i, handle) in work.into_iter().enumerate() {
+                    hits.extend(match handle {
+                        Ok(worker) => worker.join().unwrap()?,
+                        Err(_) => run(i + 1)?,
+                    });
+                }
+                // Every file belongs to only one worker, so a stable sort
+                // restores the original URI and source order.
+                hits.sort_by(|a, b| a["uri"].as_str().cmp(&b["uri"].as_str()));
+                Ok(hits)
+            })?
+        };
         if include_declaration {
             for target in &symbol.targets {
                 if !hits.contains(target) {

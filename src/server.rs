@@ -1,14 +1,14 @@
 use crate::occurrences::Source;
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
-use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::{Mutex, OnceLock};
 use tree_sitter::Parser;
 
 pub(crate) struct OpenFile {
     pub(crate) doc: Document,
     index: Index,
-    tokens: OnceCell<Vec<u32>>,
+    tokens: OnceLock<Vec<u32>>,
 }
 
 pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
@@ -26,7 +26,7 @@ pub struct Server {
     parser: Parser,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
-    graphs: RefCell<BTreeMap<(String, String), Vec<String>>>,
+    graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
     pub(crate) projects: Vec<Project>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
@@ -42,7 +42,7 @@ impl Default for Server {
         Self {
             references: VecDeque::new(),
             parser: crate::parser(),
-            graphs: RefCell::default(),
+            graphs: Mutex::default(),
             projects: vec![],
             sources: BTreeMap::new(),
             indexing: false,
@@ -73,7 +73,7 @@ impl Server {
         match method {
             "initialize" => {
                 self.references.clear();
-                self.graphs.get_mut().clear();
+                self.graphs.get_mut().unwrap().clear();
                 self.projects = Project::folders(params);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
@@ -102,7 +102,7 @@ impl Server {
                     return Ok(Value::Null);
                 }
                 self.references.clear();
-                self.graphs.get_mut().clear();
+                self.graphs.get_mut().unwrap().clear();
                 match params.get("text") {
                     Some(Value::String(text)) => {
                         let doc = if uri.ends_with(".ecr") {
@@ -158,12 +158,12 @@ impl Server {
                 };
                 if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
                     self.references.clear();
-                    self.graphs.get_mut().clear();
+                    self.graphs.get_mut().unwrap().clear();
                 }
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
-                        tokens: OnceCell::new(),
+                        tokens: OnceLock::new(),
                         index: Project::collect(&self.projects, &doc),
                         doc,
                     },
@@ -190,7 +190,7 @@ impl Server {
                     if next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
                     {
-                        self.graphs.get_mut().clear();
+                        self.graphs.get_mut().unwrap().clear();
                     }
                     f.index = next;
                     f.tokens.take();
@@ -201,7 +201,7 @@ impl Server {
                     && !self.matches_disk(uri, &file.doc)
                 {
                     self.references.clear();
-                    self.graphs.get_mut().clear();
+                    self.graphs.get_mut().unwrap().clear();
                 }
             }
             "textDocument/diagnostic" => {
@@ -362,12 +362,13 @@ impl Server {
         let paths = (key.0.to_owned(), key.1.clone());
         let cached = self
             .graphs
-            .borrow()
+            .lock()
+            .unwrap()
             .get(&paths)
             .map(|names| names.iter().filter_map(|name| self.indexed(name)).collect());
         let files = cached.unwrap_or_else(|| {
             let files = self.graph(&key.1, project, cache);
-            self.graphs.borrow_mut().insert(
+            self.graphs.lock().unwrap().insert(
                 paths,
                 files.iter().map(|(path, _)| (*path).to_owned()).collect(),
             );
