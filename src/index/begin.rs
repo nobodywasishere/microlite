@@ -1,7 +1,9 @@
-use super::{Document, Index, Node, Parameter, ParameterKind, Summary};
+use super::{Declaration, Document, Index, Node};
+use crate::macros::Value;
+use std::collections::HashMap;
 use tree_sitter::{Parser, Range};
 
-const BINARY: &str = "@[::Primitive(:binary)]";
+const PRIMITIVE: &str = "@[::Primitive(:";
 
 impl Index {
     // The grammar treats macro bodies as template text. Parse only this
@@ -18,16 +20,22 @@ impl Index {
             return;
         }
 
-        if owner.is_empty() && doc.source(body).contains("@[::Primitive(:") {
-            let previous = self.last_doc;
-            self.primitive_conversions(doc, body);
-            if body.byte_range().len() <= 65536 && doc.source(body).contains(BINARY) {
-                self.binary_primitives(doc, body, body, &mut vec![], &mut 32_768);
+        let mut parser = crate::parser();
+        if owner.is_empty()
+            && body.byte_range().len() <= 65536
+            && doc.source(body).contains(PRIMITIVE)
+        {
+            Primitives {
+                doc,
+                root: body,
+                parser: &mut parser,
+                signatures: HashMap::new(),
+                steps: 65_536,
+                bytes: 256 * 1024,
             }
-            self.last_doc = previous;
+            .visit(self, body, &mut Vec::new(), 0);
         }
 
-        let mut parser = crate::parser();
         let mut ranges = Vec::new();
         let mut rest = body.range();
         for part in body.named_children(&mut body.walk()) {
@@ -76,207 +84,238 @@ impl Index {
         self.visit(doc, tree.root_node(), owner);
         self.requires.truncate(requires);
     }
+}
 
-    // The SDK generates both conversion methods from the same literal key.
-    // Recognize just the two nested loops, without evaluating macro code.
-    fn primitive_conversions(&mut self, doc: &Document, body: Node) -> Option<()> {
-        let outer = body
-            .named_children(&mut body.walk())
-            .find(|n| n.kind() == "macro_for")?;
-        let methods = outer.child_by_field_name("body")?;
-        let (var, inputs) = loop_inputs(doc, body, outer)?;
-        if struct_variable(doc, methods) != Some(var) {
-            return None;
-        }
-        let owners: Vec<_> = inputs.into_iter().map(|n| doc.source(n)).collect();
-        let inner = methods
-            .named_children(&mut methods.walk())
-            .find(|n| n.kind() == "macro_for")?;
-        let table = inner.child_by_field_name("cond")?;
-        let template = doc.source(inner.child_by_field_name("body")?);
-        if table.kind() != "named_tuple"
-            || table.named_child_count() > 24
-            || table.byte_range().len() > 2048
-            || !doc.source(inner).starts_with("{% for name, type in ")
-            || !statements(template).eq([
-                "@[::Primitive(:convert)]",
-                "@[Raises]",
-                "def {{name.id}} : {{type}}",
-                "end",
-                "@[::Primitive(:unchecked_convert)]",
-                "def {{name.id}}! : {{type}}",
-                "end",
-            ])
-        {
-            return None;
-        }
+// Numeric primitive tables exceed the ordinary expansion budget by repeating
+// the same typed stubs across many owners. Index only annotated, empty methods
+// in bounded literal loops. Parse each distinct signature once.
+struct Primitives<'a, 'p> {
+    doc: &'a Document,
+    root: Node<'a>,
+    parser: &'p mut Parser,
+    signatures: HashMap<String, Declaration>,
+    steps: usize,
+    bytes: usize,
+}
 
-        for field in table.named_children(&mut table.walk()) {
-            let Some(key) = field.child_by_field_name("name") else {
-                continue;
-            };
-            let Some(ty) = field.named_child(1).filter(|n| n.kind() == "constant") else {
-                continue;
-            };
-            let ty = doc.source(ty);
-            if !doc.source(key).starts_with("to_") || !owners.contains(&ty) {
-                continue;
-            }
-            for suffix in ["", "!"] {
-                let name = format!("{}{suffix}", doc.source(key));
-                for owner in &owners {
-                    self.declare_as(doc, field, key, owner, 6, Some(&name));
-                    let method = self.declarations.last_mut()?;
-                    method.generated = true;
-                    method.signature = format!("def {name} : {ty}");
-                    method.ty = Some(Summary::Named(ty.into()));
-                }
-            }
-        }
-        Some(())
-    }
+struct Binding<'a> {
+    name: &'a str,
+    token: Node<'a>,
+    value: Value,
+}
 
-    // Expand only literal loop inputs used by primitive stubs. Keep the
-    // original tokens for navigation, without executing project macros.
-    fn binary_primitives<'a>(
+impl<'a> Primitives<'a, '_> {
+    fn visit(
         &mut self,
-        doc: &'a Document,
-        root: Node<'a>,
+        index: &mut Index,
         body: Node<'a>,
-        bindings: &mut Vec<(&'a str, Node<'a>)>,
-        budget: &mut usize,
+        bindings: &mut Vec<Binding<'a>>,
+        depth: usize,
     ) {
+        let mut stubs = Vec::new();
         for part in body.named_children(&mut body.walk()) {
-            if *budget == 0 {
+            // Count repeated scans of the same source as well as emitted code.
+            self.steps = self.steps.saturating_sub(1 + part.byte_range().len() / 64);
+            if self.steps == 0 || self.bytes == 0 {
                 return;
             }
-            *budget -= 1;
-            if part.kind() == "macro_for" && bindings.len() < 3 {
-                let Some((var, values)) = loop_inputs(doc, root, part) else {
-                    continue;
-                };
+            if part.kind() == "macro_for" && depth < 3 {
                 let Some(inner) = part.child_by_field_name("body") else {
                     continue;
                 };
-                if bindings.is_empty() && struct_variable(doc, inner) != Some(var) {
-                    continue;
-                }
-                for value in values {
-                    bindings.push((var, value));
-                    self.binary_primitives(doc, root, inner, bindings, budget);
-                    bindings.pop();
-                }
-            } else if part.kind() == "macro_content" && !bindings.is_empty() {
-                // The argument splice ends this piece of template text.
-                // Read the complete header from the surrounding loop.
-                let Some(offset) = doc.source(part).rfind(BINARY) else {
+                let Some(rows) = self.rows(part) else {
                     continue;
                 };
-                let start = part.start_byte() + offset;
-                let line_start = doc.text[..start].rfind('\n').map_or(0, |n| n + 1);
-                let mut lines = statements(&doc.text[line_start..body.end_byte()]);
-                if lines.next() == Some(BINARY)
-                    && let Some(def) = lines.find(|line| !line.starts_with("@["))
-                    && lines.next() == Some("end")
+                let n = bindings.len();
+                if n == 0
+                    && struct_variable(self.doc, inner)
+                        != rows
+                            .first()
+                            .and_then(|row| row.first())
+                            .map(|binding| binding.name)
                 {
-                    self.binary(doc, part, bindings, def);
+                    continue;
+                }
+                for row in rows {
+                    bindings.extend(row);
+                    self.visit(index, inner, bindings, depth + 1);
+                    bindings.truncate(n);
+                }
+            } else if part.kind() == "macro_content" && !bindings.is_empty() {
+                for (offset, _) in self.doc.source(part).match_indices(PRIMITIVE) {
+                    let start = part.start_byte() + offset;
+                    let source = &self.doc.text[start..body.end_byte()];
+                    let before = self.doc.text[..start].rsplit('\n').next().unwrap_or("");
+                    if !before.trim().is_empty() {
+                        continue;
+                    }
+                    let mut at = start;
+                    let mut lines = source.split_inclusive('\n').take(16).filter_map(|line| {
+                        let offset = at + line.len() - line.trim_start().len();
+                        at += line.len();
+                        let text = line.trim();
+                        (!text.is_empty() && !text.starts_with('#')).then_some((offset, text))
+                    });
+                    if !matches!(
+                        lines.next().map(|(_, line)| line),
+                        Some(
+                            "@[::Primitive(:convert)]"
+                                | "@[::Primitive(:unchecked_convert)]"
+                                | "@[::Primitive(:binary)]"
+                        )
+                    ) {
+                        return;
+                    }
+                    if let Some((at, header)) = lines.find(|(_, line)| !line.starts_with("@["))
+                        && header.starts_with("def ")
+                        && header.len() <= 512
+                        && matches!(lines.next(), Some((_, "end")))
+                    {
+                        stubs.push((header, at));
+                    }
                 }
             }
         }
+        for (header, start) in stubs {
+            self.stub(index, bindings, header, start);
+        }
     }
 
-    fn binary(
-        &mut self,
-        doc: &Document,
-        anchor: Node,
-        bindings: &[(&str, Node)],
-        def: &str,
-    ) -> Option<()> {
-        let lookup = |expr| {
-            let var = splice(expr)?;
-            bindings
-                .iter()
-                .rev()
-                .find(|(name, _)| *name == var)
-                .map(|(_, node)| *node)
-        };
-        let owner = doc.source(bindings.first()?.1);
-        let (name, tail) = def.strip_prefix("def ")?.split_once('(')?;
-        let (arg, result) = tail.split_once(')')?;
-        let (param, rhs) = arg.split_once(':')?;
-        let param = param.trim();
-        let rhs = doc.source(lookup(rhs.trim())?);
-        let result = result.trim_start().strip_prefix(':')?.trim();
-        let result = if result == "self" || result.starts_with(char::is_uppercase) {
-            result
-        } else {
-            doc.source(lookup(result)?)
-        };
-        let (key, op, span) = if let Some(node) = lookup(name) {
-            (node, doc.source(node), doc.span(node))
-        } else {
-            if name.is_empty() || name.contains(['{', '}', ' ']) {
-                return None;
-            }
-            let start = anchor.start_byte() + doc.source(anchor).rfind("def ")? + 4;
-            (anchor, name, doc.byte_span(start, start + name.len()))
-        };
-        self.declare_as(doc, key, key, owner, 6, Some(op));
-        let method = self.declarations.last_mut()?;
-        method.selection = span;
-        method.generated = true;
-        method.signature = format!("def {op}({param} : {rhs}) : {result}");
-        method.ty = Some(Summary::Named(result.into()));
-        method.parameters.push(Parameter {
-            name: param.into(),
-            label: format!("{param} : {rhs}"),
-            ty: Some(rhs.into()),
-            kind: ParameterKind::Positional,
-            required: true,
-        });
-        Some(())
-    }
-}
-
-fn splice(expr: &str) -> Option<&str> {
-    Some(
-        expr.strip_prefix("{{")?
-            .strip_suffix("}}")?
-            .trim()
-            .strip_suffix(".id")?
-            .trim(),
-    )
-}
-
-fn loop_inputs<'a>(
-    doc: &'a Document,
-    root: Node<'a>,
-    part: Node<'a>,
-) -> Option<(&'a str, Vec<Node<'a>>)> {
-    let var = doc.source(part.child_by_field_name("var")?);
-    let mut table = part.child_by_field_name("cond")?;
-    if table.kind() == "identifier" {
-        table = assignment(doc, root, doc.source(table))?;
-    }
-    if table.byte_range().len() > 2048 || table.named_child_count() > 16 {
-        return None;
-    }
-    let mut values = Vec::new();
-    for child in table.named_children(&mut table.walk()) {
-        let key = match table.kind() {
-            "array" if doc.source(table).starts_with("%w(") => child,
-            "hash" => child.named_child(0)?,
-            _ => return None,
-        };
-        if key.kind() != "string" || key.named_child_count() != 1 {
+    fn rows(&self, part: Node<'a>) -> Option<Vec<Vec<Binding<'a>>>> {
+        let vars: Vec<_> = part
+            .children_by_field_name("var", &mut part.walk())
+            .map(|n| self.doc.source(n))
+            .collect();
+        let mut table = part.child_by_field_name("cond")?;
+        if table.kind() == "identifier" {
+            table = assignment(
+                self.doc,
+                self.root,
+                self.doc.source(table),
+                part.start_byte(),
+            )?;
+        }
+        if table.byte_range().len() > 2048
+            || table.named_child_count() > 16
+            || vars.is_empty()
+            || vars.len() > 2
+        {
             return None;
         }
-        values.push(
-            key.named_child(0)
-                .filter(|n| n.kind() == "literal_content")?,
-        );
+        let mut rows = Vec::new();
+        for item in table
+            .named_children(&mut table.walk())
+            .filter(|n| !n.is_extra())
+        {
+            let mut row = Vec::new();
+            for (i, name) in vars.iter().enumerate() {
+                let node = match table.kind() {
+                    "array" | "tuple" if i == 0 => item,
+                    "hash" | "named_tuple" => item.named_child(i)?,
+                    _ => return None,
+                };
+                let (token, value) = match node.kind() {
+                    "identifier" if i == 0 && table.kind() == "named_tuple" => {
+                        (node, Value::Id(self.doc.source(node).into()))
+                    }
+                    "constant" => (node, Value::syntax(self.doc, node)?),
+                    "string" | "symbol"
+                        if node.named_child_count() == 1
+                            && node.named_child(0)?.kind() == "literal_content" =>
+                    {
+                        (node.named_child(0)?, Value::syntax(self.doc, node)?)
+                    }
+                    _ => return None,
+                };
+                row.push(Binding { name, token, value });
+            }
+            rows.push(row);
+        }
+        Some(rows)
     }
-    Some((var, values))
+
+    fn stub(
+        &mut self,
+        index: &mut Index,
+        bindings: &[Binding<'a>],
+        header: &str,
+        start: usize,
+    ) -> Option<()> {
+        let owner = self.doc.source(bindings.first()?.token);
+        if !owner.starts_with(char::is_uppercase)
+            || !owner.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
+            return None;
+        }
+        let mut rest = header;
+        let mut text = String::new();
+        let mut key = None;
+        while let Some((literal, expression)) = rest.split_once("{{") {
+            let (expr, tail) = expression.split_once("}}")?;
+            let mut parts = expr.trim().split('.');
+            let name = parts.next()?;
+            let binding = bindings.iter().rev().find(|b| b.name == name)?;
+            let mut value = binding.value.clone();
+            for (depth, op) in parts.enumerate() {
+                if depth >= 4 {
+                    return None;
+                }
+                value = value.intrinsic(op, &[])?;
+            }
+            let word = value.render()?;
+            if word.is_empty()
+                || word.len() > 128
+                || !word
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_?!:~<>=+-*/%&|^[]".contains(c))
+            {
+                return None;
+            }
+            if text.is_empty() && !literal.contains('(') && !literal.contains(':') {
+                key = Some(binding.token);
+            }
+            text.push_str(literal);
+            text.push_str(&word);
+            rest = tail;
+        }
+        text.push_str(rest);
+        if text.contains(['{', '}', ';']) || text.len() > 512 {
+            return None;
+        }
+        self.bytes = self.bytes.saturating_sub(text.len());
+        if self.bytes == 0 {
+            return None;
+        }
+        let mut method = if let Some(old) = self.signatures.get(&text) {
+            old.clone()
+        } else {
+            let parsed = Index::fragment(self.parser, format!("{text}\nend"), "")?;
+            let [method] = parsed.declarations.as_slice() else {
+                return None;
+            };
+            if method.kind != 6 || method.class_method || method.ty.is_none() {
+                return None;
+            }
+            self.signatures.insert(text, method.clone());
+            method.clone()
+        };
+        let (start, end) = if let Some(token) = key {
+            (token.start_byte(), token.end_byte())
+        } else {
+            let at = start + header.len() - header.strip_prefix("def ")?.trim_start().len();
+            if !self.doc.text[at..].starts_with(&method.name) {
+                return None;
+            }
+            (at, at + method.name.len())
+        };
+        method.owner = owner.into();
+        method.start = start;
+        method.selection = self.doc.byte_span(start, end);
+        method.range = method.selection;
+        method.generated = true;
+        index.push(method);
+        Some(())
+    }
 }
 
 fn statements(source: &str) -> impl Iterator<Item = &str> {
@@ -286,23 +325,29 @@ fn statements(source: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-fn assignment<'a>(doc: &Document, body: Node<'a>, name: &str) -> Option<Node<'a>> {
-    body.named_children(&mut body.walk()).find_map(|n| {
-        if n.kind() != "macro_statement" {
-            return None;
-        }
-        let assign = n.named_child(0)?.named_child(0)?;
-        (doc.source(assign.child_by_field_name("lhs")?) == name)
-            .then_some(assign.child_by_field_name("rhs")?)
-    })
+fn assignment<'a>(doc: &Document, body: Node<'a>, name: &str, before: usize) -> Option<Node<'a>> {
+    body.named_children(&mut body.walk())
+        .take_while(|n| n.start_byte() < before)
+        .filter_map(|n| {
+            if n.kind() != "macro_statement" {
+                return None;
+            }
+            let assign = n.named_child(0)?.named_child(0)?;
+            (doc.source(assign.child_by_field_name("lhs")?) == name)
+                .then_some(assign.child_by_field_name("rhs")?)
+        })
+        .last()
 }
 
 fn struct_variable<'a>(doc: &'a Document, body: Node) -> Option<&'a str> {
-    splice(
-        statements(doc.source(body))
-            .next()?
-            .strip_prefix("struct ")?,
-    )
+    let name = statements(doc.source(body))
+        .next()?
+        .strip_prefix("struct ")?;
+    name.strip_prefix("{{")?
+        .strip_suffix("}}")?
+        .trim()
+        .strip_suffix(".id")
+        .map(str::trim)
 }
 
 fn optional_annotation(parser: &mut Parser, doc: &Document, node: Node) -> bool {
