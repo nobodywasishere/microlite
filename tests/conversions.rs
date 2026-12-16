@@ -79,3 +79,126 @@ fn unrelated_and_dynamic_macros_do_not_create_numeric_methods() {
         assert!(Index::collect(&doc).methods.is_empty());
     }
 }
+
+// The float loop uses a literal operator table but a separate division method.
+const ARITHMETIC: &str = r#"{% begin %}
+  {% floats = %w(Float32 Float64) %}
+  {% nums = %w(Int32 Float32 Float64) %}
+  {% binaries = {"*" => "multiplying", "+" => "adding"} %}
+  {% for float in floats %}
+    struct {{float.id}}
+      {% for num in nums %}
+        {% for op, desc in binaries %}
+          # Returns the result of {{desc.id}}.
+          @[::Primitive(:binary)]
+          def {{op.id}}(other : {{num.id}}) : self
+          end
+        {% end %}
+      {% end %}
+      @[::Primitive(:binary)]
+      def /(other : {{float.id}}) : {{float.id}}
+      end
+    end
+  {% end %}
+{% end %}"#;
+
+#[test]
+fn numeric_operators_have_typed_overloads_and_point_at_their_source() {
+    let doc = Document::new(&mut parser(), ARITHMETIC.into(), 1);
+    let index = Index::collect(&doc);
+    assert_eq!(index.declarations.len(), 2 * (3 * 2 + 1));
+    assert_eq!(index.symbols(), json!([]));
+    assert_eq!(index.methods.len(), 2);
+
+    let mut server = Server::default();
+    let sdk = "file:///sdk";
+    let operators = "file:///sdk/arithmetic.cr";
+    for (uri, text) in [
+        (operators, ARITHMETIC),
+        ("file:///sdk/prelude.cr", "require \"./arithmetic\""),
+        (
+            "file:///sdk/big.cr",
+            "struct Number\n  def *(other : BigFloat) : BigFloat; end\n  def /(other : BigFloat) : BigFloat; end\nend",
+        ),
+    ] {
+        server.request(
+            json!({"method":"uvite/stdlib","params":{"uri":uri,"rootUri":sdk,"text":text}}),
+        );
+    }
+    let uri = "file:///app/main.cr";
+    let text =
+        "require \"big\"\ndef test(a : Float64, b : Float64)\n  a * b\n  a / b\n  a + 1\nend";
+    server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":text,"version":1}}}));
+    for (line, op, target, rhs, ret) in [
+        (2, "*", "binaries =", "Float64", "self"),
+        (3, "/", "def /", "Float64", "Float64"),
+        (4, "+", "binaries =", "Int32", "self"),
+    ] {
+        let (row, source) = ARITHMETIC
+            .lines()
+            .enumerate()
+            .find(|(_, s)| s.contains(target))
+            .unwrap();
+        let col = source.find(op).unwrap();
+        let mut query = |method: &str| {
+            server
+                .request(
+                    json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+                        "textDocument":{"uri":uri}, "position":{"line":line,"character":4}
+                    }}),
+                )
+                .unwrap()["result"]
+                .clone()
+        };
+        assert_eq!(
+            query("definition"),
+            json!([{"uri":operators,"range":{
+                "start":{"line":row,"character":col},"end":{"line":row,"character":col+1}
+            }}]),
+            "{op}"
+        );
+        assert_eq!(
+            query("hover")["contents"]["value"],
+            format!("def {op}(other : {rhs}) : {ret}")
+        );
+    }
+}
+
+#[test]
+fn numeric_operators_require_bounded_literal_inputs_and_primitive_annotations() {
+    for text in [
+        ARITHMETIC.replace("::Primitive", "Other"),
+        ARITHMETIC.replace("%w(Float32 Float64)", "dynamic"),
+        ARITHMETIC.replace("Float32 Float64", &"Float32 ".repeat(20)),
+        ARITHMETIC.replace("{{float.id}}", "{{other.id}}"),
+        format!("module Other\n{ARITHMETIC}\nend"),
+    ] {
+        let doc = Document::new(&mut parser(), text, 1);
+        assert!(Index::collect(&doc).methods.is_empty());
+    }
+}
+
+#[test]
+fn primitive_loops_read_their_bindings_and_skip_only_unsupported_inputs() {
+    let renamed = ARITHMETIC
+        .replace("float", "kind")
+        .replace("num", "input")
+        .replace("binaries", "actions")
+        .replace("op", "symbol")
+        .replace("other", "operand")
+        .replace("Float32", "Real")
+        .replace('*', "%");
+    let doc = Document::new(&mut parser(), renamed, 1);
+    let index = Index::collect(&doc);
+    assert!(
+        index
+            .declarations
+            .iter()
+            .any(|d| d.owner == "Real" && d.signature == "def %(operand : Int32) : self")
+    );
+    let dynamic = ARITHMETIC.replace("{{op.id}}", "{{unknown.id}}");
+    let doc = Document::new(&mut parser(), dynamic, 1);
+    let index = Index::collect(&doc);
+    assert_eq!(index.declarations.len(), 2);
+    assert!(index.declarations.iter().all(|d| d.name == "/"));
+}
