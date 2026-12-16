@@ -1,0 +1,57 @@
+# Comparing Crystal language servers
+
+Run these commands from Uvite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
+
+## Prepare one shared corpus
+
+Use Crystal 1.22.3, a matching LLVM development installation, Node 22+ and a local Crystal repository with the 1.22.3 commit and its locked shards installed. Set `LLVM_CONFIG` to the path to `llvm-config` if needed.
+
+```sh
+cargo build --release
+node --test bench/accuracy.test.mjs
+stage=$(mktemp -d)
+bash bench/prepare.sh ../crystal "$stage"
+project=$(cd "$stage/crystal" && pwd -P)
+export CRYSTAL_PATH="lib:$project/src"
+```
+
+The export contains 1,646 Crystal files under `src/` and 662 under `spec/`, plus dependencies. Both Uvite and Crystalline receive the same compiler entrypoint and build flag. The script requires a matching `shard.lock` and runs `shards check` before building the offline trace tool.
+
+* [24 reviewed probes](crystal-1.22.3.txt) cover class and instance methods, inherited and included methods, overloads, nested receivers and calls inside blocks. Each line contains a source location with a one-based UTF-16 column, the method name, and its expected declaration file and line. The runner verifies both source anchors before starting the server.
+* [The compiler visitor](targets.cr) records typed call targets using the same traversal as `crystal tool implementations`. This happens offline, before any LSP runs. [The sampler](sample.mjs) keeps named calls with a single visible declaration in `src/`, combining repeated specializations. It excludes ambiguous dispatch, operators, synthetic targets, and calls or declarations that cannot be matched to a physical token. This measures navigation in reachable code. Uncalled code and general inference need separate checks.
+* The default sample takes the 1,024 lowest SHA-256 hashes of eligible rows, then sorts by source to group document opens. It contained 248 caller files on Apple Silicon with Crystal 1.22.3. Platform and toolchain differences can change which methods the compiler instantiates. Share the same generated probe file across servers. Check the hash before comparing runs across machines.
+
+## Accuracy
+
+```sh
+# Optional when an LSP resolves into a second installation of this same SDK.
+# export SDK_COPY=/opt/homebrew/share/crystal/src
+for probes in bench/crystal-1.22.3.txt "$stage/probes.txt"; do
+  name=$(basename "$probes")
+  node bench/definitions.mjs "$project" "$probes" target/release/uvite --stdio > "$stage/uvite-$name.jsonl"
+  node bench/definitions.mjs "$project" "$probes" crystalline > "$stage/crystalline-$name.jsonl"
+done
+```
+
+The score is the number of exact declaration file and line matches divided by **all** probes. Returning extra targets counts as incorrect. Null or empty replies count as unanswered. `includesExpected` separately counts every reply that contains the expected target. With `SDK_COPY` set, two SDK paths count as identical only if their relative paths and file contents agree. The client aborts on timeout, failed RPCs and invalid messages. Discard partial output if a command fails.
+
+Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
+
+## Latency during a build
+
+```sh
+export ROUNDS=3
+node bench/latency.mjs "$project" bench/crystal-1.22.3.txt target/release/uvite --stdio \
+  -- src/compiler/crystal.cr -D i_know_what_im_doing > "$stage/uvite.jsonl"
+node bench/latency.mjs "$project" bench/crystal-1.22.3.txt crystalline \
+  -- src/compiler/crystal.cr -D i_know_what_im_doing > "$stage/crystalline.jsonl"
+node bench/paired.mjs "$stage/uvite.jsonl" "$stage/crystalline.jsonl"
+```
+
+Replace the server and its arguments to test other stdio LSPs. By default the client waits for the initial work progress end. For servers without that signal set `WAIT_MS` explicitly and verify readiness in their logs. Crystalline 0.20.0 lacks references. Lattice 0.8.3 supports references and requires a fixed wait.
+
+The harness reports startup separately, then the first request for each supported method at the first probe, warm passes, and passes during an external `crystal build --no-codegen`. It waits for the compiler's first semantic stage, starts a fresh build when necessary, and records whether each reply also arrived before that build exited. Slow requests that outlast the compiler remain in the sample. Each build must succeed. The default is one round per phase.
+
+Times include native stdio and any queued document processing, excluding editor UI and WASM worker costs. Completion runs only after a dot. A hit means an exact definition, nonempty hover, nonempty reference list with declaration requested, or completion containing the method name. A hit alone cannot establish hover accuracy or reference completeness. The individual summaries include misses. The paired comparison uses common hits at identical positions and reports sample sizes alongside nearest-rank p50/p95. Inspect both before making performance claims.
+
+When available, `ps` samples server RSS every 500 ms after initialization. These snapshots exclude the external compiler, descendants and startup peak. They cannot establish long-term memory stability or save responsiveness. For timing comparisons use an idle machine, repeat with server order reversed, and keep the raw outputs.
