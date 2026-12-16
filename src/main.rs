@@ -132,7 +132,55 @@ fn workspace(params: &mut Value) -> (Vec<PathBuf>, Value) {
     (roots, stdlib)
 }
 
-fn stdlib_root(setting: &Value) -> Option<PathBuf> {
+// Ask the installed compiler once. Avoid PATH entries relative to the
+// current directory and executables inside a project, even through symlinks.
+fn compiler_stdlib(workspaces: &[PathBuf]) -> Option<PathBuf> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let roots: Vec<_> = workspaces
+        .iter()
+        .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
+        .collect();
+    let external = |path: &Path| !roots.iter().any(|root| path.starts_with(root));
+    let dirs: Vec<_> = env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute() && external(dir))
+        .filter_map(|dir| dir.canonicalize().ok())
+        .filter(|dir| external(dir))
+        .collect();
+    let compiler = dirs
+        .iter()
+        .map(|dir| dir.join(format!("crystal{}", env::consts::EXE_SUFFIX)))
+        .find(|path| path.is_file() && path.canonicalize().is_ok_and(|real| external(&real)))?;
+    let mut child = Command::new(&compiler)
+        .args(["env", "CRYSTAL_PATH"])
+        .current_dir(compiler.parent()?)
+        .env("PATH", env::join_paths(&dirs).ok()?)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let paths = std::str::from_utf8(&output.stdout).ok()?.trim();
+    env::split_paths(paths)
+        .find(|p| p.is_absolute() && p.join("string.cr").is_file())?
+        .canonicalize()
+        .ok()
+}
+
+fn stdlib_root(setting: &Value, workspaces: &[PathBuf]) -> Option<PathBuf> {
     if setting == false {
         return None;
     }
@@ -151,8 +199,16 @@ fn stdlib_root(setting: &Value) -> Option<PathBuf> {
 
     // CRYSTAL_PATH usually includes ./lib. Never treat a relative project
     // directory as the installed standard library.
-    let mut roots: Vec<_> =
-        env::split_paths(&env::var_os("CRYSTAL_PATH").unwrap_or_default()).collect();
+    if let Some(path) = env::var_os("CRYSTAL_PATH")
+        && let Some(root) =
+            env::split_paths(&path).find(|p| p.is_absolute() && p.join("string.cr").is_file())
+    {
+        return Some(root);
+    }
+    if let Some(root) = compiler_stdlib(workspaces) {
+        return Some(root);
+    }
+    let mut roots = Vec::new();
     if let Some(prefix) = env::var_os("HOMEBREW_PREFIX").map(PathBuf::from) {
         roots.push(prefix.join("share/crystal/src"));
         roots.push(prefix.join("opt/crystal/share/crystal/src"));
@@ -178,9 +234,9 @@ fn stdlib_root(setting: &Value) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.join("string.cr").is_file())
 }
 
-fn stdlib_files(setting: Value) -> impl Iterator<Item = PathBuf> {
+fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
     // Defer even directory checks until after the initialize response.
-    std::iter::once_with(move || stdlib_root(&setting))
+    std::iter::once_with(move || stdlib_root(&setting, &workspaces))
         .flatten()
         .flat_map(|root| {
             include_str!("../stdlib.txt")
@@ -292,7 +348,7 @@ fn serve() -> io::Result<()> {
     let mut server = Server::default();
     let mut output = io::stdout().lock();
     let mut pending = files(Vec::new()).peekable();
-    let mut stdlib = stdlib_files(Value::Bool(false)).peekable();
+    let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
     loop {
         for path in stdlib.by_ref().take(2) {
             index(&mut server, &path, "uvite/stdlib");
@@ -326,8 +382,8 @@ fn serve() -> io::Result<()> {
             (_, "exit") => return Err(io::Error::other("exit before shutdown")),
             (State::Starting, "initialize") if message.get("id").is_some() => {
                 let (roots, setting) = workspace(&mut message["params"]);
+                stdlib = stdlib_files(setting, roots.clone()).peekable();
                 pending = files(roots).peekable();
-                stdlib = stdlib_files(setting).peekable();
                 state = State::Running;
             }
             (State::Starting, _) => {
@@ -348,7 +404,7 @@ fn serve() -> io::Result<()> {
             (_, "shutdown") if message.get("id").is_some() => {
                 state = State::Shutdown;
                 pending = files(Vec::new()).peekable();
-                stdlib = stdlib_files(Value::Bool(false)).peekable();
+                stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
             }
             _ => update(&mut server, &message),
         }
@@ -392,7 +448,7 @@ fn inspect(location: &str) -> io::Result<()> {
     let mut params = json!({"rootUri":root_uri.as_str()});
     let (roots, setting) = workspace(&mut params);
     server.request(json!({"id":0,"method":"initialize","params":params}));
-    for file in stdlib_files(setting) {
+    for file in stdlib_files(setting, roots.clone()) {
         index(&mut server, &file, "uvite/stdlib");
     }
     for file in files(roots) {

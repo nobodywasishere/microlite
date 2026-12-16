@@ -609,6 +609,7 @@ fn inspect_finds_an_installation_under_a_custom_homebrew_prefix() {
         Command::new(UVITE)
             .env_remove("UVITE_STDLIB_PATH")
             .env_remove("CRYSTAL_PATH")
+            .env("PATH", sdk.0.join("missing"))
             .env("HOMEBREW_PREFIX", &sdk.0),
     );
     assert_eq!(result["definition"][0]["uri"], source);
@@ -703,4 +704,63 @@ fn project_stdlib_paths_are_folder_relative_and_initialization_options_take_prio
         assert_eq!(client.at(&main, "definition", 0, 7)[0]["uri"], expected);
         client.finish();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn crystal_env_discovers_the_active_sdk_for_inspect_and_stdio_without_running_project_code() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let tools = Project::new();
+    let sdk = Project::new();
+    let source = sdk.write("crystal sdk/src/string.cr", STRING);
+    let main = project.write("main.cr", STRING_CALL);
+    project.write("shard.yml", "name: demo");
+    project.write("bin/crystal", "#!/bin/sh\ntouch \"$PROJECT_MARKER\"\n");
+    tools.write(
+        "bin/crystal",
+        r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = env ] && [ "$2" = CRYSTAL_PATH ] || exit 1
+[ "$PWD" != "$PROJECT" ] || exit 2
+printf 'lib:%s/absent:%s/crystal sdk/src\n' "$SDK" "$SDK"
+"#,
+    );
+    for dir in [&project, &tools] {
+        fs::set_permissions(dir.0.join("bin/crystal"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let marker = project.0.join("ran");
+    let command = || {
+        let mut cmd = Command::new(UVITE);
+        cmd.current_dir(&project.0)
+            .env_remove("CRYSTAL_PATH")
+            .env_remove("UVITE_STDLIB_PATH")
+            .env("SDK", &sdk.0)
+            .env("PROJECT", &project.0)
+            .env("PROJECT_MARKER", &marker)
+            .env("PATH", env_paths(&project, &tools));
+        cmd
+    };
+    fn env_paths(project: &Project, tools: &Project) -> std::ffi::OsString {
+        std::env::join_paths([
+            PathBuf::from("bin"),
+            project.0.join("bin"),
+            tools.0.join("bin"),
+            PathBuf::from("/usr/bin"),
+        ])
+        .unwrap()
+    }
+    let result = project.inspect_with("main.cr:1:8", &mut command());
+    assert_eq!(result["definition"][0]["uri"], source);
+    let mut client = Client::start_with(&mut command());
+    client.call("initialize", json!({"rootUri":project.uri("")}));
+    client.notify("initialized", json!({}));
+    client.open(&main, STRING_CALL);
+    assert_eq!(client.at(&main, "definition", 0, 7), result["definition"]);
+    client.finish();
+    assert!(!marker.exists());
+    // A failing compiler leaves the installation fallback available.
+    let backup = tools.write("share/crystal/src/string.cr", STRING);
+    tools.write("bin/crystal", "#!/bin/sh\nexit 42\n");
+    let fallback = project.inspect_with("main.cr:1:8", command().env("HOMEBREW_PREFIX", &tools.0));
+    assert_eq!(fallback["definition"][0]["uri"], backup);
 }
