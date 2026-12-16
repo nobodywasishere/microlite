@@ -1,39 +1,7 @@
 use super::{Analysis, Declaration, Receiver, Summary};
 use crate::index::returns::{Exit, Source};
 
-// Merge reachable alternatives. A recursive call on the same receiver
-// contributes no new type. At least one concrete return must anchor it.
-#[derive(Default)]
-pub(super) struct Results {
-    concrete: Option<String>,
-    nil: bool,
-}
-
-impl Results {
-    pub(super) fn add(&mut self, ty: &str, discard_nil: bool) -> Option<()> {
-        if !discard_nil && (ty == "Nil" || ty.ends_with('?')) {
-            self.nil = true;
-        }
-        let name = ty.trim_end_matches('?');
-        if name != "Nil" && name != "NoReturn" {
-            if self.concrete.as_ref().is_some_and(|other| other != name) {
-                return None;
-            }
-            self.concrete = Some(name.into());
-        }
-        Some(())
-    }
-
-    pub(super) fn finish(self) -> Option<Receiver> {
-        let name = match (self.concrete, self.nil) {
-            (Some(ty), false) => ty,
-            (Some(ty), true) => format!("{ty}?"),
-            (None, true) => "Nil".into(),
-            (None, false) => return None,
-        };
-        Some(Receiver { name, class: false })
-    }
-}
+pub(super) use super::unions::Results;
 
 impl Analysis<'_> {
     pub(super) fn field_type(&self, target: &Receiver, name: &str) -> Option<Receiver> {

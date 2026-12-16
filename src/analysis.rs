@@ -9,6 +9,7 @@ mod macros;
 mod method_returns;
 pub(crate) mod numbers;
 mod returns;
+pub(crate) mod unions;
 pub(crate) mod templates;
 use crate::{
     document::Document,
