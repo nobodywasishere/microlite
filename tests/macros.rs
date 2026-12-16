@@ -1,0 +1,166 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const LIB: &str = r#"module Render
+  class Item
+    def show : String; ""; end
+  end
+  class Input
+    getter env : Render
+    getter object : Item?
+    def object!
+      if (obj = object).nil?
+        raise "missing"
+      else
+        obj
+      end
+    end
+    def [](key : String) : Item; Item.new; end
+  end
+  def enabled? : Bool; true; end
+
+  macro wrap(tag)
+    %hidden = 42
+    {% if tag %}
+      conditional = true
+    {% end %}
+    %fn = ->(input : Render::Input) do
+      env = input.env
+      begin
+        {{ yield }}
+      end
+    end
+  end
+
+  # Apply to an item.
+  macro apply(name = nil, &block)
+    Render.wrap({{ name }}) do
+      item = input.object!
+      {{ block.body }}
+    end
+  end
+
+  macro loop_back(&block)
+    Render.loop_back do
+      {{ yield }}
+    end
+  end
+end
+alias R = Render
+"#;
+
+fn query(method: &str, marked: &str) -> Value {
+    let mut server = Server::default();
+    server
+        .request(json!({"method":"uvite/file","params":{"uri":"file:///render.cr", "text": LIB}}));
+    let uri = "file:///main.cr";
+    let text = format!("require \"./render\"\n{marked}\n");
+    let (before, after) = text.split_once('¦').unwrap();
+    let position = json!({"line":before.matches('\n').count(),"character":before.rsplit('\n').next().unwrap().encode_utf16().count()});
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+        "uri":uri,"version":1,"text":format!("{before}{after}")}}}),
+    );
+    let reply = server
+        .request(
+            json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+        "textDocument":{"uri":uri},"position": position}}),
+        )
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn macro_calls_have_docs_signature_help_and_source_locations_through_aliases() {
+    let call = "R.ap¦ply(:price) do\n  item.show\nend";
+    assert_eq!(query("definition", call)[0]["uri"], "file:///render.cr");
+    let hover = query("hover", call);
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Apply to an item.")
+    );
+    let items = query("completion", "R.ap¦");
+    assert_eq!(items[0]["label"], "apply");
+    assert_eq!(items[0]["documentation"]["value"], "Apply to an item.");
+    let help = query("signatureHelp", "R.apply(¦) do\n  item.show\nend");
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "macro apply(name = nil, &block)"
+    );
+}
+
+#[test]
+fn forwarded_block_locals_link_to_the_actual_macro_source_and_drive_dispatch() {
+    for (expr, ty, decl) in [
+        ("in¦put", "input : Render::Input", "input : Render::Input"),
+        ("e¦nv", "env : Render", "env = input.env"),
+        ("ite¦m", "item : Render::Item", "item = input.object!"),
+        ("item.sh¦ow", "def show : String", "show : String"),
+        ("env.ena¦bled?", "def enabled? : Bool", "enabled? : Bool"),
+        (
+            "val = input[\"x\"]\n  val.sh¦ow",
+            "def show : String",
+            "show : String",
+        ),
+        (
+            "nested do\n    item.sh¦ow\n  end",
+            "def show : String",
+            "show : String",
+        ),
+    ] {
+        let code = format!("R.apply(:price) do\n  {expr}\nend");
+        assert_eq!(query("hover", &code)["contents"]["value"], ty, "{expr}");
+        let location = query("definition", &code);
+        let (line, text) = LIB
+            .lines()
+            .enumerate()
+            .find(|(_, s)| s.contains(decl))
+            .unwrap();
+        assert_eq!(location[0]["uri"], "file:///render.cr", "{expr}");
+        assert_eq!(
+            location[0]["range"]["start"],
+            json!({"line":line,"character":text.find(decl).unwrap()}),
+            "{expr}"
+        );
+    }
+    for (expr, label) in [
+        ("in¦", "input"),
+        ("item.¦", "show"),
+        ("input[\"k\"].sh¦", "show"),
+    ] {
+        let items = query("completion", &format!("R.apply do\n  {expr}\nend"));
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == label),
+            "{expr} {items}"
+        );
+    }
+}
+
+#[test]
+fn macro_bindings_are_lexical_and_do_not_escape_or_expand_recursively() {
+    for code in [
+        "R.apply { item }\nit¦em",
+        "R.wrap(1) { it¦em }",
+        "R.loop_back { in¦put }",
+        "R.apply { hidd¦en }",
+        "R.apply { cond¦itional }",
+        "R.apply { unrelated.it¦em }",
+        "Other.apply { it¦em }",
+        "R.apply { |item| item.sh¦ow }",
+    ] {
+        assert_eq!(query("definition", code), json!([]), "{code}");
+    }
+    let shadowed = "R.apply do\n  item = 1\n  it¦em\nend";
+    assert_eq!(
+        query("hover", shadowed)["contents"]["value"],
+        "item : Int32"
+    );
+    assert_eq!(query("definition", shadowed)[0]["uri"], "file:///main.cr");
+}

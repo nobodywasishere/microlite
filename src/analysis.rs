@@ -1,4 +1,5 @@
 mod blocks;
+mod macros;
 pub(crate) mod templates;
 use crate::{
     document::Document,
@@ -540,6 +541,9 @@ impl<'a> Analysis<'a> {
                         return value(self.capture_type(self.doc.source(node))?);
                     }
                     if node.kind() == "identifier" {
+                        if let Some(local) = self.injected(node) {
+                            return local.ty;
+                        }
                         return self.call_result(node, depth);
                     }
                     let fields = self.targets(node, node.start_byte());
@@ -616,7 +620,9 @@ impl<'a> Analysis<'a> {
             return self.result_type(Self::unique_result(&fields)?, depth + 1);
         }
         match method.ty.as_ref()? {
-            Summary::Named(_) | Summary::ClassCall { .. } => self.result_type(method, depth),
+            Summary::Named(_) | Summary::NonNilGetter(_) | Summary::ClassCall { .. } => {
+                self.result_type(method, depth)
+            }
             Summary::Receiver => Some(target.clone()),
             Summary::Argument { index, arity } => {
                 let args = node.child_by_field_name("arguments")?;
@@ -655,6 +661,16 @@ impl<'a> Analysis<'a> {
                 name: self.resolve_in(&method.owner, name),
                 class: false,
             }),
+            Summary::NonNilGetter(name) => {
+                let recv = Receiver {
+                    name: method.owner.clone(),
+                    class: method.class_method,
+                };
+                let methods = self.lookup(&recv, name, false);
+                let mut result = self.result_type(Self::unique_result(&methods)?, depth + 1)?;
+                result.name = result.name.strip_suffix('?')?.into();
+                Some(result)
+            }
             Summary::ClassCall { owner, name } => {
                 let class = Receiver {
                     name: self.resolve_in(&method.owner, owner),
@@ -772,6 +788,9 @@ impl<'a> Analysis<'a> {
         if let Some(id) = self.local(node) {
             return json!([{"uri":self.uri,"range":self.doc.range(id)}]);
         }
+        if let Some(local) = self.injected(node) {
+            return json!([{"uri":local.uri, "range":local.span.json()}]);
+        }
         if self.captured(node) {
             let mut sites = vec![];
             for (uri, site) in &self.hosts {
@@ -795,25 +814,26 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         };
         let mut docs = None;
-        let content = if self.local(node).is_some() || self.captured(node) {
-            let Some(recv) = self.receiver(node, 0) else {
-                return Value::Null;
+        let content =
+            if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some() {
+                let Some(recv) = self.receiver(node, 0) else {
+                    return Value::Null;
+                };
+                format!(
+                    "{} : {}{}",
+                    self.doc.source(node),
+                    recv.name,
+                    if recv.class { ".class" } else { "" }
+                )
+            } else {
+                let targets = self.narrow_overloads(node, self.targets(node, byte));
+                docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
+                targets
+                    .iter()
+                    .map(|(_, d)| d.signature.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
-            format!(
-                "{} : {}{}",
-                self.doc.source(node),
-                recv.name,
-                if recv.class { ".class" } else { "" }
-            )
-        } else {
-            let targets = self.narrow_overloads(node, self.targets(node, byte));
-            docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
-            targets
-                .iter()
-                .map(|(_, d)| d.signature.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
         if content.is_empty() {
             return Value::Null;
         }
@@ -1004,6 +1024,14 @@ impl<'a> Analysis<'a> {
                     for id in self.bindings(node, byte) {
                         add(self.doc.source(id), 6, "local", None);
                     }
+                    for (name, local) in self.macro_locals(node) {
+                        add(
+                            name,
+                            6,
+                            local.ty.as_ref().map_or("macro local", |r| r.name.as_str()),
+                            None,
+                        );
+                    }
                     if let Some((_, host)) = self.hosts.first() {
                         for name in host.locals.keys() {
                             if self
@@ -1052,7 +1080,7 @@ impl<'a> Analysis<'a> {
                         .is_some_and(|r| !r.class && r.name == d.owner)
                 {
                     add(&d.name, 5, &d.signature, d.documentation.as_deref());
-                } else if d.kind == 6
+                } else if d.callable()
                     && owner.as_ref().is_some_and(|r| {
                         d.owner.is_empty() || (d.owner == r.name && d.class_method == r.class)
                     })

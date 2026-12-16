@@ -1,4 +1,5 @@
 mod begin;
+pub(crate) mod macros;
 use crate::document::{Document, Span};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ pub struct Index {
 pub enum Summary {
     Named(String),
     Receiver,
+    NonNilGetter(String),
     ClassCall { owner: String, name: String },
     Argument { index: usize, arity: usize },
 }
@@ -54,6 +56,7 @@ pub struct Declaration {
     pub signature: String,
     pub documentation: Option<String>,
     pub yields: bool,
+    pub(crate) macro_scope: Option<Box<macros::MacroScope>>,
     pub parameters: Vec<Parameter>,
     pub superclass: Option<String>,
     pub includes: Vec<String>,
@@ -63,6 +66,10 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    pub(crate) fn callable(&self) -> bool {
+        self.kind == 6 || self.macro_scope.is_some()
+    }
+
     pub fn is_type(&self) -> bool {
         matches!(self.kind, 2 | 5 | 10 | 11 | 23)
     }
@@ -245,7 +252,34 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     if body.has_error() || body.named_child_count() != 1 {
         return None;
     }
-    summarize_expr(doc, method, body.named_child(0)?, 0)
+    let expr = body.named_child(0)?;
+    summarize_expr(doc, method, expr, 0).or_else(|| checked_getter(doc, expr))
+}
+
+// A common unannotated bang getter returns the non-nil value of another
+// getter. Require the nil check, raising branch and the same returned local.
+fn checked_getter(doc: &Document, expr: Node) -> Option<Summary> {
+    if expr.kind() != "if" {
+        return None;
+    }
+    let cond = expr.child_by_field_name("cond")?;
+    let assignment = cond.child_by_field_name("receiver")?.named_child(0)?;
+    let getter = assignment.child_by_field_name("rhs")?;
+    let fail = expr.child_by_field_name("then")?.named_child(0)?;
+    let success = expr
+        .child_by_field_name("else")?
+        .child_by_field_name("body")?;
+    if doc.source(cond.child_by_field_name("method")?) == "nil?"
+        && assignment.kind() == "assign"
+        && getter.kind() == "identifier"
+        && fail.child_by_field_name("receiver").is_none()
+        && doc.source(fail.child_by_field_name("method")?) == "raise"
+        && success.named_child_count() == 1
+        && doc.source(success.named_child(0)?) == doc.source(assignment.child_by_field_name("lhs")?)
+    {
+        return Some(Summary::NonNilGetter(doc.source(getter).into()));
+    }
+    None
 }
 
 fn summarize_expr(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
@@ -561,6 +595,12 @@ impl Index {
         } else if matches!(kind, 6 | 12 | 14 | 22) || node.kind() == "type_declaration" {
             self.last_doc = Some(self.declarations.len());
         }
+        let is_macro = node.kind() == "macro_def";
+        let scope = if is_macro {
+            body.and_then(|b| macros::MacroScope::collect(doc, b))
+        } else {
+            None
+        };
         let declaration = Declaration {
             superclass: node.child_by_field_name("superclass").map(base_name),
             includes,
@@ -573,10 +613,11 @@ impl Index {
             private,
             descendants: 0,
             generated: false,
-            class_method: class.is_some(),
+            class_method: class.is_some() || (is_macro && !owner.is_empty()),
             signature: signature.to_string(),
             documentation: docs,
-            yields: kind == 6 && body.is_some_and(|b| yields(doc, b)),
+            yields: scope.is_some() || (kind == 6 && body.is_some_and(|b| yields(doc, b))),
+            macro_scope: is_macro.then(|| Box::new(scope.unwrap_or_default())),
             parameters: if matches!(kind, 6 | 12) {
                 parameters(doc, node)
             } else {
@@ -593,7 +634,7 @@ impl Index {
                 .entry(declaration.qualified())
                 .or_default()
                 .push(pos);
-        } else if kind == 6 {
+        } else if kind == 6 || is_macro {
             self.methods
                 .entry(declaration.owner.clone())
                 .or_default()

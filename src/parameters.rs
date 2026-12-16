@@ -260,7 +260,7 @@ impl<'a> Analysis<'a> {
         expr: Node<'a>,
         targets: Vec<(&'b str, &'b Declaration)>,
     ) -> Vec<(&'b str, &'b Declaration)> {
-        if targets.len() < 2 || targets.iter().any(|(_, d)| d.kind != 6) {
+        if targets.len() < 2 || targets.iter().any(|(_, d)| !d.callable()) {
             return targets;
         }
         let expr = expr
@@ -297,7 +297,7 @@ impl<'a> Analysis<'a> {
         } else {
             self.targets(method, method.start_byte())
         };
-        targets.into_iter().filter(|(_, d)| d.kind == 6)
+        targets.into_iter().filter(|(_, d)| d.callable())
     }
 
     pub fn signature_help(&self, byte: usize) -> Value {
