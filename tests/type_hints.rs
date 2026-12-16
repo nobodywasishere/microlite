@@ -64,14 +64,14 @@ end
 "#,
     );
     check(
-        r#"def show(thing«?») : Nil
+        r#"def show(thing«_») : Nil
   _ = thing
-  a«?» = thing
-  other«?» = unknown
-  if person«?» = fetch
+  a«_» = thing
+  other«_» = unknown
+  if person«_» = fetch
     puts person
   end
-  list.each { |item«?»| puts item }
+  list.each { |item«_»| puts item }
 end
 "#,
     );
@@ -117,12 +117,12 @@ flags«Hash(String, Bool)» = {} of String => Bool
 mixed«Array(Int32 | String)» = [1, "two"]
 nullable«Array(String?)» = ["x", nil, "x"]
 mapping«Hash(Int32 | String, Bool | Symbol)» = {1 => true, "two" => :maybe}
-unresolved«Array(Int32 | ?)» = [1, unknown]
+unresolved«Array(Int32 | _)» = [1, unknown]
 choice«Int32 | String» = x > 0 ? 1 : "missing"
 typed«Int32?» = nil.as(Int32?)
 xs«Range(Int32, Int32)» = 1..2
 pattern«Regex» = /hi/
-object«?» = unknown()
+object«_» = unknown()
 "#,
     );
 }
@@ -159,10 +159,10 @@ fn block_parameters_and_parameterless_declarations_have_distinct_anchors() {
 visit do |name«String»|
   copy«String» = name
 end
-unknown { |_, value«?»| other«?» = value }
+unknown { |_, value«_»| other«_» = value }
 def self.answer()«Int32»; 42; end
 def enabled?«Bool»; true; end
-abstract def load(key«?»)«?»
+abstract def load(key«_»)«_»
 "#,
     );
 }
@@ -180,10 +180,10 @@ def twice«Int32»
   base + base
 end
 answer«Int32» = twice
-def cycle«?»
+def cycle«_»
   cycle
 end
-unknown«?» = cycle
+unknown«_» = cycle
 "#,
     );
     check(
@@ -200,7 +200,7 @@ fn proc_captures_and_untyped_output_bindings() {
     check(
         r#"increment«Int32» = 1
 callback«Proc(Int32, Int32)» = ->(n : Int32) { n + increment }
-LibC.read(out result«?»)
+LibC.read(out result«_»)
 LibC.read(out _)
 "#,
     );
@@ -248,13 +248,13 @@ fn generic_indexing_distinguishes_element_slice_and_ambiguous_calls() {
     check(&format!(
         "{ARRAYS}¦{}¦",
         r#"
-def read(items : Array(String?), i : Int32, r : Range(Int32, Int32), unknown«?») : Nil
+def read(items : Array(String?), i : Int32, r : Range(Int32, Int32), unknown«_») : Nil
   single«String?» = items[0]
   optional«String?» = items[i]?
   slice«Array(String?)» = items[0..2]
   part«Array(String?)?» = items[r]?
   chunk«Array(String?)» = items[i, 1]
-  unclear«?» = items[unknown]
+  unclear«_» = items[unknown]
 end
 def nested(items : Array(Array(Int32))) : Nil
   n«Int32» = items[0][1]
@@ -279,7 +279,7 @@ end
 def render(hours : Array(Forecast::Hour), attrs : Array(String?)) : Nil
   readings«Array(Float64)» = hours.map(&.temperature)
   low«Float64», high«Float64» = readings.minmax
-  missing«Array(?)» = hours.map(&.unknown)
+  missing«Array(_)» = hours.map(&.unknown)
   readings.each_with_index do |reading«Float64», i«Int32»|
     current«Time» = hours[i].time
     attr«String?» = attrs[i]
@@ -303,7 +303,7 @@ subset«Array(Int32 | String)» = mixed[0..1]
 small«Int32», large«Int32» = values.minmax
 both«{Int32?, Int32?}» = values.minmax?
 left«Int32?», right«Int32?» = both
-x«?», y«?», z«?» = both
+x«_», y«_», z«_» = both
 def limits(rows : Array(Array(String?))) : Nil
   low«Array(String?)», high«Array(String?)» = rows.minmax
   label«String?» = high[0]
@@ -332,7 +332,7 @@ class Scope
   class Book
     def title : String; "book"; end
   end
-  def preview(item : Book, flag : Bool)«String | ?»
+  def preview(item : Book, flag : Bool)«String | _»
     a«Scope::Book» = pick(b: item, a: 0)
     b«String» = title(a)
     c«Scope::Book» = Templates.make
@@ -341,9 +341,9 @@ class Scope
     f«Scope::Book» = wrap { item }
     g«String» = raw
     h«Int32» = spliced
-    i«?» = unknown(item)
-    j«Scope::Book | ?» = flag ? item : missing
-    k«String | ?» = title(j)
+    i«_» = unknown(item)
+    j«Scope::Book | _» = flag ? item : missing
+    k«String | _» = title(j)
     k
   end
 end"#,

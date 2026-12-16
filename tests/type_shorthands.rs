@@ -126,7 +126,7 @@ fn address_of_flows_through_bindings_completions_and_inlay_hints() {
             "{hints}"
         );
     }
-    hover("def run(x)\n p = pointerof(x)\n ¦p\nend", "p : Pointer(?)");
+    hover("def run(x)\n p = pointerof(x)\n ¦p\nend", "p : Pointer(_)");
     let items = query("x = 1\npointerof(x).¦", "completion");
     assert!(
         items

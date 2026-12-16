@@ -166,15 +166,15 @@ fn joined_local_narrowing_drives_navigation_and_type_hints() {
 #[test]
 fn unresolved_writes_keep_known_alternatives_and_type_tests_bound_unknowns() {
     for (assign, body, ty) in [
-        ("x = unknown if flag", "¦x", "Nil | ?"),
-        ("x = 1; x = unknown if flag", "¦x", "Int32 | ?"),
-        ("x = unknown; x = 1 if flag", "¦x", "Int32 | ?"),
-        ("if flag; x = unknown; else; x = 1; end", "¦x", "Int32 | ?"),
-        ("x = 1; x = unknown if flag", "if x; ¦x; end", "Int32 | ?"),
+        ("x = unknown if flag", "¦x", "Nil | _"),
+        ("x = 1; x = unknown if flag", "¦x", "Int32 | _"),
+        ("x = unknown; x = 1 if flag", "¦x", "Int32 | _"),
+        ("if flag; x = unknown; else; x = 1; end", "¦x", "Int32 | _"),
+        ("x = 1; x = unknown if flag", "if x; ¦x; end", "Int32 | _"),
         (
             "x = 1; x = unknown if flag",
             "unless x.nil?; ¦x; end",
-            "Int32 | ?",
+            "Int32 | _",
         ),
         ("x = 1; x = unknown if flag", "if x.nil?; ¦x; end", "Nil"),
         (
@@ -185,7 +185,7 @@ fn unresolved_writes_keep_known_alternatives_and_type_tests_bound_unknowns() {
         (
             "x = 1; x = unknown if flag",
             "unless x.is_a?(String); ¦x; end",
-            "Int32 | ?",
+            "Int32 | _",
         ),
     ] {
         let text = format!("def test(flag : Bool)\n  {assign}\n  {body}\nend\n");
@@ -261,7 +261,7 @@ fn guards_supply_types_for_unresolved_values_without_leaking_across_paths() {
         ("x.is_a?(String) && ¦x", "String"),
         ("return unless x.is_a?(String); ¦x", "String"),
         ("case x; when String, Int32 then ¦x; end", "Int32 | String"),
-        ("if x.is_a?(String) || flag; ¦x; end", "String | ?"),
+        ("if x.is_a?(String) || flag; ¦x; end", "String | _"),
         ("x = missing; if x.is_a?(String); ¦x; end", "String"),
         ("if (x = missing).is_a?(String); ¦x; end", "String"),
         ("unknown.each { |y| ¦y if y.is_a?(String) }", "String"),

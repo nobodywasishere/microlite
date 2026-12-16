@@ -117,7 +117,7 @@ end"#;
         .filter(|item| item["kind"] == 1)
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, [": Tools::Row | ?", ": Tools::Row", ": ?"]);
+    assert_eq!(labels, [": Tools::Row | _", ": Tools::Row", ": _"]);
 }
 
 #[test]

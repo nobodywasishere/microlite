@@ -120,7 +120,7 @@ fn an_unresolved_indexer_path_preserves_known_members_and_uncertainty() {
         let src = "item = Shop::Catalog.new[\"abc\"]\n";
         assert_eq!(
             query(&lib, &format!("{src}i¦tem"), "hover")["contents"]["value"],
-            "item : Shop::Product | ?",
+            "item : Shop::Product | _",
             "{lib}"
         );
         assert_eq!(
@@ -130,7 +130,7 @@ fn an_unresolved_indexer_path_preserves_known_members_and_uncertainty() {
         );
         assert_eq!(
             query(&lib, &format!("{src}ok = item.available?\n¦ok"), "hover")["contents"]["value"],
-            "ok : Bool | ?",
+            "ok : Bool | _",
             "{lib}"
         );
     }
@@ -329,9 +329,9 @@ end"#;
         1
     );
     for (body, expected) in [
-        ("@start || unsupported(arg)", "Position | ?"),
-        ("unsupported(arg) || @start", "Position | Nil | ?"),
-        ("unsupported(arg) || @start || 1", "Int32 | Position | ?"),
+        ("@start || unsupported(arg)", "Position | _"),
+        ("unsupported(arg) || @start", "Position | Nil | _"),
+        ("unsupported(arg) || @start || 1", "Int32 | Position | _"),
     ] {
         let source = lib.replace("@start || @children.first?.try &.start", body);
         let hover = query(&source, "result = Group.new.start\nre¦sult", "hover");
@@ -373,7 +373,7 @@ end"#;
         ("read(nil, Other.new)", "Int32"),
         ("nested(Page.new)", "String"),
         ("read(nil, flag ? Entry.new : Other.new)", "Int32 | String"),
-        ("read(nil, flag ? Entry.new : unknown)", "String | ?"),
+        ("read(nil, flag ? Entry.new : unknown)", "String | _"),
     ] {
         let source = format!("value = {call}\nval¦ue");
         assert_eq!(

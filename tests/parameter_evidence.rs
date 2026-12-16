@@ -58,7 +58,7 @@ fn inherited_evidence_survives_a_union_restriction_and_local_forwarding() {
         let code = helper(restriction, "buf¦fer");
         let hint = lookup(BASE, &code, "hover");
         assert_eq!(
-            hint["contents"]["value"], "buffer : Draw::Canvas | ?",
+            hint["contents"]["value"], "buffer : Draw::Canvas | _",
             "{code}: {hint}"
         );
         let call = helper(restriction, "buffer.pix¦els");
@@ -118,7 +118,7 @@ def run(canvas : Draw::Canvas)
 end"#;
     let hint = lookup(BASE, code, "hover");
     assert_eq!(
-        hint["contents"]["value"], "target : Draw::Canvas | ?",
+        hint["contents"]["value"], "target : Draw::Canvas | _",
         "{hint}"
     );
     for other in ["target, mode = true", "target, *opts", "target : String"] {

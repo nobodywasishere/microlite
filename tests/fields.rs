@@ -249,9 +249,9 @@ end"#;
     hover(
         lib,
         "class Report\n def check; @va¦lue; end\nend",
-        "@value : Int32 | String | ?",
+        "@value : Int32 | String | _",
     );
-    hover(lib, "v = Report.new(1).read\n¦v", "v : Int32 | String | ?");
+    hover(lib, "v = Report.new(1).read\n¦v", "v : Int32 | String | _");
 }
 
 #[test]
@@ -320,7 +320,7 @@ end"#;
 fn logical_assignment_summaries_join_only_possible_values_and_keep_unknown_paths() {
     for (restriction, body, expected) in [
         ("String?", "@item ||= \"default\"", "String"),
-        ("String?", "@item ||= missing", "String | ?"),
+        ("String?", "@item ||= missing", "String | _"),
         ("String?", "@item ||= nil", "String?"),
         ("Bool?", "@item ||= false", "Bool"),
         (

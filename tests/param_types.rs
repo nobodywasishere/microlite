@@ -35,7 +35,7 @@ fn defaults_and_calls_are_both_evidence() {
     check("def run(n¦ = 42); end", "Int32");
     check("def run(n¦ = 42); end\nrun()\nrun(7)", "Int32");
     check("def run(n¦ = 42); end\nrun(false)", "Bool | Int32");
-    check("def run(n¦ = nil); end", "?");
+    check("def run(n¦ = nil); end", "_");
     check("def run(n¦ = nil); end\nrun(7)", "Int32?");
     check("def run(n¦); end\nrun(nil)\nrun(true)", "Bool?");
     check("def run(n¦ = [] of String); end", "Array(String)");
@@ -106,11 +106,11 @@ fn propagate_restrictions_and_forwarded_arguments() {
 #[test]
 fn partial_or_mixed_arguments_retain_all_known_types() {
     check("def run(n¦); end\nrun(1)\nrun(false)", "Bool | Int32");
-    check("def run(n¦); end\nrun(1)\nrun(unknown)", "Int32 | ?");
-    check("def run(n¦ = nil); end\nrun(unknown)", "Nil | ?");
+    check("def run(n¦); end\nrun(1)\nrun(unknown)", "Int32 | _");
+    check("def run(n¦ = nil); end\nrun(unknown)", "Nil | _");
     check(
         "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
-        "Int32 | Nil | ?",
+        "Int32 | Nil | _",
     );
 }
 
@@ -124,14 +124,14 @@ fn unresolved_ambiguous_or_recursive_parameters_stay_unknown() {
         "def run(**opts¦); end\nrun(n: 1)",
         "def run(&block¦); end\nrun { 1 }",
     ] {
-        check(example, "?");
+        check(example, "_");
     }
 }
 
 #[test]
 fn never_infer_from_an_arbitrary_prefix() {
     let calls = "run(1)\n".repeat(64);
-    check(&format!("def run(n¦); end\n{calls}run(false)"), "?");
+    check(&format!("def run(n¦); end\n{calls}run(false)"), "_");
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn explicit_field_types_survive_ambiguous_constructor_calls() {
     );
     check(
         "class Worker\n def initialize(@enabled¦ = true); end\n def initialize(name : String); end\nend\nWorker.new(\"job\")",
-        "?",
+        "_",
     );
 }
 
@@ -153,7 +153,7 @@ fn deep_forwarding_stops_even_with_no_cycles() {
         source.push_str(&format!("def step{i}(x) : Nil; step{}(x); end\n", i - 1));
     }
     source.push_str("step64(1)");
-    check(&source, "?");
+    check(&source, "_");
 }
 
 #[test]

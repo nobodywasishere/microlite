@@ -24,7 +24,7 @@ fn returned(source: &str, call: &str, expected: &str) {
             }),
         ))
         .unwrap();
-    let label = if expected == "?" {
+    let label = if expected == "_" {
         Value::Null
     } else {
         json!(format!("result : {expected}"))
@@ -68,13 +68,13 @@ fn callers_see_all_reachable_return_types_from_closed_files() {
             "return 1 if a; :done\nrescue\nfalse",
             "Bool | Int32 | Symbol",
         ),
-        ("a ? 1 : unknown", "Int32 | ?"),
-        ("return unknown if a; nil", "Nil | ?"),
-        ("1\nrescue\nunknown", "Int32 | ?"),
-        ("return unknown(a) if a; :ok", "Symbol | ?"),
-        ("a ? missing(a) : unknown", "?"),
+        ("a ? 1 : unknown", "Int32 | _"),
+        ("return unknown if a; nil", "Nil | _"),
+        ("1\nrescue\nunknown", "Int32 | _"),
+        ("return unknown(a) if a; :ok", "Symbol | _"),
+        ("a ? missing(a) : unknown", "_"),
         ("return 1 if a; pick(true)", "Int32"),
-        ("pick(true)", "?"),
+        ("pick(true)", "_"),
     ] {
         returned(
             &format!("def pick(a : Bool)\n{body}\nend"),
@@ -88,7 +88,7 @@ fn callers_see_all_reachable_return_types_from_closed_files() {
 fn closed_file_local_results_join_only_the_writes_that_can_reach_them() {
     for (body, expected) in [
         ("value = 1; value = :ok if a; value", "Int32 | Symbol"),
-        ("value = 1; value = missing if a; value", "Int32 | ?"),
+        ("value = 1; value = missing if a; value", "Int32 | _"),
         ("value = 1 if a; value", "Int32?"),
         ("value = a ? 1 : :ok; value", "Int32 | Symbol"),
         (
@@ -117,7 +117,7 @@ fn closed_file_local_results_join_only_the_writes_that_can_reach_them() {
 #[test]
 fn an_overload_with_the_same_arity_is_not_assumed_to_be_recursive() {
     let source = "def pick(a : Bool); return 1 if a; pick(2); end\ndef pick(a : Int32); :ok; end";
-    returned(source, "pick(true)", "Int32 | ?");
+    returned(source, "pick(true)", "Int32 | _");
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn returned_parameters_are_bound_at_the_call_site_even_in_alternatives() {
         "choose(right: 1, a: false, left: :ok)",
         "Int32 | Symbol",
     );
-    returned(source, "choose(false, 3, unknown)", "Int32 | ?");
+    returned(source, "choose(false, 3, unknown)", "Int32 | _");
     returned(source, "choose(false, 3, 5)", "Int32");
     returned(source, "choose(false, nil, :ok)", "Symbol?");
 }
@@ -204,13 +204,13 @@ end
         "monitor { next 1 if check; \"value\" }",
         "Int32 | String",
     );
-    returned(library, "monitor { missing }", "?");
+    returned(library, "monitor { missing }", "_");
     returned(library, "choose(false) { :ok }", "Symbol?");
     returned(library, "visit(42) { |n| n }", "Int32");
     returned(
         library,
         "visit(42) { |n| check ? n : missing }",
-        "Int32 | ?",
+        "Int32 | _",
     );
 }
 
@@ -236,8 +236,8 @@ def envelope(value)
 end
 "#;
     returned(library, "Worker.new.process(7)", "{Int32, Worker}");
-    returned(library, "Worker.new.process(missing)", "{?, Worker}");
-    returned(library, "envelope(:key)", "{Bool, {Symbol, ?}}");
+    returned(library, "Worker.new.process(missing)", "{_, Worker}");
+    returned(library, "envelope(:key)", "{Bool, {Symbol, _}}");
 }
 
 #[test]
@@ -305,20 +305,20 @@ end"#;
         ("read", "Int32"),
         ("from_getter", "Int32"),
         ("from_alias", "Int32"),
-        ("choose", "Int32 | ?"),
-        ("with_arg", "?"),
+        ("choose", "Int32 | _"),
+        ("with_arg", "_"),
         ("with_block", "Bool"),
-        ("shadow(something)", "?"),
-        ("changed", "?"),
-        ("ambiguous", "?"),
-        ("cycle", "?"),
+        ("shadow(something)", "_"),
+        ("changed", "_"),
+        ("ambiguous", "_"),
+        ("cycle", "_"),
     ] {
         returned(lib, &format!("Shop::Index(Int32).new.{call}"), ty);
     }
     returned(
         &lib.replace("def entry : T", "private def entry : T"),
         "Shop::Index(Int32).new.read",
-        "?",
+        "_",
     );
 }
 
@@ -357,6 +357,6 @@ class Wrapper
 end"#;
     returned(lib, "Wrapper.new.read", "String");
     returned(lib, "Wrapper.new.read?", "String?");
-    returned(lib, "Wrapper.new.unchecked", "String | ?");
-    returned(lib, "Wrapper.new.after_guard", "String | ?");
+    returned(lib, "Wrapper.new.unchecked", "String | _");
+    returned(lib, "Wrapper.new.after_guard", "String | _");
 }

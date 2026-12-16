@@ -702,7 +702,7 @@ fn partial_dispatch_keeps_matched_types_and_open_arms() {
         );
         assert_eq!(
             run(&mut Server::default(), "hover", &src)["contents"]["value"],
-            "result : String | ?",
+            "result : String | _",
             "{missing}"
         );
     }
@@ -792,7 +792,7 @@ fn an_unbound_type_argument_leaves_other_restrictions_intact() {
     let src = "class Box(T)\n def read : T | Nil | String; end\nend\ndef test(box : Box)\n x = box.read\n ¦x\nend";
     assert_eq!(
         run(&mut Server::default(), "hover", src)["contents"]["value"],
-        "x : String | Nil | ?"
+        "x : String | Nil | _"
     );
 }
 

@@ -147,7 +147,7 @@ fn optional_reads_and_nil_fallbacks_need_narrowing_before_member_lookup() {
 fn a_miss_contributes_all_reachable_values_to_the_result() {
     for (expression, ty) in [
         ("@cache.fetch(key, false)", "App::Loader::Entry | Bool"),
-        ("@cache.fetch(key) { unknown }", "App::Loader::Entry | ?"),
+        ("@cache.fetch(key) { unknown }", "App::Loader::Entry | _"),
         (
             "@cache.fetch(key) { break 0 if stop; Entry.new(key) }",
             "App::Loader::Entry | Int32",
@@ -158,7 +158,7 @@ fn a_miss_contributes_all_reachable_values_to_the_result() {
         ),
         (
             "@cache.fetch(key) { error.raise }",
-            "App::Loader::Entry | ?",
+            "App::Loader::Entry | _",
         ),
         (
             "@cache.fetch(key) { next nil if stop; Entry.new(key) }",
@@ -222,8 +222,8 @@ fn range_arguments_select_overloads_and_retain_both_endpoint_types() {
         ("window", "Range(Int32, Int64)"),
         ("(1..)", "Range(Int32, Nil)"),
         ("(...3)", "Range(Nil, Int32)"),
-        ("1..missing", "Range(Int32, ?)"),
-        ("missing...3", "Range(?, Int32)"),
+        ("1..missing", "Range(Int32, _)"),
+        ("missing...3", "Range(_, Int32)"),
         ("(1...3_i64).upper", "Int64"),
         ("window.lower", "Int32"),
     ] {
