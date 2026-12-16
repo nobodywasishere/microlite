@@ -26,6 +26,8 @@ class Array(T)
 end
 class Station::Sample
   getter reading : Float64
+  def describe : String; end
+  def describe(tone = 1) : String; end
   getter label : String?
   getter detail : Detail
   private def hidden : Int32; 1; end
@@ -69,6 +71,7 @@ fn check(expression: &str, expected: Option<&str>) {
 fn forwarded_getters_instantiate_the_declared_result() {
     for (call, ty) in [
         ("samples.map(&.reading)", "Array(Float64)"),
+        ("samples.map(&.describe)", "Array(String)"),
         ("samples.sample(1.5, &.reading)", "Float64"),
         ("samples.map &.reading", "Array(Float64)"),
         ("samples.map(&.detail.title)", "Array(String)"),

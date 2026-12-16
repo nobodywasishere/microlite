@@ -303,7 +303,7 @@ impl<'a> Analysis<'a> {
             return vec![String::new()];
         }
         let mut owners = Vec::new();
-        let mut pending = vec![recv.name.split('(').next().unwrap().to_owned()];
+        let mut pending = vec![generics::base(&recv.name).to_owned()];
         while let Some(name) = pending.pop() {
             if owners.len() >= 64 || owners.contains(&name) {
                 continue;
@@ -627,6 +627,14 @@ impl<'a> Analysis<'a> {
                 .hint_type(node)
                 .or_else(|| value(literal_type(self.doc, node)?.into())),
             "call"
+                if node.child_by_field_name("receiver").is_some()
+                    && node.child_by_field_name("method").is_some_and(|m| {
+                        matches!(self.doc.source(m), "is_a?" | "nil?" | "responds_to?")
+                    }) =>
+            {
+                value("Bool".into())
+            }
+            "call"
                 if node
                     .child_by_field_name("method")
                     .is_some_and(|m| matches!(self.doc.source(m), "as" | "as?")) =>
@@ -748,24 +756,32 @@ impl<'a> Analysis<'a> {
             }
             return self.forall_result(node, target, method, depth + 1);
         }
-        if method.ty.is_none() && !method.generated {
-            if let Some(ty) = self.collection_result(node, target, method, depth + 1) {
-                return Some(ty);
-            }
-            // During type inference, reuse the exact
-            // resolved definition even if its signature is outside the viewport.
-            if self.hint_depth.get() > 0
-                && matches.len() == 1
-                && matches[0].0 == self.uri
-                && method.kind == 6
-                && method.name == name
-                && let Some(ty) = self.local_return_hint(method)
-            {
-                return Some(ty);
-            }
-            return None;
+        if method.ty.is_none()
+            && !method.generated
+            && let Some(ty) = self.collection_result(node, target, method, depth + 1)
+        {
+            return Some(ty);
         }
-        self.call_summary_result(target, method, node, depth)
+        let indexed = self.call_summary_result(target, method, node, depth);
+        // A closed-file summary may omit a calculation or the guard on a
+        // returned parameter. In the current file we can query the actual
+        // method, keeping a more specific call-site result when available.
+        if matches.len() == 1
+            && matches[0].0 == self.uri
+            && !method.generated
+            && method.kind == 6
+            && method.name == name
+            && (indexed.is_none()
+                || matches!(
+                    method.ty,
+                    Some(Summary::Alternatives(_) | Summary::Named(_))
+                ))
+            && let Some(local) = self.local_return_hint(method)
+            && indexed.as_ref().is_none_or(|ty| local.refines(ty))
+        {
+            return Some(local);
+        }
+        indexed
     }
 
     fn unique_result<'b>(matches: &[(&str, &'b Declaration)]) -> Option<&'b Declaration> {

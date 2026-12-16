@@ -1045,3 +1045,34 @@ fn specialize_each_generic_receiver_and_merge_projected_values() {
     let site = query(&format!("{src}\n box.va¦lue\nend"));
     assert_eq!(site.definition.as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn callers_reuse_locally_narrowed_exits_and_calculated_results() {
+    for (body, expected) in [
+        ("return x if x.is_a?(Int32)\n  5", "Int32"),
+        ("x.is_a?(String) ? 1 : x", "Int32"),
+        ("return 1 if x.is_a?(String)\n  2 + 3", "Int32"),
+        ("x.is_a?(String)", "Bool"),
+        ("x.nil?", "Bool"),
+        ("x.responds_to?(:size)", "Bool"),
+        ("x.is_a?(String) ? 1 : unknown", "Int32 | ?"),
+        ("x.is_a?(String) ? unknown : x", "Int32 | ?"),
+        (
+            "v = x.is_a?(String) ? 1 : unknown\n  {v, 1}",
+            "{Int32 | ?, Int32}",
+        ),
+    ] {
+        let src =
+            format!("def read(x : String | Int32)\n  {body}\nend\nanswer = read(\"a\")\n¦answer");
+        assert_eq!(
+            query(&src).hover["contents"]["value"],
+            format!("answer : {expected}"),
+            "{body}"
+        );
+    }
+    let src = "def choose(x, flag : Bool)\n  flag ? x : 1\nend\nanswer = choose(:symbol, true)\nchoose(\"a\", false)\n¦answer";
+    assert_eq!(
+        query(src).hover["contents"]["value"],
+        "answer : Int32 | Symbol"
+    );
+}

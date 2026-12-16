@@ -175,9 +175,7 @@ impl<'a> Analysis<'a> {
                         .iter()
                         .all(|p| !p.required && p.kind != ParameterKind::Block)
             });
-            let [(_, member)] = matches.as_slice() else {
-                return None;
-            };
+            let member = Self::unique_result(&matches)?;
             if member.signature.contains("forall") {
                 return None;
             }

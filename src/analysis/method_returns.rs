@@ -11,7 +11,10 @@ impl<'a> Analysis<'a> {
             .root_node()
             .named_descendant_for_byte_range(start, start)?;
         let def = name.parent()?;
-        if def.kind() != "method_def" || def.child_by_field_name("name")? != name {
+        if def.kind() != "method_def"
+            || def.child_by_field_name("name")? != name
+            || def.child_by_field_name("type").is_some()
+        {
             return None;
         }
         self.hint_type(def)

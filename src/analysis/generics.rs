@@ -3,6 +3,30 @@
 use super::{Analysis, Receiver, blocks::types, numbers, unions};
 use tree_sitter::Node;
 
+// Crystal displays tuples with braces but resolves their methods through
+// Tuple or NamedTuple, including when each union member has a different shape.
+pub(super) fn base(name: &str) -> &str {
+    if let Some(body) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        if body.contains(": ") {
+            "NamedTuple"
+        } else {
+            "Tuple"
+        }
+    } else {
+        name.split('(').next().unwrap()
+    }
+}
+
+impl Receiver {
+    pub(super) fn refines(&self, other: &Self) -> bool {
+        let known = unions::members(&other.name);
+        known.contains(&"?")
+            || unions::members(&self.name)
+                .into_iter()
+                .all(|ty| known.contains(&ty) || known.contains(&base(ty)))
+    }
+}
+
 fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
     let (base, params) = name.split_once('(')?;
     Some((base, types(params.strip_suffix(')')?)?))
@@ -184,13 +208,10 @@ impl<'a> Analysis<'a> {
         if ty.class {
             return None;
         }
-        if let Some(parts) = ty.name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            let base = if parts.contains(": ") {
-                "NamedTuple"
-            } else {
-                "Tuple"
-            };
-            return Some(format!("{base}({parts})"));
+        if let Some(parts) = ty.name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+            && unions::members(&ty.name).len() == 1
+        {
+            return Some(format!("{}({parts})", base(&ty.name)));
         }
         Some(ty.name)
     }
