@@ -1,6 +1,6 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
-use super::{Analysis, Receiver, blocks::types, numbers};
+use super::{Analysis, Receiver, blocks::types, numbers, unions};
 use tree_sitter::Node;
 
 fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
@@ -32,12 +32,17 @@ impl Analysis<'_> {
         if depth >= 8 || ty.len() > 4096 {
             return None;
         }
-        if let Some(inner) = ty.strip_suffix('?') {
-            let mut name = self.substitute(concrete, scope, inner, depth + 1)?;
-            if !name.ends_with('?') {
-                name.push('?');
+        let ty = ty.trim();
+        if ty.contains('|') || ty.ends_with('?') || ty.starts_with('(') || ty.starts_with("Union(")
+        {
+            let arms = unions::members(ty);
+            if arms.as_slice() != [ty] {
+                let mut result = unions::Results::default();
+                for arm in arms {
+                    result.add(&self.substitute(concrete, scope, arm, depth + 1)?, false)?;
+                }
+                return result.name();
             }
-            return Some(name);
         }
         if let Some(members) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             let parts = types(members)?
@@ -57,24 +62,38 @@ impl Analysis<'_> {
                 args.join(", ")
             ));
         }
-        let Some(concrete) = concrete else {
-            return Some(self.resolve_leaf(scope, ty));
-        };
-        let actual = if ty == "self" {
-            concrete.to_owned()
-        } else if let Some(i) = self.type_parameter(concrete.split('(').next()?, ty) {
-            // A bare generic supplies no evidence for its parameters.
-            let (_, args) = applied(concrete)?;
-            args.get(i)?.to_string()
-        } else {
-            self.resolve_leaf(scope, ty)
-        };
-        Some(actual)
+        if let Some(concrete) = concrete {
+            if ty == "self" {
+                return Some(concrete.to_owned());
+            }
+            if let Some(i) = self.type_parameter(concrete.split('(').next()?, ty) {
+                // A bare generic supplies no evidence for its parameters.
+                let (_, args) = applied(concrete)?;
+                return Some(args.get(i)?.to_string());
+            }
+        }
+        let path = self.resolve_leaf(scope, ty);
+        if let Some(cached) = self.aliases.borrow().get(&path) {
+            return Some(cached.clone().unwrap_or(path));
+        }
+        // Leave a recursive reference spelled as the alias. Only type
+        // inference expands unions; navigation still targets the declaration.
+        self.aliases.borrow_mut().insert(path.clone(), None);
+        if let Some((owner, target)) = self.alias_target(&path)
+            && let Some(expanded) = self.substitute(None, owner, target, depth + 1)
+            && expanded.contains(['|', '?'])
+        {
+            self.aliases
+                .borrow_mut()
+                .insert(path, Some(expanded.clone()));
+            return Some(expanded);
+        }
+        Some(path)
     }
 
     pub(super) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
         if owner.is_empty()
-            || (!ty.contains(['(', '{'])
+            || (!ty.contains(['(', '{', '|'])
                 && !ty.starts_with("self")
                 && self
                     .type_parameter(owner, ty.trim_end_matches('?'))
@@ -83,7 +102,11 @@ impl Analysis<'_> {
             return Some(self.resolve_in(owner, ty));
         }
         if matches!(ty, "self" | "self?") {
-            return Some(format!("{}{}", recv.name, &ty[4..]));
+            return if ty == "self?" {
+                unions::optional(&recv.name)
+            } else {
+                Some(recv.name.clone())
+            };
         }
         let mut pending = vec![recv.name.clone()];
         let mut seen = Vec::new();
@@ -125,11 +148,12 @@ fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
     if depth >= 8 {
         return 0;
     }
-    if wanted.contains('|') && !wanted.contains(['(', '{']) {
+    let alternatives = unions::members(wanted);
+    if alternatives.len() > 1 {
         return u8::from(
-            wanted
-                .split('|')
-                .any(|part| rank(actual, part.trim(), depth + 1) > 0),
+            alternatives
+                .into_iter()
+                .any(|part| rank(actual, part, depth + 1) > 0),
         );
     }
     if let Some((base, args)) = applied(actual) {
@@ -180,7 +204,7 @@ impl<'a> Analysis<'a> {
     ) -> u8 {
         // Use the cached receiver only when a restriction needs substitution.
         if !owner.is_empty()
-            && (wanted.contains('(')
+            && (wanted.contains(['(', '|', '?'])
                 || wanted == "self"
                 || self.type_parameter(owner, wanted).is_some())
             && let Some(node) = method

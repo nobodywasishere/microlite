@@ -81,7 +81,7 @@ impl Results {
         Some(())
     }
 
-    fn name(self) -> Option<String> {
+    pub(super) fn name(self) -> Option<String> {
         let mut names = self.types.into_iter().collect::<Vec<_>>();
         if self.nil {
             if let [one] = names.as_slice() {

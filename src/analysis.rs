@@ -9,8 +9,8 @@ mod macros;
 mod method_returns;
 pub(crate) mod numbers;
 mod returns;
-pub(crate) mod unions;
 pub(crate) mod templates;
+pub(crate) mod unions;
 use crate::{
     document::Document,
     index::{Declaration, Index, Summary, declared_type, literal_type, qualify},
@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
+    aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     hint_depth: std::cell::Cell<u8>,
@@ -139,12 +140,8 @@ impl<'a> Analysis<'a> {
     fn resolve_in(&self, owner: &str, name: &str) -> String {
         // Resolve arguments where they were written, before a later lookup
         // substitutes them into another namespace's method restriction.
-        if name.contains(['(', '{'])
-            && let Some(ty) = self.substitute(None, owner, name, 0)
-        {
-            return ty;
-        }
-        self.resolve_leaf(owner, name)
+        self.substitute(None, owner, name, 0)
+            .unwrap_or_else(|| self.resolve_leaf(owner, name))
     }
 
     fn resolve_leaf(&self, owner: &str, name: &str) -> String {
@@ -162,7 +159,6 @@ impl<'a> Analysis<'a> {
                 let d = &index.declarations[id];
                 if d.signature.starts_with("alias ")
                     && let Some(Summary::Named(target)) = &d.ty
-                    && !target.contains(['|', '?', '(', ' ', '*'])
                 {
                     Some((d.owner.as_str(), target.as_str()))
                 } else {
@@ -203,7 +199,7 @@ impl<'a> Analysis<'a> {
                 .chain(namespace.then_some(base.len()));
             let Some((end, owner, target)) = ends.find_map(|end| {
                 let (owner, target) = self.alias_target(&qualified[..end])?;
-                Some((end, owner, target))
+                (!target.contains(['|', '?', '(', ' ', '*'])).then_some((end, owner, target))
             }) else {
                 return qualified;
             };
@@ -888,7 +884,7 @@ impl<'a> Analysis<'a> {
                 .collect();
         }
         if node.kind() == "constant" {
-            let path = self.resolve_type(node, self.path_at(node, byte));
+            let path = self.resolve_leaf(&self.owner(node), self.path_at(node, byte));
             return self
                 .declarations()
                 .filter(|(_, d)| constant(d) && d.qualified() == path)

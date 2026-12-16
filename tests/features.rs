@@ -901,3 +901,51 @@ end
         resolves(&format!("{model}{expr}.pr¦ice"), "def price : Int32");
     }
 }
+
+#[test]
+fn normalize_union_restrictions_at_their_declaration_and_preserve_alias_navigation() {
+    let ns = "module Data\n class Item; end\n alias Entry = String | Item\nend\n";
+    for (restriction, expected) in [
+        ("String | Int32 | String", "Int32 | String"),
+        ("String | Nil", "String?"),
+        ("Union(String, Int32, Nil)", "Int32 | String | Nil"),
+        ("(String | Int32)?", "Int32 | String | Nil"),
+        ("Array(String | Int32)", "Array(Int32 | String)"),
+        (
+            "Hash(Int32, Array(String | Bool?))",
+            "Hash(Int32, Array(Bool | String | Nil))",
+        ),
+        ("Data::Entry", "Data::Item | String"),
+        ("Data::Entry | Bool", "Bool | Data::Item | String"),
+        ("Array(Data::Entry?)", "Array(Data::Item | String | Nil)"),
+    ] {
+        let answer = query(&format!(
+            "{ns}def read(value : {restriction})\n  ¦value\nend"
+        ));
+        assert_eq!(
+            answer.hover["contents"]["value"],
+            format!("value : {expected}"),
+            "{restriction}"
+        );
+    }
+    let answer = query(&format!("{ns}def read(value : Data::Ent¦ry); end"));
+    assert_eq!(answer.definition[0]["range"]["start"]["line"], 2);
+}
+
+#[test]
+fn substitute_type_parameters_inside_unions_without_lifting_generic_elements() {
+    let src = "class Box(T)\n def item : T | Bool; end\n def contents : Array(T?); end\nend\n";
+    for (method, ty) in [
+        ("item", "Bool | Int32 | String"),
+        ("contents", "Array(Int32 | String | Nil)"),
+    ] {
+        let answer = query(&format!(
+            "{src}def read(box : Box(String | Int32))\n x = box.{method}\n ¦x\nend"
+        ));
+        assert_eq!(
+            answer.hover["contents"]["value"],
+            format!("x : {ty}"),
+            "{method}"
+        );
+    }
+}
