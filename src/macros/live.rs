@@ -16,6 +16,15 @@ pub(crate) struct Site {
 }
 
 impl Site {
+    pub(crate) fn same_input(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.anchor == other.anchor
+            && self.code == other.code
+            && self.owner == other.owner
+            && self.name == other.name
+            && self.hook == other.hook
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.code.len()
     }
@@ -231,6 +240,21 @@ pub(crate) struct Live {
 }
 
 impl Live {
+    // A method-body edit changes inference summaries and source positions,
+    // but does not ordinarily change anything a declaration macro can read.
+    pub(crate) fn refresh(&mut self, uri: &str, old: &Index, next: &Index) {
+        if !self.paths.iter().any(|path| path == uri) {
+            return;
+        }
+        if !old.same_macro_inputs(next) {
+            *self = Self::default();
+            return;
+        }
+        if let Some(overlay) = self.indexes.get_mut(uri) {
+            overlay.refresh_source(next);
+        }
+    }
+
     pub(crate) fn matches(&self, files: &[(&str, &Index)], flags: &[String]) -> bool {
         self.flags == flags
             && self

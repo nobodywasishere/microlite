@@ -235,7 +235,6 @@ impl Server {
                         return Err(invalid);
                     }
                     self.references.clear();
-                    self.live = Default::default();
                     f.doc.change(
                         &mut self.parser,
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
@@ -246,6 +245,11 @@ impl Server {
                         || next.project_requires != f.index.project_requires
                     {
                         self.graphs.get_mut().unwrap().clear();
+                        self.live = Default::default();
+                    } else if self.expansions.affects(uri, &f.index) {
+                        self.live = Default::default();
+                    } else {
+                        self.live.refresh(uri, &f.index, &next);
                     }
                     f.index = next;
                     f.tokens.take();
@@ -382,12 +386,12 @@ impl Server {
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
-        if let Some(root) = sdk {
-            if !self.sdk.matches(&self.sdk_files(uri, root), flags) {
-                self.sdk = Default::default();
-                let files = self.sdk_files(uri, root);
-                self.sdk = crate::macros::Live::collect(&files, flags, None);
-            }
+        if let Some(root) = sdk
+            && !self.sdk.matches(&self.sdk_files(uri, root), flags)
+        {
+            self.sdk = Default::default();
+            let files = self.sdk_files(uri, root);
+            self.sdk = crate::macros::Live::collect(&files, flags, None);
         }
         self.live = crate::macros::Live::collect(&self.reachable(uri), flags, sdk);
     }

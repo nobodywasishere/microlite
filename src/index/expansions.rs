@@ -61,6 +61,46 @@ impl Declaration {
 }
 
 impl Index {
+    pub(crate) fn same_macro_inputs(&self, next: &Self) -> bool {
+        self.sites.len() == next.sites.len()
+            && self
+                .sites
+                .iter()
+                .zip(&next.sites)
+                .all(|(a, b)| a.same_input(b))
+            && self.declarations.len() == next.declarations.len()
+            && self
+                .declarations
+                .iter()
+                .zip(&next.declarations)
+                .all(|(a, b)| {
+                    a.kind == b.kind
+                        && a.owner == b.owner
+                        && a.name == b.name
+                        && a.class_method == b.class_method
+                        && a.signature == b.signature
+                        && a.private == b.private
+                        && a.yields == b.yields
+                        && a.includes == b.includes
+                        && a.superclass == b.superclass
+                        && a.annotations == b.annotations
+                        && a.value == b.value
+                        && (a.kind == 6 || a.ty == b.ty)
+                        && a.macro_scope.as_ref().map(|s| &s.template)
+                            == b.macro_scope.as_ref().map(|s| &s.template)
+                })
+    }
+
+    // Live expansions are appended after the physical declarations. The
+    // caller has already checked that both their anchors and inputs match.
+    pub(crate) fn refresh_source(&mut self, next: &Self) {
+        let mut refreshed = next.clone();
+        for d in self.declarations.drain(next.declarations.len()..) {
+            refreshed.push(d);
+        }
+        *self = refreshed;
+    }
+
     fn contains_expansion(&self, d: &Declaration) -> bool {
         let ids = if d.callable() {
             self.methods.get(&d.owner)

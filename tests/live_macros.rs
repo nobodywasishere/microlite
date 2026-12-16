@@ -395,3 +395,26 @@ end"#;
     }
     assert_eq!(def(&mut s, 4, 17), json!([]));
 }
+
+#[test]
+fn editing_only_a_method_body_refreshes_the_source_beneath_generated_members() {
+    let model = format!("{USE}class Scores\n  def self.sample\n    1\n  end\nend\n");
+    let mut s = workspace(EMIT, &model, "Scores.first_score(1)\nScores.sample.upcase");
+    open(&mut s, MODEL, &model);
+    open(
+        &mut s,
+        "file:///app/extra.cr",
+        "class String\n  def upcase; self; end\nend",
+    );
+    change(
+        &mut s,
+        MAIN,
+        2,
+        "require \"./model\"\nScores.first_score(1)\nScores.sample.upcase\nrequire \"./extra\"\n",
+    );
+    assert_eq!(def(&mut s, 1, 10)[0]["uri"], MODEL);
+    assert_eq!(def(&mut s, 2, 16), json!([]));
+    change(&mut s, MODEL, 2, &model.replace("    1", "    \"a\""));
+    assert_eq!(def(&mut s, 2, 16)[0]["uri"], "file:///app/extra.cr");
+    assert_eq!(def(&mut s, 1, 10)[0]["uri"], MODEL);
+}

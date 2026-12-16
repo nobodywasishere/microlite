@@ -12,6 +12,15 @@ pub(super) struct Expansions {
     files: BTreeMap<String, Snapshot>,
 }
 
+impl Expansions {
+    pub(super) fn affects(&self, uri: &str, index: &Index) -> bool {
+        self.files.contains_key(uri)
+            || !self.files.is_empty()
+                && (self.edited_providers.contains_key(uri)
+                    || index.declarations.iter().any(|d| d.macro_scope.is_some()))
+    }
+}
+
 struct Snapshot {
     index: Index,
     records: Vec<Record>,

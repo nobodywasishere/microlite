@@ -5,13 +5,13 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 // Two spans per declaration add up across an entire SDK. Store just the
 // UTF-16 coordinates and allocate JSON objects only for requested results.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     start: Position,
     end: Position,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Position {
     line: usize,
     character: usize,
