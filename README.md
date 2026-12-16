@@ -141,7 +141,7 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Bindings](tests/type_hints.rs), [parameters](tests/param_types.rs) and [returns](tests/return_hints.rs) | Missing or duplicate labels, an inferred annotation over an explicit one, wrong UTF-16 offsets, or an unresolved path shown as a certain type. |
 | [Generic methods](tests/forall.rs) and [records](tests/records.rs) | Lost or unbound type parameters, wrong generated member signatures or navigation away from the original field. |
 | [Enum predicates](tests/enum_predicates.rs), [numbers](tests/numbers.rs) and [conversions](tests/conversions.rs) | Incorrect predicate spellings or locations, inherited overload selection, missing numeric types after arithmetic, or invented conversion targets. |
-| [Blocks](tests/blocks.rs), [macros](tests/macros.rs) and [unconditional declarations](tests/macro_begin.rs) and [literal loops](tests/macro_loops.rs) | Wrong block parameter type, leaked locals, cycles in macro forwarding, generated type names and incorrect source positions. |
+| [Blocks](tests/blocks.rs), [macros](tests/macros.rs), [unconditional declarations](tests/macro_begin.rs) and [literal loops](tests/macro_loops.rs) | Wrong block parameter type, leaked locals, cycles in macro forwarding, generated type names and incorrect source positions. |
 | [Union returns](tests/union_returns.rs), [guards](tests/union_guards.rs) and [collections](tests/union_collections.rs) | Lost alternatives, accidental widening after a guard, or discarded generic arguments and unknowns. |
 | [Conditions](tests/conditions.rs), [collections](tests/collections.rs) and [returns](tests/returns.rs) | Short-circuit visibility, nullable locals, hash defaults, indexed reads, inherited return types and ambiguous branches. |
 | [Project configuration](tests/project.rs) | Wrong import branch for a configured flag, or treating dynamic macro bodies as literal imports. |
@@ -163,7 +163,7 @@ node tests/projects.mjs ../crystal ../ameba
 
 ## Measure
 
-Read the [0.10.0 results](bench/RESULTS.md) for accuracy, timing, memory and outstanding limits. The [comparison guide](bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
+Read the [0.11.0 results](bench/0.11.0.md) for accuracy, timing, memory and outstanding limits. The [comparison guide](bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
 
 `bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.
 

@@ -1,6 +1,6 @@
 # Comparing Crystal language servers
 
-See the [0.10.0 measurements and caveats](RESULTS.md). Run these commands from Uvite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
+See the [0.11.0 measurements and caveats](0.11.0.md) and the [reference coverage guide](references.md). Run these commands from Uvite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
 
 ## Prepare one shared corpus
 

@@ -9,7 +9,7 @@ node bench/references.mjs "$project" "$probes" target/release/uvite --stdio > "$
 node bench/references.mjs --compare "$probes" "$stage/refs-before.jsonl" "$stage/refs-after.jsonl"
 ```
 
-Each run starts a native process, waits for indexing, and sends one references request at each probe in file order. It then repeats in a fresh process with `includeDeclaration` disabled. Requests can share work within a pass. There is no warm-up or concurrent build. Set `WAIT_MS` only for servers without progress support and verify their readiness.
+Each run starts a native process, waits for indexing, and sends one references request at each probe in file order. It then repeats in a fresh process with `includeDeclaration` disabled. Set `CALLERS_ONLY=1` for both recording and comparison to run only the declaration-excluded pass on larger samples. Requests can share work within a pass. There is no warm-up or concurrent build. Set `WAIT_MS` only for servers without progress support and verify their readiness.
 
 The JSONL stream records complete LSP locations. The comparison requires the same probe sequence, declaration modes, URI strings, zero-based UTF-16 start and end positions, and duplicate counts. A null reply differs from an empty array. Only location order can vary. A mismatch exits nonzero and lists the first five changes per affected probe. Identical replies establish parity with the baseline. They can still share omissions.
 
