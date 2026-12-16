@@ -81,3 +81,50 @@ fn a_partial_or_conflicting_parent_restriction_cannot_supply_an_unrelated_type()
     let code = helper("Draw::Circle | Draw::Square", "buf¦fer");
     assert!(lookup(&lib, &code, "hover").is_null(), "{code}");
 }
+
+#[test]
+fn disjoint_overloads_take_only_calls_with_matching_arity_labels_and_block() {
+    for (other, second) in [
+        ("target, item", "draw(false, 0)"),
+        ("target, *, mode", "draw(false, mode: 0)"),
+        ("target, &", "draw(false) { 0 }"),
+    ] {
+        let code = format!(
+            r#"class Preview
+  def paint(canvas : Draw::Canvas)
+    draw(canvas)
+    {second}
+  end
+  private def draw(target)
+    target.pix¦els
+  end
+  private def draw({other}); end
+end"#
+        );
+        let target = lookup(BASE, &code, "definition");
+        assert_eq!(target[0]["uri"], "file:///lib.cr", "{code}: {target}");
+        assert_eq!(target[0]["range"]["start"], json!({"line":2,"character":8}));
+    }
+}
+
+#[test]
+fn overloads_keep_unresolved_arguments_but_never_guess_between_compatible_shapes() {
+    let code = r#"def draw(target); tar¦get; end
+def draw(target, mode); end
+def run(canvas : Draw::Canvas)
+  draw(canvas)
+  draw(unresolved)
+  draw(false, 0)
+end"#;
+    let hint = lookup(BASE, code, "hover");
+    assert_eq!(
+        hint["contents"]["value"], "target : Draw::Canvas | ?",
+        "{hint}"
+    );
+    for other in ["target, mode = true", "target, *opts", "target : String"] {
+        let code = format!(
+            "def draw({other}); end\ndef draw(target); tar¦get; end\ndef run(canvas : Draw::Canvas); draw(canvas); end"
+        );
+        assert!(lookup(BASE, &code, "hover").is_null(), "{code}");
+    }
+}

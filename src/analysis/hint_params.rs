@@ -2,7 +2,7 @@ use super::{Analysis, Node, Receiver, returns::Results, unions};
 use crate::{
     document::Document,
     index::{ParameterKind, declared_type},
-    parameters::argument_for,
+    parameters::{accepts_call, argument_for},
 };
 use std::collections::BTreeMap;
 
@@ -58,7 +58,8 @@ impl<'a> Analysis<'a> {
             self.hint_argument(value, &mut types)?;
         }
 
-        let name = self.doc.source(method.child_by_field_name("name")?);
+        let method_name = method.child_by_field_name("name")?;
+        let name = self.doc.source(method_name);
         let ctor = name == "initialize" && !owner.class && !owner.name.is_empty();
         let inherited = || {
             if ctor || owner.name.is_empty() || default.is_some() {
@@ -74,12 +75,15 @@ impl<'a> Analysis<'a> {
                 name: owner.name.clone(),
             };
             let methods = self.lookup(&target, called, false);
-            let [(_, declaration)] = methods.as_slice() else {
+            let selection = self.doc.span(method_name);
+            let Some(&(_, declaration)) = methods.iter().find(|(uri, d)| {
+                *uri == self.uri
+                    && d.name == name
+                    && d.owner == target.name
+                    && d.selection == selection
+            }) else {
                 return inherited();
             };
-            if declaration.name != name || declaration.owner != target.name {
-                return None;
-            }
             let index = params
                 .named_children(&mut params.walk())
                 .filter(|p| p.child_by_field_name("name").is_some())
@@ -94,19 +98,36 @@ impl<'a> Analysis<'a> {
                 };
                 // A subclass or alias can reach the same method. A local
                 // override with the same name is a different declaration.
-                if recv != target {
-                    let candidates = self.lookup(&recv, called, external);
-                    if !candidates
-                        .iter()
-                        .any(|(_, d)| std::ptr::eq(*d, *declaration))
-                    {
+                let resolved;
+                let candidates = if recv == target {
+                    if external && declaration.private {
                         continue;
                     }
-                    if candidates.len() != 1 {
-                        return None;
+                    &methods
+                } else {
+                    resolved = self.lookup(&recv, called, external);
+                    if !resolved.iter().any(|(_, d)| std::ptr::eq(*d, declaration)) {
+                        continue;
                     }
+                    &resolved
+                };
+                // A different arity, label or block can identify a single
+                // overload without first inferring its arguments' types.
+                if candidates.len() > 64 {
+                    return inherited();
                 }
-                if let Some(value) = argument_for(self.doc, call, declaration, index)? {
+                let argument = argument_for(self.doc, call, declaration, index);
+                if candidates.iter().any(|(_, d)| {
+                    !std::ptr::eq(*d, declaration)
+                        && (!external || !d.private)
+                        && accepts_call(self.doc, call, d)
+                }) {
+                    if argument.is_some() {
+                        return inherited();
+                    }
+                    continue;
+                }
+                if let Some(value) = argument? {
                     self.hint_argument(value, &mut types)?;
                 }
             }
