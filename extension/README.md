@@ -67,7 +67,11 @@ Press F12 on `name` to jump to its definition. Rename it to `nickname` in the de
 
 Use `::` for names inside a module or type and `.` for methods on a receiver. Suggestions show signatures and available documentation. Uvite switches off VS Code's word suggestions by default for Crystal. Override `editor.wordBasedSuggestions` under `[crystal]` to restore them.
 
-Type `greet(` for signature help. With `editor.inlayHints.enabled` set to `on`, `greet(User.new)` shows a `user:` hint. Named arguments, matching names, splats and ambiguous labels are skipped. Hints do not edit the file.
+Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see inferred types and argument names. Hints never edit the file.
+
+* In the original example, `greet` shows `: String` after the closing parenthesis. Uvite also labels untyped method and block parameters, variables, fields and constants. It skips explicit types and repeated assignments.
+* A hint of `: ?` means that Uvite lacks enough information or found conflicting types. A type such as `: String?` means the value can be a string or `nil`.
+* At a call site, `greet(User.new)` shows `user:` before the argument. Uvite skips named arguments, matching names, splats and ambiguous argument names.
 
 ## Project settings
 
@@ -99,11 +103,11 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 ## Requires and templates
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
-* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, parameter hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
-* For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
+* Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, type and argument hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
+* For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. For a parameter declared as `items : Array(String?)`, hovering `items` shows the full type and `items[0]` yields `String?`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## Scope
 
-This preview provides highlighting, formatting, compiler checks on save, definition, hover, completion, signature help, parameter inlays and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
+This preview provides highlighting, formatting, compiler checks on save, definition, hover, completion, signature help, type and argument hints and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
 Type inference and overload selection are partial. Interactive analysis lacks general macro expansion, live diagnostics and rename. Other installed Crystal language servers can supply additional or duplicate results.
