@@ -87,6 +87,47 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    // Both the result and the caller's block inputs are determined by the
+    // underlying overload. Validate both call shapes before reusing the
+    // original argument nodes: ordinary editor lookup tolerates incomplete calls.
+    pub(super) fn forwarded_call(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        node: Node<'a>,
+        budget: &mut u8,
+        infer: impl Fn(&Receiver, &str, u8) -> Option<Receiver>,
+    ) -> Option<Receiver> {
+        let Summary::Forward { member, name } = method.ty.as_ref()? else {
+            return None;
+        };
+        if *budget == 0
+            || super::super_calls::is_super(self.doc, node)
+            || !crate::parameters::accepts_call(self.doc, node, method)
+        {
+            return None;
+        }
+        let receiver = self.member_type(target, member, false, false, budget)?;
+        receiver.distribute(|arm| {
+            if arm == target && name == &method.name {
+                return None;
+            }
+            let matches = self.lookup(arm, name, true);
+            // Don't recursively fan out through chains of union-valued
+            // wrappers or interpret a callee macro in the caller's scope.
+            if matches.iter().any(|(_, d)| {
+                d.macro_scope.is_some()
+                    || (arm != &receiver && matches!(d.ty, Some(Summary::Forward { .. })))
+            }) || !matches
+                .iter()
+                .any(|(_, d)| crate::parameters::accepts_call(self.doc, node, d))
+            {
+                return None;
+            }
+            infer(arm, name, 24 - *budget)
+        })
+    }
+
     pub(super) fn summary_result(
         &self,
         target: &Receiver,
@@ -149,6 +190,12 @@ impl<'a> Analysis<'a> {
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
                 recv.distribute(|arm| self.member_type(arm, name, true, *block, budget))
+            }
+            Summary::Forward { .. } => {
+                let (node, _) = call?;
+                self.forwarded_call(target, method, node, budget, |arm, name, depth| {
+                    self.call_on(node, arm, name, true, depth)
+                })
             }
             Summary::NonNilGetter(name) => {
                 let mut result = self.member_type(target, name, false, false, budget)?;

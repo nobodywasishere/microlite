@@ -42,6 +42,10 @@ pub enum Summary {
         name: String,
         block: bool,
     },
+    Forward {
+        member: String,
+        name: String,
+    },
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
     LogicalAssignment {
@@ -411,9 +415,11 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
     }
     if body.named_child_count() == 1
         && method.child_by_field_name("rescue").is_none()
-        && let Some(getter) = checked_getter(doc, body.named_child(0)?)
+        && let Some(expr) = body.named_child(0)
+        && let Some(summary) =
+            checked_getter(doc, expr).or_else(|| returns::forward(doc, method, expr))
     {
-        return Some(getter);
+        return Some(summary);
     }
     let mut arms = Vec::new();
     if paths.incomplete {

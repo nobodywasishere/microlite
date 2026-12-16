@@ -1,4 +1,4 @@
-use super::{Analysis, Declaration, Receiver, unions};
+use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::{index::ParameterKind, parameters::argument_for};
 use tree_sitter::Node;
 
@@ -153,6 +153,24 @@ impl<'a> Analysis<'a> {
             .any(|(_, d)| !d.signature.starts_with("abstract def "))
         {
             candidates.retain(|(_, d)| !d.signature.starts_with("abstract def "));
+        }
+        if let [(_, wrapper)] = candidates.as_slice()
+            && matches!(wrapper.ty, Some(Summary::Forward { .. }))
+            && !wrapper
+                .parameters
+                .iter()
+                .any(|p| p.kind == ParameterKind::Block && p.ty.is_some())
+        {
+            return self.forwarded_call(
+                recv,
+                wrapper,
+                call,
+                &mut 23u8.checked_sub(depth)?,
+                |arm, name, depth| {
+                    let methods = self.narrow_overloads(call, self.lookup(arm, name, true), depth);
+                    self.block_input_for(call, arm, methods, count, pos, depth)
+                },
+            );
         }
         let mut result = None;
         for (_, method) in candidates {

@@ -110,6 +110,75 @@ fn static_constructor(text: &str) -> Option<Constructor> {
     constructor(&branch, expr)
 }
 
+// A sole forwarding call can reuse the caller's argument list, even when
+// the wrapper came from a macro and its syntax tree has been discarded.
+pub(super) fn forward(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+    let recv = expr.child_by_field_name("receiver")?;
+    if expr.kind() != "call"
+        || !matches!(recv.kind(), "identifier" | "instance_var")
+        || method.child_by_field_name("ensure").is_some()
+        || method.has_error()
+    {
+        return None;
+    }
+    let member = doc.source(recv);
+    let params = method.child_by_field_name("params")?;
+    let args = expr.child_by_field_name("arguments")?;
+    let count = params.named_child_count();
+    if !(1..=3).contains(&count) || args.named_child_count() != count {
+        return None;
+    }
+    for i in 0..count {
+        if forwarded_id(doc, params.named_child(i)?, args.named_child(i)?)? == member {
+            return None; // A parameter shadows the apparent getter.
+        }
+    }
+    if let Some(block) = expr.child_by_field_name("block") {
+        // Only a transparent |*args| yield *args passes all block inputs
+        // and the caller's block result through unchanged.
+        if block.child_by_field_name("rescue").is_some()
+            || block.child_by_field_name("ensure").is_some()
+        {
+            return None;
+        }
+        let param = single(block.child_by_field_name("params")?)?;
+        let body = single(block.child_by_field_name("body")?)?;
+        let values = single(body)?;
+        if param.kind() != "splat_param"
+            || body.kind() != "yield"
+            || values.kind() != "argument_list"
+        {
+            return None;
+        }
+        forwarded_id(doc, param, single(values)?)?;
+    }
+    Some(Summary::Forward {
+        member: member.into(),
+        name: doc.source(expr.child_by_field_name("method")?).into(),
+    })
+}
+
+fn forwarded_id<'a>(doc: &'a Document, param: Node, arg: Node) -> Option<&'a str> {
+    if !matches!(
+        (param.kind(), arg.kind()),
+        ("splat_param", "splat")
+            | ("double_splat_param", "double_splat")
+            | ("block_param", "block_argument")
+    ) {
+        return None;
+    }
+    let id = param.child_by_field_name("name")?;
+    let value = single(arg)?;
+    (id.kind() == "identifier"
+        && value.kind() == "identifier"
+        && doc.source(id) == doc.source(value))
+    .then(|| doc.source(id))
+}
+
+fn single(node: Node) -> Option<Node> {
+    (node.named_child_count() == 1).then(|| node.named_child(0))?
+}
+
 pub(super) fn collect(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
     let mut exits = Vec::new();
     collect_expr(doc, method, expr, false, &mut exits, 0)?;
