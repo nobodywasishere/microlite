@@ -37,6 +37,23 @@ The score is the number of exact declaration file and line matches divided by **
 
 Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
 
+## Navigation after removing the call from the entrypoint
+
+This optional comparison drops the final `Crystal::Command.run` invocation in a second copy. It keeps original probes whose method name disappears from that source line in the new compiler trace, excluding the modified entrypoint itself. The old targets measure how much information survives when dispatch evidence disappears. They cannot prove a particular dynamic specialization is still correct.
+
+```sh
+mkdir "$stage/reduced"
+cp -R "$project"/. "$stage/reduced"
+sed '$d' "$project/src/compiler/crystal.cr" > "$stage/reduced/src/compiler/crystal.cr"
+reduced=$(cd "$stage/reduced" && pwd -P)
+(cd "$reduced" && CRYSTAL_PATH="lib:$reduced/src" ../targets src/compiler/crystal.cr i_know_what_im_doing > ../reduced.jsonl)
+node bench/unreached.mjs "$reduced" "$stage/reduced.jsonl" "$stage/probes.txt" > "$stage/reduced.txt"
+for root in "$project" "$reduced"; do
+  CRYSTAL_PATH="lib:$root/src" node bench/definitions.mjs "$root" "$stage/reduced.txt" target/release/uvite --stdio \
+    > "$stage/retention-$(basename "$root").jsonl"
+done
+```
+
 ## Latency during a build
 
 ```sh
