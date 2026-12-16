@@ -4,11 +4,15 @@ use serde_json::json;
 use uvite::Server;
 
 fn selected(source: &str, flags: &[&str]) -> Vec<String> {
+    selected_files(source, flags, &["on", "off", "common"])
+}
+
+fn selected_files(source: &str, flags: &[&str], files: &[&str]) -> Vec<String> {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
         {"uri":"file:///app","uvite":{"flags":flags}}
     ]}}));
-    for file in ["on", "off", "common"] {
+    for file in files {
         server.request(json!({"method":"uvite/file","params":{
             "uri":format!("file:///app/{file}.cr"), "text":"class Marker\nend\n"
         }}));
@@ -131,4 +135,86 @@ fn boolean_flags_use_crystal_precedence_and_parentheses() {
     }
     let source = conditional(&format!("if {}flag?(:a)", "!".repeat(128)));
     assert!(selected(&source, &["a"]).is_empty());
+}
+
+#[test]
+fn nested_platform_requires_keep_the_selected_backend_and_shared_imports_in_order() {
+    // The branch structure of Crystal 1.22.3's exception/call_stack.cr.
+    let source = r#"{% if flag?(:interpreted) %}
+  require "./interpreter"
+{% elsif flag?(:win32) && !flag?(:gnu) %}
+  require "./stackwalk"
+{% elsif flag?(:wasm32) %}
+  require "./null"
+{% else %}
+  {% if flag?(:darwin) %}
+    require "./mach_o"
+  {% elsif flag?(:win32) %}
+    require "./pe"
+  {% else %}
+    require "./elf"
+  {% end %}
+  require "./dwarf"
+  require "./libunwind"
+{% end %}"#;
+    let files = [
+        "interpreter",
+        "stackwalk",
+        "null",
+        "mach_o",
+        "pe",
+        "elf",
+        "dwarf",
+        "libunwind",
+    ];
+    for (flags, expected) in [
+        (&["interpreted", "win32"][..], &["interpreter.cr"][..]),
+        (&["win32"], &["stackwalk.cr"]),
+        (&["wasm32"], &["null.cr"]),
+        (&["darwin"], &["mach_o.cr", "dwarf.cr", "libunwind.cr"]),
+        (&["win32", "gnu"], &["pe.cr", "dwarf.cr", "libunwind.cr"]),
+        (&[], &["elf.cr", "dwarf.cr", "libunwind.cr"]),
+    ] {
+        assert_eq!(selected_files(source, flags, &files), expected, "{flags:?}");
+    }
+}
+
+#[test]
+fn nested_unless_can_contribute_no_imports_and_resume_the_containing_arm() {
+    let source = r#"{% if flag?(:feature) %}
+  require "./on"
+  {% unless flag?(:minimal) %}require "./common"{% end %}
+  require "./off"
+{% end %}"#;
+    assert_eq!(
+        selected(source, &["feature"]),
+        ["on.cr", "common.cr", "off.cr"]
+    );
+    assert_eq!(
+        selected(source, &["feature", "minimal"]),
+        ["on.cr", "off.cr"]
+    );
+}
+
+#[test]
+fn selected_arms_are_atomic_across_unknown_or_executable_nested_macros() {
+    for nested in [
+        "{% if custom? %}require \"./off\"{% end %}",
+        "{% if flag?(:feature) %}puts 1{% end %}",
+        "{{ run(\"tool\") }}",
+        "require \"./{% if flag?(:feature) %}off{% end %}\"",
+        "# {% if flag?(:feature) %}require \"./off\"{% end %}",
+        "{% if flag?(:feature) %}# hidden{% end %}require \"./off\"",
+    ] {
+        let source = format!(
+            "{{% if flag?(:feature) %}}\nrequire \"./on\"\n{nested}\n{{% end %}}\nrequire \"./common\""
+        );
+        assert_eq!(selected(&source, &["feature"]), ["common.cr"], "{nested}");
+    }
+    let deep = format!(
+        "{}require \"./off\"\n{}",
+        "{% if flag?(:a) %}\n".repeat(64),
+        "{% end %}\n".repeat(64)
+    );
+    assert!(selected(&deep, &["a"]).is_empty());
 }

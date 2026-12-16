@@ -98,8 +98,7 @@ impl Project {
             if node.kind() == "require" {
                 offset += 1;
             } else if matches!(node.kind(), "macro_if" | "macro_unless")
-                && let Some(branch) = self.branch(doc, node)
-                && let Some(paths) = literal_imports(doc.source(branch))
+                && let Some(paths) = self.branch_imports(doc, node, 32)
             {
                 let at = offset.min(requires.len());
                 offset = at + paths.len();
@@ -108,20 +107,56 @@ impl Project {
         }
     }
 
-    fn branch<'a>(&self, doc: &Document, mut n: Node<'a>) -> Option<Node<'a>> {
+    fn branch_imports(&self, doc: &Document, mut n: Node<'_>, depth: u8) -> Option<Vec<String>> {
+        let depth = depth.checked_sub(1)?;
         if n.has_error() {
             return None;
         }
-        loop {
+        let selected = loop {
             if n.kind() == "macro_else" {
-                return n.child_by_field_name("body");
+                break n.child_by_field_name("body");
             }
             let cond = n.child_by_field_name("cond")?;
             if self.condition(doc, cond, 32)? != (n.kind() == "macro_unless") {
-                return n.child_by_field_name("then");
+                break n.child_by_field_name("then");
             }
-            n = n.child_by_field_name("else")?;
+            let Some(next) = n.child_by_field_name("else") else {
+                break None;
+            };
+            n = next;
+        };
+
+        // An empty selection contributes no paths. An unsupported selection
+        // invalidates the entire enclosing arm, including any earlier paths.
+        let mut paths = Vec::new();
+        let Some(body) = selected else {
+            return Some(paths);
+        };
+        // Quoted paths can span several macro_content nodes. Parse contiguous
+        // literal text together, splitting only at nested conditionals.
+        let mut start = body.start_byte();
+        for child in body.named_children(&mut body.walk()) {
+            match child.kind() {
+                "macro_content" => continue,
+                "macro_if" | "macro_unless" => {}
+                _ => return None,
+            }
+            let prefix = &doc.text[start..child.start_byte()];
+            // Keep nested controls on statement boundaries. Otherwise a
+            // comment or a partial statement could join the adjacent text.
+            let suffix = &doc.text[child.end_byte()..body.end_byte()];
+            let tail = suffix.split(['\r', '\n']).next()?.trim_start();
+            if !prefix.rsplit(['\r', '\n']).next()?.trim().is_empty()
+                || (!tail.is_empty() && !tail.starts_with('#'))
+            {
+                return None;
+            }
+            literal_imports(prefix, &mut paths)?;
+            paths.extend(self.branch_imports(doc, child, depth)?);
+            start = child.end_byte();
         }
+        literal_imports(&doc.text[start..body.end_byte()], &mut paths)?;
+        Some(paths)
     }
 
     // Tree-sitter already groups operators by precedence. Require both operands
@@ -170,11 +205,10 @@ impl Project {
 
 // Keep an entire arm opaque if it contains more than literal requires and
 // comments. Bare package imports don't invalidate neighboring local imports.
-fn literal_imports(body: &str) -> Option<Vec<String>> {
+fn literal_imports(body: &str, paths: &mut Vec<String>) -> Option<()> {
     if body.contains("{{") || body.contains("{%") {
         return None;
     }
-    let mut paths = Vec::new();
     for line in body.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -194,7 +228,7 @@ fn literal_imports(body: &str) -> Option<Vec<String>> {
         }
         paths.push(path.to_owned());
     }
-    Some(paths)
+    Some(())
 }
 
 // CrystalPath adds lib_c/<architecture>-<os> after the SDK. Use the host
