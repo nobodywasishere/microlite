@@ -9,6 +9,7 @@ mod hints;
 mod macros;
 mod method_returns;
 pub(crate) mod numbers;
+mod owners;
 mod references;
 mod returns;
 pub(crate) mod templates;
@@ -28,6 +29,7 @@ pub struct Analysis<'a> {
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     hint_depth: std::cell::Cell<u8>,
     hint_types: std::cell::RefCell<BTreeMap<usize, Option<Receiver>>>,
+    visible: Option<owners::Visible<'a>>,
     pub doc: &'a Document,
     pub uri: &'a str,
     hosts: Vec<(String, &'a templates::Site)>,
@@ -156,7 +158,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn alias_target(&self, path: &str) -> Option<(&str, &str)> {
-        self.files.iter().find_map(|(_, index)| {
+        self.contributing(path).find_map(|(_, index)| {
             index.constants.get(path)?.iter().find_map(|&id| {
                 let d = &index.declarations[id];
                 if d.signature.starts_with("alias ")
@@ -186,9 +188,14 @@ impl<'a> Analysis<'a> {
             while !scope.is_empty() {
                 let head = qualify(scope, first);
                 let full = qualify(scope, base);
-                if self.files.iter().any(|(_, idx)| {
-                    idx.constants.contains_key(&head) || idx.constants.contains_key(&full)
-                }) {
+                if self
+                    .contributing(&head)
+                    .any(|(_, idx)| idx.constants.contains_key(&head))
+                    || (full != head
+                        && self
+                            .contributing(&full)
+                            .any(|(_, idx)| idx.constants.contains_key(&full)))
+                {
                     break;
                 }
                 scope = scope.rsplit_once("::").map_or("", |s| s.0);
@@ -315,7 +322,7 @@ impl<'a> Analysis<'a> {
                 && matches!(name.as_str(), "Reference" | "Value" | "Nil"))
             .then_some("Object");
             let mut includes = vec![];
-            for (_, index) in &self.files {
+            for (_, index) in self.contributing(&name) {
                 let Some(ids) = index.constants.get(&name) else {
                     continue;
                 };
@@ -361,13 +368,13 @@ impl<'a> Analysis<'a> {
         let class = recv.class;
         self.lineage(recv).into_iter().flat_map(move |name| {
             let extended = class
-                && self.files.iter().any(|(_, index)| {
+                && self.contributing(&name).any(|(_, index)| {
                     index
                         .constants
                         .get(&name)
                         .is_some_and(|ids| ids.iter().any(|&i| index.declarations[i].extends_self))
                 });
-            self.files.iter().flat_map(move |(uri, index)| {
+            self.contributing(&name).flat_map(move |(uri, index)| {
                 index
                     .methods
                     .get(&name)
@@ -481,8 +488,7 @@ impl<'a> Analysis<'a> {
                 // A class without an initializer gets an implicit default constructor.
                 let base = recv.name.split('(').next().unwrap();
                 return self
-                    .files
-                    .iter()
+                    .contributing(base)
                     .flat_map(|(uri, index)| {
                         index
                             .constants
@@ -570,7 +576,7 @@ impl<'a> Analysis<'a> {
         match node.kind() {
             "constant" => {
                 let name = self.resolve_type(node, self.doc.source(node));
-                for (_, index) in &self.files {
+                for (_, index) in self.contributing(&name) {
                     if let Some(ids) = index.constants.get(&name)
                         && let Some(d) = ids
                             .iter()
@@ -895,8 +901,7 @@ impl<'a> Analysis<'a> {
         if node.kind() == "constant" {
             let path = self.resolve_leaf(&self.owner(node), self.path_at(node, byte));
             return self
-                .files
-                .iter()
+                .contributing(&path)
                 .flat_map(|(uri, index)| {
                     index
                         .constants

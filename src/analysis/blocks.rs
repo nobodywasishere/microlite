@@ -232,7 +232,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
-        self.files.iter().find_map(|(_, index)| {
+        self.contributing(owner).find_map(|(_, index)| {
             index.constants.get(owner)?.iter().find_map(|id| {
                 let decl = &index.declarations[*id];
                 let (_, tail) = decl.signature.split_once(&decl.name)?;

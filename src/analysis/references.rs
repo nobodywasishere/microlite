@@ -145,6 +145,7 @@ impl Server {
         if symbol.targets.is_empty() {
             return Ok(hits);
         }
+        let owners = std::cell::OnceCell::new();
         let mut parser = crate::parser();
         let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
         for uri in files {
@@ -192,7 +193,10 @@ impl Server {
                 };
                 &parsed
             };
-            let analysis = Analysis::new(uri, doc, context);
+            let mut analysis = Analysis::new(uri, doc, context);
+            if !symbol.local && analysis.files.len() > 32 {
+                analysis.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
+            }
             if let Some(new) = predicate {
                 analysis.check_predicates(&symbol.name, new)?;
             }

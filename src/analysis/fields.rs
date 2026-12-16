@@ -7,7 +7,7 @@ impl Analysis<'_> {
     pub(super) fn field_targets(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
         let mut fields = vec![];
         for owner in self.lineage(target) {
-            for (uri, index) in &self.files {
+            for (uri, index) in self.contributing(&owner) {
                 if let Some(ids) = index.fields.get(&owner) {
                     for &id in ids {
                         let field = &index.declarations[id];

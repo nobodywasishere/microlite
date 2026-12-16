@@ -540,3 +540,31 @@ fn closed_token_candidates_match_the_open_tree_including_paths_and_shorthand() {
         assert_eq!(hits.iter().filter(|h| h["uri"] == ENTRY).count(), 2);
     }
 }
+
+#[test]
+fn large_program_search_uses_visible_owners_in_require_order_and_live_overlays() {
+    let mut server = Server::default();
+    let mut requires = String::from("require \"./model\"\n");
+    for i in 0..40 {
+        let name = format!("part{i}");
+        disk(
+            &mut server,
+            &format!("file:///app/{name}.cr"),
+            &format!("class Filler{i}; end\n"),
+        );
+        requires.push_str(&format!("require \"./{name}\"\n"));
+    }
+    let unrelated = "file:///app/unrelated.cr";
+    disk(&mut server, unrelated, "class Post\n  def title; end\nend");
+    let alias = "file:///app/alias.cr";
+    disk(&mut server, alias, "alias Article = Other\n");
+    requires.push_str("require \"./alias\"\nArticle.new.title\n");
+    disk(&mut server, ENTRY, &requires);
+    open(&mut server, MODEL, TYPES);
+    let usage = location(ENTRY, 42, 12, 17);
+    assert_eq!(refs(&mut server, MODEL, 6, 7, false), [usage.clone()]);
+    assert!(refs(&mut server, MODEL, 1, 7, false).is_empty());
+    open(&mut server, alias, "alias Article = Post\n");
+    assert_eq!(refs(&mut server, MODEL, 1, 7, false), [usage]);
+    assert!(refs(&mut server, MODEL, 6, 7, false).is_empty());
+}

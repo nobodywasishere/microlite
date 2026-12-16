@@ -175,7 +175,7 @@ impl Analysis<'_> {
                 continue;
             }
             seen.push(base.to_string());
-            for (_, index) in &self.files {
+            for (_, index) in self.contributing(base) {
                 let Some(ids) = index.constants.get(base) else {
                     continue;
                 };
