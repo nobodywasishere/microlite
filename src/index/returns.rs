@@ -10,6 +10,7 @@ pub struct Exit {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Source {
+    Unknown,
     Member(String),
     Index { member: String, optional: bool },
     Constant(String),
@@ -117,6 +118,29 @@ fn collect_expr(
     if depth >= 8 || out.len() >= 8 {
         return None;
     }
+    if expr.kind() == "or" {
+        let mut cursor = expr.walk();
+        let mut terms = expr
+            .named_children(&mut cursor)
+            .filter(|n| !n.is_extra() && n.kind() != "operator");
+        collect_expr(doc, method, terms.next()?, true, out, depth + 1)?;
+        return collect_expr(doc, method, terms.next()?, discard_nil, out, depth + 1);
+    }
+    // A fallback we cannot summarize still leaves the other operands
+    // available for dispatch. Keep its uncertainty in the result.
+    let source = match source(doc, method, expr) {
+        Some(source) => source,
+        None if depth > 0 => Source::Unknown,
+        None => return None,
+    };
+    out.push(Exit {
+        source,
+        discard_nil,
+    });
+    Some(())
+}
+
+fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
     let member = |id: Node| {
         if !matches!(id.kind(), "identifier" | "instance_var") {
             return None;
@@ -132,15 +156,7 @@ fn collect_expr(
         }
         Some(name.to_owned())
     };
-    let source = match expr.kind() {
-        "or" => {
-            let mut cursor = expr.walk();
-            let mut terms = expr
-                .named_children(&mut cursor)
-                .filter(|n| !n.is_extra() && n.kind() != "operator");
-            collect_expr(doc, method, terms.next()?, true, out, depth + 1)?;
-            return collect_expr(doc, method, terms.next()?, discard_nil, out, depth + 1);
-        }
+    Some(match expr.kind() {
         "constant" => Source::Constant(doc.source(expr).into()),
         "identifier" | "instance_var" => Source::Member(member(expr)?),
         "index_call" if !doc.source(expr).ends_with('?') => Source::Index {
@@ -165,12 +181,7 @@ fn collect_expr(
             }
         }
         _ => Source::Literal(literal_type(doc, expr)?),
-    };
-    out.push(Exit {
-        source,
-        discard_nil,
-    });
-    Some(())
+    })
 }
 
 pub(super) fn constant(doc: &Document, node: Node, owner: &str) -> Option<Summary> {

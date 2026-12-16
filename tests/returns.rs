@@ -309,3 +309,36 @@ end"#;
         );
     }
 }
+
+#[test]
+fn an_unknown_operand_preserves_other_paths_in_an_overridden_getter() {
+    let lib = r#"class Position
+  def overlaps?(other : Position) : Bool; end
+end
+class Element
+  property start : Position?
+end
+class Group < Element
+  def start
+    @start || @children.first?.try &.start
+  end
+end"#;
+    let src = "def read(item : Element)\n return unless item.is_a?(Group)\n if (first = item.start) && (other = item.start)\n first.over¦laps?(other)\n end\nend";
+    assert_eq!(
+        query(lib, src, "definition")[0]["range"]["start"]["line"],
+        1
+    );
+    for (body, expected) in [
+        ("@start || unsupported(arg)", "Position | ?"),
+        ("unsupported(arg) || @start", "Position | Nil | ?"),
+        ("unsupported(arg) || @start || 1", "Int32 | Position | ?"),
+    ] {
+        let source = lib.replace("@start || @children.first?.try &.start", body);
+        let hover = query(&source, "result = Group.new.start\nre¦sult", "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{source}"
+        );
+    }
+}

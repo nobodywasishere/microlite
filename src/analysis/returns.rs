@@ -232,6 +232,7 @@ impl<'a> Analysis<'a> {
         budget: &mut u8,
     ) -> Option<String> {
         Some(match source {
+            Source::Unknown => return None,
             Source::Member(name) => self.member_type(target, name, budget)?.name,
             Source::Constant(name) => {
                 let key = self.resolve_in(&method.owner, name);
