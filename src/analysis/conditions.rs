@@ -128,8 +128,12 @@ impl<'a> Analysis<'a> {
             if let Some((test, yes)) = condition(node, byte) {
                 self.restrict(test, yes, &same, &mut values, 0);
             }
-            if node.kind() == "case" && node.child_by_field_name("cond").is_some_and(same) {
-                self.case_guards(node, byte, &mut values);
+            if node.kind() == "case" {
+                match node.child_by_field_name("cond") {
+                    Some(subject) if same(subject) => self.case_guards(node, byte, &mut values),
+                    None => self.when_guards(node, byte, &same, &mut values),
+                    _ => {}
+                }
             }
             // Prior siblings can establish a fact only if the other path exits.
             if node
@@ -269,6 +273,45 @@ impl<'a> Analysis<'a> {
         }
         values.retain(|name| (name != "?" && covered(name, &targets)) == yes);
         values.extend(narrower);
+    }
+
+    // A case without a subject behaves like if/elsif. Each earlier
+    // condition failed. Within the selected body any one test can hold.
+    fn when_guards(
+        &self,
+        node: Node<'a>,
+        byte: usize,
+        same: &impl Fn(Node<'a>) -> bool,
+        values: &mut Vec<String>,
+    ) {
+        for arm in node
+            .named_children(&mut node.walk())
+            .filter(|n| n.kind() == "when")
+        {
+            if arm.start_byte() > byte {
+                break;
+            }
+            let in_body = arm.end_byte() >= byte
+                && arm
+                    .child_by_field_name("body")
+                    .is_some_and(|b| b.start_byte() <= byte);
+            let mut matched = Vec::new();
+            for cond in arm.children_by_field_name("cond", &mut arm.walk()) {
+                if cond.end_byte() > byte {
+                    return;
+                }
+                if in_body {
+                    let mut branch = values.clone();
+                    self.restrict(cond, true, same, &mut branch, 0);
+                    matched.extend(branch);
+                }
+                self.restrict(cond, false, same, values, 0);
+            }
+            if in_body {
+                *values = matched;
+                return;
+            }
+        }
     }
 
     fn case_guards(&self, node: Node<'a>, byte: usize, values: &mut Vec<String>) {

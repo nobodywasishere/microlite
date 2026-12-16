@@ -218,3 +218,30 @@ fn a_positive_type_test_can_make_a_broad_member_more_specific() {
         "Array(String)",
     );
 }
+
+#[test]
+fn subjectless_cases_apply_each_previous_failure_and_current_condition() {
+    for (body, expected) in [
+        ("case; when !x; nil; when other; ¦x; end", "Int32 | String"),
+        (
+            "case; when x.nil?; nil; when x.is_a?(Int32); nil; else; ¦x; end",
+            "String",
+        ),
+        ("case; when x.nil?, x.is_a?(String); ¦x; end", "String?"),
+        (
+            "case; when x.nil?, x.is_a?(String); nil; else; ¦x; end",
+            "Int32",
+        ),
+        ("case; when x.nil?, ¦x.size > 0; nil; end", "Int32 | String"),
+        (
+            "case; when x.is_a?(Int32), other; ¦x; end",
+            "Int32 | String | Nil",
+        ),
+        (
+            "case; when x.nil?; nil; when x; nil; end; ¦x",
+            "Int32 | String | Nil",
+        ),
+    ] {
+        check("String | Int32 | Nil", body, expected);
+    }
+}
