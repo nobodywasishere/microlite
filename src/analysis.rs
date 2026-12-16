@@ -55,6 +55,21 @@ fn is_namespace(kind: &str) -> bool {
     )
 }
 
+impl Document {
+    pub(crate) fn lexical_owner(&self, node: Node) -> String {
+        let mut names: Vec<_> = ancestors(node)
+            .filter_map(|n| match n.kind() {
+                "block" => crate::index::record_name(self, n.parent()?),
+                kind if is_namespace(kind) => n.child_by_field_name("name"),
+                _ => None,
+            })
+            .map(|n| self.source(n).split('(').next().unwrap())
+            .collect();
+        names.reverse();
+        names.join("::")
+    }
+}
+
 fn constant(d: &Declaration) -> bool {
     d.is_type() || matches!(d.kind, 14 | 22)
 }
@@ -122,21 +137,13 @@ impl<'a> Analysis<'a> {
     }
 
     fn owner(&self, node: Node) -> String {
-        let mut names: Vec<_> = ancestors(node)
-            .filter_map(|n| match n.kind() {
-                "block" => crate::index::record_name(self.doc, n.parent()?),
-                kind if is_namespace(kind) => n.child_by_field_name("name"),
-                _ => None,
-            })
-            .map(|n| self.doc.source(n).split('(').next().unwrap())
-            .collect();
-        if names.is_empty()
+        let name = self.doc.lexical_owner(node);
+        if name.is_empty()
             && let Some(owner) = self.host_owner()
         {
             return owner.name.clone();
         }
-        names.reverse();
-        names.join("::")
+        name
     }
 
     fn resolve_type(&self, node: Node, name: &str) -> String {
