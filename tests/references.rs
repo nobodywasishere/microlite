@@ -511,3 +511,32 @@ fn global_and_instance_methods_with_the_same_name_rename_separately() {
         );
     }
 }
+
+#[test]
+fn closed_token_candidates_match_the_open_tree_including_paths_and_shorthand() {
+    let model = "module A\n class Thing\n  def send?; true; end\n end\nend\ndef visit(& : A::Thing ->); end";
+    let usage = "require \"./model\"\r\nvisit(&.send?)\r\ndef demo(item : A::Thing)\r\n  \"💎 #{item.send?}\" # item.send?\r\n  ::A::Thing.new.send?\r\nend\r\n";
+    let run = |closed: bool| {
+        let mut server = Server::default();
+        open(&mut server, MODEL, model);
+        if closed {
+            disk(&mut server, ENTRY, usage);
+        } else {
+            open(&mut server, ENTRY, usage);
+        }
+        [(0, 7), (1, 8), (2, 7)].map(|(line, col)| refs(&mut server, MODEL, line, col, false))
+    };
+    let result = run(true);
+    assert_eq!(result, run(false));
+    assert_eq!(
+        result[2],
+        [
+            location(ENTRY, 1, 8, 13),
+            location(ENTRY, 3, 13, 18),
+            location(ENTRY, 4, 17, 22)
+        ]
+    );
+    for hits in &result[..2] {
+        assert_eq!(hits.iter().filter(|h| h["uri"] == ENTRY).count(), 2);
+    }
+}

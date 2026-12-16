@@ -131,7 +131,7 @@ impl Server {
         self.open
             .get(uri)
             .map(|f| f.doc.text.as_str())
-            .or_else(|| self.sources.get(uri).map(String::as_str))
+            .or_else(|| self.sources.get(uri).map(|s| s.text.as_str()))
     }
 
     fn search(
@@ -156,17 +156,22 @@ impl Server {
             };
             // Renaming a method can flip a responds_to? test on either spelling.
             let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
-            // Ignore substrings of longer names before parsing a closed file.
-            let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
-            let mut candidates = text
-                .match_indices(&symbol.name)
-                .filter(|(byte, name)| {
-                    !name.starts_with(word)
-                        || (!text[..*byte].ends_with(word)
-                            && !text[byte + name.len()..].starts_with(word))
-                })
-                .peekable();
-            if candidates.peek().is_none() && !predicate.is_some_and(|new| text.contains(new)) {
+            // Rename also inspects opaque macro bodies and predicates.
+            // Open buffers already have a tree and can differ from disk.
+            let candidates = if new_name.is_none() && !self.open.contains_key(uri) {
+                self.sources[uri].candidates(&symbol.name)
+            } else {
+                let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
+                text.match_indices(&symbol.name)
+                    .filter_map(|(byte, name)| {
+                        (!name.starts_with(word)
+                            || (!text[..byte].ends_with(word)
+                                && !text[byte + name.len()..].starts_with(word)))
+                        .then_some(byte)
+                    })
+                    .collect()
+            };
+            if candidates.is_empty() && !predicate.is_some_and(|new| text.contains(new)) {
                 continue;
             }
             let context = self.reachable_in(uri, &mut graphs);
@@ -191,7 +196,7 @@ impl Server {
             if let Some(new) = predicate {
                 analysis.check_predicates(&symbol.name, new)?;
             }
-            for (byte, _) in candidates {
+            for byte in candidates {
                 let Some(found) = analysis.symbol(byte, self, Some(&symbol.name)) else {
                     if new_name.is_some()
                         && !symbol.local

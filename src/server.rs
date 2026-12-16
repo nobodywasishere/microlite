@@ -1,3 +1,4 @@
+use crate::occurrences::Source;
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
 use std::cell::{OnceCell, RefCell};
@@ -38,7 +39,7 @@ pub struct Server {
     graphs: RefCell<BTreeMap<(String, String), Vec<String>>>,
     pub(crate) projects: Vec<Project>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
-    pub(crate) sources: BTreeMap<String, String>,
+    pub(crate) sources: BTreeMap<String, Source>,
     pub(crate) indexing: bool,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
@@ -104,9 +105,9 @@ impl Server {
             "uvite/file" | "uvite/stdlib" => {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
                 if method == "uvite/file"
-                    && params["text"]
-                        .as_str()
-                        .is_some_and(|text| self.sources.get(uri).is_some_and(|last| last == text))
+                    && params["text"].as_str().is_some_and(|text| {
+                        self.sources.get(uri).is_some_and(|last| last.text == *text)
+                    })
                 {
                     return Ok(Value::Null);
                 }
@@ -122,7 +123,7 @@ impl Server {
                         self.disk
                             .insert(uri.into(), Project::collect(&self.projects, &doc));
                         if method == "uvite/file" {
-                            self.sources.insert(uri.to_owned(), doc.text);
+                            self.sources.insert(uri.to_owned(), Source::collect(doc));
                         }
                         if method == "uvite/stdlib" && self.stdlib_root.is_none() {
                             // A nested file can arrive first. Hosts know the root,
@@ -330,7 +331,8 @@ impl Server {
     }
 
     fn matches_disk(&self, uri: &str, doc: &Document) -> bool {
-        uri.ends_with(".ecr") == doc.template.is_some() && self.sources.get(uri) == Some(&doc.text)
+        uri.ends_with(".ecr") == doc.template.is_some()
+            && self.sources.get(uri).is_some_and(|s| s.text == doc.text)
     }
 
     pub(crate) fn index(&self, uri: &str) -> Option<&Index> {

@@ -33,6 +33,7 @@ pub mod index;
 mod analysis;
 mod diagnostics;
 mod ecr;
+mod occurrences;
 mod parameters;
 mod project;
 mod requires;
