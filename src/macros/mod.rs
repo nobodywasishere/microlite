@@ -96,17 +96,37 @@ pub(crate) fn expand(
     expand_parsed(ctx, &def, doc, call)
 }
 
-fn expand_parsed(ctx: &Context<'_>, def: &Document, doc: &Document, call: Node) -> Option<String> {
+fn macro_node(def: &Document) -> Option<Node<'_>> {
     let root = def.tree.root_node();
     if root.has_error() || root.named_child_count() != 1 || !def.recovered_dots.is_empty() {
         return None;
     }
-    let node = root.named_child(0).filter(|n| n.kind() == "macro_def")?;
+    root.named_child(0).filter(|n| n.kind() == "macro_def")
+}
+
+fn expand_parsed(ctx: &Context<'_>, def: &Document, doc: &Document, call: Node) -> Option<String> {
+    let node = macro_node(def)?;
     let mut eval = Eval::new(ctx, doc, call);
     eval.bind(def, node)?;
     if let Some(body) = node.child_by_field_name("body") {
         eval.emit(def, body, DEPTH)?;
     }
+    Some(eval.output)
+}
+
+// Crystal passes the newly installed Def directly to method_added. It is
+// already in the index, so binding its handle needs no synthetic call syntax.
+fn method_added(ctx: &Context<'_>, def: &Document, method: Value) -> Option<String> {
+    let node = macro_node(def)?;
+    let params = node.child_by_field_name("params")?;
+    let param = params.named_child(0)?;
+    if params.named_child_count() != 1 || param.kind() != "param" {
+        return None;
+    }
+    let name = def.source(param.child_by_field_name("name")?);
+    let mut eval = Eval::new(ctx, def, node);
+    eval.vars.insert(name.into(), method);
+    eval.emit(def, node.child_by_field_name("body")?, DEPTH)?;
     Some(eval.output)
 }
 

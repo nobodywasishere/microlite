@@ -201,14 +201,11 @@ impl Site {
                 } else if same && d.start >= self.start && !(d.generated && d.start == self.start) {
                     continue;
                 }
-                let template = d.macro_scope.as_ref()?.template.as_deref()?;
                 let local = Context {
                     owner: &owner,
                     ..*ctx
                 };
-                let parsed = candidate
-                    .template
-                    .get_or_init(|| Document::new(parser, template.to_string(), 0));
+                let parsed = candidate.parsed(ctx, parser)?;
                 if let Some(text) = super::expand_parsed(&local, parsed, &doc, call) {
                     if self.hook.is_none() || self.finished() {
                         return Some((text, None));
@@ -248,23 +245,139 @@ struct Candidate {
     template: std::cell::OnceCell<Document>,
 }
 
+impl Candidate {
+    fn parsed(&self, ctx: &Context, parser: &mut tree_sitter::Parser) -> Option<&Document> {
+        let d = &ctx.files[self.file].1.declarations[self.index];
+        let template = d.macro_scope.as_ref()?.template.as_deref()?;
+        Some(
+            self.template
+                .get_or_init(|| Document::new(parser, template.to_string(), 0)),
+        )
+    }
+}
+
 type Macros = HashMap<String, Vec<Candidate>>;
 
-fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) {
+// Register ordinary macros for lookup now. Hooks only become active
+// when visiting their file, after definitions from required files.
+fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) -> Vec<Candidate> {
+    let mut hooks = Vec::new();
     for (id, d) in index.declarations.iter().enumerate().skip(from) {
         if d.macro_scope.as_ref().is_some_and(|s| s.template.is_some()) {
-            macros.entry(d.name.clone()).or_default().push(Candidate {
+            let candidate = Candidate {
                 file,
                 index: id,
                 owner: d.owner.clone(),
                 template: Default::default(),
+            };
+            if d.name == "method_added" {
+                hooks.push(candidate);
+            } else {
+                macros.entry(d.name.clone()).or_default().push(candidate);
+            }
+        }
+    }
+    hooks
+}
+
+fn install(hooks: &mut Macros, added: Vec<Candidate>) {
+    for hook in added {
+        hooks.entry(hook.owner.clone()).or_default().push(hook);
+    }
+}
+
+enum Job {
+    Site(Site),
+    Added { method: usize, hook: usize },
+}
+
+struct Work {
+    file: usize,
+    job: Job,
+    depth: u8,
+    in_hook: bool,
+}
+
+impl Work {
+    fn source(file: usize, site: &Site) -> Self {
+        Self {
+            file,
+            job: Job::Site(site.clone()),
+            depth: 0,
+            in_hook: false,
+        }
+    }
+}
+
+const FUEL: usize = 4096;
+
+// Only schedule matching instance defs, using handles rather than retaining
+// a second copy of every method in every project. Hooks execute in order.
+fn schedule(
+    queue: &mut Vec<Work>,
+    hooks: &Macros,
+    file: usize,
+    index: &Index,
+    from: usize,
+    depth: u8,
+    remaining: &mut usize,
+) {
+    if hooks.is_empty() || *remaining == 0 {
+        return;
+    }
+    let first = queue.len();
+    // An included or inherited macro can install a new hook. Its owner's
+    // later physical definitions are already indexed, but haven't run yet.
+    let installed = from > 0
+        && index.declarations[from..]
+            .iter()
+            .any(|d| d.name == "method_added" && d.macro_scope.is_some());
+    let scan = if installed { 0 } else { from };
+    'methods: for (method, d) in index.declarations.iter().enumerate().skip(scan) {
+        if d.kind != 6 || d.class_method {
+            continue;
+        }
+        let Some(candidates) = hooks.get(&d.owner) else {
+            continue;
+        };
+        for (hook, candidate) in candidates.iter().enumerate() {
+            // Charge pairs even when a later hook is ineligible. A file can
+            // contain many methods before many hook definitions.
+            if *remaining == 0 {
+                break 'methods;
+            }
+            *remaining -= 1;
+            if method < from && (candidate.file != file || candidate.index < from) {
+                continue;
+            }
+            if candidate.file == file
+                && (index.declarations[candidate.index].start, candidate.index) >= (d.start, method)
+            {
+                continue;
+            }
+            queue.push(Work {
+                file,
+                job: Job::Added { method, hook },
+                depth,
+                in_hook: true,
             });
         }
+    }
+    queue[first..].reverse();
+    if first < queue.len() && (depth == 0 || installed) {
+        // Keep the LIFO stack in source order alongside ordinary macro calls.
+        queue.sort_by_key(|work| {
+            std::cmp::Reverse(match &work.job {
+                Job::Site(s) => (s.start, 0),
+                Job::Added { method, hook } => (index.declarations[*method].start, *hook),
+            })
+        });
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Live {
+    has_method_hooks: bool,
     paths: Vec<String>,
     target: crate::project::Target,
     indexes: BTreeMap<String, Index>,
@@ -277,7 +390,16 @@ impl Live {
         if !self.paths.iter().any(|path| path == uri) {
             return;
         }
-        if !old.same_macro_inputs(next) {
+        // Hook outputs are anchored on methods, whose positions can move
+        // even if signatures and all explicit macro calls are unchanged.
+        if !old.same_macro_inputs(next)
+            || self.has_method_hooks
+                && old
+                    .declarations
+                    .iter()
+                    .zip(&next.declarations)
+                    .any(|(a, b)| a.kind == 6 && (a.selection != b.selection || a.start != b.start))
+        {
             *self = Self::default();
             return;
         }
@@ -316,39 +438,58 @@ impl Live {
             ..Self::default()
         };
         let mut macros = Macros::default();
+        let mut hooks = Macros::default();
+        let mut remaining = FUEL;
         let mut owners = super::reflect::Owners::default();
         let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
+        let mut sources = Vec::new();
         for (i, &(uri, index)) in files.iter().enumerate() {
-            register(&mut macros, i, index, 0);
+            let added = register(&mut macros, i, index, 0);
             owners.register(i, index, 0);
             if cached.is_some_and(|root| uri.starts_with(root)) {
+                install(&mut hooks, added);
                 continue;
             }
-            for site in index.sites.iter().rev() {
-                let queue = if site.finished() {
-                    &mut finished
-                } else {
-                    &mut pending
-                };
-                queue.push((i, site.clone(), 0));
+            sources.push((i, added));
+            for site in index.sites.iter().rev().filter(|s| s.finished()) {
+                finished.push(Work::source(i, site));
             }
         }
         let mut parser = crate::parser();
-        let mut fuel = 4096;
+        let mut fuel = FUEL;
         let mut bytes = 4 * 1024 * 1024;
 
-        while let Some((i, site, depth)) = pending.pop().or_else(|| finished.pop()) {
-            if site
-                .name
-                .as_ref()
-                .is_some_and(|name| !macros.contains_key(name))
+        while fuel > 0 {
+            // Schedule a file only after its dependencies had a chance to
+            // install hooks. Keep finished hooks in their own final pass.
+            while pending.is_empty()
+                && let Some((i, added)) = sources.pop()
+            {
+                install(&mut hooks, added);
+                let index = files[i].1;
+                for site in index.sites.iter().rev().filter(|s| !s.finished()) {
+                    pending.push(Work::source(i, site));
+                }
+                schedule(&mut pending, &hooks, i, index, 0, 0, &mut remaining);
+            }
+            let Some(Work {
+                file: i,
+                job,
+                depth,
+                in_hook,
+            }) = pending.pop().or_else(|| finished.pop())
+            else {
+                break;
+            };
+            if let Job::Site(site) = &job
+                && site
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| !macros.contains_key(name))
             {
                 continue;
-            }
-            if fuel == 0 {
-                break;
             }
             fuel -= 1;
             let (uri, original) = files[i];
@@ -357,41 +498,68 @@ impl Live {
                 .zip(&overlays)
                 .map(|(&(uri, index), overlay)| (uri, overlay.as_ref().unwrap_or(index)))
                 .collect();
+            let (owner, start, anchor, before) = match &job {
+                Job::Site(site) => {
+                    let before = if site.finished() {
+                        usize::MAX
+                    } else if site.name.as_deref() == Some("inherited") {
+                        site.start + 1
+                    } else {
+                        site.start
+                    };
+                    (&site.owner, site.start, site.anchor, before)
+                }
+                Job::Added { method, .. } => {
+                    let d = &view[i].1.declarations[*method];
+                    (&d.owner, d.start, d.selection, d.start + 1)
+                }
+            };
             let ctx = Context {
                 owners: Some(&owners),
                 files: &view,
                 uri,
-                owner: &site.owner,
+                owner,
                 target,
-                before: if site.finished() {
-                    usize::MAX
-                } else if site.name.as_deref() == Some("inherited") {
-                    site.start + 1
-                } else {
-                    site.start
-                },
+                before,
             };
-            let Some((source, origin)) = site.expand(&ctx, &mut parser, &macros, depth) else {
+            let expansion = match &job {
+                Job::Site(site) => site
+                    .expand(&ctx, &mut parser, &macros, depth)
+                    .filter(|(text, _)| text.trim() != site.code.trim()),
+                Job::Added { method, hook } => {
+                    let candidate = &hooks[owner][*hook];
+                    let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
+                        continue;
+                    };
+                    super::method_added(&ctx, parsed, Value::Method(i, *method))
+                        .map(|text| (text, None))
+                }
+            };
+            let Some((source, origin)) = expansion else {
                 continue;
             };
-            if source.trim().is_empty() || source.trim() == site.code.trim() || source.len() > bytes
-            {
+            if source.trim().is_empty() || source.len() > bytes {
                 continue;
             }
             bytes -= source.len();
-            let Some(mut fragment) = Index::fragment(&mut parser, source, &site.owner) else {
+            let Some(mut fragment) = Index::fragment(&mut parser, source, owner) else {
                 continue;
             };
             if depth < 8 {
                 for mut nested in std::mem::take(&mut fragment.sites).into_iter().rev() {
-                    nested.start = site.start;
-                    nested.anchor = site.anchor;
+                    nested.start = start;
+                    nested.anchor = anchor;
                     let queue = if nested.finished() {
                         &mut finished
                     } else {
                         &mut pending
                     };
-                    queue.push((i, nested, depth + 1));
+                    queue.push(Work {
+                        file: i,
+                        job: Job::Site(nested),
+                        depth: depth + 1,
+                        in_hook,
+                    });
                 }
             }
             if fragment.declarations.is_empty() {
@@ -399,13 +567,25 @@ impl Live {
             }
             let index = overlays[i].get_or_insert_with(|| original.clone());
             let from = index.declarations.len();
-            if index.merge_fragment(fragment, site.start, &Default::default(), |span| {
-                origin.map_or(site.anchor, |arm| span.shifted(arm))
+            if index.merge_fragment(fragment, start, &Default::default(), |span| {
+                origin.map_or(anchor, |arm| span.shifted(arm))
             }) {
-                register(&mut macros, i, index, from);
+                install(&mut hooks, register(&mut macros, i, index, from));
                 owners.register(i, index, from);
+                if !in_hook && depth < 8 {
+                    schedule(
+                        &mut pending,
+                        &hooks,
+                        i,
+                        index,
+                        from,
+                        depth + 1,
+                        &mut remaining,
+                    );
+                }
             }
         }
+        live.has_method_hooks = !hooks.is_empty();
         for ((uri, _), overlay) in files.iter().zip(overlays) {
             if let Some(index) = overlay {
                 live.indexes.insert((*uri).into(), index);
