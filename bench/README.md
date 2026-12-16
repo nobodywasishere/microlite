@@ -1,6 +1,6 @@
 # Comparing Crystal language servers
 
-See the [0.11.0 measurements and caveats](0.11.0.md) and the [reference coverage guide](references.md). Run these commands from Uvite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
+See the [0.12.0 semantic results](0.12.0.md) and the [reference coverage guide](references.md). Run these commands from Uvite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
 
 ## Prepare one shared corpus
 
@@ -42,6 +42,22 @@ node bench/compare.mjs "$stage/probes.txt" "$stage/crystalline-probes.txt.jsonl"
 ```
 
 Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
+
+## Generated methods
+
+Prepare the export above with the current [visitor](targets.cr). It records three extra fields for the physical location of a virtual method's expansion. The default sampler still scores ordinary declarations. With `--generated` it verifies the caller token and a nonblank invocation anchor in `src/`, merges repeated instantiations and drops ambiguous calls, including mixed physical and generated targets.
+
+Run only on a trusted export. The [capture script](reflect.mjs) executes project macros with the save check's reflection hook. The output contains absolute file URIs and generated source. Keep it local and replay it only on the same unchanged export. Use ordinary stdio for both runs so the second receives exactly the captured declarations.
+
+```sh
+node bench/sample.mjs "$project" "$stage/calls.jsonl" 12669 --generated > "$stage/generated.txt"
+node bench/reflect.mjs "$project" src/compiler/crystal.cr i_know_what_im_doing > "$stage/expansions.json"
+node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/uvite --stdio > "$stage/static.jsonl"
+UVITE_EXPANSIONS="$stage/expansions.json" node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/uvite --stdio > "$stage/reflected.jsonl"
+node bench/compare.mjs "$stage/generated.txt" "$stage/static.jsonl" "$stage/reflected.jsonl"
+```
+
+For [Ameba](ameba.md), use its export, environment and trace instead. Pass `547` to the sampler and `src/cli.cr` without flags to the capture script. If the eligible count differs, use the reported count to collect all positions and check the [probe hashes](0.12.0.md#macro-generated-methods) before comparing results.
 
 ## Navigation after removing the call from the entrypoint
 
