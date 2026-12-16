@@ -149,11 +149,45 @@ async function* installedFiles(root, client) {
   }
 }
 
+// The two scans run concurrently. A local SDK is discovered lazily, so
+// show a count until both totals are known instead of revising a percentage.
+function indexingStatus() {
+  let item = vscode.window.createStatusBarItem("uvite.indexing", vscode.StatusBarAlignment.Left);
+  item.name = "Uvite indexing";
+  const title = "$(loading~spin) Uvite · Indexing…";
+  item.text = title;
+  item.tooltip = "Discovering workspace and Crystal standard library files";
+  item.show();
+
+  const workspace = { done: 0 }, library = { done: 0 };
+  const describe = ({ done, total }) => total === undefined ? String(done) : done + " / " + total;
+  function report(scan, done, total) {
+    if (!item) return;
+    scan.done = done;
+    scan.total = total;
+    const count = workspace.done + library.done;
+    const known = workspace.total !== undefined && library.total !== undefined;
+    const files = known ? workspace.total + library.total : 0;
+    const suffix = files ? Math.floor(count * 100 / files) + "%" :
+      count ? count + (count === 1 ? " file" : " files") : "";
+    const text = suffix ? title + " " + suffix : title;
+    if (item.text === text) return;
+    item.text = text;
+    item.tooltip = "Workspace · " + describe(workspace) + "\nStandard library · " + describe(library);
+  }
+
+  return {
+    workspace: (done, total) => report(workspace, done, total),
+    library: (done, total) => report(library, done, total),
+    dispose() { item?.dispose(); item = undefined; }
+  };
+}
+
 async function loadLibrary(context, client) {
   const bundled = Uri.joinPath(context.extensionUri, "stdlib");
   const manifest = await read(Uri.joinPath(bundled, "index.txt"));
   const [first, rest = ""] = manifest.split(/\r?\n\r?\n/);
-  const priority = first.split(/\r?\n/).filter(Boolean);
+  const priority = [...new Set(first.split(/\r?\n/).filter(Boolean))];
   let root = bundled;
   for (const candidate of await libraryCandidates(client.workspaceFolders)) {
     try {
@@ -166,11 +200,13 @@ async function loadLibrary(context, client) {
   }
 
   const rootUri = root.toString();
+  let loaded = 0;
   async function send(name) {
     const uri = Uri.joinPath(root, name);
     try {
       const text = await read(uri);
       client.notify("uvite/stdlib", { rootUri, uri: uri.toString(), text }, true);
+      loaded++;
     } catch (error) {
       if (!client.stopped && error.code !== "FileNotFound") console.warn("Uvite:", uri.toString(), error);
     }
@@ -182,13 +218,18 @@ async function loadLibrary(context, client) {
   // Only the small priority set precedes the first editor request. Then wait
   // for the worker after each batch so interactive requests can pass through.
   async function index() {
-    const files = root === bundled ? rest.split(/\r?\n/) : installedFiles(root, client);
+    const bundledFiles = root === bundled ? rest.split(/\r?\n/).filter(Boolean) : undefined;
+    const files = bundledFiles ?? installedFiles(root, client);
+    const total = bundledFiles && new Set([...priority, ...bundledFiles]).size;
+    client.indexing.library(0, total);
     const seen = new Set(priority);
     const batch = [];
     async function flush() {
       await Promise.all(batch.map(send));
       batch.length = 0;
-      if (!client.stopped) await client.request("uvite/barrier");
+      if (client.stopped) return;
+      await client.request("uvite/barrier");
+      client.indexing.library(loaded, total);
     }
     for await (const name of files) {
       if (client.stopped) return;
@@ -197,7 +238,10 @@ async function loadLibrary(context, client) {
       batch.push(name);
       if (batch.length === 8) await flush();
     }
-    if (batch.length && !client.stopped) await flush();
+    if (client.stopped) return;
+    // Even a priority-only SDK needs an acknowledgement from the worker.
+    if (batch.length || (seen.size === priority.length && loaded)) await flush();
+    client.indexing.library(loaded, loaded);
     if (seen.size > priority.length && !client.stopped) client.hints.fire();
   }
   return { rootUri, index };
@@ -207,11 +251,12 @@ async function connect(context) {
   const resource = name => Uri.joinPath(context.extensionUri, name);
   const bytes = await workspace.fs.readFile(resource("uvite.wasm"));
   const pending = new Map();
-  let worker, url, failure, id = 0, revision = 0;
+  let worker, url, failure, indexing, id = 0, revision = 0;
 
   function fail(error) {
     if (failure) return;
     failure = error;
+    indexing?.dispose();
     for (const entry of pending.values()) entry.reject(error);
     pending.clear();
     worker.terminate();
@@ -281,11 +326,12 @@ async function connect(context) {
     const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders, uviteHost });
     legend = capabilities.semanticTokensProvider.legend;
     notify("initialized", {});
+    indexing = indexingStatus();
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
   return {
-    notify, request, hints, legend, workspaceFolders,
+    notify, request, hints, legend, workspaceFolders, indexing,
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
@@ -347,13 +393,17 @@ function syncFiles(context, client, library) {
     const found = await workspace.findFiles(pattern, "**/{.git,node_modules}/**", limit + 1);
     const files = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;
     if (files.length > limit) console.warn("Uvite: indexing the first " + limit + " files");
-    for (let i = 0; i < Math.min(limit, files.length) && !stopped; i += 8) {
-      await Promise.all(files.slice(i, i + 8).map(uri => refresh(uri, false, true)));
+    const total = Math.min(limit, files.length);
+    client.indexing.workspace(0, total);
+    for (let i = 0; i < total && !stopped && !client.stopped; i += 8) {
+      const end = Math.min(i + 8, total);
+      await Promise.all(files.slice(i, end).map(uri => refresh(uri, false, true)));
       await client.request("uvite/barrier");
+      client.indexing.workspace(end, total);
     }
-    if (!stopped && files.length) client.hints.fire();
+    if (!stopped && total) client.hints.fire();
   }
-  index().catch(error => { if (!stopped) console.error(error); });
+  return index();
 }
 
 const point = p => ({ line: p.line, character: p.character });
@@ -486,8 +536,13 @@ exports.activate = async context => {
     })
   );
   workspace.textDocuments.forEach(opened);
-  syncFiles(context, client, library);
-  library?.index().catch(error => { if (!client.stopped) console.error(error); });
+  if (!library) client.indexing.library(0, 0);
+  Promise.allSettled([syncFiles(context, client, library), library?.index()]).then(results => {
+    client.indexing.dispose();
+    for (const result of results) {
+      if (result.status === "rejected" && !client.stopped) console.error(result.reason);
+    }
+  });
   if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
       client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
     context.subscriptions.push(formatter(client.workspaceFolders));

@@ -108,6 +108,30 @@ async function activate(t, {
   };
   const vscode = {
     workspace: ws,
+    StatusBarAlignment: { Left: 1 },
+    window: {
+      createStatusBarItem(id, alignment) {
+        assert.equal(id, "uvite.indexing");
+        assert.equal(alignment, vscode.StatusBarAlignment.Left);
+        assert.equal(host.indexing, undefined);
+        return host.indexing = {
+          counted: Promise.withResolvers(), closed: Promise.withResolvers(),
+          set text(value) {
+            assert.ok(!this.disposed);
+            this.label = value;
+            if (/ files?$/.test(value)) this.counted.resolve();
+          },
+          get text() { return this.label; },
+          show() { this.visible = true; },
+          dispose() {
+            assert.ok(!this.disposed);
+            this.disposed = true;
+            this.visible = false;
+            this.closed.resolve();
+          }
+        };
+      }
+    },
     languages: {
       registerDocumentFormattingEditProvider(selector, provider) {
         assert.ok(trusted && !browser && !remoteName && folders.every(uri => uri.startsWith("file:")));
@@ -162,6 +186,7 @@ async function activate(t, {
   class BrowserWorker {
     constructor(url) {
       assert.equal(url, new URL("worker.js", root).href);
+      host.failWorker = () => this.onerror({ message: "worker failed" });
       this.port = { postMessage: data => {
         const deliver = result => this.onmessage({
           data: result === undefined ? data : { id: data.id, result }
@@ -491,6 +516,75 @@ test("concurrent replies are matched by ID, and disposal releases outstanding re
   host.replies[2]();
 });
 
+test("one status item combines both scans and advances only after worker replies", async t => {
+  const project = Promise.withResolvers(), sdk = Promise.withResolvers();
+  const files = new Map(Array.from({ length: 8 }, (_, i) => [workspaceUri + "/" + i + ".cr", project.promise]));
+  const names = Array.from({ length: 8 }, (_, i) => "file" + i + ".cr");
+  for (const name of names) files.set(new URL("stdlib/" + name, root).href, sdk.promise);
+  const host = await activate(t, { files, manifest: ["", "", ...names] });
+  const status = host.indexing;
+  assert.equal(status.visible, true);
+  assert.match(status.text, /~spin.*Uvite.*Indexing… 0%$/);
+  host.delay = true;
+  project.resolve(user);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(status.text, /0%$/);
+  host.replies.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(status.text, /50%$/);
+  assert.equal(status.visible, true);
+  assert.equal(status.tooltip, "Workspace · 8 / 8\nStandard library · 0 / 8");
+  sdk.resolve(user);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(status.visible, true);
+  assert.match(status.text, /50%$/);
+  host.replies.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(status.visible, false);
+  assert.match(status.text, /100%$/);
+  assert.equal(status.disposed, true);
+});
+
+test("desktop reports counts while discovering the SDK and closes after the workspace finishes", { timeout: 5000 }, async t => {
+  const sdk = workspaceUri + "/sdk", pending = Promise.withResolvers();
+  const files = new Map([
+    [workspaceUri + "/.uvite.json", '{"stdlibPath":"sdk"}'],
+    [sdk + "/string.cr", "class String; end"],
+    [userUri, user]
+  ]);
+  const host = await activate(t, {
+    browser: false, trusted: true, files, manifest: ["string.cr"], tree: new Map([[sdk, pending.promise]])
+  });
+  const status = host.indexing;
+  await status.counted.promise;
+  assert.equal(status.visible, true);
+  assert.match(status.text, /Indexing… 1 file$/);
+  pending.resolve([["string.cr", 1]]);
+  await status.closed.promise;
+  assert.equal(status.visible, false);
+  assert.match(status.text, /100%$/);
+});
+
+test("worker failure clears the indicator even during an outstanding read", async t => {
+  const slow = Promise.withResolvers();
+  const host = await activate(t, { files: new Map([[userUri, slow.promise]]) });
+  assert.equal(host.indexing.visible, true);
+  host.failWorker();
+  assert.equal(host.indexing.disposed, true);
+  slow.resolve(user);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.indexing.visible, false);
+});
+
+test("no work leaves no spinner, and later edits never restart the initial scan", async t => {
+  const host = await activate(t);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.indexing.disposed, true);
+  host.files.set(userUri, user);
+  await host.events.get("create")(userUri);
+  assert.equal(host.indexing.visible, false);
+});
+
 test("a slow scan pauses between batches and does not invalidate interactive queries", async t => {
   const a = doc(sourceUri, caller), b = doc(userUri, user);
   const slow = Promise.withResolvers();
@@ -620,7 +714,9 @@ test("disposal cancels SDK traversal even with a directory read outstanding", as
   });
   assert.deepEqual(host.directories, [sdk]);
   const count = host.sent.length;
+  assert.equal(host.indexing.visible, true);
   host.dispose();
+  assert.equal(host.indexing.disposed, true);
   slow.resolve([["late.cr", 1], ["nested", 2]]);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(host.directories, [sdk]);
