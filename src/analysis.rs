@@ -475,12 +475,6 @@ impl<'a> Analysis<'a> {
                 methods.push((uri, d));
             }
         }
-        if !methods.is_empty() {
-            return methods
-                .into_iter()
-                .filter(|(_, d)| !external || !d.private)
-                .collect();
-        }
         if recv.class && name == "new" {
             let instance = Receiver {
                 name: recv.name.clone(),
@@ -490,7 +484,7 @@ impl<'a> Analysis<'a> {
                 .methods(&instance)
                 .filter(|(_, d)| d.name == "initialize")
                 .collect();
-            if ctors.is_empty() {
+            if ctors.is_empty() && methods.is_empty() {
                 // A class without an initializer gets an implicit default constructor.
                 let base = recv.name.split('(').next().unwrap();
                 return self
@@ -503,12 +497,26 @@ impl<'a> Analysis<'a> {
                     })
                     .collect();
             }
-            return ctors
-                .into_iter()
-                .filter(|(_, d)| !external || !d.private)
-                .collect();
+            // A specialized .new overload only replaces an initializer
+            // with the same signature. Keep the others for call matching.
+            for (uri, ctor) in ctors {
+                if !methods.iter().any(|(_, d)| {
+                    d.name == "new"
+                        && d.yields == ctor.yields
+                        && d.parameters.len() == ctor.parameters.len()
+                        && d.parameters
+                            .iter()
+                            .zip(&ctor.parameters)
+                            .all(|(a, b)| a.kind == b.kind && a.ty == b.ty)
+                }) {
+                    methods.push((uri, ctor));
+                }
+            }
         }
-        vec![]
+        methods
+            .into_iter()
+            .filter(|(_, d)| !external || !d.private)
+            .collect()
     }
 
     pub(crate) fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
@@ -599,7 +607,12 @@ impl<'a> Analysis<'a> {
             });
         }
         let matches = self.narrow_overloads(node, self.lookup(&target, &name, external));
-        if target.class && name == "new" && !self.methods(&target).any(|(_, d)| d.name == "new") {
+        if target.class
+            && name == "new"
+            && matches.iter().all(|(_, d)| {
+                d.name != "new" || matches!(d.ty.as_ref(), Some(Summary::Named(ty)) if ty == "self")
+            })
+        {
             return Some(Receiver {
                 name: target.name,
                 class: false,

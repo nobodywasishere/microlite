@@ -652,6 +652,41 @@ impl Index {
                 }
             }
         }
+        // Keep simple field constructors from initialize for later methods,
+        // even when the field has no separate type restriction.
+        if kind == 6
+            && class.is_none()
+            && name == "initialize"
+            && let Some(body) = body
+        {
+            for stmt in body.named_children(&mut body.walk()) {
+                if stmt.kind() == "assign"
+                    && let Some(field) = stmt
+                        .child_by_field_name("lhs")
+                        .filter(|n| n.kind() == "instance_var")
+                    && let Some(rhs) = stmt
+                        .child_by_field_name("rhs")
+                        .filter(|n| n.kind() == "call")
+                    && rhs
+                        .child_by_field_name("method")
+                        .is_some_and(|m| doc.source(m) == "new")
+                    && let Some(ty) = rhs
+                        .child_by_field_name("receiver")
+                        .filter(|n| matches!(n.kind(), "constant" | "generic_instance_type"))
+                    && !self.declarations.iter().any(|d| {
+                        d.kind == 8
+                            && d.owner == owner
+                            && d.name == doc.source(field)
+                            && !d.generated
+                    })
+                {
+                    self.declare(doc, stmt, field, owner, 8);
+                    let d = self.declarations.last_mut().unwrap();
+                    d.ty = Some(Summary::Named(doc.source(ty).to_owned()));
+                    d.generated = true;
+                }
+            }
+        }
         if let (Some(owner), Some(body)) = (nested, body) {
             self.visit(doc, body, &owner);
         }

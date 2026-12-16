@@ -813,3 +813,34 @@ end"#;
     )
     .unresolved();
 }
+
+#[test]
+fn explicit_factory_keeps_other_initializer_arities_and_block_shapes() {
+    let source = "class Reader\n  def self.new(size, &)\n  end\n  def «initialize»(source)\n  end\n  def read\n  end\nend\n";
+    resolves(&format!("{source}Reader.ne¦w(3)"), "def initialize(source)");
+    resolves(
+        &format!(
+            "{}Reader.ne¦w(3) {{ 1 }}",
+            source
+                .replace("«initialize»", "initialize")
+                .replace("self.new", "self.«new»")
+        ),
+        "def self.new(size, &)",
+    );
+    query(&format!("{source}Reader.new(3).re¦")).completion("read");
+}
+
+#[test]
+fn constructor_fields_survive_across_methods_and_keep_generic_block_types() {
+    let code = "class Table(T)\n  def each(& : T ->); end\nend\nclass Pool\n  def initialize\n    @table = Table(String).new\n  end\n  def visit\n    @table.each { |row| ro¦w }\n  end\nend";
+    assert_eq!(query(code).hover["contents"]["value"], "row : String");
+    let field = query(
+        &code
+            .replace("ro¦w", "row")
+            .replace("@table.each", "@ta¦ble.each"),
+    );
+    assert_eq!(
+        field.definition[0]["range"]["start"],
+        json!({"line":5,"character":4})
+    );
+}
