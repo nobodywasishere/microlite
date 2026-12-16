@@ -118,26 +118,44 @@ impl<'a> Analysis<'a> {
     fn bindings(&self, node: Node<'a>, byte: usize) -> Vec<Node<'a>> {
         let mut visible = Vec::new();
         for outer in ancestors(node) {
-            if matches!(outer.kind(), "expressions" | "ERROR") {
+            // On an empty line after the last statement, tree-sitter gives
+            // the enclosing method/block rather than its expressions node.
+            let body = if matches!(outer.kind(), "expressions" | "then" | "ERROR") {
+                Some(outer)
+            } else if outer == node {
+                outer
+                    .child_by_field_name("body")
+                    .filter(|body| body.end_byte() <= byte)
+            } else {
+                None
+            };
+            if let Some(body) = body {
                 let start = visible.len();
-                let mut cursor = outer.walk();
-                for statement in outer.named_children(&mut cursor) {
+                let mut cursor = body.walk();
+                for statement in body.named_children(&mut cursor) {
                     if statement.end_byte() > byte {
                         break;
                     }
-                    let target = match statement.kind() {
-                        "assign" => statement.child_by_field_name("lhs"),
-                        "type_declaration" => statement.child_by_field_name("var"),
-                        _ => None,
+                    let field = match statement.kind() {
+                        "assign" => "lhs",
+                        "type_declaration" => "var",
+                        _ => continue,
                     };
-                    if let Some(id) =
-                        target.filter(|t| matches!(t.kind(), "identifier" | "instance_var"))
-                    {
-                        visible.push(id);
-                    }
+                    let mut walk = statement.walk();
+                    visible.extend(
+                        statement
+                            .children_by_field_name(field, &mut walk)
+                            .filter(|t| matches!(t.kind(), "identifier" | "instance_var")),
+                    );
                 }
                 // The most recent assignment in this scope shadows earlier ones.
                 visible[start..].reverse();
+            }
+            if outer.kind() == "rescue"
+                && let Some(error) = outer.child_by_field_name("variable")
+                && error.end_byte() <= byte
+            {
+                visible.push(error);
             }
             let params = if outer.is_error() {
                 let mut cursor = outer.walk();
@@ -168,11 +186,16 @@ impl<'a> Analysis<'a> {
         if let Some(def) = node.parent() {
             let field = match def.kind() {
                 "param" | "block_body_param" => "name",
+                "rescue" => "variable",
                 "assign" => "lhs",
                 "type_declaration" => "var",
                 _ => "",
             };
-            if !field.is_empty() && def.child_by_field_name(field) == Some(node) {
+            if !field.is_empty()
+                && def
+                    .children_by_field_name(field, &mut def.walk())
+                    .any(|n| n == node)
+            {
                 return Some(node);
             }
         }
@@ -181,13 +204,83 @@ impl<'a> Analysis<'a> {
             .find(|id| self.doc.source(*id) == name)
     }
 
-    fn methods<'b>(
-        &'b self,
-        recv: &'b Receiver,
-    ) -> impl Iterator<Item = (&'b str, &'b Declaration)> {
-        self.declarations().filter(move |(_, d)| {
-            d.kind == 6 && d.owner == recv.name && d.class_method == recv.class
-        })
+    fn methods<'b>(&'b self, recv: &Receiver) -> impl Iterator<Item = (&'b str, &'b Declaration)> {
+        let owner = recv.name.split('(').next().unwrap();
+        self.declarations()
+            .filter(move |(_, d)| d.kind == 6 && d.owner == owner && d.class_method == recv.class)
+    }
+
+    // Calls, setters and index operations have different syntax but need
+    // the same dispatch for navigation and for subsequent calls in a chain.
+    fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
+        let obj = expr.child_by_field_name("receiver");
+        let mut target = match obj {
+            Some(obj) => self.receiver(obj, depth + 1)?,
+            None => self.implicit(expr),
+        };
+        let method = expr.child_by_field_name("method").unwrap_or(expr);
+        let name = match expr.kind() {
+            "assign_call" => format!("{}=", self.doc.source(method)),
+            "index_call"
+                if expr.parent().is_some_and(|p| {
+                    p.kind() == "assign" && p.child_by_field_name("lhs") == Some(expr)
+                }) =>
+            {
+                "[]=".into()
+            }
+            "index_call" if self.doc.source(expr).ends_with('?') => "[]?".into(),
+            "index_call" => "[]".into(),
+            _ => self.doc.source(method).into(),
+        };
+        if obj.is_none()
+            && !target.name.is_empty()
+            && name != "new"
+            && !self.methods(&target).any(|(_, d)| d.name == name)
+        {
+            target = Receiver {
+                name: String::new(),
+                class: false,
+            };
+        }
+        Some((target, name, obj.is_some_and(|o| o.kind() != "self")))
+    }
+
+    fn lookup(&self, recv: &Receiver, name: &str, external: bool) -> Vec<(&str, &Declaration)> {
+        let methods: Vec<_> = self.methods(recv).filter(|(_, d)| d.name == name).collect();
+        if !methods.is_empty() {
+            return methods
+                .into_iter()
+                .filter(|(_, d)| !external || !d.private)
+                .collect();
+        }
+        if recv.class && name == "new" {
+            let instance = Receiver {
+                name: recv.name.clone(),
+                class: false,
+            };
+            let ctors: Vec<_> = self
+                .methods(&instance)
+                .filter(|(_, d)| d.name == "initialize")
+                .collect();
+            if ctors.is_empty() {
+                // A class without an initializer gets an implicit default constructor.
+                let base = recv.name.split('(').next().unwrap();
+                return self
+                    .declarations()
+                    .filter(|(_, d)| {
+                        matches!(d.kind, 5 | 23)
+                            && d.qualified() == base
+                            && (d.signature.starts_with("class ")
+                                || d.signature.starts_with("struct "))
+                    })
+                    .collect();
+            }
+            return ctors
+                .into_iter()
+                .filter(|(_, d)| !external || !d.private)
+                .collect();
+        }
+        vec![]
     }
 
     fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
@@ -200,6 +293,14 @@ impl<'a> Analysis<'a> {
                 name: self.resolve_type(node, self.doc.source(node)),
                 class: true,
             }),
+            "generic_instance_type" => {
+                let base = node.named_child(0)?;
+                let mut target = self.receiver(base, depth + 1)?;
+                target
+                    .name
+                    .push_str(&self.doc.text[base.end_byte()..node.end_byte()]);
+                Some(target)
+            }
             "self" => Some(self.implicit(node)),
             "expressions"
                 if self.doc.source(node).starts_with('(') && node.named_child_count() == 1 =>
@@ -208,8 +309,8 @@ impl<'a> Analysis<'a> {
             }
             "identifier" | "instance_var" => {
                 let Some(id) = self.binding(node, self.doc.source(node)) else {
-                    if node.kind() != "instance_var" {
-                        return None;
+                    if node.kind() == "identifier" {
+                        return self.call_result(node, depth);
                     }
                     let fields = self.targets(node, node.start_byte());
                     let field = fields.first()?.1;
@@ -225,58 +326,74 @@ impl<'a> Analysis<'a> {
                 if let Some(ty) = declared_type(self.doc, def) {
                     return value(self.resolve_type(node, ty));
                 }
-                self.receiver(def.child_by_field_name("rhs")?, depth + 1)
+                let index = def
+                    .children_by_field_name("lhs", &mut def.walk())
+                    .filter(Node::is_named)
+                    .position(|n| n == id)?;
+                let rhs = def
+                    .children_by_field_name("rhs", &mut def.walk())
+                    .filter(Node::is_named)
+                    .nth(index)?;
+                self.receiver(rhs, depth + 1)
             }
-            "call" => {
-                let name = self.doc.source(node.child_by_field_name("method")?);
-                let target = match node.child_by_field_name("receiver") {
-                    Some(obj) => self.receiver(obj, depth + 1)?,
-                    None => self.implicit(node),
-                };
-                let mut matches = self.methods(&target).filter(|(_, d)| d.name == name);
-                let Some((_, method)) = matches.next() else {
-                    return if target.class && name == "new" {
-                        value(target.name.clone())
-                    } else {
-                        None
-                    };
-                };
-                let ty = method.ty.as_ref()?;
-                if matches.any(|(_, d)| d.ty.as_ref() != Some(ty)) {
-                    return None;
-                }
-                match ty {
-                    Summary::Named(name) => value(self.resolve_in(&method.owner, name)),
-                    Summary::Receiver => Some(target.clone()),
-                    Summary::Argument { index, arity } => {
-                        let args = node.child_by_field_name("arguments")?;
-                        let mut cursor = args.walk();
-                        if args.named_child_count() != *arity
-                            || args.named_children(&mut cursor).any(|arg| {
-                                matches!(
-                                    arg.kind(),
-                                    "splat" | "double_splat" | "named_expr" | "out" | "comment"
-                                )
-                            })
-                        {
-                            return None;
-                        }
-                        self.receiver(args.named_child(*index)?, depth + 1)
-                    }
-                }
-            }
+            "call" | "index_call" => self.call_result(node, depth),
             _ => value(literal_type(self.doc, node)?.into()),
         }
     }
 
-    fn implicit(&self, node: Node) -> Receiver {
-        let class = ancestors(node)
-            .find(|n| n.kind() == "method_def")
-            .is_some_and(|n| n.child_by_field_name("class").is_some());
-        Receiver {
-            name: self.owner(node),
-            class,
+    fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
+        let (target, name, external) = self.dispatch(node, depth)?;
+        let matches = self.lookup(&target, &name, external);
+        if target.class && name == "new" && !self.methods(&target).any(|(_, d)| d.name == "new") {
+            return Some(Receiver {
+                name: target.name,
+                class: false,
+            });
         }
+        let (_, method) = matches.first()?;
+        let ty = method.ty.as_ref()?;
+        if matches.iter().any(|(_, d)| d.ty.as_ref() != Some(ty)) {
+            return None;
+        }
+        match ty {
+            Summary::Named(name) => Some(Receiver {
+                name: self.resolve_in(&method.owner, name),
+                class: false,
+            }),
+            Summary::Receiver => Some(target.clone()),
+            Summary::Argument { index, arity } => {
+                let args = node.child_by_field_name("arguments")?;
+                let mut cursor = args.walk();
+                if args.named_child_count() != *arity
+                    || args.named_children(&mut cursor).any(|arg| {
+                        matches!(
+                            arg.kind(),
+                            "splat" | "double_splat" | "named_expr" | "out" | "comment"
+                        )
+                    })
+                {
+                    return None;
+                }
+                self.receiver(args.named_child(*index)?, depth + 1)
+            }
+        }
+    }
+
+    fn implicit(&self, node: Node) -> Receiver {
+        let mut name = self.owner(node);
+        let class = match ancestors(node).find(|n| n.kind() == "method_def") {
+            Some(method) => match method.child_by_field_name("class") {
+                Some(owner) => {
+                    if self.doc.source(owner) != "self" {
+                        name = self.resolve_type(method, self.doc.source(owner));
+                    }
+                    true
+                }
+                None => false,
+            },
+            None => !name.is_empty(),
+        };
+        Receiver { name, class }
     }
 
     // Tree-sitter treats A::B::C as one constant. The segment under the
@@ -315,32 +432,14 @@ impl<'a> Analysis<'a> {
                 .filter(|(_, d)| constant(d) && d.qualified() == path)
                 .collect();
         }
-        let explicit = node
+        let expr = node
             .parent()
-            .filter(|n| n.child_by_field_name("method") == Some(node))
-            .and_then(|n| n.child_by_field_name("receiver"))
-            .is_some_and(|obj| obj.kind() != "self");
-        let target = if let Some(call) = node
-            .parent()
-            .filter(|n| n.kind() == "call" && n.child_by_field_name("method") == Some(node))
-            && let Some(obj) = call.child_by_field_name("receiver")
-        {
-            let Some(recv) = self.receiver(obj, 0) else {
-                return vec![];
-            };
-            recv
-        } else {
-            self.implicit(node)
+            .filter(|p| p.child_by_field_name("method") == Some(node))
+            .unwrap_or(node);
+        let Some((target, name, external)) = self.dispatch(expr, 0) else {
+            return vec![];
         };
-        self.declarations()
-            .filter(|(_, d)| {
-                d.kind == 6
-                    && !(explicit && d.private)
-                    && d.owner == target.name
-                    && d.class_method == target.class
-                    && d.name == name
-            })
-            .collect()
+        self.lookup(&target, &name, external)
     }
 
     fn local(&self, node: Node<'a>) -> Option<Node<'a>> {
@@ -495,9 +594,15 @@ impl<'a> Analysis<'a> {
             };
             if let Some(recv) = self.receiver(obj, 0) {
                 for (_, d) in self.methods(&recv) {
-                    if d.name != "initialize" && !d.private {
+                    if d.name != "initialize" && (!d.private || obj.kind() == "self") {
                         add(&d.name, 2, &d.signature);
                     }
+                }
+                if recv.class
+                    && !self.methods(&recv).any(|(_, d)| d.name == "new")
+                    && let Some((_, ctor)) = self.lookup(&recv, "new", true).first()
+                {
+                    add("new", 4, &ctor.signature);
                 }
             }
         } else {
@@ -554,9 +659,9 @@ impl<'a> Analysis<'a> {
                 {
                     add(&d.name, 5, &d.signature);
                 } else if d.kind == 6
-                    && owner
-                        .as_ref()
-                        .is_some_and(|r| d.owner == r.name && d.class_method == r.class)
+                    && owner.as_ref().is_some_and(|r| {
+                        d.owner.is_empty() || (d.owner == r.name && d.class_method == r.class)
+                    })
                 {
                     add(&d.name, 2, &d.signature);
                 }

@@ -277,3 +277,249 @@ fn class_and_instance_members_never_leak_into_each_other() {
     query(&body.replace("HERE", "sec¦")).completion("secret");
     query(&format!("{}User.new.se¦cret", body.replace("HERE", "42"))).unresolved();
 }
+
+const MODEL: &str =
+    "class User\n  def title : String\n    \"title\"\n  end\n  def same\n    self\n  end\nend\n";
+
+#[test]
+fn constructor_links_to_initialize_unless_new_is_explicit() {
+    let base = "class User\n  def «initialize»(@name : String)\n  end\nend\n";
+    resolves(
+        &format!("{base}User.n¦ew(\"Sam\")"),
+        "def initialize(@name : String)",
+    );
+    let answer = query(&format!("{base}User.ne¦"));
+    answer.completion("new");
+    assert!(
+        !query(&format!("{base}User.new(\"x\").¦"))
+            .labels()
+            .contains(&"initialize")
+    );
+    resolves(
+        "class User\n  def initialize\n  end\n  def self.«new» : User\n    allocate\n  end\nend\nUser.ne¦w",
+        "def self.new : User",
+    );
+}
+
+#[test]
+fn bare_calls_explicit_calls_and_parentheses_propagate_the_same_receiver() {
+    for expr in [
+        "build",
+        "build()",
+        "(build)",
+        "(build())",
+        "build.same",
+        "User.new.same",
+        "User.new.same()",
+    ] {
+        let base = format!("{MODEL}def build : User\n  User.new\nend\n");
+        let marked = base.replace("def title", "def «title»");
+        resolves(&format!("{marked}{expr}.ti¦tle"), "def title : String");
+        query(&format!("{base}{expr}.¦")).completion("title");
+        let answer = query(&format!("{base}result = {expr}\nres¦ult"));
+        assert_eq!(answer.hover["contents"]["value"], "result : User", "{expr}");
+    }
+}
+
+#[test]
+fn a_local_wins_over_an_implicit_call_but_not_an_explicit_call() {
+    let body = "class Example\n  def sample : String\n    \"text\"\n  end\n  def use\n    sample = 42\n    HERE\n  end\nend\n";
+    resolves(
+        &body
+            .replace("sample =", "«sample» =")
+            .replace("HERE", "sa¦mple"),
+        "sample : Int32",
+    );
+    for expr in ["self.sam¦ple", "sam¦ple()"] {
+        resolves(
+            &body
+                .replace("def sample", "def «sample»")
+                .replace("HERE", expr),
+            "def sample : String",
+        );
+    }
+    let answer = query(&body.replace("HERE", "sam¦"));
+    assert_eq!(answer.completion("sample")["kind"], 6);
+}
+
+#[test]
+fn argument_and_block_boundaries_do_not_change_the_receiver() {
+    let marked = MODEL.replace("def title", "def «title»");
+    for context in [
+        "if true\n  HERE\nend",
+        "unless false\n  HERE\nend",
+        "if false\n  nil\nelse\n  HERE\nend",
+        "case 1\nwhen 1\n  HERE\nend",
+        "while false\n  HERE\nend",
+        "begin\n  HERE\nrescue\n  nil\nend",
+        "begin\n  nil\nrescue\n  HERE\nend",
+        "begin\n  nil\nensure\n  HERE\nend",
+        "items.each do |item|\n  HERE\nend",
+        "items.map { |item| HERE }",
+        "2.times do\n  [1].each { HERE }\nend",
+    ] {
+        let body = context.replace("HERE", "copy = person; copy.ti¦tle");
+        resolves(
+            &format!("{marked}def unused(person : User)\n{body}\nend"),
+            "def title : String",
+        );
+    }
+    for expr in [
+        "puts(person.ti¦tle)",
+        "puts person.ti¦tle",
+        "\"hi #{person.ti¦tle}\"",
+        "[person.ti¦tle]",
+        "{key: person.ti¦tle}",
+        "return person.ti¦tle",
+        "person.ti¦tle if true",
+    ] {
+        resolves(
+            &format!("{marked}def unused(person : User)\n  {expr}\nend"),
+            "def title : String",
+        );
+    }
+}
+
+#[test]
+fn lexical_bindings_do_not_escape_blocks_or_cross_method_boundaries() {
+    for context in [
+        "[1].each do |value|\n  HERE\nend",
+        "items.each { |value| HERE }",
+    ] {
+        let marked = context
+            .replace("|value|", "|«value»|")
+            .replace("HERE", "va¦lue");
+        let answer = query(&marked);
+        assert_eq!(
+            answer.definition[0]["range"]["start"],
+            position(marked.split_once('«').unwrap().0)
+        );
+        query(&format!("{}\nval¦ue", context.replace("HERE", "value"))).unresolved();
+    }
+    query("def previous(a : User)\n  temp = a\nend\ndef next_one\n  te¦mp\nend").unresolved();
+    query("def show(a : User)\n  te¦mp\n  temp = a\nend").unresolved();
+    resolves("value = \"hi\"\n«value» = 1\nval¦ue", "value : Int32");
+    resolves("«value» = \"hi\"\nvalue = val¦ue", "value : String");
+}
+
+#[test]
+fn setter_index_and_operator_calls_resolve_the_actual_method() {
+    for (method, call) in [
+        ("name=", "x.na¦me = 1"),
+        ("[]", "x.¦[](1)"),
+        ("[]", "x¦[1]"),
+        ("[]=", "x¦[1] = 2"),
+        ("+", "x ¦+ 1"),
+    ] {
+        let args = if method == "[]=" { "i, value" } else { "v" };
+        let source =
+            format!("class Box\n  def «{method}»({args})\n  end\nend\nx = Box.new\n{call}");
+        resolves(&source, &format!("def {method}({args})"));
+    }
+}
+
+#[test]
+fn inferred_members_work_for_literals_and_generic_instances() {
+    for (ty, expr) in [
+        ("String", "\"txt\""),
+        ("Int32", "42"),
+        ("Float64", "3.5"),
+        ("Char", "'a'"),
+        ("Bool", "true"),
+        ("Bool", "false"),
+        ("Symbol", ":good"),
+        ("Nil", "nil"),
+        ("Box(T)", "Box(User).new"),
+    ] {
+        let marked = format!("class {ty}\n  def «example»\n  end\nend\n");
+        resolves(&format!("{marked}{expr}.exa¦mple"), "def example");
+        query(&format!("{marked}{expr}.¦")).completion("example");
+    }
+}
+
+#[test]
+fn overloads_disagreeing_on_the_result_cannot_invent_a_receiver() {
+    let base = format!(
+        "{MODEL}def find(i : Int32) : User\n  User.new\nend\ndef find(s : String) : String\n  s\nend\n"
+    );
+    let ambiguous = query(&format!("{base}def unused(x)\n  fin¦d(x)\nend"));
+    assert_eq!(ambiguous.definition.as_array().unwrap().len(), 2);
+    assert_eq!(
+        ambiguous.hover["contents"]["value"],
+        "def find(i : Int32) : User\ndef find(s : String) : String"
+    );
+    let result = query(&format!("{base}def unused(x)\n  find(x).¦\nend"));
+    assert!(result.items.is_empty());
+    let unknown = query(&format!("{base}missing.ti¦tle"));
+    unknown.unresolved();
+    assert!(unknown.items.is_empty());
+}
+
+#[test]
+fn class_body_class_method_and_instance_self_have_distinct_members() {
+    for (wrapper, yes, no) in [
+        ("self.¦", "fetch", "render"),
+        ("def self.build\n    self.¦\n  end", "fetch", "render"),
+        ("def build\n    self.¦\n  end", "render", "fetch"),
+    ] {
+        let source =
+            format!("class Page\n  def self.fetch\n  end\n  def render\n  end\n  {wrapper}\nend");
+        let answer = query(&source);
+        answer.completion(yes);
+        assert!(!answer.labels().contains(&no), "{source}");
+    }
+}
+
+#[test]
+fn default_constructor_is_available_for_a_concrete_class_only() {
+    let types = "class Plain\nend\nclass Locked\n  private def initialize\n  end\nend\nmodule Namespace\nend\n";
+    query(&format!("{types}Plain.¦")).completion("new");
+    resolves(
+        &format!("{}Plain.ne¦w", types.replace("Plain", "«Plain»")),
+        "class Plain",
+    );
+    for name in ["Namespace", "Locked", "Missing"] {
+        let answer = query(&format!("{types}{name}.ne¦w"));
+        answer.unresolved();
+        assert!(!answer.labels().contains(&"new"));
+    }
+}
+
+#[test]
+fn nesting_distinguishes_top_level_helpers_from_explicit_receivers() {
+    let base = format!(
+        "{MODEL}def make : User\n  User.new\nend\nclass View\n  def draw\n    HERE\n  end\nend"
+    );
+    resolves(
+        &base
+            .replace("def make", "def «make»")
+            .replace("HERE", "ma¦ke"),
+        "def make : User",
+    );
+    query(&base.replace("HERE", "make.¦")).completion("title");
+    query(&base.replace("HERE", "User.new.ma¦ke")).unresolved();
+    query(&base.replace("HERE", "ma¦")).completion("make");
+}
+
+#[test]
+fn an_empty_completion_prefix_keeps_method_and_block_locals() {
+    for expr in ["¦", "pri¦", "¦prior"] {
+        let answer = query(&format!(
+            "def example(person : String)\n  prior = person\n  {expr}\nend"
+        ));
+        answer.completion("prior");
+        if expr != "pri¦" {
+            answer.completion("person");
+        }
+    }
+}
+
+#[test]
+fn parallel_bindings_keep_their_own_sources_and_positions() {
+    resolves("x, «y» = 1, \"hello\"\ny¦", "y : String");
+    resolves("«x», y = 1, \"hello\"\nx¦", "x : Int32");
+    resolves(
+        "begin\n  run\nrescue «error» : Exception\n  er¦ror\nend",
+        "error : Exception",
+    );
+}
