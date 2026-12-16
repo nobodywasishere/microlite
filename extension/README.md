@@ -12,7 +12,7 @@ Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crys
 
 ## Macros and blocks
 
-Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source.
+Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
 
 Uvite reads macro definitions without running them. It recognizes declarations in simple loops over literal tables and follows local assignments passed to `yield`. F12 on a generated method opens its template. Arbitrary generated members, conditional expansions and indirect yields can remain unresolved. No special flags are required for this analysis.
 
