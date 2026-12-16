@@ -134,12 +134,12 @@ fn closed_file_return_summaries_include_rescue_alternatives() {
         query(source, "copy = load\nc¦opy", "hover")["contents"]["value"],
         "copy : String?"
     );
-    assert!(
+    assert_eq!(
         query(
             "def load; 1; rescue; false; end",
             "copy = load\nc¦opy",
             "hover"
-        )
-        .is_null()
+        )["contents"]["value"],
+        "copy : Bool | Int32"
     );
 }

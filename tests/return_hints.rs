@@ -70,6 +70,26 @@ fn method_tails_use_local_evidence_and_the_signature_end() {
 #[test]
 fn explicit_returns_and_fallthrough_are_merged_only_when_reachable() {
     for (body, expected) in [
+        ("1\nrescue IO::Error\n \"fallback\"", "Int32 | String"),
+        (
+            "items.each { return 1 if ready }; \"outer\"",
+            "Int32 | String",
+        ),
+        ("ready ? 1 : \"other\"", "Int32 | String"),
+        ("return 1 if ready; \"other\"", "Int32 | String"),
+        (
+            "if ready && (return 1); true; end; \"text\"",
+            "Int32 | String",
+        ),
+        (
+            "text = \"a\"; if ready; text = 2; end; text",
+            "Int32 | String",
+        ),
+        ("count = 1; count = false if ready; count", "Bool | Int32"),
+        (
+            "value = 1; items.each { value = false }; value",
+            "Bool | Int32",
+        ),
         (
             "callback = ->(n : Int32) { n }; callback",
             "Proc(Int32, Int32)",
@@ -103,20 +123,59 @@ fn explicit_returns_and_fallthrough_are_merged_only_when_reachable() {
 }
 
 #[test]
-fn unresolved_and_conflicting_paths_do_not_claim_a_type() {
+fn uncalled_method_unites_explicit_returns_and_implicit_tail() {
+    hint(
+        r#"def unused(a : Bool)¦
+  if a
+    return 1
+  end
+
+  ""
+end"#,
+        "Int32 | String",
+    );
+    for (body, expected) in [
+        (
+            "return if ready; ready ? 4 : :other",
+            "Int32 | Symbol | Nil",
+        ),
+        ("return 1 if ready; raise \"stop\"", "Int32"),
+        ("if ready; raise; else; raise \"stop\"; end", "NoReturn"),
+        ("1 rescue :failure", "Int32 | Symbol"),
+        ("begin; 1; rescue; nil; else; \"ok\"; end", "String?"),
+        (
+            "case ready\nwhen true\n :ok\nwhen false\n 3\nend",
+            "Int32 | Symbol | Nil",
+        ),
+        (
+            "value = 1; items.each { |value| value = false }; value",
+            "Int32",
+        ),
+        (
+            "value = 1; items.each { value = false }; value = :last; value",
+            "Symbol",
+        ),
+        (
+            "return 1 if ready; return \"yes\"; unknown",
+            "Int32 | String",
+        ),
+    ] {
+        hint(
+            &format!("def unused(ready : Bool)¦\n  {body}\nend"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn unresolved_paths_do_not_claim_a_type() {
     for body in [
         "unresolved",
-        "value = 1; items.each { value = false }; value",
-        "count = 1; count = false if ready; count",
-        "text = \"a\"; if ready; text = 2; end; text",
-        "if ready && (return 1); true; end; \"text\"",
+        "value = 1; items.each { value = missing }; value",
+        "x = 1; x = unresolved if ready; x",
         "name = \"hello\"\n if ready\n name.\nend",
-        "return 1 if ready; \"other\"",
         "if ready; 1; else; unknown; end",
-        "ready ? 1 : \"other\"",
-        "items.each { return 1 if ready }; \"outer\"",
         "return unknown if ready; false",
-        "1\nrescue IO::Error\n \"fallback\"",
         "1 +",
         "name = \"hello\"\n name.",
     ] {
@@ -136,7 +195,10 @@ fn rescue_arms_are_part_of_the_method_and_caller_result() {
     hint("def read¦; 1; rescue IO::Error; 2; rescue; end", "Int32?");
     hint("def read¦; 1; rescue; nil; else; true; end", "Bool?");
     hint("def read¦; begin; 1; rescue; nil; end; end", "Int32?");
-    hint("def read; 1; rescue; false; end\ncopy¦ = read", "?");
+    hint(
+        "def read; 1; rescue; false; end\ncopy¦ = read",
+        "Bool | Int32",
+    );
     hint("def read; 1; ensure; cleanup; end\ncopy¦ = read", "?");
 }
 
