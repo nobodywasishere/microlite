@@ -196,3 +196,25 @@ fn unresolved_writes_keep_known_alternatives_and_type_tests_bound_unknowns() {
         );
     }
 }
+
+#[test]
+fn a_positive_type_test_can_make_a_broad_member_more_specific() {
+    for (body, ty) in [
+        ("if x.is_a?(Int32); ¦x; end", "Int32"),
+        ("unless x.is_a?(Int32); ¦x; end", "Number | String"),
+        ("if x.is_a?(Int32 | Float32); ¦x; end", "Float32 | Int32"),
+        (
+            "case x; when String then 0; when Float then ¦x; end",
+            "Float",
+        ),
+    ] {
+        check("Number | String", body, ty);
+    }
+    let source = "module App; class Pet; end; class Cat < Pet; end; class Tree; end\ndef test(x : Tree | Pet)\n return unless x.is_a?(Cat)\n ¦x\nend\nend\n";
+    assert_eq!(query("hover", source)["contents"]["value"], "x : App::Cat");
+    check(
+        "Array | Int32",
+        "if x.is_a?(Array(String)); ¦x; end",
+        "Array(String)",
+    );
+}

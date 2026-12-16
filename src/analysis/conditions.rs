@@ -247,27 +247,28 @@ impl<'a> Analysis<'a> {
 
     fn restrict_type(&self, wanted: &str, yes: bool, values: &mut Vec<String>) {
         let targets = unions::members(wanted);
-        let mut unknown = false;
-        values.retain(|name| {
-            // A successful type test establishes a bound for an unknown arm,
-            // but its complement still admits unknown types.
-            if name == "?" {
-                unknown = true;
-                return !yes;
+        let covered = |name: &str, types: &[&str]| {
+            types.contains(&name)
+                || !name.ends_with(".class")
+                    && self
+                        .lineage(&Receiver::from_member(name))
+                        .iter()
+                        .any(|parent| types.contains(&parent.as_str()))
+        };
+
+        // An intersection keeps the narrower type in either direction.
+        // A negative test can only remove arms covered in their entirety.
+        let mut narrower = Vec::new();
+        if yes {
+            let arms = values.iter().map(String::as_str).collect::<Vec<_>>();
+            for &target in &targets {
+                if !arms.contains(&target) && (arms.contains(&"?") || covered(target, &arms)) {
+                    narrower.push(target.to_owned());
+                }
             }
-            let matches = targets.contains(&name.as_str())
-                || self
-                    .lineage(&Receiver {
-                        name: name.clone(),
-                        class: false,
-                    })
-                    .iter()
-                    .any(|parent| targets.contains(&parent.as_str()));
-            matches == yes
-        });
-        if unknown && yes {
-            values.extend(targets.into_iter().map(str::to_owned));
         }
+        values.retain(|name| (name != "?" && covered(name, &targets)) == yes);
+        values.extend(narrower);
     }
 
     fn case_guards(&self, node: Node<'a>, byte: usize, values: &mut Vec<String>) {
