@@ -139,6 +139,17 @@ impl<'a> Analysis<'a> {
     }
 
     fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
+        if let Some(def) = node.parent() {
+            let field = match def.kind() {
+                "param" | "block_body_param" => "name",
+                "assign" => "lhs",
+                "type_declaration" => "var",
+                _ => "",
+            };
+            if !field.is_empty() && def.child_by_field_name(field) == Some(node) {
+                return Some(node);
+            }
+        }
         self.bindings(node, node.start_byte())
             .into_iter()
             .find(|id| self.doc.source(*id) == name)
@@ -223,7 +234,7 @@ impl<'a> Analysis<'a> {
                     }
                 }
             }
-            _ => value(literal_type(node)?.into()),
+            _ => value(literal_type(self.doc, node)?.into()),
         }
     }
 
@@ -283,7 +294,8 @@ impl<'a> Analysis<'a> {
         }
         if let Some(parent) = node.parent()
             && (parent.child_by_field_name("method") == Some(node)
-                || parent.child_by_field_name("name") == Some(node))
+                || (parent.kind() == "method_def"
+                    && parent.child_by_field_name("name") == Some(node)))
         {
             return None;
         }
@@ -378,7 +390,14 @@ impl<'a> Analysis<'a> {
                     n.end_byte() == end
                         && matches!(
                             n.kind(),
-                            "call" | "constant" | "identifier" | "instance_var" | "self" | "string"
+                            "call"
+                                | "constant"
+                                | "identifier"
+                                | "instance_var"
+                                | "self"
+                                | "string"
+                                | "integer"
+                                | "float"
                         )
                 })
                 .last()

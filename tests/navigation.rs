@@ -231,3 +231,26 @@ fn a_returned_parameter_keeps_each_callers_type() {
     assert_eq!(at(&mut server, "definition", 4, 5), json!([]));
     assert_eq!(at(&mut server, "definition", 5, 5)[0]["uri"], USER);
 }
+
+#[test]
+fn hover_at_the_declaration_uses_its_own_value() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        MAIN,
+        "def unused(n : User)\n  x = 1\n  x = 2_147_483_648\n  b = 0xff_u8\n  f = 1.0_f32\n  x\nend\n",
+    );
+    for (line, column, ty) in [
+        (0, 11, "n : User"),
+        (1, 2, "x : Int32"),
+        (2, 2, "x : Int64"),
+        (3, 2, "b : UInt8"),
+        (4, 2, "f : Float32"),
+        (5, 2, "x : Int64"),
+    ] {
+        assert_eq!(
+            at(&mut server, "hover", line, column)["contents"]["value"],
+            ty
+        );
+    }
+}

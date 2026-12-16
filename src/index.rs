@@ -60,8 +60,48 @@ pub fn declared_type<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     Some(&doc.text[first.start_byte()..end.end_byte()])
 }
 
-pub fn literal_type(node: Node) -> Option<&'static str> {
+fn integer_type(source: &str) -> Option<&'static str> {
+    if let Some(start) = source.find(['i', 'u']) {
+        return Some(match &source[start..] {
+            "i8" => "Int8",
+            "i16" => "Int16",
+            "i32" => "Int32",
+            "i64" => "Int64",
+            "i128" => "Int128",
+            "u8" => "UInt8",
+            "u16" => "UInt16",
+            "u32" => "UInt32",
+            "u64" => "UInt64",
+            "u128" => "UInt128",
+            _ => return None,
+        });
+    }
+    let raw = source.replace('_', "");
+    let digits = raw.trim_start_matches(['+', '-']);
+    let (digits, radix) = match digits.get(..2) {
+        Some("0x") => (&digits[2..], 16),
+        Some("0o") => (&digits[2..], 8),
+        Some("0b") => (&digits[2..], 2),
+        _ => (digits, 10),
+    };
+    let n = u64::from_str_radix(digits, radix).ok()? as i128;
+    let value = if raw.starts_with('-') { -n } else { n };
+    if i32::try_from(value).is_ok() {
+        Some("Int32")
+    } else if i64::try_from(value).is_ok() {
+        Some("Int64")
+    } else if value >= 0 {
+        Some("UInt64")
+    } else {
+        None
+    }
+}
+
+pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
     Some(match node.kind() {
+        "integer" => return integer_type(doc.source(node)),
+        "float" if doc.source(node).ends_with("f32") => "Float32",
+        "float" => "Float64",
         "string" => "String",
         "char" => "Char",
         "boolean" | "true" | "false" => "Bool",
@@ -96,7 +136,7 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
                 arity: params.named_child_count(),
             })
         }
-        _ => Some(Summary::Named(literal_type(expr)?.to_owned())),
+        _ => Some(Summary::Named(literal_type(doc, expr)?.to_owned())),
     }
 }
 
