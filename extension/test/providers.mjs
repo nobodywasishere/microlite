@@ -779,6 +779,56 @@ test("ECR.render preserves generic and nilable array types through indexed templ
   assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind]), [[lines[0].indexOf(" ="), ": String?", 1]]);
 });
 
+test("ECR.render resolves enum predicates and Float64 rounding on indexed getters", async t => {
+  const entry = workspaceUri + "/src/entrypoint.cr";
+  const source = [
+    'require "ecr"', "module Weather", "  struct Hour", "    getter wind_direction : Float64", "  end", "end",
+    "enum MeasurementSystem", "  Metric = 1", "  Imperial = 2", "end",
+    "def show(hours : Array(Weather::Hour), i : Int32, measurement_system : MeasurementSystem)",
+    '  ECR.render("src/svg/weather.ecr")', "end"
+  ];
+  const lines = [
+    "🌗 <% if measurement_system.imperial? %>",
+    '<g data-angle="<%= hours[i].wind_direction.round.to_i %>"></g>',
+    "<%= (Math.max(hours[i].wind_direction - 1.0, 1.0) * 1.5).round(1) %>",
+    "<% end %>"
+  ];
+  const view = doc(Uri.parse(workspaceUri + "/src/svg/weather.ecr"), lines.join("\r\n"), "html.ecr");
+  const host = await activate(t, { documents: [doc(entry, source.join("\n")), view], manifest: null });
+  const number = new URL("stdlib/number.cr", root);
+  const sdk = (await readFile(number, "utf8")).split("\n");
+  const round = "def round(mode : RoundingMode = :ties_even) : self";
+  const overload = sdk.findIndex(s => s.trim() === round);
+  const digits = sdk.findIndex(s => s.trim().startsWith("def round(digits : Number"));
+  const primitives = new URL("stdlib/primitives.cr", root);
+  const conversions = (await readFile(primitives, "utf8")).split("\n");
+  const key = conversions.findIndex(s => s.includes("to_i: Int32"));
+  assert.ok(overload >= 0 && digits >= 0 && key >= 0);
+  const col = conversions[key].indexOf("to_i:");
+  for (const [line, name, signature, uri, range] of [
+    [0, "imperial?", "def imperial? : Bool", entry, span(8, 2, 10)],
+    [1, "wind_direction", "def wind_direction : Float64", entry, span(3, 11, 25)],
+    [1, "round", round, number.href, span(overload, 6, 11)],
+    [1, "to_i", "def to_i : Int32", primitives.href, span(key, col, col + 4)],
+    [2, "round", sdk[digits].trim(), number.href, span(digits, 6, 11)]
+  ]) {
+    await t.test(signature, async () => {
+      const column = lines[line].indexOf(name);
+      const at = provider => host.providers.get(provider)(view, pos(line, column + 1), {});
+      const targets = await at("definition");
+      assert.deepEqual(targets.map(d => [d.uri.toString(), structuredClone(d.range)]), [[uri, range]]);
+      const hover = await at("hover");
+      const value = hover.contents.value;
+      assert.equal(/^```crystal\n([\s\S]+?)\n```/.exec(value)?.[1] ?? value, signature);
+      const token = span(line, column, column + name.length);
+      assert.deepEqual(structuredClone(hover.range), token);
+      const items = await host.providers.get("completion")(view, pos(line, column + name.length - 1), {});
+      const matches = items.filter(item => item.label === name);
+      assert.deepEqual(matches.map(item => [item.insertText, structuredClone(item.range)]), [[name, token]]);
+    });
+  }
+});
+
 for (const [file, language, browser] of [
   [workspaceUri + "/show.ecr", "html.ecr", true],
   [workspaceUri + "/show.html.ecr", "html", false],

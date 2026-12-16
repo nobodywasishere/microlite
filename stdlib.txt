@@ -12,6 +12,9 @@ symbol.cr
 nil.cr
 number.cr
 float.cr
+primitives.cr
+math/math.cr
+humanize.cr
 class.cr
 enumerable.cr
 indexable.cr
