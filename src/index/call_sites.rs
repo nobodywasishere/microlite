@@ -13,19 +13,15 @@ pub(crate) struct Site {
 
 // Keep calls on self separate from other sends with this spelling. A
 // common public method elsewhere must not exhaust a private helper's budget.
-pub(crate) fn local_key(owner: &str, name: &str) -> String {
-    format!("{owner}#{name}")
+pub(crate) fn local_key(owner: &str, class: bool, name: &str) -> String {
+    let separator = if class { "." } else { "#" };
+    format!("{owner}{separator}{name}")
 }
 
 impl Index {
     pub(super) fn collect_calls(&mut self, doc: &Document, method: Node, caller: usize) {
         let decl = &self.declarations[caller];
-        let text = doc.source(method);
-        if ((decl.class_method || decl.owner.is_empty()) && !text.contains('.'))
-            || !(text.contains('@')
-                || text.contains(".new")
-                || decl.parameters.iter().any(|p| p.ty.is_some()))
-        {
+        if decl.owner.is_empty() && !doc.source(method).contains('.') {
             return;
         }
         // Rescue and ensure are siblings of the method's body.
@@ -36,7 +32,7 @@ impl Index {
                 && let Some((name, site)) = site(doc, method, node, decl, caller)
             {
                 let key = if site.receiver == Summary::Receiver {
-                    local_key(&decl.owner, name).into()
+                    local_key(&decl.owner, decl.class_method, name).into()
                 } else {
                     name.into()
                 };
@@ -103,9 +99,8 @@ fn site<'a>(
         Some(recv) if recv.kind() != "self" => value(recv)?,
         _ => {
             // A block may be invoked with a different implicit receiver.
-            // Also exclude ::calls, class methods and calls in defaults.
-            if decl.class_method
-                || decl.owner.is_empty()
+            // Also exclude ::calls and calls in defaults.
+            if decl.owner.is_empty()
                 || decl.generated
                 || id.prev_sibling().is_some_and(|n| n.kind() == "::")
             {
@@ -140,9 +135,8 @@ fn site<'a>(
                 .unwrap_or(Summary::Unknown),
         );
     }
-    if values.iter().all(|v| *v == Summary::Unknown) {
-        return None;
-    }
+    // Count eligible sites even when local flow analysis ran out of
+    // budget. Otherwise a long method can silently export just a prefix.
     Some((
         doc.source(id),
         Site {

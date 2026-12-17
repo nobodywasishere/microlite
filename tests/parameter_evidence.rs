@@ -353,3 +353,88 @@ fn bare_private_calls_require_same_runtime_instance_and_unique_dispatch() {
         assert!(hint.is_null(), "{unrelated}: {hint}");
     }
 }
+
+#[test]
+fn calls_in_reopened_classes_contribute_to_the_matching_side_of_a_method() {
+    let lib = r#"class Output
+  def run(data : Int32)
+    send(data)
+  end
+  def self.launch(data : Bool)
+    self.send(data)
+  end
+end
+class Job
+  def report(output : Output)
+    output.send("ok")
+  end
+end"#;
+    for (visibility, instance, class) in [
+        ("", "item : ~(Int32 | String)", "item : ~Bool"),
+        ("private ", "item : ~Int32", "item : ~Bool"),
+    ] {
+        for (marker, expected) in [("send", instance), ("self.send", class)] {
+            let method = format!("class Output\n  {visibility}def {marker}(item); it¦em; end\nend");
+            let hint = lookup(lib, &method, "hover");
+            assert_eq!(hint["contents"]["value"], expected, "{method}: {hint}");
+        }
+    }
+}
+
+#[test]
+fn inherited_self_calls_flow_to_a_concrete_overload_without_crossing_unrelated_types() {
+    let lib = r#"module Streaming
+  class Writer
+    def push; end
+  end
+  abstract class Encoder
+    def dump
+      emit(Writer.new)
+    end
+    abstract def emit(io)
+  end
+end
+class Other
+  def send(data : Bool)
+    emit(data)
+  end
+end"#;
+    let source = "class Text < Streaming::Encoder\n  def emit(io); i¦o; end\nend";
+    let hint = lookup(lib, source, "hover");
+    assert_eq!(
+        hint["contents"]["value"], "io : ~Streaming::Writer",
+        "{hint}"
+    );
+    let target = lookup(lib, &source.replace("i¦o", "io.p¦ush"), "definition");
+    assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+    assert_eq!(target[0]["range"]["start"]["line"], 2, "{target}");
+    for invalid in [
+        source.replace("def emit", "private def emit"),
+        source.replace(" < Streaming::Encoder", ""),
+        source.replace("def emit", "def emit(io : Bool); end\n  def emit"),
+        source.replace("def emit", "macro emit(io); nil; end\n  def emit"),
+    ] {
+        let result = lookup(lib, &invalid, "hover");
+        assert!(result.is_null(), "{invalid}: {result}");
+    }
+}
+
+#[test]
+fn inherited_caller_evidence_never_uses_only_the_first_sixty_four_calls() {
+    let lib = format!(
+        "class Base\n  def run(data : Int32)\n{}  end\nend",
+        "    update(data)\n".repeat(65)
+    );
+    let method = "class Derived < Base\n  def update(item); it¦em; end\nend";
+    assert!(lookup(&lib, method, "hover").is_null());
+}
+
+#[test]
+fn literal_arguments_do_not_require_a_typed_parameter_in_the_caller() {
+    let lib = "class Printer\n def run\n write 12\n end\nend";
+    let method = "class Printer\n def write(count); co¦unt; end\nend";
+    assert_eq!(
+        lookup(lib, method, "hover")["contents"]["value"],
+        "count : ~Int32"
+    );
+}

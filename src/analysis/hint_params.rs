@@ -140,7 +140,7 @@ impl<'a> Analysis<'a> {
             .filter(|ty| ty.name != "Nil" || default.is_none())
             .or_else(inherited)
             .or_else(|| {
-                if ctor || owner.class || owner.name.is_empty() || default.is_some() {
+                if ctor || owner.name.is_empty() || default.is_some() {
                     return None;
                 }
                 self.cross_file_parameter(param, &owner, method_name)
@@ -163,21 +163,38 @@ impl<'a> Analysis<'a> {
             .parent()
             .and_then(|parent| parent.child_by_field_name("visibility"))
             .is_some_and(|node| node.kind() == "private");
-        let local_key = private.then(|| call_sites::local_key(&owner.name, name));
-        let key = local_key.as_deref().unwrap_or(name);
-        let sites: Vec<_> = self
-            .files
-            .iter()
-            .filter(|(uri, _)| *uri != self.uri)
-            .filter_map(|(_, idx)| Some((idx, idx.call_sites.get(key)?)))
-            .flat_map(|(idx, sites)| {
-                sites
-                    .iter()
-                    .map(move |site| (&idx.declarations[site.caller], site))
-            })
-            .take(65)
-            .collect();
-        if sites.is_empty() || sites.len() > 64 {
+        // An inherited method runs with the concrete self. Include its
+        // internal calls, but never mix class and instance methods or
+        // project a private helper onto another lexical owner.
+        let lineage = self.lineage(owner);
+        let mut sites = Vec::new();
+        let mut collect = |uri: &str, index: &'a crate::index::Index, key: &str| {
+            if uri != self.uri
+                && let Some(calls) = index.call_sites.get(key)
+            {
+                sites.extend(
+                    calls
+                        .iter()
+                        .map(|site| (&index.declarations[site.caller], site)),
+                );
+            }
+            (sites.len() <= 64).then_some(())
+        };
+        for scope in &lineage {
+            if private && *scope != owner.name {
+                continue;
+            }
+            let key = call_sites::local_key(scope, owner.class, name);
+            for (uri, index) in self.contributing(scope) {
+                collect(uri, index, &key)?;
+            }
+        }
+        if !private && !owner.class {
+            for (uri, index) in &self.files {
+                collect(uri, index, name)?;
+            }
+        }
+        if sites.is_empty() {
             return None;
         }
         let params = param.parent()?;
@@ -187,16 +204,9 @@ impl<'a> Analysis<'a> {
             .position(|p| p == param)?;
         // Bare calls can resolve to macros before methods. Don't project
         // their arguments onto a same-named runtime helper.
-        if private
-            && self
-                .owner_methods(owner.name.clone(), false, true)
-                .any(|(_, d)| d.name == name && d.macro_scope.is_some())
-        {
-            return None;
-        }
-        let methods = self.lookup(owner, name, !private);
+        let shadowed = std::cell::OnceCell::new();
+        let methods = self.lookup(owner, name, false);
         let selection = self.doc.span(method);
-        let lineage = std::cell::OnceCell::new();
         let mut types = Results::default();
         // Other callers, including unknown runtime subtypes, can always exist.
         types.add(UNKNOWN, false)?;
@@ -213,8 +223,15 @@ impl<'a> Analysis<'a> {
             }
             let context = self.caller_context(caller);
             let resolve = |summary| self.indexed_input(&context, caller, summary);
-            if private {
-                if !local.generated && !caller.generated && caller.owner == owner.name {
+            if site.receiver == Summary::Receiver {
+                if !local.generated
+                    && !*shadowed.get_or_init(|| {
+                        lineage.iter().any(|scope| {
+                            self.owner_methods(scope.clone(), owner.class, true)
+                                .any(|(_, d)| d.name == name && d.macro_scope.is_some())
+                        })
+                    })
+                {
                     types.add_type(resolve(argument))?;
                 }
                 continue;
@@ -237,9 +254,7 @@ impl<'a> Analysis<'a> {
                 };
                 std::ptr::eq(local, resolved)
                     || (!matches!(site.receiver, Summary::ClassCall { .. })
-                        && lineage
-                            .get_or_init(|| self.lineage(owner))
-                            .contains(&arm.name)
+                        && lineage.contains(&arm.name)
                         && self.overrides(owner, local, resolved))
             }) {
                 types.add_type(resolve(argument))?;
