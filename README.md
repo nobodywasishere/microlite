@@ -207,7 +207,7 @@ node tests/projects.mjs ../crystal ../ameba
 
 ## Measure
 
-See the [0.20.0 editor and navigation results](bench/0.20.0.md) for definition coverage, unsaved edits and remaining gaps. The [comparison guide](bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
+See the [0.21.0 editor and navigation results](bench/0.21.0.md) for definition coverage, unsaved edits and remaining gaps. The [comparison guide](bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
 
 `bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.
 
