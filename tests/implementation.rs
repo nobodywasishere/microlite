@@ -324,3 +324,112 @@ end\n";
         &[(1, "run"), (5, "run")],
     );
 }
+
+#[test]
+fn generated_overrides_point_to_the_source_invocation_in_utf16() {
+    let source = r#"macro implement(name)
+  def {{ name.id }}; 1; end
+end
+abstract class Shape
+  abstract def size : Int32
+end
+class Box < Shape
+  getter size : Int32
+end
+class Circle < Shape
+  "🔵"; implement :size
+end
+class Wheel < Circle; end
+"#;
+    let expected = &[(7, "size"), (10, "implement")];
+    check(&source.replacen("def size", "def s¦ize", 1), expected);
+    for restriction in [" : Shape", ""] {
+        check(
+            &format!("{source}def f(s{restriction}); s.s¦ize; end"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn shared_contract_follows_the_selected_entrypoint_and_flags() {
+    let mut s = Server::default();
+    let base = "file:///app/src/base.cr";
+    let other = "file:///app/src/other.cr";
+    s.request(
+        json!({"id":1,"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app",
+        "microlite":{"entrypoints":[
+            {"name":"app","path":"src/main.cr","flags":["preview"]},
+            {"name":"cli","path":"src/other.cr"}
+        ]}}]}}),
+    );
+    open(
+        &mut s,
+        base,
+        "abstract class Shape\n  abstract def draw\nend\n",
+    );
+    add(
+        &mut s,
+        MAIN,
+        r#"require "./base"
+{% if flag?(:preview) %}
+class Box < Shape; def draw; end; end
+{% else %}
+class Wrong < Shape; def draw; end; end
+{% end %}"#,
+    );
+    add(
+        &mut s,
+        other,
+        "require \"./base\"\nclass Circle < Shape; def draw; end; end",
+    );
+    for (target, uri, line) in [("app", MAIN, 2), ("cli", other, 1), ("app", MAIN, 2)] {
+        s.request(json!({"method":"microlite/selectEntrypoint","params":{"rootUri":"file:///app","name":target}}));
+        for (row, col) in [(0, 16), (1, 16)] {
+            let hits = query(&mut s, base, row, col);
+            assert_eq!(hits.len(), 1, "{target} {hits:?}");
+            assert_eq!(hits[0]["uri"], uri);
+            assert_eq!(hits[0]["range"]["start"]["line"], line);
+        }
+    }
+}
+
+#[test]
+fn template_combines_renderers_and_ignores_markup_and_comments() {
+    let mut s = Server::default();
+    let view = "file:///app/views/item.ecr";
+    s.request(
+        json!({"id":1,"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}),
+    );
+    add(
+        &mut s,
+        MAIN,
+        r#"class A; def label; end; end
+class B; def label; end; end
+class C; def label; end; end
+def first(item : A); ECR.render("views/item.ecr"); end
+def second(item : A | B); ECR.render("views/item.ecr"); end"#,
+    );
+    open(
+        &mut s,
+        view,
+        "item.label\n<%# item.label %>\n<%= item.label %>",
+    );
+    assert!(query(&mut s, view, 0, 7).is_empty());
+    assert!(query(&mut s, view, 1, 11).is_empty());
+    let hits = query(&mut s, view, 2, 11);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    let mut lines: Vec<_> = hits
+        .iter()
+        .map(|hit| {
+            assert_eq!(hit["uri"], MAIN);
+            hit["range"]["start"]["line"].as_u64().unwrap()
+        })
+        .collect();
+    lines.sort();
+    assert_eq!(lines, [0, 1]);
+    s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":view,"version":2},"contentChanges":[{"text":"💎 <%= C.new.label %>"}]}}));
+    let hits = query(&mut s, view, 0, 15);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["range"]["start"]["line"], 2);
+}
