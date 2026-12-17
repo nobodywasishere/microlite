@@ -10,4 +10,16 @@ impl Limits {
     pub const SAT_CONFLICTS: u64 = 8192;
     /// Runtime alternatives times the square of the overload count.
     pub const DISPATCH_COMPARISONS: usize = 65_536;
+    /// Calls checked in a report, with the last edit examined first.
+    pub const DIAGNOSTIC_CALLS: usize = 256;
+    /// Arguments mapped before diagnostic overload checking.
+    pub const DIAGNOSTIC_ARGUMENTS: usize = 64;
+    /// Candidate methods considered for a contradiction.
+    pub const DIAGNOSTIC_OVERLOADS: usize = 64;
+    /// Statements visited when proving a single assignment.
+    pub const DIAGNOSTIC_WRITES: usize = 128;
+    /// Flow visits when finding the source of a literal.
+    pub const DIAGNOSTIC_FLOW: usize = 64;
+    /// Flow visits when comparing a body with a declared type.
+    pub const DECLARED_FLOW: usize = 256;
 }

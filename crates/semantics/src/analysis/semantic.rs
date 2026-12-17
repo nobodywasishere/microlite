@@ -10,6 +10,7 @@ use crate::{
     parameters::coverage::{self, Candidate, Verdict},
     parameters::{Call, SlotError, match_slots},
 };
+use microlite_types::Limits;
 
 impl<'a> Ctx<'a> {
     pub fn semantic_problems(
@@ -39,7 +40,7 @@ impl<'a> Ctx<'a> {
         // The changed expression gets first use of the request budget, even
         // after hundreds of other calls. Skip it on the full-buffer pass.
         let syntax = issues.len();
-        let mut remaining = 256;
+        let mut remaining = Limits::DIAGNOSTIC_CALLS;
         'tree: for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
             let mut cursor = start.walk();
             while issues.len() < limit {
@@ -50,23 +51,26 @@ impl<'a> Ctx<'a> {
                         "method_def" | "type_declaration" | "const_assign" => {
                             dependencies.capture(|| self.check_declared(n))
                         }
-                        "call"
-                            if remaining > 0 && !issues[..syntax].iter().any(|p| p.within(n)) =>
-                        {
-                            dependencies.capture(|| match self.check_call(n, &mut remaining) {
-                                Verdict::Contradiction(p) if !self.skipped_expression(n) => Some(p),
-                                _ => None,
-                            })
-                        }
+                        "call" if !issues[..syntax].iter().any(|p| p.within(n)) => dependencies
+                            .capture(|| {
+                                if remaining == 0 {
+                                    Limits::hit("DIAGNOSTIC_CALLS");
+                                    return None;
+                                }
+                                match self.check_call(n, &mut remaining) {
+                                    Verdict::Contradiction(p) if !self.skipped_expression(n) => {
+                                        Some(p)
+                                    }
+                                    _ => None,
+                                }
+                            }),
                         _ => Outcome::complete(None),
                     };
                     // Keep earlier proven diagnostics. An incomplete check
                     // cannot justify a new one or seed a cached report.
                     if !checked.is_complete() {
                         let _ = dependencies.read(checked);
-                        return dependencies.status();
-                    }
-                    if let Some(issue) = checked.value {
+                    } else if let Some(issue) = checked.value {
                         issues.push(issue);
                     }
                 }
@@ -80,7 +84,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        Outcome::complete(())
+        dependencies.status()
     }
 
     fn check_call(&self, expr: Node<'a>, remaining: &mut usize) -> Verdict<Problem> {
@@ -115,7 +119,6 @@ impl<'a> Ctx<'a> {
                     | "previous_def"
             )
             || call.expand_splats(self.doc).is_none()
-            || call.args.len() > 64
             || call
                 .args
                 .iter()
@@ -126,6 +129,10 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .any(|&dot| expr.byte_range().contains(&dot))
         {
+            return Verdict::Unknown;
+        }
+        if call.args.len() > Limits::DIAGNOSTIC_ARGUMENTS {
+            Limits::hit("DIAGNOSTIC_ARGUMENTS");
             return Verdict::Unknown;
         }
         *remaining -= 1;
@@ -156,10 +163,13 @@ impl<'a> Ctx<'a> {
         {
             return Verdict::Unknown;
         }
-        if candidates.len() > 64
-            || candidates.iter().any(|(_, d)| {
-                d.kind != 6 || d.generated || d.is_abstract() || d.macro_scope.is_some()
-            })
+        if candidates.len() > Limits::DIAGNOSTIC_OVERLOADS {
+            Limits::hit("DIAGNOSTIC_OVERLOADS");
+            return Verdict::Unknown;
+        }
+        if candidates
+            .iter()
+            .any(|(_, d)| d.kind != 6 || d.generated || d.is_abstract() || d.macro_scope.is_some())
         {
             return Verdict::Unknown;
         }
@@ -373,8 +383,10 @@ impl<'a> Ctx<'a> {
         let scope = assign
             .parent()
             .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
+        let mut writes = Limits::DIAGNOSTIC_WRITES;
         if !scope.byte_range().contains(&value.start_byte())
-            || crate::index::conditions::writes_before(self.doc, scope, value, &mut 128)?.as_slice()
+            || crate::index::conditions::writes_before(self.doc, scope, value, &mut writes)?
+                .as_slice()
                 != [Some(id)]
         {
             return None;
@@ -398,7 +410,7 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let flow = Flow::collect(self.doc, source, 64)?;
+        let flow = Flow::collect(self.doc, source, Limits::DIAGNOSTIC_FLOW)?;
         if flow.incomplete {
             return None;
         }
@@ -577,5 +589,36 @@ fn shape_problem(call: &Call, name: &str, errors: &[(&Declaration, SlotError)]) 
             };
             Problem::new(span, "argument-label", message)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analysis::Reason, document::Document, target::DEFAULT_TARGET};
+
+    fn check(source: String) -> (Option<Reason>, usize) {
+        let doc = Document::new(&mut crate::parser(), source, 1);
+        let ctx = Ctx::new("file:///main.cr", &doc, vec![], &DEFAULT_TARGET);
+        let mut issues = Vec::new();
+        let result = ctx.semantic_problems(&mut issues, 100, None);
+        (result.reason, issues.len())
+    }
+
+    #[test]
+    fn only_a_skipped_call_makes_a_full_report_partial() {
+        let source = "take(1)\n".repeat(Limits::DIAGNOSTIC_CALLS);
+        assert_eq!(check(source.clone()), (None, 0));
+        assert_eq!(
+            check(source + "take(1)"),
+            (Some(Reason::Limit("DIAGNOSTIC_CALLS")), 0)
+        );
+    }
+
+    #[test]
+    fn a_wide_call_cannot_hide_a_later_declared_type_error() {
+        let args = vec!["1"; Limits::DIAGNOSTIC_ARGUMENTS + 1].join(", ");
+        let result = check(format!("take({args})\ndef bad : Int32\n true\nend"));
+        assert_eq!(result, (Some(Reason::Limit("DIAGNOSTIC_ARGUMENTS")), 1));
     }
 }

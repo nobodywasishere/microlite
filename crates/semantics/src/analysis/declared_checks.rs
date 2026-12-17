@@ -213,7 +213,7 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let flow = Flow::collect(self.doc, node, 256)?;
+        let flow = Flow::collect(self.doc, node, microlite_types::Limits::DECLARED_FLOW)?;
         if flow.incomplete {
             return None;
         }
