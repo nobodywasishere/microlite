@@ -228,21 +228,19 @@ fn projection(
     Some(source)
 }
 
-impl Site {
-    // The project graph needs the same set of possible imports when an
-    // undecidable guard contains declarations next to its literal requires.
-    pub(crate) fn import_branches(doc: &Document, node: Node) -> Option<Vec<String>> {
-        if !matches!(node.kind(), "macro_if" | "macro_unless") || node.has_error() {
-            return None;
-        }
-        let source = possible_source(doc, node, None)?;
-        let index = Index::fragment(&mut crate::parser(), source, "")?;
-        (!index.incomplete
-            && index.requires.iter().all(|p| {
-                !p.contains("#{") && !p.contains("{{") && !p.contains("{%") && !p.contains('\\')
-            }))
-        .then_some(index.requires)
+// The project graph needs the same set of possible imports when an
+// undecidable guard contains declarations next to its literal requires.
+pub(crate) fn import_branches(doc: &Document, node: Node) -> Option<Vec<String>> {
+    if !matches!(node.kind(), "macro_if" | "macro_unless") || node.has_error() {
+        return None;
     }
+    let source = possible_source(doc, node, None)?;
+    let index = Index::fragment(&mut crate::parser(), source, "")?;
+    (!index.incomplete
+        && index.requires.iter().all(|p| {
+            !p.contains("#{") && !p.contains("{{") && !p.contains("{%") && !p.contains('\\')
+        }))
+    .then_some(index.requires)
 }
 
 pub(super) fn bound(
@@ -256,7 +254,7 @@ pub(super) fn bound(
 ) -> Option<()> {
     let source = possible_source(doc, node, Some(ctx.target))?;
     let root = Index::fragment(parser, source, ctx.owner)?;
-    if !(root.requires.is_empty() || imports && Site::import_branches(doc, node).is_some()) {
+    if !(root.requires.is_empty() || imports && import_branches(doc, node).is_some()) {
         return None;
     }
     let mut projection = Projection {
@@ -330,7 +328,7 @@ impl Projection<'_> {
             let source = possible_source(&doc, node, Some(self.ctx.target))
                 .or_else(|| literal_loop(self.ctx, &doc, node))?;
             let nested = Index::fragment(self.parser, source, &site.owner)?;
-            if !(nested.requires.is_empty() || Site::import_branches(&doc, node).is_some()) {
+            if !(nested.requires.is_empty() || import_branches(&doc, node).is_some()) {
                 return None;
             }
             self.pending.push(nested);

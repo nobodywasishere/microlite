@@ -5,9 +5,8 @@ mod compiler;
 mod ecr;
 mod inputs;
 mod live;
-pub(crate) use crate::index::sites::Site;
 pub(crate) use inputs::{Inputs, MacroHost};
-pub(crate) use live::Live;
+pub(crate) use live::{Live, import_branches};
 mod reflect;
 pub(crate) use reflect::{Owners, builtin};
 

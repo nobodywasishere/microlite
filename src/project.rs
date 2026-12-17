@@ -1,4 +1,4 @@
-use crate::{document::Document, index::Index, target::Target};
+use crate::{document::Document, index::Index, macros::import_branches, target::Target};
 use serde_json::Value;
 use tree_sitter::Node;
 
@@ -399,12 +399,6 @@ impl Target {
         }
         Some(paths)
     }
-}
-
-// An undecidable guard can still bound its dependencies. These files may
-// veto a negative lookup, but never participate in ordinary resolution.
-pub(crate) fn import_branches(doc: &Document, node: Node) -> Option<Vec<String>> {
-    crate::macros::Site::import_branches(doc, node)
 }
 
 // Keep an entire arm opaque if it contains more than literal requires and

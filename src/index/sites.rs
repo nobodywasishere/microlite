@@ -14,6 +14,17 @@ pub(crate) struct Site {
 }
 
 impl Site {
+    pub(crate) fn same_input(&self, other: &Self) -> bool {
+        self.code == other.code
+            && self.owner == other.owner
+            && self.name == other.name
+            && self.hook == other.hook
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.hook.is_some() && self.name.as_deref() == Some("finished")
+    }
+
     pub(super) fn collect(
         doc: &Document,
         node: Node,

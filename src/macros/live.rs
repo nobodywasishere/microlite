@@ -2,173 +2,163 @@
 //! files receiving new declarations need a second index. A fragment never
 //! replaces source text or changes imports. Only verbatim guard arms
 //! preserve their own declaration positions.
-use super::{Context, Document, Index, Node, Site, Value, WORK_BYTES};
-use crate::{document::Span, index::sites::escapes_owner};
+use super::{Context, Document, Index, Node, Value, WORK_BYTES};
+use crate::{
+    document::Span,
+    index::sites::{Site, escapes_owner},
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod effects;
+pub(crate) use effects::import_branches;
 
-impl Site {
-    fn same_input(&self, other: &Self) -> bool {
-        self.code == other.code
-            && self.owner == other.owner
-            && self.name == other.name
-            && self.hook == other.hook
+fn expand_site(
+    site: &Site,
+    ctx: &Context,
+    parser: &mut tree_sitter::Parser,
+    tables: Tables<'_>,
+    depth: usize,
+    incomplete: &mut bool,
+    open_owners: &mut HashSet<String>,
+) -> Option<(String, Option<Span>)> {
+    let macros = tables.macros;
+    let doc = Document::new(parser, site.code.to_string(), 0);
+    let root = doc.tree.root_node();
+    if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
+        return None;
     }
-
-    fn finished(&self) -> bool {
-        self.hook.is_some() && self.name.as_deref() == Some("finished")
-    }
-
-    fn expand(
-        &self,
-        ctx: &Context,
-        parser: &mut tree_sitter::Parser,
-        tables: Tables<'_>,
-        depth: usize,
-        incomplete: &mut bool,
-        open_owners: &mut HashSet<String>,
-    ) -> Option<(String, Option<Span>)> {
-        let macros = tables.macros;
-        let doc = Document::new(parser, self.code.to_string(), 0);
-        let root = doc.tree.root_node();
-        if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
+    let call = root.named_child(0)?;
+    let Some(name) = site.name.as_deref() else {
+        let Some(source) = super::inline_at(ctx, &doc, call, site.origin.0) else {
+            if effects::bound(
+                ctx,
+                &doc,
+                call,
+                parser,
+                tables,
+                open_owners,
+                depth == 0 && ctx.owner.is_empty(),
+            )
+            .is_some()
+                || possible_owners(ctx, &doc, call, parser, open_owners).is_some()
+            {
+                return Some((String::new(), None));
+            }
+            *incomplete |= opaque_splice(&doc) || calls_macro(&site.code, macros);
             return None;
-        }
-        let call = root.named_child(0)?;
-        let Some(name) = self.name.as_deref() else {
-            let Some(source) = super::inline_at(ctx, &doc, call, self.origin.0) else {
-                if effects::bound(
-                    ctx,
-                    &doc,
-                    call,
-                    parser,
-                    tables,
-                    open_owners,
-                    depth == 0 && ctx.owner.is_empty(),
-                )
-                .is_some()
-                    || possible_owners(ctx, &doc, call, parser, open_owners).is_some()
-                {
-                    return Some((String::new(), None));
+        };
+        // Nested expansions have already lost their original offsets.
+        // Never project rewritten or interpolated text onto the source.
+        let origin = if depth == 0 {
+            ctx.target
+                .selected_arm(&doc, call)
+                .flatten()
+                .filter(|&arm| doc.source(arm) == source)
+                .map(|arm| doc.span(arm).shifted(site.anchor))
+        } else {
+            None
+        };
+        return Some((source, origin));
+    };
+    let candidates = macros.get(name)?;
+    let mut owner = ctx.owner.to_owned();
+    let mut explicit = false;
+    let scopes = if let Some(target) = &site.hook {
+        if name == "inherited" {
+            // The hook runs on a new subclass and is inherited along
+            // the superclass chain. Includes have their own hooks.
+            let mut scopes = vec![ctx.type_name(target)?];
+            while let Some(next) = ctx.superclass(scopes.last()?) {
+                if scopes.contains(&next) {
+                    return None;
                 }
-                *incomplete |= opaque_splice(&doc) || calls_macro(&self.code, macros);
+                scopes.push(next);
+            }
+            scopes
+        } else if site.finished() {
+            vec![target.clone()]
+        } else {
+            vec![ctx.type_name(target)?]
+        }
+    } else if let Some(receiver) = call.child_by_field_name("receiver") {
+        explicit = true;
+        if receiver.kind() != "self" {
+            owner = ctx.type_name(doc.source(receiver))?;
+        }
+        ctx.hierarchy(&owner)?
+    } else if ctx.owner.is_empty() || call.child(0).is_some_and(|c| c.kind() == "::") {
+        vec![String::new()]
+    } else {
+        let mut scopes = ctx.hierarchy(ctx.owner)?;
+        // Crystal's implicit module lookup tries Object before the
+        // top level. Object is not a superclass of the module.
+        if candidates.iter().any(|c| c.owner == "Object")
+            && ctx.reflect(&Value::Type(owner.clone()), "module?", &[]) == Some(Value::Bool(true))
+        {
+            scopes.push("Object".into());
+        }
+        scopes.push(String::new());
+        scopes
+    };
+    let mut hooks = String::new();
+    for scope in scopes {
+        for candidate in candidates.iter().rev() {
+            let d = &ctx.files[candidate.file].1.declarations[candidate.index];
+            if d.owner() != scope || explicit && d.private {
+                continue;
+            }
+            let same = ctx.files[candidate.file].0 == ctx.uri;
+            if site.finished() {
+                if !same || d.start != site.start {
+                    continue;
+                }
+            } else if same && d.start >= site.start && !(d.generated && d.start == site.start) {
+                continue;
+            }
+            let local = Context {
+                inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
+                owner: &owner,
+                ..*ctx
+            };
+            let Some(parsed) = candidate.parsed(ctx, parser) else {
+                *incomplete = true;
                 return None;
             };
-            // Nested expansions have already lost their original offsets.
-            // Never project rewritten or interpolated text onto the source.
-            let origin = if depth == 0 {
-                ctx.target
-                    .selected_arm(&doc, call)
-                    .flatten()
-                    .filter(|&arm| doc.source(arm) == source)
-                    .map(|arm| doc.span(arm).shifted(self.anchor))
-            } else {
-                None
-            };
-            return Some((source, origin));
-        };
-        let candidates = macros.get(name)?;
-        let mut owner = ctx.owner.to_owned();
-        let mut explicit = false;
-        let scopes = if let Some(target) = &self.hook {
-            if name == "inherited" {
-                // The hook runs on a new subclass and is inherited along
-                // the superclass chain. Includes have their own hooks.
-                let mut scopes = vec![ctx.type_name(target)?];
-                while let Some(next) = ctx.superclass(scopes.last()?) {
-                    if scopes.contains(&next) {
-                        return None;
-                    }
-                    scopes.push(next);
+            if let Some((text, _)) = super::expand_parsed(
+                &local,
+                parsed,
+                d.range.start_line(),
+                &doc,
+                call,
+                site.origin,
+            ) {
+                if site.hook.is_none() || site.finished() {
+                    return Some((text, None));
                 }
-                scopes
-            } else if self.finished() {
-                vec![target.clone()]
-            } else {
-                vec![ctx.type_name(target)?]
-            }
-        } else if let Some(receiver) = call.child_by_field_name("receiver") {
-            explicit = true;
-            if receiver.kind() != "self" {
-                owner = ctx.type_name(doc.source(receiver))?;
-            }
-            ctx.hierarchy(&owner)?
-        } else if ctx.owner.is_empty() || call.child(0).is_some_and(|c| c.kind() == "::") {
-            vec![String::new()]
-        } else {
-            let mut scopes = ctx.hierarchy(ctx.owner)?;
-            // Crystal's implicit module lookup tries Object before the
-            // top level. Object is not a superclass of the module.
-            if candidates.iter().any(|c| c.owner == "Object")
-                && ctx.reflect(&Value::Type(owner.clone()), "module?", &[])
-                    == Some(Value::Bool(true))
-            {
-                scopes.push("Object".into());
-            }
-            scopes.push(String::new());
-            scopes
-        };
-        let mut hooks = String::new();
-        for scope in scopes {
-            for candidate in candidates.iter().rev() {
-                let d = &ctx.files[candidate.file].1.declarations[candidate.index];
-                if d.owner() != scope || explicit && d.private {
-                    continue;
-                }
-                let same = ctx.files[candidate.file].0 == ctx.uri;
-                if self.finished() {
-                    if !same || d.start != self.start {
-                        continue;
-                    }
-                } else if same && d.start >= self.start && !(d.generated && d.start == self.start) {
-                    continue;
-                }
-                let local = Context {
-                    inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
-                    owner: &owner,
-                    ..*ctx
-                };
-                let Some(parsed) = candidate.parsed(ctx, parser) else {
+                if hooks.len() + text.len() >= WORK_BYTES {
                     *incomplete = true;
                     return None;
-                };
-                if let Some((text, _)) = super::expand_parsed(
-                    &local,
-                    parsed,
-                    d.range.start_line(),
-                    &doc,
-                    call,
-                    self.origin,
-                ) {
-                    if self.hook.is_none() || self.finished() {
-                        return Some((text, None));
-                    }
-                    if hooks.len() + text.len() >= WORK_BYTES {
-                        *incomplete = true;
-                        return None;
-                    }
-                    hooks.push_str(&text);
-                    hooks.push('\n');
-                } else if self.hook.is_some() || crate::index::calls::accepts_call(&doc, call, d) {
-                    let bounded = super::macro_node(parsed).and_then(|node| {
-                        effects::bound(ctx, parsed, node, parser, tables, open_owners, false)
-                    });
-                    if self.hook.is_some() {
-                        *incomplete |= bounded.is_none();
-                    } else {
-                        // Don't retry a matching but unresolved call in another scope.
-                        return bounded.map(|()| (String::new(), None));
-                    }
+                }
+                hooks.push_str(&text);
+                hooks.push('\n');
+            } else if site.hook.is_some() || crate::index::calls::accepts_call(&doc, call, d) {
+                let bounded = super::macro_node(parsed).and_then(|node| {
+                    effects::bound(ctx, parsed, node, parser, tables, open_owners, false)
+                });
+                if site.hook.is_some() {
+                    *incomplete |= bounded.is_none();
+                } else {
+                    // Don't retry a matching but unresolved call in another scope.
+                    return bounded.map(|()| (String::new(), None));
                 }
             }
-            if self.hook.is_none() && ctx.defines_class_method(&scope, name) {
-                break;
-            }
         }
-        // No applicable hook or macro is a successful no-op.
-        Some((hooks, None))
+        if site.hook.is_none() && ctx.defines_class_method(&scope, name) {
+            break;
+        }
     }
+    // No applicable hook or macro is a successful no-op.
+    Some((hooks, None))
 }
 
 impl Context<'_> {
@@ -700,16 +690,16 @@ impl Live {
             };
             owners.trace();
             let expansion = match &job {
-                Job::Site(site) => site
-                    .expand(
-                        &ctx,
-                        &mut parser,
-                        tables,
-                        depth,
-                        &mut live.incomplete,
-                        &mut live.open_owners,
-                    )
-                    .filter(|(text, _)| text.trim() != site.code.trim()),
+                Job::Site(site) => expand_site(
+                    site,
+                    &ctx,
+                    &mut parser,
+                    tables,
+                    depth,
+                    &mut live.incomplete,
+                    &mut live.open_owners,
+                )
+                .filter(|(text, _)| text.trim() != site.code.trim()),
                 Job::Added { method, hook } => {
                     let candidate = &hooks[owner][*hook];
                     let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
