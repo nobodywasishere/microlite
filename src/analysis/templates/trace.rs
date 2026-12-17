@@ -257,9 +257,12 @@ impl<'a> Query<'a> {
                 uri: caller.uri,
                 before: call.start_byte(),
             };
-            let Some(trace) = macros::trace_template(&ctx, template, doc, call, &|path| {
-                self.indexed(path).is_some()
-            }) else {
+            let definition_line = location.map_or(0, |(_, d)| d.range.start_line());
+            let Some(trace) =
+                macros::trace_template(&ctx, template, definition_line, doc, call, &|path| {
+                    self.indexed(path).is_some()
+                })
+            else {
                 continue;
             };
             // A prebuilt splice can transform several templates. An SDK

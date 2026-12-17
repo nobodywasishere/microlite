@@ -119,3 +119,53 @@ end"#;
         ]
     );
 }
+
+#[test]
+fn magic_lines_distinguish_definition_from_call_and_track_edits() {
+    let text = r#"# source
+macro expose(start = __LINE__, finish = __END_LINE__)
+  def self.generated_{{start}}_{{finish}}_{{__LINE__}}; end
+end
+class Example
+  expose(
+  )
+  expose(99, 100)
+  expose(
+    __LINE__
+  )
+end"#;
+    let mut server = Server::default();
+    assert_eq!(
+        generated(&mut server, 1, text),
+        ["generated_10_11_3", "generated_6_7_3", "generated_99_100_3"]
+    );
+    // Keep the total number of lines and the invocations fixed while
+    // changing the definition's position.
+    let shifted = text
+        .replace("# source\n", "")
+        .replace("class Example", "\nclass Example");
+    assert_eq!(
+        generated(&mut server, 2, &shifted),
+        ["generated_10_11_2", "generated_6_7_2", "generated_99_100_2"]
+    );
+    let moved = shifted.replace("  expose(\n", "\n  expose(\n");
+    assert_eq!(
+        generated(&mut server, 3, &moved),
+        ["generated_12_13_2", "generated_7_8_2", "generated_99_100_2"]
+    );
+}
+
+#[test]
+fn inline_magic_lines_use_the_containing_file_and_reexpand_after_relocation() {
+    let text = r#"class Example
+  {% begin %}
+    def self.generated_{{__LINE__}}; end
+  {% end %}
+end"#;
+    let mut server = Server::default();
+    assert_eq!(generated(&mut server, 1, text), ["generated_3"]);
+    assert_eq!(
+        generated(&mut server, 2, &format!("\n{text}")),
+        ["generated_4"]
+    );
+}

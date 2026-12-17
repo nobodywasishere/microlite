@@ -97,6 +97,9 @@ impl Eval<'_> {
                 }
                 last
             }
+            "pseudo_constant" if word == "__LINE__" => {
+                Int((self.definition_line + node.start_position().row + 1) as i64)
+            }
             "pseudo_constant" => location(self.ctx.inputs?.origin, word)?,
             "identifier" => self.vars.get(word)?.clone(),
             "constant" | "generic_instance_type" => self.resolve(word, false, depth)?,

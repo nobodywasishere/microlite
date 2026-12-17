@@ -233,6 +233,7 @@ impl<'a> Analysis<'a> {
             Some(d) => crate::macros::expand(
                 &ctx,
                 d.macro_scope.as_ref()?.template.as_deref()?,
+                d.range.start_line(),
                 self.doc,
                 node,
             )?,

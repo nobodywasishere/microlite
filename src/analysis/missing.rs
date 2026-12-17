@@ -136,6 +136,7 @@ impl<'a> Analysis<'a> {
         let source = macros::method_missing(
             &ctx,
             hook.1.macro_scope.as_ref()?.template.as_deref()?,
+            hook.1.range.start_line(),
             self.doc,
             expr,
             invocation,

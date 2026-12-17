@@ -139,7 +139,7 @@ impl Site {
         }
         let call = root.named_child(0)?;
         let Some(name) = self.name.as_deref() else {
-            let Some(source) = super::inline(ctx, &doc, call) else {
+            let Some(source) = super::inline_at(ctx, &doc, call, self.origin.0) else {
                 // An unknown guard can still bound the sources of
                 // methods through its imports or possible declarations.
                 if depth == 0
@@ -230,7 +230,14 @@ impl Site {
                     *incomplete = true;
                     return None;
                 };
-                if let Some(text) = super::expand_parsed(&local, parsed, &doc, call, self.origin) {
+                if let Some((text, _)) = super::expand_parsed(
+                    &local,
+                    parsed,
+                    d.range.start_line(),
+                    &doc,
+                    call,
+                    self.origin,
+                ) {
                     if self.hook.is_none() || self.finished() {
                         return Some((text, None));
                     }
@@ -453,7 +460,8 @@ fn anchors(
         let b = newer.next()?;
         if !a.same_input(b)
             || (a.origin != b.origin
-                && a.name.as_ref().is_some_and(|name| locations.contains(name)))
+                && (a.code.contains("__LINE__")
+                    || a.name.as_ref().is_some_and(|name| locations.contains(name))))
         {
             return None;
         }
@@ -474,6 +482,14 @@ fn anchors(
         return None;
     }
     for (a, b) in old.declarations.iter().zip(&next.declarations) {
+        if a.range.start_line() != b.range.start_line()
+            && a.macro_scope
+                .as_ref()
+                .and_then(|s| s.template.as_deref())
+                .is_some_and(|text| text.contains("__LINE__"))
+        {
+            return None;
+        }
         order.push((a.start, b.start));
         if a.kind == 6
             && !a.generated
@@ -827,8 +843,15 @@ impl Live {
                         inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
                         ..ctx
                     };
-                    super::method_hook(&hook_ctx, parsed, Value::Method(i, *method))
-                        .map(|text| (text, None))
+                    super::method_hook(
+                        &hook_ctx,
+                        parsed,
+                        ctx.files[candidate.file].1.declarations[candidate.index]
+                            .range
+                            .start_line(),
+                        Value::Method(i, *method),
+                    )
+                    .map(|text| (text, None))
                 }
             };
             let Some((source, origin)) = expansion else {
@@ -942,9 +965,11 @@ impl Live {
         }
         for (name, candidates) in macros {
             if candidates.iter().any(|c| {
-                c.template
-                    .get()
-                    .is_some_and(|d| super::value::observes_location(&d.text))
+                c.template.get().is_some_and(|d| {
+                    super::value::observes_location(&d.text)
+                        || d.text.contains("__LINE__")
+                        || d.text.contains("__END_LINE__")
+                })
             }) {
                 live.location_macros.insert(name.clone());
             }

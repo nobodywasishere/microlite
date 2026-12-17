@@ -18,6 +18,10 @@ struct Position {
 }
 
 impl Span {
+    pub(crate) fn start_line(self) -> usize {
+        self.start.line
+    }
+
     // Only the first line of a verbatim fragment shares its parent's column.
     pub(crate) fn shifted(self, origin: Self) -> Self {
         let at = |pos: Position| Position {

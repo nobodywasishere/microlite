@@ -112,6 +112,7 @@ pub(crate) struct Splices {
 pub(crate) fn expand(
     ctx: &Context<'_>,
     template: &str,
+    definition_line: usize,
     doc: &Document,
     call: Node,
 ) -> Option<(String, Splices)> {
@@ -119,7 +120,7 @@ pub(crate) fn expand(
         return None;
     }
     let def = Document::new(&mut crate::parser(), template.into(), 0);
-    render(ctx, &def, doc, call)
+    expand_parsed(ctx, &def, definition_line, doc, call, (0, 0))
 }
 
 pub(crate) struct TemplateTrace {
@@ -134,6 +135,7 @@ pub(crate) struct TemplateTrace {
 pub(crate) fn trace_template(
     ctx: &Context<'_>,
     template: &str,
+    definition_line: usize,
     doc: &Document,
     call: Node,
     indexed: &dyn Fn(&str) -> bool,
@@ -143,6 +145,7 @@ pub(crate) fn trace_template(
     }
     let mut eval = Eval::new(ctx, doc, call);
     eval.indexed = Some(indexed);
+    eval.definition_line = definition_line;
     if template.is_empty() {
         eval.emit(doc, call, DEPTH)?;
     } else {
@@ -168,23 +171,14 @@ fn macro_node(def: &Document) -> Option<Node<'_>> {
 fn expand_parsed(
     ctx: &Context<'_>,
     def: &Document,
+    definition_line: usize,
     doc: &Document,
     call: Node,
     origin: (usize, usize),
-) -> Option<String> {
-    let mut eval = Eval::new(ctx, doc, call);
-    eval.origin = origin;
-    eval.render(def)?;
-    Some(eval.output)
-}
-
-fn render(
-    ctx: &Context<'_>,
-    def: &Document,
-    doc: &Document,
-    call: Node,
 ) -> Option<(String, Splices)> {
     let mut eval = Eval::new(ctx, doc, call);
+    eval.origin = origin;
+    eval.definition_line = definition_line;
     eval.render(def)?;
     Some((eval.output, eval.splices))
 }
@@ -192,6 +186,7 @@ fn render(
 pub(crate) fn method_missing(
     ctx: &Context<'_>,
     template: &str,
+    definition_line: usize,
     doc: &Document,
     call: Node,
     source: String,
@@ -204,13 +199,19 @@ pub(crate) fn method_missing(
     method_hook(
         ctx,
         &def,
+        definition_line,
         Value::GeneratedCall(source, point.row + 1, column + 1),
     )
 }
 
 // Crystal gives method_added a Def and method_missing an unqualified Call.
 // Neither hook needs to reparse a synthetic invocation to bind its argument.
-fn method_hook(ctx: &Context<'_>, def: &Document, argument: Value) -> Option<String> {
+fn method_hook(
+    ctx: &Context<'_>,
+    def: &Document,
+    definition_line: usize,
+    argument: Value,
+) -> Option<String> {
     let node = macro_node(def)?;
     let params = node.child_by_field_name("params")?;
     let param = params.named_child(0)?;
@@ -219,16 +220,22 @@ fn method_hook(ctx: &Context<'_>, def: &Document, argument: Value) -> Option<Str
     }
     let name = def.source(param.child_by_field_name("name")?);
     let mut eval = Eval::new(ctx, def, node);
+    eval.definition_line = definition_line;
     eval.vars.insert(name.into(), argument);
     eval.emit(def, node.child_by_field_name("body")?, DEPTH)?;
     Some(eval.output)
 }
 
 pub(crate) fn inline(ctx: &Context<'_>, doc: &Document, node: Node) -> Option<String> {
+    inline_at(ctx, doc, node, 0)
+}
+
+fn inline_at(ctx: &Context<'_>, doc: &Document, node: Node, line: usize) -> Option<String> {
     if node.has_error() {
         return None;
     }
     let mut eval = Eval::new(ctx, doc, node);
+    eval.definition_line = line;
     eval.emit(doc, node, DEPTH)?;
     Some(eval.output)
 }
@@ -237,7 +244,10 @@ struct Eval<'a> {
     ctx: &'a Context<'a>,
     call: Node<'a>,
     caller: &'a Document,
+    // Both documents can be fragments. Defaults observe the caller,
+    // while expressions in the body observe the definition.
     origin: (usize, usize),
+    definition_line: usize,
     vars: BTreeMap<String, Value>,
     temps: BTreeMap<String, usize>,
     output: String,
@@ -260,6 +270,7 @@ impl<'a> Eval<'a> {
             caller,
             call,
             origin: (0, 0),
+            definition_line: 0,
             vars: BTreeMap::new(),
             temps: BTreeMap::new(),
             output: String::new(),
@@ -297,6 +308,17 @@ impl<'a> Eval<'a> {
     // label to bind a named argument and the internal name inside the macro.
     fn bind(&mut self, def: &Document, node: Node) -> Option<()> {
         let origin = value::observes_location(&def.text).then_some(self.origin);
+        let argument = |arg: Node| {
+            if arg.kind() == "pseudo_constant" {
+                return match self.caller.source(arg) {
+                    "__LINE__" => Some(Value::Int(
+                        (self.origin.0 + arg.start_position().row + 1) as i64,
+                    )),
+                    word => eval::location(self.ctx.uri, word),
+                };
+            }
+            Value::argument(self.caller, arg, origin)
+        };
         let mut positional = Vec::new();
         let mut named = Vec::new();
         if let Some(args) = self.call.child_by_field_name("arguments") {
@@ -310,13 +332,10 @@ impl<'a> Eval<'a> {
                         if named.iter().any(|(k, _)| *k == key) {
                             return None;
                         }
-                        named.push((
-                            key,
-                            Value::argument(self.caller, arg.named_child(1)?, origin)?,
-                        ));
+                        named.push((key, argument(arg.named_child(1)?)?));
                     }
                     "splat" | "double_splat" | "block_argument" => return None,
-                    _ => positional.push(Value::argument(self.caller, arg, origin)?),
+                    _ => positional.push(argument(arg)?),
                 }
             }
         }
@@ -360,7 +379,15 @@ impl<'a> Eval<'a> {
                                 .children_by_field_name("default", &mut param.walk())
                                 .find(Node::is_named)?;
                             if default.kind() == "pseudo_constant" {
-                                eval::location(self.ctx.uri, def.source(default))?
+                                match def.source(default) {
+                                    "__LINE__" => Value::Int(
+                                        (self.origin.0 + self.call.start_position().row + 1) as i64,
+                                    ),
+                                    "__END_LINE__" => Value::Int(
+                                        (self.origin.0 + self.call.end_position().row + 1) as i64,
+                                    ),
+                                    word => eval::location(self.ctx.uri, word)?,
+                                }
                             } else {
                                 Value::syntax(def, default)?
                             }
@@ -580,7 +607,7 @@ mod tests {
             before: 0,
         };
         let call = doc.tree.root_node().named_child(0)?;
-        let (text, _) = expand(&ctx, def, &doc, call)?;
+        let (text, _) = expand(&ctx, def, 0, &doc, call)?;
         Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
@@ -597,7 +624,7 @@ mod tests {
             before: 0,
         };
         let call = doc.tree.root_node().named_child(0)?;
-        trace_template(&ctx, def, &doc, call, indexed).map(|t| (t.source, t.reads))
+        trace_template(&ctx, def, 0, &doc, call, indexed).map(|t| (t.source, t.reads))
     }
 
     #[test]
