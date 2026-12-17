@@ -51,7 +51,7 @@ struct Symbol {
 impl<'a> Analysis<'a> {
     // F12 jumps to the most recent assignment. Find references groups
     // reassignments with the original variable, respecting block parameters.
-    fn first_binding(&self, id: Node<'a>) -> Node<'a> {
+    pub(super) fn first_binding(&self, id: Node<'a>) -> Node<'a> {
         let binder = |n: Node| {
             n.parent().is_some_and(|p| {
                 matches!(
@@ -235,7 +235,9 @@ impl<'a> Analysis<'a> {
             vec![json!({"uri":self.uri,"range":self.doc.range(self.first_binding(id))})]
         } else {
             let resolve = |a: &Self| {
-                if node.kind() == "constant" {
+                if a.captured(node) {
+                    Value::Array(a.capture_locations(name, true))
+                } else if node.kind() == "constant" {
                     Value::Array(
                         a.navigation_targets(node, byte)
                             .into_iter()
@@ -250,6 +252,8 @@ impl<'a> Analysis<'a> {
                 let mut analysis =
                     Analysis::new(self.uri, self.doc, self.files.clone(), self.target);
                 analysis.macro_api = self.macro_api;
+                analysis.hosts.clone_from(&self.hosts);
+                analysis.names.program = self.names.program;
                 analysis.per_renderer(true, resolve)
             } else {
                 resolve(self)

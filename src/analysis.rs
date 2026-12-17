@@ -45,7 +45,7 @@ pub struct Analysis<'a> {
     visible: Option<owners::Visible<'a>>,
     pub doc: &'a Document,
     pub uri: &'a str,
-    hosts: Vec<(String, &'a templates::Site)>,
+    hosts: Vec<templates::Host>,
     pub files: crate::server::Scope<'a>,
 }
 
@@ -1277,14 +1277,7 @@ impl<'a> Analysis<'a> {
             return json!([{"uri":local.uri, "range":local.span.json()}]);
         }
         if self.captured(node) {
-            let mut sites = vec![];
-            for (uri, site) in &self.hosts {
-                let location = json!({"uri":uri,"range":site.locals[self.doc.source(node)].range});
-                if !sites.contains(&location) {
-                    sites.push(location);
-                }
-            }
-            return Value::Array(sites);
+            return Value::Array(self.capture_locations(self.doc.source(node), false));
         }
         Value::Array(
             self.navigation_targets(node, byte)
@@ -1602,13 +1595,9 @@ impl<'a> Analysis<'a> {
                             None,
                         );
                     }
-                    if let Some((_, host)) = self.hosts.first() {
+                    if let Some(host) = self.hosts.first() {
                         for name in host.locals.keys() {
-                            if self
-                                .hosts
-                                .iter()
-                                .all(|(_, site)| site.locals.contains_key(name))
-                            {
+                            if self.hosts.iter().all(|site| site.locals.contains_key(name)) {
                                 add(name, 6, "template local", None);
                             }
                         }

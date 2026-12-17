@@ -523,7 +523,8 @@ impl<'a> Analysis<'a> {
                 Some(binding) => (binding, self.hint_type(binding)),
                 None => {
                     let Some(prev) = self.binding(root, name) else {
-                        result.add("Nil", false)?;
+                        let incoming = self.capture_type(name);
+                        result.add(incoming.as_deref().unwrap_or("Nil"), false)?;
                         continue;
                     };
                     let incoming = match joined_at(prev, root) {

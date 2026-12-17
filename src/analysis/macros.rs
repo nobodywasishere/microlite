@@ -129,7 +129,12 @@ pub(super) struct Expansion<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    fn binding_type_at(&self, id: Node<'a>, site: Node<'a>, depth: u8) -> Option<Receiver> {
+    pub(super) fn binding_type_at(
+        &self,
+        id: Node<'a>,
+        site: Node<'a>,
+        depth: u8,
+    ) -> Option<Receiver> {
         let value = match super::conditions::joined_at(id, site) {
             Some(root) => self.joined_type(root, id, depth + 1),
             None => self.hint_type(id),
@@ -147,12 +152,7 @@ impl<'a> Analysis<'a> {
         if let Some(frame) = &self.expansion {
             return (frame.lookup)(name);
         }
-        if !self.hosts.is_empty()
-            && self
-                .hosts
-                .iter()
-                .all(|(_, site)| site.locals.contains_key(name))
-        {
+        if !self.hosts.is_empty() && self.hosts.iter().all(|site| site.locals.contains_key(name)) {
             return Some(
                 self.capture_type(name)
                     .map(|name| Receiver { name, class: false }),

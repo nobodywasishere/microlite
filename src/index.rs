@@ -24,6 +24,7 @@ pub struct Index {
     pub requires: Vec<String>,
     pub(crate) project_requires: BTreeMap<usize, Vec<String>>,
     pub(crate) call_sites: BTreeMap<Box<str>, Vec<call_sites::Site>>,
+    pub(crate) guarded_templates: bool,
     pub(crate) templates: Vec<crate::analysis::templates::Site>,
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
@@ -1023,7 +1024,9 @@ impl Index {
     pub fn collect(doc: &Document) -> Self {
         let mut index = Self::default();
         index.visit(doc, doc.tree.root_node(), "");
-        index.templates = crate::analysis::Analysis::render_sites(doc, &index);
+        index.templates = crate::analysis::Analysis::render_sites(doc);
+        index.guarded_templates = crate::project::Target::has_guards(doc)
+            && (doc.text.contains(".ecr\"") || doc.text.contains("ECR."));
         index
     }
 

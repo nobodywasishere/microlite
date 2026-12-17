@@ -531,6 +531,7 @@ impl Server {
         let mut analysis = Analysis::new(uri, doc, files, self.target(uri));
         analysis.macro_api = Some(&self.macro_api);
         analysis.use_program(&self.live);
+        analysis.load_hosts(self);
         analysis
     }
 

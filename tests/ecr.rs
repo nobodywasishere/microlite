@@ -546,3 +546,160 @@ end"#,
     );
     assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
 }
+
+#[test]
+fn callers_use_the_active_program_and_narrow_at_each_insertion() {
+    let mut s = project();
+    let model = r#"class Array(T)
+  def each(& : T ->); end
+end
+class Directory
+  def self.people : Array(User?); end
+end
+class User
+  def name : String; end
+end
+class Guest
+  def title : String; end
+end"#;
+    disk(&mut s, MODEL, model);
+    let host = r#"def show
+  Directory.people.each do |user|
+    if user
+      ECR.render("views/show.ecr")
+    end
+    ECR.render("views/profile.ecr")
+  end
+end"#;
+    disk(&mut s, HOST, host);
+    let other = "file:///app/views/profile.ecr";
+    for (uri, ty) in [(VIEW, "user : User"), (other, "user : User?")] {
+        open(&mut s, uri, "ecr", "<%= user.name %>");
+        assert_eq!(at(&mut s, uri, "hover", 0, 5)["contents"]["value"], ty);
+        assert_eq!(
+            at(&mut s, uri, "definition", 0, 5),
+            json!([{"uri":HOST,"range":range(1,28,32)}])
+        );
+    }
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    open(
+        &mut s,
+        MODEL,
+        "crystal",
+        &model.replace("Array(User?)", "Array(Guest?)"),
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : Guest"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10), json!([]));
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":MODEL}}}));
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : User"
+    );
+}
+
+#[test]
+fn a_conditional_template_assignment_keeps_the_incoming_capture() {
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        "def show(user : User)\n ECR.render(\"views/show.ecr\")\nend",
+    );
+    open(
+        &mut s,
+        VIEW,
+        "html.ecr",
+        "<% if test %><% user = Guest.new %><% end %>\n<%= user %>",
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 1, 5)["contents"]["value"],
+        "user : Guest | User"
+    );
+}
+
+#[test]
+fn version_guards_select_the_actual_renderer_when_switching_targets() {
+    let mut s = Server::default();
+    s.request(
+        json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app",
+        "microlite":{"entrypoints":[
+            {"name":"old", "path":"src/entrypoint.cr", "crystalVersion":"1.18.0"},
+            {"name":"new", "path":"src/entrypoint.cr", "crystalVersion":"1.22.0"}
+        ]}}]}}),
+    );
+    disk(
+        &mut s,
+        ENTRY,
+        r#"{% if compare_versions(Crystal::VERSION, "1.20.0") >= 0 %}
+  def page(user : String)
+    ECR.render("views/show.ecr")
+  end
+{% else %}
+  def page(user : Int32)
+    ECR.render("views/show.ecr")
+  end
+{% end %}"#,
+    );
+    open(&mut s, VIEW, "ecr", "<%= user %>");
+    for (name, ty) in [("old", "Int32"), ("new", "String"), ("old", "Int32")] {
+        s.request(json!({"method":"microlite/selectEntrypoint","params":{"rootUri":"file:///app","name":name}}));
+        assert_eq!(
+            at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+            format!("user : {ty}")
+        );
+    }
+}
+
+#[test]
+fn reassigned_captures_keep_their_binding_for_references_and_last_write_for_f12() {
+    let mut s = project();
+    let host = "def show(user : User)\n  user = Guest.new\n  ECR.render(\"views/show.ecr\")\nend";
+    disk(&mut s, HOST, host);
+    open(&mut s, HOST, "crystal", host);
+    open(&mut s, VIEW, "ecr", "<%= user.title %>");
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5),
+        json!([{"uri": HOST, "range": range(1,2,6)}])
+    );
+    let refs = query(
+        &mut s,
+        HOST,
+        "references",
+        json!({"position":{"line":0,"character":10},"context":{"includeDeclaration":true}}),
+    );
+    assert!(
+        refs.as_array()
+            .unwrap()
+            .contains(&json!({"uri":VIEW,"range":range(0,4,8)})),
+        "{refs}"
+    );
+}
+
+#[test]
+fn renderers_capture_joined_locals_and_external_method_results() {
+    let mut s = project();
+    disk(
+        &mut s,
+        MODEL,
+        "def current : User; User.new; end\nclass User; end\nclass Guest; end",
+    );
+    let host = "def show\n  user = current\n  user = Guest.new if fallback\n  ECR.render(\"views/show.ecr\")\nend";
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= user %>");
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : Guest | User"
+    );
+    disk(
+        &mut s,
+        HOST,
+        &host.replace("  user = Guest.new if fallback\n", ""),
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : User"
+    );
+}

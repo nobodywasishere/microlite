@@ -1,8 +1,12 @@
-//! A literal render call provides lexical context for a template. Keep only
-//! names, source locations and type evidence, never a second copy of its tree.
+//! Index insertion points. Resolve their bindings in the current program only
+//! when the template is queried, so edits to a dependency are visible too.
 use super::{Analysis, Receiver, ancestors, in_text, named_key};
 use crate::analysis::unions::UNKNOWN;
-use crate::{document::Document, index::Index};
+use crate::{
+    document::{Document, Span},
+    project::Target,
+    server::Server,
+};
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -12,6 +16,11 @@ use tree_sitter::Node;
 pub(crate) struct Site {
     path: String,
     from_dir: bool,
+    at: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct Host {
     pub(super) owner: Receiver,
     pub(super) locals: BTreeMap<String, Capture>,
 }
@@ -39,7 +48,28 @@ impl Site {
 #[derive(Clone)]
 pub(super) struct Capture {
     pub ty: Option<String>,
-    pub range: Value,
+    uri: String,
+    span: Span,
+    binding: Span,
+}
+
+impl Server {
+    // Never retain a second tree for a closed caller. The cached selection
+    // is valid only for the target that was active when it was indexed.
+    fn with_caller(&self, uri: &str, target: &Target, visit: impl FnOnce(&Document)) {
+        if let Some(open) = self.open.get(uri) {
+            visit(open.view(target).map_or(&open.doc, |view| &view.doc));
+        } else if let Some(source) = self.sources.get(uri) {
+            let mut parser = crate::parser();
+            if source.needs_view(target, false) {
+                let raw =
+                    Document::project_guards(&mut parser, &source.text, 0, source.template, &[]);
+                visit(target.view(&raw).as_ref().map_or(&raw, |view| &view.doc));
+            } else {
+                visit(&source.document(&mut parser));
+            }
+        }
+    }
 }
 
 impl<'a> Analysis<'a> {
@@ -49,20 +79,6 @@ impl<'a> Analysis<'a> {
         files: crate::server::Scope<'a>,
         target: &'a crate::project::Target,
     ) -> Self {
-        let mut hosts = vec![];
-        if doc.template.is_some() {
-            let path = percent_decode_str(uri).decode_utf8_lossy();
-            for (source, index) in &files {
-                for site in &index.templates {
-                    if site.matches(source, &path) {
-                        hosts.push(((*source).to_owned(), site));
-                    }
-                }
-            }
-            // A more specific literal path wins over a matching basename.
-            let best = hosts.iter().map(|(_, s)| s.specificity()).max();
-            hosts.retain(|(_, s)| Some(s.specificity()) == best);
-        }
         Self {
             target,
             expansion: None,
@@ -80,18 +96,16 @@ impl<'a> Analysis<'a> {
             uri,
             doc,
             files,
-            hosts,
+            hosts: vec![],
         }
     }
 
-    pub(crate) fn render_sites(doc: &Document, index: &Index) -> Vec<Site> {
+    pub(crate) fn render_sites(doc: &Document) -> Vec<Site> {
         let mut sites = vec![];
         if !doc.text.contains(".ecr\"") && !doc.text.contains("ECR.") {
             return sites;
         }
-        let local = Analysis::new("", doc, vec![("", index)], &crate::project::DEFAULT_TARGET);
         let root = doc.tree.root_node();
-        let mut cache = BTreeMap::new();
         for (at, _) in doc.text.match_indices('"') {
             let Some(string) = root
                 .named_descendant_for_byte_range(at, at + 1)
@@ -136,32 +150,6 @@ impl<'a> Analysis<'a> {
             if path.is_empty() || path.contains("#{") || path.contains('\\') {
                 continue;
             }
-            let mut owner = local.implicit(call);
-            let bindings = if doc.source(method) == "def_to_s" {
-                // The macro installs an instance method even when called
-                // directly inside a class, struct or record declaration.
-                owner.class = false;
-                Vec::new()
-            } else {
-                local.bindings(call, call.start_byte())
-            };
-            let mut locals = BTreeMap::new();
-            for id in bindings {
-                let name = doc.source(id);
-                if locals.contains_key(name) {
-                    continue;
-                }
-                let ty = cache
-                    .entry(id.id())
-                    .or_insert_with(|| local.receiver(id, 0).filter(|r| !r.class).map(|r| r.name));
-                locals.insert(
-                    name.to_owned(),
-                    Capture {
-                        ty: ty.clone(),
-                        range: doc.range(id),
-                    },
-                );
-            }
             sites.push(Site {
                 path: if relative.is_some() {
                     path.into()
@@ -169,9 +157,107 @@ impl<'a> Analysis<'a> {
                     format!("/{path}")
                 },
                 from_dir: relative.is_some(),
-                owner,
-                locals,
+                at,
             });
+        }
+        sites
+    }
+
+    pub(crate) fn load_hosts(&mut self, server: &Server) {
+        if self.doc.template.is_none() {
+            return;
+        }
+        let path = percent_decode_str(self.uri).decode_utf8_lossy();
+        let mut matched = Vec::new();
+        for &(source, index) in &self.files {
+            if !index.guarded_templates && !index.templates.iter().any(|s| s.matches(source, &path))
+            {
+                continue;
+            }
+            server.with_caller(source, self.target, |doc| {
+                let active;
+                let sites = if index.guarded_templates {
+                    active = Self::render_sites(doc);
+                    &active
+                } else {
+                    &index.templates
+                };
+                let mut caller = Analysis::new(source, doc, self.files.clone(), self.target);
+                caller.names.program = self.names.program;
+                let root = doc.tree.root_node();
+                for site in sites.iter().filter(|s| s.matches(source, &path)) {
+                    let Some(call) = root
+                        .named_descendant_for_byte_range(site.at, site.at + 1)
+                        .and_then(|s| s.parent())
+                        .and_then(|args| args.parent())
+                        .filter(|c| c.kind() == "call")
+                    else {
+                        continue;
+                    };
+                    let instance = call
+                        .child_by_field_name("method")
+                        .is_some_and(|m| doc.source(m) == "def_to_s");
+                    matched.push((site.specificity(), caller.capture(call, instance)));
+                }
+            });
+        }
+        let best = matched.iter().map(|(priority, _)| *priority).max();
+        self.hosts = matched
+            .into_iter()
+            .filter(|(p, _)| Some(*p) == best)
+            .map(|(_, h)| h)
+            .collect();
+    }
+
+    fn capture(&self, call: Node<'a>, instance: bool) -> Host {
+        let mut owner = self.implicit(call);
+        let mut locals = BTreeMap::new();
+        if instance {
+            owner.class = false;
+        } else {
+            for id in self.bindings(call, call.start_byte()) {
+                let name = self.doc.source(id);
+                if locals.contains_key(name) {
+                    continue;
+                }
+                locals.insert(
+                    name.to_owned(),
+                    Capture {
+                        uri: self.uri.into(),
+                        span: self.doc.span(id),
+                        binding: self.doc.span(self.first_binding(id)),
+                        ty: self
+                            .binding_type_at(id, call, 0)
+                            .filter(|r| !r.class)
+                            .map(|r| r.name),
+                    },
+                );
+            }
+            for (name, local) in self.macro_locals(call) {
+                locals.entry(name.into()).or_insert_with(|| Capture {
+                    uri: local.uri.into(),
+                    span: *local.span,
+                    binding: *local.span,
+                    ty: local.ty.filter(|r| !r.class).map(|r| r.name),
+                });
+            }
+        }
+        Host { owner, locals }
+    }
+
+    pub(super) fn capture_locations(&self, name: &str, references: bool) -> Vec<Value> {
+        let mut sites = Vec::new();
+        for host in &self.hosts {
+            let local = &host.locals[name];
+            let span = if references {
+                local.binding
+            } else {
+                local.span
+            };
+            let location = serde_json::json!({"uri":local.uri,"range":span.json()});
+            if !sites.contains(&location) {
+                sites.push(location);
+            }
         }
         sites
     }
@@ -222,10 +308,10 @@ impl<'a> Analysis<'a> {
         if let Some(frame) = &self.expansion {
             return Some(&frame.owner);
         }
-        let (_, first) = self.hosts.first()?;
+        let first = self.hosts.first()?;
         self.hosts
             .iter()
-            .all(|(_, s)| s.owner == first.owner)
+            .all(|s| s.owner == first.owner)
             .then_some(&first.owner)
     }
 
@@ -244,12 +330,12 @@ impl<'a> Analysis<'a> {
         }
         self.hosts
             .iter()
-            .all(|(_, s)| s.locals.contains_key(self.doc.source(node)))
+            .all(|s| s.locals.contains_key(self.doc.source(node)))
     }
 
     pub(super) fn capture_type(&self, name: &str) -> Option<String> {
         let mut types = super::unions::Results::default();
-        for (_, site) in &self.hosts {
+        for site in &self.hosts {
             let ty = site.locals.get(name)?.ty.as_deref().unwrap_or(UNKNOWN);
             types.add(&self.resolve_in(&site.owner.name, ty), false)?;
         }
