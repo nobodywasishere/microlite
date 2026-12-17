@@ -25,6 +25,9 @@
 {"project":"crystal","file":"src/enumerable.cr","line":142,"character":35,"anchor":"key_type"}
 {"project":"crystal","file":"src/enumerable.cr","line":228,"character":17,"anchor":"Accumulator"}
 {"project":"crystal","file":"src/enumerable.cr","line":325,"character":6,"anchor":"each_cons_internal"}
+{"project":"crystal","file":"src/path.cr","line":277,"character":23,"anchor":"char_at(0)","replace":"char_at(index: 1, index: 2)","codes":["duplicate-name"]}
+{"project":"crystal","file":"src/path.cr","line":277,"character":23,"anchor":"char_at(0)","replace":"char_at(0) do","codes":["missing-token"]}
+{"project":"crystal","file":"src/path.cr","line":277,"character":23,"anchor":"char_at(0)","replace":"char_at(0xFFFF_i8)","codes":["invalid-integer"]}
 {"project":"kemal","file":"src/kemal.cr","line":0,"character":9,"anchor":"http"}
 {"project":"kemal","file":"src/kemal.cr","line":9,"character":22,"anchor":"Int32"}
 {"project":"kemal","file":"src/kemal.cr","line":10,"character":9,"anchor":"run"}
@@ -54,6 +57,8 @@
 {"project":"kemal","file":"src/kemal/route_handler.cr","line":26,"character":20,"anchor":"radix_path"}
 {"project":"kemal","file":"src/kemal/route_handler.cr","line":32,"character":22,"anchor":"find"}
 {"project":"kemal","file":"src/kemal/route_handler.cr","line":34,"character":34,"anchor":"found?"}
+{"project":"kemal","file":"src/kemal.cr","line":32,"character":4,"anchor":"config.setup","replace":"Kemal.run(trap_signal: \"yes\")","codes":["argument-type"]}
+{"project":"kemal","file":"src/kemal.cr","line":32,"character":4,"anchor":"config.setup","replace":"config.setup; timeout : Int32 = \"30\"","codes":["type-mismatch"]}
 {"project":"ameba","file":"src/ameba/source.cr","line":14,"character":34,"anchor":"expand"}
 {"project":"ameba","file":"src/ameba/source.cr","line":27,"character":45,"anchor":"String"}
 {"project":"ameba","file":"src/ameba/source.cr","line":34,"character":25,"anchor":"Issue"}
@@ -80,6 +85,11 @@
 {"project":"ameba","file":"src/ameba/issue.cr","line":40,"character":14,"anchor":"nil?"}
 {"project":"ameba","file":"src/ameba/issue.cr","line":50,"character":13,"anchor":"try"}
 {"project":"ameba","file":"src/ameba/issue.cr","line":54,"character":8,"anchor":"as_corrected"}
+{"project":"ameba","file":"src/cli.cr","line":0,"character":0,"anchor":"require \"./ameba/cli/cmd\"","replace":"\"cli\".missing_operation","codes":["undefined-method"]}
+{"project":"ameba","file":"src/cli.cr","line":0,"character":0,"anchor":"require \"./ameba/cli/cmd\"","replace":"def workers(value : Int32); value; end; workers(false)","codes":["argument-type"]}
+{"project":"ameba","file":"src/cli.cr","line":0,"character":0,"anchor":"require \"./ameba/cli/cmd\"","replace":"class Runner; end; Runner.new.missing_call","codes":["undefined-method"]}
+{"project":"ameba","file":"src/cli.cr","line":0,"character":0,"anchor":"require \"./ameba/cli/cmd\"","replace":"def workers(value : Int32); value; end; workers(1)","codes":[]}
+{"project":"ameba","file":"src/cli.cr","line":0,"character":0,"anchor":"require \"./ameba/cli/cmd\"","replace":"name : String = false","codes":["type-mismatch"]}
 {"project":"lucky","file":"src/lucky.cr","line":10,"character":14,"anchor":"server"}
 {"project":"lucky","file":"src/lucky.cr","line":27,"character":18,"anchor":"Router"}
 {"project":"lucky","file":"src/lucky.cr","line":29,"character":27,"anchor":"for("}
@@ -105,3 +115,6 @@
 {"project":"lucky","file":"src/lucky/quick_def.cr","line":13,"character":11,"anchor":"method_name"}
 {"project":"lucky","file":"src/lucky/quick_def.cr","line":13,"character":23,"anchor":"id"}
 {"project":"lucky","file":"src/lucky/quick_def.cr","line":14,"character":9,"anchor":"value"}
+{"project":"lucky","file":"src/lucky/json_body_parser.cr","line":12,"character":6,"anchor":"JSON.parse(body)","replace":"JSON.parse()","codes":["argument-count"]}
+{"project":"lucky","file":"src/lucky/json_body_parser.cr","line":12,"character":6,"anchor":"JSON.parse(body)","replace":"JSON.parse(body, body)","codes":["argument-count"]}
+{"project":"lucky","file":"src/lucky/json_body_parser.cr","line":12,"character":6,"anchor":"JSON.parse(body)","replace":"x = [1, 2, 3].map { |v| v + 1 }","codes":[]}

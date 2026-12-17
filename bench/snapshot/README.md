@@ -8,7 +8,9 @@ python3 bench/snapshot.py --trace-types
 
 The first run fetches four pinned commits into `target/snapshot/git`. For offline use, pass `--repos ..` to read those commits from sibling clones named `crystal`, `kemal`, `ameba` and `lucky`. Neither path reads working tree changes. The corpus uses tracked Crystal sources under `src` without installed shards or external macro generators.
 
-[Positions](positions.jsonl) are zero-based LSP UTF-16 positions with an anchor checked against the source. A `replace` entry edits that anchor in memory before the requests and closes the document afterwards. Each project gets a fresh server, a Linux x86-64 target, the same virtual paths and the complete Crystal 1.22.3 SDK. The [driver](../../examples/snapshot.rs) calls `Server::request` directly.
+[Positions](positions.jsonl) are zero-based LSP UTF-16 positions with an anchor checked against the source. A `replace` entry edits that anchor in memory before the requests and closes the document afterwards. An optional `codes` array pins the ordered diagnostic codes even during `--update`. An empty array checks a valid edit. The expanded baseline has 120 positions, including 13 nonempty diagnostic results and 84 nonempty inlay ranges. The edits cover missing and extra arguments, type mismatches, missing methods, duplicate names, incomplete blocks and overflowing integers.
+
+Each project gets a fresh server, a Linux x86-64 target, the same virtual paths and the complete Crystal 1.22.3 SDK. The [driver](../../examples/snapshot.rs) calls `Server::request` directly.
 
 Each position has five [SHA-256 digests](hashes.jsonl), one per JSON-RPC reply. Only object keys are sorted. Array order, text including whitespace, ranges, nulls and diagnostics all participate. A mismatch fails the run. The full responses and candidate hashes are under `target/snapshot/`. Save that directory's `responses.jsonl` from a clean run before changing the code. For an intentional change, review the exact responses before accepting new hashes.
 
@@ -22,6 +24,6 @@ diff -u target/before.jsonl target/snapshot/responses.jsonl
 python3 bench/snapshot.py --update
 ```
 
-The optional trace feature collects distinct type strings on the request thread. The initial run captured [6,109 spellings](types.jsonl) in the index, intermediate inference and displayed results. The original spellings form the round-trip corpus. Compare new traces in `target/snapshot/types.jsonl` and retain the original cases even after an internal producer stops emitting them. Normal builds omit tracing.
+The optional trace feature collects distinct type strings on the request thread. The original 6,109 spellings and 11 additional spellings from diagnostic probes make up the [type corpus](types.jsonl). Only instrumented producers contribute. Treat other inputs as potentially incomplete or unfamiliar. The original spellings form the round-trip corpus. Compare new traces in `target/snapshot/types.jsonl` and retain the original cases even after an internal producer stops emitting them. Normal builds omit tracing.
 
 Use `python3 scripts/check-layers.py --all` for import locations. The initial 19 disallowed module pairs span 84 references. The script counts explicit crate-root paths, including grouped imports and inline references. Relative paths and aliases can hide dependencies until the crate split.

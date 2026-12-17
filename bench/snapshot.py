@@ -121,6 +121,10 @@ def main():
                     reply = next(replies)
                     if "result" not in reply:
                         raise ValueError(f"{q} {method}: {reply}")
+                    if method == "diagnostic" and "codes" in q:
+                        codes = [d["code"] for d in reply["result"]["items"]]
+                        if codes != q["codes"]:
+                            raise ValueError(f"{q}: expected diagnostic codes {q['codes']}, got {codes}")
                     print(encode([q, method, reply]), file=log)
                     digests[method] = hashlib.sha256(encode(reply).encode()).hexdigest()
                 hashes.append(encode({**q, **digests}))
