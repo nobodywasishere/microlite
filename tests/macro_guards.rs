@@ -110,3 +110,91 @@ class Example
 end"#;
     assert!(generated(source).is_empty());
 }
+
+#[test]
+fn computed_constants_use_their_own_scope_and_emit_syntax_before_testing_truth() {
+    let source = r#"module Config
+  VERSION = "1.2.3"
+  OLD = {{ compare_versions(VERSION, "2.0.0") < 0 }}
+  MODERN = {{ !OLD }}
+  TEXT = {{ "false".id }}
+end
+class Example
+  VERSION = "3.0.0"
+  OLD = false
+  {% if Config::OLD %}
+    def self.generated_old; end
+  {% end %}
+  {% if Config.constant(:MODERN) %}
+    def self.generated_modern; end
+  {% else %}
+    def self.generated_legacy; end
+  {% end %}
+  {% if Config::TEXT %}
+    def self.generated_text; end
+  {% end %}
+end"#;
+    assert_eq!(generated(source), ["generated_legacy", "generated_old"]);
+}
+
+#[test]
+fn unknown_computed_constants_never_choose_a_branch_or_borrow_callers_locals() {
+    let source = r#"module Config
+  ENABLED = {{ expression }}
+end
+macro expose(local)
+  {% if Config::ENABLED %}
+    def self.generated_true; end
+  {% else %}
+    def self.generated_false; end
+  {% end %}
+end
+class Example
+  expose true
+end"#;
+    for expr in [
+        "local",
+        "ENABLED",
+        "read_file(\"missing\")",
+        "env(\"EXAMPLE\")",
+        "missing()",
+    ] {
+        assert_eq!(
+            generated(&source.replace("expression", expr)),
+            Vec::<String>::new(),
+            "{expr}"
+        );
+    }
+    assert_eq!(
+        generated(&source.replace("expression", "true")),
+        ["generated_true"]
+    );
+    assert_eq!(
+        generated(&source.replace("expression", "nil")),
+        ["generated_false"]
+    );
+}
+
+#[test]
+fn optional_resolution_distinguishes_absent_names_from_unknown_values() {
+    let source = r#"OPTION = {{ unknown() }}
+macro expose(path)
+  {% if path.resolve? %}
+    def self.generated_true; end
+  {% else %}
+    def self.generated_false; end
+  {% end %}
+end
+class Example
+  expose OPTION
+end"#;
+    assert!(generated(source).is_empty());
+    assert_eq!(
+        generated(&source.replace("expose OPTION", "expose ABSENT")),
+        ["generated_false"]
+    );
+    assert_eq!(
+        generated(&source.replace("unknown()", "true")),
+        ["generated_true"]
+    );
+}

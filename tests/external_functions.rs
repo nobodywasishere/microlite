@@ -127,3 +127,23 @@ fn layout_expressions_produce_int32_in_calls_and_untyped_return_summaries() {
         );
     }
 }
+
+#[test]
+fn macro_selected_ffi_receivers_follow_computed_constants() {
+    let source = r#"lib A
+  fun thing : Int32
+end
+lib B
+  fun thing : Int32
+end
+module Config
+  USE_A = {{ expression }}
+end
+{{ Config::USE_A ? A : B }}.th¦ing"#;
+    points_to(&source.replace("expression", "true"), 1, 6);
+    points_to(&source.replace("expression", "false"), 4, 6);
+    assert_eq!(
+        query("definition", &source.replace("expression", "unknown()")),
+        json!([])
+    );
+}

@@ -19,7 +19,7 @@ impl Eval<'_> {
                 last
             }
             "identifier" => self.vars.get(word)?.clone(),
-            "constant" | "generic_instance_type" => self.ctx.resolve(word)?,
+            "constant" | "generic_instance_type" => self.resolve(word, false, depth)?,
             "instance_var" => match word {
                 "@top_level" => Type("::".into()),
                 "@type" => Type(
@@ -366,14 +366,11 @@ impl Eval<'_> {
                 && args.is_empty()
                 && matches!(kind.as_str(), "Path" | "Generic" | "Union")
             {
-                return self
-                    .ctx
-                    .resolve(text)
-                    .or_else(|| (name == "resolve?").then_some(Nil));
+                return self.resolve(text, name == "resolve?", depth);
             }
         }
         self.ctx
-            .reflect(&recv, name, &args)
+            .reflect_with(&recv, name, &args, |path| self.resolve(path, false, depth))
             .or_else(|| recv.intrinsic(name, &args))
     }
 

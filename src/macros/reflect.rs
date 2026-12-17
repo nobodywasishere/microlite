@@ -1,7 +1,7 @@
 //! Reflection reads declaration handles, never method bodies. Resolve an
 //! unrestricted return type or an incomplete constant to unknown rather
 //! than evaluating Crystal code to fill in the gaps.
-use super::{Context, MAX_ITEMS, Value};
+use super::{Context, Eval, MAX_ITEMS, Value};
 use crate::{
     analysis::unions,
     document::Document,
@@ -47,13 +47,51 @@ fn syntax(text: &str) -> Option<Document> {
     (text.len() <= 16384).then(|| Document::new(&mut crate::parser(), text.into(), 0))
 }
 
-fn literal(text: &str) -> Option<Value> {
-    let doc = syntax(text)?;
+fn expression(doc: &Document) -> Option<tree_sitter::Node<'_>> {
     let root = doc.tree.root_node();
-    if root.has_error() || root.named_child_count() != 1 {
+    if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
         return None;
     }
-    Value::syntax(&doc, root.named_child(0)?)
+    root.named_child(0)
+}
+
+fn literal(text: &str) -> Option<Value> {
+    let doc = syntax(text)?;
+    let node = expression(&doc)?;
+    if node.kind().starts_with("macro_") {
+        return None;
+    }
+    Value::syntax(&doc, node)
+}
+
+impl Eval<'_> {
+    pub(super) fn resolve(&mut self, path: &str, optional: bool, depth: usize) -> Option<Value> {
+        self.ctx.resolve_with(path, optional, |uri, d| {
+            let text = d.value.as_deref()?;
+            let doc = syntax(text)?;
+            let node = expression(&doc)?;
+            if !node.kind().starts_with("macro_") {
+                return Value::syntax(&doc, node);
+            }
+
+            // A macro constant holds the syntax it emits. Evaluate it where it
+            // was defined, with fresh bindings but the caller's remaining budget.
+            let ctx = Context {
+                owner: &d.owner,
+                uri,
+                before: d.start,
+                ..*self.ctx
+            };
+            let mut inner = Eval::new(&ctx, &doc, node);
+            inner.steps = self.steps;
+            inner.remaining = self.remaining.checked_sub(text.len())?;
+            let result = inner.emit(&doc, node, depth);
+            self.steps = inner.steps;
+            self.remaining = inner.remaining;
+            result?;
+            literal(&inner.output)
+        })
+    }
 }
 
 fn key(value: &Value) -> Option<&str> {
@@ -140,6 +178,13 @@ impl Context<'_> {
     }
 
     fn definitions<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Declaration> {
+        self.located_definitions(path).map(|(_, d)| d)
+    }
+
+    fn located_definitions<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a Declaration)> {
         self.files_for(path).flat_map(move |(_, uri, index)| {
             index
                 .constants
@@ -148,7 +193,7 @@ impl Context<'_> {
                 .flatten()
                 .filter_map(move |&i| {
                     let d = &index.declarations[i];
-                    self.visible(uri, d).then_some(d)
+                    self.visible(uri, d).then_some((uri, d))
                 })
         })
     }
@@ -180,6 +225,15 @@ impl Context<'_> {
     }
 
     pub(super) fn resolve(&self, path: &str) -> Option<Value> {
+        self.resolve_with(path, false, |_, d| literal(d.value.as_deref()?))
+    }
+
+    fn resolve_with(
+        &self,
+        path: &str,
+        optional: bool,
+        read: impl FnOnce(&str, &Declaration) -> Option<Value>,
+    ) -> Option<Value> {
         if path.len() > 4096 {
             return None;
         }
@@ -190,7 +244,9 @@ impl Context<'_> {
         if types.len() > 1 {
             let mut names = Vec::new();
             for ty in types {
-                let member = self.lookup(self.owner, ty)?;
+                let Some(member) = self.lookup(self.owner, ty) else {
+                    return optional.then_some(Value::Nil);
+                };
                 if self
                     .definitions(base(&member))
                     .next()
@@ -202,17 +258,21 @@ impl Context<'_> {
             }
             return Some(Value::Type(unions::join(names.iter().map(String::as_str))?));
         }
-        let mut path = self.lookup(self.owner, path)?;
+        // resolve? yields nil for an absent path. A known constant whose
+        // expansion failed must still stop evaluation.
+        let Some(mut path) = self.lookup(self.owner, path) else {
+            return optional.then_some(Value::Nil);
+        };
         for _ in 0..16 {
             let next = {
-                let Some(d) = self.definitions(base(&path)).next() else {
+                let Some((uri, d)) = self.located_definitions(base(&path)).next() else {
                     if path == "Crystal::VERSION" {
                         return Some(Value::Str(self.target.version().into()));
                     }
                     return Some(Value::Type(path.clone()));
                 };
                 if !d.is_type() {
-                    return literal(d.value.as_deref()?);
+                    return read(uri, d);
                 }
                 if !d.signature.starts_with("alias ") {
                     return Some(Value::Type(path.clone()));
@@ -447,7 +507,13 @@ impl Context<'_> {
         Some(Value::Array(out))
     }
 
-    fn reflect_type(&self, ty: &str, name: &str, args: &[Value]) -> Option<Value> {
+    fn reflect_type(
+        &self,
+        ty: &str,
+        name: &str,
+        args: &[Value],
+        resolve: impl FnOnce(&str) -> Option<Value>,
+    ) -> Option<Value> {
         use Value::*;
         let path = base(ty);
         let class = ty.ends_with(".class");
@@ -517,7 +583,7 @@ impl Context<'_> {
                 if name == "has_constant?" {
                     Bool(exists)
                 } else if exists {
-                    self.resolve(&format!("::{full}"))?
+                    resolve(&format!("::{full}"))?
                 } else {
                     Nil
                 }
@@ -588,6 +654,16 @@ impl Context<'_> {
     }
 
     pub(super) fn reflect(&self, recv: &Value, name: &str, args: &[Value]) -> Option<Value> {
+        self.reflect_with(recv, name, args, |path| self.resolve(path))
+    }
+
+    pub(super) fn reflect_with(
+        &self,
+        recv: &Value,
+        name: &str,
+        args: &[Value],
+        resolve: impl FnOnce(&str) -> Option<Value>,
+    ) -> Option<Value> {
         use Value::*;
         if matches!(name, "doc" | "doc_comment") && args.is_empty() {
             let text = match recv {
@@ -610,7 +686,7 @@ impl Context<'_> {
             });
         }
         let (f, i) = match recv {
-            Type(ty) => return self.reflect_type(ty, name, args),
+            Type(ty) => return self.reflect_type(ty, name, args, resolve),
             Ast(kind, text) if kind == "Annotation" => return annotation(text, name, args),
             Method(f, i) | Arg(f, i, _) | Field(f, i) => (*f, *i),
             _ => return None,
