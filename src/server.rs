@@ -376,10 +376,10 @@ impl Server {
                     if start > end {
                         return Err(invalid);
                     }
-                    return Ok(
-                        Analysis::new(uri, doc, self.reachable(uri), self.target(uri))
-                            .inlay_hints(start, end),
-                    );
+                    let mut analysis =
+                        Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+                    analysis.macro_api = Some(&self.macro_api);
+                    return Ok(analysis.inlay_hints(start, end));
                 }
                 let byte = doc.offset(&params["position"]).ok_or(invalid)?;
                 if !doc.in_code(byte) || view.is_some_and(|v| v.hidden(byte)) {

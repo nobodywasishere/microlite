@@ -16,12 +16,12 @@ impl<'a> Analysis<'a> {
         methods
     }
 
-    pub(super) fn macro_members(&self, obj: Node<'a>) -> Vec<(&str, &Declaration)> {
+    pub(crate) fn macro_members(&self, obj: Node<'a>) -> Vec<(&str, &Declaration)> {
         self.macro_type(obj, 0)
             .map_or_else(Vec::new, |ty| self.api_members(&ty))
     }
 
-    pub(super) fn macro_targets(&self, id: Node<'a>) -> Option<Vec<(&str, &Declaration)>> {
+    pub(crate) fn macro_targets(&self, id: Node<'a>) -> Option<Vec<(&str, &Declaration)>> {
         if !matches!(id.kind(), "identifier" | "operator")
             || named_key(id)
             || in_text(id)
@@ -52,7 +52,7 @@ impl<'a> Analysis<'a> {
         self.macro_type(node, 0)
     }
 
-    fn macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
+    pub(crate) fn macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
         if depth >= 12 {
             return None;
         }
