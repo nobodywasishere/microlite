@@ -23,13 +23,9 @@ jobs:
       - uses: tree-sitter/setup-action/cli@v1
         with:
           tree-sitter-ref: v0.27.2
-      - name: Enforce all Rust module boundaries
-        run: |
-          python3 -B -m doctest scripts/check-layers.py
-          python3 scripts/check-layers.py --strict
       - name: Run native tests
         run: |
-          cargo test --locked
+          cargo test --locked --workspace
           cargo test --locked --features trace-types --lib --test inferred_hover
       - name: Check editor responses against the pinned projects
         run: python3 bench/snapshot.py --trace-types
@@ -46,4 +42,4 @@ jobs:
       - name: Load the built module in the extension worker and query unsaved files
         run: node --test --test-name-pattern='^the packaged worker answers' extension/test/worker.mjs
       - name: Check release test linking with LTO
-        run: cargo test --locked --release --no-run
+        run: cargo test --locked --workspace --release

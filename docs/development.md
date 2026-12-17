@@ -38,6 +38,14 @@ The smoke test runs the worker suite against the actual archive in an isolated d
 
 Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `extension/microlite-*.vsix`.
 
+## Rust workspace
+
+Both hosts use the same [server](../crates/server). It owns the workspace and converts JSON requests and responses. [Editor features](../crates/ide) work with typed results from [semantic queries](../crates/semantics). Queries borrow a [snapshot](../crates/world) of the selected program. The [macro evaluator](../crates/macros) can inspect [indexed declarations](../crates/index). Syntax, types, target settings and literal macro values sit below the index.
+
+Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test --locked -p microlite-types` to test one crate. The workspace root includes every member in a default test run. The native binary and integration tests use the root library's re-exports. Only [the WASM host](../crates/wasm) builds a `cdylib`.
+
+For a release, change `workspace.package.version` in `Cargo.toml`, update the extension manifest and regenerate the lockfile with `cargo metadata --offline --format-version 1 > /dev/null`. Native LSP, MCP and the packaged worker check the version during initialization.
+
 ## Feature specs
 
 | Check | What fails the test |
@@ -53,7 +61,7 @@ Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `ex
 | [Enum predicates](../tests/enum_predicates.rs), [numbers](../tests/numbers.rs) and [conversions](../tests/conversions.rs) | Incorrect predicate spellings or locations, inherited overload selection, missing numeric types after arithmetic, or invented conversion targets. |
 | [Blocks](../tests/blocks.rs), [macros](../tests/macros.rs), [unconditional declarations](../tests/macro_begin.rs) and [literal loops](../tests/macro_loops.rs) | Wrong block parameter type, leaked locals, cycles in macro forwarding, generated type names and incorrect source positions. |
 | [Method contracts](../tests/contracts.rs), [generic bindings](../tests/forall_contracts.rs) and [flow constraints](../tests/flow_constraints.rs) | Caller-dependent declarations, stale types after edits, leaking free variables and lost guard information. |
-| [Union dispatch](../tests/sat_dispatch.rs) and [solver checks](../src/parameters/coverage.rs) | Impossible winners, missing combinations, lost fallback bindings and disagreement with exhaustive selection on small inputs. |
+| [Union dispatch](../tests/sat_dispatch.rs) and [solver checks](../crates/semantics/src/parameters/coverage.rs) | Impossible winners, missing combinations, lost fallback bindings and disagreement with exhaustive selection on small inputs. |
 | [Union returns](../tests/union_returns.rs), [guards](../tests/union_guards.rs) and [collections](../tests/union_collections.rs) | Lost alternatives, accidental widening after a guard, or discarded generic arguments and unknowns. |
 | [Conditions](../tests/conditions.rs), [collections](../tests/collections.rs) and [returns](../tests/returns.rs) | Short-circuit visibility, nullable locals, hash defaults, indexed reads, inherited return types and ambiguous branches. |
 | [Project configuration](../tests/project.rs) and [entrypoints](../tests/entrypoints.rs) | Wrong version or flag guard, stale results after switching targets or treating dynamic macro bodies as literal imports. |

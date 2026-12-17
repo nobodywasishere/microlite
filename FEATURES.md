@@ -82,13 +82,13 @@ Microlite more often jumped straight to the traced method. Crystalline more ofte
 
 ## How the new features work
 
-- [Workspace search](src/server/symbols.rs) ranks exact, prefix, substring and subsequence matches. Unsaved files replace disk results. It returns up to 256 declarations and excludes generated members and the bundled SDK.
-- [Occurrence highlights](src/analysis/references.rs) use the same binding identity as references and inspect only the current buffer. Unresolved names have no highlights.
-- [Folding and selection](src/syntax/ranges.rs) use the open syntax tree even while indexing. Selection expands from the smallest useful node to its parents, with a line fallback in markup.
+- [Workspace search](crates/server/src/server/symbols.rs) ranks exact, prefix, substring and subsequence matches. Unsaved files replace disk results. It returns up to 256 declarations and excludes generated members and the bundled SDK.
+- [Occurrence highlights](crates/ide/src/navigation.rs) use the same binding identity as references and inspect only the current buffer. Unresolved names have no highlights.
+- [Folding and selection](crates/syntax/src/ranges.rs) use the open syntax tree even while indexing. Selection expands from the smallest useful node to its parents, with a line fallback in markup.
 - [Go to Type Definition](tests/type_definition.rs) follows inferred and declared types, including known members of partial unions. Ordinary definition still goes to the binding or method.
 - [Go to Implementation](tests/implementation.rs) finds concrete descendants, types that include a module, overrides and applicable method bodies. For an [untyped receiver](tests/structural_implementation.rs), it checks operations on the same value, typed destinations and guards at the cursor. Several types can lead to one inherited body.
-- [Import links](src/requires.rs) share the project resolver with completion and definition. A link needs a single destination. F12 offers all matches for wildcard imports.
-- [Automatic block closing](src/syntax/auto_end.rs) tries a temporary closing token against the current syntax tree. VS Code applies the edit only if the document and caret still match. Other editors can send `microlite/autoEnd` after Enter with `textDocument`, `position` and `options` containing `tabSize` and `insertSpaces`. The response is a single text edit or `null`.
+- [Import links](crates/index/src/requires.rs) share the project resolver with completion and definition. A link needs a single destination. F12 offers all matches for wildcard imports.
+- [Automatic block closing](crates/syntax/src/auto_end.rs) tries a temporary closing token against the current syntax tree. VS Code applies the edit only if the document and caret still match. Other editors can send `microlite/autoEnd` after Enter with `textDocument`, `position` and `options` containing `tabSize` and `insertSpaces`. The response is a single text edit or `null`.
 
 ## What to add next
 

@@ -9,7 +9,7 @@
 
 ## Live ECR in the caller’s scope
 
-The [native suite](tests/ecr.rs) and [WASM worker](extension/test/worker.mjs) cover unsaved ECR edits, including UTF-16 line shifts with a fixed generated file. The [tracer](src/analysis/templates/trace.rs) follows bounded macro expansions to ECR calls or indexed source markers. It keeps caller scope separate from template text. A marker grants no permission to read a file.
+The [native suite](tests/ecr.rs) and [WASM worker](extension/test/worker.mjs) cover unsaved ECR edits, including UTF-16 line shifts with a fixed generated file. The [tracer](crates/semantics/src/analysis/templates/trace.rs) follows bounded macro expansions to ECR calls or indexed source markers. It keeps caller scope separate from template text. A marker grants no permission to read a file.
 
 [Layout regressions](tests/layout_yields.rs) cover active callers across files, inheritance, overloads, unsaved changes and entrypoint switches.
 

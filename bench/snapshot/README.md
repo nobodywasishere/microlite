@@ -26,4 +26,4 @@ python3 bench/snapshot.py --update
 
 The optional trace feature collects distinct type strings on the request thread. The original 6,109 spellings and 11 additional spellings from diagnostic probes make up the [type corpus](types.jsonl). Only instrumented producers contribute. Treat other inputs as potentially incomplete or unfamiliar. The original spellings form the round-trip corpus. Compare new traces in `target/snapshot/types.jsonl` and retain the original cases even after an internal producer stops emitting them. Normal builds omit tracing.
 
-Use `python3 scripts/check-layers.py --all` for import locations. The initial 19 disallowed module pairs span 84 references. The script counts explicit crate-root paths, including grouped imports and inline references. Relative paths and aliases can hide dependencies until the crate split.
+The [Cargo workspace](../../docs/development.md#rust-workspace) now enforces dependency boundaries. Run `cargo tree --workspace --depth 1` to inspect the layers.
