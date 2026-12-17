@@ -18,6 +18,15 @@ impl<'a> Analysis<'a> {
         else {
             return false;
         };
+        if args.is_error() {
+            // An unclosed is_a?(Type can leave the method and its argument
+            // as adjacent children of ERROR, without an argument_list.
+            return node
+                .prev_sibling()
+                .filter(|n| n.kind() == "(")
+                .and_then(|open| open.prev_named_sibling())
+                .is_some_and(|name| self.doc.source(name) == "is_a?");
+        }
         args.kind() == "argument_list"
             && args
                 .parent()
@@ -109,22 +118,56 @@ impl<'a> Analysis<'a> {
             return self.macro_type(recv, depth + 1);
         }
         if call.kind() == "implicit_object_call" {
-            return self.shorthand_type(call, depth + 1);
+            return self.shorthand_type(call, call.start_byte(), depth + 1);
         }
         Some("Crystal::Macros".into())
     }
 
     // The first call in &.name.id receives a yielded node. With a bare
     // &. the parser only has the outer argument list and an error node.
-    pub(super) fn shorthand_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
-        let args = ancestors(node).find(|n| n.kind() == "argument_list")?;
-        self.macro_block_input(args.parent()?, 0, depth)
+    pub(super) fn shorthand_type(&self, node: Node<'a>, byte: usize, depth: u8) -> Option<String> {
+        let call = ancestors(node).find_map(|n| match n.kind() {
+            "argument_list" => n.parent(),
+            "ERROR"
+                if n.children(&mut n.walk())
+                    .any(|c| c.kind() == "(" && c.start_byte() < byte) =>
+            {
+                Some(n)
+            }
+            _ => None,
+        })?;
+        self.macro_block_input(call, byte, 0, depth)
     }
 
-    fn macro_block_input(&self, call: Node<'a>, pos: usize, depth: u8) -> Option<String> {
-        let owner = self.macro_owner(call, depth)?;
+    fn macro_block_input(
+        &self,
+        call: Node<'a>,
+        byte: usize,
+        pos: usize,
+        depth: u8,
+    ) -> Option<String> {
+        let (owner, method) = if call.is_error() {
+            // Missing delimiters flatten recv.method { |param| and
+            // recv.method(&. into siblings without field names.
+            let open = call
+                .children(&mut call.walk())
+                .take_while(|n| n.start_byte() < byte)
+                .filter(|n| matches!(n.kind(), "(" | "{" | "do"))
+                .last()?;
+            let method = open.prev_named_sibling()?;
+            let dot = method.prev_sibling().filter(|n| n.kind() == ".")?;
+            (
+                self.macro_type(dot.prev_named_sibling()?, depth + 1)?,
+                method,
+            )
+        } else {
+            (
+                self.macro_owner(call, depth)?,
+                call.child_by_field_name("method")?,
+            )
+        };
         let container = collection(&owner)?;
-        let method = self.doc.source(call.child_by_field_name("method")?);
+        let method = self.doc.source(method);
         if !self
             .api_members(container)
             .iter()
@@ -184,13 +227,25 @@ impl<'a> Analysis<'a> {
                     match def.kind() {
                         "param" | "block_body_param" => {
                             let params = def.parent()?;
-                            if let Some(block) = params.parent().filter(|n| n.kind() == "block") {
+                            let call = match params.parent()? {
+                                block if block.kind() == "block" => block.parent(),
+                                error
+                                    if error.is_error()
+                                        && params
+                                            .prev_sibling()
+                                            .is_some_and(|n| n.kind() == "|") =>
+                                {
+                                    Some(error)
+                                }
+                                _ => None,
+                            };
+                            if let Some(call) = call {
                                 let pos = params
                                     .named_children(&mut params.walk())
                                     .filter(|n| !n.is_extra())
                                     .position(|n| n == def)?;
                                 if let Some(ty) =
-                                    self.macro_block_input(block.parent()?, pos, depth)
+                                    self.macro_block_input(call, params.start_byte(), pos, depth)
                                 {
                                     return Some(ty);
                                 }

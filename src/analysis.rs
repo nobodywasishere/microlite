@@ -313,6 +313,25 @@ impl<'a> Analysis<'a> {
             {
                 visible.push(error);
             }
+            if outer.is_error() && self.doc.macro_context(node) {
+                // An unfinished block and the enclosing macro can share
+                // one ERROR. The innermost parameter list shadows earlier ones.
+                let start = visible.len();
+                for list in outer
+                    .named_children(&mut outer.walk())
+                    .filter(|n| n.kind() == "param_list" && n.end_byte() <= byte)
+                {
+                    visible.extend(
+                        list.named_children(&mut list.walk())
+                            .filter_map(|p| p.child_by_field_name("name")),
+                    );
+                }
+                visible[start..].reverse();
+                if outer.child(0).is_some_and(|n| n.kind() == "macro") {
+                    break;
+                }
+                continue;
+            }
             let params = if outer.is_error() {
                 let mut cursor = outer.walk();
                 outer
@@ -1273,7 +1292,7 @@ impl<'a> Analysis<'a> {
                 && self.doc.macro_context(node)
                 && !in_text(node)
             {
-                if let Some(ty) = self.shorthand_type(node, 0) {
+                if let Some(ty) = self.shorthand_type(node, end, 0) {
                     for (_, d) in self.api_members(&ty) {
                         add(&d.name, 2, &d.signature, d.documentation.as_deref());
                     }

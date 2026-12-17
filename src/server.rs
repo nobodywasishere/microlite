@@ -103,7 +103,7 @@ impl Server {
                         "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
                         "semanticTokensProvider":{"legend":syntax::legend(),"full":true},
-                        "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/"]}},
+                        "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
                     "serverInfo":{"name":"Uvite","version":env!("CARGO_PKG_VERSION")}
                 }));
             }

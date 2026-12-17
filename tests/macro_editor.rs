@@ -401,3 +401,24 @@ fn macro_collections_preserve_syntax_kinds_and_common_methods() {
     );
     assert_eq!(where_.as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn unclosed_macro_blocks_retain_the_inner_and_outer_bindings() {
+    let mut s = server();
+    for (expr, label) in [
+        ("{{ @type.methods.map { |m| m.¦", "args"),
+        ("{{ @type.methods.map { |m| m.¦ }}", "args"),
+        ("{{ @type.methods.map { |m| foo.¦", "id"),
+        ("{{ @type.methods.map(&.¦", "args"),
+        ("{{ @type.methods.map(&.¦ }}", "args"),
+        ("{{ foo.is_a?(Str¦ }}", "StringLiteral"),
+        ("{{ @¦ }}", "@type"),
+    ] {
+        let items = body(&mut s, expr, "completion");
+        assert!(
+            labels(&items).contains(&label),
+            "{expr}: {:?}",
+            labels(&items)
+        );
+    }
+}

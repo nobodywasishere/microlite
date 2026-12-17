@@ -56,7 +56,7 @@ async function activate(t, {
   };
   const register = key => (selector, provider, ...triggers) => {
     assert.deepEqual(selector, ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }]);
-    if (key === "completion") assert.deepEqual(triggers, [".", ":", '"', "/"]);
+    if (key === "completion") assert.deepEqual(triggers, [".", ":", '"', "/", "@"]);
     if (key === "signature") assert.deepEqual(triggers, [{
       triggerCharacters: ["(", ",", ":"], retriggerCharacters: [")"]
     }]);

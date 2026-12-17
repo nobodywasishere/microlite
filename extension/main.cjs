@@ -730,7 +730,7 @@ exports.activate = async context => {
           return result;
         });
       }
-    }, ".", ":", '"', "/"),
+    }, ".", ":", '"', "/", "@"),
     languages.registerSignatureHelpProvider(selector, {
       async provideSignatureHelp(doc, pos, token) {
         const help = await request("signatureHelp", doc, token, { position: point(pos) });
