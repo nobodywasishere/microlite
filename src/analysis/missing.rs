@@ -15,9 +15,6 @@ pub(super) struct Missing<'a, 'b> {
 }
 
 fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(String, Bindings<'a>)> {
-    if call.args.len() > macros::MAX_ITEMS {
-        return None;
-    }
     let mut bindings = vec![];
     let mut args = vec![];
     let mut named = 0;
@@ -45,9 +42,6 @@ fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(String, Bindings<'a>)>
                 .child_by_field_name("params")
                 .map_or(0, |p| p.named_child_count())
         };
-        if count > macros::MAX_ITEMS {
-            return None;
-        }
         if count == 0 {
             source.push_str(" { yield }");
         } else {

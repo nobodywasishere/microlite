@@ -1,11 +1,11 @@
 //! Pure implementation of the SDK's ecr/process generator. All inputs come
 //! from the current macro invocation, including the name of the IO local.
 use super::tags;
-use crate::macros::MAX_SOURCE;
+use crate::macros::WORK_BYTES;
 use std::fmt::Write;
 
 pub(crate) fn process_string(text: &str, filename: &str, buffer: &str) -> Option<String> {
-    if text.len() > MAX_SOURCE || filename.len() > MAX_SOURCE || buffer.len() > MAX_SOURCE {
+    if text.len() > WORK_BYTES || filename.len() > WORK_BYTES || buffer.len() > WORK_BYTES {
         return None;
     }
     // Crystal's ECR lexer treats NUL as EOF.
@@ -57,7 +57,7 @@ pub(crate) fn process_string(text: &str, filename: &str, buffer: &str) -> Option
                 writeln!(out, "#<loc:{name},{line},{column}>{space}{body}#<loc:pop>").ok()?;
             }
         }
-        if out.len() > MAX_SOURCE {
+        if out.len() > WORK_BYTES {
             return None;
         }
         trim = tag.trim_after;
@@ -70,7 +70,7 @@ pub(crate) fn process_string(text: &str, filename: &str, buffer: &str) -> Option
     if out.is_empty() {
         out.push('\n');
     }
-    (out.len() <= MAX_SOURCE).then_some(out)
+    (out.len() <= WORK_BYTES).then_some(out)
 }
 
 fn literal(out: &mut String, mut value: &str, buffer: &str, trim_line: bool, trim_indent: bool) {
@@ -225,7 +225,12 @@ mod tests {
         for tail in ["<%", "<%=x", "<%# note", "<%%=", "<%-= x -%", "<% a\0 %>"] {
             assert!(process_string(&format!("before {tail}"), "file", "io").is_none());
         }
-        assert!(process_string(&"x".repeat(MAX_SOURCE), "file", "io").is_none());
-        assert!(process_string(&"<%=1%>".repeat(2000), "file", "io").is_none());
+        assert!(process_string(&"x".repeat(WORK_BYTES), "file", "io").is_none());
+        assert!(
+            process_string(&"<%=1%>".repeat(2000), "file", "io")
+                .unwrap()
+                .len()
+                > 65536
+        );
     }
 }

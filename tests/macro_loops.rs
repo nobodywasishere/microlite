@@ -145,11 +145,17 @@ fn unsupported_inputs_or_templates_never_invent_members_or_imports() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn literal_tables_are_not_truncated_by_row_count() {
     let huge = format!(
         "{{% for x in %w({}) %}}def {{{{x.id}}}}; end{{% end %}}",
-        "name ".repeat(1024)
+        (0..1024).map(|i| format!("name{i} ")).collect::<String>()
     );
-    assert!(index(&huge).declarations.is_empty());
+    let idx = index(&huge);
+    assert_eq!(idx.declarations.len(), 1024);
+    assert_eq!(idx.declarations.last().unwrap().name, "name1023");
 }
 
 #[test]

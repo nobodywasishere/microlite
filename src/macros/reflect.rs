@@ -89,10 +89,8 @@ impl Eval<'_> {
                 ..*self.ctx
             };
             let mut inner = Eval::new(&ctx, &doc, node);
-            inner.steps = self.steps;
             inner.remaining = self.remaining.checked_sub(text.len())?;
             let result = inner.emit(&doc, node, depth);
-            self.steps = inner.steps;
             self.remaining = inner.remaining;
             result?;
             literal(&inner.output)

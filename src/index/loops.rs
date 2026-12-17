@@ -9,9 +9,6 @@ impl Index {
         let body = node.child_by_field_name("body")?;
         if node.has_error()
             || !matches!(table.kind(), "array" | "tuple" | "hash" | "named_tuple")
-            || table.named_child_count() > 128
-            || table.byte_range().len() > 4096
-            || body.byte_range().len() > 16 * 1024
             || doc.code_end(body.start_byte())? < body.end_byte()
         {
             return None;
@@ -21,7 +18,7 @@ impl Index {
             .map(|n| doc.source(n))
             .collect();
         let mut parser = crate::parser();
-        let mut budget = 256 * 1024usize;
+        let mut budget = crate::macros::WORK_BYTES;
         let mut fragments = Vec::new();
         // Reject the whole loop if any input, splice or expansion is invalid.
         for (i, item) in table
@@ -117,10 +114,7 @@ impl Literal {
     fn resolve(expr: &str, bindings: &BTreeMap<&str, Self>) -> Option<Self> {
         let mut path = expr.split('.');
         let mut value = bindings.get(path.next()?)?.clone();
-        for (depth, op) in path.enumerate() {
-            if depth >= 4 {
-                return None;
-            }
+        for op in path {
             match op {
                 "id" => value.kind = "id",
                 _ if matches!(value.kind, "integer" | "constant") => return None,
@@ -165,7 +159,7 @@ fn expand<'a>(
         let (bind, expr) = match part.kind() {
             "macro_content" => continue,
             "macro_expression" if part.named_child_count() == 1 => (None, part.named_child(0)?),
-            "macro_statement" if bindings.len() < 16 => {
+            "macro_statement" => {
                 let statements = part.named_child(0)?;
                 let assign = statements.named_child(0)?;
                 if statements.named_child_count() != 1 || assign.kind() != "assign" {

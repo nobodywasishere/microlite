@@ -32,7 +32,7 @@ impl MacroScope {
         scope.generated_type = Self::type_header(doc, body);
         scope.template = body
             .parent()
-            .filter(|def| !def.has_error() && def.byte_range().len() <= 65536)
+            .filter(|def| !def.has_error())
             .map(|def| doc.source(def).into());
         scope
     }
@@ -242,7 +242,7 @@ impl MacroScope {
 // byte positions prevents treating a generated method name as an argument.
 pub(super) fn expression(doc: &Document, body: Node) -> Option<Summary> {
     let def = body.parent()?;
-    if def.has_error() || body.byte_range().len() > 4096 {
+    if def.has_error() {
         return None;
     }
     let mut text = String::new();
@@ -252,7 +252,7 @@ pub(super) fn expression(doc: &Document, body: Node) -> Option<Summary> {
         if part.kind() == "macro_content" {
             continue;
         }
-        if part.kind() != "macro_expression" || part.named_child_count() != 1 || slots.len() >= 16 {
+        if part.kind() != "macro_expression" || part.named_child_count() != 1 {
             return None;
         }
         let expr = part.named_child(0)?;

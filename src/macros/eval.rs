@@ -1,6 +1,6 @@
 //! Evaluate Crystal macro syntax. An unsupported operation propagates None
 //! to the expansion boundary. In particular it cannot select an else arm.
-use super::{Document, Eval, MAX_ITEMS, MAX_SOURCE, Node, Value, rows};
+use super::{Document, Eval, Node, Value, rows};
 use Value::*;
 
 fn read_argument<'a>(doc: &Document, call: Node<'a>, name: &str) -> Option<Node<'a>> {
@@ -172,9 +172,6 @@ impl Eval<'_> {
                             if let Some((_, old)) = entries.iter_mut().find(|(k, _)| *k == key) {
                                 *old = value.clone();
                             } else {
-                                if entries.len() >= MAX_ITEMS {
-                                    return None;
-                                }
                                 entries.push((key, value.clone()));
                             }
                         }
@@ -298,7 +295,7 @@ impl Eval<'_> {
                         }
                         _ => return None,
                     }
-                    if s.len() > MAX_SOURCE {
+                    if s.len() > self.remaining {
                         return None;
                     }
                 }
@@ -408,9 +405,6 @@ impl Eval<'_> {
                 .named_children(&mut list.walk())
                 .filter(|n| !n.is_extra())
             {
-                if args.len() >= MAX_ITEMS {
-                    return None;
-                }
                 match arg.kind() {
                     "block_argument" if block.is_none() => block = Some(arg.named_child(0)?),
                     "named_expr"
@@ -588,11 +582,11 @@ impl Eval<'_> {
                 if !pairs => {}
             _ => return None,
         }
-        let rows = rows(items, &mut self.remaining)?;
+        let rows = rows(items)?;
         let mut result = Vec::new();
         let mut entries = Vec::new();
         let mut keyed = Vec::new();
-        for (i, mut row) in rows.into_iter().enumerate() {
+        for (i, mut row) in rows.enumerate() {
             if name == "reduce" {
                 let Some(previous) = memo.take() else {
                     memo = row.pop();
@@ -672,7 +666,7 @@ impl Eval<'_> {
                 if n.kind() == "macro_expression" {
                     let key = self.caller.source(n.named_child(0)?);
                     let value = values.get(key)?;
-                    if text.len() + value.len() > MAX_SOURCE {
+                    if text.len() + value.len() > self.remaining {
                         return None;
                     }
                     text.replace_range(

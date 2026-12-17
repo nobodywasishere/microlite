@@ -2,7 +2,7 @@
 //! files receiving new declarations need a second index. A fragment never
 //! replaces source text or changes imports. Only verbatim guard arms
 //! preserve their own declaration positions.
-use super::{Context, Document, Index, MAX_SOURCE, Node, Value};
+use super::{Context, Document, Index, Node, Value, WORK_BYTES};
 use crate::document::Span;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,15 +24,10 @@ impl Site {
             && self.hook == other.hook
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.code.len()
-    }
-
     pub(crate) fn collect(
         doc: &Document,
         node: Node,
         owner: &str,
-        bytes: usize,
         incomplete: &mut std::collections::BTreeSet<String>,
     ) -> Option<Self> {
         let mut hook = None;
@@ -88,10 +83,8 @@ impl Site {
             _ => return None,
         };
         let checked = if hook.is_some() { anchor } else { node };
-        if bytes >= 256 * 1024
-            || checked.has_error()
+        if checked.has_error()
             || checked.is_missing()
-            || checked.byte_range().len() > MAX_SOURCE
             || doc.code_end(checked.start_byte())? < checked.end_byte()
             || node
                 .next_named_sibling()
@@ -133,7 +126,7 @@ impl Site {
         ctx: &Context,
         parser: &mut tree_sitter::Parser,
         macros: &Macros,
-        depth: u8,
+        depth: usize,
         incomplete: &mut bool,
         open_owners: &mut HashSet<String>,
     ) -> Option<(String, Option<Span>)> {
@@ -179,7 +172,7 @@ impl Site {
                 // the superclass chain. Includes have their own hooks.
                 let mut scopes = vec![ctx.type_name(target)?];
                 while let Some(next) = ctx.superclass(scopes.last()?) {
-                    if scopes.len() == 64 || scopes.contains(&next) {
+                    if scopes.contains(&next) {
                         return None;
                     }
                     scopes.push(next);
@@ -239,7 +232,7 @@ impl Site {
                     if self.hook.is_none() || self.finished() {
                         return Some((text, None));
                     }
-                    if hooks.len() + text.len() >= MAX_SOURCE {
+                    if hooks.len() + text.len() >= WORK_BYTES {
                         *incomplete = true;
                         return None;
                     }
@@ -329,7 +322,7 @@ enum Job {
 struct Work {
     file: usize,
     job: Job,
-    depth: u8,
+    trail: Trail,
     in_hook: bool,
 }
 
@@ -338,50 +331,42 @@ impl Work {
         Self {
             file,
             job: Job::Site(site.clone()),
-            depth: 0,
+            trail: Trail::default(),
             in_hook: false,
         }
     }
 }
 
-// Split a fixed reserve between active files before sharing spare work.
-// An early dependency can't spend a later file's share. Count even empty
-// expansions and ineligible hook pairs, which cost time but no output bytes.
-const FUEL: usize = 4096;
-const RESERVED: usize = 2 * FUEL;
-
-#[derive(Clone)]
-struct Budget {
-    used: Vec<usize>,
-    share: Vec<usize>,
-    spare: usize,
-    exhausted: bool,
+// Physical invocations are independent. Only generated descendants of the
+// same invocation share work. Catch direct and mutual recursion before
+// re-indexing the same code, even if it produces no declarations.
+#[derive(Clone, Default)]
+struct Trail {
+    ancestors: Vec<u64>,
+    remaining: Option<std::rc::Rc<std::cell::Cell<usize>>>,
 }
 
-impl Budget {
-    fn new(files: usize, active: impl ExactSizeIterator<Item = usize>) -> Self {
-        let mut share = vec![0; files];
-        let count = active.len();
-        for (rank, file) in active.enumerate() {
-            share[file] = RESERVED / count + usize::from(rank < RESERVED % count);
-        }
-        Self {
-            used: vec![0; files],
-            share,
-            spare: FUEL,
-            exhausted: false,
-        }
-    }
-
-    fn take(&mut self, file: usize) -> bool {
-        if self.used[file] == FUEL || (self.used[file] >= self.share[file] && self.spare == 0) {
-            self.exhausted = true;
+impl Trail {
+    fn enter(&mut self, site: &Site) -> bool {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (&site.owner, &site.hook, &site.code).hash(&mut hash);
+        let id = hash.finish();
+        if self.ancestors.contains(&id) {
             return false;
         }
-        if self.used[file] >= self.share[file] {
-            self.spare -= 1;
-        }
-        self.used[file] += 1;
+        self.ancestors.push(id);
+        true
+    }
+
+    fn charge(&mut self, bytes: usize) -> bool {
+        let remaining = self
+            .remaining
+            .get_or_insert_with(|| std::rc::Rc::new(std::cell::Cell::new(WORK_BYTES)));
+        let Some(next) = remaining.get().checked_sub(bytes) else {
+            return false;
+        };
+        remaining.set(next);
         true
     }
 }
@@ -394,8 +379,7 @@ fn schedule(
     file: usize,
     index: &Index,
     from: usize,
-    depth: u8,
-    budget: &mut Budget,
+    incomplete: &mut bool,
 ) {
     if hooks.is_empty() {
         return;
@@ -416,11 +400,6 @@ fn schedule(
             continue;
         };
         for (hook, candidate) in candidates.iter().enumerate() {
-            // Charge pairs even when a later hook is ineligible. A file can
-            // contain many methods before many hook definitions.
-            if !budget.take(file) {
-                break 'methods;
-            }
             if method < from && (candidate.file != file || candidate.index < from) {
                 continue;
             }
@@ -429,16 +408,20 @@ fn schedule(
             {
                 continue;
             }
+            if (queue.len() - first) * size_of::<Work>() >= WORK_BYTES {
+                *incomplete = true;
+                break 'methods;
+            }
             queue.push(Work {
                 file,
                 job: Job::Added { method, hook },
-                depth,
+                trail: Trail::default(),
                 in_hook: true,
             });
         }
     }
     queue[first..].reverse();
-    if first < queue.len() && (depth == 0 || installed) {
+    if first < queue.len() && (from == 0 || installed) {
         // Keep the LIFO stack in source order alongside ordinary macro calls.
         queue.sort_by_key(|work| {
             std::cmp::Reverse(match &work.job {
@@ -459,7 +442,7 @@ fn anchors(
 ) -> Option<BTreeMap<usize, (usize, Span, Span)>> {
     let mut anchors = BTreeMap::new();
     let mut order = Vec::new();
-    // Match collect's skip before charging fuel. A runtime call cannot
+    // Match the filter in collect. A runtime call cannot
     // affect expansion if its name was never installed, even by a macro.
     let active = |site: &&Site| site.name.as_ref().is_none_or(|name| names.contains(name));
     let mut newer = next.sites.iter().filter(active);
@@ -748,10 +731,6 @@ impl Live {
             }
         }
         let mut parser = crate::parser();
-        let mut fuel = Budget::new(files.len(), sources.iter().map(|s| s.0));
-        let mut hook_pairs = fuel.clone();
-        let mut bytes = 4 * 1024 * 1024;
-
         loop {
             // Schedule a file only after its dependencies had a chance to
             // install hooks. Keep finished hooks in their own final pass.
@@ -763,12 +742,12 @@ impl Live {
                 for site in index.sites.iter().rev().filter(|s| !s.finished()) {
                     pending.push(Work::source(i, site));
                 }
-                schedule(&mut pending, &hooks, i, index, 0, 0, &mut hook_pairs);
+                schedule(&mut pending, &hooks, i, index, 0, &mut live.incomplete);
             }
             let Some(Work {
                 file: i,
                 job,
-                depth,
+                mut trail,
                 in_hook,
             }) = pending.pop().or_else(|| finished.pop())
             else {
@@ -782,7 +761,11 @@ impl Live {
             {
                 continue;
             }
-            if !fuel.take(i) {
+            let depth = trail.ancestors.len();
+            if let Job::Site(site) = &job
+                && !trail.enter(site)
+            {
+                live.incomplete = true;
                 continue;
             }
             let (uri, original) = files[i];
@@ -857,11 +840,10 @@ impl Live {
             if source.trim().is_empty() {
                 continue;
             }
-            if source.len() > bytes {
+            if !trail.charge(source.len()) {
                 live.incomplete = true;
                 continue;
             }
-            bytes -= source.len();
             // Hygienic temporary names include the invocation byte offset.
             if source.contains("__microlite_macro_") {
                 live.position_sensitive.insert(uri.into());
@@ -910,7 +892,9 @@ impl Live {
                     d.extends = modules.into();
                 }
             }
-            if depth < 8 {
+            let cost = size_of::<Work>() + trail.ancestors.len() * size_of::<u64>();
+            if fragment.sites.is_empty() || trail.charge(cost.saturating_mul(fragment.sites.len()))
+            {
                 for mut nested in std::mem::take(&mut fragment.sites).into_iter().rev() {
                     nested.start = start;
                     nested.anchor = anchor;
@@ -922,7 +906,7 @@ impl Live {
                     queue.push(Work {
                         file: i,
                         job: Job::Site(nested),
-                        depth: depth + 1,
+                        trail: trail.clone(),
                         in_hook,
                     });
                 }
@@ -939,16 +923,8 @@ impl Live {
             }) {
                 install(&mut hooks, register(&mut macros, i, index, from));
                 owners.register(i, index, from);
-                if !in_hook && depth < 8 {
-                    schedule(
-                        &mut pending,
-                        &hooks,
-                        i,
-                        index,
-                        from,
-                        depth + 1,
-                        &mut hook_pairs,
-                    );
+                if !in_hook {
+                    schedule(&mut pending, &hooks, i, index, from, &mut live.incomplete);
                 }
             }
         }
@@ -957,7 +933,6 @@ impl Live {
                 live.indexes.insert((*uri).into(), index);
             }
         }
-        live.incomplete |= fuel.exhausted || hook_pairs.exhausted;
         live.macro_names = macros.into_keys().collect();
         live
     }
@@ -1094,35 +1069,30 @@ extra"#;
     }
 
     #[test]
-    fn oversized_and_recursive_expansions_cannot_establish_absence() {
-        let long = format!(
-            "macro emit; {{{{read_file(\"file\").id}}}}; end\nemit(\"{}\")",
-            "a".repeat(MAX_SOURCE)
-        );
-        assert!(!collect(&index(&long)).complete_for("Item"));
+    fn recursion_fails_closed_but_finite_chains_do_not_have_a_depth_cutoff() {
         let recursive = index("macro first; second; end\nmacro second; first; end\nfirst");
         assert!(!collect(&recursive).complete_for("Item"));
-    }
-
-    #[test]
-    fn the_macro_budget_limits_both_single_files_and_the_complete_program() {
-        let mut budget = Budget::new(1000, 0..997);
-        let mut total = 0;
-        for file in (0..997).rev() {
-            let mut calls = 0;
-            while budget.take(file) {
-                calls += 1;
-            }
-            assert!((1..=FUEL).contains(&calls));
-            total += calls;
+        let mut source = String::from("macro step0; def arrived; end; end\n");
+        for i in 1..=40 {
+            source.push_str(&format!("macro step{i}; step{}; end\n", i - 1));
         }
-        assert_eq!(total, FUEL + RESERVED);
+        source.push_str("step40\n");
+        let live = collect(&index(&source));
+        assert!(live.complete_for("Item"));
+        assert!(
+            live.get("source")
+                .unwrap()
+                .1
+                .declarations
+                .iter()
+                .any(|d| d.name == "arrived")
+        );
     }
 
     #[test]
     fn a_busy_dependency_cannot_starve_later_source_macros() {
-        let before = index(&"{% if true %}  {% end %}\n".repeat(FUEL + 1));
-        assert!(before.sites.len() > FUEL);
+        let before = index(&"{% if true %}  {% end %}\n".repeat(5000));
+        assert!(before.sites.len() == 5000);
         let after = index(
             r#"class Report
   FIELDS = [:title]
@@ -1133,7 +1103,7 @@ end"#,
         );
         let files = [("app", &after), ("dependency", &before)];
         let live = Live::collect(&files, &DEFAULT_TARGET, None);
-        assert!(!live.complete_for("Report"));
+        assert!(live.complete_for("Report"));
         assert!(live.get("app").is_some_and(|(_, i)| {
             i.declarations
                 .iter()

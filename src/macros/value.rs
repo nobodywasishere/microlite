@@ -5,7 +5,7 @@ use Value::*;
 use regex::{Captures, Regex, RegexBuilder};
 use tree_sitter::Node;
 
-use super::{DEPTH as MAX_DEPTH, MAX_ITEMS, MAX_SOURCE as MAX_BYTES};
+use super::{DEPTH as MAX_DEPTH, WORK_BYTES as MAX_BYTES};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Value {
@@ -22,6 +22,9 @@ pub(crate) enum Value {
     GeneratedCall(String, usize, usize),
     GeneratedNamed(String),
     Array(Vec<Value>),
+    // An integer range viewed as an ArrayLiteral. No elements are allocated
+    // until an operation needs to materialize them.
+    Interval(i64, i64),
     Tuple(Vec<Value>),
     Pairs(Vec<(Value, Value)>, bool),
     // A literal's "of" clause belongs to the container, not its elements.
@@ -37,23 +40,15 @@ pub(crate) enum Value {
 
 impl Value {
     pub(crate) fn syntax(doc: &Document, node: Node) -> Option<Self> {
-        let mut remaining = MAX_ITEMS + 1;
-        Self::read(doc, node, MAX_DEPTH, &mut remaining)
+        Self::read(doc, node, MAX_DEPTH)
     }
 
-    fn read(doc: &Document, node: Node, depth: usize, remaining: &mut usize) -> Option<Self> {
-        // Share the node limit across nested literals before cloning their contents.
-        *remaining = remaining.checked_sub(1)?;
-        if depth == 0
-            || node.is_missing()
-            || node.has_error()
-            || node.byte_range().len() > MAX_BYTES
-            || node.named_child_count() > MAX_ITEMS
-        {
+    fn read(doc: &Document, node: Node, depth: usize) -> Option<Self> {
+        if depth == 0 || node.is_missing() || node.has_error() {
             return None;
         }
         let text = doc.source(node);
-        let mut read = |n| Self::read(doc, n, depth - 1, remaining);
+        let read = |n| Self::read(doc, n, depth - 1);
         let ast = |class: &str| Ast(class.into(), text.into());
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
@@ -153,9 +148,6 @@ impl Value {
         node: Node<'a>,
         mut read: impl FnMut(Node<'a>) -> Option<Self>,
     ) -> Option<Self> {
-        if node.named_child_count() > MAX_ITEMS {
-            return None;
-        }
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
         // The "of" field also contains the anonymous keyword itself.
@@ -269,7 +261,7 @@ impl Value {
             GeneratedCall(..) => "Call",
             GeneratedNamed(_) => "NamedArgument",
             Typed(items, _) | Documented(items, _) => items.class_name(),
-            Array(_) => "ArrayLiteral",
+            Array(_) | Interval(..) => "ArrayLiteral",
             Tuple(_) => "TupleLiteral",
             Pairs(_, true) => "NamedTupleLiteral",
             Pairs(_, false) => "HashLiteral",
@@ -332,6 +324,7 @@ impl Value {
             return None;
         }
         match self {
+            Interval(a, b) => return materialize(*a, *b)?.write(out, depth),
             Nop => (),
             Nil => out.push_str("nil"),
             Bool(v) => out.push_str(if *v { "true" } else { "false" }),
@@ -428,6 +421,12 @@ impl Value {
     }
 
     pub(crate) fn intrinsic(&self, name: &str, args: &[Self]) -> Option<Self> {
+        if let Interval(a, b) = self {
+            return interval(*a, *b, name, args);
+        }
+        if let [Interval(a, b)] = args {
+            return self.intrinsic(name, &[materialize(*a, *b)?]);
+        }
         let result = match (name, args) {
             ("id", []) => Id(self.id()?),
             ("stringify", []) => Str(self.render()?),
@@ -506,18 +505,12 @@ impl Value {
                 0
             }
             Array(xs) | Tuple(xs) => {
-                if xs.len() > MAX_ITEMS {
-                    return None;
-                }
                 for x in xs {
                     x.charge(remaining, depth - 1)?;
                 }
                 0
             }
             Pairs(xs, _) => {
-                if xs.len() > MAX_ITEMS {
-                    return None;
-                }
                 for (k, v) in xs {
                     k.charge(remaining, depth - 1)?;
                     v.charge(remaining, depth - 1)?;
@@ -526,7 +519,7 @@ impl Value {
             }
             _ => 0,
         };
-        *remaining = remaining.checked_sub(bytes + 32)?;
+        *remaining = remaining.checked_sub(bytes + size_of::<Value>())?;
         Some(())
     }
 
@@ -611,20 +604,16 @@ fn is_local(doc: &Document, mut node: Node) -> bool {
             break;
         };
         if let Some(params) = parent.child_by_field_name("params")
-            && params
-                .named_children(&mut params.walk())
-                .take(MAX_ITEMS)
-                .any(|p| {
-                    p.child_by_field_name("name")
-                        .is_some_and(|n| doc.source(n) == name)
-                })
+            && params.named_children(&mut params.walk()).any(|p| {
+                p.child_by_field_name("name")
+                    .is_some_and(|n| doc.source(n) == name)
+            })
         {
             return true;
         }
         if parent.kind() == "expressions"
             && parent
                 .named_children(&mut parent.walk())
-                .take(MAX_ITEMS)
                 .take_while(|s| s.start_byte() < node.start_byte())
                 .any(|s| {
                     matches!(s.kind(), "assign" | "type_declaration")
@@ -702,10 +691,17 @@ fn char_literal(c: char) -> Value {
 }
 
 fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
-    let strings = |parts: Vec<&str>| {
-        (parts.len() <= MAX_ITEMS)
-            .then(|| Array(parts.into_iter().map(|part| Str(part.into())).collect()))
-    };
+    // Charge split elements as they are allocated. A long unbroken string
+    // costs one element, even if its input is several megabytes.
+    fn strings(parts: impl Iterator<Item = Value>) -> Option<Value> {
+        let mut remaining = MAX_BYTES;
+        let mut result = Vec::new();
+        for part in parts {
+            part.charge(&mut remaining, MAX_DEPTH)?;
+            result.push(part);
+        }
+        Some(Array(result))
+    }
     let piece = |v: &Value| match v {
         Str(_) => v.id(),
         Ast(c, _) if c == "CharLiteral" => v.id(),
@@ -744,11 +740,9 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
             Str(convert_case(s, name, false))
         }
         ("camelcase", [Bool(lower)]) => Str(convert_case(s, name, *lower)),
-        ("chars", []) if s.chars().count() <= MAX_ITEMS => {
-            Array(s.chars().map(char_literal).collect())
-        }
-        ("lines", []) => strings(s.lines().take(MAX_ITEMS + 1).collect())?,
-        ("split", []) => strings(s.split_whitespace().take(MAX_ITEMS + 1).collect())?,
+        ("chars", []) => strings(s.chars().map(char_literal))?,
+        ("lines", []) => strings(s.lines().map(|s| Str(s.into())))?,
+        ("split", []) => strings(s.split_whitespace().map(|s| Str(s.into())))?,
         ("=~", [Ast(class, raw)]) if class == "RegexLiteral" => {
             Bool(compile_regex(raw)?.is_match(s))
         }
@@ -760,10 +754,8 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
             regex_transform(s, name, raw, "")?
         }
         ("split", [Str(x)]) if x.is_empty() && s.is_empty() => Array(vec![Str(String::new())]),
-        ("split", [Str(x)]) if x.is_empty() && s.chars().count() <= MAX_ITEMS => {
-            Array(s.chars().map(|c| Str(c.into())).collect())
-        }
-        ("split", [v]) => strings(s.split(&piece(v)?).take(MAX_ITEMS + 1).collect())?,
+        ("split", [Str(x)]) if x.is_empty() => strings(s.chars().map(|c| Str(c.into())))?,
+        ("split", [v]) => strings(s.split(&piece(v)?).map(|s| Str(s.into())))?,
         ("to_i", []) => Int(s.trim().parse().ok()?),
         ("to_i", [Int(base @ 2..=36)]) => Int(i64::from_str_radix(s.trim(), *base as u32).ok()?),
         ("to_utf16", []) => {
@@ -781,7 +773,7 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
             write!(src, "0_u16))[0, {len}]").ok()?;
             Ast("Call".into(), src)
         }
-        ("tr", [Str(from), Str(to)]) if from.len() <= MAX_ITEMS => {
+        ("tr", [Str(from), Str(to)]) => {
             let mut map = std::collections::BTreeMap::new();
             let mut replacements = to.chars();
             let last = to.chars().next_back();
@@ -808,7 +800,7 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
 // Crystal accepts slash and %r literals. Keep one compiled pattern for
 // repeated checks in loops. Unsupported PCRE features abort the expansion.
 fn compile_regex(raw: &str) -> Option<Regex> {
-    if raw.len() > 512 || raw.contains("#{") {
+    if raw.contains("#{") {
         return None;
     }
     thread_local! {
@@ -847,9 +839,6 @@ fn regex_transform(s: &str, name: &str, raw: &str, replacement: &str) -> Option<
     let mut parts = Vec::new();
     let mut bytes = MAX_BYTES;
     let mut push = |v: Value| {
-        if parts.len() >= MAX_ITEMS {
-            return None;
-        }
         v.charge(&mut bytes, MAX_DEPTH)?;
         parts.push(v);
         Some(())
@@ -858,10 +847,7 @@ fn regex_transform(s: &str, name: &str, raw: &str, replacement: &str) -> Option<
     let mut start = 0;
     // Iterating captures can rescan the remaining input at every match.
     let mut work = MAX_BYTES * 8;
-    for (i, caps) in re.captures_iter(s).enumerate() {
-        if i >= MAX_ITEMS {
-            return None;
-        }
+    for caps in re.captures_iter(s) {
         work = work.checked_sub(s.len() - start + replacement.len())?;
         let m = caps.get(0)?;
         match name {
@@ -991,21 +977,80 @@ fn range_parts(raw: &str) -> Option<(&str, &str, bool)> {
 }
 
 fn range_items(raw: &str) -> Option<Value> {
-    fn bounded(values: impl Iterator<Item = Value>) -> Option<Value> {
-        let items: Vec<_> = values.take(MAX_ITEMS + 1).collect();
-        (items.len() <= MAX_ITEMS).then_some(Array(items))
-    }
     let (start, end, exclusive) = range_parts(raw)?;
     if let (Some(a), Some(b)) = (integer(start), integer(end)) {
-        bounded((a..=b).take_while(|n| !exclusive || *n < b).map(Int))
-    } else {
-        let (a, b) = (character(start)?, character(end)?);
-        bounded(
-            (a..=b)
-                .take_while(|c| !exclusive || *c < b)
-                .map(char_literal),
-        )
+        if a > b || (exclusive && a == b) {
+            return Some(Array(vec![]));
+        }
+        return Some(Interval(a, b - i64::from(exclusive)));
     }
+    let (a, b) = (character(start)?, character(end)?);
+    let mut remaining = MAX_BYTES;
+    let mut items = Vec::new();
+    for c in (a..=b).take_while(|c| !exclusive || *c < b) {
+        let item = char_literal(c);
+        item.charge(&mut remaining, MAX_DEPTH)?;
+        items.push(item);
+    }
+    Some(Array(items))
+}
+
+fn materialize(a: i64, b: i64) -> Option<Value> {
+    if a.abs_diff(b) >= (MAX_BYTES / size_of::<Value>()) as u64 {
+        return None;
+    }
+    Some(Array((a..=b).map(Int).collect()))
+}
+
+fn interval(a: i64, b: i64, name: &str, args: &[Value]) -> Option<Value> {
+    let len = || usize::try_from(a.abs_diff(b).checked_add(1)?).ok();
+    let portion = |start: usize, end: usize| {
+        if start > len()? {
+            return Some(Nil);
+        }
+        if end <= start {
+            return Some(Array(vec![]));
+        }
+        Some(Interval(
+            a.checked_add_unsigned(start as u64)?,
+            a.checked_add_unsigned((end - 1) as u64)?,
+        ))
+    };
+    Some(match (name, args) {
+        ("size", []) => Int(i64::try_from(a.abs_diff(b).checked_add(1)?).ok()?),
+        ("first", []) => Int(a),
+        ("last", []) => Int(b),
+        ("empty?", []) => Bool(false),
+        ("includes?", [Int(n)]) => Bool((a..=b).contains(n)),
+        ("[]", [Int(i)]) => {
+            let n = if *i < 0 {
+                b.checked_add(*i + 1)
+            } else {
+                a.checked_add(*i)
+            };
+            n.filter(|n| (a..=b).contains(n)).map(Int).unwrap_or(Nil)
+        }
+        ("[]", [Int(i), Int(count)]) => {
+            let len = len()?;
+            let Some(start) = offset(*i, len) else {
+                return Some(Nil);
+            };
+            portion(
+                start,
+                start.saturating_add(usize::try_from(*count).ok()?).min(len),
+            )?
+        }
+        ("[]", [range]) => {
+            let span = slice(range, len()?)?;
+            portion(span.start, span.end)?
+        }
+        ("sort" | "uniq", []) => Interval(a, b),
+        ("class_name", []) => Str("ArrayLiteral".into()),
+        ("of" | "type", []) => Nop,
+        ("clear", []) => Array(vec![]),
+        ("==" | "!=", [Interval(c, d)]) => Bool((a == *c && b == *d) == (name == "==")),
+        _ => materialize(a, b)?.intrinsic(name, args)?,
+    })
 }
 
 fn slice(range: &Value, len: usize) -> Option<std::ops::Range<usize>> {
@@ -1091,9 +1136,6 @@ impl Value {
             }
             ("*", [Int(n)]) => {
                 let times = usize::try_from(*n).ok()?;
-                if times > MAX_ITEMS / xs.len().max(1) {
-                    return None;
-                }
                 let mut allowance = MAX_BYTES / times.max(1);
                 self.charge(&mut allowance, MAX_DEPTH)?;
                 list(xs.iter().cycle().take(times * xs.len()).cloned().collect())
@@ -1182,7 +1224,6 @@ impl Value {
                 return Some(Array(
                     raw.trim_start_matches("::")
                         .split("::")
-                        .take(MAX_ITEMS + 1)
                         .map(|s| Id(s.into()))
                         .collect(),
                 ));
@@ -1231,9 +1272,8 @@ impl Value {
             let items: Vec<_> = n
                 .named_children(&mut n.walk())
                 .filter(|c| !c.is_extra())
-                .take(MAX_ITEMS + 1)
                 .collect();
-            (items.len() <= MAX_ITEMS).then_some(items)
+            Some(items)
         }
         fn list(n: Option<Node>) -> Option<Vec<Node>> {
             n.map_or(Some(Vec::new()), children)
@@ -1503,7 +1543,7 @@ mod tests {
         assert_eq!(sym.intrinsic("=~", &[parse("/(?=h)/")]), None);
         assert_eq!(
             sym.intrinsic("=~", &[parse(&format!("/{}/", "h".repeat(513)))]),
-            None
+            Some(Bool(false))
         );
     }
 
@@ -1524,7 +1564,7 @@ mod tests {
             Some(parse(r#"[{0 => "hello"}, {0 => "world"}]"#))
         );
         assert_eq!(
-            Str("x".repeat(MAX_ITEMS + 1)).intrinsic("scan", &[parse("/x/")]),
+            Str("x".repeat(100_000)).intrinsic("scan", &[parse("/x/")]),
             None
         );
     }
@@ -1587,21 +1627,16 @@ mod tests {
     }
 
     #[test]
-    fn collection_limits_apply_before_and_after_evaluation() {
-        let source = format!("[{}]", vec!["[1, 2]"; MAX_ITEMS / 2].join(","));
-        let doc = Document::new(&mut crate::parser(), source, 0);
-        assert_eq!(
-            Value::syntax(&doc, doc.tree.root_node().named_child(0).unwrap()),
-            None
-        );
-        assert_eq!(
-            Array(vec![Int(1); MAX_ITEMS]).intrinsic("+", &[Array(vec![Int(2)])]),
-            None
-        );
-        assert_eq!(
-            Str(".".repeat(MAX_ITEMS)).intrinsic("split", &[Str(".".into())]),
-            None
-        );
+    fn collection_work_tracks_allocations_instead_of_length() {
+        let source = format!("[{}]", vec!["[1, 2]"; 1024].join(","));
+        let nested = parse(&source);
+        assert_eq!(prop(&nested, "size"), Int(1024));
+        let joined = nested.intrinsic("+", &[Array(vec![Int(2)])]).unwrap();
+        assert_eq!(prop(&joined, "last"), Int(2));
+        let split = Str(".".repeat(2000))
+            .intrinsic("split", &[Str(".".into())])
+            .unwrap();
+        assert_eq!(prop(&split, "size"), Int(2001));
     }
 
     #[test]
@@ -1672,7 +1707,10 @@ mod tests {
 
     #[test]
     fn range_enumeration_stays_bounded_even_at_integer_limits() {
-        let list = |s| parse(s).intrinsic("to_a", &[]);
+        let list = |s| match parse(s).intrinsic("to_a", &[])? {
+            Interval(a, b) => materialize(a, b),
+            v => Some(v),
+        };
         assert_eq!(list("2..-1"), Some(Array(vec![])));
         assert_eq!(list("-2...1"), Some(Array(vec![Int(-2), Int(-1), Int(0)])));
         assert_eq!(list("'a'..'c'"), Some(parse("['a', 'b', 'c']")));
@@ -1799,7 +1837,7 @@ mod tests {
         assert_eq!(Int(i64::MAX).intrinsic("+", &[Int(1)]), None);
         assert_eq!(Str("x".into()).intrinsic("to_i", &[Int(99)]), None);
         assert_eq!(
-            Array(vec![Str("x".repeat(2048))]).intrinsic("*", &[Int(128)]),
+            Array(vec![Str("x".repeat(2048))]).intrinsic("*", &[Int(i64::MAX)]),
             None
         );
         assert_eq!(Str("x".into()).intrinsic("*", &[Int(i64::MAX)]), None);

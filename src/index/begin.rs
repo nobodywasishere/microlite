@@ -21,17 +21,14 @@ impl Index {
         }
 
         let mut parser = crate::parser();
-        if owner.is_empty()
-            && body.byte_range().len() <= 65536
-            && doc.source(body).contains(PRIMITIVE)
-        {
+        if owner.is_empty() && doc.source(body).contains(PRIMITIVE) {
             Primitives {
                 doc,
                 root: body,
                 parser: &mut parser,
                 signatures: HashMap::new(),
-                steps: 65_536,
-                bytes: 256 * 1024,
+                steps: crate::macros::WORK_BYTES / 64,
+                bytes: crate::macros::WORK_BYTES,
             }
             .visit(self, body, &mut Vec::new(), 0);
         }
@@ -83,11 +80,10 @@ impl Index {
         let requires = self.requires.len();
         // The live evaluator runs the whole begin with its bindings. Running
         // its nested loops again in isolation would lose those same bindings.
-        let (sites, bytes) = (self.sites.len(), self.site_bytes);
+        let sites = self.sites.len();
         self.visit(doc, tree.root_node(), owner);
         self.requires.truncate(requires);
         self.sites.truncate(sites);
-        self.site_bytes = bytes;
     }
 }
 
@@ -155,7 +151,7 @@ impl<'a> Primitives<'a, '_> {
                         continue;
                     }
                     let mut at = start;
-                    let mut lines = source.split_inclusive('\n').take(16).filter_map(|line| {
+                    let mut lines = source.split_inclusive('\n').filter_map(|line| {
                         let offset = at + line.len() - line.trim_start().len();
                         at += line.len();
                         let text = line.trim();
@@ -173,7 +169,6 @@ impl<'a> Primitives<'a, '_> {
                     }
                     if let Some((at, header)) = lines.find(|(_, line)| !line.starts_with("@["))
                         && header.starts_with("def ")
-                        && header.len() <= 512
                         && matches!(lines.next(), Some((_, "end")))
                     {
                         stubs.push((header, at));
@@ -200,11 +195,7 @@ impl<'a> Primitives<'a, '_> {
                 part.start_byte(),
             )?;
         }
-        if table.byte_range().len() > 2048
-            || table.named_child_count() > 16
-            || vars.is_empty()
-            || vars.len() > 2
-        {
+        if vars.is_empty() || vars.len() > 2 {
             return None;
         }
         let mut rows = Vec::new();
@@ -261,15 +252,11 @@ impl<'a> Primitives<'a, '_> {
             let name = parts.next()?;
             let binding = bindings.iter().rev().find(|b| b.name == name)?;
             let mut value = binding.value.clone();
-            for (depth, op) in parts.enumerate() {
-                if depth >= 4 {
-                    return None;
-                }
+            for op in parts {
                 value = value.intrinsic(op, &[])?;
             }
             let word = value.render()?;
             if word.is_empty()
-                || word.len() > 128
                 || !word
                     .chars()
                     .all(|c| c.is_alphanumeric() || "_?!:~<>=+-*/%&|^[]".contains(c))
@@ -284,7 +271,7 @@ impl<'a> Primitives<'a, '_> {
             rest = tail;
         }
         text.push_str(rest);
-        if text.contains(['{', '}', ';']) || text.len() > 512 {
+        if text.contains(['{', '}', ';']) {
             return None;
         }
         self.bytes = self.bytes.saturating_sub(text.len());

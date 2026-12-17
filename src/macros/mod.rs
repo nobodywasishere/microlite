@@ -22,6 +22,10 @@ pub(crate) struct Context<'a> {
 }
 use std::collections::BTreeMap;
 
+// Limit work caused by expansion (including intermediates), independent of
+// the number of source declarations, elements, or files in the program.
+// A suspended/failed invocation never contributes a prefix of its output.
+pub(crate) const WORK_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_SOURCE: usize = 64 * 1024;
 pub(crate) const MAX_ITEMS: usize = 512;
 const DEPTH: usize = 32;
@@ -112,7 +116,7 @@ pub(crate) fn expand(
     doc: &Document,
     call: Node,
 ) -> Option<(String, Splices)> {
-    if call.has_error() || call.byte_range().len() > MAX_SOURCE || template.len() > MAX_SOURCE {
+    if call.has_error() {
         return None;
     }
     let def = Document::new(&mut crate::parser(), template.into(), 0);
@@ -135,7 +139,7 @@ pub(crate) fn trace_template(
     call: Node,
     indexed: &dyn Fn(&str) -> bool,
 ) -> Option<TemplateTrace> {
-    if call.has_error() || call.byte_range().len() > MAX_SOURCE || template.len() > MAX_SOURCE {
+    if call.has_error() {
         return None;
     }
     let mut eval = Eval::new(ctx, doc, call);
@@ -184,9 +188,6 @@ pub(crate) fn method_missing(
     call: Node,
     source: String,
 ) -> Option<String> {
-    if source.len() > MAX_SOURCE || template.len() > MAX_SOURCE {
-        return None;
-    }
     let def = Document::new(&mut crate::parser(), template.into(), 0);
     let point = call.start_position();
     let column = doc.text[call.start_byte() - point.column..call.start_byte()]
@@ -216,16 +217,10 @@ fn method_hook(ctx: &Context<'_>, def: &Document, argument: Value) -> Option<Str
 }
 
 pub(crate) fn inline(ctx: &Context<'_>, doc: &Document, node: Node) -> Option<String> {
-    if node.has_error() || node.byte_range().len() > MAX_SOURCE {
+    if node.has_error() {
         return None;
     }
     let mut eval = Eval::new(ctx, doc, node);
-    // An unconditional declaration table can expand to hundreds of
-    // kilobytes of stubs. It still shares the live program's byte budget.
-    if node.kind() == "macro_begin" {
-        eval.steps = 32768;
-        eval.output_limit = 512 * 1024;
-    }
     eval.emit(doc, node, DEPTH)?;
     Some(eval.output)
 }
@@ -237,7 +232,7 @@ struct Eval<'a> {
     vars: BTreeMap<String, Value>,
     temps: BTreeMap<String, usize>,
     output: String,
-    output_limit: usize,
+
     // Only set for a speculative pass collecting possible declaration owners.
     unknown_guard: Option<bool>,
     splices: Splices,
@@ -245,7 +240,7 @@ struct Eval<'a> {
     reads: Vec<(usize, String)>,
     renders: Vec<(usize, String)>,
     literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
-    steps: usize,
+
     remaining: usize,
 }
 
@@ -258,26 +253,24 @@ impl<'a> Eval<'a> {
             vars: BTreeMap::new(),
             temps: BTreeMap::new(),
             output: String::new(),
-            output_limit: MAX_SOURCE,
+
             unknown_guard: None,
             splices: Splices::default(),
             indexed: None,
             reads: Vec::new(),
             renders: Vec::new(),
             literals: Vec::new(),
-            steps: 8192,
-            remaining: 2 * 1024 * 1024,
+
+            remaining: WORK_BYTES,
         }
     }
     fn write(&mut self, text: &str) -> Option<()> {
-        if self.output.len() + text.len() > self.output_limit {
-            return None;
-        }
+        self.remaining = self.remaining.checked_sub(text.len())?;
         self.output.push_str(text);
         Some(())
     }
     fn tick(&mut self, depth: usize) -> Option<usize> {
-        self.steps = self.steps.checked_sub(1)?;
+        self.remaining = self.remaining.checked_sub(size_of::<Value>())?;
         depth.checked_sub(1)
     }
 
@@ -296,9 +289,6 @@ impl<'a> Eval<'a> {
         let mut positional = Vec::new();
         let mut named = Vec::new();
         if let Some(args) = self.call.child_by_field_name("arguments") {
-            if args.named_child_count() > MAX_ITEMS {
-                return None;
-            }
             for arg in args
                 .named_children(&mut args.walk())
                 .filter(|n| !n.is_extra())
@@ -492,8 +482,9 @@ impl<'a> Eval<'a> {
                     .map(|n| doc.source(n))
                     .collect();
                 let items = self.eval(doc, node.child_by_field_name("cond")?, depth)?;
-                let rows = rows(items, &mut self.remaining)?;
-                for (i, mut row) in rows.into_iter().enumerate() {
+                let rows = rows(items)?;
+                for (i, mut row) in rows.enumerate() {
+                    self.tick(depth)?;
                     row.push(Value::Int(i as i64));
                     if vars.len() > row.len() {
                         return None;
@@ -541,20 +532,16 @@ impl<'a> Eval<'a> {
     }
 }
 
-fn rows(value: Value, remaining: &mut usize) -> Option<Vec<Vec<Value>>> {
+// Keep ranges lazy even through a variable or a call to to_a. Consumers
+// such as find and any? stop without constructing the rest of the rows.
+fn rows(value: Value) -> Option<Box<dyn Iterator<Item = Vec<Value>>>> {
+    use Value::*;
     match value {
-        Value::Typed(items, _) | Value::Documented(items, _) => rows(*items, remaining),
-        Value::Ast(ref class, _) if class == "RangeLiteral" => {
-            let items = value.intrinsic("to_a", &[])?;
-            items.charge(remaining, DEPTH)?;
-            rows(items, remaining)
-        }
-        Value::Tuple(items) | Value::Array(items) if items.len() <= MAX_ITEMS => {
-            Some(items.into_iter().map(|item| vec![item]).collect())
-        }
-        Value::Pairs(items, _) if items.len() <= MAX_ITEMS => {
-            Some(items.into_iter().map(|(k, v)| vec![k, v]).collect())
-        }
+        Typed(items, _) | Documented(items, _) => rows(*items),
+        Ast(ref class, _) if class == "RangeLiteral" => rows(value.intrinsic("to_a", &[])?),
+        Interval(a, b) => Some(Box::new((a..=b).map(|n| vec![Int(n)]))),
+        Tuple(items) | Array(items) => Some(Box::new(items.into_iter().map(|v| vec![v]))),
+        Pairs(items, _) => Some(Box::new(items.into_iter().map(|(k, v)| vec![k, v]))),
         _ => None,
     }
 }
@@ -597,6 +584,25 @@ mod tests {
         };
         let call = doc.tree.root_node().named_child(0)?;
         trace_template(&ctx, def, &doc, call, indexed).map(|t| (t.source, t.reads))
+    }
+
+    #[test]
+    fn range_queries_only_consume_demanded_rows() {
+        let def = r###"macro m
+          {% numbers = (1..1000000000).to_a %}
+          {{numbers.size}} {{numbers.last}} {{numbers[-3]}} {{numbers[5..7]}}
+          {{numbers.find { |x| x > 5 } }}
+          {{numbers.any? { |x| x == 3 } }}
+          {{numbers.all? { |x| x < 4 } }}
+        end"###;
+        assert_eq!(
+            render(def, "m").as_deref(),
+            Some("1000000000 1000000000 999999998 [6, 7, 8] 6 true false")
+        );
+        assert_eq!(
+            render("macro m; {{ (1..1000000000).to_a }}; end", "m"),
+            None
+        );
     }
 
     #[test]

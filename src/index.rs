@@ -17,7 +17,6 @@ use tree_sitter::Node;
 pub struct Index {
     pub(crate) has_method_missing: bool,
     pub(crate) sites: Vec<crate::macros::Site>,
-    site_bytes: usize,
     pub(crate) incomplete_sites: std::collections::BTreeSet<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
@@ -1184,14 +1183,9 @@ impl Index {
     }
 
     fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
-        if let Some(site) = crate::macros::Site::collect(
-            doc,
-            node,
-            owner,
-            self.site_bytes,
-            &mut self.incomplete_sites,
-        ) {
-            self.site_bytes += site.len();
+        if let Some(site) =
+            crate::macros::Site::collect(doc, node, owner, &mut self.incomplete_sites)
+        {
             self.sites.push(site);
         }
         let in_enum = || {
@@ -1629,7 +1623,7 @@ impl Index {
         let value = node
             .child_by_field_name("rhs")
             .or_else(|| node.child_by_field_name("value"))
-            .filter(|rhs| matches!(kind, 8 | 13 | 14 | 22) && rhs.byte_range().len() <= 16384)
+            .filter(|_| matches!(kind, 8 | 13 | 14 | 22))
             .map(|rhs| doc.source(rhs).into());
         let declaration = Declaration {
             start: full.start_byte(),
