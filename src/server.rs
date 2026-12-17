@@ -1,5 +1,6 @@
 mod expansions;
 mod guards;
+mod symbols;
 use crate::occurrences::{Source, Spellings};
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
 use serde_json::{Value, json};
@@ -133,7 +134,7 @@ impl Server {
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"referencesProvider":true,
                         "renameProvider":{"prepareProvider":true},"hoverProvider":true,
-                        "documentSymbolProvider":true,"inlayHintProvider":true,
+                        "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
                         "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
                         "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
@@ -141,6 +142,9 @@ impl Server {
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
+            "workspace/symbol" => {
+                return Ok(self.workspace_symbols(params["query"].as_str().ok_or(invalid)?));
+            }
             "microlite/selectEntrypoint" => {
                 let root = format!(
                     "{}/",

@@ -180,13 +180,16 @@ impl Declaration {
         qualify(&self.owner, &self.name)
     }
 
-    fn symbol(&self) -> Value {
-        let kind = match self.kind {
+    pub(crate) fn symbol_kind(&self) -> u8 {
+        match self.kind {
             6 if self.owner.is_empty() => 12, // top-level function
             6 if self.name == "initialize" && !self.class_method => 9,
             other => other,
-        };
-        json!({"name":self.name,"kind":kind,"detail":self.signature,
+        }
+    }
+
+    fn symbol(&self) -> Value {
+        json!({"name":self.name,"kind":self.symbol_kind(),"detail":self.signature,
             "range":self.range.json(),"selectionRange":self.selection.json()})
     }
 }

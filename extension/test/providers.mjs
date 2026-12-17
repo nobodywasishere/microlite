@@ -184,6 +184,10 @@ async function activate(t, {
       registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
+      registerWorkspaceSymbolProvider(provider) {
+        providers.set("workspace", provider.provideWorkspaceSymbols);
+        return { dispose: () => providers.delete("workspace") };
+      },
       registerDocumentSymbolProvider: register("symbols"),
       registerCompletionItemProvider: register("completion"),
       registerSignatureHelpProvider: register("signature"),
@@ -210,6 +214,7 @@ async function activate(t, {
     SignatureHelp: class {}, SignatureInformation: args("label", "documentation"),
     ParameterInformation: args("label", "documentation"), InlayHint: args("position", "label", "kind"),
     Hover: args("contents", "range"), CompletionItem: args("label", "kind"),
+    SymbolInformation: args("name", "kind", "containerName", "location"),
     DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
@@ -294,7 +299,7 @@ async function activate(t, {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
   assert.deepEqual([...providers.keys()].sort(), [
-    "actions", "completion", "definition", "hints", "hover", "references", "rename", "signature", "symbols"
+    "actions", "completion", "definition", "hints", "hover", "references", "rename", "signature", "symbols", "workspace"
   ]);
   return host;
 }
@@ -319,6 +324,14 @@ for (const browser of [true, false]) {
     assert.deepEqual(symbols.map(i => i.name), ["User"]);
     assert.equal(symbols[0].kind, 4);
     assert.deepEqual(symbols[0].children.map(i => i.name), ["@name", "ready?", "debug"]);
+    const search = providers.get("workspace");
+    const [ready] = await search("User#rdy", {});
+    assert.equal(ready.name, "ready?");
+    assert.equal(ready.kind, 5);
+    assert.equal(ready.containerName, "User");
+    assert.equal(String(ready.location.uri), userUri);
+    assert.deepEqual(structuredClone(ready.location.range), span(2, 6, 12));
+    assert.equal(await search("User", { isCancellationRequested: true }), undefined);
     const field = symbols[0].children[0];
     assert.equal(field.kind, 7);
     assert.deepEqual(structuredClone(field.selectionRange), span(1, 2, 7));
@@ -327,6 +340,7 @@ for (const browser of [true, false]) {
     assert.deepEqual(structuredClone(moved.range), span(2, 13, 19));
     host.edit(a, caller.replace("ready?", ""));
     host.edit(b, other);
+    assert.deepEqual(await search("User#ready", {}), []);
     assert.ok((await host.labels(a)).includes("other?"));
     host.events.get("close")(b);
     assert.ok(!(await host.labels(a)).includes("other?"));

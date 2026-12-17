@@ -788,6 +788,18 @@ exports.activate = async context => {
         });
       }
     }),
+    languages.registerWorkspaceSymbolProvider({
+      async provideWorkspaceSymbols(query, token) {
+        if (token.isCancellationRequested) return;
+        const revision = client.revision;
+        const items = await client.request("workspace/symbol", { query }, token);
+        if (token.isCancellationRequested || revision !== client.revision) return;
+        return items?.map(item => new vscode.SymbolInformation(
+          item.name, item.kind - 1, item.containerName,
+          new vscode.Location(Uri.parse(item.location.uri), range(item.location.range))
+        ));
+      }
+    }),
     languages.registerDocumentSymbolProvider(selector, {
       async provideDocumentSymbols(doc, token) {
         return (await request("documentSymbol", doc, token))?.map(symbol);
