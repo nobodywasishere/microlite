@@ -2,22 +2,11 @@
 //! files receiving new declarations need a second index. A fragment never
 //! replaces source text or changes imports. Only verbatim guard arms
 //! preserve their own declaration positions.
-use super::{Context, Document, Index, Node, Value, WORK_BYTES};
-use crate::document::Span;
+use super::{Context, Document, Index, Node, Site, Value, WORK_BYTES};
+use crate::{document::Span, index::sites::escapes_owner};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod effects;
-
-#[derive(Clone)]
-pub(crate) struct Site {
-    owner: String,
-    name: Option<String>,
-    hook: Option<String>,
-    start: usize,
-    anchor: Span,
-    origin: (usize, usize),
-    code: Box<str>,
-}
 
 impl Site {
     fn same_input(&self, other: &Self) -> bool {
@@ -25,100 +14,6 @@ impl Site {
             && self.owner == other.owner
             && self.name == other.name
             && self.hook == other.hook
-    }
-
-    pub(crate) fn collect(
-        doc: &Document,
-        node: Node,
-        owner: &str,
-        incomplete: &mut std::collections::BTreeSet<String>,
-    ) -> Option<Self> {
-        let mut hook = None;
-        let child;
-        let mut owner = owner;
-        let (anchor, name) = match node.kind() {
-            "identifier" => (node, Some(doc.source(node))),
-            "call" => {
-                if node.child_by_field_name("receiver").is_some_and(|r| {
-                    !matches!(r.kind(), "constant" | "self" | "generic_instance_type")
-                }) {
-                    return None;
-                }
-                let name = node.child_by_field_name("method")?;
-                (name, Some(doc.source(name)))
-            }
-            "macro_if" | "macro_unless" | "macro_for" | "macro_begin" | "macro_expression" => {
-                (node.child(0)?, None)
-            }
-            "class_def" | "struct_def" => {
-                let parent = node.child_by_field_name("superclass")?;
-                let name = node.child_by_field_name("name")?;
-                let id = if name.kind() == "generic_type" {
-                    name.named_child(0)?
-                } else {
-                    name
-                };
-                child = crate::index::qualify(owner, doc.source(id));
-                owner = &child;
-                hook = Some(doc.source(parent).into());
-                (id, Some("inherited"))
-            }
-            "include" | "extend" => {
-                let target = node.named_child(0)?;
-                hook = Some(traced_type!(doc.source(target)).into());
-                (
-                    target,
-                    Some(if node.kind() == "include" {
-                        "included"
-                    } else {
-                        "extended"
-                    }),
-                )
-            }
-            "macro_def" => {
-                let id = node.child_by_field_name("name")?;
-                if doc.source(id) != "finished" {
-                    return None;
-                }
-                hook = Some(owner.to_owned());
-                (id, Some("finished"))
-            }
-            _ => return None,
-        };
-        let checked = if hook.is_some() { anchor } else { node };
-        if checked.has_error()
-            || checked.is_missing()
-            || doc.code_end(checked.start_byte())? < checked.end_byte()
-            || node
-                .next_named_sibling()
-                .is_some_and(|s| s.is_error() && s.start_position().row == node.end_position().row)
-            || doc
-                .recovered_dots
-                .iter()
-                .any(|&pos| (node.start_byte()..=node.end_byte()).contains(&pos))
-        {
-            let source = doc.source(checked);
-            incomplete.insert(if escapes_owner(source) || source.contains("{{") {
-                String::new()
-            } else {
-                owner.to_owned()
-            });
-            return None;
-        }
-        let code = if hook.is_some() {
-            name?
-        } else {
-            doc.source(node)
-        };
-        Some(Self {
-            owner: owner.into(),
-            name: name.map(Into::into),
-            hook,
-            start: node.start_byte(),
-            anchor: doc.span(anchor),
-            origin: super::value::position(doc, node.start_byte(), node.start_position()),
-            code: code.into(),
-        })
     }
 
     fn finished(&self) -> bool {
@@ -563,28 +458,6 @@ fn possible_owners(
         }
     }
     Some(())
-}
-
-// A relative declaration can only reopen its enclosing namespace or
-// a descendant. A require or an absolute reopening can affect any owner.
-fn escapes_owner(source: &str) -> bool {
-    if source.contains("require") {
-        return true;
-    }
-    if !source.contains("::") {
-        return false;
-    }
-    let mut words = source
-        .split(|c: char| !c.is_alphanumeric() && c != ':' && c != '_')
-        .filter(|s| !s.is_empty());
-    while let Some(word) = words.next() {
-        if matches!(word, "class" | "struct" | "module" | "lib")
-            && words.next().is_some_and(|w| w.starts_with("::"))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 // An unevaluated arm can invoke a macro that reopens a different

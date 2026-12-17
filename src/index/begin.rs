@@ -27,8 +27,8 @@ impl Index {
                 root: body,
                 parser: &mut parser,
                 signatures: HashMap::new(),
-                steps: crate::macros::WORK_BYTES / 64,
-                bytes: crate::macros::WORK_BYTES,
+                steps: super::sites::WORK_BYTES / 64,
+                bytes: super::sites::WORK_BYTES,
             }
             .visit(self, body, &mut Vec::new(), 0);
         }

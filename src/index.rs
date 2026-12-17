@@ -8,6 +8,7 @@ mod origins;
 mod path_map;
 pub use path_map::PathMap;
 mod record;
+pub(crate) mod sites;
 pub(crate) mod templates;
 pub(crate) use record::record_name;
 pub mod returns;
@@ -23,7 +24,7 @@ use tree_sitter::Node;
 pub struct Index {
     pub(crate) paths: crate::types::Interner,
     pub(crate) has_method_missing: bool,
-    pub(crate) sites: Vec<crate::macros::Site>,
+    pub(crate) sites: Vec<sites::Site>,
     pub(crate) incomplete_sites: std::collections::BTreeSet<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
@@ -1240,9 +1241,7 @@ impl Index {
     }
 
     fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
-        if let Some(site) =
-            crate::macros::Site::collect(doc, node, owner, &mut self.incomplete_sites)
-        {
+        if let Some(site) = sites::Site::collect(doc, node, owner, &mut self.incomplete_sites) {
             self.sites.push(site);
         }
         let in_enum = || {

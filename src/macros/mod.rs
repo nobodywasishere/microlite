@@ -4,7 +4,8 @@
 mod compiler;
 mod ecr;
 mod live;
-pub(crate) use live::{Live, Site};
+pub(crate) use crate::index::sites::{Site, WORK_BYTES};
+pub(crate) use live::Live;
 mod reflect;
 pub(crate) use reflect::{Owners, builtin};
 mod value;
@@ -24,10 +25,6 @@ pub(crate) struct Context<'a> {
 }
 use std::collections::BTreeMap;
 
-// Limit work caused by expansion (including intermediates), independent of
-// the number of source declarations, elements, or files in the program.
-// A suspended/failed invocation never contributes a prefix of its output.
-pub(crate) const WORK_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const GENERATOR_BYTES: usize = 64 * 1024;
 const DEPTH: usize = 32;
 

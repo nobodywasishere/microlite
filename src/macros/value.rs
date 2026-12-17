@@ -1,6 +1,7 @@
 //! Values in Crystal macros are syntax nodes. A StringLiteral, a SymbolLiteral
 //! and a MacroId can have identical text and still interpolate differently.
 use crate::document::Document;
+pub(super) use crate::index::sites::position;
 use Value::*;
 use regex::{Captures, Regex, RegexBuilder};
 use tree_sitter::Node;
@@ -21,12 +22,6 @@ impl Capture {
     fn len(&self) -> usize {
         self.comment.len()
     }
-}
-
-// Crystal reports one-based character coordinates and an inclusive end.
-// Site fragments begin mid-line, so shift only the first line's column.
-pub(super) fn position(doc: &Document, at: usize, point: tree_sitter::Point) -> (usize, usize) {
-    (point.row, doc.text[at - point.column..at].chars().count())
 }
 
 pub(super) fn observes_location(text: &str) -> bool {

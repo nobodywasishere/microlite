@@ -18,7 +18,7 @@ impl Index {
             .map(|n| doc.source(n))
             .collect();
         let mut parser = crate::parser();
-        let mut budget = crate::macros::WORK_BYTES;
+        let mut budget = super::sites::WORK_BYTES;
         let mut fragments = Vec::new();
         // Reject the whole loop if any input, splice or expansion is invalid.
         for (i, item) in table
