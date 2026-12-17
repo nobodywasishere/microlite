@@ -1,0 +1,106 @@
+//! Lazy field defaults from a closed base class can supply methods on a
+//! reopened or derived class, without overriding explicit declarations.
+use serde_json::{Value, json};
+use uvite::Server;
+
+const LIB: &str = r#"class Object
+  def try(&); yield self; end
+end
+struct Nil
+  def try(&block); self; end
+end
+class Array(T)
+  def first? : T?; end
+end
+module Model
+  class Item
+    def doc : String; end
+  end
+  class Base
+    def add(item)
+      rows = @rows ||= [] of Item
+      rows << item
+    end
+  end
+end"#;
+
+fn query(lib: &str, method: &str, body: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":lib}}));
+    let (left, right) = body.split_once('¦').unwrap();
+    let uri = "file:///view.cr";
+    let source = format!(
+        "require \"./model\"\nclass Child < Model::Base\n def read\n{left}{right}\n end\nend"
+    );
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri, "version":1, "text":source
+        }}}),
+    );
+    let response = server.request(json!({"id":1, "method":format!("textDocument/{method}"),"params":{
+        "textDocument":{"uri":uri}, "position":{"line":3, "character":left.encode_utf16().count()}
+    }})).unwrap();
+    assert!(response.get("error").is_none(), "{response}");
+    response["result"].clone()
+}
+
+#[test]
+fn an_inherited_lazy_field_can_be_read_before_its_first_write() {
+    for (source, line) in [
+        ("@ro¦ws", 15),
+        ("@rows.try(&.fir¦st?).try(&.doc)", 7),
+        ("@rows.try(&.first?).try &.do¦c", 11),
+    ] {
+        let value = query(LIB, "definition", source);
+        assert_eq!(value.as_array().unwrap().len(), 1, "{source}: {value}");
+        assert_eq!(value[0]["uri"], "file:///model.cr", "{source}");
+        assert_eq!(value[0]["range"]["start"]["line"], line, "{source}");
+    }
+    let hover = query(LIB, "hover", "@ro¦ws");
+    assert_eq!(hover["contents"]["value"], "@rows : Array(Model::Item)?");
+    let hover = query(
+        LIB,
+        "hover",
+        "value = @rows.try(&.first?).try(&.doc); va¦lue",
+    );
+    assert_eq!(hover["contents"]["value"], "value : String?");
+}
+
+#[test]
+fn eager_defaults_and_restrictions_take_precedence_but_nil_allows_lazy_writes() {
+    for (extra, expected) in [
+        ("@rows : String?", "String?"),
+        ("@rows = 42", "Int32"),
+        ("def initialize; @rows = nil; end", "Array(Model::Item)?"),
+        (
+            "def initialize; @rows = unknown; end",
+            "~Array(Model::Item)",
+        ),
+        (
+            "def change; @rows ||= 42; end",
+            "Array(Model::Item) | Int32 | Nil",
+        ),
+    ] {
+        let lib = format!("{LIB}\nclass Model::Base\n {extra}\nend");
+        let value = query(&lib, "hover", "@ro¦ws");
+        assert_eq!(
+            value["contents"]["value"],
+            format!("@rows : {expected}"),
+            "{extra}"
+        );
+    }
+    for variant in [
+        LIB.replace("def add", "def self.add"),
+        LIB.replace("||=", "&&="),
+        LIB.replace(
+            "rows = @rows ||= [] of Item",
+            "with_api { @rows ||= [] of Item }",
+        ),
+    ] {
+        assert_eq!(
+            query(&variant, "definition", "@ro¦ws"),
+            json!([]),
+            "{variant}"
+        );
+    }
+}

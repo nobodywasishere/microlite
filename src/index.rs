@@ -112,6 +112,7 @@ pub struct Declaration {
     descendants: usize,
     pub(crate) generated: bool,
     pub(crate) field_restriction: bool,
+    pub(crate) lazy_field: bool,
     pub(crate) enum_predicate: bool,
     pub(crate) extends_self: bool,
     pub signature: String,
@@ -907,7 +908,7 @@ fn field_initializer(doc: &Document, node: Node) -> Option<String> {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
             .find(Node::is_named)?,
-        "assign" => {
+        "assign" | "op_assign" => {
             for key in ["lhs", "rhs"] {
                 if node
                     .children_by_field_name(key, &mut node.walk())
@@ -1245,8 +1246,10 @@ impl Index {
             .map_or(node.end_byte(), |n| n.end_byte());
         let mut signature = doc.text[full.start_byte()..end].trim_end();
         // Avoid keeping a whole table or heredoc in the closed-file index.
-        if matches!(node.kind(), "const_assign" | "assign" | "type_declaration")
-            && signature.contains('\n')
+        if matches!(
+            node.kind(),
+            "const_assign" | "assign" | "op_assign" | "type_declaration"
+        ) && signature.contains('\n')
         {
             signature = &doc.text[full.start_byte()..id.end_byte()];
         }
@@ -1350,6 +1353,7 @@ impl Index {
             descendants: 0,
             generated: false,
             field_restriction: kind == 8 && node.kind() == "type_declaration",
+            lazy_field: kind == 8 && node.kind() == "op_assign",
             enum_predicate: false,
             extends_self: node.kind() == "module_def"
                 && body.is_some_and(|b| {
@@ -1386,22 +1390,32 @@ impl Index {
                 }
             }
         }
-        // Each constructor can contribute a distinct type to instance
-        // storage. Keep unsupported writes too, so their uncertainty survives.
+        // Keep direct constructor writes and lazy defaults such as
+        // 'items = @items ||= [] of Item'. Follow the RHS only, without
+        // attributing a nested block's writes to the enclosing receiver.
         if kind == 6
             && class.is_none()
-            && name == "initialize"
             && let Some(body) = body
+            && (name == "initialize" || !owner.is_empty() && doc.source(body).contains("||="))
         {
             for stmt in body.named_children(&mut body.walk()) {
-                if stmt.kind() == "assign"
-                    && let Some(field) = stmt.child_by_field_name("lhs")
-                    && field.kind() == "instance_var"
-                    && !field.is_missing()
-                    && !field.byte_range().is_empty()
-                {
-                    self.declare(doc, stmt, field, owner, 8);
-                    self.declarations.last_mut().unwrap().generated = true;
+                let writes = std::iter::successors(Some(stmt), |n| match n.kind() {
+                    "assign" | "op_assign" => n.child_by_field_name("rhs"),
+                    "return" => n.named_child(0),
+                    _ => None,
+                });
+                for write in writes {
+                    if (write == stmt && name == "initialize" && write.kind() == "assign"
+                        || write.kind() == "op_assign"
+                            && logical_assignment(doc, write) == Some(false))
+                        && let Some(field) = write.child_by_field_name("lhs")
+                        && field.kind() == "instance_var"
+                        && !field.is_missing()
+                        && !field.byte_range().is_empty()
+                    {
+                        self.declare(doc, write, field, owner, 8);
+                        self.declarations.last_mut().unwrap().generated = true;
+                    }
                 }
             }
         }
