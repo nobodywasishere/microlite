@@ -128,6 +128,9 @@ impl<'a> Analysis<'a> {
             .parent()
             .filter(|p| p.child_by_field_name("method") == Some(node))
             .unwrap_or(node);
+        if let Some(found) = self.structural_implementations(expr) {
+            return found;
+        }
         let Some((recv, name, external)) = self.dispatch(expr, 0) else {
             return vec![];
         };

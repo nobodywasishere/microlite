@@ -165,7 +165,7 @@ impl<'a> Analysis<'a> {
 
     // A typed operation in this body restricts its input even if no one
     // calls the method. Keep the restriction open to subtypes and overrides.
-    fn parameter_requirement(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
+    pub(super) fn parameter_requirement(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
         let body = method.child_by_field_name("body")?;
         if id.kind() != "identifier" || body.named_child_count() > 128 {
             return None;

@@ -38,7 +38,11 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn open_parameter(&self, expr: Node<'a>) -> Option<Node<'a>> {
-        let id = self.local(expr.child_by_field_name("receiver")?)?;
+        self.open_binding(expr.child_by_field_name("receiver")?)
+    }
+
+    fn open_binding(&self, read: Node<'a>) -> Option<Node<'a>> {
+        let id = self.local(read)?;
         let param = id.parent()?;
         if param.kind() != "param"
             || param.parent()?.parent()?.kind() != "method_def"
@@ -203,6 +207,126 @@ impl<'a> Analysis<'a> {
         matched
     }
 
+    // F12 needs a single defining owner. Go to Implementation can keep all
+    // concrete witnesses to the same set of body-local constraints.
+    pub(super) fn structural_implementations(
+        &self,
+        expr: Node<'a>,
+    ) -> Option<Vec<(&str, &Declaration)>> {
+        // A plain local copy can carry the input to the queried send.
+        // The forward walk below still checks that the same write reaches it.
+        let mut read = expr.child_by_field_name("receiver")?;
+        for _ in 0..16 {
+            let write = self.local(read)?.parent()?;
+            if write.kind() != "assign" || write.named_child_count() != 2 {
+                break;
+            }
+            read = write.child_by_field_name("rhs")?;
+        }
+        let id = self.open_binding(read)?;
+        let Some(requirements) = self.requirements(id, Goal::Operation(expr)) else {
+            return Some(vec![]);
+        };
+        // Guarded reads are narrowed by ordinary dispatch instead.
+        if !requirements.iter().any(|req| req.expr == expr) {
+            return None;
+        }
+        // An outgoing typed slot can restrict this input to one family. A
+        // subclass may satisfy the entire protocol through inherited methods.
+        let method = id.parent()?.parent()?.parent()?;
+        let mut matches = if let Some(bound) = self.parameter_requirement(method, id) {
+            let mut owners = BTreeSet::new();
+            for base in bound.alternatives().unwrap_or_else(|| vec![bound]) {
+                owners.extend(
+                    self.concrete_implementors(&base)
+                        .into_iter()
+                        .map(|r| r.name),
+                );
+                owners.insert(base.name);
+            }
+            owners.retain(|name| self.satisfies(name, &requirements));
+            owners
+        } else {
+            self.implementations(&requirements).unwrap_or_default()
+        };
+        if self
+            .refine_chains(&requirements, &mut matches, &mut 128)
+            .is_none()
+        {
+            return Some(vec![]);
+        }
+        // Rank overloads independently. A precise overload on one candidate
+        // cannot shadow a broader signature on an unrelated receiver.
+        let mut results = Vec::new();
+        'candidate: for owner in matches {
+            let recv = self.open_receiver(&owner);
+            let mut selected = Vec::new();
+            for req in &requirements {
+                let mut methods = self.lookup(&recv, &req.name, true);
+                methods.retain(|(_, d)| !d.protected && !d.is_abstract() && d.kind == 6);
+                let methods = self.applicable_overloads(req.expr, &recv, methods);
+                if methods.is_empty() {
+                    continue 'candidate;
+                }
+                if req.expr == expr {
+                    selected = methods;
+                }
+            }
+            results.extend(selected);
+        }
+        Some(results)
+    }
+
+    // Prefer witnesses for the complete chain when any exist. Each
+    // chain sees the original set, so conflicts are order independent.
+    fn refine_chains(
+        &self,
+        requirements: &[Requirement<'a>],
+        matches: &mut BTreeSet<String>,
+        fuel: &mut u8,
+    ) -> Option<()> {
+        if !(2..=64).contains(&matches.len()) {
+            return Some(());
+        }
+        let mut viable = matches.clone();
+        for req in requirements {
+            let expr = req.expr;
+            let Some(next) = expr
+                .parent()
+                .filter(|n| n.child_by_field_name("receiver") == Some(expr))
+                .and_then(|n| Call::from_expr(self.doc, n))
+            else {
+                continue;
+            };
+            let next_name = self.call_name(next.method.parent()?, next.method);
+            let supported = matches
+                .iter()
+                .filter(|owner| {
+                    // One compatible overload witnesses a chain. Publishing
+                    // its result type still requires agreement below.
+                    let receiver = self.open_receiver(owner);
+                    self.lookup(&receiver, &req.name, true)
+                        .into_iter()
+                        .filter(|(_, d)| !d.protected && self.accepts_operation(&req.call, d))
+                        .any(|method| {
+                            self.detached_result(&receiver, &[method], fuel)
+                                .is_some_and(|value| {
+                                    self.supports_send(&value, &next, &next_name, 4)
+                                })
+                        })
+                })
+                .collect::<BTreeSet<_>>();
+            if *fuel == 0 {
+                return None;
+            }
+            if !supported.is_empty() {
+                viable.retain(|owner| supported.contains(owner));
+            }
+        }
+        *matches = viable;
+        Some(())
+    }
+
     pub(super) fn solve_receiver(&self, id: Node<'a>, goal: Goal<'a>) -> Option<Receiver> {
         if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
             return None;
@@ -217,52 +341,14 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut matches = self.implementations(&requirements)?;
-        // Prefer witnesses for the complete chain when any exist. Each
-        // chain sees the original set, so conflicts are order independent.
         let mut fuel = 128;
-        if (2..=64).contains(&matches.len()) {
-            if let Goal::Result(expr) = goal
-                && let Some(value) = self.open_slot(expr, &requirements, &matches)
-            {
-                return Some(value);
-            }
-            let mut viable = matches.clone();
-            for req in &requirements {
-                let expr = req.expr;
-                let Some(next) = expr
-                    .parent()
-                    .filter(|n| n.child_by_field_name("receiver") == Some(expr))
-                    .and_then(|n| Call::from_expr(self.doc, n))
-                else {
-                    continue;
-                };
-                let next_name = self.call_name(next.method.parent()?, next.method);
-                let supported = matches
-                    .iter()
-                    .filter(|owner| {
-                        // One compatible overload witnesses a chain. Publishing
-                        // its result type still requires agreement below.
-                        let receiver = self.open_receiver(owner);
-                        self.lookup(&receiver, &req.name, true)
-                            .into_iter()
-                            .filter(|(_, d)| !d.protected && self.accepts_operation(&req.call, d))
-                            .any(|method| {
-                                self.detached_result(&receiver, &[method], &mut fuel)
-                                    .is_some_and(|value| {
-                                        self.supports_send(&value, &next, &next_name, 4)
-                                    })
-                            })
-                    })
-                    .collect::<BTreeSet<_>>();
-                if fuel == 0 {
-                    return None;
-                }
-                if !supported.is_empty() {
-                    viable.retain(|owner| supported.contains(owner));
-                }
-            }
-            matches = viable;
+        if (2..=64).contains(&matches.len())
+            && let Goal::Result(expr) = goal
+            && let Some(value) = self.open_slot(expr, &requirements, &matches)
+        {
+            return Some(value);
         }
+        self.refine_chains(&requirements, &mut matches, &mut fuel)?;
 
         if let Goal::Operation(expr) = goal {
             let req = requirements.iter().find(|req| req.expr == expr)?;
