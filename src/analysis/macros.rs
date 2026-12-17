@@ -129,13 +129,17 @@ pub(super) struct Expansion<'a> {
 }
 
 impl<'a> Analysis<'a> {
+    fn binding_type_at(&self, id: Node<'a>, site: Node<'a>, depth: u8) -> Option<Receiver> {
+        let value = match super::conditions::joined_at(id, site) {
+            Some(root) => self.joined_type(root, id, depth + 1),
+            None => self.hint_type(id),
+        };
+        self.narrow(Some(id), site, value)
+    }
+
     fn captured_at(&self, call: Node<'a>, name: &str, depth: u8) -> Option<Option<Receiver>> {
         if let Some(id) = self.binding(call, name) {
-            let value = match super::conditions::joined_at(id, call) {
-                Some(root) => self.joined_type(root, id, depth + 1),
-                None => self.hint_type(id),
-            };
-            return Some(self.narrow(Some(id), call, value));
+            return Some(self.binding_type_at(id, call, depth));
         }
         if let Some(local) = self.macro_locals(call).remove(name) {
             return Some(local.ty);
@@ -163,6 +167,16 @@ impl<'a> Analysis<'a> {
         method: Option<&Declaration>,
         depth: u8,
     ) -> Option<Receiver> {
+        self.expanded(node, method, depth, None)
+    }
+
+    pub(super) fn expanded(
+        &self,
+        node: Node<'a>,
+        method: Option<&Declaration>,
+        depth: u8,
+        parameter: Option<&str>,
+    ) -> Option<Receiver> {
         let depth = depth.max(self.hint_depth.get());
         if node.has_error() {
             return None;
@@ -181,21 +195,30 @@ impl<'a> Analysis<'a> {
             uri: self.uri,
             before,
         };
-        let source = match method {
+        let (source, splices) = match method {
             Some(d) => crate::macros::expand(
                 &ctx,
                 d.macro_scope.as_ref()?.template.as_deref()?,
                 self.doc,
                 node,
             )?,
-            None => crate::macros::inline(&ctx, self.doc, node)?,
+            None => (
+                crate::macros::inline(&ctx, self.doc, node)?,
+                Default::default(),
+            ),
+        };
+        // Multiple splices can see different bindings for the same parameter.
+        let binding = match (parameter, splices.bodies.as_slice()) {
+            (Some(name), [at]) => Some((name, *at, splices.identifiers.as_slice())),
+            (Some(_), _) => return None,
+            (None, _) => None,
         };
         if source.trim().is_empty() || source.trim() == self.doc.source(node).trim() {
             return None;
         }
         let fragment = crate::document::Document::new(&mut crate::parser(), source, 0);
         let lookup = |name: &str| self.captured_at(node, name, depth);
-        self.analyze_fragment(node, &fragment, caller, &lookup, depth)
+        self.analyze_fragment(node, &fragment, caller, &lookup, depth, binding)
     }
 
     // Nested expansions share a limit, including failed and sibling calls.
@@ -222,6 +245,7 @@ impl<'a> Analysis<'a> {
         owner: Receiver,
         lookup: &dyn Fn(&str) -> Option<Option<Receiver>>,
         depth: u8,
+        binding: Option<(&str, usize, &[usize])>,
     ) -> Option<Receiver> {
         let depth = depth.max(self.hint_depth.get());
         // The first of eight calls produced this fragment.
@@ -244,6 +268,20 @@ impl<'a> Analysis<'a> {
             remaining,
         });
         generated.hint_depth.set(depth + 1);
+        if let Some((name, at, identifiers)) = binding {
+            // Only a binding in the generated code can supply this slot.
+            // A caller local of the same name is not evidence.
+            let start = root.named_descendant_for_byte_range(at, at + 1)?;
+            if start.start_byte() != at || start.parent().is_some_and(in_text) {
+                return None;
+            }
+            let id = generated
+                .bindings(start, at)
+                .into_iter()
+                .find(|id| fragment.source(*id) == name)?;
+            identifiers.binary_search(&id.start_byte()).ok()?;
+            return generated.binding_type_at(id, start, depth + 1);
+        }
         generated.hint_type(root)
     }
 }

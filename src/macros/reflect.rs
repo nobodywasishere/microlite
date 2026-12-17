@@ -1193,7 +1193,7 @@ end"#,
             {% end %}
           {% end %}
         end"#;
-        let code = super::super::expand(&ctx, macro_def, &doc, call).unwrap();
+        let (code, _) = super::super::expand(&ctx, macro_def, &doc, call).unwrap();
         assert_eq!(
             code.split_whitespace().collect::<Vec<_>>().join(" "),
             "def read_value(number : Int32) : String fetch(number) end"

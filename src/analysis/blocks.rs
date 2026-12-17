@@ -244,6 +244,22 @@ impl<'a> Analysis<'a> {
         {
             candidates.retain(|(_, d)| !d.signature.starts_with("abstract def "));
         }
+        if let [(_, method)] = candidates.as_slice()
+            && method.macro_scope.is_some()
+        {
+            let call = call?;
+            let list = call
+                .child_by_field_name("block")?
+                .child_by_field_name("params")?;
+            let param = list
+                .named_children(&mut list.walk())
+                .filter(|p| !p.is_extra())
+                .nth(pos)?;
+            let name = self.doc.source(param.child_by_field_name("name")?);
+            return self
+                .expanded(call, Some(method), depth, Some(name))
+                .filter(|ty| !ty.class);
+        }
         if let [(_, wrapper)] = candidates.as_slice()
             && matches!(wrapper.ty, Some(Summary::Forward { .. }))
             && !wrapper

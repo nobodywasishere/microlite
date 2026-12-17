@@ -84,17 +84,25 @@ pub(crate) fn version_guard(
     }
 }
 
+// Byte offsets in the emitted source. A literal local in the macro may
+// have the same spelling as a block argument without binding that slot.
+#[derive(Default)]
+pub(crate) struct Splices {
+    pub bodies: Vec<usize>,
+    pub identifiers: Vec<usize>,
+}
+
 pub(crate) fn expand(
     ctx: &Context<'_>,
     template: &str,
     doc: &Document,
     call: Node,
-) -> Option<String> {
+) -> Option<(String, Splices)> {
     if call.has_error() || call.byte_range().len() > MAX_SOURCE || template.len() > MAX_SOURCE {
         return None;
     }
     let def = Document::new(&mut crate::parser(), template.into(), 0);
-    expand_parsed(ctx, &def, doc, call)
+    render(ctx, &def, doc, call)
 }
 
 fn macro_node(def: &Document) -> Option<Node<'_>> {
@@ -106,13 +114,22 @@ fn macro_node(def: &Document) -> Option<Node<'_>> {
 }
 
 fn expand_parsed(ctx: &Context<'_>, def: &Document, doc: &Document, call: Node) -> Option<String> {
+    Some(render(ctx, def, doc, call)?.0)
+}
+
+fn render(
+    ctx: &Context<'_>,
+    def: &Document,
+    doc: &Document,
+    call: Node,
+) -> Option<(String, Splices)> {
     let node = macro_node(def)?;
     let mut eval = Eval::new(ctx, doc, call);
     eval.bind(def, node)?;
     if let Some(body) = node.child_by_field_name("body") {
         eval.emit(def, body, DEPTH)?;
     }
-    Some(eval.output)
+    Some((eval.output, eval.splices))
 }
 
 pub(crate) fn method_missing(
@@ -169,6 +186,7 @@ struct Eval<'a> {
     vars: BTreeMap<String, Value>,
     temps: BTreeMap<String, usize>,
     output: String,
+    splices: Splices,
     steps: usize,
     remaining: usize,
 }
@@ -182,6 +200,7 @@ impl<'a> Eval<'a> {
             vars: BTreeMap::new(),
             temps: BTreeMap::new(),
             output: String::new(),
+            splices: Splices::default(),
             steps: 8192,
             remaining: 2 * 1024 * 1024,
         }
@@ -320,7 +339,24 @@ impl<'a> Eval<'a> {
                 self.literal(&doc.text[start..node.end_byte()])?;
             }
             "macro_expression" => {
-                let value = self.eval(doc, node.named_child(0)?, depth)?;
+                let expr = node.named_child(0)?;
+                let value = self.eval(doc, expr, depth)?;
+                if matches!(value, Value::Id(_)) && self.call.child_by_field_name("block").is_some()
+                {
+                    self.splices.identifiers.push(self.output.len());
+                } else if expr
+                    .child_by_field_name("method")
+                    .is_some_and(|m| doc.source(m) == "body")
+                    && let Some(recv) = expr.child_by_field_name("receiver")
+                    && let Some(Value::Ast(kind, source)) = self.vars.get(doc.source(recv))
+                    && kind == "Block"
+                    && self
+                        .call
+                        .child_by_field_name("block")
+                        .is_some_and(|block| self.caller.source(block) == source)
+                {
+                    self.splices.bodies.push(self.output.len());
+                }
                 self.write(&self.ctx.render(&value)?)?;
             }
             "macro_statement" => {
@@ -441,7 +477,7 @@ mod tests {
             before: 0,
         };
         let call = doc.tree.root_node().named_child(0)?;
-        let text = expand(&ctx, def, &doc, call)?;
+        let (text, _) = expand(&ctx, def, &doc, call)?;
         Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
