@@ -175,3 +175,6 @@ impl Server {
         Ok(Value::Bool(true))
     }
 }
+
+#[cfg(test)]
+mod tests;
