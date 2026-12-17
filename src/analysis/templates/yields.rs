@@ -152,7 +152,7 @@ impl<'a> Analysis<'a> {
             // A partial search cannot establish all possible blocks.
             result.blocks.clear();
         } else if result.ty.is_none() {
-            result.ty = values.finish();
+            result.ty = values.finish(&self.paths);
         }
         result
     }
@@ -179,7 +179,7 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        Some(Receiver::from_member(&self.resolve_type(param, output)))
+        Some(self.paths.member(&self.resolve_type(param, output)))
     }
 
     fn layout_block_result(&self, block: Node<'a>) -> Option<Receiver> {
@@ -195,7 +195,7 @@ impl<'a> Analysis<'a> {
                 && self.doc.source(recv).trim_start_matches("::") == "ECR"
                 && self.resolve_type(recv, self.doc.source(recv)) == "ECR"
                 && self.targets(name, name.start_byte()).is_empty())
-            .then(|| Receiver::from_member("String"))
+            .then(|| self.paths.member("String"))
         })
     }
 
@@ -210,7 +210,7 @@ impl<'a> Analysis<'a> {
                 values.add(unions::UNKNOWN, false)?;
             }
         }
-        values.finish()
+        values.finish(&self.paths)
     }
 
     pub(in crate::analysis) fn template_yield_targets(&self, node: Node<'a>) -> Vec<Value> {

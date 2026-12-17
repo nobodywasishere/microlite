@@ -220,7 +220,7 @@ impl<'a> Analysis<'a> {
             let owner = if arm.class {
                 format!("{}.class", arm.name)
             } else {
-                arm.name
+                arm.name.to_string()
             };
             return Verdict::Contradiction(Problem::new(
                 method.byte_range(),
@@ -296,7 +296,7 @@ impl<'a> Analysis<'a> {
         }
         let arms = self.grounded_source(receiver, source)?;
         arms.into_iter()
-            .map(|ty| declared_checks::scalar(ty).then(|| Receiver::from_member(ty)))
+            .map(|ty| declared_checks::scalar(ty).then(|| self.paths.member(ty)))
             .collect()
     }
 

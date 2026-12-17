@@ -42,7 +42,7 @@ impl<'a> Analysis<'a> {
             .filter(|&name| name != root)
             .filter_map(|name| {
                 let recv = Receiver {
-                    name: name.to_owned(),
+                    name: self.paths.typed(name),
                     class: parent.class,
                 };
                 if !self.lineage(&recv).iter().any(|base| base == root)
@@ -51,7 +51,9 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
                 Some(Receiver {
-                    name: self.implementing_type(name, &parent.name)?,
+                    name: self
+                        .paths
+                        .typed(&self.implementing_type(name, &parent.name)?),
                     ..recv
                 })
             })
@@ -128,7 +130,7 @@ impl<'a> Analysis<'a> {
             let mut hits = Vec::new();
             for part in unions::members(&name) {
                 let root = self.resolve_path("", part, true);
-                for child in self.concrete_implementors(&Receiver::from_member(&root)) {
+                for child in self.concrete_implementors(&self.paths.member(&root)) {
                     if let Some(target) = self
                         .constant_targets(generics::base(&child.name))
                         .into_iter()
@@ -158,7 +160,7 @@ impl<'a> Analysis<'a> {
                 return vec![];
             };
             let parent = Receiver {
-                name: base.owner().to_owned(),
+                name: self.paths.typed(base.owner()),
                 class: base.class_method,
             };
             let mut hits = Vec::new();
@@ -166,7 +168,9 @@ impl<'a> Analysis<'a> {
             for mut child in self.concrete_implementors(&parent) {
                 // Compare the two signatures with the same free variables.
                 if let Some(params) = self.type_parameters(&child.name) {
-                    child.name = format!("{}({})", child.name, params.join(", "));
+                    child.name =
+                        self.paths
+                            .typed(&format!("{}({})", child.name, params.join(", ")));
                 }
                 for (uri, d) in self.lookup(&child, &base.name, false) {
                     if d.kind == 6
@@ -203,8 +207,8 @@ impl<'a> Analysis<'a> {
                     .child_by_field_name("receiver")
                     .is_some_and(|r| matches!(r.kind(), "constant" | "generic_instance_type"));
         let mut hits = Vec::new();
-        for mut root in recv.alternatives().unwrap_or_else(|| vec![recv]) {
-            root.name = self.resolve_path("", &root.name, true);
+        for mut root in recv.alternatives(&self.paths).unwrap_or_else(|| vec![recv]) {
+            root.name = self.paths.typed(&self.resolve_path("", &root.name, true));
             let mut candidates = if fixed || name == "new" {
                 Vec::new()
             } else {

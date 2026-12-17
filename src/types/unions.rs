@@ -1,7 +1,7 @@
 //! Dispatch on union arms in source order. Unions nested in generic
 //! arguments and tuple slots belong to those slots.
 use super::{
-    Receiver,
+    Interner, Receiver,
     parse::{self, Kind, List, Syntax},
 };
 use std::collections::BTreeSet;
@@ -141,17 +141,15 @@ impl Results {
         }
     }
 
-    pub(crate) fn finish(self) -> Option<Receiver> {
-        Some(Receiver {
-            name: self.name()?,
-            class: false,
-        })
+    pub(crate) fn finish(self, paths: &Interner) -> Option<Receiver> {
+        Some(paths.instance(&self.name()?))
     }
 }
 
 // Both ordinary and assigning short-circuit operators keep the left
 // value on one path and evaluate the right only on the other path.
 pub(crate) fn logical(
+    paths: &Interner,
     lhs: Option<Receiver>,
     and: bool,
     right: impl FnOnce() -> Option<Receiver>,
@@ -175,7 +173,7 @@ pub(crate) fn logical(
     if rhs {
         result.add_type(right())?;
     }
-    result.finish()
+    result.finish(paths)
 }
 
 pub(crate) fn join(types: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
@@ -196,22 +194,18 @@ pub(crate) fn non_nil(ty: &str) -> Option<String> {
     result.name()
 }
 
-impl Receiver {
-    pub(crate) fn from_member(name: &str) -> Self {
+impl Interner {
+    pub(crate) fn member(&self, name: &str) -> Receiver {
         let name = traced_type!(name);
-        if let Some(instance) = Syntax::instance(name) {
-            return Self {
-                name: instance.into(),
-                class: true,
-            };
-        }
-        Self {
-            name: name.into(),
-            class: false,
+        match Syntax::instance(name) {
+            Some(instance) => self.class(instance),
+            None => self.instance(name),
         }
     }
+}
 
-    pub(crate) fn alternatives(&self) -> Option<Vec<Self>> {
+impl Receiver {
+    pub(crate) fn alternatives(&self, paths: &Interner) -> Option<Vec<Self>> {
         if self.class || !may_have_arms(&self.name) {
             return None;
         }
@@ -219,7 +213,7 @@ impl Receiver {
         (arms.len() > 1).then(|| {
             arms.into_iter()
                 .filter(|t| *t != UNKNOWN)
-                .map(Self::from_member)
+                .map(|name| paths.member(name))
                 .collect()
         })
     }
@@ -228,20 +222,22 @@ impl Receiver {
     // the same rule to live code and indexed projections.
     pub(crate) fn distribute_call(
         &self,
+        paths: &Interner,
         name: &str,
         block: bool,
         infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
         if !block && !self.class && name == "not_nil!" && members(&self.name).contains(&"Nil") {
-            return Some(Receiver::from_member(&non_nil(&self.name)?));
+            return Some(paths.member(&non_nil(&self.name)?));
         }
-        self.distribute(infer)
+        self.distribute(paths, infer)
     }
 
     // Retain the uncertainty of a call whose result is known for only
     // some possible receivers. Never dispatch on the placeholder itself.
     pub(crate) fn distribute(
         &self,
+        paths: &Interner,
         mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
         if self.name == UNKNOWN {
@@ -259,10 +255,10 @@ impl Receiver {
             result.add_type(if arm == UNKNOWN {
                 None
             } else {
-                infer(&Receiver::from_member(arm))
+                infer(&paths.member(arm))
             })?;
         }
-        result.finish()
+        result.finish(paths)
     }
 }
 
@@ -357,12 +353,44 @@ mod tests {
         for ty in ["A -> B?", "(K, V) -> A | B", "A | Array(B", "Union(A, B]"] {
             assert_eq!(members(ty), [ty]);
         }
-        let receiver = Receiver::from_member("Union(A, B)");
-        let choices = receiver.alternatives().unwrap();
+        let paths = Interner::default();
+        let receiver = paths.member("Union(A, B)");
+        let choices = receiver.alternatives(&paths).unwrap();
         assert_eq!(
             choices.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             ["A", "B"]
         );
+    }
+
+    #[test]
+    fn distributing_a_declared_union_keeps_intermediate_types_in_the_query() {
+        let index = Interner::default();
+        let query = Interner::default();
+        let declaration = index.typed("Union(B.class, A, _)");
+        let receiver = Receiver {
+            name: query.resolved(&declaration, declaration.as_str()),
+            class: false,
+        };
+        assert!(std::ptr::eq(receiver.name.as_str(), declaration.as_str()));
+        let result = receiver
+            .distribute(&query, |arm| {
+                Some(if arm.class {
+                    query.instance(&format!("Array({})", arm.name))
+                } else {
+                    arm.clone()
+                })
+            })
+            .unwrap();
+        assert_eq!(result.name, "A | Array(B) | _");
+        assert_eq!(
+            result.name.canonical(true).as_deref(),
+            Some("~(A | Array(B))")
+        );
+        assert!(index.lookup("Array(B)").is_none());
+        assert!(index.lookup(&result.name).is_none());
+        assert!(query.lookup(&result.name).is_some());
+        assert_eq!(query.member("Array(").name.as_str(), "Array(");
+        assert!(query.member("Array(").name.canonical(false).is_none());
     }
 
     #[test]

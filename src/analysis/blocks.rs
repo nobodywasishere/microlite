@@ -19,7 +19,7 @@ pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String
         }
         result.add(fields.get(pos)?, false)?;
     }
-    Some(result.finish()?.name)
+    result.name()
 }
 
 fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
@@ -41,6 +41,7 @@ fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
 // A spread expands in place before the compiler binds any block parameters.
 // Keep a tuple yielded without a star intact until the final unpacking step.
 fn spread_input(
+    paths: &crate::types::Interner,
     site: &YieldSite,
     count: usize,
     pos: usize,
@@ -62,22 +63,14 @@ fn spread_input(
             if expanded.len() + fields.len() > 32 {
                 return None;
             }
-            expanded.extend(
-                fields
-                    .into_iter()
-                    .map(|field| Some(Receiver::from_member(field))),
-            );
+            expanded.extend(fields.into_iter().map(|field| Some(paths.member(field))));
         } else {
             expanded.push(value);
         }
     }
     if expanded.len() == 1 && count > 1 {
         let tuple = expanded.pop()??;
-        return Some(Receiver::from_member(&tuple_field(
-            &tuple.name,
-            pos,
-            count,
-        )?));
+        return Some(paths.member(&tuple_field(&tuple.name, pos, count)?));
     }
     if expanded.len() < count {
         return None;
@@ -130,7 +123,11 @@ pub(super) fn signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
 }
 
 impl<'a> Analysis<'a> {
-    pub(super) fn block_parameter_type(&self, param: Node<'a>, depth: u8) -> Option<String> {
+    pub(super) fn block_parameter_type(
+        &self,
+        param: Node<'a>,
+        depth: u8,
+    ) -> Option<super::TypeRef> {
         let list = param.parent()?;
         let call = list
             .parent()?
@@ -190,10 +187,7 @@ impl<'a> Analysis<'a> {
         let recv = if object == "self" {
             self.implicit(call)
         } else if object.starts_with(':') || object.starts_with(char::is_uppercase) {
-            Receiver {
-                name: self.resolve_type(call, object),
-                class: true,
-            }
+            self.paths.class(&self.resolve_type(call, object))
         } else {
             let id = self.binding(call, object)?;
             self.receiver(id, depth + 1)?
@@ -207,11 +201,11 @@ impl<'a> Analysis<'a> {
         count: usize,
         pos: usize,
         depth: u8,
-    ) -> Option<String> {
+    ) -> Option<super::TypeRef> {
         let forwarded = self.forwarded_block(call, depth);
         let direct = forwarded.is_none();
         let (recv, name, external) = forwarded.or_else(|| self.dispatch(call, depth))?;
-        recv.distribute(|recv| {
+        recv.distribute(&self.paths, |recv| {
             let mut methods = self.call_targets(call, recv, &name, external);
             if direct {
                 methods = self.narrow_overloads(call, methods, depth);
@@ -331,7 +325,7 @@ impl<'a> Analysis<'a> {
                     {
                         None => "Int32".into(),
                         Some(offset) if self.range_or_integer(offset, depth + 1) == Some(false) => {
-                            self.receiver(offset, depth + 1)?.name
+                            self.receiver(offset, depth + 1)?.name.to_string()
                         }
                         _ => return None,
                     },
@@ -375,10 +369,7 @@ impl<'a> Analysis<'a> {
                 result = Some(ty);
             }
         }
-        Some(Receiver {
-            name: result?,
-            class: false,
-        })
+        Some(self.paths.instance(&result?))
     }
 
     // A splat parameter is a tuple of the arguments mapped to that slot.
@@ -413,14 +404,14 @@ impl<'a> Analysis<'a> {
             fields.push(self.specialize(main, method.owner(), "T")?);
             for actual in values {
                 let element = actual.and_then(|value| {
-                    value.distribute(|arm| {
+                    value.distribute(&self.paths, |arm| {
                         if arm.class {
                             return None;
                         }
                         let ty = owners.iter().find_map(|owner| {
                             self.specialize(arm, owner, "T").filter(|name| name != "T")
                         })?;
-                        Some(Receiver::from_member(&ty))
+                        Some(self.paths.member(&ty))
                     })
                 });
                 let name = crate::types::display(element);
@@ -434,7 +425,7 @@ impl<'a> Analysis<'a> {
             fields.extend(values.map(crate::types::display));
         }
         let name = traced_type!(format!("{{{}}}", fields.join(", ")));
-        (name.len() <= 4096).then_some(Receiver { name, class: false })
+        (name.len() <= 4096).then(|| self.paths.instance(&name))
     }
 
     fn inferred_block_input(
@@ -483,7 +474,7 @@ impl<'a> Analysis<'a> {
                 }
             };
             if site.values.iter().any(|input| input.splat) {
-                result.add_type(spread_input(site, count, pos, infer))?;
+                result.add_type(spread_input(&self.paths, site, count, pos, infer))?;
                 continue;
             }
             let unpack = count > 1 && site.values.len() == 1;

@@ -313,7 +313,7 @@ impl<'d> Bindings<'d> {
         let pattern = self.resolve(analysis, recv, method, ty, true)?;
         let value = match actual {
             Some(arg) if arg.class => format!("{}.class", arg.name),
-            Some(arg) => arg.name,
+            Some(arg) => arg.name.to_string(),
             None => UNKNOWN.to_owned(),
         };
         self.bind(analysis, &pattern, &value, 0)
@@ -480,7 +480,7 @@ impl<'a> Analysis<'a> {
                 continue;
             };
             let value = if let Some(ty) = dispatch.argument(method, i) {
-                Some(Receiver::from_member(&ty))
+                Some(self.paths.member(&ty))
             } else {
                 let expr = if arg.node.kind() == "named_expr" {
                     arg.node.named_child(1)?
@@ -506,17 +506,11 @@ impl<'a> Analysis<'a> {
             if let Some(ty) = param.ty.as_deref().filter(|ty| vars.mentions(ty))
                 && let Some(actual) = dispatch.argument(method, slot)
             {
-                vars.constrain(
-                    self,
-                    target,
-                    method,
-                    ty,
-                    Some(Receiver::from_member(&actual)),
-                )?;
+                vars.constrain(self, target, method, ty, Some(self.paths.member(&actual)))?;
             }
         }
         let result = vars.resolve(self, target, method, result, false)?;
-        (result != UNKNOWN).then(|| Receiver::from_member(&result))
+        (result != UNKNOWN).then(|| self.paths.member(&result))
     }
 
     pub(super) fn yielded_type(
@@ -570,12 +564,12 @@ impl<'a> Analysis<'a> {
                     .find(|n| n.kind() == "block_argument")?;
                 let input = *inputs.first()?;
                 let source = vars.resolve(self, target, method, input, false)?;
-                self.project_member(Receiver::from_member(&source), block.named_child(0)?, depth)
+                self.project_member(self.paths.member(&source), block.named_child(0)?, depth)
             };
             vars.constrain(self, target, method, output, actual)?;
         }
         let name = vars.resolve(self, target, method, result, false)?;
-        (name != UNKNOWN).then(|| Receiver::from_member(&name))
+        (name != UNKNOWN).then(|| self.paths.member(&name))
     }
 
     // &.field is a call on the first value yielded to the block. Each link
@@ -599,7 +593,9 @@ impl<'a> Analysis<'a> {
             .filter(|n| n.kind() == "index_call")
             .unwrap_or(call);
         let name = self.read_name(call, call.child_by_field_name("method")?);
-        recv.distribute(|arm| self.call_on(call, arm, name, true, depth))
+        recv.distribute(&self.paths, |arm| {
+            self.call_on(call, arm, name, true, depth)
+        })
     }
 }
 

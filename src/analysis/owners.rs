@@ -145,7 +145,7 @@ mod tests {
             a.use_program(&program);
             assert_eq!(a.names.program.is_some(), shared);
             let expected: Vec<_> = a.files.iter().map(|f| f.0).collect();
-            let methods = a.lookup(&Receiver::from_member("Box"), "get", true);
+            let methods = a.lookup(&a.paths.member("Box"), "get", true);
             assert_eq!(methods.len(), usize::from(expected.contains(&"extra")));
             assert_eq!(
                 a.contributing("Box").map(|f| f.0).collect::<Vec<_>>(),
@@ -197,7 +197,7 @@ mod tests {
             let mut files = order.to_vec();
             files.extend(unrelated.iter().map(|(name, idx)| (name.as_str(), idx)));
             let a = Analysis::new("main", &doc, files, &DEFAULT_TARGET);
-            let recv = Receiver::from_member("Box(Int32)");
+            let recv = a.paths.member("Box(Int32)");
             let targets = || {
                 a.lookup(&recv, "put", true)
                     .into_iter()
@@ -212,7 +212,7 @@ mod tests {
                 assert_eq!(a.resolve_path("", "Other", true), "Box");
                 assert_eq!(a.lookup(&recv, "marker", true)[0].1.owner(), "Helpers");
                 assert_eq!(
-                    a.lookup(&Receiver::from_member("Box.class"), "marker", true)[0]
+                    a.lookup(&a.paths.member("Box.class"), "marker", true)[0]
                         .1
                         .owner(),
                     "Box"
@@ -222,7 +222,7 @@ mod tests {
             assert_eq!(targets(), order.map(|(uri, _)| uri));
             assert_eq!(a.field_type(&recv, "@value").unwrap().name, "Int32");
             assert_eq!(
-                a.field_type(&Receiver::from_member("Box(String)"), "@value")
+                a.field_type(&a.paths.member("Box(String)"), "@value")
                     .unwrap()
                     .name,
                 "String"

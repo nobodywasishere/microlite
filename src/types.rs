@@ -12,8 +12,24 @@ use unions::UNKNOWN;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Receiver {
-    pub(crate) name: String,
+    pub(crate) name: TypeRef,
     pub(crate) class: bool,
+}
+
+impl Interner {
+    pub(crate) fn instance(&self, name: &str) -> Receiver {
+        Receiver {
+            name: self.typed(name),
+            class: false,
+        }
+    }
+
+    pub(crate) fn class(&self, name: &str) -> Receiver {
+        Receiver {
+            name: self.typed(name),
+            class: true,
+        }
+    }
 }
 
 pub(crate) fn display(ty: Option<Receiver>) -> String {

@@ -106,14 +106,7 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
-        let mut ty = result.finish()?;
-        if let Some(name) = super::Syntax::instance(&ty.name) {
-            ty = Receiver {
-                name: name.into(),
-                class: true,
-            };
-        }
-        Some(ty)
+        Some(self.paths.member(&result.name()?))
     }
 
     // A break exits the call itself; next only supplies the block's value.
@@ -137,6 +130,6 @@ impl<'a> Analysis<'a> {
                 None => result.add("Nil", false)?,
             }
         }
-        result.finish()
+        result.finish(&self.paths)
     }
 }

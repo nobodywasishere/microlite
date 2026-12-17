@@ -169,7 +169,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn satisfies(&self, name: &str, requirements: &[Requirement<'a>]) -> bool {
-        let recv = Receiver::from_member(name);
+        let recv = self.paths.member(name);
         let lineage = self.lineage(&recv);
         requirements.iter().all(|req| {
             lineage.iter().any(|s| req.owners.contains(s.as_str()))
@@ -264,13 +264,13 @@ impl<'a> Analysis<'a> {
                 );
             }
             for part in families {
-                let base = Receiver::from_member(part);
+                let base = self.paths.member(part);
                 owners.extend(
                     self.concrete_implementors(&base)
                         .into_iter()
-                        .map(|r| r.name),
+                        .map(|r| r.name.to_string()),
                 );
-                owners.insert(base.name);
+                owners.insert(base.name.to_string());
             }
             owners.retain(|name| {
                 bounds
@@ -279,10 +279,10 @@ impl<'a> Analysis<'a> {
                     && self.satisfies(name, &requirements)
                     && (guards.is_empty()
                         || self
-                            .guarded_type(Some(Receiver::from_member(name)), &guards, |t| {
+                            .guarded_type(Some(self.paths.member(name)), &guards, |t| {
                                 Some(self.resolve_type(expr, t))
                             })
-                            .is_some_and(|ty| ty.name == *name))
+                            .is_some_and(|ty| ty.name == name.as_str()))
             });
             owners
         };
@@ -403,7 +403,7 @@ impl<'a> Analysis<'a> {
                 result.add_type(Some(self.project(owner, req, &mut fuel)?))?;
             }
             result.add(unions::UNKNOWN, false)?;
-            let result = result.finish()?;
+            let result = result.finish(&self.paths)?;
             let mut families = unions::members(&result.name)
                 .into_iter()
                 .filter(|ty| !matches!(*ty, unions::UNKNOWN | "Nil"))
@@ -427,10 +427,10 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .any(|req| req.owners.contains(name.as_str()))
                 || !self
-                    .lineage(&Receiver::from_member(name))
+                    .lineage(&self.paths.member(name))
                     .iter()
                     .skip(1)
-                    .any(|parent| matches.contains(parent))
+                    .any(|parent| matches.contains(parent.as_str()))
         });
         let first = roots.next()?;
         let found = if roots.next().is_none() {
@@ -438,20 +438,20 @@ impl<'a> Analysis<'a> {
         } else {
             // Unrelated implementations may still share one named
             // interface that supplies part of the required protocol.
-            let mut shared = self.lineage(&Receiver::from_member(first));
+            let mut shared = self.lineage(&self.paths.member(first));
             shared.retain(|parent| {
                 requirements
                     .iter()
                     .any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
             });
             for owner in &matches {
-                let parents = self.lineage(&Receiver::from_member(owner));
+                let parents = self.lineage(&self.paths.member(owner));
                 shared.retain(|s| parents.contains(s));
             }
             if shared.len() != 1 {
                 return None;
             }
-            shared.pop()?
+            shared.pop()?.to_string()
         };
         self.partial_receiver(&found)
     }
@@ -516,7 +516,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn partial_receiver(&self, owner: &str) -> Option<Receiver> {
-        Some(Receiver::from_member(&unions::join([
+        Some(self.paths.member(&unions::join([
             self.open_receiver(owner).name.as_str(),
             unions::UNKNOWN,
         ])?))
@@ -524,12 +524,14 @@ impl<'a> Analysis<'a> {
 
     // An open T should not erase an enclosing application such as Page(T).
     fn open_receiver(&self, owner: &str) -> Receiver {
-        let mut recv = Receiver::from_member(owner);
+        let mut recv = self.paths.member(owner);
         if let Some(vars) = self.type_parameters(owner)
             && !vars.iter().any(|p| p.starts_with('*'))
         {
             let slots = vec![unions::UNKNOWN; vars.len()];
-            recv.name = traced_type!(format!("{owner}({})", slots.join(", ")));
+            recv.name = self
+                .paths
+                .typed(&traced_type!(format!("{owner}({})", slots.join(", "))));
         }
         recv
     }
@@ -550,7 +552,7 @@ impl<'a> Analysis<'a> {
                 return None;
             }
         }
-        result.finish()
+        result.finish(&self.paths)
     }
 
     // Only use independent argument evidence. Asking for the type of

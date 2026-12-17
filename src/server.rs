@@ -1214,6 +1214,8 @@ mod expression_cache {
         );
         assert!(server.types.is_none());
         assert_eq!(hover(&mut server), "answer : Int32");
+        let released = server.types.as_ref().unwrap().release_probe();
+        assert!(!released());
         rpc(
             &mut server,
             "textDocument/didChange",
@@ -1221,6 +1223,7 @@ mod expression_cache {
             "contentChanges":[{"text":"def read(value); :ok; end"}]}),
         );
         assert!(server.types.is_none());
+        assert!(released());
         assert_eq!(hover(&mut server), "answer : Symbol");
         rpc(
             &mut server,

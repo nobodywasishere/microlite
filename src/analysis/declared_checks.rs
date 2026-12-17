@@ -1,8 +1,6 @@
 //! Compare actual literals with explicitly declared scalar types. A missing
 //! lookup or one open union member leaves the declaration undecided.
-use super::{
-    Analysis, Node, Receiver, ancestors, declared_type, generics, literal_type, numbers, unions,
-};
+use super::{Analysis, Node, ancestors, declared_type, generics, literal_type, numbers, unions};
 use crate::{analysis::Problem, index::flow::Flow};
 
 pub(super) fn scalar(name: &str) -> bool {
@@ -32,7 +30,7 @@ impl<'a> Analysis<'a> {
         if owner.is_empty() {
             return true;
         }
-        let recv = Receiver::from_member(generics::base(owner));
+        let recv = self.paths.member(generics::base(owner));
         self.lineage(&recv).iter().all(|scope| {
             self.type_parameter(scope, name).is_none() && self.resolve_in(scope, name) == name
         })
@@ -184,7 +182,7 @@ impl<'a> Analysis<'a> {
                 None => self.owner(node),
             }
         } else {
-            self.implicit(node).name
+            self.implicit(node).name.to_string()
         };
         let check = |value: Node<'a>| {
             let actual = literal_type(self.doc, value)?;

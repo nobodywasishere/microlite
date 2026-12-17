@@ -29,7 +29,7 @@ impl Analysis<'_> {
         name: &'b str,
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> {
         let class = Receiver {
-            name: owner.into(),
+            name: self.paths.typed(owner),
             class: !owner.is_empty(),
         };
         self.implicit_scopes(&class)
@@ -54,7 +54,7 @@ impl Analysis<'_> {
                 if !recv.class && !recv.name.is_empty() {
                     return None;
                 }
-                recv.name
+                recv.name.to_string()
             }
             _ => return None,
         };
@@ -106,10 +106,9 @@ impl Analysis<'_> {
             for (uri, d, scope) in chain.into_iter().rev() {
                 for local in &scope.locals {
                     let ty = match &local.source {
-                        Source::Typed(ty) => Some(Receiver {
-                            name: self.resolve_in(d.owner(), ty),
-                            class: false,
-                        }),
+                        Source::Typed(ty) => {
+                            Some(self.paths.instance(&self.resolve_in(d.owner(), ty)))
+                        }
                         Source::Call(obj, method) => {
                             let Some(recv) = locals.get(obj.as_str()).and_then(|l| l.ty.as_ref())
                             else {
@@ -171,7 +170,7 @@ impl<'a> Analysis<'a> {
         if !self.hosts.is_empty() && self.hosts.iter().all(|site| site.locals.contains_key(name)) {
             return Some(
                 self.capture_type(name)
-                    .map(|name| Receiver { name, class: false }),
+                    .map(|name| self.paths.instance(&name)),
             );
         }
         None
@@ -227,7 +226,7 @@ impl<'a> Analysis<'a> {
         if method.is_none()
             && let Some(ty) = crate::macros::file_type(&ctx, self.doc, node)
         {
-            return Some(Receiver::from_member(ty));
+            return Some(self.paths.member(ty));
         }
         let (source, splices) = match method {
             Some(d) => crate::macros::expand(
@@ -295,6 +294,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut generated = Analysis::new(self.uri, fragment, self.files.clone(), self.target);
+        generated.paths = self.paths.clone();
         generated.inputs = self.inputs;
         generated.names.program = self.names.program;
         generated.expansion = Some(Expansion {

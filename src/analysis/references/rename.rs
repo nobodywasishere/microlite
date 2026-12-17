@@ -95,7 +95,7 @@ impl Analysis<'_> {
             let inherits = |child: &Declaration, parent: &Declaration| {
                 scope
                     .method_scopes(&Receiver {
-                        name: child.owner().to_owned(),
+                        name: scope.paths.typed(child.owner()),
                         class: child.class_method,
                     })
                     .iter()

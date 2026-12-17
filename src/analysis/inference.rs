@@ -7,11 +7,10 @@ use super::{
     literal_type,
     unions::{self, UNKNOWN},
 };
-use crate::types::display;
+use crate::types::{Interner, display};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
-    sync::Arc,
+    collections::HashMap,
 };
 
 // Only the active physical Crystal tree can reuse expression types. Node
@@ -20,19 +19,25 @@ use std::{
 pub(crate) struct CachedTypes {
     root: usize,
     slots: HashMap<usize, Slot>,
-    types: HashSet<Arc<Receiver>>,
+    paths: Interner,
+}
+
+#[cfg(test)]
+impl CachedTypes {
+    pub(crate) fn release_probe(&self) -> impl Fn() -> bool + use<> {
+        self.paths.release_probe()
+    }
 }
 
 enum Slot {
     Pending,
-    Resolved(Option<Arc<Receiver>>),
+    Resolved(Option<Receiver>),
 }
 
 #[derive(Default)]
 pub(super) struct Inference {
     pub(super) depth: Cell<u8>,
     slots: RefCell<HashMap<usize, Slot>>,
-    types: RefCell<HashSet<Arc<Receiver>>>,
     summaries: RefCell<Vec<Frame>>,
 }
 
@@ -41,25 +46,32 @@ pub(super) struct Inference {
 // immutable indexes of this analysis and are compared by identity only.
 struct Frame {
     declaration: *const super::Declaration,
-    target: Arc<Receiver>,
+    target: Receiver,
     value: Receiver,
     recursive: bool,
 }
 
-impl Inference {
+#[cfg(feature = "trace-types")]
+fn trace(ty: &Receiver) {
+    crate::type_trace::record(&ty.name);
+    if ty.class && !ty.name.is_empty() {
+        crate::type_trace::record(format!("{}.class", ty.name));
+    }
+}
+
+impl<'a> Analysis<'a> {
     pub(super) fn summary(
         &self,
         target: &Receiver,
         declaration: &super::Declaration,
         budget: &mut u8,
-        exhausted: &Cell<bool>,
         mut evaluate: impl FnMut(&mut u8) -> Option<Receiver>,
     ) -> Option<Receiver> {
-        if let Some(frame) = self
-            .summaries
+        let frames = &self.inference.summaries;
+        if let Some(frame) = frames
             .borrow_mut()
             .iter_mut()
-            .find(|f| std::ptr::eq(f.declaration, declaration) && f.target.as_ref() == target)
+            .find(|f| std::ptr::eq(f.declaration, declaration) && &f.target == target)
         {
             frame.recursive = true;
             return Some(frame.value.clone());
@@ -68,24 +80,26 @@ impl Inference {
         // A cycle initially contributes no exits. Re-evaluate only the
         // component whose result fed back into itself. Unrelated unresolved
         // paths still contribute '_'. Growing types share the caller's fuel.
+        #[cfg(feature = "trace-types")]
+        trace(target);
         let mut frame = Frame {
             declaration,
-            target: self.intern(target.clone()),
-            value: Receiver::from_member("NoReturn"),
+            target: target.clone(),
+            value: self.paths.member("NoReturn"),
             recursive: false,
         };
         loop {
             if *budget == 0 {
-                exhausted.set(true);
+                self.exhausted.set(true);
                 return None;
             }
             *budget -= 1;
-            self.summaries.borrow_mut().push(frame);
+            frames.borrow_mut().push(frame);
             let next = evaluate(budget);
             if *budget == 0 {
-                exhausted.set(true);
+                self.exhausted.set(true);
             }
-            frame = self.summaries.borrow_mut().pop().unwrap();
+            frame = frames.borrow_mut().pop().unwrap();
             let next = next?;
             // An ungrounded cycle never supplies evidence for its own
             // type. The seed must not escape as a proven NoReturn.
@@ -99,38 +113,19 @@ impl Inference {
                 let mut partial = unions::Results::default();
                 partial.add_type(Some(next))?;
                 partial.add(UNKNOWN, false)?;
-                return partial.finish();
+                return partial.finish(&self.paths);
             }
             frame.value = next;
             frame.recursive = false;
         }
     }
 
-    fn intern(&self, ty: Receiver) -> Arc<Receiver> {
-        let mut types = self.types.borrow_mut();
-        if let Some(existing) = types.get(&ty) {
-            return existing.clone();
-        }
-        #[cfg(feature = "trace-types")]
-        {
-            crate::type_trace::record(&ty.name);
-            if ty.class && !ty.name.is_empty() {
-                crate::type_trace::record(format!("{}.class", ty.name));
-            }
-        }
-        let id = Arc::new(ty);
-        types.insert(id.clone());
-        id
-    }
-}
-
-impl<'a> Analysis<'a> {
     pub(crate) fn restore_types(&mut self, cache: Option<CachedTypes>) {
         if let Some(saved) = cache
             && saved.root == self.doc.tree.root_node().id()
         {
             *self.inference.slots.get_mut() = saved.slots;
-            *self.inference.types.get_mut() = saved.types;
+            self.paths = saved.paths;
         }
     }
 
@@ -139,19 +134,15 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let slots = self.inference.slots.into_inner();
-        let types = self.inference.types.into_inner();
         // Drop a large query as a unit. A prefix would depend on traversal
         // order and keep a potentially large backing allocation alive.
-        if slots.is_empty() || slots.len() > 4096 || types.len() > 4096 {
+        if slots.is_empty() || slots.len() > 4096 || !self.paths.fits(4096, 256 * 1024) {
             return None;
         }
-        types.iter().try_fold(256 * 1024usize, |bytes, ty| {
-            bytes.checked_sub(ty.name.capacity())
-        })?;
         Some(CachedTypes {
             root: self.doc.tree.root_node().id(),
             slots,
-            types,
+            paths: self.paths,
         })
     }
 
@@ -174,7 +165,7 @@ impl<'a> Analysis<'a> {
             // A back edge depends on evaluation order. Its provisional
             // answer cannot be used to seed a different request.
             if let Slot::Resolved(ty) = slot {
-                return ty.as_deref().cloned();
+                return ty.clone();
             }
             self.exhausted.set(true);
             return None;
@@ -189,26 +180,19 @@ impl<'a> Analysis<'a> {
             true
         });
         query.depth.set(previous);
-        query.slots.borrow_mut().insert(
-            expr.id(),
-            Slot::Resolved(ty.as_ref().map(|ty| query.intern(ty.clone()))),
-        );
+        #[cfg(feature = "trace-types")]
+        if let Some(ty) = &ty {
+            trace(ty);
+        }
+        query
+            .slots
+            .borrow_mut()
+            .insert(expr.id(), Slot::Resolved(ty.clone()));
         ty
     }
 
     fn expression(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
-        let value = |name: String| {
-            // A metaclass restriction has the same receiver as a class
-            // literal. Mixed unions split into individual receivers later.
-            if let Some(instance) = super::Syntax::instance(&name) {
-                Some(Receiver {
-                    name: instance.into(),
-                    class: true,
-                })
-            } else {
-                Some(Receiver { name, class: false })
-            }
-        };
+        let value = |name: &str| Some(self.paths.member(name));
         let infer = |node| self.hint_type(node);
         let next = |node| infer(node).map(|t| display(Some(t)));
         match expr.kind() {
@@ -223,17 +207,17 @@ impl<'a> Analysis<'a> {
                             .find(|d| !d.is_type())
                     {
                         if d.kind == 22 {
-                            return value(d.owner().to_owned());
+                            return value(d.owner());
                         }
                         return self.method_result(&self.implicit(expr), d, &mut (24 - depth));
                     }
                 }
-                Some(Receiver { name, class: true })
+                Some(self.paths.class(&name))
             }
-            "generic_instance_type" => Some(Receiver {
-                name: self.resolve_type(expr, self.doc.source(expr)),
-                class: true,
-            }),
+            "generic_instance_type" => Some(
+                self.paths
+                    .class(&self.resolve_type(expr, self.doc.source(expr))),
+            ),
             "self" => Some(self.implicit(expr)),
             "pointerof" => {
                 let var = expr.named_child(0)?;
@@ -244,15 +228,16 @@ impl<'a> Analysis<'a> {
                 {
                     return None;
                 }
-                let inner = match self.hint_type(var) {
+                let inner = self.hint_type(var);
+                let inner = match &inner {
                     Some(ty) if ty.class => return None,
-                    Some(ty) => ty.name,
-                    None => UNKNOWN.into(),
+                    Some(ty) => ty.name.as_str(),
+                    None => UNKNOWN,
                 };
-                value(format!("Pointer({inner})"))
+                value(&format!("Pointer({inner})"))
             }
             "uninitialized_var" => {
-                value(self.resolve_type(expr, self.doc.source(expr.named_child(0)?)))
+                value(&self.resolve_type(expr, self.doc.source(expr.named_child(0)?)))
             }
             "identifier" | "instance_var" | "class_var" => {
                 let binding = self.binding(expr, self.doc.source(expr));
@@ -265,7 +250,11 @@ impl<'a> Analysis<'a> {
                         return narrow(value);
                     }
                     if self.captured(expr) {
-                        return narrow(self.capture_type(self.doc.source(expr)).and_then(value));
+                        return narrow(
+                            self.capture_type(self.doc.source(expr))
+                                .as_deref()
+                                .and_then(value),
+                        );
                     }
                     if expr.kind() == "identifier" {
                         if let Some(local) = self.injected(expr) {
@@ -284,13 +273,13 @@ impl<'a> Analysis<'a> {
                 }
                 let def = id.parent()?;
                 if let Some(ty) = declared_type(self.doc, def).filter(|&ty| ty != UNKNOWN) {
-                    return narrow(value(self.resolve_type(expr, ty)));
+                    return narrow(value(&self.resolve_type(expr, ty)));
                 }
                 if parameter(def.kind()) {
                     return narrow(infer(def));
                 }
                 if def.kind() == "rescue" {
-                    return value("Exception".into());
+                    return value("Exception");
                 }
                 if def.kind() == "assign" && id.kind() == "identifier" {
                     // Cache the value of this write once, before per-read narrowing.
@@ -309,7 +298,7 @@ impl<'a> Analysis<'a> {
                         matches!(self.doc.source(m), "is_a?" | "nil?" | "responds_to?")
                     }) =>
             {
-                value("Bool".into())
+                value("Bool")
             }
             "call"
                 if expr
@@ -319,9 +308,9 @@ impl<'a> Analysis<'a> {
                 let ty = expr.child_by_field_name("arguments")?.named_child(0)?;
                 let name = self.resolve_type(expr, self.doc.source(ty));
                 if self.doc.source(expr.child_by_field_name("method")?) == "as?" {
-                    return value(unions::optional(&name)?);
+                    return value(&unions::optional(&name)?);
                 }
-                value(name)
+                value(&name)
             }
             "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for" => {
                 self.expanded_result(expr, None, depth)
@@ -329,7 +318,7 @@ impl<'a> Analysis<'a> {
             "method_def" => self.inferred_return(expr),
             kind if parameter(kind) => {
                 if let Some(ty) = declared_type(self.doc, expr).filter(|&ty| ty != UNKNOWN) {
-                    return value(self.resolve_type(expr, ty));
+                    return value(&self.resolve_type(expr, ty));
                 }
                 self.hint_parameter(expr)
             }
@@ -369,13 +358,13 @@ impl<'a> Analysis<'a> {
                         lhs
                     };
                 }
-                super::unions::logical(lhs, and, || infer(right))
+                super::unions::logical(&self.paths, lhs, and, || infer(right))
             }
             "if" | "unless" | "elsif" | "conditional" | "case" | "begin" | "modifier_rescue"
             | "modifier_ensure" | "modifier_if" | "modifier_unless" | "while" | "until" => {
                 self.block_result(expr)
             }
-            "array" | "hash" | "range" => value(self.collection_literal(expr)?),
+            "array" | "hash" | "range" => value(&self.collection_literal(expr)?),
             kind if matches!(kind, "tuple" | "named_tuple")
                 || crate::index::flow::exit_tuple(expr) =>
             {
@@ -399,7 +388,7 @@ impl<'a> Analysis<'a> {
                     };
                     parts.push(part);
                 }
-                value(format!("{{{}}}", parts.join(", ")))
+                value(&format!("{{{}}}", parts.join(", ")))
             }
             "proc" => {
                 let mut types = Vec::new();
@@ -415,9 +404,9 @@ impl<'a> Analysis<'a> {
                     .child_by_field_name("block")?
                     .child_by_field_name("body")?;
                 types.push(next(body)?);
-                value(format!("Proc({})", types.join(", ")))
+                value(&format!("Proc({})", types.join(", ")))
             }
-            "not" => value("Bool".into()),
+            "not" => value("Bool"),
             "call" => {
                 let method = self.doc.source(expr.child_by_field_name("method")?);
                 if let Some(ty) = self.call_result(expr, depth) {
@@ -427,15 +416,15 @@ impl<'a> Analysis<'a> {
                 let arg = expr.child_by_field_name("arguments")?.named_child(0)?;
                 let (lhs, rhs) = (next(obj)?, next(arg)?);
                 if matches!(method, "==" | "!=" | "<" | "<=" | ">" | ">=") && lhs == rhs {
-                    return value("Bool".into());
+                    return value("Bool");
                 }
                 if method == "+" && lhs == "String" && lhs == rhs {
-                    return value(lhs);
+                    return value(&lhs);
                 }
-                value(super::numbers::arithmetic(&lhs, method, &rhs)?.into())
+                value(super::numbers::arithmetic(&lhs, method, &rhs)?)
             }
             "index_call" | "assign_call" | "implicit_object_call" => self.call_result(expr, depth),
-            _ => value(literal_type(self.doc, expr)?.into()),
+            _ => value(literal_type(self.doc, expr)?),
         }
     }
 }
@@ -455,9 +444,9 @@ mod tests {
         let doc = Document::new(&mut parser, "1".into(), 1);
         let expr = doc.tree.root_node().named_child(0).unwrap();
         let cold = query(&doc);
-        assert_eq!(cold.receiver(expr, 0).unwrap().name, "Int32");
+        let id = cold.receiver(expr, 0).unwrap().name;
+        assert_eq!(id, "Int32");
         let saved = cold.into_cached_types().unwrap();
-        let id = saved.types.iter().next().unwrap().clone();
         let mut warm = query(&doc);
         warm.restore_types(Some(saved));
         assert_eq!(warm.receiver(expr, 0).unwrap().name, "Int32");
@@ -465,12 +454,31 @@ mod tests {
         let Slot::Resolved(Some(actual)) = &saved.slots[&expr.id()] else {
             panic!()
         };
-        assert!(Arc::ptr_eq(actual, &id));
+        assert!(std::ptr::eq(actual.name.as_str(), id.as_str()));
 
         let other = Document::new(&mut parser, "1".into(), 1);
         let mut reopened = query(&other);
         reopened.restore_types(Some(saved));
         assert!(reopened.inference.slots.borrow().is_empty());
+    }
+
+    #[test]
+    fn nested_queries_and_restored_slots_share_types_without_writing_the_index() {
+        let doc = Document::new(&mut crate::parser(), "{1, false}".into(), 1);
+        let expr = doc.tree.root_node().named_child(0).unwrap();
+        let index = crate::index::Index::default();
+        let cold = Analysis::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
+        let ty = cold.receiver(expr, 0).unwrap().name;
+        assert_eq!(ty, "{Int32, Bool}");
+        assert_eq!(ty.canonical(false).as_deref(), Some("{Int32, Bool}"));
+        let nested = cold.nested("generated", &doc);
+        let generated = nested.receiver(expr, 0).unwrap();
+        assert!(std::ptr::eq(ty.as_str(), generated.name.as_str()));
+        let mut warm = query(&doc);
+        warm.restore_types(cold.into_cached_types());
+        let again = warm.paths.member(ty.as_str());
+        assert!(std::ptr::eq(ty.as_str(), again.name.as_str()));
+        assert!(index.paths.lookup(ty.as_str()).is_none());
     }
 
     #[test]
@@ -480,7 +488,7 @@ mod tests {
         let root = doc.tree.root_node();
         let literal = root.named_child(0).unwrap();
         let other = root.named_child(1).unwrap();
-        for limit in ["depth", "solver", "recursive", "slots", "bytes"] {
+        for limit in ["depth", "solver", "recursive", "slots", "types", "bytes"] {
             let a = query(&doc);
             a.receiver(literal, 0).unwrap();
             match limit {
@@ -499,9 +507,13 @@ mod tests {
                         .borrow_mut()
                         .extend((0..4097).map(|k| (k, Slot::Resolved(None))));
                 }
+                "types" => {
+                    for i in 0..4097 {
+                        a.paths.member(&format!("T{i}"));
+                    }
+                }
                 "bytes" => {
-                    a.inference
-                        .intern(Receiver::from_member(&"X".repeat(256 * 1024)));
+                    a.paths.member(&"X".repeat(256 * 1024));
                 }
                 _ => unreachable!(),
             }

@@ -1098,10 +1098,10 @@ fn summarize_tuple<'a>(
 }
 
 fn literal_summary(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
-    Some(paths.typed(&literal_name(doc, expr, 0)?))
+    Some(paths.typed(&literal_name(paths, doc, expr, 0)?))
 }
 
-fn literal_name(doc: &Document, expr: Node, depth: u8) -> Option<String> {
+fn literal_name(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> Option<String> {
     if depth > 8 {
         return None;
     }
@@ -1120,22 +1120,21 @@ fn literal_name(doc: &Document, expr: Node, depth: u8) -> Option<String> {
                 return Some(format!("Hash({k}, {})", annotation("of_value")?));
             }
             crate::types::collection_literal(expr, |child| {
-                literal_name(doc, child, depth + 1)
-                    .map(|name| crate::types::Receiver::from_member(&name))
+                literal_name(paths, doc, child, depth + 1).map(|name| paths.member(&name))
             })
         }
         _ => Some(literal_type(doc, expr)?.to_owned()),
     }
 }
 
-fn initializer_type(doc: &Document, expr: Node) -> Option<String> {
+fn initializer_type(paths: &Interner, doc: &Document, expr: Node) -> Option<String> {
     if expr.kind() == "call" && doc.source(expr.child_by_field_name("method")?) == "new" {
         let receiver = expr.child_by_field_name("receiver")?;
         if matches!(receiver.kind(), "constant" | "generic_instance_type") {
             return Some(doc.source(receiver).to_owned());
         }
     }
-    literal_name(doc, expr, 0)
+    literal_name(paths, doc, expr, 0)
 }
 
 // Keep only a single expression so params, rescue clauses or early exits
@@ -1157,13 +1156,13 @@ fn single_block_value(call: Node) -> Option<Node> {
 
 // The block of an untyped getter supplies an initial value. A property
 // setter is still unrestricted.
-fn accessor_default(doc: &Document, call: Node) -> Option<String> {
-    initializer_type(doc, single_block_value(call)?)
+fn accessor_default(paths: &Interner, doc: &Document, call: Node) -> Option<String> {
+    initializer_type(paths, doc, single_block_value(call)?)
 }
 
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
-fn field_initializer(doc: &Document, node: Node) -> Option<String> {
+fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<String> {
     let rhs = match node.kind() {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
@@ -1197,7 +1196,7 @@ fn field_initializer(doc: &Document, node: Node) -> Option<String> {
         }
         return None;
     }
-    initializer_type(doc, rhs)
+    initializer_type(paths, doc, rhs)
 }
 
 impl Index {
@@ -1363,7 +1362,9 @@ impl Index {
             return;
         };
         let default = match name {
-            "getter" | "getter?" | "property" | "property?" => accessor_default(doc, call),
+            "getter" | "getter?" | "property" | "property?" => {
+                accessor_default(&self.paths, doc, call)
+            }
             _ => None,
         };
         for arg in args.named_children(&mut args.walk()) {
@@ -1383,7 +1384,7 @@ impl Index {
             };
             let ty = declared_type(doc, arg)
                 .map(str::to_owned)
-                .or_else(|| initializer_type(doc, arg.child_by_field_name("rhs")?));
+                .or_else(|| initializer_type(&self.paths, doc, arg.child_by_field_name("rhs")?));
             let lazy = default
                 .as_ref()
                 .filter(|_| matches!(arg.kind(), "identifier" | "symbol"));
@@ -1571,7 +1572,8 @@ impl Index {
                 } else if node.kind() == "macro_def" {
                     macros::expression(&self.paths, doc, body?)
                 } else if kind == 8 {
-                    field_initializer(doc, node).map(|ty| Summary::Named(self.paths.typed(&ty)))
+                    field_initializer(&self.paths, doc, node)
+                        .map(|ty| Summary::Named(self.paths.typed(&ty)))
                 } else if node.kind() == "const_assign" {
                     returns::constant(&self.paths, doc, node, owner)
                 } else {

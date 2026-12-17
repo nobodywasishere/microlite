@@ -79,7 +79,7 @@ pub(crate) fn base(name: &str) -> &str {
 impl Receiver {
     // The local body can fill missing fields while the application keeps
     // its own concrete argument types.
-    pub(crate) fn fill_tuple(&self, local: &Self) -> Option<Self> {
+    pub(crate) fn fill_tuple(&self, paths: &super::Interner, local: &Self) -> Option<Self> {
         let mut result = tuple(&self.name)?.1.texts();
         let inferred = tuple(&local.name)?.1.texts();
         if result.len() != inferred.len() || !result.contains(&UNKNOWN) {
@@ -91,7 +91,7 @@ impl Receiver {
             }
         }
         let name = traced_type!(format!("{{{}}}", result.join(", ")));
-        (name.len() <= 4096).then_some(Self { name, class: false })
+        (name.len() <= 4096).then(|| paths.instance(&name))
     }
 
     pub(crate) fn refines(&self, other: &Self) -> bool {

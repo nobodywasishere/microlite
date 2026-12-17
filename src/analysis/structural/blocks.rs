@@ -98,7 +98,7 @@ impl<'a> Analysis<'a> {
         if depth == 0 {
             return false;
         }
-        if let Some(arms) = receiver.alternatives() {
+        if let Some(arms) = receiver.alternatives(&self.paths) {
             return arms
                 .iter()
                 .all(|arm| self.supports_send(arm, call, name, depth));
@@ -162,7 +162,7 @@ impl<'a> Analysis<'a> {
         }
         let mut origin = None;
         for owner in matches {
-            let recv = Receiver::from_member(owner);
+            let recv = self.paths.member(owner);
             let mut methods = self.lookup(&recv, &req.name, true);
             methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
             // Every candidate must find the same defining owner. Ordinary
@@ -179,9 +179,9 @@ impl<'a> Analysis<'a> {
                 origin = Some(method.owner());
             }
         }
-        Some(Receiver::from_member(&unions::join([
-            origin?,
-            unions::UNKNOWN,
-        ])?))
+        Some(
+            self.paths
+                .member(&unions::join([origin?, unions::UNKNOWN])?),
+        )
     }
 }

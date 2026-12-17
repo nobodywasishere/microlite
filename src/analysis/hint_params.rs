@@ -201,13 +201,13 @@ impl<'a> Analysis<'a> {
         let mut result = Results::default();
         result.add(bound, false)?;
         result.add(UNKNOWN, false)?;
-        result.finish()
+        result.finish(&self.paths)
     }
 
     // A destination typed Base? accepts a Child. Narrow it only if a
     // direct, unguarded send requires more than the destination provides.
     fn refine_bound(&self, id: Node<'a>, bound: &str) -> Option<Receiver> {
-        let destination = Receiver::from_member(bound);
+        let destination = self.paths.member(bound);
         for read in self.live_reads(id, Reads::UnguardedReceivers)? {
             let expr = read.parent()?;
             let Some(call) = Call::from_expr(self.doc, expr) else {
@@ -222,7 +222,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let inferred = self.structural_receiver(id)?;
-            let arms = inferred.alternatives()?;
+            let arms = inferred.alternatives(&self.paths)?;
             let [actual] = arms.as_slice() else {
                 return None;
             };
@@ -355,7 +355,7 @@ impl<'a> Analysis<'a> {
         let mut covered = false;
         'candidate: for (_, d) in self
             .methods(owner)
-            .filter(|(_, d)| d.owner() != owner.name && d.name == name)
+            .filter(|(_, d)| owner.name != d.owner() && d.name == name)
         {
             let fixed = d
                 .parameters
@@ -421,6 +421,6 @@ impl<'a> Analysis<'a> {
         let mut result = Results::default();
         result.add(&evidence?, false)?;
         result.add(UNKNOWN, false)?;
-        result.finish()
+        result.finish(&self.paths)
     }
 }

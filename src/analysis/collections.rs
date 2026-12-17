@@ -87,10 +87,10 @@ impl<'a> Analysis<'a> {
                 let mut result = unions::Results::default();
                 result.add(&element, false)?;
                 result.add_type(fallback)?;
-                return result.finish();
+                return result.finish(&self.paths);
             }
             _ => return None,
         };
-        Some(Receiver { name, class: false })
+        Some(self.paths.instance(&name))
     }
 }

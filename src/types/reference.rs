@@ -18,6 +18,16 @@ pub struct TypeRef {
 }
 
 impl Interner {
+    // A lookup can resolve a declaration to its existing spelling. Reuse
+    // its handle, and keep only changed spellings in the query's arena.
+    pub(crate) fn resolved(&self, original: &TypeRef, spelling: &str) -> TypeRef {
+        if original.as_str() == spelling {
+            original.clone()
+        } else {
+            self.typed(spelling)
+        }
+    }
+
     pub(crate) fn typed(&self, spelling: &str) -> TypeRef {
         TypeRef {
             paths: self.clone(),
@@ -62,6 +72,18 @@ impl PartialEq for TypeRef {
 }
 
 impl Eq for TypeRef {}
+
+impl PartialEq<str> for TypeRef {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for TypeRef {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
 
 impl Hash for TypeRef {
     fn hash<H: Hasher>(&self, state: &mut H) {

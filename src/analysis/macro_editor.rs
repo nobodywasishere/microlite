@@ -195,7 +195,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let ty = self.macro_type(node, 0)?;
-        Some(self.type_label(Some(super::Receiver::from_member(&ty))))
+        Some(self.type_label(Some(self.paths.member(&ty))))
     }
 
     pub(crate) fn macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {

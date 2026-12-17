@@ -221,7 +221,7 @@ impl Analysis<'_> {
             return if matches!(syntax.kind, Kind::Nilable(_)) {
                 unions::optional(&recv.name)
             } else {
-                Some(recv.name.clone())
+                Some(recv.name.to_string())
             };
         }
         if !self.needs_receiver(owner, leaf) {
@@ -381,7 +381,7 @@ impl<'a> Analysis<'a> {
         if ty.class || ty.name == UNKNOWN {
             return None;
         }
-        Some(applied_name(ty.name))
+        Some(applied_name(ty.name.to_string()))
     }
 
     pub(crate) fn enum_cast(&self, mut arg: Node<'a>, owner: &str, wanted: &str) -> bool {
@@ -471,7 +471,7 @@ impl<'a> Analysis<'a> {
             // The unknown arm carries no generic bindings. Project the
             // known receiver in a partial type such as Bag(Int32) | _.
             let concrete = match unions::members(&recv.name).as_slice() {
-                [ty, UNKNOWN] => Receiver::from_member(ty),
+                [ty, UNKNOWN] => self.paths.member(ty),
                 _ => recv,
             };
             if let Some(ty) = self.specialize(&concrete, owner, wanted) {
@@ -551,7 +551,7 @@ impl<'a> Analysis<'a> {
         if score != 0 {
             return score;
         }
-        let parents = self.lineage(&Receiver::from_member(actual));
+        let parents = self.lineage(&self.paths.member(actual));
         let wanted = unions::members(restriction);
         for &part in &wanted {
             let parent = base(part);

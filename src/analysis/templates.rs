@@ -37,6 +37,7 @@ impl<'a> Analysis<'a> {
             aliases: Default::default(),
             hint_calls: Default::default(),
             typed_fields: Default::default(),
+            paths: Default::default(),
             inference: Default::default(),
             exhausted: Default::default(),
             solver_budget: Default::default(),
@@ -67,6 +68,7 @@ impl<'a> Analysis<'a> {
         'a: 'b,
     {
         let mut child = Analysis::new(uri, doc, self.files.clone(), self.target);
+        child.paths = self.paths.clone();
         child.inputs = self.inputs;
         child.names.program = self.names.program;
         child.renaming = self.renaming;

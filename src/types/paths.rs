@@ -124,6 +124,22 @@ impl Interner {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    // A retained receiver keeps its whole query arena alive, including
+    // intermediate spellings. Budget the table, not just the final slots.
+    pub(crate) fn fits(&self, count: usize, bytes: usize) -> bool {
+        self.0.paths.names.read().is_ok_and(|names| {
+            names.len() <= count
+                && names
+                    .keys()
+                    .try_fold(bytes, |left, name| left.checked_sub(name.len()))
+                    .is_some()
+        }) && self
+            .0
+            .types
+            .get()
+            .is_none_or(|types| types.names.read().is_ok_and(|names| names.len() <= count))
+    }
+
     pub(crate) fn lookup(&self, name: &str) -> Option<PathId> {
         if name.is_empty() {
             return Some(PathId(0));

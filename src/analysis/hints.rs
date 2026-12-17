@@ -139,13 +139,7 @@ impl<'a> Analysis<'a> {
                     .child_by_field_name("variable")
                     .filter(|id| visible(*id))
                 {
-                    add(
-                        id,
-                        Some(Receiver {
-                            name: "Exception".into(),
-                            class: false,
-                        }),
-                    );
+                    add(id, Some(self.paths.instance("Exception")));
                 }
             }
             "out" => {

@@ -29,7 +29,7 @@ use crate::{
     index::{Declaration, PathMap, Summary, declared_type, literal_type, qualify},
     syntax::{ancestors, in_text},
     types::{
-        Receiver, numbers,
+        Receiver, TypeRef, numbers,
         parse::Syntax,
         unions::{self, UNKNOWN},
     },
@@ -56,6 +56,9 @@ pub struct Analysis<'a> {
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
+    // Synthesized types live with the query. Never add a speculative
+    // receiver or expansion to the workspace's persistent path table.
+    paths: crate::types::Interner,
     inference: inference::Inference,
     pub(crate) exhausted: std::cell::Cell<bool>,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
@@ -151,7 +154,7 @@ impl<'a> Analysis<'a> {
         if name.is_empty()
             && let Some(owner) = self.host_owner()
         {
-            return owner.name.clone();
+            return owner.name.to_string();
         }
         name
     }
@@ -395,7 +398,7 @@ impl<'a> Analysis<'a> {
             .find(|id| self.doc.source(*id) == name)
     }
 
-    fn lineage(&self, recv: &Receiver) -> Vec<String> {
+    fn lineage(&self, recv: &Receiver) -> Vec<TypeRef> {
         self.method_scopes(recv)
             .into_iter()
             .filter(|scope| scope.class == recv.class)
@@ -411,7 +414,7 @@ impl<'a> Analysis<'a> {
             return vec![recv.clone()];
         }
         let key = Receiver {
-            name: generics::base(&recv.name).to_owned(),
+            name: self.paths.resolved(&recv.name, generics::base(&recv.name)),
             class: recv.class,
         };
         if let Some(owners) = self.names.lineages.borrow().get(&key) {
@@ -456,7 +459,8 @@ impl<'a> Analysis<'a> {
                         let module = if mixin == "self" {
                             name.clone()
                         } else {
-                            self.resolve_in(&name, generics::base(mixin))
+                            self.paths
+                                .typed(&self.resolve_in(&name, generics::base(mixin)))
                         };
                         includes.push(Receiver {
                             name: module,
@@ -479,12 +483,12 @@ impl<'a> Analysis<'a> {
                     .contributing("Class")
                     .any(|(_, idx)| idx.constants.contains_key("Class"))
             {
-                pending.push(Receiver::from_member("Class"));
+                pending.push(self.paths.member("Class"));
             }
             owners.push(Receiver { name, class });
             if let Some(parent) = parent.or_else(|| builtin.map(str::to_owned)) {
                 pending.push(Receiver {
-                    name: parent,
+                    name: self.paths.typed(&parent),
                     class,
                 });
             }
@@ -505,7 +509,7 @@ impl<'a> Analysis<'a> {
 
     fn owner_methods<'b>(
         &'b self,
-        name: String,
+        name: TypeRef,
         class: bool,
         implicit: bool,
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
@@ -558,7 +562,7 @@ impl<'a> Analysis<'a> {
                 })
             })
         {
-            scopes.push((Receiver::from_member("Object.class"), true));
+            scopes.push((self.paths.member("Object.class"), true));
         }
         scopes
     }
@@ -594,10 +598,7 @@ impl<'a> Analysis<'a> {
                 return recv;
             }
         }
-        fallback.unwrap_or_else(|| Receiver {
-            name: String::new(),
-            class: false,
-        })
+        fallback.unwrap_or_else(|| self.paths.instance(""))
     }
 
     // &.[i] nests an index_call inside the shorthand, whereas &.items[i]
@@ -656,10 +657,9 @@ impl<'a> Analysis<'a> {
             Some(obj) => self.receiver(obj, depth + 1)?,
             // A leading :: binds a call to the top level even inside a
             // class with a method of the same name.
-            None if method.prev_sibling().is_some_and(|n| n.kind() == "::") => Receiver {
-                name: String::new(),
-                class: false,
-            },
+            None if method.prev_sibling().is_some_and(|n| n.kind() == "::") => {
+                self.paths.instance("")
+            }
             None => self.implicit(expr),
         };
         let name = self.call_name(expr, method);
@@ -684,7 +684,7 @@ impl<'a> Analysis<'a> {
         if local.is_abstract()
             && !self
                 .lineage(&Receiver {
-                    name: local.owner().to_owned(),
+                    name: self.paths.typed(local.owner()),
                     class: local.class_method,
                 })
                 .iter()
@@ -748,7 +748,7 @@ impl<'a> Analysis<'a> {
             .iter()
             .any(|name| name.split("::").next() == namespace)
             || self
-                .lineage(&Receiver::from_member(d.owner()))
+                .lineage(&self.paths.member(d.owner()))
                 .iter()
                 .any(|name| name == generics::base(&caller.name))
     }
@@ -759,7 +759,7 @@ impl<'a> Analysis<'a> {
         name: &str,
         external: bool,
     ) -> Vec<(&str, &Declaration)> {
-        if let Some(arms) = recv.alternatives() {
+        if let Some(arms) = recv.alternatives(&self.paths) {
             let mut found: Vec<(&str, &Declaration)> = vec![];
             for arm in arms {
                 let targets = self.lookup(&arm, name, external);
@@ -912,20 +912,22 @@ impl<'a> Analysis<'a> {
         if ty.class {
             return None;
         }
-        Some(Receiver {
-            name: blocks::tuple_field(&ty.name, pos, lhs.len())?,
-            class: false,
-        })
+        Some(
+            self.paths
+                .instance(&blocks::tuple_field(&ty.name, pos, lhs.len())?),
+        )
     }
 
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         let Some((target, name, external)) = self.dispatch(node, depth) else {
             return self.structural_result(node);
         };
-        let result =
-            target.distribute_call(&name, node.child_by_field_name("block").is_some(), |arm| {
-                self.call_on(node, arm, &name, external, depth)
-            });
+        let result = target.distribute_call(
+            &self.paths,
+            &name,
+            node.child_by_field_name("block").is_some(),
+            |arm| self.call_on(node, arm, &name, external, depth),
+        );
         if let Some(block) = node
             .child_by_field_name("block")
             .filter(|n| n.kind() == "block")
@@ -961,11 +963,11 @@ impl<'a> Analysis<'a> {
             && args.named_child_count() == 1
             && let Some(rhs) = self.receiver(args.named_child(0)?, depth + 1)
             && !rhs.class
-            && let Some(ty) = rhs.distribute(|rhs| {
-                Some(Receiver {
-                    name: numbers::arithmetic(&target.name, name, &rhs.name)?.into(),
-                    class: false,
-                })
+            && let Some(ty) = rhs.distribute(&self.paths, |rhs| {
+                Some(
+                    self.paths
+                        .instance(numbers::arithmetic(&target.name, name, &rhs.name)?),
+                )
             })
         {
             return Some(ty);
@@ -1021,7 +1023,7 @@ impl<'a> Analysis<'a> {
             }
             result.add_type(agreed)?;
         }
-        result.finish()
+        result.finish(&self.paths)
     }
 
     fn selected_result(
@@ -1044,7 +1046,9 @@ impl<'a> Analysis<'a> {
                 _ => None,
             };
             return Some(Receiver {
-                name: inferred.unwrap_or_else(|| target.name.clone()),
+                name: inferred
+                    .map(|name| self.paths.typed(&name))
+                    .unwrap_or_else(|| target.name.clone()),
                 class: false,
             });
         }
@@ -1067,10 +1071,7 @@ impl<'a> Analysis<'a> {
         }
         if matches.len() == 1 && !method.accepts_block() && blocks::enumerable_zip(method) {
             let item = self.variadic_tuple(node, method, 0, depth, Some(target))?;
-            return Some(Receiver {
-                name: format!("Array({})", item.name),
-                class: false,
-            });
+            return Some(self.paths.instance(&format!("Array({})", item.name)));
         }
         let indexed = self.call_summary_result(target, method, (node, dispatch), depth);
         // A partial body summary can identify a fallback block but miss
@@ -1099,7 +1100,7 @@ impl<'a> Analysis<'a> {
             && let Some(local) = self.local_return_hint(method)
         {
             if let Some(specific) = &indexed
-                && let Some(refined) = specific.fill_tuple(&local)
+                && let Some(refined) = specific.fill_tuple(&self.paths, &local)
             {
                 return Some(refined);
             }
@@ -1159,7 +1160,10 @@ impl<'a> Analysis<'a> {
                 .or_else(|| self.host_owner().map(|owner| owner.class))
                 .unwrap_or(!name.is_empty()),
         };
-        Receiver { name, class }
+        Receiver {
+            name: self.paths.typed(&name),
+            class,
+        }
     }
 
     // Tree-sitter treats A::B::C as one constant. The segment under the
@@ -1280,7 +1284,7 @@ impl<'a> Analysis<'a> {
         }) {
             let ty = match declared_type(self.doc, def) {
                 Some(ty) => self.resolve_type(def, ty),
-                None => self.hint_type(def)?.name,
+                None => self.hint_type(def)?.name.to_string(),
             };
             return Some((ty, false));
         }
@@ -1305,7 +1309,7 @@ impl<'a> Analysis<'a> {
         if in_macro && node.kind() != "constant" {
             return Some((self.macro_type(expr, 0)?, true));
         }
-        Some((self.hint_type(expr)?.name, false))
+        Some((self.hint_type(expr)?.name.to_string(), false))
     }
 
     pub fn type_definition(&self, byte: usize) -> Value {
@@ -1557,7 +1561,7 @@ impl<'a> Analysis<'a> {
                         .filter(|(_, d)| obj.kind() == "self" || self.accessible(obj, d))
                 };
                 let mut arms = recv
-                    .alternatives()
+                    .alternatives(&self.paths)
                     .unwrap_or_else(|| vec![recv.clone()])
                     .into_iter();
                 let Some(first) = arms.next() else {

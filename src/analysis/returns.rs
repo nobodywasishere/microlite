@@ -115,7 +115,7 @@ impl<'a> Analysis<'a> {
                 return None;
             }
             exits.add_type(Some(agreed.clone()))?;
-            if exits.finish()? != agreed {
+            if exits.finish(&self.paths)? != agreed {
                 return None;
             }
         }
@@ -133,10 +133,9 @@ impl<'a> Analysis<'a> {
             return self.field_type(target, &field);
         }
         let summary = method.ty.as_ref()?;
-        self.inference
-            .summary(target, method, budget, &self.exhausted, |budget| {
-                self.summary_result(target, method, summary, None, budget)
-            })
+        self.summary(target, method, budget, |budget| {
+            self.summary_result(target, method, summary, None, budget)
+        })
     }
 
     pub(super) fn call_summary_result(
@@ -197,7 +196,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let receiver = self.member_type(target, member, false, 0, false, budget)?;
-        receiver.distribute(|arm| {
+        receiver.distribute(&self.paths, |arm| {
             if arm == target && name == &method.name {
                 return None;
             }
@@ -231,7 +230,7 @@ impl<'a> Analysis<'a> {
                 for arm in arms {
                     result.add_type(self.summary_result(target, method, arm, call, budget))?;
                 }
-                result.finish()
+                result.finish(&self.paths)
             }
             Summary::Guarded { source, guards } => {
                 let value = self.summary_result(target, method, source, call, budget);
@@ -241,7 +240,7 @@ impl<'a> Analysis<'a> {
             }
             Summary::LogicalAssignment { and, operands } => {
                 let lhs = self.summary_result(target, method, &operands[0], call, budget);
-                unions::logical(lhs, *and, || {
+                unions::logical(&self.paths, lhs, *and, || {
                     self.summary_result(target, method, &operands[1], call, budget)
                 })
             }
@@ -250,7 +249,7 @@ impl<'a> Analysis<'a> {
                 // An operator wrapper can convert its argument and dispatch
                 // to a different overload. Require one exact restriction.
                 let rhs = self.summary_result(target, method, operand, call, budget)?;
-                rhs.distribute(|arg| {
+                rhs.distribute(&self.paths, |arg| {
                     if arg.class || arg.name == UNKNOWN {
                         return None;
                     }
@@ -265,8 +264,8 @@ impl<'a> Analysis<'a> {
                                 .ty
                                 .as_deref()
                                 .and_then(|ty| self.specialize(target, d.owner(), ty))
-                                .as_ref()
-                                == Some(&arg.name)
+                                .as_deref()
+                                == Some(arg.name.as_str())
                     });
                     let [(_, selected)] = candidates.as_slice() else {
                         return None;
@@ -308,7 +307,7 @@ impl<'a> Analysis<'a> {
                         types.add_type(self.summary_result(target, callee, arm, None, budget))?;
                     }
                 }
-                types.finish()
+                types.finish(&self.paths)
             }
             Summary::BlockResult => {
                 let node = call?.node?;
@@ -321,7 +320,7 @@ impl<'a> Analysis<'a> {
                     .find(|n| n.kind() == "block_argument")?
                     .named_child(0)?;
                 let depth = 24 - *budget;
-                let source = Receiver::from_member(&self.block_input(node, 1, 0, depth)?);
+                let source = self.paths.member(&self.block_input(node, 1, 0, depth)?);
                 self.project_member(source, expr, depth)
             }
             Summary::Pack(slot) => {
@@ -333,15 +332,17 @@ impl<'a> Analysis<'a> {
                     let value = self.summary_result(target, method, field, call, budget);
                     names.push(match value {
                         Some(ty) if ty.class => format!("{}.class", ty.name),
-                        Some(ty) => ty.name,
+                        Some(ty) => ty.name.to_string(),
                         None => UNKNOWN.into(),
                     });
                 }
                 let name = traced_type!(format!("{{{}}}", names.join(", ")));
-                (name.len() <= 4096).then_some(Receiver { name, class: false })
+                (name.len() <= 4096).then(|| self.paths.instance(&name))
             }
             Summary::Named(ty) => Some(Receiver {
-                name: self.specialize(target, method.owner(), ty)?,
+                name: self
+                    .paths
+                    .resolved(ty, &self.specialize(target, method.owner(), ty)?),
                 class: false,
             }),
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
@@ -356,7 +357,7 @@ impl<'a> Analysis<'a> {
                 call?;
                 *budget = budget.checked_sub(1)?;
                 let recv = self.summary_result(target, method, source, call, budget)?;
-                recv.distribute(|arm| {
+                recv.distribute(&self.paths, |arm| {
                     let methods = self
                         .lookup(arm, name, true)
                         .into_iter()
@@ -376,7 +377,7 @@ impl<'a> Analysis<'a> {
                         Some(if ty.class {
                             format!("{}.class", ty.name)
                         } else {
-                            ty.name
+                            ty.name.to_string()
                         })
                     })
                     .collect::<Vec<_>>();
@@ -389,7 +390,7 @@ impl<'a> Analysis<'a> {
                 block,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
-                recv.distribute_call(name, *block, |arm| {
+                recv.distribute_call(&self.paths, name, *block, |arm| {
                     self.member_type(arm, name, true, *arity, *block, budget)
                 })
             }
@@ -397,8 +398,8 @@ impl<'a> Analysis<'a> {
                 let recv = self.summary_result(target, method, &operands[0], call, budget)?;
                 let key = self.summary_result(target, method, &operands[1], call, budget)?;
                 let name = if *optional { "[]?" } else { "[]" };
-                recv.distribute(|arm| {
-                    key.distribute(|arg| {
+                recv.distribute(&self.paths, |arm| {
+                    key.distribute(&self.paths, |arg| {
                         if arm.class || arg.class {
                             return None;
                         }
@@ -416,7 +417,7 @@ impl<'a> Analysis<'a> {
                             return None;
                         };
                         if let Some(element) = self.index_element(arm, indexer) {
-                            return Some(Receiver::from_member(&if *optional {
+                            return Some(self.paths.member(&if *optional {
                                 unions::optional(&element)?
                             } else {
                                 element
@@ -434,18 +435,21 @@ impl<'a> Analysis<'a> {
             }
             Summary::NonNilGetter(name) => {
                 let mut result = self.member_type(target, name, false, 0, false, budget)?;
-                result.name = unions::non_nil(&result.name)?;
+                result.name = self.paths.typed(&unions::non_nil(&result.name)?);
                 Some(result)
             }
             Summary::Construct(shape) => self.delegated_type(target, *shape),
             Summary::ClassCall { owner, name, block } => {
                 // Unqualified constants in emitted source bind in the caller's namespace.
                 let class = Receiver {
-                    name: if method.macro_scope.is_some() {
-                        self.resolve_type(call?.node?, owner)
-                    } else {
-                        self.resolve_in(method.owner(), owner)
-                    },
+                    name: self.paths.resolved(
+                        owner,
+                        &if method.macro_scope.is_some() {
+                            self.resolve_type(call?.node?, owner)
+                        } else {
+                            self.resolve_in(method.owner(), owner)
+                        },
+                    ),
                     class: true,
                 };
                 let mut candidates = self.lookup(&class, name, true);
@@ -468,7 +472,7 @@ impl<'a> Analysis<'a> {
                 let [(_, only)] = candidates.as_slice() else {
                     return None;
                 };
-                std::ptr::eq(*only, method).then(|| Receiver::from_member("NoReturn"))
+                std::ptr::eq(*only, method).then(|| self.paths.member("NoReturn"))
             }
             Summary::Unknown => None,
             Summary::Argument { index, .. } => {
@@ -477,7 +481,7 @@ impl<'a> Analysis<'a> {
                 if let Some(Inputs { dispatch, .. }) = call
                     && let Some(ty) = dispatch.argument(method, *index)
                 {
-                    return Some(Receiver::from_member(&ty));
+                    return Some(self.paths.member(&ty));
                 }
                 if let Some(Inputs {
                     node: Some(node), ..
@@ -488,12 +492,14 @@ impl<'a> Analysis<'a> {
                 {
                     return Some(value);
                 }
-                let ty = method.parameters.get(*index)?.ty.as_deref()?;
+                let ty = method.parameters.get(*index)?.ty.as_ref()?;
                 if call.is_some() && super::forall::mentions(method, ty) {
                     return None;
                 }
                 Some(Receiver {
-                    name: self.specialize(target, method.owner(), ty)?,
+                    name: self
+                        .paths
+                        .resolved(ty, &self.specialize(target, method.owner(), ty)?),
                     class: false,
                 })
             }
@@ -511,7 +517,7 @@ impl<'a> Analysis<'a> {
         budget: &mut u8,
     ) -> Option<Receiver> {
         use crate::parameters::{Dispatch, map_slots, select};
-        let global = Receiver::from_member("");
+        let global = self.paths.member("");
         let mut methods = self.lookup(target, name, false);
         let target = if methods.is_empty() && !target.name.is_empty() {
             methods = self.lookup(&global, name, false);
@@ -587,7 +593,7 @@ impl<'a> Analysis<'a> {
             }
             result.add_type(value)?;
         }
-        result.finish()
+        result.finish(&self.paths)
     }
 
     pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
@@ -656,7 +662,7 @@ impl<'a> Analysis<'a> {
             let ty = self.source_result(target, method, &path.source, budget);
             result.add(ty.as_deref().unwrap_or(UNKNOWN), path.discard_nil)?;
         }
-        result.finish()
+        result.finish(&self.paths)
     }
 
     fn source_result(
@@ -665,7 +671,7 @@ impl<'a> Analysis<'a> {
         method: &Declaration,
         source: &Source,
         budget: &mut u8,
-    ) -> Option<String> {
+    ) -> Option<super::TypeRef> {
         Some(match source {
             Source::Unknown => return None,
             Source::Member(name) => {
@@ -701,9 +707,9 @@ impl<'a> Analysis<'a> {
             } => {
                 let mut recv = self.member_type(target, member, false, *arity, false, budget)?;
                 if *guarded {
-                    recv.name = unions::non_nil(&recv.name)?;
+                    recv.name = self.paths.typed(&unions::non_nil(&recv.name)?);
                 }
-                recv.distribute_call(name, *block, |arm| {
+                recv.distribute_call(&self.paths, name, *block, |arm| {
                     self.member_type(arm, name, true, 0, *block, budget)
                 })?
                 .name
@@ -717,31 +723,29 @@ impl<'a> Analysis<'a> {
                 let name = if *optional { "[]?" } else { "[]" };
                 let store = self.member_type(target, member, false, 0, false, budget)?;
                 store
-                    .distribute(|arm| {
+                    .distribute(&self.paths, |arm| {
                         if *guarded && arm.name == "Nil" {
                             return Some(arm.clone());
                         }
                         // A recursive index operation adds no new values.
                         if arm == target && method.name == name {
-                            return Some(Receiver::from_member("NoReturn"));
+                            return Some(self.paths.member("NoReturn"));
                         }
                         if *arity == 1
                             && let Some(value) = self.collection_element(arm)
                         {
-                            return Some(Receiver {
-                                name: if *optional {
-                                    unions::optional(&value)?
-                                } else {
-                                    value
-                                },
-                                class: false,
-                            });
+                            let value = if *optional {
+                                unions::optional(&value)?
+                            } else {
+                                value
+                            };
+                            return Some(self.paths.instance(&value));
                         }
                         self.member_type(arm, name, true, *arity, false, budget)
                     })?
                     .name
             }
-            Source::Literal(name) => name.to_string(),
+            Source::Literal(name) => name.clone(),
         })
     }
 }

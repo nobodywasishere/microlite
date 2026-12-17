@@ -162,7 +162,7 @@ impl<'a> Analysis<'a> {
         }) {
             return true;
         }
-        let recv = super::Receiver { name, class: true };
+        let recv = self.paths.class(&name);
         self.lookup(&recv, &symbol.name, true)
             .iter()
             .any(|(uri, d)| {

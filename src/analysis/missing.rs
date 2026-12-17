@@ -239,7 +239,7 @@ impl<'a> Analysis<'a> {
             }
             methods
         };
-        let Some(arms) = target.alternatives() else {
+        let Some(arms) = target.alternatives(&self.paths) else {
             return resolve(&target);
         };
         let mut results: Vec<(&str, &Declaration)> = vec![];

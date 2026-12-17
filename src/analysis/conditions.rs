@@ -175,12 +175,9 @@ impl<'a> Analysis<'a> {
             self.apply_guard(guard, &mut values, &resolve);
         }
         if values.is_empty() {
-            return Some(Receiver::from_member("NoReturn"));
+            return Some(self.paths.member("NoReturn"));
         }
-        Some(Receiver {
-            name: unions::join(values)?,
-            class: false,
-        })
+        Some(self.paths.instance(&unions::join(values)?))
     }
 
     fn apply_guard(
@@ -215,7 +212,7 @@ impl<'a> Analysis<'a> {
                 }
             }
             Guard::Responds(name, yes) => values.retain(|ty| {
-                let recv = Receiver::from_member(ty);
+                let recv = self.paths.member(ty);
                 if !self.lookup(&recv, name, false).is_empty() {
                     return *yes;
                 }
@@ -254,7 +251,7 @@ impl<'a> Analysis<'a> {
             types.contains(&name)
                 || super::Syntax::instance(name).is_none()
                     && self
-                        .lineage(&Receiver::from_member(name))
+                        .lineage(&self.paths.member(name))
                         .iter()
                         .any(|parent| types.contains(&parent.as_str()))
         };
@@ -424,7 +421,7 @@ impl<'a> Analysis<'a> {
             };
             result.add_type(ty)?;
         }
-        result.finish()
+        result.finish(&self.paths)
     }
 }
 

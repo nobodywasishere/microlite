@@ -48,7 +48,7 @@ impl Analysis<'_> {
                 d.name == name
                     && d.macro_scope.is_none()
                     && d.accepts_block() == block
-                    && (name != "initialize" || d.owner() == target.name)
+                    && (name != "initialize" || target.name == d.owner())
             });
         }
         methods

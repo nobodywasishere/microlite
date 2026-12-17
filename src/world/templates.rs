@@ -13,7 +13,7 @@ pub(crate) struct Host {
 
 #[derive(Clone)]
 pub(crate) struct Capture {
-    pub(crate) ty: Option<String>,
+    pub(crate) ty: Option<crate::types::TypeRef>,
     pub(crate) uri: String,
     pub(crate) span: Span,
     pub(crate) binding: Span,
