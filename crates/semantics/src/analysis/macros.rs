@@ -1,5 +1,6 @@
 use super::{Ctx, Declaration, Node, Receiver, ancestors, in_text, named_key};
 use crate::{document::Span, index::macros::Source};
+use microlite_types::Limits;
 use std::collections::BTreeMap;
 
 pub struct Binding<'a> {
@@ -115,8 +116,9 @@ impl Ctx<'_> {
                                 continue;
                             };
                             let matches = self.lookup(recv, method, true);
-                            Self::unique_result(&matches)
-                                .and_then(|method| self.method_result(recv, method, &mut 24))
+                            Self::unique_result(&matches).and_then(|method| {
+                                self.method_result(recv, method, &mut { Limits::EXPRESSION_DEPTH })
+                            })
                         }
                     };
                     locals.insert(
@@ -257,7 +259,7 @@ impl<'a> Ctx<'a> {
 
     // Nested expansions share a limit, including failed and sibling calls.
     pub(super) fn charge_expansion(&self, depth: u8) -> Option<()> {
-        if depth.max(self.queries.inference.depth.get()) >= 24 {
+        if Limits::expression(depth.max(self.queries.inference.depth.get())) {
             return None;
         }
         if let Some(frame) = &self.expansion {

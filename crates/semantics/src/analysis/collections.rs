@@ -1,6 +1,7 @@
 use super::{Ctx, Receiver, unions};
 use crate::types::collection_literal;
 use crate::{index::Declaration, parameters::argument_for};
+use microlite_types::Limits;
 use tree_sitter::Node;
 
 impl<'a> Ctx<'a> {
@@ -71,7 +72,7 @@ impl<'a> Ctx<'a> {
         method: &Declaration,
         depth: u8,
     ) -> Option<Receiver> {
-        if node.has_error() || depth >= 24 {
+        if node.has_error() || Limits::expression(depth) {
             return None;
         }
         let element = self.index_element(target, method)?;

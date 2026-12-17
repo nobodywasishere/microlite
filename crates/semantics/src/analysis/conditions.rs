@@ -5,6 +5,7 @@ use crate::index::{
     flow::{Guard, assignments},
 };
 use crate::types::unions::UNKNOWN;
+use microlite_types::Limits;
 
 impl<'a> Ctx<'a> {
     // Visit guaranteed evaluations, latest first. A true && and a false ||
@@ -313,7 +314,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn joined_type(&self, root: Node<'a>, id: Node<'a>, depth: u8) -> Option<Receiver> {
-        if depth >= 24 {
+        if Limits::expression(depth) {
             return None;
         }
         let name = self.doc.source(id);

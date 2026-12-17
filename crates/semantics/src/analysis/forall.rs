@@ -7,6 +7,7 @@ use crate::{
     index::ParameterKind,
     parameters::{Call, Dispatch},
 };
+use microlite_types::Limits;
 use microlite_types::traced_type;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -103,7 +104,7 @@ impl<'d> Bindings<'d> {
     }
 
     fn assign(analysis: &Ctx, slot: &mut Option<TypeRef>, actual: &str) -> Option<()> {
-        if actual.len() > 4096 {
+        if !Limits::fits_type(actual) {
             return None;
         }
         let Some(old) = slot else {
@@ -137,7 +138,7 @@ impl<'d> Bindings<'d> {
         actual: &str,
         depth: u8,
     ) -> Option<()> {
-        if depth >= 8 || actual.len() > 4096 {
+        if Limits::generic(depth) || !Limits::fits_type(actual) {
             return None;
         }
         if matches!(pattern.kind, Kind::Unknown) {
@@ -302,7 +303,7 @@ impl<'d> Bindings<'d> {
                 .to_owned(),
             )
         })?;
-        (name.len() <= 4096).then_some(name)
+        Limits::fits_type(&name).then_some(name)
     }
 
     fn constrain(
@@ -466,7 +467,7 @@ impl<'a> Ctx<'a> {
     where
         'a: 'd,
     {
-        if depth >= 24 {
+        if Limits::expression(depth) {
             return None;
         }
         let mut vars = self.input_variables(recv, method)?;
@@ -541,7 +542,7 @@ impl<'a> Ctx<'a> {
         dispatch: &Dispatch,
         depth: u8,
     ) -> Option<Receiver> {
-        if depth >= 24 {
+        if Limits::expression(depth) {
             return None;
         }
         let Some(Summary::Named(result)) = &method.ty else {
@@ -581,7 +582,7 @@ impl<'a> Ctx<'a> {
         call: Node<'a>,
         depth: u8,
     ) -> Option<Receiver> {
-        if depth >= 24 || call.kind() != "implicit_object_call" {
+        if Limits::expression(depth) || call.kind() != "implicit_object_call" {
             return None;
         }
         let recv = if let Some(inner) = call.child_by_field_name("receiver") {

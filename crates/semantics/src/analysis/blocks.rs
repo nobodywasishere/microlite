@@ -2,6 +2,7 @@ use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::{ParameterKind, YieldSite};
 use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
+use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
 
@@ -61,7 +62,10 @@ fn spread_input(
                 return None;
             }
             let fields = tuple_fields(&tuple.name)?;
-            if expanded.len() + fields.len() > 32 {
+            if Limits::reached(
+                "BLOCK_FIELDS",
+                expanded.len() + fields.len() > Limits::BLOCK_FIELDS,
+            ) {
                 return None;
             }
             expanded.extend(fields.into_iter().map(|field| Some(paths.member(field))));
@@ -134,7 +138,7 @@ impl<'a> Ctx<'a> {
             .parent()?
             .parent()
             .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
-        if depth >= 24 || self.doc.source(list).contains(['(', '*']) {
+        if Limits::expression(depth) || self.doc.source(list).contains(['(', '*']) {
             return None;
         }
         let params = list
@@ -148,7 +152,7 @@ impl<'a> Ctx<'a> {
     // In &.a.b the first receiver is the first yielded value. The second
     // receiver is the result of a, not the object running the outer call.
     pub(super) fn shorthand_receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
-        if depth >= 24 {
+        if Limits::expression(depth) {
             return None;
         }
         let mut outer = expr;
@@ -277,7 +281,7 @@ impl<'a> Ctx<'a> {
                 recv,
                 wrapper,
                 call,
-                &mut 23u8.checked_sub(depth)?,
+                &mut Limits::summary_budget(depth.saturating_add(1))?,
                 |arm, name, depth| {
                     let methods = self.narrow_overloads(call, self.lookup(arm, name, true), depth);
                     self.block_input_for(Some(call), arm, methods, count, pos, depth)
@@ -384,11 +388,11 @@ impl<'a> Ctx<'a> {
         depth: u8,
         zip: Option<&Receiver>,
     ) -> Option<Receiver> {
-        if depth >= 24 {
+        if Limits::expression(depth) {
             return None;
         }
         let call = crate::parameters::Call::from_expr(self.doc, call)?;
-        if call.args.len() > 32 {
+        if Limits::reached("BLOCK_ARGUMENTS", call.args.len() > Limits::BLOCK_ARGUMENTS) {
             return None;
         }
         let mapping = call.mapping(method, true)?;
@@ -427,7 +431,7 @@ impl<'a> Ctx<'a> {
             fields.extend(values.map(crate::types::display));
         }
         let name = traced_type!(format!("{{{}}}", fields.join(", ")));
-        (name.len() <= 4096).then(|| self.paths.instance(&name))
+        Limits::fits_type(&name).then(|| self.paths.instance(&name))
     }
 
     fn inferred_block_input(
@@ -449,7 +453,7 @@ impl<'a> Ctx<'a> {
             BlockInputs::Sites(sites) => sites,
         };
         let mut result = unions::Results::new(&self.paths);
-        let mut budget = 23u8.checked_sub(depth)?;
+        let mut budget = Limits::summary_budget(depth.saturating_add(1))?;
         for site in sites {
             let mut infer = |slot: usize| {
                 let summary = &site.values.get(slot)?.value;

@@ -3,6 +3,7 @@
 use super::{Ctx, Declaration, Document, Node, Receiver, in_text, named_key, super_calls};
 use crate::types::unions::UNKNOWN;
 use crate::{index::Index, macros, parameters::Call};
+use microlite_types::Limits;
 
 type Bindings<'a> = Vec<(String, Node<'a>)>;
 
@@ -96,7 +97,7 @@ impl<'a> Ctx<'a> {
         if target.class
             || name == "initialize"
             || super_calls::is_super(self.doc, expr)
-            || depth >= 24
+            || Limits::expression(depth)
         {
             return None;
         }

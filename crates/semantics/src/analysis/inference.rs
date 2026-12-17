@@ -7,6 +7,7 @@ use super::{
     unions::{self, UNKNOWN},
 };
 use crate::types::{Interner, display};
+use microlite_types::Limits;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -116,6 +117,7 @@ impl<'a> Ctx<'a> {
             }
         });
         if *budget == 0 && result.is_complete() {
+            Limits::hit("SUMMARY_BUDGET");
             Outcome::partial(result.value, Reason::SummaryBudget)
         } else {
             result
@@ -163,7 +165,7 @@ impl<'a> Ctx<'a> {
         let query = &self.queries.inference;
         let previous = query.depth.get();
         let depth = previous.max(depth);
-        if depth >= 24 {
+        if Limits::expression(depth) {
             return Outcome::partial(None, Reason::ExpressionDepth);
         }
         if expr.is_missing() {
@@ -181,7 +183,7 @@ impl<'a> Ctx<'a> {
         query.depth.set(depth + 1);
         let result = self.queries.dependencies.capture(|| {
             let ty = self.expression(expr, depth)?;
-            if ty.name.len() > 4096 {
+            if !Limits::fits_type(&ty.name) {
                 return self
                     .queries
                     .dependencies
@@ -217,7 +219,11 @@ impl<'a> Ctx<'a> {
                         if d.kind == 22 {
                             return value(d.owner());
                         }
-                        return self.method_result(&self.implicit(expr), d, &mut (24 - depth));
+                        return self.method_result(
+                            &self.implicit(expr),
+                            d,
+                            &mut (Limits::EXPRESSION_DEPTH - depth),
+                        );
                     }
                 }
                 Some(self.paths.class(&name))
@@ -376,7 +382,10 @@ impl<'a> Ctx<'a> {
             kind if matches!(kind, "tuple" | "named_tuple")
                 || crate::index::flow::exit_tuple(expr) =>
             {
-                if expr.named_child_count() > 32 {
+                if Limits::reached(
+                    "LITERAL_ITEMS",
+                    expr.named_child_count() > Limits::LITERAL_ITEMS,
+                ) {
                     return self
                         .queries
                         .dependencies
@@ -552,7 +561,7 @@ mod tests {
             let a = query(&doc);
             a.receiver(literal, 0).unwrap();
             match limit {
-                "depth" => assert!(a.receiver(other, 24).is_none()),
+                "depth" => assert!(a.receiver(other, Limits::EXPRESSION_DEPTH).is_none()),
                 "solver" => a
                     .queries
                     .dependencies

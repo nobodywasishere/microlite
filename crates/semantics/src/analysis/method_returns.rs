@@ -1,6 +1,7 @@
 use super::{Ctx, Outcome, Reason, Receiver, Summary, returns::Results};
 use crate::index::flow::Flow;
 use crate::types::unions::UNKNOWN;
+use microlite_types::Limits;
 use tree_sitter::Node;
 
 // Memoize only definitions this query actually needs. A projected source
@@ -100,7 +101,9 @@ impl<'a> Ctx<'a> {
         ) {
             return None;
         }
-        self.method_result(&self.implicit(method), declaration, &mut 24)
+        self.method_result(&self.implicit(method), declaration, &mut {
+            Limits::EXPRESSION_DEPTH
+        })
     }
 
     pub(super) fn block_result(&self, node: Node<'a>) -> Option<Receiver> {

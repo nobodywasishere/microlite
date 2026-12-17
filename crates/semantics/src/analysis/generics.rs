@@ -5,6 +5,7 @@ use crate::types::generics::{application, parameters};
 pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
+use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
 
@@ -68,7 +69,7 @@ impl Ctx<'_> {
         depth: u8,
         variable: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
-        if ty.len() > 4096 || depth >= 8 {
+        if !Limits::fits_type(ty) || Limits::generic(depth) {
             return None;
         }
         self.substitute_syntax(concrete, scope, &Syntax::parse(ty)?, depth, variable)
@@ -82,7 +83,7 @@ impl Ctx<'_> {
         depth: u8,
         variable: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
-        if depth >= 8 {
+        if Limits::generic(depth) {
             return None;
         }
         let ty = syntax.text();
@@ -209,7 +210,7 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
-        if owner.is_empty() || ty.len() > 4096 {
+        if owner.is_empty() || !Limits::fits_type(ty) {
             return Some(self.resolve_in(owner, ty));
         }
         let Some(syntax) = Syntax::parse(ty) else {
@@ -261,7 +262,9 @@ impl Ctx<'_> {
             if base == owner {
                 return Some(concrete);
             }
-            if seen.len() >= 24 || seen.iter().any(|(s, c)| s == base && *c == class) {
+            if Limits::reached("ANCESTORS", seen.len() >= Limits::ANCESTORS)
+                || seen.iter().any(|(s, c)| s == base && *c == class)
+            {
                 continue;
             }
             seen.push((base.to_string(), class));
@@ -325,7 +328,7 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
     if actual.text() == restriction {
         return 4;
     }
-    if depth >= 8 {
+    if Limits::generic(depth) {
         return 0;
     }
     if let Some(arms) = expanded_arms(wanted)

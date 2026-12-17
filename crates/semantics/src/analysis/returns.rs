@@ -1,6 +1,7 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::returns::{Constructor, Exit, Source};
 use crate::types::unions::UNKNOWN;
+use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
 
@@ -151,7 +152,7 @@ impl<'a> Ctx<'a> {
         if is_macro && !crate::parameters::accepts_call(self.doc, call.0, method) {
             return None;
         }
-        let mut budget = 24u8.checked_sub(depth)?;
+        let mut budget = Limits::summary_budget(depth)?;
         self.queries
             .dependencies
             .read_summary(method.summary_limited);
@@ -217,7 +218,7 @@ impl<'a> Ctx<'a> {
             {
                 return None;
             }
-            infer(arm, name, 24 - *budget)
+            infer(arm, name, Limits::depth_from_budget(*budget))
         })
     }
 
@@ -324,13 +325,17 @@ impl<'a> Ctx<'a> {
                     .named_children(&mut args.walk())
                     .find(|n| n.kind() == "block_argument")?
                     .named_child(0)?;
-                let depth = 24 - *budget;
+                let depth = Limits::depth_from_budget(*budget);
                 let source = self.paths.member(&self.block_input(node, 1, 0, depth)?);
                 self.project_member(source, expr, depth)
             }
-            Summary::Pack(slot) => {
-                self.variadic_tuple(call?.node?, method, *slot, 24 - *budget, None)
-            }
+            Summary::Pack(slot) => self.variadic_tuple(
+                call?.node?,
+                method,
+                *slot,
+                Limits::depth_from_budget(*budget),
+                None,
+            ),
             Summary::Tuple(fields) => {
                 let mut names = Vec::new();
                 for field in fields {
@@ -342,7 +347,7 @@ impl<'a> Ctx<'a> {
                     });
                 }
                 let name = traced_type!(format!("{{{}}}", names.join(", ")));
-                (name.len() <= 4096).then(|| self.paths.instance(&name))
+                Limits::fits_type(&name).then(|| self.paths.instance(&name))
             }
             Summary::Named(ty) => Some(Receiver {
                 name: self
@@ -370,7 +375,14 @@ impl<'a> Ctx<'a> {
                             d.accepts_block() && d.parameters.iter().all(|p| !p.required)
                         })
                         .collect();
-                    self.block_input_for(None, arm, methods, *count, *position, 24 - *budget)
+                    self.block_input_for(
+                        None,
+                        arm,
+                        methods,
+                        *count,
+                        *position,
+                        Limits::depth_from_budget(*budget),
+                    )
                 })
             }
             Summary::Send { name, args } => {
@@ -493,7 +505,7 @@ impl<'a> Ctx<'a> {
                 }) = call
                     && let Some(arg) =
                         crate::parameters::argument_for(self.doc, node, method, *index)?
-                    && let Some(value) = self.receiver(arg, 24 - *budget)
+                    && let Some(value) = self.receiver(arg, Limits::depth_from_budget(*budget))
                 {
                     return Some(value);
                 }
@@ -626,7 +638,7 @@ impl<'a> Ctx<'a> {
             if seen.contains(&call) {
                 continue;
             }
-            if seen.len() == 8 {
+            if Limits::reached("CONSTRUCTORS", seen.len() == Limits::CONSTRUCTORS) {
                 return None;
             }
             seen.push(call);
