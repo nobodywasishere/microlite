@@ -1,0 +1,27 @@
+# Editor response snapshots
+
+Run from the repository root with Python 3.10+, Git and the [native build prerequisites](../../docs/development.md#build).
+
+```sh
+python3 bench/snapshot.py --trace-types
+```
+
+The first run fetches four pinned commits into `target/snapshot/git`. For offline use, pass `--repos ..` to read those commits from sibling clones named `crystal`, `kemal`, `ameba` and `lucky`. Neither path reads working tree changes. The corpus uses tracked Crystal sources under `src` without installed shards or external macro generators.
+
+[Positions](positions.jsonl) are zero-based LSP UTF-16 positions with an anchor checked against the source. A `replace` entry edits that anchor in memory before the requests and closes the document afterwards. Each project gets a fresh server, a Linux x86-64 target, the same virtual paths and the complete Crystal 1.22.3 SDK. The [driver](../../examples/snapshot.rs) calls `Server::request` directly.
+
+Each position has five [SHA-256 digests](hashes.jsonl), one per JSON-RPC reply. Only object keys are sorted. Array order, text including whitespace, ranges, nulls and diagnostics all participate. A mismatch fails the run. The full responses and candidate hashes are under `target/snapshot/`. Save that directory's `responses.jsonl` from a clean run before changing the code. For an intentional change, review the exact responses before accepting new hashes.
+
+```sh
+cp target/snapshot/responses.jsonl target/before.jsonl
+# Make the change and rerun the check, then inspect both diffs.
+python3 bench/snapshot.py --trace-types
+diff -u bench/snapshot/hashes.jsonl target/snapshot/hashes.jsonl
+diff -u target/before.jsonl target/snapshot/responses.jsonl
+# After review, update the relevant regression test and explain the change in the commit.
+python3 bench/snapshot.py --update
+```
+
+The optional trace feature collects distinct type strings on the request thread. The initial run captured [6,109 spellings](types.jsonl) in the index, intermediate inference and displayed results. The original spellings form the round-trip corpus. Compare new traces in `target/snapshot/types.jsonl` and retain the original cases even after an internal producer stops emitting them. Normal builds omit tracing.
+
+Use `python3 scripts/check-layers.py --all` for import locations. The initial 19 disallowed module pairs span 84 references. The script counts explicit crate-root paths, including grouped imports and inline references. Relative paths and aliases can hide dependencies until the crate split.

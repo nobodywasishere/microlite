@@ -1,0 +1,47 @@
+name: Linux and WASM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: tree-sitter/setup-action/cli@v1
+        with:
+          tree-sitter-ref: v0.27.2
+      - name: Report cross-layer imports
+        run: |
+          python3 -B -m doctest scripts/check-layers.py
+          python3 scripts/check-layers.py
+      - name: Run native tests
+        run: |
+          cargo test --locked
+          cargo test --locked --features trace-types --lib --test inferred_hover
+      - name: Check editor responses against the pinned projects
+        run: python3 bench/snapshot.py --trace-types
+      - name: Build and check WASM size
+        run: |
+          rustup target add wasm32-wasip1
+          curl -fsSL --retry 3 'https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0%2Bm.tar.gz' -o "$RUNNER_TEMP/wasi.tar.gz"
+          echo "44eae14c5093874a6f1166107a78ee07422dfd054ba9be3d13763852eab2b3e5  $RUNNER_TEMP/wasi.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/wasi.tar.gz" -C "$RUNNER_TEMP"
+          WASI_SYSROOT="$RUNNER_TEMP/wasi-sysroot-35.0+m" ./wasm.sh
+          # 0.29.1 was 12,148,923 bytes. Allow 5% growth.
+          wc -c extension/microlite.wasm
+          test "$(wc -c < extension/microlite.wasm)" -le 12756369
+      - name: Check release test linking with LTO
+        run: cargo test --locked --release --no-run
