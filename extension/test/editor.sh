@@ -8,6 +8,17 @@ mkdir -p "$dir/sample/.vscode"
 printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.microlite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
 printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 printf '\n' >"$dir/sample/format.cr"
+printf 'first\n' >"$dir/sample/method.txt"
+cat >"$dir/sample/inputs.cr" <<'CR'
+class Settings
+  {% begin %}
+    def self.{{ read_file("method.txt").strip.id }}; end
+  {% end %}
+end
+Settings.first
+Settings.second
+Settings.third
+CR
 # Exercise the bundled fallback by default or verify automatic discovery.
 sdk=''
 if [ -z "${MICROLITE_TEST_SDK:-}" ]; then sdk='"stdlibPath":"missing-sdk",'; fi

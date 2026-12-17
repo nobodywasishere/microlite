@@ -27,6 +27,7 @@ exports.run = async function () {
   const run = vscode.commands.executeCommand;
   const commands = await vscode.commands.getCommands(true);
   assert.ok(commands.includes("microlite.selectEntrypoint"));
+  assert.ok(commands.includes("microlite.allowMacroGenerators"));
   assert.ok(commands.includes("microlite.cancelBuild"));
   const slang = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, "view.slang"));
   assert.equal(slang.languageId, "slang");
@@ -500,6 +501,21 @@ exports.run = async function () {
   }, "The packaged SDK did not resolve YAML.parse");
   const yamlSource = await vscode.workspace.openTextDocument(expected);
   assert.equal(yamlSource.getText(yamlDefinition.range), "parse");
+
+  // An auxiliary text file never needs to be associated with Crystal.
+  const settings = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, "inputs.cr"));
+  const path = vscode.Uri.joinPath(root, "method.txt");
+  const resolves = async line => (await run("vscode.executeDefinitionProvider", settings.uri,
+    new vscode.Position(line, 11))).some(hit => hit.uri.toString() === settings.uri.toString());
+  await waitFor(() => resolves(5), "Initial macro file read");
+  await vscode.workspace.fs.writeFile(path, Buffer.from("second\n"));
+  await waitFor(() => resolves(6), "External macro file edit");
+  assert.equal(await resolves(5), false);
+  const data = await vscode.workspace.openTextDocument(path);
+  await edit(path, data.lineAt(0).range, "third");
+  await waitFor(() => resolves(7), "Unsaved macro file edit");
+  assert.equal(await resolves(6), false);
+  assert.equal(Buffer.from(await vscode.workspace.fs.readFile(path)).toString(), "second\n");
 
   require("node:fs").writeFileSync(vscode.Uri.joinPath(root, "passed").fsPath, "Editor checks passed\n");
 };
