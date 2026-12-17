@@ -123,3 +123,65 @@ def read(v : Packet); :other; end"#;
         );
     }
 }
+
+#[test]
+fn unrestricted_overrides_cover_typed_ancestors_before_ranking_local_overloads() {
+    let library = r#"abstract class Parent
+  def visit(source : String) : Int32; 1; end
+  def visit(source : String, mode : Bool) : Symbol; :pair; end
+  def visit(source : String, &) : Float64; yield; 1.0; end
+end
+class Child < Parent
+  def visit(source) : Bool; true; end
+  def visit(source : Int32) : String; "child"; end
+end"#;
+    for (call, line, ty) in [
+        (r#"vi¦sit("text")"#, 6, "Bool"),
+        (r#"vi¦sit(source: "text")"#, 6, "Bool"),
+        ("vi¦sit(1)", 7, "String"),
+        (r#"vi¦sit("text", true)"#, 2, "Symbol"),
+        (r#"vi¦sit("text") { }"#, 3, "Float64"),
+    ] {
+        let source = format!("result = Child.new.{call}");
+        let targets = ask(library, &source, "definition");
+        assert_eq!(targets.as_array().unwrap().len(), 1, "{call}: {targets}");
+        assert_eq!(
+            targets[0]["range"]["start"]["line"], line,
+            "{call}: {targets}"
+        );
+        let hover = ask(
+            library,
+            &format!("{}\nres¦ult", source.replace('¦', "")),
+            "hover",
+        );
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {ty}"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn inherited_overloads_keep_named_arguments_and_optional_parameters() {
+    let library = r#"class Parent
+  def label(message : String); 1; end
+  def read(value : String = ""); 1; end
+end
+class Child < Parent
+  def label(text); true; end
+  def read(value); true; end
+end"#;
+    for (call, line) in [
+        (r#"la¦bel(message: "text")"#, 1),
+        (r#"la¦bel(text: "text")"#, 5),
+        ("re¦ad()", 2),
+    ] {
+        let targets = ask(library, &format!("Child.new.{call}"), "definition");
+        assert_eq!(targets.as_array().unwrap().len(), 1, "{call}: {targets}");
+        assert_eq!(
+            targets[0]["range"]["start"]["line"], line,
+            "{call}: {targets}"
+        );
+    }
+}

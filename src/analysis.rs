@@ -619,6 +619,17 @@ impl<'a> Analysis<'a> {
             d.parameters.len()
                 - usize::from(contract && d.parameters.last().is_some_and(|p| p.kind == Block))
         };
+        // Crystal stops at the nearest owner that covers the call. A
+        // catch-all here covers even a more narrowly typed ancestor, as
+        // long as it also accepts that ancestor's named arguments.
+        let unrestricted = local.macro_scope.is_none()
+            && inherited.macro_scope.is_none()
+            && !local.signature.starts_with("abstract def ")
+            && local
+                .parameters
+                .iter()
+                .zip(&inherited.parameters)
+                .all(|(a, b)| a.name == b.name && a.ty.as_deref().is_none_or(|ty| ty == UNKNOWN));
         arguments(local) == arguments(inherited)
             && local
                 .parameters
@@ -628,7 +639,8 @@ impl<'a> Analysis<'a> {
                 .all(|(a, b)| {
                     a.kind == b.kind
                         && (!a.required || b.required)
-                        && (a.ty == b.ty
+                        && (unrestricted
+                            || a.ty == b.ty
                             || match (&a.ty, &b.ty) {
                                 (Some(lhs), Some(rhs)) if contract => self
                                     .specialize(recv, &local.owner, lhs)
