@@ -99,6 +99,14 @@ fn refuse_to_split_overrides_and_mixed_in_methods_even_without_direct_calls() {
             "class Child; include M; def work; super; end; end",
         ),
         (
+            "module M; def wo¦rk; 1; end; end",
+            "class Child; extend M; def self.work; super; end; end",
+        ),
+        (
+            "module M; def task; end; end\nclass Child; extend M; def self.wo¦rk; end; end",
+            "",
+        ),
+        (
             "class Base; def self.wo¦rk; end; end",
             "class Child < Base; def self.work; super; end; end",
         ),

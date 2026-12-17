@@ -66,24 +66,22 @@ impl Server {
         let old = base(target);
         let relevant = |d: &Declaration| {
             let name = base(d);
-            (name == old || Some(name) == new)
-                && !std::ptr::eq(d, target)
-                && constant(d) == is_type
-                && (is_type || d.class_method == target.class_method)
+            (name == old || Some(name) == new) && !std::ptr::eq(d, target) && constant(d) == is_type
         };
         let check = |scope: &Analysis<'_>, d: &Declaration| {
             let inherits = |child: &Declaration, parent: &Declaration| {
                 scope
-                    .lineage(&Receiver {
+                    .method_scopes(&Receiver {
                         name: child.owner.clone(),
                         class: child.class_method,
                     })
-                    .contains(&parent.owner)
+                    .iter()
+                    .any(|owner| owner.name == parent.owner && owner.class == parent.class_method)
             };
             let related = if is_type {
                 d.qualified() == target.qualified()
             } else {
-                d.owner == target.owner || inherits(target, d) || inherits(d, target)
+                inherits(target, d) || inherits(d, target)
             };
             if base(d) == old {
                 if related {
