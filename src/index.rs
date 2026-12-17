@@ -29,6 +29,7 @@ pub struct Index {
     // visited by a query. Method bodies are not retained here.
     pub constants: BTreeMap<String, Vec<usize>>,
     pub methods: BTreeMap<String, Vec<usize>>,
+    by_member: std::sync::OnceLock<Vec<usize>>,
     pub(crate) fields: BTreeMap<String, Vec<usize>>,
 }
 
@@ -1345,7 +1346,38 @@ impl Index {
         }
     }
 
+    // Reverse lookup is only needed for an open receiver. Build this after
+    // expansion so generated names and visibility are final. Store offsets,
+    // never a second copy of the declarations or their names.
+    pub(crate) fn instance_methods(&self, name: &str) -> impl Iterator<Item = &Declaration> {
+        let ids = self.by_member.get_or_init(|| {
+            let mut ids: Vec<_> = self
+                .methods
+                .values()
+                .flatten()
+                .copied()
+                .filter(|&i| {
+                    let d = &self.declarations[i];
+                    d.kind == 6
+                        && !d.class_method
+                        && !d.private
+                        && !d.owner.is_empty()
+                        && d.macro_scope.is_none()
+                        && !d.signature.starts_with("protected ")
+                })
+                .collect();
+            ids.sort_unstable_by_key(|&i| &self.declarations[i].name);
+            ids
+        });
+        let start = ids.partition_point(|&i| self.declarations[i].name.as_str() < name);
+        let count = ids[start..].partition_point(|&i| self.declarations[i].name == name);
+        ids[start..start + count]
+            .iter()
+            .map(|&i| &self.declarations[i])
+    }
+
     fn push(&mut self, declaration: Declaration) {
+        self.by_member.take();
         self.has_method_missing |=
             declaration.name == "method_missing" && declaration.macro_scope.is_some();
         let pos = self.declarations.len();
@@ -1632,4 +1664,33 @@ fn index_uses_owners_and_real_source_spans() {
     assert_eq!(name.owner, "App::User");
     assert_eq!(name.ty, Some(Summary::Named("String".into())));
     assert_eq!(name.selection.json()["start"]["character"], 5);
+}
+
+#[cfg(test)]
+mod member_tests {
+    use super::*;
+
+    #[test]
+    fn reverse_lookup_keeps_overloads_and_rebuilds_after_an_overlay() {
+        let text = r#"def emit; end
+class Writer
+  getter ready : Bool
+  def emit; end
+  def emit(x); end
+  def self.emit(x); end
+  private def emit(a, b); end
+  protected def emit(a, b, c); end
+  macro emit(name); end
+end"#;
+        let doc = Document::new(&mut crate::parser(), text.into(), 0);
+        let mut index = Index::collect(&doc);
+        assert_eq!(index.instance_methods("ready").count(), 1);
+        assert_eq!(index.instance_methods("emit").count(), 2);
+        assert_eq!(index.instance_methods("em").count(), 0);
+        let mut added = index.instance_methods("emit").next().unwrap().clone();
+        added.owner = "Printer".into();
+        index.push(added);
+        assert_eq!(index.instance_methods("emit").count(), 3);
+        assert_eq!(index.instance_methods("ready").count(), 1);
+    }
 }
