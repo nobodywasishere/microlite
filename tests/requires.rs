@@ -560,3 +560,108 @@ fn workspace_prelude_members_keep_the_active_programs_order_across_file_switches
         ["preview", "prelude", "base", "shared"].map(uri)
     );
 }
+
+fn links(s: &mut Server, uri: &str) -> Value {
+    let mut r=s.request(json!({"id":2,"method":"textDocument/documentLink","params":{"textDocument":{"uri":uri}}})).unwrap();
+    assert!(r.get("error").is_none(), "{r}");
+    r["result"].take()
+}
+
+#[test]
+fn document_links_follow_actual_load_paths_quote_bounds_and_unsaved_overlays() {
+    let mut s = Server::default();
+    let r=s.request(json!({"id":1,"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}})).unwrap();
+    assert!(r["result"]["capabilities"]["documentLinkProvider"].is_object());
+    let web = "file:///app/lib/web/src/web.cr";
+    let local = "file:///app/src/a%20b.cr";
+    let sdk = "file:///sdk/string.cr";
+    add(&mut s, web);
+    open(&mut s, local, "class Draft; end");
+    s.request(json!({"method":"microlite/stdlib","params":{"uri":sdk,"text":"class String; end"}}));
+    open(
+        &mut s,
+        MAIN,
+        "\"🌗\"; require \"./a b\" # comment\r\nrequire \"web\"\r\nrequire \"string.cr\"\r\nrequire \"bad\"",
+    );
+    let link = |line: usize, a: usize, b: usize, uri: &str| json!({"range":{"start":{"line":line,"character":a},"end":{"line":line,"character":b}},"target":uri});
+    assert_eq!(
+        links(&mut s, MAIN),
+        json!([
+            link(0, 15, 20, local),
+            link(1, 9, 12, web),
+            link(2, 9, 18, sdk)
+        ])
+    );
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":local}}}));
+    assert_eq!(links(&mut s, MAIN).as_array().unwrap().len(), 2);
+    s.request(
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":MAIN,"version":2},
+        "contentChanges":[{"text":"require \"./missing\""}]}}),
+    );
+    assert_eq!(links(&mut s, MAIN), json!([]));
+    add(&mut s, "file:///app/src/missing.cr");
+    assert_eq!(
+        links(&mut s, MAIN),
+        json!([link(0, 9, 18, "file:///app/src/missing.cr")])
+    );
+}
+
+#[test]
+fn link_only_resolved_literals_in_code_and_never_guess_a_glob_target() {
+    let mut s = Server::default();
+    add(&mut s, "file:///app/src/user.cr");
+    add(&mut s, "file:///app/src/more.cr");
+    let glob = query(&mut s, MAIN, "require \"¦./*\"", "definition");
+    assert_eq!(glob.as_array().unwrap().len(), 2);
+    assert!(
+        glob.as_array()
+            .unwrap()
+            .iter()
+            .all(|loc| loc["uri"] != MAIN)
+    );
+    for code in [
+        "require \"./*\"",
+        "require \"./main\"",
+        "# require \"./user\"",
+        "x = %(require \"./user\")",
+        "require \"./user",
+        "require \"./#{user}\"",
+        "require \"./missing\"",
+        "require \"\"",
+    ] {
+        open(&mut s, MAIN, code);
+        assert_eq!(links(&mut s, MAIN), json!([]), "{code}");
+    }
+    let template = "file:///app/src/show.ecr";
+    open(
+        &mut s,
+        template,
+        "require \"./user\" <%# require \"./user\" %>\n<% require \"./user\" %>",
+    );
+    assert_eq!(
+        links(&mut s, template),
+        json!([{"range":{"start":{"line":1,"character":12},"end":{"line":1,"character":18}},"target":"file:///app/src/user.cr"}])
+    );
+}
+
+#[test]
+fn link_only_the_import_selected_by_the_current_target() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[
+        {"name":"on","path":"src/main.cr","flags":["on"]},{"name":"off","path":"src/main.cr","flags":[]}
+    ]}}]}}));
+    for side in ["on", "off"] {
+        add(&mut s, &format!("file:///app/src/{side}.cr"));
+    }
+    open(
+        &mut s,
+        MAIN,
+        "{% if flag?(:on) %}\nrequire \"./on\"\n{% else %}\nrequire \"./off\"\n{% end %}",
+    );
+    for side in ["on", "off"] {
+        s.request(json!({"method":"microlite/selectEntrypoint","params":{"rootUri":"file:///app","name":side}}));
+        let hits = links(&mut s, MAIN);
+        assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+        assert_eq!(hits[0]["target"], format!("file:///app/src/{side}.cr"));
+    }
+}

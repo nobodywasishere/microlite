@@ -835,6 +835,17 @@ exports.activate = async context => {
         });
       }
     }),
+    languages.registerDocumentLinkProvider(selector, {
+      async provideDocumentLinks(doc, token) {
+        // VS Code can request links just once on open, before the SDK or
+        // imported files have arrived. Wait off the interactive request path.
+        const version = doc.version;
+        await client.ready;
+        if (doc.isClosed || version !== doc.version) return;
+        const items = await request("documentLink", doc, token);
+        return items?.map(item => new vscode.DocumentLink(range(item.range), Uri.parse(item.target)));
+      }
+    }),
     languages.registerFoldingRangeProvider(selector, {
       async provideFoldingRanges(doc, context, token) {
         const items = await request("foldingRange", doc, token);
@@ -870,7 +881,7 @@ exports.activate = async context => {
   workspace.textDocuments.forEach(opened);
   if (!library) client.indexing.library(0, 0);
   client.filesReady = syncFiles(context, client, library);
-  Promise.allSettled([client.filesReady, library?.index()]).then(results => {
+  client.ready = Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
     client.indexing.dispose();
     for (const result of results) {

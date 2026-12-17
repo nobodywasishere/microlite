@@ -36,6 +36,43 @@ pub(crate) fn spellings(path: &str) -> impl Iterator<Item = String> {
 }
 
 impl Server {
+    pub(crate) fn require_links(&self, uri: &str, doc: &Document) -> Value {
+        let root = doc.tree.root_node();
+        let mut links = Vec::new();
+        // The keyword is only a candidate. Consult the current syntax tree to
+        // exclude comments, strings, markup and inactive compile-time branches.
+        for (at, keyword) in doc.text.match_indices("require") {
+            let Some(req) = root.named_descendant_for_byte_range(at, at + keyword.len()) else {
+                continue;
+            };
+            if req.kind() != "require" || req.start_byte() != at || req.has_error() {
+                continue;
+            }
+            let Some(literal) = req.named_child(0).filter(|n| n.kind() == "string") else {
+                continue;
+            };
+            let Some(path) = doc
+                .source(literal)
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+            else {
+                continue;
+            };
+            if path.is_empty() || path.contains(['\\', '\n', '\r', '"']) || path.contains("#{") {
+                continue;
+            }
+            // A DocumentLink has one destination. F12 can still present
+            // every match for a wildcard import.
+            if let [target] = self.imports(uri, path).as_slice() {
+                links.push(json!({
+                    "range":doc.edit_range(literal.start_byte()+1, literal.end_byte()-1),
+                    "target":target
+                }));
+            }
+        }
+        Value::Array(links)
+    }
+
     pub(crate) fn require_completion(
         &self,
         uri: &str,
@@ -189,7 +226,11 @@ impl Server {
     }
 
     pub(crate) fn imports(&self, uri: &str, path: &str) -> Vec<String> {
-        self.project_imports(uri, path, Project::find(&self.projects, uri))
+        let mut targets = self.project_imports(uri, path, Project::find(&self.projects, uri));
+        // A wildcard can include the importing file. Never navigate back
+        // to its first line or treat it as an additional destination.
+        targets.retain(|target| target != uri);
+        targets
     }
 
     pub(crate) fn project_imports(

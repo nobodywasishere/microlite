@@ -133,7 +133,7 @@ impl Server {
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,
-                        "documentHighlightProvider":true,
+                        "documentHighlightProvider":true,"documentLinkProvider":{},
                         "renameProvider":{"prepareProvider":true},"hoverProvider":true,
                         "foldingRangeProvider":true,"selectionRangeProvider":true,
                         "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
@@ -437,6 +437,13 @@ impl Server {
                     .as_bool()
                     .ok_or(invalid)?;
                 return Ok(self.references(uri, byte, include));
+            }
+            "textDocument/documentLink" => {
+                let file = self.open.get(uri).ok_or(invalid)?;
+                let doc = file
+                    .view(self.target(uri))
+                    .map_or(&file.doc, |view| &view.doc);
+                return Ok(self.require_links(uri, doc));
             }
             "textDocument/foldingRange" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

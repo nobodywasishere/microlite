@@ -189,6 +189,7 @@ async function activate(t, {
       registerDefinitionProvider: register("definition"),
       registerTypeDefinitionProvider: register("typeDefinition"),
       registerHoverProvider: register("hover"),
+      registerDocumentLinkProvider: register("links"),
       registerFoldingRangeProvider: register("folding"),
       registerSelectionRangeProvider: register("selection"),
       registerWorkspaceSymbolProvider(provider) {
@@ -200,6 +201,7 @@ async function activate(t, {
       registerSignatureHelpProvider: register("signature"),
       registerInlayHintsProvider: register("hints")
     },
+    DocumentLink: args("range", "target"),
     DocumentHighlight: args("range", "kind"),
     Diagnostic: args("range", "message", "severity"),
     CodeAction: args("title", "kind"), CodeActionKind: { QuickFix: "quickfix" },
@@ -309,7 +311,7 @@ async function activate(t, {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
   assert.deepEqual([...providers.keys()].sort(), [
-    "actions", "completion", "definition", "folding", "highlights", "hints", "hover", "references", "rename",
+    "actions", "completion", "definition", "folding", "highlights", "hints", "hover", "links", "references", "rename",
     "selection", "signature", "symbols", "typeDefinition", "workspace"
   ]);
   return host;
@@ -338,6 +340,9 @@ for (const browser of [true, false]) {
     const [type] = await providers.get("typeDefinition")(a, pos(2, 4), {});
     assert.equal(String(type.uri), userUri);
     assert.deepEqual(structuredClone(type.range), span(0, 6, 10));
+    const [link] = await providers.get("links")(a, {});
+    assert.equal(String(link.target), userUri);
+    assert.deepEqual(structuredClone(link.range), span(0, 9, 15));
     const hits = await providers.get("highlights")(a, pos(2, 4), {});
     assert.deepEqual(structuredClone(hits), [
       { range: span(1, 10, 14), kind: 2 }, { range: span(2, 2, 6), kind: 1 }
