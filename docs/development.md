@@ -31,7 +31,10 @@ Package locally with `@vscode/vsce` on a compatible Node LTS release. The extens
 ```sh
 cd extension
 vsce package --no-dependencies --allow-missing-repository
+python3 ../scripts/test-vsix.py "microlite-$(node -p "require('./package.json').version").vsix"
 ```
+
+The smoke test runs the worker suite against the actual archive in an isolated directory. It needs Node.js and Python 3, and leaves your installed extensions unchanged.
 
 Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `extension/microlite-*.vsix`.
 
