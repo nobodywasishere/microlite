@@ -484,6 +484,19 @@ impl Eval<'_> {
         if matches!(name, "doc" | "doc_comment") && args.is_empty() && block.is_none() {
             return self.ctx.reflect(&recv, name, &args);
         }
+        if let Documented(_, source) = &recv
+            && args.is_empty()
+            && block.is_none()
+        {
+            match name {
+                "filename" => return location(self.ctx.uri, "__FILE__"),
+                "line_number" => return Some(Int(source.start.0 as i64)),
+                "column_number" => return Some(Int(source.start.1 as i64)),
+                "end_line_number" => return Some(Int(source.end.0 as i64)),
+                "end_column_number" => return Some(Int(source.end.1 as i64)),
+                _ => (),
+            }
+        }
         let recv = recv.without_doc();
         if let Some(b) = block {
             let seed = match (name, args.as_slice()) {
@@ -537,7 +550,10 @@ impl Eval<'_> {
             }
             if matches!(name, "resolve" | "resolve?")
                 && args.is_empty()
-                && matches!(kind.as_str(), "Path" | "Generic" | "Union")
+                && matches!(
+                    kind.as_str(),
+                    "Path" | "Generic" | "Union" | "ProcNotation" | "Metaclass"
+                )
             {
                 return self.resolve(text, name == "resolve?", depth);
             }
@@ -545,6 +561,18 @@ impl Eval<'_> {
         self.ctx
             .reflect_with(&recv, name, &args, |path| self.resolve(path, false, depth))
             .or_else(|| recv.intrinsic(name, &args))
+            .or_else(|| {
+                (args.is_empty()
+                    && matches!(
+                        name,
+                        "line_number"
+                            | "column_number"
+                            | "end_line_number"
+                            | "end_column_number"
+                            | "filename"
+                    ))
+                .then_some(Nil)
+            })
     }
 
     fn collection(

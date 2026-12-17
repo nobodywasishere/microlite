@@ -282,7 +282,7 @@ impl Target {
                 {
                     // Even an unknown earlier skip cannot defeat a subsequent
                     // unconditional skip. Neither directive emits source.
-                    if self.condition(doc, expr.child_by_field_name("cond")?, 32)
+                    if self.condition(doc, expr.child_by_field_name("cond")?)
                         == Some(expr.kind() == "modifier_if")
                     {
                         return Some(true);
@@ -323,7 +323,7 @@ impl Target {
                 offset += 1;
             } else if matches!(node.kind(), "macro_if" | "macro_unless") {
                 if let Some(paths) = self
-                    .branch_imports(doc, node, 32)
+                    .branch_imports(doc, node)
                     .or_else(|| self.declaration_imports(doc, node, inputs))
                 {
                     let at = offset.min(requires.len());
@@ -408,7 +408,7 @@ impl Target {
                 break n.child_by_field_name("body");
             }
             let cond = n.child_by_field_name("cond")?;
-            if self.condition(doc, cond, 32)? != (n.kind() == "macro_unless") {
+            if self.condition(doc, cond)? != (n.kind() == "macro_unless") {
                 break n.child_by_field_name("then");
             }
             let Some(next) = n.child_by_field_name("else") else {
@@ -418,55 +418,89 @@ impl Target {
         })
     }
 
-    fn branch_imports(&self, doc: &Document, n: Node<'_>, depth: u8) -> Option<Vec<String>> {
-        let depth = depth.checked_sub(1)?;
-        let selected = self.selected_arm(doc, n)?;
-
-        // An empty selection contributes no paths. An unsupported selection
-        // invalidates the entire enclosing arm, including any earlier paths.
-        let mut paths = Vec::new();
-        let Some(body) = selected else {
-            return Some(paths);
-        };
-        // Quoted paths can span several macro_content nodes. Parse contiguous
-        // literal text together, splitting only at nested conditionals.
-        let mut start = body.start_byte();
-        for child in body.named_children(&mut body.walk()) {
-            match child.kind() {
-                "macro_content" => continue,
-                "macro_if" | "macro_unless" => {}
-                _ => return None,
-            }
-            let prefix = &doc.text[start..child.start_byte()];
-            // Keep nested controls on statement boundaries. Otherwise a
-            // comment or a partial statement could join the adjacent text.
-            let suffix = &doc.text[child.end_byte()..body.end_byte()];
-            let tail = suffix.split(['\r', '\n']).next()?.trim_start();
-            if !prefix.rsplit(['\r', '\n']).next()?.trim().is_empty()
-                || (!tail.is_empty() && !tail.starts_with('#'))
-            {
-                return None;
-            }
-            literal_imports(prefix, &mut paths)?;
-            paths.extend(self.branch_imports(doc, child, depth)?);
-            start = child.end_byte();
+    // Follow only selected arms, in source order, without borrowing Rust's
+    // call stack for deeply nested conditions in generated files.
+    fn branch_imports(&self, doc: &Document, n: Node<'_>) -> Option<Vec<String>> {
+        enum Part<'a> {
+            Guard(Node<'a>),
+            Text(&'a str),
         }
-        literal_imports(&doc.text[start..body.end_byte()], &mut paths)?;
+        let mut paths = Vec::new();
+        let mut pending = vec![Part::Guard(n)];
+        while let Some(part) = pending.pop() {
+            let guard = match part {
+                Part::Guard(guard) => guard,
+                Part::Text(text) => {
+                    literal_imports(text, &mut paths)?;
+                    continue;
+                }
+            };
+            let Some(body) = self.selected_arm(doc, guard)? else {
+                continue;
+            };
+            // Quoted paths can span several macro_content nodes. Parse
+            // contiguous literal text together, splitting at nested guards.
+            let at = pending.len();
+            let mut start = body.start_byte();
+            for child in body.named_children(&mut body.walk()) {
+                match child.kind() {
+                    "macro_content" => continue,
+                    "macro_if" | "macro_unless" => {}
+                    _ => return None,
+                }
+                let prefix = &doc.text[start..child.start_byte()];
+                // Keep controls on statement boundaries, otherwise a comment
+                // or a partial statement could join the adjacent text.
+                let suffix = &doc.text[child.end_byte()..body.end_byte()];
+                let tail = suffix.split(['\r', '\n']).next()?.trim_start();
+                if !prefix.rsplit(['\r', '\n']).next()?.trim().is_empty()
+                    || (!tail.is_empty() && !tail.starts_with('#'))
+                {
+                    return None;
+                }
+                pending.push(Part::Text(prefix));
+                pending.push(Part::Guard(child));
+                start = child.end_byte();
+            }
+            pending.push(Part::Text(&doc.text[start..body.end_byte()]));
+            pending[at..].reverse();
+        }
         Some(paths)
     }
 
-    // Crystal skips the right operand when the left decides the guard.
-    // The other operand can mention constants defined only on that platform.
-    fn condition(&self, doc: &Document, node: Node<'_>, depth: u8) -> Option<bool> {
-        let depth = depth.checked_sub(1)?;
-        let child = |i| self.condition(doc, node.named_child(i)?, depth);
-        match (node.kind(), node.named_child_count()) {
-            ("expressions", 1) => child(0),
-            ("not", 2) => Some(!child(1)?),
-            ("and", 3) => Some(child(0)? && child(2)?),
-            ("or", 3) => Some(child(0)? || child(2)?),
-            _ => crate::macros::target_guard(self, doc, node),
+    // The skipped side of a short circuit may refer to an unavailable
+    // platform-specific constant, so don't validate it ahead of time.
+    fn condition(&self, doc: &Document, node: Node<'_>) -> Option<bool> {
+        enum Step<'a> {
+            Test(Node<'a>),
+            Negate,
+            If(bool, Node<'a>),
         }
+        let mut pending = vec![Step::Test(node)];
+        let mut result = false;
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Negate => result = !result,
+                Step::If(expected, right) => {
+                    if result == expected {
+                        pending.push(Step::Test(right));
+                    }
+                }
+                Step::Test(n) => match (n.kind(), n.named_child_count()) {
+                    ("expressions", 1) => pending.push(Step::Test(n.named_child(0)?)),
+                    ("not", 2) => {
+                        pending.push(Step::Negate);
+                        pending.push(Step::Test(n.named_child(1)?));
+                    }
+                    ("and" | "or", 3) => {
+                        pending.push(Step::If(n.kind() == "and", n.named_child(2)?));
+                        pending.push(Step::Test(n.named_child(0)?));
+                    }
+                    _ => result = crate::macros::target_guard(self, doc, n)?,
+                },
+            }
+        }
+        Some(result)
     }
 }
 

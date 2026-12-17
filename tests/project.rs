@@ -155,7 +155,7 @@ fn boolean_flags_use_crystal_precedence_and_parentheses() {
         );
     }
     let source = conditional(&format!("if {}flag?(:a)", "!".repeat(128)));
-    assert!(selected(&source, &["a"]).is_empty());
+    assert_eq!(selected(&source, &["a"]), ["on.cr"]);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn selected_arms_are_atomic_across_unknown_or_executable_nested_macros() {
         "{% if flag?(:a) %}\n".repeat(64),
         "{% end %}\n".repeat(64)
     );
-    assert!(selected(&deep, &["a"]).is_empty());
+    assert_eq!(selected(&deep, &["a"]), ["off.cr"]);
 }
 
 #[test]

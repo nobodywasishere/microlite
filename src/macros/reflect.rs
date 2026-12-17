@@ -1,7 +1,7 @@
 //! Reflection reads declaration handles, never method bodies. Resolve an
 //! unrestricted return type or an incomplete constant to unknown rather
 //! than evaluating Crystal code to fill in the gaps.
-use super::{Context, Eval, MAX_ITEMS, Value};
+use super::{Context, Eval, Value};
 use crate::{
     analysis::unions,
     document::Document,
@@ -48,8 +48,8 @@ impl Owners {
     }
 }
 
-fn syntax(text: &str) -> Option<Document> {
-    (text.len() <= 16384).then(|| Document::new(&mut crate::parser(), text.into(), 0))
+fn syntax(text: &str) -> Document {
+    Document::new(&mut crate::parser(), text.into(), 0)
 }
 
 fn expression(doc: &Document) -> Option<tree_sitter::Node<'_>> {
@@ -61,7 +61,7 @@ fn expression(doc: &Document) -> Option<tree_sitter::Node<'_>> {
 }
 
 fn literal(text: &str) -> Option<Value> {
-    let doc = syntax(text)?;
+    let doc = syntax(text);
     let node = expression(&doc)?;
     if node.kind().starts_with("macro_") {
         return None;
@@ -73,7 +73,7 @@ impl Eval<'_> {
     pub(super) fn resolve(&mut self, path: &str, optional: bool, depth: usize) -> Option<Value> {
         self.ctx.resolve_with(path, optional, |uri, d| {
             let text = d.value.as_deref()?;
-            let doc = syntax(text)?;
+            let doc = syntax(text);
             let node = expression(&doc)?;
             if !node.kind().starts_with("macro_") {
                 return Value::syntax(&doc, node);
@@ -127,13 +127,53 @@ pub(crate) fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
         "Reference" => (5, Some("Object")),
         "String" | "Array" | "Hash" | "Regex" | "Exception" => (5, Some("Reference")),
         "Value" => (23, Some("Object")),
-        "Nil" | "Bool" | "Char" | "Symbol" | "Number" | "Pointer" | "Tuple" | "NamedTuple"
-        | "StaticArray" | "Struct" | "Enum" | "Proc" | "Class" => (23, Some("Value")),
-        "Range" | "Slice" => (23, Some("Struct")),
+        "Nil" | "Bool" | "Char" | "Symbol" | "Number" | "Struct" | "Enum" | "Class" => {
+            (23, Some("Value"))
+        }
+        "Range" | "Slice" | "Pointer" | "Tuple" | "NamedTuple" | "StaticArray" | "Proc" => {
+            (23, Some("Struct"))
+        }
         "Enumerable" | "Indexable" | "Crystal" | "GC" => (2, None),
         "Void" | "NoReturn" | "Union" => (0, None),
         _ => (23, Some(crate::analysis::numbers::parent(name)?)),
     })
+}
+
+// Normalize type syntax once before looking up the named type. Arrows
+// and tuple braces have no declaration of their own.
+fn nominal(raw: &str) -> Option<String> {
+    if raw.contains("->") || raw.starts_with('{') || raw.ends_with('*') || raw.ends_with(']') {
+        let doc = syntax(&format!("value : {raw}"));
+        let node = expression(&doc)?
+            .children_by_field_name("type", &mut doc.tree.root_node().walk())
+            .find(|n| n.is_named())?;
+        let args = || {
+            node.named_children(&mut node.walk())
+                .filter(|n| !n.is_extra())
+                .map(|n| doc.source(n))
+                .collect::<Vec<_>>()
+        };
+        return Some(match node.kind() {
+            "named_tuple_type" => format!("NamedTuple({})", args().join(", ")),
+            "tuple_type" => format!("Tuple({})", args().join(", ")),
+            "proc_type" => {
+                let mut types = args();
+                if node.child_by_field_name("return").is_none() {
+                    types.push("Nil");
+                }
+                format!("Proc({})", types.join(", "))
+            }
+            "pointer_type" => format!("Pointer({})", args().first()?),
+            "static_array_type" => format!("StaticArray({})", args().join(", ")),
+            _ => raw.into(),
+        });
+    }
+    Some(raw.into())
+}
+
+fn primitive(ty: &str) -> bool {
+    matches!(ty, "Bool" | "Char" | "Symbol" | "Nil")
+        || matches!(crate::analysis::numbers::parent(ty), Some("Int" | "Float"))
 }
 
 fn visibility(d: &Declaration) -> Value {
@@ -151,7 +191,13 @@ fn visibility(d: &Declaration) -> Value {
 
 fn type_expr(ty: Option<&str>) -> Value {
     let Some(ty) = ty else { return Value::Nop };
-    let kind = if unions::members(ty).len() > 1 {
+    let kind = if ty.ends_with(".class") {
+        "Metaclass"
+    } else if ty.contains("->") {
+        "ProcNotation"
+    } else if ty.starts_with('{') || ty.ends_with('*') || ty.ends_with(']') {
+        "Generic"
+    } else if unions::members(ty).len() > 1 {
         "Union"
     } else if ty.contains('(') {
         "Generic"
@@ -207,7 +253,7 @@ impl Context<'_> {
         } else {
             base(scope)
         };
-        for _ in 0..32 {
+        loop {
             let path = qualify(owner, path);
             if known(base(&path)) || builtin(base(&path)).is_some() {
                 return Some(path);
@@ -256,28 +302,30 @@ impl Context<'_> {
         optional: bool,
         read: impl FnOnce(&str, &Declaration) -> Option<Value>,
     ) -> Option<Value> {
-        if path.len() > 4096 {
-            return None;
-        }
-        let types = unions::members(path);
-        if types.len() > MAX_ITEMS {
-            return None;
-        }
+        // A depth-first traversal with explicit leave events distinguishes
+        // a cycle from a diamond and evaluates each shared alias only once.
         let mut pending = Vec::new();
-        for ty in types {
-            // Only a missing source path is nil for resolve?. An unresolved
-            // target of an existing alias makes the whole result unknown.
-            let Some(member) = self.lookup_member(self.owner, ty) else {
+        for ty in unions::members(&nominal(path)?) {
+            let Some(member) = self.lookup_member(self.owner, &nominal(ty)?) else {
                 return optional.then_some(Value::Nil);
             };
-            pending.push((member, 0));
+            pending.push((member, false));
         }
-        let mut names = Vec::new();
-        for _ in 0..MAX_ITEMS {
-            let (member, depth) = pending.pop()?;
+        let mut visiting = BTreeSet::new();
+        let mut done = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        while let Some((member, leaving)) = pending.pop() {
+            if leaving {
+                visiting.remove(&member);
+                done.insert(member);
+                continue;
+            }
+            if done.contains(&member) {
+                continue;
+            }
             if let Some((uri, d)) = self.located_definitions(base(&member)).next() {
                 if !d.is_type() {
-                    if depth > 0 || !pending.is_empty() || !names.is_empty() {
+                    if !pending.is_empty() || !names.is_empty() {
                         return None;
                     }
                     return read(uri, d);
@@ -286,15 +334,17 @@ impl Context<'_> {
                     let Summary::Named(target) = d.ty.as_ref()? else {
                         return None;
                     };
-                    if depth >= 16 || target.len() > 4096 {
+                    if !visiting.insert(member.clone()) {
                         return None;
                     }
-                    // Each arm is relative to the alias's lexical owner.
-                    for arm in unions::members(target) {
-                        if pending.len() == MAX_ITEMS {
-                            return None;
+                    let class = member.ends_with(".class");
+                    pending.push((member.clone(), true));
+                    for arm in unions::members(&nominal(target)?) {
+                        let mut resolved = self.lookup_member(&d.owner, &nominal(arm)?)?;
+                        if class && !resolved.ends_with(".class") {
+                            resolved.push_str(".class");
                         }
-                        pending.push((self.lookup_member(&d.owner, arm)?, depth + 1));
+                        pending.push((resolved, false));
                     }
                     continue;
                 }
@@ -303,12 +353,20 @@ impl Context<'_> {
                     .then(|| self.target.compiler_constant(&member))
                     .flatten();
             }
-            names.push(member);
-            if pending.is_empty() {
-                return Some(Value::Type(unions::join(names.iter().map(String::as_str))?));
-            }
+            names.insert(member);
         }
-        None
+        if names.len() > 1 {
+            names.remove("NoReturn");
+        }
+        let nil = names.remove("Nil");
+        let mut names = names.into_iter().collect::<Vec<_>>();
+        if nil {
+            if let [one] = names.as_slice() {
+                return Some(Value::Type(format!("{one}?")));
+            }
+            names.push("Nil".into());
+        }
+        (!names.is_empty()).then(|| Value::Type(names.join(" | ")))
     }
 
     pub(super) fn render(&self, value: &Value) -> Option<String> {
@@ -355,9 +413,6 @@ impl Context<'_> {
                         types[i] = d;
                     }
                 } else {
-                    if types.len() >= 16384 {
-                        return None;
-                    }
                     positions.insert(name, types.len());
                     types.push(d);
                 }
@@ -392,9 +447,6 @@ impl Context<'_> {
             if child == root {
                 continue;
             }
-            if result.len() >= MAX_ITEMS {
-                return None;
-            }
             if recursive && let Some(deeper) = children.remove(&child) {
                 pending.extend(deeper.into_iter().rev());
             }
@@ -414,17 +466,11 @@ impl Context<'_> {
             if !seen.insert(ty.to_string()) {
                 continue;
             }
-            if seen.len() > 64 {
-                return None;
-            }
             if let Some(parent) = self.superclass(ty) {
                 pending.push(parent);
             }
             for d in self.definitions(ty) {
                 for included in &d.includes {
-                    if pending.len() >= MAX_ITEMS {
-                        return None;
-                    }
                     if let Some(module) = self.lookup(ty, included) {
                         pending.push(module);
                     }
@@ -483,9 +529,6 @@ impl Context<'_> {
                             out.push(Value::Method(f, i));
                         }
                     }
-                    if out.len() > MAX_ITEMS {
-                        return None;
-                    }
                 }
             }
         }
@@ -526,14 +569,96 @@ impl Context<'_> {
                     continue;
                 };
                 if seen.insert(name.clone()) {
-                    if out.len() >= MAX_ITEMS {
-                        return None;
-                    }
                     out.push(Value::Id(name));
                 }
             }
         }
         Some(Value::Array(out))
+    }
+
+    fn includers(&self, ty: &str) -> Value {
+        let mut types = Vec::new();
+        let mut seen = BTreeSet::new();
+        for &(uri, index) in self.files {
+            for d in &index.declarations {
+                if !d.is_type() || !self.visible(uri, d) {
+                    continue;
+                }
+                for class in [false, true] {
+                    if d.mixins(class).iter().any(|module| {
+                        self.lookup(&d.qualified(), module)
+                            .is_some_and(|resolved| resolved == ty || base(&resolved) == ty)
+                    }) {
+                        let mut name = d.qualified();
+                        if class {
+                            name.push_str(".class");
+                        }
+                        if seen.insert(name.clone()) {
+                            types.push(Value::Type(name));
+                        }
+                    }
+                }
+            }
+        }
+        Value::Array(types)
+    }
+
+    // Match Crystal's codegen/types.cr on types whose fields are available.
+    // Unknown fields cannot prove pointer absence. Traverse cyclic layouts once.
+    fn inner_pointers(&self, ty: &str) -> Option<bool> {
+        let mut pending = vec![ty.to_owned()];
+        let mut seen = BTreeSet::new();
+        let mut unknown = false;
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let parts = unions::members(&name);
+            if parts.len() > 1 {
+                pending.extend(parts.into_iter().map(str::to_owned));
+                continue;
+            }
+            let path = base(&name);
+            if name.ends_with(".class") || primitive(path) {
+                continue;
+            }
+            match path {
+                "Void" | "Pointer" | "Proc" => return Some(true),
+                "StaticArray" => pending.push(arguments(&name)?.first()?.to_string()),
+                "Tuple" => pending.extend(arguments(&name)?.into_iter().map(str::to_owned)),
+                "NamedTuple" => {
+                    for entry in arguments(&name)? {
+                        pending.push(entry.split_once(':')?.1.trim().into());
+                    }
+                }
+                _ => {
+                    let kind = self
+                        .definitions(path)
+                        .find(|d| d.is_type())
+                        .map(|d| d.kind)
+                        .or_else(|| builtin(path).map(|p| p.0));
+                    match kind {
+                        Some(10) => continue,
+                        Some(5) => return Some(true),
+                        Some(23) => {
+                            let Value::Array(fields) = self.members(path, "instance_vars", &[])?
+                            else {
+                                return None;
+                            };
+                            for field in fields {
+                                if let Some(Value::Type(name)) = self.reflect(&field, "type", &[]) {
+                                    pending.push(name);
+                                } else {
+                                    unknown = true;
+                                }
+                            }
+                        }
+                        _ => unknown = true,
+                    }
+                }
+            }
+        }
+        (!unknown).then_some(false)
     }
 
     fn reflect_type(
@@ -557,24 +682,72 @@ impl Context<'_> {
             ("class", []) if !class => Type(format!("{ty}.class")),
             ("class" | "resolve" | "resolve?", []) => Type(ty.into()),
             ("instance", []) => Type(instance.into()),
+            ("name", [Bool(false)]) if matches!(path, "Tuple" | "NamedTuple" | "Proc") => {
+                Id(ty.into())
+            }
             ("name", [Bool(false)]) => Id(if class {
                 format!("{path}.class")
             } else {
                 path.into()
             }),
             ("name", [] | [Bool(true)]) => Id(ty.into()),
+            ("size", []) if matches!(path, "Tuple" | "NamedTuple") => {
+                Int(arguments(instance)?.len() as i64)
+            }
+            ("keys", []) if path == "NamedTuple" => Array(
+                arguments(instance)?
+                    .into_iter()
+                    .map(|part| Some(Id(part.split_once(':')?.0.trim().trim_matches('"').into())))
+                    .collect::<Option<_>>()?,
+            ),
+            ("[]", [arg]) if path == "Tuple" => {
+                let Int(i) = *arg else { return Some(Nil) };
+                let types = arguments(instance)?;
+                let pos = if i < 0 { types.len() as i64 + i } else { i };
+                types.get(pos as usize).map_or(Nil, |v| Type((*v).into()))
+            }
+            ("[]", [arg]) if path == "NamedTuple" => {
+                let (Symbol(want) | Id(want)) = arg else {
+                    return Some(Nil);
+                };
+                arguments(instance)?
+                    .into_iter()
+                    .find_map(|entry| {
+                        let (k, v) = entry.split_once(':')?;
+                        (k.trim().trim_matches('"') == want).then(|| Type(v.trim().into()))
+                    })
+                    .unwrap_or(Nil)
+            }
+            ("type_vars", []) if class => Array(vec![]),
             ("type_vars", []) => {
                 if let Some(args) = arguments(instance) {
+                    if path == "NamedTuple" {
+                        return Some(Array(vec![Type(instance.into())]));
+                    }
+                    if path == "Proc" {
+                        let (output, inputs) = args.split_last()?;
+                        return Some(Array(vec![
+                            Type(format!("Tuple({})", inputs.join(", "))),
+                            Type((*output).into()),
+                        ]));
+                    }
                     Array(
                         args.into_iter()
                             .map(|s| s.parse().map(Int).unwrap_or_else(|_| Type(s.into())))
                             .collect(),
                     )
                 } else {
-                    let signature = decl()?.signature.split('<').next()?.trim();
+                    let params = decl()
+                        .and_then(|d| arguments(d.signature.split('<').next()?.trim()))
+                        .unwrap_or_else(|| match path {
+                            "Array" | "Pointer" | "Slice" | "Tuple" | "NamedTuple" => vec!["T"],
+                            "StaticArray" => vec!["T", "N"],
+                            "Hash" => vec!["K", "V"],
+                            "Proc" => vec!["T", "R"],
+                            _ => vec![],
+                        });
                     Array(
-                        arguments(signature)
-                            .unwrap_or_default()
+                        params
                             .into_iter()
                             .map(|s| Id(s.trim_start_matches('*').into()))
                             .collect(),
@@ -589,20 +762,54 @@ impl Context<'_> {
                     .map(|a| Type(a.into()))
                     .collect(),
             ),
-            ("struct?", []) => Bool(!class && kind()? == 23),
+            ("struct?", []) => {
+                Bool(!class && path != "Class" && !primitive(path) && matches!(kind()?, 23 | 10))
+            }
             ("class?", []) => Bool(!class && kind()? == 5),
             ("module?", []) => Bool(
                 !class && kind()? == 2 && !decl().is_some_and(|d| d.signature.starts_with("lib ")),
             ),
             ("abstract?", []) => Bool(
-                decl()?
-                    .signature
-                    .split_whitespace()
-                    .any(|word| word == "abstract"),
+                matches!(
+                    path,
+                    "Object" | "Value" | "Struct" | "Enum" | "Number" | "Int" | "Float" | "Class"
+                ) || decl().is_some_and(Declaration::is_abstract),
             ),
-            ("private?", []) => Bool(decl()?.private),
-            ("public?", []) => Bool(!decl()?.private),
-            ("visibility", []) => visibility(decl()?),
+            ("private?", []) => Bool(decl().is_some_and(|d| d.private)),
+            ("public?", []) => Bool(!decl().is_some_and(|d| d.private)),
+            ("visibility", []) => Symbol(
+                if decl().is_some_and(|d| d.private) {
+                    "private"
+                } else {
+                    "public"
+                }
+                .into(),
+            ),
+            ("includers", []) => self.includers(ty),
+            ("overrides?", [Type(other), method]) => {
+                let inherited = self.hierarchy(base(other))?;
+                let mut overrides = false;
+                for owner in self.hierarchy(path)? {
+                    if !inherited.contains(&owner) {
+                        let side = if class {
+                            format!("{owner}.class")
+                        } else {
+                            owner
+                        };
+                        let Array(methods) = self.members(&side, "methods", &[])? else {
+                            return None;
+                        };
+                        if methods.iter().any(|m| {
+                            self.reflect(m, "name", &[]).as_ref().and_then(key) == key(method)
+                        }) {
+                            overrides = true;
+                            break;
+                        }
+                    }
+                }
+                Bool(overrides)
+            }
+            ("has_inner_pointers?", []) => Bool(self.inner_pointers(ty)?),
             ("constants", []) => return self.constants(path),
             ("has_constant?" | "constant", [key_arg]) => {
                 let full = qualify(path, key(key_arg)?);
@@ -631,9 +838,6 @@ impl Context<'_> {
                             && self.visible(uri, d)
                             && seen.insert(&d.name)
                         {
-                            if vars.len() >= MAX_ITEMS {
-                                return None;
-                            }
                             vars.push(Field(f, i));
                         }
                     }
@@ -705,9 +909,6 @@ impl Context<'_> {
                 _ => None,
             }
             .unwrap_or_default();
-            if text.len() > super::MAX_SOURCE {
-                return None;
-            }
             return Some(if name == "doc" {
                 Str(text.into())
             } else {
@@ -721,6 +922,59 @@ impl Context<'_> {
             _ => return None,
         };
         let d = self.declaration(f, i)?;
+        if args.is_empty()
+            && matches!(
+                name,
+                "body"
+                    | "filename"
+                    | "line_number"
+                    | "column_number"
+                    | "end_line_number"
+                    | "end_column_number"
+            )
+        {
+            let uri = self.files.get(f)?.0;
+            if name == "filename" {
+                return super::eval::location(uri, "__FILE__");
+            }
+            if d.generated {
+                return None;
+            }
+            return self.inputs?.inspect(uri, |doc| {
+                let at = doc.offset(&d.selection.json()["start"])?;
+                let id = doc
+                    .tree
+                    .root_node()
+                    .named_descendant_for_byte_range(at, at)?;
+                let mut node = match recv {
+                    Field(..) => id,
+                    _ => crate::analysis::ancestors(id)
+                        .find(|n| matches!(n.kind(), "method_def" | "abstract_method_def"))?,
+                };
+                if let Arg(_, _, p) = *recv {
+                    node = node
+                        .child_by_field_name("params")?
+                        .named_children(&mut node.walk())
+                        .filter(|n| !n.is_extra())
+                        .nth(p)?;
+                }
+                let start = super::value::position(doc, node.start_byte(), node.start_position());
+                let end = super::value::position(doc, node.end_byte(), node.end_position());
+                Some(match name {
+                    "body" if matches!(recv, Method(..)) => {
+                        let Some(body) = node.child_by_field_name("body") else {
+                            return Some(Nop);
+                        };
+                        Value::syntax(doc, body)?
+                    }
+                    "line_number" => Int(start.0 as i64 + 1),
+                    "column_number" => Int(start.1 as i64 + 1),
+                    "end_line_number" => Int(end.0 as i64 + 1),
+                    "end_column_number" => Int(end.1 as i64),
+                    _ => return None,
+                })
+            });
+        }
         if matches!(name, "annotation" | "annotations") && !matches!(recv, Arg(..)) {
             return self.annotations(
                 d.annotations
@@ -750,7 +1004,7 @@ impl Context<'_> {
                 "name" => Id(param.name.clone()),
                 "restriction" => type_expr(param.ty.as_deref()),
                 "internal_name" | "default_value" => {
-                    let doc = syntax(&format!("def call({})\nend", param.label))?;
+                    let doc = syntax(&format!("def call({})\nend", param.label));
                     let arg = doc
                         .tree
                         .root_node()
@@ -822,13 +1076,25 @@ impl Context<'_> {
             "splat_index" => position(ParameterKind::Splat).map_or(Nil, |p| Int(p as i64)),
             "double_splat" => position(ParameterKind::Keywords).map_or(Nop, |p| Arg(f, i, p)),
             "block_arg" => position(ParameterKind::Block).map_or(Nop, |p| Arg(f, i, p)),
-            "return_type" => {
-                let doc = syntax(&format!("{}\nend", d.signature))?;
+            "free_vars" | "return_type" => {
+                let doc = syntax(&format!("{}\nend", d.signature));
                 let mut node = doc.tree.root_node().named_child(0)?;
                 if node.kind() == "visibility_modifier" {
                     node = node.named_child(1)?;
                 }
-                type_expr(declared_type(&doc, node))
+                if name == "free_vars" {
+                    let Some(vars) = node.child_by_field_name("forall") else {
+                        return Some(Array(vec![]));
+                    };
+                    Array(
+                        vars.named_children(&mut vars.walk())
+                            .filter(|n| n.kind() == "constant")
+                            .map(|n| Id(doc.source(n).into()))
+                            .collect(),
+                    )
+                } else {
+                    type_expr(declared_type(&doc, node))
+                }
             }
             _ => return None,
         })
@@ -847,7 +1113,7 @@ impl Context<'_> {
         };
         let mut values = Vec::new();
         for (owner, source) in definitions {
-            let doc = syntax(source)?;
+            let doc = syntax(source);
             let root = doc.tree.root_node();
             for node in root
                 .named_children(&mut root.walk())
@@ -859,9 +1125,6 @@ impl Context<'_> {
                     && self.lookup(owner, path).as_deref() != Some(wanted.trim_start_matches("::"))
                 {
                     continue;
-                }
-                if values.len() >= MAX_ITEMS {
-                    return None;
                 }
                 values.push(Value::Ast("Annotation".into(), doc.source(node).into()));
             }
@@ -876,7 +1139,7 @@ impl Context<'_> {
 
 fn annotation(text: &str, name: &str, args: &[Value]) -> Option<Value> {
     use Value::*;
-    let doc = syntax(text)?;
+    let doc = syntax(text);
     let node = doc.tree.root_node().named_child(0)?;
     if name == "name" {
         return Some(Ast("Path".into(), doc.source(node.named_child(0)?).into()));
@@ -928,7 +1191,7 @@ mod tests {
     use Value::*;
 
     fn index(text: &str) -> Index {
-        Index::collect(&syntax(text).unwrap())
+        Index::collect(&syntax(text))
     }
 
     fn context<'a>(files: &'a [(&'a str, &'a Index)]) -> Context<'a> {
@@ -959,7 +1222,7 @@ mod tests {
 
     #[test]
     fn owner_lookup_preserves_order_and_visibility_after_generated_members() {
-        let doc = syntax("module App\n  generate\nend").unwrap();
+        let doc = syntax("module App\n  generate\nend");
         let mut app = Index::collect(&doc);
         let other = index("class Other; end");
         let nested = index("class App::Child::Nested; end");
@@ -1236,7 +1499,7 @@ end"#,
         );
         let files = [("app.cr", &idx)];
         let ctx = context(&files);
-        let doc = syntax("build").unwrap();
+        let doc = syntax("build");
         let call = doc.tree.root_node().named_child(0).unwrap();
         let macro_def = r#"macro build
           {% for m in @type.methods %}
@@ -1289,7 +1552,7 @@ end"#,
         assert_eq!(ctx.resolve("String"), Some(Type("App::String".into())));
         assert_eq!(ctx.resolve("::String"), Some(Type("String".into())));
         let ty = ctx.resolve("Int32").unwrap();
-        assert_eq!(ctx.reflect(&ty, "struct?", &[]), Some(Bool(true)));
+        assert_eq!(ctx.reflect(&ty, "struct?", &[]), Some(Bool(false)));
         assert_eq!(
             ctx.reflect(&ty, "<", &[Type("Number".into())]),
             Some(Bool(true))
@@ -1370,7 +1633,7 @@ end"#;
     }
 
     #[test]
-    fn subclass_traversal_stops_on_cycles_and_overflow() {
+    fn subclass_traversal_stops_on_cycles_but_preserves_large_families() {
         let cycle = index("class A < B; end\nclass B < A; end");
         let files = [("app.cr", &cycle)];
         let ctx = context(&files);
@@ -1379,14 +1642,14 @@ end"#;
             ["B"]
         );
         let mut src = String::from("class Base; end\n");
-        for n in 0..=MAX_ITEMS {
+        for n in 0..1025 {
             src.push_str(&format!("class C{n} < Base; end\n"));
         }
         let many = index(&src);
         let files = [("app.cr", &many)];
         assert_eq!(
-            context(&files).reflect(&Type("Base".into()), "all_subclasses", &[]),
-            None
+            names(&context(&files), &Type("Base".into()), "all_subclasses").len(),
+            1025
         );
     }
 

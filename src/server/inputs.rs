@@ -174,7 +174,7 @@ impl Server {
         if let Some(run) = cache.runs.values_mut().find(|run| run.ticket == ticket) {
             let output = params["text"]
                 .as_str()
-                .filter(|s| params["state"] == "file" && s.len() <= crate::macros::MAX_SOURCE);
+                .filter(|s| params["state"] == "file" && s.len() <= crate::macros::GENERATOR_BYTES);
             if output == run.output.as_deref() {
                 return Some(Value::Bool(false));
             }
@@ -213,6 +213,30 @@ impl Server {
 }
 
 impl<'a> Inputs<'a> {
+    // Only on a reflected body/location read does an edit to a method with
+    // an unchanged signature invalidate the live macro graph.
+    pub(crate) fn inspect(
+        self,
+        uri: &str,
+        query: impl FnOnce(&crate::document::Document) -> Option<MacroValue>,
+    ) -> Option<MacroValue> {
+        self.server
+            .inputs
+            .lock()
+            .unwrap()
+            .indexed
+            .insert(uri.to_owned());
+        if let Some(open) = self.server.open.get(uri) {
+            return query(&open.doc);
+        }
+        let source = self.server.sources.get(uri)?;
+        query(&crate::document::Document::new(
+            &mut crate::parser(),
+            source.text.clone(),
+            0,
+        ))
+    }
+
     pub(crate) fn at(self, origin: &'a str) -> Self {
         Self { origin, ..self }
     }
@@ -254,7 +278,7 @@ impl<'a> Inputs<'a> {
                 .is_some_and(|f| !self.server.matches_disk(&uri, &f.doc))
             || argv.len() > 128
             || argv.iter().any(|s| s.contains('\0'))
-            || argv.iter().map(String::len).sum::<usize>() > crate::macros::MAX_SOURCE
+            || argv.iter().map(String::len).sum::<usize>() > crate::macros::GENERATOR_BYTES
         {
             return None;
         }

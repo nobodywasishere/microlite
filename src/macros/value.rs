@@ -8,6 +8,32 @@ use tree_sitter::Node;
 use super::{DEPTH as MAX_DEPTH, WORK_BYTES as MAX_BYTES};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Capture {
+    comment: String,
+    pub(super) start: (usize, usize),
+    pub(super) end: (usize, usize),
+}
+
+impl Capture {
+    pub(super) fn as_str(&self) -> &str {
+        &self.comment
+    }
+    fn len(&self) -> usize {
+        self.comment.len()
+    }
+}
+
+// Crystal reports one-based character coordinates and an inclusive end.
+// Site fragments begin mid-line, so shift only the first line's column.
+pub(super) fn position(doc: &Document, at: usize, point: tree_sitter::Point) -> (usize, usize) {
+    (point.row, doc.text[at - point.column..at].chars().count())
+}
+
+pub(super) fn observes_location(text: &str) -> bool {
+    text.contains("line_number") || text.contains("column_number") || text.contains("filename")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Value {
     Nil,
     Nop,
@@ -31,7 +57,7 @@ pub(crate) enum Value {
     Typed(Box<Value>, Vec<Value>),
     // Keep a comment with its captured syntax, even when identical arguments
     // are passed through a splat, a loop or an intermediate binding.
-    Documented(Box<Value>, String),
+    Documented(Box<Value>, Box<Capture>),
     Type(String),
     Method(usize, usize),
     Arg(usize, usize, usize),
@@ -80,64 +106,32 @@ impl Value {
             "chained_string" | "array" | "tuple" | "named_tuple" | "hash" => {
                 Self::literal(doc, node, read)?
             }
-            "expressions" if node.named_child_count() == 1 => read(node.named_child(0)?)?,
-            "parenthesized_statements" if node.named_child_count() == 1 => {
-                read(node.named_child(0)?)?
+            "expressions" | "then" => {
+                let mut parts = children;
+                let Some(first) = parts.next() else {
+                    return Some(Nop);
+                };
+                if parts.next().is_none() {
+                    read(first)?
+                } else if node
+                    .parent()
+                    .is_some_and(|n| n.kind().starts_with("macro_"))
+                {
+                    ast("MacroBody")
+                } else if node.parent().is_some_and(|n| n.kind() == "lib_def") {
+                    ast("LibBody")
+                } else {
+                    ast("Expressions")
+                }
             }
-            kind => ast(match kind {
-                "identifier" if is_local(doc, node) => "Var",
-                "identifier" | "call" | "index_call" => "Call",
-                "self" => "Var",
-                "instance_var" => "InstanceVar",
-                "class_var" => "ClassVar",
-                "constant" => "Path",
-                "type_declaration" => "TypeDeclaration",
-                "assign" => "Assign",
-                "generic_instance_type"
-                | "tuple_type"
-                | "named_tuple_type"
-                | "pointer_type"
-                | "static_array_type" => "Generic",
-                "class_type" => "Metaclass",
-                "proc_type" => "ProcNotation",
-                "typeof" => "TypeOf",
-                "underscore" => "Underscore",
-                "union_type" | "nilable_type" | "nilable_constant" => "Union",
-                "range" => "RangeLiteral",
-                "named_expr" => "NamedArgument",
-                "splat" | "splat_type" => "Splat",
-                "double_splat" | "double_splat_type" => "DoubleSplat",
-                "macro_expression" => "MacroExpression",
-                "method_def" => "Def",
-                "macro_def" => "Macro",
-                "param" | "block_param" | "splat_param" | "double_splat_param" => "Arg",
-                "class_def" | "struct_def" => "ClassDef",
-                "module_def" => "ModuleDef",
-                "enum_def" => "EnumDef",
-                "block" => "Block",
-                "expressions" => "Expressions",
-                "if" | "conditional" => "If",
-                "unless" => "Unless",
-                "case" => "Case",
-                "while" => "While",
-                "until" => "Until",
-                "and" => "And",
-                "or" => "Or",
-                "not" => "Not",
-                "pointerof" => "PointerOf",
-                "sizeof" => "SizeOf",
-                "instance_sizeof" => "InstanceSizeOf",
-                "alignof" => "AlignOf",
-                "instance_alignof" => "InstanceAlignOf",
-                "offsetof" => "OffsetOf",
-                "out" => "Out",
-                "macro_verbatim" => "MacroVerbatim",
-                "return" => "Return",
-                "break" => "Break",
-                "next" => "Next",
-                "yield" => "Yield",
-                _ => return None,
-            }),
+            "begin"
+                if node.child_by_field_name("rescue").is_none()
+                    && node.child_by_field_name("ensure").is_none()
+                    && node.child_by_field_name("else").is_none() =>
+            {
+                node.child_by_field_name("body").map_or(Some(Nop), read)?
+            }
+            _ => ast(ast::kind(doc, node)?),
         })
     }
 
@@ -222,16 +216,35 @@ impl Value {
         }
     }
 
-    pub(super) fn argument(doc: &Document, node: Node) -> Option<Self> {
+    pub(super) fn argument(
+        doc: &Document,
+        node: Node,
+        origin: Option<(usize, usize)>,
+    ) -> Option<Self> {
         let value = Self::syntax(doc, node)?;
         let arg = node
             .parent()
             .filter(|n| n.kind() == "named_expr")
             .unwrap_or(node);
-        Some(match crate::index::documentation(doc, arg) {
-            Some(comment) => Documented(Box::new(value), comment),
-            None => value,
-        })
+        let comment = crate::index::documentation(doc, arg);
+        if comment.is_none() && (origin.is_none() || node.kind() == "symbol") {
+            return Some(value);
+        }
+        let (row, col) = origin.unwrap_or_default();
+        let shift = |(line, column), offset| {
+            (
+                row + line + 1,
+                column + if line == 0 { col } else { 0 } + offset,
+            )
+        };
+        Some(Documented(
+            Box::new(value),
+            Box::new(Capture {
+                comment: comment.unwrap_or_default(),
+                start: shift(position(doc, node.start_byte(), node.start_position()), 1),
+                end: shift(position(doc, node.end_byte(), node.end_position()), 0),
+            }),
+        ))
     }
 
     pub(super) fn without_doc(self) -> Self {
@@ -257,6 +270,7 @@ impl Value {
             Str(_) => "StringLiteral",
             Symbol(_) => "SymbolLiteral",
             Id(_) => "MacroId",
+            Ast(class, _) if matches!(class.as_str(), "MacroBody" | "LibBody") => "Expressions",
             Ast(class, _) => class,
             GeneratedCall(..) => "Call",
             GeneratedNamed(_) => "NamedArgument",
@@ -302,6 +316,7 @@ impl Value {
 
     pub(super) fn id(&self) -> Option<String> {
         match self {
+            Documented(value, _) => value.id(),
             Str(s) | Id(s) | Symbol(s) => Some(s.clone()),
             Ast(c, s) if c == "CharLiteral" => Some(character(s)?.to_string()),
             Ast(_, s) | GeneratedCall(s, ..)
@@ -421,6 +436,9 @@ impl Value {
     }
 
     pub(crate) fn intrinsic(&self, name: &str, args: &[Self]) -> Option<Self> {
+        if let Documented(value, _) = self {
+            return value.intrinsic(name, args);
+        }
         if let Interval(a, b) = self {
             return interval(*a, *b, name, args);
         }
@@ -468,8 +486,8 @@ impl Value {
                 GeneratedCall(_, _, column) if name == "column_number" && args.is_empty() => {
                     Int(*column as i64)
                 }
-                Ast(_, raw) | GeneratedCall(raw, ..) | GeneratedNamed(raw) if args.is_empty() => {
-                    self.property(self.class_name(), raw, name)?
+                Ast(_, raw) | GeneratedCall(raw, ..) | GeneratedNamed(raw) => {
+                    self.property(self.class_name(), raw, name, args)?
                 }
                 _ => return None,
             },
@@ -1214,234 +1232,7 @@ fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Opti
     })
 }
 
-impl Value {
-    // Keep syntax arguments as source while binding. Only inspect their
-    // children when a macro explicitly reads one of the AST properties.
-    fn property(&self, class: &str, raw: &str, name: &str) -> Option<Self> {
-        match (class, name) {
-            ("InstanceVar" | "ClassVar" | "Global", "name") => return Some(Id(raw.into())),
-            ("Path", "names") => {
-                return Some(Array(
-                    raw.trim_start_matches("::")
-                        .split("::")
-                        .map(|s| Id(s.into()))
-                        .collect(),
-                ));
-            }
-            ("Path" | "Call", "global?") => return Some(Bool(raw.starts_with("::"))),
-            ("Path" | "Generic", "types") => return Some(Array(vec![self.clone()])),
-            ("CharLiteral", "ord") => return Some(Int(character(raw)? as i64)),
-            ("RangeLiteral", "excludes_end?") => return Some(Bool(range_parts(raw)?.2)),
-            ("RangeLiteral", "to_a") => return range_items(raw),
-            _ => (),
-        }
-
-        // Some nodes are valid only inside another construct.
-        let text = match class {
-            "NamedArgument" | "TypeDeclaration" => format!("f({raw})"),
-            "Arg" => format!("def f({raw}); end"),
-            "Block" => format!("f {raw}"),
-            "Generic" | "Union" => format!("v : {raw}"),
-            _ => raw.to_owned(),
-        };
-        let doc = Document::new(&mut crate::parser(), text, 0);
-        let root = doc.tree.root_node();
-        if root.has_error() || !doc.recovered_dots.is_empty() {
-            return None;
-        }
-        let first = root.named_child(0)?;
-        let node = match class {
-            "NamedArgument" | "TypeDeclaration" => {
-                first.child_by_field_name("arguments")?.named_child(0)?
-            }
-            "Arg" => first.child_by_field_name("params")?.named_child(0)?,
-            "Block" => first.child_by_field_name("block")?,
-            "Generic" | "Union" => first.child_by_field_name("type")?,
-            "Expressions" => root,
-            _ => first,
-        };
-        let read = |n: Node| Value::syntax(&doc, n);
-        // A field may start with an anonymous separator (e.g. Arg#restriction).
-        let field = |key: &str| {
-            node.children_by_field_name(key, &mut node.walk())
-                .find(|n| n.is_named())
-        };
-        let optional = |n: Option<Node>| n.map_or(Some(Nop), read);
-        let id = |n| Some(Id(key_name(&doc, n)?));
-        fn children(n: Node) -> Option<Vec<Node>> {
-            let items: Vec<_> = n
-                .named_children(&mut n.walk())
-                .filter(|c| !c.is_extra())
-                .collect();
-            Some(items)
-        }
-        fn list(n: Option<Node>) -> Option<Vec<Node>> {
-            n.map_or(Some(Vec::new()), children)
-        }
-        let values =
-            |items: Vec<Node>| Some(Array(items.into_iter().map(read).collect::<Option<_>>()?));
-
-        match (class, name) {
-            ("Call", "name") => match node.kind() {
-                "index_call" => Some(Id(if raw.ends_with('?') { "[]?" } else { "[]" }.into())),
-                "identifier" => id(node),
-                _ => id(field("method")?),
-            },
-            ("Call", "receiver" | "block") => optional(field(name)),
-            ("Call", "args" | "named_args" | "block_arg") => {
-                let mut args = list(field("arguments"))?;
-                if name == "block_arg" {
-                    return optional(
-                        args.iter()
-                            .find(|n| n.kind() == "block_argument")
-                            .and_then(|n| n.named_child(0)),
-                    );
-                }
-                args.retain(|n| {
-                    n.kind() != "block_argument"
-                        && (n.kind() == "named_expr") == (name == "named_args")
-                });
-                if name == "named_args" && args.is_empty() {
-                    Some(Nop)
-                } else if matches!(self, GeneratedCall(..)) {
-                    Some(Array(
-                        args.into_iter()
-                            .map(|arg| {
-                                let text = doc.source(arg).to_owned();
-                                if name == "args" {
-                                    Id(text)
-                                } else {
-                                    GeneratedNamed(text)
-                                }
-                            })
-                            .collect(),
-                    ))
-                } else {
-                    values(args)
-                }
-            }
-            ("NamedArgument", "name") => id(field("name")?),
-            ("NamedArgument", "value") if matches!(self, GeneratedNamed(_)) => {
-                id(node.named_child(1)?)
-            }
-            ("NamedArgument", "value") => read(node.named_child(1)?),
-            ("TypeDeclaration", "var") => {
-                let var = field("var")?;
-                if var.kind() == "identifier" {
-                    id(var)
-                } else {
-                    read(var)
-                }
-            }
-            ("TypeDeclaration", "type" | "value")
-            | ("RangeLiteral", "begin" | "end")
-            | ("Block" | "Def" | "Macro", "body") => optional(field(name)),
-            ("Assign", "value") => read(field("rhs")?),
-            ("Assign", "target") => {
-                let target = field("lhs")?;
-                if target.kind() == "identifier" {
-                    Some(Ast("Var".into(), doc.source(target).into()))
-                } else {
-                    read(target)
-                }
-            }
-            ("Block", "args") => Some(Array(
-                list(field("params"))?
-                    .into_iter()
-                    .map(|n| id(n.child_by_field_name("name")?))
-                    .collect::<Option<_>>()?,
-            )),
-            ("Block" | "Def" | "Macro", "splat_index") => Some(
-                list(field("params"))?
-                    .iter()
-                    .position(|n| n.kind() == "splat_param")
-                    .map_or(Nil, |i| Int(i as i64)),
-            ),
-            ("Expressions", "expressions") => values(children(node)?),
-            ("Def" | "Macro", "args") => values(
-                list(field("params"))?
-                    .into_iter()
-                    .filter(|n| matches!(n.kind(), "param" | "splat_param"))
-                    .collect(),
-            ),
-            ("Def" | "Macro", "name") | ("Arg", "internal_name") => id(field("name")?),
-            ("Arg", "name") => id(field("extern_name").or_else(|| field("name"))?),
-            ("Arg", "default_value") => optional(field("default")),
-            ("Arg", "restriction") => optional(field("type")),
-            ("Generic", "name") => match node.kind() {
-                "pointer_type" => Some(Ast("Path".into(), "::Pointer".into())),
-                "static_array_type" => Some(Ast("Path".into(), "::StaticArray".into())),
-                "tuple_type" => Some(Ast("Path".into(), "::Tuple".into())),
-                "named_tuple_type" => Some(Ast("Path".into(), "::NamedTuple".into())),
-                _ => read(node.named_child(0)?),
-            },
-            ("Generic", "type_vars" | "named_args") => {
-                let args = children(field("params").unwrap_or(node))?;
-                if name == "type_vars" {
-                    values(
-                        args.into_iter()
-                            .filter(|a| a.kind() != "named_type")
-                            .collect(),
-                    )
-                } else {
-                    let mut named = Vec::new();
-                    for arg in args.iter().filter(|a| a.kind() == "named_type") {
-                        named.push((id(arg.named_child(0)?)?, read(arg.named_child(1)?)?));
-                    }
-                    Some(if named.is_empty() {
-                        Nil
-                    } else {
-                        Pairs(named, true)
-                    })
-                }
-            }
-            ("Union", "types") => {
-                let mut types = children(node)?
-                    .into_iter()
-                    .map(read)
-                    .collect::<Option<Vec<_>>>()?;
-                if node.kind() == "nilable_type" {
-                    types.push(Ast("Path".into(), "::Nil".into()));
-                }
-                Some(Array(types))
-            }
-            ("And" | "Or", "left") => read(node.named_child(0)?),
-            ("And" | "Or", "right") => read(node.named_child(2)?),
-            (_, "exp") if self.is_a("UnaryExpression") => read(
-                children(node)?
-                    .into_iter()
-                    .find(|n| n.kind() != "operator")?,
-            ),
-            ("If" | "Unless", "cond" | "then" | "else") => {
-                let Some(branch) = field(name) else {
-                    return Some(Nop);
-                };
-                match branch.kind() {
-                    "else" => optional(branch.child_by_field_name("body")),
-                    "then" if branch.named_child_count() == 1 => read(branch.named_child(0)?),
-                    _ => read(branch),
-                }
-            }
-            ("RegexLiteral", "source") if node.named_child(0)?.kind() == "literal_content" => {
-                Some(Str(doc.source(node.named_child(0)?).into()))
-            }
-            ("RegexLiteral", "options") => {
-                let opts = children(node)?
-                    .into_iter()
-                    .find(|n| n.kind() == "regex_modifier")
-                    .map_or("", |n| doc.source(n));
-                Some(Array(
-                    ['i', 'm', 'x']
-                        .into_iter()
-                        .filter(|c| opts.contains(*c))
-                        .map(|c| Symbol(c.into()))
-                        .collect(),
-                ))
-            }
-            _ => None,
-        }
-    }
-}
+mod ast;
 
 #[cfg(test)]
 mod tests {

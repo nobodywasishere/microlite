@@ -26,8 +26,7 @@ use std::collections::BTreeMap;
 // the number of source declarations, elements, or files in the program.
 // A suspended/failed invocation never contributes a prefix of its output.
 pub(crate) const WORK_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const MAX_SOURCE: usize = 64 * 1024;
-pub(crate) const MAX_ITEMS: usize = 512;
+pub(crate) const GENERATOR_BYTES: usize = 64 * 1024;
 const DEPTH: usize = 32;
 
 // Crystal parses SemanticVersion components as signed 32-bit integers.
@@ -166,8 +165,17 @@ fn macro_node(def: &Document) -> Option<Node<'_>> {
     root.named_child(0).filter(|n| n.kind() == "macro_def")
 }
 
-fn expand_parsed(ctx: &Context<'_>, def: &Document, doc: &Document, call: Node) -> Option<String> {
-    Some(render(ctx, def, doc, call)?.0)
+fn expand_parsed(
+    ctx: &Context<'_>,
+    def: &Document,
+    doc: &Document,
+    call: Node,
+    origin: (usize, usize),
+) -> Option<String> {
+    let mut eval = Eval::new(ctx, doc, call);
+    eval.origin = origin;
+    eval.render(def)?;
+    Some(eval.output)
 }
 
 fn render(
@@ -229,6 +237,7 @@ struct Eval<'a> {
     ctx: &'a Context<'a>,
     call: Node<'a>,
     caller: &'a Document,
+    origin: (usize, usize),
     vars: BTreeMap<String, Value>,
     temps: BTreeMap<String, usize>,
     output: String,
@@ -250,6 +259,7 @@ impl<'a> Eval<'a> {
             ctx,
             caller,
             call,
+            origin: (0, 0),
             vars: BTreeMap::new(),
             temps: BTreeMap::new(),
             output: String::new(),
@@ -286,6 +296,7 @@ impl<'a> Eval<'a> {
     // Macro args are syntax, not inferred runtime values. Use the external
     // label to bind a named argument and the internal name inside the macro.
     fn bind(&mut self, def: &Document, node: Node) -> Option<()> {
+        let origin = value::observes_location(&def.text).then_some(self.origin);
         let mut positional = Vec::new();
         let mut named = Vec::new();
         if let Some(args) = self.call.child_by_field_name("arguments") {
@@ -299,10 +310,13 @@ impl<'a> Eval<'a> {
                         if named.iter().any(|(k, _)| *k == key) {
                             return None;
                         }
-                        named.push((key, Value::argument(self.caller, arg.named_child(1)?)?));
+                        named.push((
+                            key,
+                            Value::argument(self.caller, arg.named_child(1)?, origin)?,
+                        ));
                     }
                     "splat" | "double_splat" | "block_argument" => return None,
-                    _ => positional.push(Value::argument(self.caller, arg)?),
+                    _ => positional.push(Value::argument(self.caller, arg, origin)?),
                 }
             }
         }

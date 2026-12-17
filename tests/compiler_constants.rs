@@ -144,3 +144,100 @@ fn imports_use_the_same_target_as_macro_definitions() {
 {% end %}"#;
     assert_eq!(generated(&mut s, body), ["generated_one"]);
 }
+
+#[test]
+fn reflection_reads_bodies_and_source_positions_only_on_demand() {
+    let mut server = setup(json!({"path":"main.cr"}));
+    let source = r#"class Example
+  def compute(value : T) forall T
+    42
+  end
+  {% begin %}
+    {% method = @type.methods.first %}
+    {% if method.body == 42 && method.free_vars.first == "T" %}
+      def self.generated_body; end
+    {% end %}
+    {% if method.line_number == 2 && method.column_number == 3 && method.end_line_number == 4 && method.end_column_number == 5 && method.args.first.column_number == 15 %}
+      def self.generated_location; end
+    {% end %}
+  {% end %}
+end"#;
+    assert_eq!(
+        generated(&mut server, source),
+        ["generated_body", "generated_location"]
+    );
+}
+
+#[test]
+fn reflected_tuples_modules_overrides_and_layouts() {
+    let mut server = setup(json!({"path":"main.cr"}));
+    let source = r#"module Feature; end
+class Base
+  def run; end
+  def inherited; end
+end
+class Task < Base
+  include Feature
+  def run; end
+end
+class Tools
+  extend Feature
+end
+struct Pair
+  @left : Int32
+  @right : String
+end
+class Example
+  {% if Feature.includers.includes?(Task) && Feature.includers.includes?(Tools.class) %}
+    def self.generated_includers; end
+  {% end %}
+  {% if Task.overrides?(Base, :run) && !Task.overrides?(Base, :inherited) %}
+    def self.generated_override; end
+  {% end %}
+  {% if Pair.has_inner_pointers? && !Int32.has_inner_pointers? && !Tuple(Int32, Bool).has_inner_pointers? %}
+    def self.generated_layout; end
+  {% end %}
+  {% begin %}
+    {% t = Tuple(Int32, String) %}
+    {% if t.size == 2 && t[-1] == String && t[2].nil? %}
+      def self.generated_tuple; end
+    {% end %}
+  {% end %}
+  {% begin %}
+    {% t = NamedTuple(first: Int32, second: String) %}
+    {% if t.keys.first == "first" && t[:first] == Int32 && t[:missing].nil? && t["first"].nil? %}
+      def self.generated_named; end
+    {% end %}
+  {% end %}
+end"#;
+    assert_eq!(
+        generated(&mut server, source),
+        [
+            "generated_includers",
+            "generated_layout",
+            "generated_named",
+            "generated_override",
+            "generated_tuple"
+        ]
+    );
+}
+
+#[test]
+fn proc_and_metaclass_syntax_resolve_like_nominal_types() {
+    let mut server = setup(json!({"path":"main.cr"}));
+    let source = r#"class Example
+  {% if parse_type("Int32 -> String").resolve == Proc(Int32, String) && parse_type("->").resolve == Proc(Nil) %}
+    def self.generated_proc; end
+  {% end %}
+  {% if parse_type("String.class").resolve.instance == String && parse_type("Missing.class").resolve?.nil? %}
+    def self.generated_class; end
+  {% end %}
+  {% if parse_type("{String, Int32}").resolve[0] == String && parse_type("{first: String}").resolve[:first] == String %}
+    def self.generated_tuple; end
+  {% end %}
+end"#;
+    assert_eq!(
+        generated(&mut server, source),
+        ["generated_class", "generated_proc", "generated_tuple"]
+    );
+}

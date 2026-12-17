@@ -13,6 +13,7 @@ pub(crate) struct Site {
     hook: Option<String>,
     start: usize,
     anchor: Span,
+    origin: (usize, usize),
     code: Box<str>,
 }
 
@@ -113,6 +114,7 @@ impl Site {
             hook,
             start: node.start_byte(),
             anchor: doc.span(anchor),
+            origin: super::value::position(doc, node.start_byte(), node.start_position()),
             code: code.into(),
         })
     }
@@ -228,7 +230,7 @@ impl Site {
                     *incomplete = true;
                     return None;
                 };
-                if let Some(text) = super::expand_parsed(&local, parsed, &doc, call) {
+                if let Some(text) = super::expand_parsed(&local, parsed, &doc, call, self.origin) {
                     if self.hook.is_none() || self.finished() {
                         return Some((text, None));
                     }
@@ -439,6 +441,7 @@ fn anchors(
     old: &Index,
     next: &Index,
     names: &HashSet<String>,
+    locations: &HashSet<String>,
 ) -> Option<BTreeMap<usize, (usize, Span, Span)>> {
     let mut anchors = BTreeMap::new();
     let mut order = Vec::new();
@@ -448,7 +451,10 @@ fn anchors(
     let mut newer = next.sites.iter().filter(active);
     for a in old.sites.iter().filter(active) {
         let b = newer.next()?;
-        if !a.same_input(b) {
+        if !a.same_input(b)
+            || (a.origin != b.origin
+                && a.name.as_ref().is_some_and(|name| locations.contains(name)))
+        {
             return None;
         }
         // At byte zero declarations are visible to a nested expansion
@@ -608,6 +614,7 @@ pub(crate) struct Live {
     pub(crate) owners: super::Owners,
     position_sensitive: HashSet<String>,
     macro_names: HashSet<String>,
+    location_macros: HashSet<String>,
     paths: Vec<String>,
     target: crate::project::Target,
     indexes: BTreeMap<String, Index>,
@@ -645,7 +652,7 @@ impl Live {
             return None;
         }
         if old.same_macro_declarations(next)
-            && let Some(anchors) = anchors(old, next, &self.macro_names)
+            && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
             // Hygienic names embed invocation offsets. Body edits can
             // reuse them when every expansion starts at the same byte.
             && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
@@ -933,7 +940,16 @@ impl Live {
                 live.indexes.insert((*uri).into(), index);
             }
         }
-        live.macro_names = macros.into_keys().collect();
+        for (name, candidates) in macros {
+            if candidates.iter().any(|c| {
+                c.template
+                    .get()
+                    .is_some_and(|d| super::value::observes_location(&d.text))
+            }) {
+                live.location_macros.insert(name.clone());
+            }
+            live.macro_names.insert(name);
+        }
         live
     }
 }
