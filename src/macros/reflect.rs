@@ -8,16 +8,35 @@ use crate::{
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
     project::compiler::CONSTANTS,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 // Narrow lookups to files that can contribute a declaration. Macros may
 // append members to an earlier file after later files have been registered.
 #[derive(Default)]
-pub(crate) struct Owners(HashMap<String, Vec<usize>>);
+pub(crate) struct Owners {
+    files: HashMap<String, Vec<usize>>,
+    // Active only while collecting declarations. Interactive readers can
+    // share the frozen index without recording further dependencies.
+    reads: std::sync::Mutex<Option<HashSet<String>>>,
+}
 
 impl Owners {
+    pub(super) fn trace(&self) {
+        *self.reads.lock().unwrap() = Some(HashSet::new());
+    }
+
+    pub(super) fn take_reads(&self) -> HashSet<String> {
+        self.reads.lock().unwrap().take().unwrap_or_default()
+    }
+
+    fn observe(&self, path: &str) {
+        if let Some(reads) = self.reads.lock().unwrap().as_mut() {
+            reads.insert(path.to_owned());
+        }
+    }
+
     pub(crate) fn files_for(&self, path: &str) -> &[usize] {
-        self.0.get(path).map(Vec::as_slice).unwrap_or_default()
+        self.files.get(path).map(Vec::as_slice).unwrap_or_default()
     }
 
     pub(super) fn register(&mut self, file: usize, index: &crate::index::Index, from: usize) {
@@ -36,14 +55,14 @@ impl Owners {
     }
 
     fn add(&mut self, owner: &str, file: usize) {
-        if let Some(files) = self.0.get_mut(owner) {
+        if let Some(files) = self.files.get_mut(owner) {
             if files.last() != Some(&file)
                 && let Err(i) = files.binary_search(&file)
             {
                 files.insert(i, file);
             }
         } else {
-            self.0.insert(owner.into(), vec![file]);
+            self.files.insert(owner.into(), vec![file]);
         }
     }
 }
@@ -504,6 +523,9 @@ impl Context<'_> {
         };
         for scope in scopes {
             let owner = base(&scope);
+            if let Some(owners) = self.owners {
+                owners.observe(owner);
+            }
             for (f, uri, index) in self.files_for(owner) {
                 let ids = if fields {
                     &index.fields
@@ -810,12 +832,21 @@ impl Context<'_> {
                 Bool(overrides)
             }
             ("has_inner_pointers?", []) => Bool(self.inner_pointers(ty)?),
-            ("constants", []) => return self.constants(path),
+            ("constants", []) => {
+                if let Some(owners) = self.owners {
+                    owners.observe(path);
+                }
+                return self.constants(path);
+            }
             ("has_constant?" | "constant", [key_arg]) => {
                 let full = qualify(path, key(key_arg)?);
                 let exists = self.target.predefined(&full)
                     || self.definitions(&full).next().is_some()
                     || builtin(&full).is_some();
+                if !exists && let Some(owners) = self.owners {
+                    owners.observe(path);
+                    owners.observe(&full);
+                }
                 if name == "has_constant?" {
                     Bool(exists)
                 } else if exists {

@@ -509,32 +509,7 @@ impl Target {
 // An undecidable guard can still bound its dependencies. These files may
 // veto a negative lookup, but never participate in ordinary resolution.
 pub(crate) fn import_branches(doc: &Document, node: Node) -> Option<Vec<String>> {
-    if !matches!(node.kind(), "macro_if" | "macro_unless") || node.has_error() {
-        return None;
-    }
-    let mut paths = vec![];
-    for arm in std::iter::successors(Some(node), |n| n.child_by_field_name("else")) {
-        let Some(body) = arm
-            .child_by_field_name("then")
-            .or_else(|| arm.child_by_field_name("body"))
-        else {
-            continue;
-        };
-        for line in doc.source(body).lines().map(str::trim) {
-            if let Some((lhs, rhs)) = line.strip_prefix("alias ").and_then(|s| s.split_once('='))
-                && [lhs, rhs].iter().all(|name| {
-                    name.trim().split("::").all(|id| {
-                        id.starts_with(char::is_uppercase)
-                            && id.chars().all(|c| c.is_alphanumeric() || c == '_')
-                    })
-                })
-            {
-                continue;
-            }
-            literal_imports(line, &mut paths)?;
-        }
-    }
-    Some(paths)
+    crate::macros::Site::import_branches(doc, node)
 }
 
 // Keep an entire arm opaque if it contains more than literal requires and

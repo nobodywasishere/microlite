@@ -43,26 +43,14 @@ struct CachedGraph {
 pub(crate) struct MethodEvidence<'a> {
     live: &'a crate::macros::Live,
     sdk: &'a crate::macros::Live,
-    alternatives: Scope<'a>,
-    expansions: Option<Box<crate::macros::Live>>,
+    possible: Box<crate::macros::Live>,
 }
 
 impl MethodEvidence<'_> {
     pub(crate) fn complete_for(&self, owner: &str) -> bool {
         self.live.complete_for(owner)
             && self.sdk.complete_for(owner)
-            && self
-                .expansions
-                .as_ref()
-                .is_none_or(|extra| extra.complete_for(owner))
-            && !self.alternatives.iter().any(|(path, index)| {
-                let (_, index) = self
-                    .expansions
-                    .as_ref()
-                    .and_then(|extra| extra.get(path))
-                    .unwrap_or((path, index));
-                index.constants.contains_key(owner) || index.methods.contains_key(owner)
-            })
+            && self.possible.complete_for(owner)
     }
 }
 
@@ -517,8 +505,7 @@ impl Server {
                 let files = self.reachable_in(uri, &mut graph);
                 let mut analysis = self.analysis_in(uri, doc, files, false);
                 if !graph.incomplete && doc.template.is_none() {
-                    analysis.method_evidence =
-                        self.method_evidence(uri, &analysis.files, &mut graph);
+                    analysis.method_evidence = self.method_evidence(uri, &analysis.files);
                 }
                 if view.is_none() && doc.template.is_none() {
                     analysis.restore_types(saved);
@@ -829,12 +816,7 @@ impl Server {
 
     // Unsupported load paths can reopen any type. Literal alternatives
     // behind an unknown guard only veto the owners they could change.
-    fn method_evidence<'a>(
-        &'a self,
-        uri: &str,
-        files: &Scope<'a>,
-        graph: &mut SearchGraphs<'a>,
-    ) -> Option<MethodEvidence<'a>> {
+    fn method_evidence<'a>(&'a self, uri: &str, files: &Scope<'a>) -> Option<MethodEvidence<'a>> {
         if !self.live.complete_for("") || !self.sdk.complete_for("") {
             return None;
         }
@@ -845,56 +827,41 @@ impl Server {
         let project = Some(project);
         let mut alternatives = Vec::new();
         let mut seen: HashSet<_> = files.iter().map(|(path, _)| *path).collect();
-        for &(path, index) in files {
+        // Walk potential dependencies independently. Don't let an optional
+        // file initiate input requests, change lookup or select just one arm.
+        let mut pending: Vec<_> = files.iter().rev().map(|&f| (f, false)).collect();
+        while let Some(((path, index), optional)) = pending.pop() {
             if index.incomplete || index.skipped(project) {
                 return None;
             }
-            for name in index.possible_imports(project)? {
+            let imports = if optional {
+                // A new macro could change any existing invocation.
+                if index.declarations.iter().any(|d| d.macro_scope.is_some()) {
+                    return None;
+                }
+                index.imports_for(project)
+            } else {
+                // Definite imports are already present in the program.
+                &[]
+            };
+            for name in imports.iter().chain(index.possible_imports(project)?) {
                 let paths = self.project_imports(path, name, project);
                 if paths.is_empty() {
                     return None;
                 }
                 for root in paths {
-                    for (path, extra) in self.graph(&root, project, graph) {
-                        if !seen.insert(path) {
-                            continue;
-                        }
-                        if extra.incomplete || !extra.incomplete_sites.is_empty()
-                            // A new macro could change any existing invocation.
-                            || extra.declarations.iter().any(|d| d.macro_scope.is_some())
-                            || extra
-                                .possible_imports(project)
-                                .is_none_or(|n| !n.is_empty())
-                        {
-                            return None;
-                        }
-                        alternatives.push((path, extra));
+                    let file = self.indexed(&root)?;
+                    if seen.insert(file.0) && !file.1.skipped(project) {
+                        alternatives.push(file);
+                        pending.push((file, true));
                     }
                 }
             }
         }
-        if graph.incomplete {
-            return None;
-        }
-        let expansions = alternatives
-            .iter()
-            .any(|(_, index)| !index.sites.is_empty())
-            .then(|| {
-                let mut inputs = alternatives.clone();
-                inputs.extend_from_slice(files);
-                let extra = crate::macros::Live::collect_with(
-                    &inputs,
-                    target,
-                    None, // Possible imports must not execute generators.
-                    |i, _| i >= alternatives.len(),
-                );
-                Box::new(extra)
-            });
         Some(MethodEvidence {
             live: &self.live,
             sdk: &self.sdk,
-            alternatives,
-            expansions,
+            possible: self.live.possible(&self.sdk, files, &alternatives)?,
         })
     }
 

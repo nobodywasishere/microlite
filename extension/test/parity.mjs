@@ -493,6 +493,18 @@ test("bundled standard library imports and navigation agree across WASM and nati
     send("textDocument/didClose", { textDocument: main });
     if (dependency) send("textDocument/didClose", { textDocument: other });
   }
+  // External versions affect these bindings. No host process or local
+  // installation should be needed to diagnose unrelated calls.
+  open({ ...main, text: [
+    'require "http/client"', 'require "xml"', 'require "llvm"',
+    "class Example; end", "Example.new.oops", '"test".szie', "1.wrong"
+  ].join("\n") });
+  const { items } = send("textDocument/diagnostic", { textDocument: main }, true);
+  assert.deepEqual(items.filter(d => d.code === "undefined-method").map(d => d.message), [
+    "Undefined method 'oops' for Example", "Undefined method 'szie' for String",
+    "Undefined method 'wrong' for Int32"
+  ]);
+  send("textDocument/didClose", { textDocument: main });
   open({ ...main, text: 'require "./other"\n"tea".drink' });
   const missing = () => send("textDocument/diagnostic", { textDocument: main }, true)
     .items.some(d => d.code === "undefined-method");

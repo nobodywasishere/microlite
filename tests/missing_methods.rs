@@ -392,3 +392,235 @@ Tea.new.drink
         }
     }
 }
+
+#[test]
+fn unresolved_library_version_blocks_only_affected_lookups() {
+    let mut s = ready(
+        r#"{% begin %}
+  lib Binding
+    {% version = `detect-version`.split.last.gsub(/[^0-9.]/, "") %}
+    VERSION = {{ version }}
+    OLD = {{ compare_versions(Binding::VERSION, "2.0.0") < 0 }}
+  end
+{% end %}
+{% if compare_versions(Binding::VERSION, "3.0.0") > 0 %}
+  @[Link(dll: {{ "library-#{Binding::VERSION.id}.dll" }})]
+{% end %}
+class Buffer; end
+class Stream; end
+{% if Binding::OLD %}
+  class Buffer; def legacy; end; end
+{% elsif env("MODE") %}
+  {% unless env("FAST") %}
+    class Stream; def modern; end; end
+  {% end %}
+{% end %}
+Buffer.new.legacy
+Stream.new.modern
+"".szie
+1.wrong"#,
+    );
+    expect(
+        &mut s,
+        &[
+            "Undefined method 'szie' for String",
+            "Undefined method 'wrong' for Int32",
+        ],
+    );
+    // A possible declaration must never become a navigation target.
+    let definitions = request(
+        &mut s,
+        "textDocument/definition",
+        json!({
+            "textDocument":{"uri":MAIN},"position":{"line":19,"character":13}
+        }),
+    );
+    assert_eq!(definitions, json!([]));
+}
+
+#[test]
+fn macro_calls_and_hooks_keep_uncertainty_on_the_types_they_can_reopen() {
+    for install in [
+        "macro add; class ::String; def drink; end; end; end\nmacro more; add; end\n{% if env(\"OPTION\") %}more{% end %}",
+        "macro install; {% if env(\"OPTION\") %} class ::String; def drink; end; end {% end %}; end\ninstall",
+        "class Tea; macro method_added(m); {% if env(\"OPTION\") %} class ::String; def drink; end; end {% end %}; end; def original; end; end",
+        "module Hooks; macro included; {% if env(\"OPTION\") %} class ::String; def drink; end; end {% end %}; end; end\nclass Tea; include Hooks; end",
+        "class Tea; macro install; {% if env(\"OPTION\") %} class ::String; def drink; end; end {% end %}; end; install; end",
+    ] {
+        let mut s = ready(&format!("{install}\n\"\".drink\n1.wrong"));
+        expect(&mut s, &["Undefined method 'wrong' for Int32"]);
+    }
+}
+
+#[test]
+fn optional_imports_can_mix_with_declarations_and_form_cycles() {
+    let mut s = ready(
+        r#"class Tea; end
+{% if env("CONFIG") %}
+  require "./optional"
+  class Tea; def drink; end; end
+{% end %}
+Tea.new.drink
+"".drink
+1.wrong"#,
+    );
+    let optional = "file:///app/src/optional.cr";
+    let child = "file:///app/src/child.cr";
+    open(
+        &mut s,
+        optional,
+        "{% if file_exists?(\"flag\") %}\nrequire \"./child\"\n{% end %}",
+    );
+    // A missing destination could still declare anything.
+    expect(&mut s, &[]);
+    open(
+        &mut s,
+        child,
+        "require \"./optional\"\nclass String; def drink; end; end",
+    );
+    expect(&mut s, &["Undefined method 'wrong' for Int32"]);
+    assert_eq!(
+        request(&mut s, "microlite/macroRequests", json!({})),
+        json!([])
+    );
+    edit(&mut s, child, 2, "require \"./optional\"");
+    expect(
+        &mut s,
+        &[
+            "Undefined method 'drink' for String",
+            "Undefined method 'wrong' for Int32",
+        ],
+    );
+}
+
+#[test]
+fn untrusted_source_splices_and_macro_calls_still_have_unbounded_effects() {
+    for splice in [
+        "{{ run(\"./make\") }}",
+        "{{ `generate` }}",
+        "{{ env(\"DECLARATIONS\").id }}",
+        "{% declarations = read_file(\"generated\").id %}{{ declarations }}",
+        "install",
+    ] {
+        let mut s = ready(&format!(
+            "macro install; {{{{ run(\"./make\") }}}}; end\n{{% if env(\"OPTION\") %}}\nclass Packet\n{splice}\nend\n{{% end %}}\n1.wrong"
+        ));
+        expect(&mut s, &[]);
+        assert_eq!(
+            request(&mut s, "microlite/macroRequests", json!({})),
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn possible_methods_trigger_method_added_hooks() {
+    let mut s = ready(
+        r#"
+class Tea
+  macro method_added(m)
+    class ::String; def drink; end; end
+  end
+  {% if env("OPTION") %} def activate; end {% end %}
+end
+"".drink
+1.wrong"#,
+    );
+    expect(&mut s, &["Undefined method 'wrong' for Int32"]);
+}
+
+#[test]
+fn mutually_exclusive_imports_never_share_guard_facts() {
+    let mut s = ready(
+        r#"module Config; end
+{% if env("OPT") %}
+  require "./one"
+{% else %}
+  require "./two"
+{% end %}
+"".drink
+1.wrong"#,
+    );
+    open(
+        &mut s,
+        "file:///app/src/one.cr",
+        "module Config; FLAG = 1; end",
+    );
+    open(
+        &mut s,
+        "file:///app/src/two.cr",
+        "{% unless Config.has_constant?(:FLAG) %}class String; def drink; end; end{% end %}",
+    );
+    expect(&mut s, &["Undefined method 'wrong' for Int32"]);
+}
+
+#[test]
+fn reflection_cannot_assume_the_absence_of_conditional_members() {
+    for (declaration, query) in [
+        (
+            "module Config; FLAG = 1; end",
+            "Config.has_constant?(:FLAG)",
+        ),
+        (
+            "class Tea; def activate; end; end",
+            "Tea.has_method?(:activate)",
+        ),
+        (
+            "class Tea; def activate; end; end",
+            "Tea.methods.any? { |m| m.name == :activate }",
+        ),
+    ] {
+        for optional in [false, true] {
+            let body = if optional {
+                "require \"./side\""
+            } else {
+                declaration
+            };
+            let mut s = ready(&format!(
+                r#"module Config; end
+class Tea; end
+{{% if env("OPT") %}}
+{body}
+{{% end %}}
+{{% if {query} %}}class String; def drink; end; end{{% end %}}
+"".drink
+1.wrong"#
+            ));
+            if optional {
+                open(&mut s, "file:///app/src/side.cr", declaration);
+            }
+            expect(&mut s, &["Undefined method 'wrong' for Int32"]);
+        }
+    }
+}
+
+#[test]
+fn a_safe_first_assignment_cannot_validate_a_raw_second_splice() {
+    let mut s = ready(
+        r#"{% begin %}
+  {% first, code = 1, env("EXTRA").id %}
+  {{ code }}
+{% end %}
+1.wrong"#,
+    );
+    expect(&mut s, &[]);
+}
+
+#[test]
+fn optional_constant_can_enable_each_literal_loop_row() {
+    let mut s = ready(
+        r#"module Feature; end
+class Tea; end
+class Cup; end
+{% if env("CONFIG") %} module Feature; ENABLED = 1; end {% end %}
+{% for name in %w(Tea Cup) %}
+  {% if Feature.has_constant?(:ENABLED) %}
+    class {{name.id}}; def pour; end; end
+  {% end %}
+{% end %}
+Tea.new.pour
+Cup.new.pour
+1.wrong"#,
+    );
+    expect(&mut s, &["Undefined method 'wrong' for Int32"]);
+}

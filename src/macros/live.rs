@@ -6,6 +6,8 @@ use super::{Context, Document, Index, Node, Value, WORK_BYTES};
 use crate::document::Span;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod effects;
+
 #[derive(Clone)]
 pub(crate) struct Site {
     owner: String,
@@ -127,11 +129,12 @@ impl Site {
         &self,
         ctx: &Context,
         parser: &mut tree_sitter::Parser,
-        macros: &Macros,
+        tables: Tables<'_>,
         depth: usize,
         incomplete: &mut bool,
         open_owners: &mut HashSet<String>,
     ) -> Option<(String, Option<Span>)> {
+        let macros = tables.macros;
         let doc = Document::new(parser, self.code.to_string(), 0);
         let root = doc.tree.root_node();
         if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
@@ -140,12 +143,17 @@ impl Site {
         let call = root.named_child(0)?;
         let Some(name) = self.name.as_deref() else {
             let Some(source) = super::inline_at(ctx, &doc, call, self.origin.0) else {
-                // An unknown guard can still bound the sources of
-                // methods through its imports or possible declarations.
-                if depth == 0
-                    && ctx.owner.is_empty()
-                    && (crate::project::import_branches(&doc, call).is_some()
-                        || possible_owners(ctx, &doc, call, parser, open_owners).is_some())
+                if effects::bound(
+                    ctx,
+                    &doc,
+                    call,
+                    parser,
+                    tables,
+                    open_owners,
+                    depth == 0 && ctx.owner.is_empty(),
+                )
+                .is_some()
+                    || possible_owners(ctx, &doc, call, parser, open_owners).is_some()
                 {
                     return Some((String::new(), None));
                 }
@@ -247,14 +255,16 @@ impl Site {
                     }
                     hooks.push_str(&text);
                     hooks.push('\n');
-                } else if self.hook.is_some() {
-                    // Keep the results of other hooks, but an unresolved
-                    // one could reopen arbitrary owners.
-                    *incomplete = true;
-                } else if crate::parameters::accepts_call(&doc, call, d) {
-                    // This macro matched but could not be evaluated. Trying
-                    // another scope would invent a different expansion.
-                    return None;
+                } else if self.hook.is_some() || crate::parameters::accepts_call(&doc, call, d) {
+                    let bounded = super::macro_node(parsed).and_then(|node| {
+                        effects::bound(ctx, parsed, node, parser, tables, open_owners, false)
+                    });
+                    if self.hook.is_some() {
+                        *incomplete |= bounded.is_none();
+                    } else {
+                        // Don't retry a matching but unresolved call in another scope.
+                        return bounded.map(|()| (String::new(), None));
+                    }
                 }
             }
             if self.hook.is_none() && ctx.defines_class_method(&scope, name) {
@@ -294,6 +304,12 @@ impl Candidate {
 }
 
 type Macros = HashMap<String, Vec<Candidate>>;
+
+#[derive(Clone, Copy)]
+struct Tables<'a> {
+    macros: &'a Macros,
+    hooks: &'a Macros,
+}
 
 // Register ordinary macros for lookup now. Hooks only become active
 // when visiting their file, after definitions from required files.
@@ -507,9 +523,8 @@ fn anchors(
         .then_some(anchors)
 }
 
-// Bound a single unknown guard by trying both outcomes. Only plain type
-// and method declarations qualify. Neither branch contributes any facts
-// to lookup, and a second unknown or a nested macro leaves the program open.
+// A dynamic owner name can still be known after rendering e.g. a literal
+// loop in each arm. Only try one decision, never a tree of choices.
 fn possible_owners(
     ctx: &Context,
     doc: &Document,
@@ -529,7 +544,7 @@ fn possible_owners(
         let mut eval = super::Eval::new(&speculative, doc, call);
         eval.unknown_guard = Some(choice);
         eval.emit(doc, call, super::DEPTH)?;
-        let fragment = Index::fragment(parser, eval.output, "")?;
+        let fragment = Index::fragment(parser, eval.output, ctx.owner)?;
         if !fragment.sites.is_empty()
             || !fragment.incomplete_sites.is_empty()
             || !fragment.requires.is_empty()
@@ -636,22 +651,12 @@ pub(crate) struct Live {
     indexes: BTreeMap<String, Index>,
     incomplete: bool,
     open_owners: HashSet<String>,
+    reflections: Vec<(HashSet<String>, Site)>,
 }
 
 impl Live {
-    pub(crate) fn complete_for(&self, mut owner: &str) -> bool {
-        if self.incomplete || self.open_owners.contains("") {
-            return false;
-        }
-        loop {
-            if self.open_owners.contains(owner) {
-                return false;
-            }
-            let Some((parent, _)) = owner.rsplit_once("::") else {
-                return true;
-            };
-            owner = parent;
-        }
+    pub(crate) fn complete_for(&self, owner: &str) -> bool {
+        !self.incomplete && effects::complete(&self.open_owners, owner)
     }
 
     // Source positions may move without changing what a macro observes.
@@ -822,12 +827,17 @@ impl Live {
                 target,
                 before,
             };
+            let tables = Tables {
+                macros: &macros,
+                hooks: &hooks,
+            };
+            owners.trace();
             let expansion = match &job {
                 Job::Site(site) => site
                     .expand(
                         &ctx,
                         &mut parser,
-                        &macros,
+                        tables,
                         depth,
                         &mut live.incomplete,
                         &mut live.open_owners,
@@ -851,9 +861,44 @@ impl Live {
                             .start_line(),
                         Value::Method(i, *method),
                     )
+                    .or_else(|| {
+                        effects::bound(
+                            &ctx,
+                            parsed,
+                            super::macro_node(parsed)?,
+                            &mut parser,
+                            tables,
+                            &mut live.open_owners,
+                            false,
+                        )?;
+                        Some(String::new())
+                    })
                     .map(|text| (text, None))
                 }
             };
+            let reads = owners.take_reads();
+            if !reads.is_empty() && expansion.is_some() {
+                let site = match &job {
+                    Job::Site(site) => site.clone(),
+                    Job::Added { hook, .. } => {
+                        let candidate = &hooks[owner][*hook];
+                        let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
+                            live.incomplete = true;
+                            continue;
+                        };
+                        Site {
+                            owner: owner.clone(),
+                            name: None,
+                            hook: None,
+                            start,
+                            anchor,
+                            origin: (0, 0),
+                            code: parsed.text.as_str().into(),
+                        }
+                    }
+                };
+                live.reflections.push((reads, site));
+            }
             let Some((source, origin)) = expansion else {
                 // A macro can reopen arbitrary types. Only a literal
                 // conditional confined to the current namespace is local.
@@ -1055,7 +1100,7 @@ end"#,
     }
 
     #[test]
-    fn one_unresolved_guard_can_have_a_closed_set_of_owners() {
+    fn nested_unresolved_guards_can_have_a_closed_set_of_owners() {
         let program = index(
             r#"{% if true %}
   struct Always; end
@@ -1079,7 +1124,8 @@ end"#,
   {% if env("TWO") %}class Other; end{% end %}
 {% end %}"#,
         );
-        assert!(!collect(&nested).complete_for("String"));
+        assert!(collect(&nested).complete_for("String"));
+        assert!(!collect(&nested).complete_for("Other"));
     }
 
     #[test]
