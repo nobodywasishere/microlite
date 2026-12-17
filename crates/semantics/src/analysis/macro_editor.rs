@@ -188,7 +188,7 @@ impl<'a> Analysis<'a> {
         Some(element(container, pos).into())
     }
 
-    pub(super) fn macro_local_type(&self, node: Node<'a>) -> Option<String> {
+    pub fn macro_local_type(&self, node: Node<'a>) -> Option<String> {
         if !self.doc.macro_context(node)
             || (node.kind() != "instance_var" && self.local(node).is_none())
         {

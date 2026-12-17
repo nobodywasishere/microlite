@@ -28,7 +28,7 @@ impl<'a> Analysis<'a> {
 
     // A declaration has an exact source identity. Looking its name up
     // as a call would rank overloads with no actual arguments.
-    pub(super) fn declared_method(&self, name: Node<'a>) -> Option<&'a super::Declaration> {
+    pub fn declared_method(&self, name: Node<'a>) -> Option<&'a super::Declaration> {
         let index = self.files.iter().find(|(uri, _)| *uri == self.uri)?.1;
         let owner = self.implicit(name);
         let selection = self.doc.span(name);

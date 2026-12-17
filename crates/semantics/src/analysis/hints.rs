@@ -6,7 +6,7 @@ use crate::parameters::{HintLabel, InlayHint};
 use crate::types::display;
 use microlite_types::traced_type;
 
-pub(super) fn parameter(kind: &str) -> bool {
+pub fn parameter(kind: &str) -> bool {
     matches!(
         kind,
         "param" | "block_body_param" | "splat_param" | "double_splat_param" | "block_param"
@@ -14,60 +14,13 @@ pub(super) fn parameter(kind: &str) -> bool {
 }
 
 impl<'a> Analysis<'a> {
-    pub(super) fn type_label(&self, ty: Option<Receiver>) -> String {
+    pub fn type_label(&self, ty: Option<Receiver>) -> String {
         let name = display(ty);
         if self.compact_unknowns {
             traced_type!(super::unions::compact(name))
         } else {
             name
         }
-    }
-
-    pub(super) fn hover_signature(
-        &self,
-        method: &super::Declaration,
-        name: Node<'a>,
-        definition: Option<Node<'a>>,
-    ) -> String {
-        let mut signature = method.signature.clone();
-        if let Some(slot) = method.return_slot {
-            let ty = if let Some(def) = definition {
-                self.hint_type(def)
-            } else if method.name == "initialize" && self.doc.source(name) == "new" {
-                // .new can navigate to initialize, whose return is ignored.
-                None
-            } else {
-                let call = name
-                    .parent()
-                    .filter(|p| p.child_by_field_name("method") == Some(name))
-                    .unwrap_or(name);
-                self.receiver(call, 0)
-            };
-            if let Some(ty) = ty {
-                signature.insert_str(slot as usize, &format!(" : {}", self.type_label(Some(ty))));
-            }
-        }
-        // Only a declaration has the original parameter syntax. Insert
-        // right to left so defaults, labels and UTF-8 offsets stay intact.
-        if let Some(params) = definition.and_then(|def| def.child_by_field_name("params")) {
-            let mut labels = Vec::new();
-            for param in params.named_children(&mut params.walk()) {
-                if parameter(param.kind())
-                    && param.child_by_field_name("type").is_none()
-                    && let Some(id) = param.child_by_field_name("name")
-                    && self.doc.source(id) != "_"
-                    && let Some(offset) = id.end_byte().checked_sub(method.start)
-                    && method.signature.is_char_boundary(offset)
-                    && let Some(ty) = self.hint_type(param)
-                {
-                    labels.push((offset, self.type_label(Some(ty))));
-                }
-            }
-            for (offset, label) in labels.into_iter().rev() {
-                signature.insert_str(offset, &format!(" : {label}"));
-            }
-        }
-        signature
     }
 
     pub(crate) fn type_hints_for(

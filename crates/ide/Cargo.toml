@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+microlite-index.workspace = true
 microlite-semantics.workspace = true
 microlite-syntax.workspace = true
 microlite-types.workspace = true

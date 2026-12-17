@@ -636,7 +636,7 @@ impl Server {
                     "textDocument/signatureHelp" => {
                         protocol::signature_help(analysis.signature_help(start))
                     }
-                    "textDocument/hover" => protocol::hover(analysis.hover(start)),
+                    "textDocument/hover" => protocol::hover(microlite_ide::hover(&analysis, start)),
                     "textDocument/implementation" => {
                         protocol::locations(&analysis.locations(|a| a.implementation(start)))
                     }

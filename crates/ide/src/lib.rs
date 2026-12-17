@@ -5,3 +5,5 @@ use microlite_types as types;
 use microlite_world as world;
 
 pub mod diagnostics;
+mod hover;
+pub use hover::{Hover, hover};

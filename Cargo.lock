@@ -191,6 +191,7 @@ dependencies = [
 name = "microlite-ide"
 version = "0.32.0"
 dependencies = [
+ "microlite-index",
  "microlite-semantics",
  "microlite-syntax",
  "microlite-types",

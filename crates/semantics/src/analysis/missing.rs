@@ -196,11 +196,7 @@ impl<'a> Analysis<'a> {
 
     // A hook explains a dynamic call, but its signature is not the call's
     // signature. Keep it out of rename, parameter hints and overload selection.
-    pub(super) fn navigation_targets(
-        &self,
-        node: Node<'a>,
-        byte: usize,
-    ) -> Vec<(&str, &Declaration)> {
+    pub fn navigation_targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
         self.resolved_targets(node, byte, self.has_missing_hooks())
     }
 

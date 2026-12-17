@@ -1,6 +1,6 @@
 //! Translate UTF-16 positions and editor responses at the JSON boundary.
 use crate::{
-    analysis::{Completion, CompletionKind, Hover, Location, references::Highlight},
+    analysis::{Completion, CompletionKind, Location, references::Highlight},
     diagnostics::QuickFix,
     document::{Document, Position, Span},
     parameters::{HintLabel, InlayHint, SignatureHelp},
@@ -10,6 +10,7 @@ use crate::{
     },
     world::Diagnostic,
 };
+use microlite_ide::Hover;
 use serde_json::{Value, json};
 
 /// Serialize an existing UTF-16 span as an LSP range.

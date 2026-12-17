@@ -145,11 +145,11 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(super) fn hint_type(&self, expr: Node<'a>) -> Option<Receiver> {
+    pub fn hint_type(&self, expr: Node<'a>) -> Option<Receiver> {
         self.receiver(expr, 0)
     }
 
-    pub(crate) fn receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
+    pub fn receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
         let query = &self.inference;
         let previous = query.depth.get();
         let depth = previous.max(depth);

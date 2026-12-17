@@ -7,7 +7,7 @@ mod forall;
 pub(crate) use forall::free_parameter;
 mod generics;
 mod hint_params;
-mod hints;
+pub mod hints;
 mod implementation;
 pub mod inference;
 pub mod macro_api;
@@ -77,12 +77,6 @@ pub enum CompletionKind {
     Struct,
 }
 
-pub struct Hover<'a> {
-    pub range: Span,
-    pub content: String,
-    pub documentation: Option<&'a str>,
-}
-
 pub struct Analysis<'a> {
     inputs: Option<crate::macros::Inputs<'a>>,
     pub compact_unknowns: bool,
@@ -140,7 +134,7 @@ impl<'a> Analysis<'a> {
         self.exhausted.get()
     }
 
-    fn token(&self, byte: usize) -> Option<Node<'a>> {
+    pub fn token(&self, byte: usize) -> Option<Node<'a>> {
         let root = self.doc.tree.root_node();
         let at = root.named_descendant_for_byte_range(byte, byte);
         if at.is_some_and(|n| {
@@ -1181,7 +1175,7 @@ impl<'a> Analysis<'a> {
 
     // Tree-sitter treats A::B::C as one constant. The segment under the
     // cursor determines both the lookup path and the hover highlight.
-    fn path_at(&self, node: Node, byte: usize) -> &str {
+    pub fn path_at(&self, node: Node, byte: usize) -> &str {
         let name = self.doc.source(node);
         let offset = byte.saturating_sub(node.start_byte()).min(name.len());
         let end = name[offset..].find("::").map_or(name.len(), |n| offset + n);
@@ -1230,6 +1224,10 @@ impl<'a> Analysis<'a> {
             return vec![];
         };
         self.call_targets(expr, &target, &name, external)
+    }
+
+    pub fn local_value(&self, node: Node<'a>) -> bool {
+        self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
     }
 
     fn local(&self, node: Node<'a>) -> Option<Node<'a>> {
@@ -1393,64 +1391,6 @@ impl<'a> Analysis<'a> {
             .into_iter()
             .map(|(uri, d)| Location::new(uri, d.selection))
             .collect()
-    }
-
-    pub fn hover(&self, byte: usize) -> Option<Hover<'_>> {
-        let node = self.token(byte)?;
-        let mut docs = None;
-        let content = if let Some(ty) = self.macro_local_type(node) {
-            format!("{} : {ty}", self.doc.source(node))
-        } else if matches!(node.kind(), "instance_var" | "class_var" | "yield")
-            && let Some(ty) = self.receiver(node, 0)
-        {
-            format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))
-        } else if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
-        {
-            let recv = self.receiver(node, 0)?;
-            format!(
-                "{} : {}",
-                self.doc.source(node),
-                self.type_label(Some(recv))
-            )
-        } else if let Some(def) = node.parent().filter(|n| {
-            matches!(n.kind(), "method_def" | "abstract_method_def")
-                && n.child_by_field_name("name") == Some(node)
-        }) && let Some(method) = self.declared_method(node)
-        {
-            docs = method.documentation.as_deref();
-            self.hover_signature(method, node, Some(def))
-        } else {
-            let targets = self.navigation_targets(node, byte);
-            docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
-            if let [(_, method)] = targets.as_slice() {
-                self.hover_signature(method, node, None)
-            } else {
-                // Reopenings and union members can share a signature but have distinct locations.
-                let mut seen = std::collections::BTreeSet::new();
-                targets
-                    .iter()
-                    .map(|(_, d)| d.signature.as_str())
-                    .filter(|signature| seen.insert(*signature))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-        };
-        if content.is_empty() {
-            return None;
-        }
-        let range = if node.kind() == "constant" {
-            let path = self.path_at(node, byte);
-            let end = node.start_byte() + path.len();
-            let leaf = path.rsplit("::").next().unwrap();
-            self.doc.byte_span(end - leaf.len(), end)
-        } else {
-            self.doc.span(node)
-        };
-        Some(Hover {
-            range,
-            content,
-            documentation: docs,
-        })
     }
 
     fn completion_at(&self, byte: usize) -> Vec<Completion> {
