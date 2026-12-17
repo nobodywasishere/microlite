@@ -309,16 +309,16 @@ impl<'a> Analysis<'a> {
     // The same template may be rendered with a parameter in one class
     // and an implicit getter in another. Keep distinct definitions, but
     // suggest only members available at every known render site.
-    pub fn per_renderer(mut self, definitions: bool, query: impl Fn(&Self) -> Value) -> Value {
+    pub fn per_renderer(&mut self, definitions: bool, query: impl Fn(&Self) -> Value) -> Value {
         if self.hosts.len() < 2 {
-            return query(&self);
+            return query(self);
         }
         let mut result = Vec::new();
         for (i, host) in std::mem::take(&mut self.hosts).into_iter().enumerate() {
             self.hosts.push(host);
             // A literal may contain a captured variable from this renderer.
             self.inference = Default::default();
-            let Value::Array(items) = query(&self) else {
+            let Value::Array(items) = query(self) else {
                 return Value::Null;
             };
             self.hosts.clear();

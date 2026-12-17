@@ -10,14 +10,28 @@ use super::{
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    rc::Rc,
+    sync::Arc,
 };
+
+// Only the active physical Crystal tree can reuse expression types. Node
+// identities are stable until the next edit. No summary stack, declaration
+// pointer or solver state lives in the snapshot.
+pub(crate) struct CachedTypes {
+    root: usize,
+    slots: HashMap<usize, Slot>,
+    types: HashSet<Arc<Receiver>>,
+}
+
+enum Slot {
+    Pending,
+    Resolved(Option<Arc<Receiver>>),
+}
 
 #[derive(Default)]
 pub(super) struct Inference {
     pub(super) depth: Cell<u8>,
-    slots: RefCell<HashMap<usize, Option<Rc<Receiver>>>>,
-    types: RefCell<HashSet<Rc<Receiver>>>,
+    slots: RefCell<HashMap<usize, Slot>>,
+    types: RefCell<HashSet<Arc<Receiver>>>,
     summaries: RefCell<Vec<Frame>>,
 }
 
@@ -26,7 +40,7 @@ pub(super) struct Inference {
 // immutable indexes of this analysis and are compared by identity only.
 struct Frame {
     declaration: *const super::Declaration,
-    target: Rc<Receiver>,
+    target: Arc<Receiver>,
     value: Receiver,
     recursive: bool,
 }
@@ -37,6 +51,7 @@ impl Inference {
         target: &Receiver,
         declaration: &super::Declaration,
         budget: &mut u8,
+        exhausted: &Cell<bool>,
         mut evaluate: impl FnMut(&mut u8) -> Option<Receiver>,
     ) -> Option<Receiver> {
         if let Some(frame) = self
@@ -59,9 +74,16 @@ impl Inference {
             recursive: false,
         };
         loop {
-            *budget = budget.checked_sub(1)?;
+            if *budget == 0 {
+                exhausted.set(true);
+                return None;
+            }
+            *budget -= 1;
             self.summaries.borrow_mut().push(frame);
             let next = evaluate(budget);
+            if *budget == 0 {
+                exhausted.set(true);
+            }
             frame = self.summaries.borrow_mut().pop().unwrap();
             let next = next?;
             // An ungrounded cycle never supplies evidence for its own
@@ -83,18 +105,48 @@ impl Inference {
         }
     }
 
-    fn intern(&self, ty: Receiver) -> Rc<Receiver> {
+    fn intern(&self, ty: Receiver) -> Arc<Receiver> {
         let mut types = self.types.borrow_mut();
         if let Some(existing) = types.get(&ty) {
             return existing.clone();
         }
-        let id = Rc::new(ty);
+        let id = Arc::new(ty);
         types.insert(id.clone());
         id
     }
 }
 
 impl<'a> Analysis<'a> {
+    pub(crate) fn restore_types(&mut self, cache: Option<CachedTypes>) {
+        if let Some(saved) = cache
+            && saved.root == self.doc.tree.root_node().id()
+        {
+            *self.inference.slots.get_mut() = saved.slots;
+            *self.inference.types.get_mut() = saved.types;
+        }
+    }
+
+    pub(crate) fn into_cached_types(self) -> Option<CachedTypes> {
+        if self.exhausted.get() || self.expansion.is_some() || self.doc.template.is_some() {
+            return None;
+        }
+        let slots = self.inference.slots.into_inner();
+        let types = self.inference.types.into_inner();
+        // Drop a large query as a unit. A prefix would depend on traversal
+        // order and keep a potentially large backing allocation alive.
+        if slots.is_empty() || slots.len() > 4096 || types.len() > 4096 {
+            return None;
+        }
+        types.iter().try_fold(256 * 1024usize, |bytes, ty| {
+            bytes.checked_sub(ty.name.capacity())
+        })?;
+        Some(CachedTypes {
+            root: self.doc.tree.root_node().id(),
+            slots,
+            types,
+        })
+    }
+
     pub(super) fn hint_type(&self, expr: Node<'a>) -> Option<Receiver> {
         self.receiver(expr, 0)
     }
@@ -103,25 +155,36 @@ impl<'a> Analysis<'a> {
         let query = &self.inference;
         let previous = query.depth.get();
         let depth = previous.max(depth);
-        if expr.is_missing() || depth >= 24 {
+        if depth >= 24 {
+            self.exhausted.set(true);
             return None;
         }
-        if let Some(ty) = query.slots.borrow().get(&expr.id()) {
-            return ty.as_deref().cloned();
+        if expr.is_missing() {
+            return None;
         }
-        // A back edge is unresolved until the enclosing query completes.
-        query.slots.borrow_mut().insert(expr.id(), None);
+        if let Some(slot) = query.slots.borrow().get(&expr.id()) {
+            // A back edge depends on evaluation order. Its provisional
+            // answer cannot be used to seed a different request.
+            if let Slot::Resolved(ty) = slot {
+                return ty.as_deref().cloned();
+            }
+            self.exhausted.set(true);
+            return None;
+        }
+        query.slots.borrow_mut().insert(expr.id(), Slot::Pending);
         query.depth.set(depth + 1);
-        let ty = self
-            .expression(expr, depth)
-            .filter(|ty| ty.name.len() <= 4096);
+        let ty = self.expression(expr, depth).filter(|ty| {
+            if ty.name.len() > 4096 {
+                self.exhausted.set(true);
+                return false;
+            }
+            true
+        });
         query.depth.set(previous);
-        if let Some(ty) = &ty {
-            query
-                .slots
-                .borrow_mut()
-                .insert(expr.id(), Some(query.intern(ty.clone())));
-        }
+        query.slots.borrow_mut().insert(
+            expr.id(),
+            Slot::Resolved(ty.as_ref().map(|ty| query.intern(ty.clone()))),
+        );
         ty
     }
 
@@ -289,6 +352,7 @@ impl<'a> Analysis<'a> {
                 || crate::index::flow::exit_tuple(expr) =>
             {
                 if expr.named_child_count() > 32 {
+                    self.exhausted.set(true);
                     return None;
                 }
                 let mut parts = Vec::new();
@@ -344,6 +408,76 @@ impl<'a> Analysis<'a> {
             }
             "index_call" | "assign_call" | "implicit_object_call" => self.call_result(expr, depth),
             _ => value(literal_type(self.doc, expr)?.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{document::Document, project::DEFAULT_TARGET};
+
+    fn query(doc: &Document) -> Analysis<'_> {
+        Analysis::new("file:///main.cr", doc, vec![], &DEFAULT_TARGET)
+    }
+
+    #[test]
+    fn only_the_same_tree_reuses_an_interned_slot() {
+        let mut parser = crate::parser();
+        let doc = Document::new(&mut parser, "1".into(), 1);
+        let expr = doc.tree.root_node().named_child(0).unwrap();
+        let cold = query(&doc);
+        assert_eq!(cold.receiver(expr, 0).unwrap().name, "Int32");
+        let saved = cold.into_cached_types().unwrap();
+        let id = saved.types.iter().next().unwrap().clone();
+        let mut warm = query(&doc);
+        warm.restore_types(Some(saved));
+        assert_eq!(warm.receiver(expr, 0).unwrap().name, "Int32");
+        let saved = warm.into_cached_types().unwrap();
+        let Slot::Resolved(Some(actual)) = &saved.slots[&expr.id()] else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(actual, &id));
+
+        let other = Document::new(&mut parser, "1".into(), 1);
+        let mut reopened = query(&other);
+        reopened.restore_types(Some(saved));
+        assert!(reopened.inference.slots.borrow().is_empty());
+    }
+
+    #[test]
+    fn partial_or_over_budget_queries_are_discarded_as_a_unit() {
+        let mut parser = crate::parser();
+        let doc = Document::new(&mut parser, "1\n2".into(), 1);
+        let root = doc.tree.root_node();
+        let literal = root.named_child(0).unwrap();
+        let other = root.named_child(1).unwrap();
+        for limit in ["depth", "solver", "recursive", "slots", "bytes"] {
+            let a = query(&doc);
+            a.receiver(literal, 0).unwrap();
+            match limit {
+                "depth" => assert!(a.receiver(other, 24).is_none()),
+                "solver" => a.exhausted.set(true),
+                "recursive" => {
+                    a.inference
+                        .slots
+                        .borrow_mut()
+                        .insert(other.id(), Slot::Pending);
+                    assert!(a.receiver(other, 0).is_none());
+                }
+                "slots" => {
+                    a.inference
+                        .slots
+                        .borrow_mut()
+                        .extend((0..4097).map(|k| (k, Slot::Resolved(None))));
+                }
+                "bytes" => {
+                    a.inference
+                        .intern(Receiver::from_member(&"X".repeat(256 * 1024)));
+                }
+                _ => unreachable!(),
+            }
+            assert!(a.into_cached_types().is_none(), "{limit}");
         }
     }
 }

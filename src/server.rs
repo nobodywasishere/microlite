@@ -40,6 +40,7 @@ struct PreviousSdk {
 }
 
 pub struct Server {
+    types: Option<crate::analysis::inference::CachedTypes>,
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
@@ -65,6 +66,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Self {
+            types: None,
             references: VecDeque::new(),
             parser: crate::parser(),
             compact_unknowns: true,
@@ -103,6 +105,7 @@ impl Server {
     // Captures depend on callers, macros and generated files, including
     // sources outside the require graph. Cache only while the program is stable.
     fn clear_queries(&mut self) {
+        self.types = None;
         self.references.clear();
         for f in self.open.values_mut() {
             f.hosts.take();
@@ -295,6 +298,8 @@ impl Server {
                         self.sdk = Default::default();
                     }
                 }
+                // Even a byte-identical reopen creates a different tree.
+                self.types = None;
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
@@ -364,6 +369,7 @@ impl Server {
                 }
             }
             "textDocument/didClose" => {
+                self.types = None;
                 if let Some(file) = self.open.remove(uri)
                     && !self.matches_disk(uri, &file.doc)
                 {
@@ -437,40 +443,50 @@ impl Server {
                 let compact = params["compactUnknowns"]
                     .as_bool()
                     .unwrap_or(self.compact_unknowns);
-                if method == "textDocument/inlayHint" {
+                let (doc, start, end) = if method == "textDocument/inlayHint" {
                     let doc = view.map_or(&f.doc, |v| &v.doc);
                     let start = doc.offset(&params["range"]["start"]).ok_or(invalid)?;
                     let end = doc.offset(&params["range"]["end"]).ok_or(invalid)?;
                     if start > end {
                         return Err(invalid);
                     }
-                    let mut analysis = self.analysis(uri, doc);
-                    analysis.compact_unknowns = compact;
-                    return Ok(analysis.inlay_hints(start, end));
-                }
-                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
-                let source = view.map_or(Some(&f.doc), |v| v.document_at(&f.doc, byte));
-                let Some(doc) = source.filter(|doc| doc.in_code(byte)) else {
-                    return Ok(match method {
-                        "textDocument/definition" | "textDocument/completion" => json!([]),
-                        _ => Value::Null,
-                    });
+                    (doc, start, end)
+                } else {
+                    let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
+                    let source = view.map_or(Some(&f.doc), |v| v.document_at(&f.doc, byte));
+                    let Some(doc) = source.filter(|doc| doc.in_code(byte)) else {
+                        return Ok(match method {
+                            "textDocument/definition" | "textDocument/completion" => json!([]),
+                            _ => Value::Null,
+                        });
+                    };
+                    if method == "textDocument/completion"
+                        && let Some(items) = self.require_completion(uri, doc, byte)
+                    {
+                        return Ok(items);
+                    }
+                    (doc, byte, byte)
                 };
-                if method == "textDocument/completion"
-                    && let Some(items) = self.require_completion(uri, doc, byte)
-                {
-                    return Ok(items);
-                }
+
+                let saved = self.types.take();
                 let mut analysis = self.analysis(uri, doc);
                 analysis.compact_unknowns = compact;
-                return Ok(match method {
-                    "textDocument/signatureHelp" => analysis.signature_help(byte),
-                    "textDocument/hover" => analysis.hover(byte),
+                if view.is_none() && doc.template.is_none() {
+                    analysis.restore_types(saved);
+                }
+                let result = match method {
+                    "textDocument/inlayHint" => analysis.inlay_hints(start, end),
+                    "textDocument/signatureHelp" => analysis.signature_help(start),
+                    "textDocument/hover" => analysis.hover(start),
                     "textDocument/definition" => {
-                        analysis.per_renderer(true, |a| a.definition(byte, self))
+                        analysis.per_renderer(true, |a| a.definition(start, self))
                     }
-                    _ => analysis.per_renderer(false, |a| a.completion(byte)),
-                });
+                    _ => analysis.per_renderer(false, |a| a.completion(start)),
+                };
+                if view.is_none() {
+                    self.types = analysis.into_cached_types();
+                }
+                return Ok(result);
             }
             _ => return Err((-32601, "Unknown method")),
         }
@@ -769,5 +785,168 @@ impl Server {
             files.extend(implicit.into_iter().filter(|(uri, _)| seen.insert(*uri)));
         }
         files
+    }
+}
+
+#[cfg(test)]
+mod expression_cache {
+    use super::*;
+
+    const MAIN: &str = "file:///app/main.cr";
+    const LIB: &str = "file:///app/lib.cr";
+
+    fn rpc(server: &mut Server, method: &str, params: Value) -> Value {
+        let reply = server
+            .request(json!({"id":1,"method":method,"params":params}))
+            .unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+
+    fn open(server: &mut Server, uri: &str, text: &str) {
+        rpc(
+            server,
+            "textDocument/didOpen",
+            json!({"textDocument":{"uri":uri,"text":text,"version":1}}),
+        );
+    }
+
+    fn hover(server: &mut Server) -> Value {
+        rpc(
+            server,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":MAIN},"position":{"line":2,"character":2}}),
+        )["contents"]["value"]
+            .clone()
+    }
+
+    #[test]
+    fn a_missing_import_new_overload_or_unsaved_dependency_invalidates_the_active_tree() {
+        let mut server = Server::default();
+        let source = "require \"./lib\"\nanswer = read(1)\nanswer";
+        let lib = "def read(value); false; end";
+        open(&mut server, MAIN, source);
+        assert!(hover(&mut server).is_null());
+        assert!(server.types.is_some());
+        rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":lib}));
+        assert!(server.types.is_none());
+        assert_eq!(hover(&mut server), "answer : Bool");
+        assert_eq!(hover(&mut server), "answer : Bool");
+        open(
+            &mut server,
+            LIB,
+            &format!("{lib}\ndef read(value : Int32); 42; end"),
+        );
+        assert!(server.types.is_none());
+        assert_eq!(hover(&mut server), "answer : Int32");
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":LIB,"version":2},
+            "contentChanges":[{"text":"def read(value); :ok; end"}]}),
+        );
+        assert!(server.types.is_none());
+        assert_eq!(hover(&mut server), "answer : Symbol");
+        rpc(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":LIB}}),
+        );
+        assert_eq!(hover(&mut server), "answer : Bool");
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":LIB,"text":null}),
+        );
+        assert!(server.types.is_none());
+        assert!(hover(&mut server).is_null());
+    }
+
+    #[test]
+    fn editing_or_reopening_the_same_document_drops_old_node_identities() {
+        let mut server = Server::default();
+        let disk = "\nanswer = 1\nanswer";
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":MAIN,"text":disk}),
+        );
+        open(&mut server, MAIN, disk);
+        assert_eq!(hover(&mut server), "answer : Int32");
+        assert!(server.types.is_some());
+        rpc(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":MAIN}}),
+        );
+        assert!(server.types.is_none());
+        open(&mut server, MAIN, disk);
+        assert_eq!(hover(&mut server), "answer : Int32");
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":MAIN,"version":2},
+            "contentChanges":[{"text":"\nanswer = true\nanswer"}]}),
+        );
+        assert!(server.types.is_none());
+        assert_eq!(hover(&mut server), "answer : Bool");
+    }
+
+    #[test]
+    fn conditional_views_and_templates_never_publish_expression_slots() {
+        let mut server = Server::default();
+        rpc(
+            &mut server,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{
+                "entrypoints":[{"path":"main.cr","flags":["feature"]}]
+            }}]}),
+        );
+        open(
+            &mut server,
+            MAIN,
+            "{% if flag?(:feature) %}\nanswer = 1\nanswer\n{% end %}",
+        );
+        assert_eq!(hover(&mut server), "answer : Int32");
+        assert!(server.types.is_none());
+        let view = "file:///app/view.ecr";
+        open(&mut server, view, "<% answer = true %>\n<%= answer %>");
+        let result = rpc(
+            &mut server,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":view},"position":{"line":1,"character":6}}),
+        );
+        assert_eq!(result["contents"]["value"], "answer : Bool");
+        assert!(server.types.is_none());
+    }
+
+    #[test]
+    fn switching_entrypoints_rechecks_unchanged_nodes_against_the_selected_program() {
+        let mut server = Server::default();
+        rpc(
+            &mut server,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{
+                "entrypoints":[{"name":"a","path":"a.cr"},{"name":"b","path":"b.cr"}]
+            }}]}),
+        );
+        for (name, value) in [("a", "1"), ("b", "true")] {
+            rpc(
+                &mut server,
+                "microlite/file",
+                json!({"uri":format!("file:///app/{name}.cr"),"text":format!("require \"./main\"\ndef source; {value}; end")}),
+            );
+        }
+        open(&mut server, MAIN, "\nanswer = source\nanswer");
+        for (name, expected) in [("a", "Int32"), ("b", "Bool"), ("a", "Int32")] {
+            rpc(
+                &mut server,
+                "microlite/selectEntrypoint",
+                json!({"rootUri":"file:///app","name":name}),
+            );
+            assert!(server.types.is_none());
+            assert_eq!(hover(&mut server), format!("answer : {expected}"));
+            assert!(server.types.is_some());
+        }
     }
 }

@@ -127,9 +127,10 @@ impl<'a> Analysis<'a> {
             return self.field_type(target, &field);
         }
         let summary = method.ty.as_ref()?;
-        self.inference.summary(target, method, budget, |budget| {
-            self.summary_result(target, method, summary, None, budget)
-        })
+        self.inference
+            .summary(target, method, budget, &self.exhausted, |budget| {
+                self.summary_result(target, method, summary, None, budget)
+            })
     }
 
     pub(super) fn call_summary_result(
