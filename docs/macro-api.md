@@ -6,7 +6,21 @@ Microlite expands macros in Rust using the current source buffers, the selected 
 
 Every new interpreter method or reflection feature needs a fixture checked against the real Crystal compiler. Include the Crystal version or commit, the command, and the expected expansion or error so another contributor can reproduce it. Run the same case through Microlite's public request API and update the inventory below. Keep compiler execution in the fixture workflow, outside live analysis.
 
-Keep the evaluator boundary small. An AST node and a context go in. The result describes the expansion, its possible effects and whether evaluation was complete. File access and authorized generators belong to the host.
+[Context::expand](../crates/macros/src/lib.rs) accepts the current document, its invocation node and the kind of expansion. A complete result owns the source and the offsets of body splices, identifiers, file reads, renders and literals. Empty source is a successful expansion. Failure discards those offsets and the partial source together. Requests for files or authorized generators stay with the host so an input arriving later can resolve the call.
+
+The [live index](../crates/macros/src/live.rs) keeps reflection reads and possible declaration effects separate from emitted text. A failed hook can leave a known owner open while another hook emits a usable method. If an effect cannot be bounded, the index marks the wider scope incomplete. Parsed definitions remain reusable across invocations.
+
+### Reproducing a compiler fixture
+
+Crystal 1.22.3 expands [the continued string fixture](../tests/fixtures/macros/continued.cr) into six methods on Example. [The public completion test](../tests/macro_ast_api.rs) uses the same file and checks each method name. Run both from the repository root.
+
+```sh
+file=tests/fixtures/macros/continued.cr
+crystal tool expand -f json -c "${file}:11:3" "$file"
+cargo test --locked --test macro_ast_api parts_of_a_continued_pattern
+```
+
+The expanded method names in order are `generated_0_timestamp`, `generated_1_StringLiteral`, `generated_2_source`, `generated_3_message`, `generated_4_data` and `generated_5_exception`.
 
 ## What was checked
 
