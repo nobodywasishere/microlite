@@ -292,13 +292,58 @@ impl Target {
             if node.kind() == "require" {
                 offset += 1;
             } else if matches!(node.kind(), "macro_if" | "macro_unless")
-                && let Some(paths) = self.branch_imports(doc, node, 32)
+                && let Some(paths) = self
+                    .branch_imports(doc, node, 32)
+                    .or_else(|| self.declaration_imports(doc, node))
             {
                 let at = offset.min(requires.len());
                 offset = at + paths.len();
                 requires.splice(at..at, paths);
             }
         }
+    }
+
+    // A selected branch may declare a type or foreign function beside its
+    // imports. Evaluate with no program symbols and validate the whole output
+    // before taking any paths. Never execute a project call to discover files.
+    fn declaration_imports(&self, doc: &Document, node: Node) -> Option<Vec<String>> {
+        if !doc.source(node).contains("require") {
+            return None;
+        }
+        let context = crate::macros::Context {
+            owners: None,
+            files: &[],
+            owner: "",
+            target: self,
+            uri: "",
+            before: 0,
+        };
+        let text = crate::macros::inline(&context, doc, node)?;
+        if text.trim().is_empty() {
+            return Some(vec![]);
+        }
+        let body = Document::new(&mut crate::parser(), text, 0);
+        let root = body.tree.root_node();
+        if root.has_error() || !body.recovered_dots.is_empty() {
+            return None;
+        }
+        let mut paths = vec![];
+        let mut declaration = false;
+        for stmt in root.named_children(&mut root.walk()) {
+            let decl = if stmt.kind() == "visibility_modifier" {
+                stmt.named_child(1)?
+            } else {
+                stmt
+            };
+            match decl.kind() {
+                "comment" => {}
+                "require" => literal_imports(body.source(decl), &mut paths)?,
+                "class_def" | "struct_def" | "module_def" | "lib_def" | "fun_def" | "alias"
+                | "const_assign" => declaration = true,
+                _ => return None,
+            }
+        }
+        declaration.then_some(paths)
     }
 
     // Unknown conditions and known empty branches have different semantics.

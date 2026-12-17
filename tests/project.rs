@@ -291,3 +291,25 @@ fn skip_file_keeps_inactive_providers_and_their_imports_out_of_dispatch() {
         check(&mut server, *unique);
     }
 }
+
+#[test]
+fn imports_beside_declarations_follow_the_active_branch() {
+    let source = r#"
+{% if flag?(:feature) %}
+  require "./on"
+  class MyFeature; end
+{% else %}
+  private ENABLED = false
+  require "./off"
+{% end %}
+{% unless flag?(:standalone) %}
+  fun main : Int32; 0; end
+  {% if flag?(:feature) %}
+    require "./common"
+  {% end %}
+{% end %}
+"#;
+    assert_eq!(selected(source, &["feature"]), ["on.cr", "common.cr"]);
+    assert_eq!(selected(source, &["feature", "standalone"]), ["on.cr"]);
+    assert_eq!(selected(source, &[]), ["off.cr"]);
+}
