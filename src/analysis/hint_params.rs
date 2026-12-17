@@ -168,30 +168,43 @@ impl<'a> Analysis<'a> {
         // project a private helper onto another lexical owner.
         let lineage = self.lineage(owner);
         let mut sites = Vec::new();
-        let mut collect = |uri: &str, index: &'a crate::index::Index, key: &str| {
-            if uri != self.uri
-                && let Some(calls) = index.call_sites.get(key)
-            {
+        let prefix = call_sites::local_key("", owner.class, name);
+        for (uri, index) in &self.files {
+            if *uri == self.uri {
+                continue;
+            }
+            let mut collect = |calls: &'a [call_sites::Site]| {
                 sites.extend(
                     calls
                         .iter()
                         .map(|site| (&index.declarations[site.caller], site)),
                 );
+                (sites.len() <= 64).then_some(())
+            };
+            if !private
+                && !owner.class
+                && let Some(calls) = index.call_sites.get(name)
+            {
+                collect(calls)?;
             }
-            (sites.len() <= 64).then_some(())
-        };
-        for scope in &lineage {
-            if private && *scope != owner.name {
-                continue;
-            }
-            let key = call_sites::local_key(scope, owner.class, name);
-            for (uri, index) in self.contributing(scope) {
-                collect(uri, index, &key)?;
-            }
-        }
-        if !private && !owner.class {
-            for (uri, index) in &self.files {
-                collect(uri, index, name)?;
+            for (scope, calls) in index.self_calls(&prefix) {
+                if scope != owner.name {
+                    if private {
+                        continue;
+                    }
+                    // Either the caller or the callee may be inherited.
+                    if !lineage.iter().any(|s| s == scope)
+                        && !self
+                            .lineage(&Receiver {
+                                name: scope.into(),
+                                class: owner.class,
+                            })
+                            .contains(&owner.name)
+                    {
+                        continue;
+                    }
+                }
+                collect(calls)?;
             }
         }
         if sites.is_empty() {
@@ -204,7 +217,7 @@ impl<'a> Analysis<'a> {
             .position(|p| p == param)?;
         // Bare calls can resolve to macros before methods. Don't project
         // their arguments onto a same-named runtime helper.
-        let shadowed = std::cell::OnceCell::new();
+        let mut shadowed = BTreeMap::new();
         let methods = self.lookup(owner, name, false);
         let selection = self.doc.span(method);
         let mut types = Results::default();
@@ -224,19 +237,33 @@ impl<'a> Analysis<'a> {
             // A call on self proves which receiver runs the inherited
             // caller. Keep the original declaration for lexical constants.
             let on_self = site.receiver == Summary::Receiver;
-            let context = self.caller_context(if on_self { local } else { caller });
+            let inherited = on_self && !lineage.contains(&caller.owner);
+            let concrete = if on_self && !inherited { local } else { caller };
+            let context = self.caller_context(concrete);
             let resolve = |summary: &Summary| self.indexed_input(&context, caller, summary);
             if on_self {
-                if !local.generated
-                    && !*shadowed.get_or_init(|| {
-                        lineage.iter().any(|scope| {
-                            self.owner_methods(scope.clone(), owner.class, true)
+                let target = if inherited { &context } else { owner };
+                if local.generated
+                    || *shadowed.entry(&concrete.owner).or_insert_with(|| {
+                        self.implicit_scopes(target).into_iter().any(|(scope, _)| {
+                            self.owner_methods(scope, target.class, true)
                                 .any(|(_, d)| d.name == name && d.macro_scope.is_some())
                         })
                     })
                 {
-                    types.add_type(self.self_argument(owner, site, slot, resolve))?;
+                    continue;
                 }
+                if inherited {
+                    let candidates = self.lookup(target, name, false);
+                    let Some((_, resolved)) = positional_target(&candidates, site.args.len())
+                    else {
+                        continue;
+                    };
+                    if !std::ptr::eq(local, resolved) {
+                        continue;
+                    }
+                }
+                types.add_type(self.self_argument(target, site, slot, resolve))?;
                 continue;
             }
             let Some(receiver) = resolve(&site.receiver) else {

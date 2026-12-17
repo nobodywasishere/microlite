@@ -647,3 +647,66 @@ end"#;
         );
     }
 }
+
+#[test]
+fn calls_on_a_subclass_reach_an_inherited_helper_only_if_it_wins_dispatch() {
+    let lib = r#"module Draw
+  class Brush
+    def paint; end
+  end
+  struct Icon < Shape
+    def draw(tool : Brush)
+      apply(tool)
+    end
+  end
+end"#;
+    let source = "abstract struct Draw::Shape\n  def apply(item); it¦em; end\nend";
+    for (caller, callee) in [
+        (lib.to_owned(), source.to_owned()),
+        (
+            lib.replace("apply(tool)", "self.apply(tool)"),
+            source.to_owned(),
+        ),
+        (
+            lib.replace("def draw", "def self.draw"),
+            source.replace("def apply", "def self.apply"),
+        ),
+        (
+            lib.replace(" < Shape", "\n    include Shape"),
+            source.replace("abstract struct", "module"),
+        ),
+    ] {
+        let hint = lookup(&caller, &callee, "hover");
+        assert_eq!(
+            hint["contents"]["value"], "item : ~Draw::Brush",
+            "{caller}: {hint}"
+        );
+        let target = lookup(
+            &caller,
+            &callee.replace("it¦em", "item.pa¦int"),
+            "definition",
+        );
+        assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+        assert_eq!(target[0]["range"]["start"]["line"], 2, "{target}");
+    }
+    for invalid in [
+        lib.replace("def draw", "def apply(item); end\n    def draw"),
+        lib.replace("def draw", "def apply(item : Brush); end\n    def draw"),
+        lib.replace("def draw", "macro apply(item); nil; end\n    def draw"),
+        lib.replace("def draw", "def self.draw"),
+        lib.replace(" < Shape", ""),
+    ] {
+        let result = lookup(&invalid, source, "hover");
+        assert!(result.is_null(), "{invalid}: {result}");
+    }
+    let unrelated = format!(
+        "class Other\n  def draw\n{}  end\nend\n{lib}",
+        "    apply(1)\n".repeat(65)
+    );
+    assert_eq!(
+        lookup(&unrelated, source, "hover")["contents"]["value"],
+        "item : ~Draw::Brush"
+    );
+    let overflow = lib.replace("apply(tool)", &"apply(tool)\n".repeat(65));
+    assert!(lookup(&overflow, source, "hover").is_null());
+}

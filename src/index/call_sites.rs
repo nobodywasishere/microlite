@@ -26,10 +26,22 @@ pub(crate) struct EnclosingBlock {
 // common public method elsewhere must not exhaust a private helper's budget.
 pub(crate) fn local_key(owner: &str, class: bool, name: &str) -> String {
     let separator = if class { "." } else { "#" };
-    format!("{owner}{separator}{name}")
+    format!("{name}{separator}{owner}")
 }
 
 impl Index {
+    // Keep owners grouped under the called name so inherited helpers can
+    // find their callers without enumerating every subtype in the program.
+    pub(crate) fn self_calls<'a>(
+        &'a self,
+        prefix: &str,
+    ) -> impl Iterator<Item = (&'a str, &'a [Site])> {
+        use std::ops::Bound::{Included, Unbounded};
+        self.call_sites
+            .range::<str, _>((Included(prefix), Unbounded))
+            .map_while(move |(key, sites)| Some((key.strip_prefix(prefix)?, sites.as_slice())))
+    }
+
     pub(super) fn collect_calls(&mut self, doc: &Document, method: Node, caller: usize) {
         let decl = &self.declarations[caller];
         if decl.owner.is_empty() && !doc.source(method).contains('.') {
