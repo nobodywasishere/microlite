@@ -1,9 +1,10 @@
 //! Structural requirements come from operations on one binding in this
 //! method. The visible program supplies possible implementations, never a
 //! closed universe of types. Even a unique witness stays partial.
+mod blocks;
 mod mixins;
 
-use super::{Analysis, Node, Receiver, ancestors, unions};
+use super::{Analysis, Node, Receiver, unions};
 use crate::{index::Declaration, parameters::Call};
 use std::collections::BTreeSet;
 
@@ -45,68 +46,23 @@ impl<'a> Analysis<'a> {
     // Follow plain value copies in the same scope. A read must still see
     // exactly the original write, even inside a branch or captured block.
     fn receiver_uses(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
-        let scope =
-            ancestors(id).find(|n| matches!(n.kind(), "method_def" | "block" | "macro_def"))?;
-        if scope.kind() == "macro_def" {
-            return None;
-        }
-        let body = scope.child_by_field_name("body")?;
-        let source = self.doc.source(body);
         let mut pending = vec![id];
         let mut uses = Vec::new();
         let mut budget = 16usize;
         while let Some(id) = pending.pop() {
             budget = budget.checked_sub(1)?;
-            let write = (id.parent()?.kind() == "assign").then_some(id);
-            let spelling = self.doc.source(id);
-            if source.len() > 65536 || spelling.is_empty() {
-                return None;
-            }
-
-            for (offset, _) in source.match_indices(spelling) {
-                let start = body.start_byte() + offset;
-                let Some(read) =
-                    body.named_descendant_for_byte_range(start, start + spelling.len())
-                else {
-                    continue;
-                };
-                if read.start_byte() != start
-                    || read.end_byte() != start + spelling.len()
-                    || read.kind() != "identifier"
-                {
-                    continue;
-                }
+            for read in self.input_reads(id)? {
                 let expr = read.parent()?;
-                let copy = expr.kind() == "assign" && expr.child_by_field_name("rhs") == Some(read);
-                if (!copy && expr.child_by_field_name("receiver") != Some(read))
-                    || self.local(read) != Some(id)
-                    || ancestors(expr)
-                        .take_while(|&n| n != scope)
-                        .any(|n| n.kind().starts_with("macro_"))
-                    || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[write])
-                    || !self
-                        .doc
-                        .guards_at(
-                            Some(id),
-                            read,
-                            spelling,
-                            |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
-                            |_| false,
-                        )
-                        .is_empty()
-                {
-                    continue;
-                }
-                if copy {
-                    if expr.named_child_count() == 2
-                        && let Some(lhs) = expr.child_by_field_name("lhs").filter(|n| {
-                            n.kind() == "identifier" && n.start_byte() > id.start_byte()
-                        })
-                    {
-                        pending.push(lhs);
-                    }
-                } else {
+                if expr.child_by_field_name("receiver") == Some(read) {
                     uses.push(expr);
+                } else if expr.kind() == "assign"
+                    && expr.child_by_field_name("rhs") == Some(read)
+                    && expr.named_child_count() == 2
+                    && let Some(lhs) = expr
+                        .child_by_field_name("lhs")
+                        .filter(|n| n.kind() == "identifier")
+                {
+                    pending.push(lhs);
                 }
             }
         }
@@ -117,7 +73,9 @@ impl<'a> Analysis<'a> {
         let mut requirements = Vec::new();
         let mut remaining = 1024usize;
         let mut seen = BTreeSet::new();
-        for expr in self.receiver_uses(id)? {
+        let mut uses = self.receiver_uses(id)?;
+        self.forward_yielded_operations(&mut uses)?;
+        for expr in uses {
             let Some(call) = Call::from_expr(self.doc, expr) else {
                 continue;
             };

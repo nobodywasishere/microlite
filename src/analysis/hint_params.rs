@@ -59,6 +59,61 @@ impl<'a> Analysis<'a> {
             .or_else(|| self.structural_receiver(id))
     }
 
+    // Follow one binding in the current tree. The spelling search is only a
+    // prefilter; every result must be an identifier with this reaching write.
+    pub(super) fn input_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
+        let scope = super::ancestors(id).find(|n| super::is_scope(n.kind()))?;
+        if !matches!(scope.kind(), "method_def" | "block") || id.kind() != "identifier" {
+            return None;
+        }
+        let body = scope.child_by_field_name("body")?;
+        let source = self.doc.source(body);
+        let spelling = self.doc.source(id);
+        if source.len() > 65536 || spelling.is_empty() {
+            return None;
+        }
+        let write = (id.parent()?.kind() == "assign").then_some(id);
+        let mut reads = Vec::new();
+        for (offset, _) in source.match_indices(spelling) {
+            let start = body.start_byte() + offset;
+            if start <= id.start_byte()
+                || source[..offset].ends_with(crate::occurrences::word)
+                || source[offset + spelling.len()..].starts_with(crate::occurrences::word)
+            {
+                continue;
+            }
+            let end = start + spelling.len();
+            let Some(read) = body.named_descendant_for_byte_range(start, end) else {
+                continue;
+            };
+            if read.kind() != "identifier"
+                || read.byte_range() != (start..end)
+                || self.local(read) != Some(id)
+                || super::ancestors(read)
+                    .take_while(|&n| n != scope)
+                    .any(|n| n.kind().starts_with("macro_"))
+                || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[write])
+                || !self
+                    .doc
+                    .guards_at(
+                        Some(id),
+                        read,
+                        spelling,
+                        |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
+                        |_| false,
+                    )
+                    .is_empty()
+            {
+                continue;
+            }
+            if reads.len() == 128 {
+                return None;
+            }
+            reads.push(read);
+        }
+        Some(reads)
+    }
+
     // A typed operation in this body restricts its input even if no one
     // calls the method. Keep the restriction open to subtypes and overrides.
     fn parameter_requirement(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
