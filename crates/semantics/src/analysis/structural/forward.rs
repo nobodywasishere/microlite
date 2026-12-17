@@ -2,6 +2,7 @@
 //! performs on that slot. Only look one hop into the active syntax tree.
 use super::{BTreeSet, Call, Ctx, Node, unions};
 use crate::index::ParameterKind;
+use microlite_types::Limits;
 
 impl<'a> Ctx<'a> {
     pub(super) fn forward_input_operations(
@@ -20,7 +21,7 @@ impl<'a> Ctx<'a> {
                 continue;
             };
             if seen.insert(input.start_byte()) {
-                if seen.len() > 16 {
+                if Limits::reached("STRUCTURAL_COPIES", seen.len() > Limits::STRUCTURAL_COPIES) {
                     return None;
                 }
                 // receiver_uses follows copies, never another helper call.

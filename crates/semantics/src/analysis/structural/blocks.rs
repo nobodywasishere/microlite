@@ -3,10 +3,11 @@
 //! forwarding, including methods that never invoke their block.
 use super::{BTreeSet, Call, Ctx, Node, Receiver, Requirement, unions};
 use crate::index::{BlockInputs, ParameterKind, Summary};
+use microlite_types::Limits;
 
 impl<'a> Ctx<'a> {
     pub(super) fn forward_yielded_operations(&self, uses: &mut Vec<Node<'a>>) -> Option<()> {
-        let mut remaining = 128usize;
+        let mut remaining = Limits::STRUCTURAL_BLOCK_VISITS;
         let mut i = 0;
         'usage: while i < uses.len() {
             let expr = uses[i];
@@ -26,7 +27,10 @@ impl<'a> Ctx<'a> {
             let mut yields_self = false;
             for (_, file) in &self.program.files {
                 for d in file.instance_methods(&name) {
-                    remaining = remaining.checked_sub(1)?;
+                    remaining = remaining.checked_sub(1).or_else(|| {
+                        Limits::hit("STRUCTURAL_BLOCK_VISITS");
+                        None
+                    })?;
                     if !self.accepts_operation(&call, d) {
                         continue;
                     }
@@ -95,7 +99,7 @@ impl<'a> Ctx<'a> {
         name: &str,
         depth: u8,
     ) -> bool {
-        if depth == 0 {
+        if Limits::reached("STRUCTURAL_CHAIN", depth == 0) {
             return false;
         }
         if let Some(arms) = receiver.alternatives(&self.paths) {
@@ -122,32 +126,33 @@ impl<'a> Ctx<'a> {
         }
         let params = block.child_by_field_name("params");
         let count = params.map_or(1, |p| p.named_child_count());
-        count <= 16
-            && (0..count).all(|pos| {
-                let uses = match params {
-                    Some(params) => params
-                        .named_child(pos)
-                        .and_then(|param| param.child_by_field_name("name"))
-                        .and_then(|id| self.receiver_uses(id)),
-                    None => self.yield_operations(block),
-                };
-                let Some(uses) = uses else { return false };
-                if uses.is_empty() {
+        !Limits::reached(
+            "STRUCTURAL_BLOCK_PARAMS",
+            count > Limits::STRUCTURAL_BLOCK_PARAMS,
+        ) && (0..count).all(|pos| {
+            let uses = match params {
+                Some(params) => params
+                    .named_child(pos)
+                    .and_then(|param| param.child_by_field_name("name"))
+                    .and_then(|id| self.receiver_uses(id)),
+                None => self.yield_operations(block),
+            };
+            let Some(uses) = uses else { return false };
+            if uses.is_empty() {
+                return true;
+            }
+            let Some(input) = self.block_input_for(None, receiver, methods.clone(), count, pos, 0)
+            else {
+                return false;
+            };
+            uses.into_iter().all(|expr| {
+                let Some(send) = Call::from_expr(self.doc, expr) else {
                     return true;
-                }
-                let Some(input) =
-                    self.block_input_for(None, receiver, methods.clone(), count, pos, 0)
-                else {
-                    return false;
                 };
-                uses.into_iter().all(|expr| {
-                    let Some(send) = Call::from_expr(self.doc, expr) else {
-                        return true;
-                    };
-                    let method = self.call_name(expr, send.method);
-                    self.supports_send(&input, &send, &method, depth - 1)
-                })
+                let method = self.call_name(expr, send.method);
+                self.supports_send(&input, &send, &method, depth - 1)
             })
+        })
     }
 
     // A common method is safe for navigation even when the enclosing
@@ -157,7 +162,7 @@ impl<'a> Ctx<'a> {
         req: &Requirement<'a>,
         matches: &BTreeSet<String>,
     ) -> Option<Receiver> {
-        if !(2..=64).contains(&matches.len()) {
+        if !Limits::refine_structural(matches.len()) {
             return None;
         }
         let mut origin = None;

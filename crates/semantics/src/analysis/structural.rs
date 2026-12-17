@@ -7,6 +7,7 @@ mod mixins;
 
 use super::{Ctx, Node, Receiver, unions};
 use crate::{index::Declaration, parameters::Call};
+use microlite_types::Limits;
 use microlite_types::traced_type;
 use std::collections::BTreeSet;
 
@@ -60,9 +61,12 @@ impl<'a> Ctx<'a> {
     fn receiver_uses(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
         let mut pending = vec![id];
         let mut uses = Vec::new();
-        let mut budget = 16usize;
+        let mut budget = Limits::STRUCTURAL_COPIES;
         while let Some(id) = pending.pop() {
-            budget = budget.checked_sub(1)?;
+            budget = budget.checked_sub(1).or_else(|| {
+                Limits::hit("STRUCTURAL_COPIES");
+                None
+            })?;
             for read in self.structural_reads(id)? {
                 let expr = read.parent()?;
                 if expr.child_by_field_name("receiver") == Some(read)
@@ -92,7 +96,7 @@ impl<'a> Ctx<'a> {
 
     fn operations(&self, uses: Vec<Node<'a>>, goal: Goal<'a>) -> Option<Vec<Requirement<'a>>> {
         let mut requirements = Vec::new();
-        let mut remaining = 1024usize;
+        let mut remaining = Limits::STRUCTURAL_VISITS;
         let mut seen = BTreeSet::new();
         for expr in uses {
             let Some(call) = Call::from_expr(self.doc, expr) else {
@@ -125,7 +129,10 @@ impl<'a> Ctx<'a> {
             let mut declared = false;
             for (_, file) in self.program.files.iter() {
                 for d in file.instance_methods(&name) {
-                    remaining = remaining.checked_sub(1)?;
+                    remaining = remaining.checked_sub(1).or_else(|| {
+                        Limits::hit("STRUCTURAL_VISITS");
+                        None
+                    })?;
                     declared = true;
                     if self.accepts_operation(&call, d) {
                         owners.insert(d.owner());
@@ -137,7 +144,12 @@ impl<'a> Ctx<'a> {
             if !declared {
                 continue;
             }
-            if owners.is_empty() || requirements.len() == 32 {
+            if owners.is_empty()
+                || Limits::reached(
+                    "STRUCTURAL_REQUIREMENTS",
+                    requirements.len() == Limits::STRUCTURAL_REQUIREMENTS,
+                )
+            {
                 return None;
             }
             requirements.push(Requirement {
@@ -216,7 +228,7 @@ impl<'a> Ctx<'a> {
         // A plain local copy can carry the input to the queried send.
         // The forward walk below still checks that the same write reaches it.
         let mut read = expr.child_by_field_name("receiver")?;
-        for _ in 0..16 {
+        for _ in 0..Limits::STRUCTURAL_COPIES {
             let write = self.local(read)?.parent()?;
             if write.kind() != "assign" || write.named_child_count() != 2 {
                 break;
@@ -288,7 +300,9 @@ impl<'a> Ctx<'a> {
             owners
         };
         if self
-            .refine_chains(&requirements, &mut matches, &mut 128)
+            .refine_chains(&requirements, &mut matches, &mut {
+                Limits::STRUCTURAL_FUEL
+            })
             .is_none()
         {
             return Some(vec![]);
@@ -323,7 +337,7 @@ impl<'a> Ctx<'a> {
         matches: &mut BTreeSet<String>,
         fuel: &mut u8,
     ) -> Option<()> {
-        if !(2..=64).contains(&matches.len()) {
+        if !Limits::refine_structural(matches.len()) {
             return Some(());
         }
         let mut viable = matches.clone();
@@ -349,12 +363,17 @@ impl<'a> Ctx<'a> {
                         .any(|method| {
                             self.detached_result(&receiver, &[method], fuel)
                                 .is_some_and(|value| {
-                                    self.supports_send(&value, &next, &next_name, 4)
+                                    self.supports_send(
+                                        &value,
+                                        &next,
+                                        &next_name,
+                                        Limits::STRUCTURAL_CHAIN,
+                                    )
                                 })
                         })
                 })
                 .collect::<BTreeSet<_>>();
-            if *fuel == 0 {
+            if Limits::reached("STRUCTURAL_FUEL", *fuel == 0) {
                 return None;
             }
             if !supported.is_empty() {
@@ -379,8 +398,8 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let mut matches = self.implementations(&requirements)?;
-        let mut fuel = 128;
-        if (2..=64).contains(&matches.len())
+        let mut fuel = Limits::STRUCTURAL_FUEL;
+        if Limits::refine_structural(matches.len())
             && let Goal::Result(expr) = goal
             && let Some(value) = self.open_slot(expr, &requirements, &matches)
         {
@@ -393,7 +412,7 @@ impl<'a> Ctx<'a> {
             return self.shared_operation(req, &matches);
         }
         if let Goal::Result(expr) = goal {
-            if !(2..=64).contains(&matches.len()) {
+            if !Limits::refine_structural(matches.len()) {
                 return None;
             }
             let req = requirements.iter().find(|req| req.expr == expr)?;
@@ -549,7 +568,7 @@ impl<'a> Ctx<'a> {
         let mut result = unions::Results::new(&self.paths);
         for method in methods {
             result.add_type(self.detached_result(&recv, &[method], fuel))?;
-            if *fuel == 0 {
+            if Limits::reached("STRUCTURAL_FUEL", *fuel == 0) {
                 return None;
             }
         }

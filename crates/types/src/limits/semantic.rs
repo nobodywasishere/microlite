@@ -63,4 +63,42 @@ impl Limits {
     pub fn depth_from_budget(remaining: u8) -> u8 {
         Self::EXPRESSION_DEPTH.saturating_sub(remaining)
     }
+    /// Distinct implicit receiver scopes visited in method lookup.
+    pub const OWNER_SCOPES: usize = 64;
+    /// Namespace aliases followed when resolving a constant.
+    pub const ALIASES: usize = 16;
+    /// Alias hops when comparing a C parameter to a literal.
+    pub const C_ALIASES: usize = 8;
+    /// Source bytes inspected when collecting local parameter reads.
+    pub const HINT_BODY_BYTES: usize = 65536;
+    /// Flow visits per read when tracing an untyped parameter.
+    pub const HINT_FLOW: usize = 512;
+    /// Reads of a single parameter used to derive its bounds.
+    pub const HINT_READS: usize = 128;
+    /// Statements in a body used to infer input requirements.
+    pub const HINT_STATEMENTS: usize = 128;
+    /// Overloads considered when deriving an input restriction.
+    pub const HINT_CANDIDATES: usize = 128;
+    /// Union arms considered for an input requirement.
+    pub const HINT_ARMS: usize = 64;
+    /// Local copies followed to identify a structural receiver.
+    pub const STRUCTURAL_COPIES: usize = 16;
+    /// Statements and mixin paths traversed per structural walk.
+    pub const STRUCTURAL_VISITS: usize = 1024;
+    /// Operations used to constrain a receiver by its uses.
+    pub const STRUCTURAL_REQUIREMENTS: usize = 32;
+    /// Structural witnesses compared when refining a chain.
+    pub const STRUCTURAL_MATCHES: usize = 64;
+    /// Summary steps shared by all structural candidates.
+    pub const STRUCTURAL_FUEL: u8 = 128;
+    /// Successive operations examined on a structural result.
+    pub const STRUCTURAL_CHAIN: u8 = 4;
+    /// Steps tracing block arguments from a structural send.
+    pub const STRUCTURAL_BLOCK_VISITS: usize = 128;
+    /// Block parameters considered when matching a structural send.
+    pub const STRUCTURAL_BLOCK_PARAMS: usize = 16;
+
+    pub fn refine_structural(count: usize) -> bool {
+        count >= 2 && !Self::reached("STRUCTURAL_MATCHES", count > Self::STRUCTURAL_MATCHES)
+    }
 }

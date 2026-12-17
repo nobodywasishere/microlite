@@ -436,10 +436,14 @@ impl<'a> Ctx<'a> {
         let mut expected = original.clone();
         // Simple aliases retain their names for hover. A C parameter
         // still has the conversion rules of its underlying ABI type.
-        for _ in 0..8 {
+        for hop in 0..=Limits::C_ALIASES {
             let Some((scope, target)) = self.alias_target(&expected) else {
                 break;
             };
+            if hop == Limits::C_ALIASES {
+                Limits::hit("C_ALIASES");
+                break;
+            }
             expected = self.resolve_in(scope, target);
         }
         if actual == expected {

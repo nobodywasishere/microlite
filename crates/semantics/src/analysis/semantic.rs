@@ -266,7 +266,7 @@ impl<'a> Ctx<'a> {
             return false;
         };
         let scopes = self.implicit_scopes(target);
-        scopes.len() < 64
+        scopes.len() < Limits::OWNER_SCOPES
             && (!target.class || scopes.iter().any(|(s, _)| !s.class && s.name == "Class"))
             && scopes.into_iter().all(|(scope, _)| {
                 evidence.complete_for(&scope.name)

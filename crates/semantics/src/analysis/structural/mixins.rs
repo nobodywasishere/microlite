@@ -1,6 +1,7 @@
 //! A class can satisfy a contract entirely through its parent and mixins,
 //! without declaring any of the methods itself.
 use super::{BTreeSet, Ctx};
+use microlite_types::Limits;
 
 impl Ctx<'_> {
     pub(super) fn add_mixin_candidates(&self, candidates: &mut BTreeSet<String>) -> Option<()> {
@@ -22,7 +23,7 @@ impl Ctx<'_> {
         // Include paths may be relative. Treat the final component as a
         // prefilter only. Normal lookup checks the fully resolved lineage.
         let mut seen = BTreeSet::new();
-        let mut remaining = 1024usize;
+        let mut remaining = Limits::STRUCTURAL_VISITS;
         while let Some(name) = pending.pop() {
             let leaf = name.rsplit("::").next()?;
             if !seen.insert(leaf.to_owned()) {
@@ -30,7 +31,10 @@ impl Ctx<'_> {
             }
             for (_, file) in &self.program.files {
                 for decl in file.including(leaf) {
-                    remaining = remaining.checked_sub(1)?;
+                    remaining = remaining.checked_sub(1).or_else(|| {
+                        Limits::hit("STRUCTURAL_VISITS");
+                        None
+                    })?;
                     let owner = decl.qualified();
                     if candidates.insert(owner.clone()) && decl.kind == 2 {
                         // A module can itself be included by other owners.

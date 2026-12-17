@@ -4,6 +4,7 @@ use crate::{
     parameters::Call,
     types::unions::UNKNOWN,
 };
+use microlite_types::Limits;
 
 enum Reads {
     Inputs,
@@ -87,7 +88,9 @@ impl<'a> Ctx<'a> {
         let body = scope.child_by_field_name("body")?;
         let source = self.doc.source(body);
         let spelling = self.doc.source(id);
-        if source.len() > 65536 || spelling.is_empty() {
+        if Limits::reached("HINT_BODY_BYTES", source.len() > Limits::HINT_BODY_BYTES)
+            || spelling.is_empty()
+        {
             return None;
         }
         let write = (id.parent()?.kind() == "assign").then_some(id);
@@ -130,7 +133,11 @@ impl<'a> Ctx<'a> {
                     .take_while(|&n| n != scope)
                     .any(|n| n.kind().starts_with("macro_"))
                 || crate::index::conditions::writes_at_read(
-                    self.doc, body, read, &mut 512, structural,
+                    self.doc,
+                    body,
+                    read,
+                    &mut { Limits::HINT_FLOW },
+                    structural,
                 )
                 .as_deref()
                     != Some(&[write])
@@ -154,7 +161,7 @@ impl<'a> Ctx<'a> {
             {
                 continue;
             }
-            if reads.len() == 128 {
+            if Limits::reached("HINT_READS", reads.len() == Limits::HINT_READS) {
                 return None;
             }
             reads.push(read);
@@ -166,7 +173,12 @@ impl<'a> Ctx<'a> {
     // calls the method. Keep the restriction open to subtypes and overrides.
     pub(super) fn input_bounds(&self, method: Node<'a>, id: Node<'a>) -> Option<Vec<String>> {
         let body = method.child_by_field_name("body")?;
-        if id.kind() != "identifier" || body.named_child_count() > 128 {
+        if id.kind() != "identifier"
+            || Limits::reached(
+                "HINT_STATEMENTS",
+                body.named_child_count() > Limits::HINT_STATEMENTS,
+            )
+        {
             return None;
         }
         let mut bounds = Vec::new();
@@ -306,7 +318,10 @@ impl<'a> Ctx<'a> {
     ) -> Option<String> {
         let (recv, name, external) = self.dispatch(expr, 0)?;
         let candidates = self.call_targets(expr, &recv, &name, external);
-        if candidates.len() > 128 {
+        if Limits::reached(
+            "HINT_CANDIDATES",
+            candidates.len() > Limits::HINT_CANDIDATES,
+        ) {
             return None;
         }
         let mut bounds = Vec::new();
@@ -386,7 +401,7 @@ impl<'a> Ctx<'a> {
                 }
                 let actual = self.resolve_type(node, actual);
                 let arms = unions::members(&actual);
-                if arms.len() > 64 {
+                if Limits::reached("HINT_ARMS", arms.len() > Limits::HINT_ARMS) {
                     return None;
                 }
                 let matching = arms

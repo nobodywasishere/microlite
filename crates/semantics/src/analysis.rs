@@ -5,6 +5,7 @@ mod declared_checks;
 mod fields;
 mod forall;
 pub(crate) use forall::free_parameter;
+use microlite_types::Limits;
 mod generics;
 mod hint_params;
 pub mod hints;
@@ -287,7 +288,7 @@ impl<'a> Ctx<'a> {
         let mut path = name.to_owned();
         let mut scope = owner;
         let mut visited = Vec::new();
-        for _ in 0..16 {
+        for _ in 0..Limits::ALIASES {
             if path.starts_with("::") {
                 scope = "";
                 path = path.trim_start_matches("::").to_owned();
@@ -321,6 +322,7 @@ impl<'a> Ctx<'a> {
             path = format!("{target}{}", &qualified[end..]);
             scope = owner;
         }
+        Limits::hit("ALIASES");
         path
     }
 
@@ -482,7 +484,9 @@ impl<'a> Ctx<'a> {
         let mut owners = Vec::new();
         let mut pending = vec![key.clone()];
         while let Some(scope) = pending.pop() {
-            if owners.len() >= 64 || owners.contains(&scope) {
+            if owners.contains(&scope)
+                || Limits::reached("OWNER_SCOPES", owners.len() >= Limits::OWNER_SCOPES)
+            {
                 continue;
             }
             let Receiver { name, class } = scope;
