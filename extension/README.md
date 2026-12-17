@@ -23,7 +23,11 @@ Uvite keeps the fields of a splat parameter separate. For example, `[1].zip?(["x
 
 Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
 
-For an unambiguous private helper, Uvite can use callers in another file that reopens the same class. It also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.
+When another file reopens a class, Uvite can follow arguments from its callers into a helper. It also follows public calls from inherited methods. For example, a base class can call `emit(Writer.new)` and an override can use `def emit(io)` without a restriction. A hint of `: ~Writer` means Uvite found evidence for `Writer` but cannot rule out other callers. An ambiguous overload can leave this unknown.
+
+Uvite can infer block parameters from assignments a macro generates before inserting `{{ block.body }}`. If the macro inserts the body more than once, the parameter may have a different type each time and Uvite leaves it unresolved.
+
+Uvite also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.
 
 Uvite follows chained assignments such as `cache[key] = item = build` and nested shorthand calls such as `items.try &.[0]?.try &.name`. If a wrapper yields an inner block parameter to its caller, Uvite can trace it through one call with an explicit receiver and no arguments, such as `value.tap { |instance| yield instance }`.
 
