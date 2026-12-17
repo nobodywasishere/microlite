@@ -224,16 +224,15 @@ pub(crate) fn select<'d>(
     result
 }
 
-impl<'a> Call<'a> {
-    fn macro_api(&self, analysis: &Analysis<'a>) -> Option<&'a MacroApi> {
-        analysis
-            .macro_api
-            .filter(|_| analysis.doc.macro_context(self.method))
+impl<'a> Analysis<'a> {
+    fn call_macro_api(&self, call: &Call<'a>) -> Option<&'a MacroApi> {
+        self.macro_api
+            .filter(|_| self.doc.macro_context(call.method))
     }
 
     // Keep useful evidence even when the next argument is still being typed.
-    fn evidence(&self, analysis: &Analysis<'a>, depth: u8, syntax: bool) -> Vec<Option<String>> {
-        self.args
+    fn call_evidence(&self, call: &Call<'a>, depth: u8, syntax: bool) -> Vec<Option<String>> {
+        call.args
             .iter()
             .map(|arg| {
                 let node = if arg.node.kind() == "named_expr" {
@@ -242,17 +241,17 @@ impl<'a> Call<'a> {
                     arg.node
                 };
                 if syntax {
-                    analysis.macro_type(node, depth + 1)
+                    self.macro_type(node, depth + 1)
                 } else {
-                    analysis.argument_type(node, depth + 1)
+                    self.argument_type(node, depth + 1)
                 }
             })
             .collect()
     }
 
-    fn rank(
+    fn call_rank(
         &self,
-        analysis: &Analysis<'a>,
+        call: &Call<'a>,
         types: &[Option<&str>],
         d: &Declaration,
         map: &[usize],
@@ -262,11 +261,11 @@ impl<'a> Call<'a> {
         types
             .iter()
             .zip(map)
-            .zip(&self.args)
+            .zip(&call.args)
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
                 let (rank, bindings) =
-                    self.argument_rank(analysis, (d, slot), arg.node, (ty, None), api, None);
+                    self.argument_rank(call, (d, slot), arg.node, (ty, None), api, None);
                 for (var, value) in bindings {
                     if bound.get(&var).is_some_and(|prior| prior != &value) {
                         return Some(0);
@@ -281,7 +280,7 @@ impl<'a> Call<'a> {
 
     fn argument_rank(
         &self,
-        analysis: &Analysis<'a>,
+        call: &Call<'a>,
         (d, slot): (&Declaration, usize),
         arg: Node<'a>,
         (ty, whole): (&str, Option<&str>),
@@ -307,16 +306,16 @@ impl<'a> Call<'a> {
                 }
             }
             (Some(restriction), None) => {
-                if let Some(rank) = analysis.forall_match(
+                if let Some(rank) = self.forall_match(
                     || {
                         if let Some(receiver) = receiver {
                             return receiver.clone();
                         }
-                        self.method
+                        call.method
                             .parent()
                             .and_then(|expr| expr.child_by_field_name("receiver"))
-                            .and_then(|node| analysis.receiver(node, 0))
-                            .unwrap_or_else(|| analysis.implicit(self.method))
+                            .and_then(|node| self.receiver(node, 0))
+                            .unwrap_or_else(|| self.implicit(call.method))
                     },
                     d,
                     ty,
@@ -328,19 +327,16 @@ impl<'a> Call<'a> {
                 // Implementation search tests each possible concrete receiver.
                 // Its bindings can differ from the static type of the expression.
                 let rank = if let Some(receiver) = receiver {
-                    match analysis
-                        .specialize(receiver, d.owner(), restriction)
-                        .as_deref()
-                    {
+                    match self.specialize(receiver, d.owner(), restriction).as_deref() {
                         None | Some(UNKNOWN) => 1,
-                        Some(wanted) => analysis.resolved_rank(ty, wanted),
+                        Some(wanted) => self.resolved_rank(ty, wanted),
                     }
                 } else {
-                    analysis.restriction_rank(self.method, d.owner(), ty, restriction)
+                    self.restriction_rank(call.method, d.owner(), ty, restriction)
                 };
                 match rank {
-                    0 if ty == "Symbol" && analysis.enum_cast(arg, d.owner(), restriction) => 1,
-                    0 if analysis.lib_conversion(d, arg, ty, restriction) => 1,
+                    0 if ty == "Symbol" && self.enum_cast(arg, d.owner(), restriction) => 1,
+                    0 if self.lib_conversion(d, arg, ty, restriction) => 1,
                     0 => 0,
                     rank => rank + 2,
                 }
@@ -352,73 +348,70 @@ impl<'a> Call<'a> {
     // When deciding whether to invoke a fallback, unknown evidence must
     // leave a real method viable. Reject only incompatible call shapes or
     // concrete arguments that fail the existing overload restrictions.
-    pub(crate) fn viable(&self, analysis: &Analysis<'a>, d: &Declaration, depth: u8) -> bool {
-        let Some(map) = self.mapping(d, true) else {
+    pub(crate) fn viable(&self, call: &Call<'a>, d: &Declaration, depth: u8) -> bool {
+        let Some(map) = call.mapping(d, true) else {
             return false;
         };
         if map.iter().all(|&i| restriction(&d.parameters[i]).is_none()) {
             return true;
         }
-        let api = self.macro_api(analysis);
-        let types = self.evidence(analysis, depth, api.is_some());
+        let api = self.call_macro_api(call);
+        let types = self.call_evidence(call, depth, api.is_some());
         let row: Vec<_> = types
             .iter()
             .map(|ty| ty.as_deref().filter(|t| unions::members(t).len() == 1))
             .collect();
-        row.iter().all(Option::is_none) || self.rank(analysis, &row, d, &map, api) > 0
+        row.iter().all(Option::is_none) || self.call_rank(call, &row, d, &map, api) > 0
     }
 
     fn matching<'b>(
         &self,
-        analysis: &Analysis<'a>,
+        call: &Call<'a>,
         candidates: impl Iterator<Item = (&'b str, &'b Declaration)>,
         depth: u8,
         dispatch: &mut Dispatch<'b>,
         receiver: Option<&Receiver>,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
         let result: Vec<_> = candidates
-            .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
+            .filter_map(|(uri, d)| Some((uri, d, call.mapping(d, true)?)))
             .collect();
-        if !self.args.is_empty()
+        if !call.args.is_empty()
             && (result.len() > 1
                 || result.first().is_some_and(|(_, d, map)| {
                     map.iter()
                         .any(|&slot| restriction(&d.parameters[slot]).is_some())
                 }))
         {
-            let api = self.macro_api(analysis);
-            let mut types = self.evidence(analysis, depth, api.is_some());
+            let api = self.call_macro_api(call);
+            let mut types = self.call_evidence(call, depth, api.is_some());
             for (i, ty) in types.iter_mut().enumerate() {
                 let Some(actual) = ty else { continue };
                 let restrictions = result.iter().filter_map(|(_, d, map)| {
                     Some((d.owner(), restriction(&d.parameters[map[i]])?))
                 });
                 if api.is_none()
-                    && let Some(expanded) =
-                        analysis.dispatch_types(self.method, actual, restrictions)
+                    && let Some(expanded) = self.dispatch_types(call.method, actual, restrictions)
                 {
                     *actual = expanded;
                 }
             }
-            return select(analysis, result, &types, dispatch, |i, d, slot, ty| {
+            return select(self, result, &types, dispatch, |i, d, slot, ty| {
                 self.argument_rank(
-                    analysis,
+                    call,
                     (d, slot),
-                    self.args[i].node,
+                    call.args[i].node,
                     (ty, types[i].as_deref()),
                     api,
                     receiver,
                 )
             });
         }
-        if self.args.is_empty() && result.len() > 1 {
+        if call.args.is_empty() && result.len() > 1 {
             return zero_argument_matches(result);
         }
         result
     }
-}
 
-impl<'a> Analysis<'a> {
     // Normal navigation can show the signature of an invalid call to help
     // fix it. A conflicting signature is not a possible implementation.
     pub(crate) fn applicable_overloads<'b>(
@@ -431,7 +424,7 @@ impl<'a> Analysis<'a> {
             return vec![];
         };
         let mut dispatch = Dispatch::default();
-        let matches = call.matching(self, targets.into_iter(), 0, &mut dispatch, Some(receiver));
+        let matches = self.matching(&call, targets.into_iter(), 0, &mut dispatch, Some(receiver));
         if dispatch.incompatible {
             return vec![];
         }
@@ -464,7 +457,7 @@ impl<'a> Analysis<'a> {
         let Some(call) = Call::from_expr(self.doc, expr) else {
             return targets;
         };
-        let mut matches = call.matching(self, targets.iter().copied(), depth, dispatch, None);
+        let mut matches = self.matching(&call, targets.iter().copied(), depth, dispatch, None);
         // Array#[](range) and Indexable#[](index) have the same arity.
         // A variable index is common in loops. Keep both when its type
         // is unknown, and don't treat any user-defined index as an Int.
@@ -524,15 +517,15 @@ impl<'a> Analysis<'a> {
         }
         let mut signatures = Vec::new();
         let mut best = None;
-        let api = call.macro_api(self);
-        let evidence = call.evidence(self, 0, api.is_some());
+        let api = self.call_macro_api(&call);
+        let evidence = self.call_evidence(&call, 0, api.is_some());
         let types: Vec<_> = evidence.iter().map(Option::as_deref).collect();
         for (_, d) in self.candidates(&call) {
             let active = call.active_parameter(d);
             if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
                 let score = call
                     .mapping(d, false)
-                    .map_or(0, |map| call.rank(self, &types, d, &map, api));
+                    .map_or(0, |map| self.call_rank(&call, &types, d, &map, api));
                 let rank = (
                     call.block_matches(d),
                     score > 0,

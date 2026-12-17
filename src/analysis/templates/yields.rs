@@ -135,7 +135,7 @@ impl<'a> Analysis<'a> {
                 let [(uri, d)] = targets.as_slice() else {
                     continue;
                 };
-                if *uri != self.uri || d.selection != selection || !call.viable(caller, d, 0) {
+                if *uri != self.uri || d.selection != selection || !caller.viable(&call, d, 0) {
                     continue;
                 }
                 result

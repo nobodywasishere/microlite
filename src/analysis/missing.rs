@@ -113,12 +113,12 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let hook = self.missing_hook(&owner)?;
-        if methods.iter().any(|(_, d)| call.viable(self, d, depth))
+        if methods.iter().any(|(_, d)| self.viable(&call, d, depth))
             || (external
                 && self
                     .lookup(&owner, name, false)
                     .iter()
-                    .any(|(_, d)| !self.accessible(expr, d) && call.viable(self, d, depth)))
+                    .any(|(_, d)| !self.accessible(expr, d) && self.viable(&call, d, depth)))
         {
             return None;
         }
@@ -155,7 +155,7 @@ impl<'a> Analysis<'a> {
                 }
                 let mut method = Index::collect(&body).declarations.into_iter().next()?;
                 method.set_owner(&owner.name);
-                if method.name != name || method.class_method || !call.viable(self, &method, depth)
+                if method.name != name || method.class_method || !self.viable(&call, &method, depth)
                 {
                     return None;
                 }

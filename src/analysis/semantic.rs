@@ -159,7 +159,7 @@ impl<'a> Analysis<'a> {
             }
         }
         if mapped.is_empty() {
-            return Verdict::Contradiction(call.shape_problem(&name, &errors));
+            return Verdict::Contradiction(shape_problem(&call, &name, &errors));
         }
         mapped.retain(|(d, _)| d.accepts_block() == call.block.is_some());
         if mapped.is_empty() {
@@ -513,55 +513,53 @@ impl<'a> Analysis<'a> {
     }
 }
 
-impl Call<'_> {
-    fn shape_problem(&self, name: &str, errors: &[(&Declaration, SlotError)]) -> Problem {
-        use SlotError::*;
-        let (d, error) = errors[0];
-        let span = self.method.byte_range();
-        if errors.iter().any(|(_, e)| *e != error) {
-            return Problem::new(
+fn shape_problem(call: &Call, name: &str, errors: &[(&Declaration, SlotError)]) -> Problem {
+    use SlotError::*;
+    let (d, error) = errors[0];
+    let span = call.method.byte_range();
+    if errors.iter().any(|(_, e)| *e != error) {
+        return Problem::new(
+            span,
+            "argument-count",
+            format!("No overload of {name} accepts these arguments"),
+        );
+    }
+    match error {
+        Missing(slot)
+            if errors
+                .iter()
+                .all(|(other, _)| other.parameters[slot].name == d.parameters[slot].name) =>
+        {
+            Problem::new(
                 span,
                 "argument-count",
-                format!("No overload of {name} accepts these arguments"),
-            );
+                format!("Missing argument '{}' for {name}", d.parameters[slot].name),
+            )
         }
-        match error {
-            Missing(slot)
-                if errors
-                    .iter()
-                    .all(|(other, _)| other.parameters[slot].name == d.parameters[slot].name) =>
-            {
-                Problem::new(
-                    span,
-                    "argument-count",
-                    format!("Missing argument '{}' for {name}", d.parameters[slot].name),
-                )
-            }
-            Missing(_) => Problem::new(
-                span,
-                "argument-count",
-                format!("Missing required argument for {name}"),
-            ),
-            Extra(i) => Problem::new(
-                self.args[i].node.byte_range(),
-                "argument-count",
-                format!("Too many positional arguments for {name}"),
-            ),
-            Duplicate(i) | UnknownLabel(i) => {
-                let arg = &self.args[i];
-                let span = arg
-                    .node
-                    .child_by_field_name("name")
-                    .unwrap_or(arg.node)
-                    .byte_range();
-                let label = arg.name.unwrap_or_default();
-                let message = if matches!(error, Duplicate(_)) {
-                    format!("Argument '{label}' already supplied to {name}")
-                } else {
-                    format!("Unknown named argument '{label}' for {name}")
-                };
-                Problem::new(span, "argument-label", message)
-            }
+        Missing(_) => Problem::new(
+            span,
+            "argument-count",
+            format!("Missing required argument for {name}"),
+        ),
+        Extra(i) => Problem::new(
+            call.args[i].node.byte_range(),
+            "argument-count",
+            format!("Too many positional arguments for {name}"),
+        ),
+        Duplicate(i) | UnknownLabel(i) => {
+            let arg = &call.args[i];
+            let span = arg
+                .node
+                .child_by_field_name("name")
+                .unwrap_or(arg.node)
+                .byte_range();
+            let label = arg.name.unwrap_or_default();
+            let message = if matches!(error, Duplicate(_)) {
+                format!("Argument '{label}' already supplied to {name}")
+            } else {
+                format!("Unknown named argument '{label}' for {name}")
+            };
+            Problem::new(span, "argument-label", message)
         }
     }
 }
