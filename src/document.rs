@@ -35,6 +35,32 @@ impl Span {
         }
     }
 
+    // Move a location inside unchanged macro text. Only its first line
+    // takes the new indentation. Positions already count UTF-16 units.
+    pub(crate) fn rebase(self, old: Self, new: Self) -> Option<Self> {
+        if self == old {
+            return Some(new);
+        }
+        let offset = |pos: Position| {
+            let line = pos.line.checked_sub(old.start.line)?;
+            Some(Position {
+                line,
+                character: if line == 0 {
+                    pos.character.checked_sub(old.start.character)?
+                } else {
+                    pos.character
+                },
+            })
+        };
+        Some(
+            Self {
+                start: offset(self.start)?,
+                end: offset(self.end)?,
+            }
+            .shifted(new),
+        )
+    }
+
     pub fn json(&self) -> Value {
         json!({
             "start":{"line":self.start.line, "character":self.start.character},

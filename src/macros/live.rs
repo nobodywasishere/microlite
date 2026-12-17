@@ -18,9 +18,7 @@ pub(crate) struct Site {
 
 impl Site {
     pub(crate) fn same_input(&self, other: &Self) -> bool {
-        self.start == other.start
-            && self.anchor == other.anchor
-            && self.code == other.code
+        self.code == other.code
             && self.owner == other.owner
             && self.name == other.name
             && self.hook == other.hook
@@ -375,40 +373,75 @@ fn schedule(
     }
 }
 
+// A generated declaration starts at its invocation or the method that
+// triggered method_added. Moving a macro across a declaration changes
+// visibility even when both lists are individually unchanged.
+fn anchors(old: &Index, next: &Index) -> Option<BTreeMap<usize, (usize, Span, Span)>> {
+    let mut anchors = BTreeMap::new();
+    let mut order = Vec::new();
+    for (a, b) in old.sites.iter().zip(&next.sites) {
+        // At byte zero declarations are visible to a nested expansion
+        // at the same site. Moving away from zero can change the result.
+        if (a.start == 0) != (b.start == 0) {
+            return None;
+        }
+        order.push((a.start, b.start));
+        if anchors
+            .insert(a.start, (b.start, a.anchor, b.anchor))
+            .is_some()
+        {
+            return None;
+        }
+    }
+    for (a, b) in old.declarations.iter().zip(&next.declarations) {
+        order.push((a.start, b.start));
+        if a.kind == 6
+            && !a.generated
+            && anchors
+                .insert(a.start, (b.start, a.selection, b.selection))
+                .is_some()
+        {
+            return None;
+        }
+    }
+    order.sort_unstable();
+    order
+        .windows(2)
+        .all(|w| w[0].0.cmp(&w[1].0) == w[0].1.cmp(&w[1].1))
+        .then_some(anchors)
+}
+
 #[derive(Default)]
 pub(crate) struct Live {
     // Reflection and runtime lookup share the same require order and
     // generated declarations. File positions belong to this graph only.
     pub(crate) owners: super::Owners,
-    has_method_hooks: bool,
+    position_sensitive: std::collections::HashSet<String>,
     paths: Vec<String>,
     target: crate::project::Target,
     indexes: BTreeMap<String, Index>,
 }
 
 impl Live {
-    // A method-body edit changes inference summaries and source positions,
-    // but does not ordinarily change anything a declaration macro can read.
-    pub(crate) fn refresh(&mut self, uri: &str, old: &Index, next: &Index) {
+    // Source positions may move without changing what a macro observes.
+    // Keep the file order and generated declarations only while every
+    // invocation still sees the same declarations in the same order.
+    pub(crate) fn refresh(&mut self, uri: &str, old: &Index, next: &Index) -> bool {
         if !self.paths.iter().any(|path| path == uri) {
-            return;
+            return true;
         }
-        // Hook outputs are anchored on methods, whose positions can move
-        // even if signatures and all explicit macro calls are unchanged.
-        if !old.same_macro_inputs(next)
-            || self.has_method_hooks
-                && old
-                    .declarations
-                    .iter()
-                    .zip(&next.declarations)
-                    .any(|(a, b)| a.kind == 6 && (a.selection != b.selection || a.start != b.start))
+        if !self.position_sensitive.contains(uri)
+            && old.same_macro_inputs(next)
+            && let Some(anchors) = anchors(old, next)
+            && self
+                .indexes
+                .get_mut(uri)
+                .is_none_or(|overlay| overlay.refresh_source(next, &anchors).is_some())
         {
-            *self = Self::default();
-            return;
+            return true;
         }
-        if let Some(overlay) = self.indexes.get_mut(uri) {
-            overlay.refresh_source(next);
-        }
+        *self = Self::default();
+        false
     }
 
     pub(crate) fn matches(
@@ -545,6 +578,10 @@ impl Live {
                 continue;
             }
             bytes -= source.len();
+            // Hygienic temporary names include the invocation byte offset.
+            if source.contains("__uvite_macro_") {
+                live.position_sensitive.insert(uri.into());
+            }
             let Some(mut fragment) = Index::fragment(&mut parser, source, owner) else {
                 continue;
             };
@@ -588,12 +625,110 @@ impl Live {
                 }
             }
         }
-        live.has_method_hooks = !hooks.is_empty();
         for ((uri, _), overlay) in files.iter().zip(overlays) {
             if let Some(index) = overlay {
                 live.indexes.insert((*uri).into(), index);
             }
         }
         live
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::DEFAULT_TARGET;
+
+    fn index(text: &str) -> Index {
+        Index::collect(&Document::new(&mut crate::parser(), text.into(), 0))
+    }
+
+    fn collect(index: &Index) -> Live {
+        Live::collect(&[("source", index)], &DEFAULT_TARGET, None)
+    }
+
+    #[test]
+    fn relocated_macro_and_hook_ranges_match_a_fresh_expansion() {
+        let source = r#"macro emit(n)
+  def self.{{n.id}}; end
+end
+class Example
+  {% unless flag?(:disabled) %}def self.verbatim; end{% end %}
+  {% unless flag?(:disabled) %}
+    def self.multiline; end
+  {% end %}
+  emit :normal
+  macro method_added(m)
+    def self.from_{{m.name}}; end
+  end
+  def hello; 1; end
+end"#;
+        let indented = source
+            .replace("  {% unless", "    \"🔍\"; {% unless")
+            .replace("  emit :normal", "\n  \"🪴\"; emit :normal")
+            .replace("  def hello; 1", "\n    def hello; \"hi\"");
+        let old = index(source);
+        let next = index(&indented);
+        let snapshot = |live: &Live| {
+            let (_, index) = live.get("source").unwrap();
+            index
+                .declarations
+                .iter()
+                .map(|d| {
+                    (
+                        d.name.clone(),
+                        d.start,
+                        d.selection.json(),
+                        d.range.json(),
+                        d.ty.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut live = collect(&old);
+        let original = snapshot(&live);
+        for name in ["verbatim", "multiline", "normal", "from_hello"] {
+            assert!(original.iter().any(|d| d.0 == name), "{name}");
+        }
+        assert!(live.refresh("source", &old, &next));
+        assert_eq!(snapshot(&live), snapshot(&collect(&next)));
+        assert!(live.refresh("source", &next, &old));
+        assert_eq!(snapshot(&live), original);
+    }
+
+    #[test]
+    fn moved_hygienic_names_and_zero_offset_invocations_are_reexpanded() {
+        for source in [
+            "macro emit\n def self.show(%name); end\nend\nemit",
+            "{% if true %}def self.inline; end{% end %}",
+        ] {
+            let old = index(source);
+            let mut live = collect(&old);
+            let next = index(&format!("\n{source}"));
+            assert!(!live.refresh("source", &old, &next), "{source}");
+        }
+    }
+
+    #[test]
+    fn changes_to_reflected_docs_or_order_invalidate_the_overlay() {
+        let source = r#"class Example
+  # Visible
+  def item; end
+  {% if @type.has_method?(:item) %}
+    def generated; end
+  {% end %}
+end"#;
+        let before = index(source);
+        for updated in [
+            source.replace("Visible", "Edited"),
+            source
+                .replace("  # Visible\n  def item; end\n", "")
+                .replace("{% end %}", "{% end %}\n  # Visible\n  def item; end"),
+        ] {
+            let mut live = collect(&before);
+            assert!(live.get("source").is_some());
+            assert!(!live.refresh("source", &before, &index(&updated)));
+            assert!(!live.matches(&[("source", &before)], &DEFAULT_TARGET));
+        }
     }
 }

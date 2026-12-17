@@ -36,12 +36,29 @@ struct Record {
 impl Server {
     pub(super) fn invalidate_expansions(&mut self, root: &str) {
         self.expansions.pending.remove(root);
+        if self.expansions.files.is_empty() {
+            return;
+        }
+        self.clear_reflected_sdk();
         self.expansions
             .files
             .retain(|uri, _| Project::find(&self.projects, uri).is_none_or(|p| p.root != root));
-        self.references.clear();
-        self.live = Default::default();
-        self.graphs.get_mut().unwrap().clear();
+        self.clear_program();
+    }
+
+    // A checkout can supply its own SDK. Compiler records merged into a
+    // cached SDK expansion must disappear when the snapshot is replaced.
+    fn clear_reflected_sdk(&mut self) {
+        if let Some(root) = &self.stdlib_root
+            && self
+                .expansions
+                .files
+                .keys()
+                .any(|uri| uri.starts_with(root))
+        {
+            self.sdk = Default::default();
+            self.live = Default::default();
+        }
     }
 
     pub(super) fn expanded_index(&self, uri: &str) -> Option<(&str, &Index)> {
@@ -60,7 +77,7 @@ impl Server {
     }
 
     pub(super) fn refresh_expansions(&mut self, uri: &str) {
-        self.expansions.edited_providers.remove(uri);
+        let was_edited = self.expansions.edited_providers.remove(uri).is_some();
         if let Some(file) = self.open.get(uri)
             && let Some(project) = Project::find(&self.projects, uri)
             && !self.matches_disk(uri, &file.doc)
@@ -74,6 +91,11 @@ impl Server {
             self.expansions
                 .edited_providers
                 .insert(uri.into(), project.root.clone());
+        }
+        if was_edited != self.expansions.edited_providers.contains_key(uri)
+            || self.expansions.files.contains_key(uri)
+        {
+            self.clear_reflected_sdk();
         }
         let Some(snapshot) = self.expansions.files.get_mut(uri) else {
             return;
@@ -205,9 +227,8 @@ impl Server {
         {
             self.refresh_expansions(&uri);
         }
-        self.references.clear();
-        self.live = Default::default();
-        self.graphs.get_mut().unwrap().clear();
+        self.clear_reflected_sdk();
+        self.clear_program();
         Some(json!(true))
     }
 }

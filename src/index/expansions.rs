@@ -108,6 +108,8 @@ impl Index {
                         && a.name == b.name
                         && a.class_method == b.class_method
                         && a.signature == b.signature
+                        && a.documentation == b.documentation
+                        && a.generated == b.generated
                         && a.private == b.private
                         && a.yields == b.yields
                         && a.includes == b.includes
@@ -120,14 +122,28 @@ impl Index {
                 })
     }
 
-    // Live expansions are appended after the physical declarations. The
-    // caller has already checked that both their anchors and inputs match.
-    pub(crate) fn refresh_source(&mut self, next: &Self) {
+    // Refresh physical summaries and translate the appended declarations
+    // back to their new source positions, including injected macro locals.
+    pub(crate) fn refresh_source(
+        &mut self,
+        next: &Self,
+        anchors: &std::collections::BTreeMap<usize, (usize, super::Span, super::Span)>,
+    ) -> Option<()> {
         let mut refreshed = next.clone();
-        for d in self.declarations.drain(next.declarations.len()..) {
+        for mut d in self.declarations.drain(next.declarations.len()..) {
+            let &(start, old, new) = anchors.get(&d.start)?;
+            d.start = start;
+            d.range = d.range.rebase(old, new)?;
+            d.selection = d.selection.rebase(old, new)?;
+            if let Some(scope) = &mut d.macro_scope {
+                for local in &mut scope.locals {
+                    local.span = local.span.rebase(old, new)?;
+                }
+            }
             refreshed.push(d);
         }
         *self = refreshed;
+        Some(())
     }
 
     fn matching_expansion(&self, d: &Declaration) -> Option<usize> {

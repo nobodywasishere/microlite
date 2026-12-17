@@ -272,3 +272,36 @@ end"#;
     assert_eq!(targets(&mut s, 2), overloads);
     assert_eq!(targets(&mut s, 3), size);
 }
+
+#[test]
+fn a_workspace_sdk_drops_compiled_declarations_on_refresh_and_save() {
+    let mut s = Server::default();
+    rpc(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{"uri":ROOT}]}),
+    );
+    // A live macro also adds a method to this file, so its SDK overlay
+    // includes both ordinary declarations and any compiler snapshot.
+    let source =
+        format!("{CODE}\nmacro stamp\n  def self.stamped; end\nend\nclass Widget\n  stamp\nend");
+    rpc(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":ROOT,"uri":SOURCE,"text":source}),
+    );
+    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":source}));
+    let text = "require \"./widget\"\nwidget = Widget.new\nwidget.price(2)\n";
+    open(&mut s, MAIN, text);
+    let has_price = |s: &mut Server| !query(s, "definition", 9).as_array().unwrap().is_empty();
+    assert!(!has_price(&mut s));
+    let ticket = begin(&mut s);
+    assert_eq!(apply(&mut s, ticket), true);
+    assert!(has_price(&mut s));
+    let ticket = begin(&mut s);
+    assert!(!has_price(&mut s));
+    assert_eq!(apply(&mut s, ticket), true);
+    assert!(has_price(&mut s));
+    rpc(&mut s, "uvite/file", json!({"uri":MAIN,"text":text}));
+    assert!(!has_price(&mut s));
+}

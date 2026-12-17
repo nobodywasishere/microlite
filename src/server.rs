@@ -87,13 +87,17 @@ impl Server {
         })
     }
 
+    fn clear_program(&mut self) {
+        self.references.clear();
+        self.live = Default::default();
+        self.graphs.get_mut().unwrap().clear();
+    }
+
     fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, (i32, &'static str)> {
         let invalid = (-32602, "Invalid parameters");
         match method {
             "initialize" => {
-                self.references.clear();
-                self.live = Default::default();
-                self.graphs.get_mut().unwrap().clear();
+                self.clear_program();
                 self.expansions = expansions::Expansions::default();
                 self.sdk = Default::default();
                 self.projects = Project::folders(params);
@@ -131,6 +135,7 @@ impl Server {
                     }
                 }
                 self.invalidate_expansions(&root);
+                self.clear_program();
                 self.sdk = Default::default();
                 return Ok(Value::Bool(true));
             }
@@ -150,16 +155,23 @@ impl Server {
                 {
                     return Ok(Value::Null);
                 }
-                self.references.clear();
-                self.live = Default::default();
-                self.graphs.get_mut().unwrap().clear();
-                if method == "uvite/stdlib"
-                    || self
-                        .stdlib_root
-                        .as_ref()
-                        .is_some_and(|root| uri.starts_with(root))
-                {
-                    self.sdk = Default::default();
+                // A save confirming the current buffer changes the disk
+                // fallback, but didChange already updated the active program.
+                let current = method == "uvite/file"
+                    && self
+                        .open
+                        .get(uri)
+                        .is_some_and(|f| params["text"].as_str() == Some(&f.doc.text));
+                if !current {
+                    self.clear_program();
+                    if method == "uvite/stdlib"
+                        || self
+                            .stdlib_root
+                            .as_ref()
+                            .is_some_and(|root| uri.starts_with(root))
+                    {
+                        self.sdk = Default::default();
+                    }
                 }
                 if method == "uvite/file"
                     && let Some(project) = Project::find(&self.projects, uri)
@@ -252,12 +264,10 @@ impl Server {
                     Document::new(&mut self.parser, text, version()?)
                 };
                 if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
-                    self.references.clear();
-                    self.live = Default::default();
+                    self.clear_program();
                     if sdk_file {
                         self.sdk = Default::default();
                     }
-                    self.graphs.get_mut().unwrap().clear();
                 }
                 self.open.insert(
                     uri.to_owned(),
@@ -288,18 +298,23 @@ impl Server {
                         version,
                     );
                     let next = Project::collect(&self.projects, &f.doc);
-                    if next.requires != f.index.requires
-                        || next.project_requires != f.index.project_requires
-                    {
+                    let imports_changed = next.requires != f.index.requires
+                        || next.project_requires != f.index.project_requires;
+                    if imports_changed {
                         self.graphs.get_mut().unwrap().clear();
+                    }
+                    if imports_changed
+                        || self.expansions.affects(uri, &f.index)
+                        || self.expansions.affects(uri, &next)
+                    {
                         self.live = Default::default();
-                    } else if sdk_file || self.expansions.affects(uri, &f.index) {
+                        if sdk_file {
+                            self.sdk = Default::default();
+                        }
+                    } else if sdk_file && !self.sdk.refresh(uri, &f.index, &next) {
                         self.live = Default::default();
                     } else {
                         self.live.refresh(uri, &f.index, &next);
-                    }
-                    if sdk_file {
-                        self.sdk = Default::default();
                     }
                     f.index = next;
                     f.tokens.take();
@@ -311,12 +326,10 @@ impl Server {
                 if let Some(file) = self.open.remove(uri)
                     && !self.matches_disk(uri, &file.doc)
                 {
-                    self.references.clear();
-                    self.live = Default::default();
+                    self.clear_program();
                     if sdk_file {
                         self.sdk = Default::default();
                     }
-                    self.graphs.get_mut().unwrap().clear();
                     self.refresh_expansions(uri);
                 }
             }
