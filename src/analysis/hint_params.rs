@@ -13,14 +13,23 @@ impl<'a> Analysis<'a> {
             if let Some(name) = self.block_parameter_type(param, 0) {
                 return Some(Receiver { name, class: false });
             }
-            // A failed projection from a known yield can mean the block has
-            // the wrong arity or incompatible overloads. Do not guess past
-            // that contract. A call on an open receiver has none yet.
-            let receiver = method.parent()?.child_by_field_name("receiver")?;
-            if self.hint_type(receiver).is_some() {
-                return None;
+            let id = param.child_by_field_name("name")?;
+            let call = method.parent()?;
+            let receiver = call.child_by_field_name("receiver")?;
+            if let Some(recv) = self.hint_type(receiver) {
+                let member = self.doc.source(call.child_by_field_name("method")?);
+                // Do not guess past explicit block contracts or macros.
+                if self.lookup(&recv, member, true).iter().any(|(_, d)| {
+                    d.macro_scope.is_some()
+                        || d.parameters
+                            .iter()
+                            .any(|p| p.kind == ParameterKind::Block && p.ty.is_some())
+                }) {
+                    return None;
+                }
+                return self.solve_receiver(id, super::structural::Goal::UnresolvedYield);
             }
-            return self.structural_receiver(param.child_by_field_name("name")?);
+            return self.structural_receiver(id);
         }
         if method.kind() != "method_def" || param.kind() != "param" {
             return None;

@@ -7,9 +7,23 @@ use super::{Analysis, Node, Receiver, ancestors, unions};
 use crate::{index::Declaration, parameters::Call};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Goal<'a> {
+    Binding,
+    UnresolvedYield,
+    Result(Node<'a>),
+}
+
+struct Requirement<'a> {
+    expr: Node<'a>,
+    name: String,
+    call: Call<'a>,
+    owners: BTreeSet<&'a str>,
+}
+
 impl<'a> Analysis<'a> {
     pub(super) fn structural_receiver(&self, id: Node<'a>) -> Option<Receiver> {
-        self.solve_receiver(id, None)
+        self.solve_receiver(id, Goal::Binding)
     }
 
     // Even when two implementations are indistinguishable, they may
@@ -19,19 +33,18 @@ impl<'a> Analysis<'a> {
         let id = self.local(expr.child_by_field_name("receiver")?)?;
         let param = id.parent()?;
         if param.kind() != "param"
+            || param.parent()?.parent()?.kind() != "method_def"
             || param.child_by_field_name("default").is_some()
             || super::declared_type(self.doc, param).is_some_and(|t| t != unions::UNKNOWN)
         {
             return None;
         }
-        self.solve_receiver(id, Some(expr))
+        self.solve_receiver(id, Goal::Result(expr))
     }
 
     // Follow plain value copies in the same scope. A read must still see
     // exactly the original write, even inside a branch or captured block.
     fn receiver_uses(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
-        // Each assignment starts a fresh slot. Only reads whose reaching
-        // write is this exact binding may constrain it.
         let scope =
             ancestors(id).find(|n| matches!(n.kind(), "method_def" | "block" | "macro_def"))?;
         if scope.kind() == "macro_def" {
@@ -100,10 +113,7 @@ impl<'a> Analysis<'a> {
         Some(uses)
     }
 
-    fn solve_receiver(&self, id: Node<'a>, projection: Option<Node<'a>>) -> Option<Receiver> {
-        if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
-            return None;
-        }
+    fn requirements(&self, id: Node<'a>, goal: Goal<'a>) -> Option<Vec<Requirement<'a>>> {
         let mut requirements = Vec::new();
         let mut remaining = 1024usize;
         let mut seen = BTreeSet::new();
@@ -128,7 +138,7 @@ impl<'a> Analysis<'a> {
             } else {
                 next.unwrap_or(expr)
             };
-            if !seen.insert(self.doc.source(signature)) && projection != Some(expr) {
+            if !seen.insert(self.doc.source(signature)) && goal != Goal::Result(expr) {
                 continue;
             }
             let mut owners = BTreeSet::new();
@@ -150,19 +160,28 @@ impl<'a> Analysis<'a> {
             if owners.is_empty() || requirements.len() == 32 {
                 return None;
             }
-            requirements.push((name, call, owners));
+            requirements.push(Requirement {
+                expr,
+                name,
+                call,
+                owners,
+            });
         }
+        Some(requirements)
+    }
+
+    fn implementations(&self, requirements: &[Requirement<'a>]) -> Option<BTreeSet<String>> {
         // Include declarations can be the only place two independent
         // parts of a contract meet. Verify owners using normal lookup so
         // reopenings and overrides obey the same rules as navigation.
         let mut candidates = BTreeSet::new();
-        for (_, _, owners) in &requirements {
-            candidates.extend(owners.iter().map(|s| s.to_string()));
+        for req in requirements {
+            candidates.extend(req.owners.iter().map(|s| s.to_string()));
         }
         if candidates.len() > 1
             && requirements
                 .iter()
-                .any(|(name, ..)| *name != requirements[0].0)
+                .any(|req| req.name != requirements[0].name)
         {
             self.add_mixin_candidates(&mut candidates)?;
         }
@@ -170,24 +189,44 @@ impl<'a> Analysis<'a> {
         for name in candidates {
             let recv = Receiver::from_member(&name);
             let lineage = self.lineage(&recv);
-            if requirements.iter().all(|(member, call, owners)| {
-                lineage.iter().any(|s| owners.contains(s.as_str()))
-                    && self.lookup(&recv, member, true).into_iter().any(|(_, d)| {
-                        owners.contains(d.owner.as_str()) && self.accepts_operation(call, d)
-                    })
+            if requirements.iter().all(|req| {
+                lineage.iter().any(|s| req.owners.contains(s.as_str()))
+                    && self
+                        .lookup(&recv, &req.name, true)
+                        .into_iter()
+                        .any(|(_, d)| {
+                            req.owners.contains(d.owner.as_str())
+                                && self.accepts_operation(&req.call, d)
+                        })
             }) {
                 matches.insert(name);
             }
         }
 
-        // One more operation can distinguish otherwise identical reader
-        // signatures. Check every chain against the original set, so two
-        // conflicting uses have the same effect in either source order.
-        let mut fuel = 64;
-        if (2..=16).contains(&matches.len()) {
-            let mut rejected = BTreeSet::new();
-            for (name, call, _) in &requirements {
-                let expr = call.method.parent()?;
+        Some(matches)
+    }
+
+    pub(super) fn solve_receiver(&self, id: Node<'a>, goal: Goal<'a>) -> Option<Receiver> {
+        if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
+            return None;
+        }
+        let requirements = self.requirements(id, goal)?;
+        let distinct = requirements
+            .iter()
+            .any(|req| req.name != requirements[0].name);
+        // A failed projection from a known block call may signal a bad
+        // binding. Require independent operations before suggesting a type.
+        if !distinct && goal == Goal::UnresolvedYield {
+            return None;
+        }
+        let mut matches = self.implementations(&requirements)?;
+        // Prefer witnesses for the complete chain when any exist. Each
+        // chain sees the original set, so conflicts are order independent.
+        let mut fuel = 128;
+        if (2..=64).contains(&matches.len()) {
+            let mut viable = matches.clone();
+            for req in &requirements {
+                let expr = req.expr;
                 let Some(next) = expr
                     .parent()
                     .filter(|n| n.child_by_field_name("receiver") == Some(expr))
@@ -196,39 +235,34 @@ impl<'a> Analysis<'a> {
                     continue;
                 };
                 let next_name = self.call_name(next.method.parent()?, next.method);
-                let mut misses = Vec::new();
-                let mut supported = false;
-                for owner in &matches {
-                    let Some(value) = self.project(owner, name, call, &mut fuel) else {
-                        continue;
-                    };
-                    if self
-                        .lookup(&value, &next_name, true)
-                        .iter()
-                        .any(|(_, d)| !d.protected && self.accepts_operation(&next, d))
-                    {
-                        supported = true;
-                    } else if !unions::members(&value.name).contains(&unions::UNKNOWN) {
-                        misses.push(owner.clone());
-                    }
+                let supported = matches
+                    .iter()
+                    .filter(|owner| {
+                        self.project(owner, req, &mut fuel).is_some_and(|value| {
+                            self.lookup(&value, &next_name, true)
+                                .iter()
+                                .any(|(_, d)| !d.protected && self.accepts_operation(&next, d))
+                        })
+                    })
+                    .collect::<BTreeSet<_>>();
+                if fuel == 0 {
+                    return None;
                 }
-                if supported {
-                    rejected.extend(misses);
+                if !supported.is_empty() {
+                    viable.retain(|owner| supported.contains(owner));
                 }
             }
-            matches.retain(|name| !rejected.contains(name));
+            matches = viable;
         }
 
-        if let Some(expr) = projection {
-            if !(2..=16).contains(&matches.len()) {
+        if let Goal::Result(expr) = goal {
+            if !(2..=64).contains(&matches.len()) {
                 return None;
             }
-            let (name, call, _) = requirements
-                .iter()
-                .find(|(_, c, _)| c.method.parent() == Some(expr))?;
+            let req = requirements.iter().find(|req| req.expr == expr)?;
             let mut values = matches
                 .iter()
-                .map(|owner| self.project(owner, name, call, &mut fuel));
+                .map(|owner| self.project(owner, req, &mut fuel));
             let value = values.next()??;
             if !values.all(|ty| ty.as_ref() == Some(&value)) {
                 return None;
@@ -242,32 +276,46 @@ impl<'a> Analysis<'a> {
         // A descendant adding no required capability is not a second
         // independent solution. Keep the least restrictive contract.
         let mut roots = matches.iter().filter(|name| {
-            !self
-                .lineage(&Receiver::from_member(name))
+            requirements
                 .iter()
-                .skip(1)
-                .any(|parent| matches.contains(parent))
+                .any(|req| req.owners.contains(name.as_str()))
+                || !self
+                    .lineage(&Receiver::from_member(name))
+                    .iter()
+                    .skip(1)
+                    .any(|parent| matches.contains(parent))
         });
-        let found = roots.next()?;
-        if roots.next().is_some() {
-            return None;
-        }
+        let first = roots.next()?;
+        let found = if roots.next().is_none() {
+            first.clone()
+        } else {
+            // Unrelated implementations may still share one named
+            // interface that supplies part of the required protocol.
+            let mut shared = self.lineage(&Receiver::from_member(first));
+            shared.retain(|parent| {
+                requirements
+                    .iter()
+                    .any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
+            });
+            for owner in &matches {
+                let parents = self.lineage(&Receiver::from_member(owner));
+                shared.retain(|s| parents.contains(s));
+            }
+            if shared.len() != 1 {
+                return None;
+            }
+            shared.pop()?
+        };
         Some(Receiver::from_member(&unions::join([
             found.as_str(),
             unions::UNKNOWN,
         ])?))
     }
 
-    fn project(
-        &self,
-        owner: &str,
-        member: &str,
-        call: &Call<'a>,
-        fuel: &mut u8,
-    ) -> Option<Receiver> {
+    fn project(&self, owner: &str, req: &Requirement<'a>, fuel: &mut u8) -> Option<Receiver> {
         let recv = Receiver::from_member(owner);
-        let mut methods = self.lookup(&recv, member, true);
-        methods.retain(|(_, d)| !d.protected && self.accepts_operation(call, d));
+        let mut methods = self.lookup(&recv, &req.name, true);
+        methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
         self.detached_result(&recv, &methods, fuel)
     }
 

@@ -394,3 +394,50 @@ end"#;
     inferred(lib, "writer.write(writer)", None);
     inferred(lib, &"writer.write(1); ".repeat(64), Some("~Number"));
 }
+
+#[test]
+fn multiple_implementations_can_share_one_method_origin() {
+    let lib = r#"module Printable
+  def print; end
+end
+class File
+  include Printable
+  def close; end
+end
+class Socket
+  include Printable
+  def close; end
+end"#;
+    inferred(lib, "writer.print; writer.close", Some("~Printable"));
+    let jump = query(lib, "def f(w); w.pr¦int; w.close; end", "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 1, "{jump}");
+    assert_eq!(
+        query(lib, "def f(w); w.print; w.cl¦ose; end", "definition"),
+        json!([])
+    );
+}
+
+#[test]
+fn overrides_are_distinct_providers_even_with_a_common_parent() {
+    let lib = r#"class Base
+  def read; end
+end
+class Child < Base
+  def read; end
+  def close; end
+end"#;
+    inferred(lib, "writer.read", None);
+    inferred(lib, "writer.read; writer.close", Some("~Child"));
+}
+
+#[test]
+fn distinct_operations_recover_an_untyped_yield_but_never_replace_a_typed_input() {
+    let lib = format!(
+        "{WRITERS}\nclass Source\n def self.stream(&); yield missing; end\n def self.typed(& : Docs::Reader ->); end\nend"
+    );
+    let src = "Source.stream { |writer| writer.group { }; wri¦ter.put(\"a\", 1) }";
+    let hover = query(&lib, src, "hover");
+    assert_eq!(hover["contents"]["value"], "writer : ~Docs::Encoder");
+    let typed = query(&lib, &src.replace("stream", "typed"), "hover");
+    assert_eq!(typed["contents"]["value"], "writer : Docs::Reader");
+}
