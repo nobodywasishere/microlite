@@ -454,3 +454,46 @@ fn line_leading_commas_distinguish_continuations_and_block_parameters() {
         assert!(report(&mut open(CR, text), CR).is_empty(), "{text}");
     }
 }
+
+#[test]
+fn integer_diagnostics_and_inference_share_the_same_signed_and_radix_boundaries() {
+    for (literal, ty) in [
+        ("-128_i8", Some("Int8")),
+        ("-129_i8", None),
+        ("128i8", None),
+        ("0xff_u8", Some("UInt8")),
+        ("0x100_u8", None),
+        ("-1_u16", None),
+        ("0o200_i8", None),
+        ("0b1111_1111_u8", Some("UInt8")),
+        ("-2147483648", Some("Int32")),
+        ("2147483648", Some("Int64")),
+        ("9_223_372_036_854_775_808", Some("UInt64")),
+        ("-9223372036854775809", None),
+        ("18446744073709551616", None),
+        (
+            "-170141183460469231731687303715884105728_i128",
+            Some("Int128"),
+        ),
+        (
+            "340282366920938463463374607431768211455_u128",
+            Some("UInt128"),
+        ),
+        ("340282366920938463463374607431768211456_u128", None),
+        ("0x", None),
+    ] {
+        let doc = Document::new(&mut microlite::parser(), literal.to_owned(), 1);
+        let node = doc.tree.root_node().named_child(0).unwrap();
+        assert_eq!(microlite::index::literal_type(&doc, node), ty, "{literal}");
+        let items = report(&mut open(CR, literal), CR);
+        assert_eq!(
+            items.len(),
+            usize::from(ty.is_none()),
+            "{literal}: {items:?}"
+        );
+        if ty.is_none() {
+            assert_eq!(items[0]["code"], "invalid-integer", "{literal}");
+            assert_eq!(items[0]["range"], range(0, 0, literal.len() as u32));
+        }
+    }
+}

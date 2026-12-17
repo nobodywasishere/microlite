@@ -121,6 +121,11 @@ fn problems(doc: &Document) -> Vec<Problem> {
                 {
                     check_list(doc, node, &mut issues);
                 }
+                "integer" if !node.has_error() => {
+                    if let Err(message) = crate::index::integer_type(doc.source(node)) {
+                        issues.push(Problem::new(node.byte_range(), "invalid-integer", message));
+                    }
+                }
                 "assign" if !node.has_error() && node.named_child_count() > 2 => {
                     issues.extend(assignment_error(node));
                 }

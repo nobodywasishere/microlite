@@ -315,46 +315,60 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
     result
 }
 
-fn integer_type(source: &str) -> Option<&'static str> {
-    if let Some(start) = source.find(['i', 'u']) {
-        return Some(match &source[start..] {
-            "i8" => "Int8",
-            "i16" => "Int16",
-            "i32" => "Int32",
-            "i64" => "Int64",
-            "i128" => "Int128",
-            "u8" => "UInt8",
-            "u16" => "UInt16",
-            "u32" => "UInt32",
-            "u64" => "UInt64",
-            "u128" => "UInt128",
-            _ => return None,
-        });
-    }
-    let raw = source.replace('_', "");
-    let digits = raw.trim_start_matches(['+', '-']);
+// Inference and diagnostics must agree on signed minima and the unsigned
+// fallback for positive literals larger than Int64::MAX.
+pub(crate) fn integer_type(source: &str) -> Result<&'static str, &'static str> {
+    let negative = source.starts_with('-');
+    let (literal, suffix) = source.split_at(source.find(['i', 'u']).unwrap_or(source.len()));
+    let digits = literal.trim_start_matches(['+', '-']);
     let (digits, radix) = match digits.get(..2) {
         Some("0x") => (&digits[2..], 16),
         Some("0o") => (&digits[2..], 8),
         Some("0b") => (&digits[2..], 2),
         _ => (digits, 10),
     };
-    let n = u64::from_str_radix(digits, radix).ok()? as i128;
-    let value = if raw.starts_with('-') { -n } else { n };
-    if i32::try_from(value).is_ok() {
-        Some("Int32")
-    } else if i64::try_from(value).is_ok() {
-        Some("Int64")
-    } else if value >= 0 {
-        Some("UInt64")
+    let cleaned;
+    let digits = if digits.contains('_') {
+        cleaned = digits.replace('_', "");
+        &cleaned
     } else {
-        None
+        digits
+    };
+    let n = u128::from_str_radix(digits, radix).map_err(|e| match e.kind() {
+        std::num::IntErrorKind::PosOverflow => "Integer literal exceeds UInt128",
+        _ => "Expected digits in the integer literal",
+    })?;
+    let sign = u128::from(negative);
+    let (ty, max) = match suffix {
+        "" if n <= i32::MAX as u128 + sign => return Ok("Int32"),
+        "" if n <= i64::MAX as u128 + sign => return Ok("Int64"),
+        "" if negative => return Err("Integer literal is below Int64::MIN. Use the i128 suffix"),
+        "" if n > u64::MAX as u128 => {
+            return Err("Integer literal exceeds UInt64. Use the u128 suffix");
+        }
+        "" => return Ok("UInt64"),
+        "i8" => ("Int8", i8::MAX as u128 + sign),
+        "i16" => ("Int16", i16::MAX as u128 + sign),
+        "i32" => ("Int32", i32::MAX as u128 + sign),
+        "i64" => ("Int64", i64::MAX as u128 + sign),
+        "i128" => ("Int128", i128::MAX as u128 + sign),
+        _ if negative => return Err("An unsigned integer literal cannot be negative"),
+        "u8" => ("UInt8", u8::MAX as u128),
+        "u16" => ("UInt16", u16::MAX as u128),
+        "u32" => ("UInt32", u32::MAX as u128),
+        "u64" => ("UInt64", u64::MAX as u128),
+        "u128" => ("UInt128", u128::MAX),
+        _ => return Err("Invalid integer suffix"),
+    };
+    if n > max {
+        return Err("Integer literal is out of range for its suffix");
     }
+    Ok(ty)
 }
 
 pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
     Some(match node.kind() {
-        "integer" => return integer_type(doc.source(node)),
+        "integer" => return integer_type(doc.source(node)).ok(),
         "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
         "float" if doc.source(node).ends_with("f32") => "Float32",
         "float" => "Float64",
