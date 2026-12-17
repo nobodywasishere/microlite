@@ -68,7 +68,18 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   change(user, source, 3);
   query(6, "definition");
   query(7, "hover");
-  send("shutdown", null, 8);
+  const textDocument = { uri: main };
+  send("workspace/symbol", { query: "User#name" }, 8);
+  query(9, "typeDefinition", 4);
+  query(10, "documentHighlight", 4);
+  send("textDocument/foldingRange", { textDocument }, 11);
+  send("textDocument/selectionRange", { textDocument, positions: [{ line: 2, character: 4 }] }, 12);
+  send("textDocument/documentLink", { textDocument }, 13);
+  change(main, "class Test\n  def foo\n  \nend", 4);
+  send("microlite/autoEnd", {
+    textDocument, position: { line: 2, character: 2 }, options: { tabSize: 2, insertSpaces: true }
+  }, 14);
+  send("shutdown", null, 15);
   send("exit");
 
   const replies = messages.map(run).filter(Boolean);
@@ -84,6 +95,13 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   assert.deepEqual(results[4].map(item => item.label), ["nickname"]);
   assert.deepEqual(results[5], results[4]);
   assert.deepEqual(results.slice(6, 8), results.slice(1, 3));
+  assert.equal(results[8][0].location.uri, user);
+  assert.equal(results[9][0].uri, user);
+  assert.deepEqual(results[10].map(h => h.kind), [3, 2]);
+  assert.deepEqual(results[11], [{ startLine: 1, endLine: 3 }]);
+  assert.equal(results[12][0].range.start.character, 2);
+  assert.equal(results[13][0].target, user);
+  assert.equal(results[14].newText, "    \n  end");
 
   // A fresh parse of the incomplete source should agree with the edit sequence.
   messages.length = 0;
@@ -177,7 +195,8 @@ test("all seven providers agree across native stdio and the WASM worker as the c
 
   const init = await send("initialize", isolated, true);
   assert.equal(init.capabilities.semanticTokensProvider, undefined);
-  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint"]) {
+  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint",
+    "workspaceSymbol", "documentHighlight", "selectionRange", "foldingRange", "typeDefinition", "documentLink"]) {
     assert.ok(init.capabilities[provider + "Provider"]);
   }
   await send("initialized", {});

@@ -118,6 +118,24 @@ exports.run = async function () {
   );
   assert.equal(required.uri.toString(), user.toString());
   assert.equal(required.range.start.line, 0);
+  const links = await run("vscode.executeLinkProvider", main);
+  const link = links.find(item => doc.getText(item.range) === "./user");
+  assert.equal(link?.target?.toString(), user.toString());
+  const found = await run("vscode.executeWorkspaceSymbolProvider", "greet");
+  assert.ok(found.some(item => item.name === "greet" && item.location.uri.toString() === main.toString()));
+  const [type] = await at("TypeDefinition", 4);
+  assert.equal(type.uri.toString(), user.toString());
+  assert.equal(type.range.start.line, 0);
+  const here = new vscode.Position(2, 4);
+  const highlights = await run("vscode.executeDocumentHighlights", main, here);
+  assert.deepEqual(highlights.map(h => [h.range.start.line, h.kind]), [
+    [1, vscode.DocumentHighlightKind.Write], [2, vscode.DocumentHighlightKind.Read]
+  ]);
+  const folds = await run("vscode.executeFoldingRangeProvider", main);
+  assert.ok(folds.some(f => f.start === 1 && f.end === 3));
+  const [selection] = await run("vscode.executeSelectionRangeProvider", main, [here]);
+  assert.equal(doc.getText(selection.range), "user");
+  assert.equal(doc.getText(selection.parent.range), "user.name");
   const [parameter] = await at("Definition", 4);
   assert.equal(parameter.uri.toString(), main.toString());
   assert.equal(doc.getText(parameter.range), "user");

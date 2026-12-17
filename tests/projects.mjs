@@ -76,6 +76,19 @@ for (const [root, entry, anchor, target, signature] of [
     const initial = ask("definition");
     assert.equal(initial.length, 1);
     assert.equal(initial[0].uri, file(target).href);
+    const find = name => {
+      const owner = root === ameba ? "Ameba::Runner#" : "Crystal::Command.";
+      const reply = run({ id: 1, method: "workspace/symbol", params: { query: owner + name } });
+      assert.ifError(reply.error);
+      return reply.result.filter(item => item.name === name && item.location.uri === file(target).href);
+    };
+    assert.ok(find("run").some(item => item.location.range.start.line === initial[0].range.start.line));
+    assert.ok(ask("documentHighlight").some(item =>
+      item.range.start.line === line && selected(lines, item.range) === "run"));
+    if (root === ameba) {
+      const types = ask("typeDefinition");
+      assert.ok(types.some(loc => loc.uri === file(target).href), JSON.stringify(types));
+    }
     const source = readFileSync(file(target), "utf8");
     const targetLines = source.split(/\r?\n/);
     assert.equal(selected(targetLines, initial[0].range), "run");
@@ -95,6 +108,8 @@ for (const [root, entry, anchor, target, signature] of [
     const original = targetLines[start.line];
     targetLines[start.line] = original.slice(0, start.character) + "renamed_run" + original.slice(start.character + 3);
     open(file(target).href, targetLines.join("\n"));
+    assert.ok(find("renamed_run").some(item => item.location.range.start.line === start.line));
+    assert.ok(!find("run").some(item => item.location.range.start.line === start.line));
     assert.deepEqual(ask("definition"), []);
     assert.equal(ask("hover"), null);
     const after = labels();
