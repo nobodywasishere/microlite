@@ -1,0 +1,77 @@
+//! Block arguments derived from untyped expressions in a closed file.
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn query(lib: &str, marked: &str, feature: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{
+        "uri":"file:///lib.cr", "text":lib
+    }}));
+    let uri = "file:///client.cr";
+    let (before, after) = marked.split_once('¦').unwrap();
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":format!("require \"./lib\"\n{before}{after}\n")}
+    }}));
+    let result = server.request(json!({"id":1, "method":format!("textDocument/{feature}"),"params":{
+        "textDocument":{"uri":uri},
+        "position":{"line":1 + before.matches('\n').count(), "character":before.rsplit('\n').next().unwrap().encode_utf16().count()}
+    }})).unwrap();
+    assert!(result.get("error").is_none(), "{result}");
+    result["result"].clone()
+}
+
+fn hover(lib: &str, source: &str, expected: &str) {
+    let result = query(lib, source, "hover");
+    assert_eq!(result["contents"]["value"], expected, "{source}: {result}");
+}
+
+#[test]
+fn chained_calls_on_cast_locals_can_supply_an_untyped_block_argument() {
+    let lib = r#"struct Pointer(T)
+  def appender; end
+end
+class Buffer
+  def bytes : UInt8*; end
+  def self.new(size : Int, &)
+    memory = allocate_raw(size)
+    storage = memory.as(Buffer).bytes
+    count, chars = yield storage
+  end
+end"#;
+    let source = "Buffer.new(42) do |buf|\n  buf.app¦ender\n  {0, 0}\nend";
+    let target = query(lib, source, "definition");
+    assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+    assert_eq!(target[0]["range"]["start"], json!({"line":1,"character":6}));
+    hover(lib, "Buffer.new(42) { |buf| b¦uf }", "buf : Pointer(UInt8)");
+    let changed = lib.replace("memory.as(Buffer).bytes", "memory.as(Other).bytes");
+    assert_eq!(query(&changed, source, "definition"), json!([]));
+}
+
+#[test]
+fn yielded_chains_project_the_local_value_reaching_the_use() {
+    let lib = r#"class Box(T)
+  def unbox : T; end
+end
+def unpack(box, &)
+  copy = box
+  yield copy.unbox
+end"#;
+    hover(
+        lib,
+        "def run(box : Box(String))\n unpack(box) { |item| it¦em }\nend",
+        "item : String",
+    );
+    let chained = lib.replace("copy.unbox", "copy.unbox.unbox");
+    hover(
+        &chained,
+        "def run(box : Box(Box(Int32)))\n unpack(box) { |item| it¦em }\nend",
+        "item : Int32",
+    );
+    let reassigned = lib.replace("yield copy", "copy = missing\n  yield copy");
+    let result = query(
+        &reassigned,
+        "def run(box : Box(String))\n unpack(box) { |item| it¦em }\nend",
+        "hover",
+    );
+    assert!(result.is_null(), "{result}");
+}

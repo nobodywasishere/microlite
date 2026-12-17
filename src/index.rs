@@ -517,6 +517,18 @@ fn summarize_input<'a>(
                 },
             ))
         }
+        // Follow the receiver using the same reaching writes, casts and
+        // argument bindings as a direct yield. Class factories and self.new
+        // still use their normal constructor summaries below.
+        "call"
+            if expr.child_by_field_name("receiver").is_some_and(|n| {
+                !matches!(n.kind(), "constant" | "generic_instance_type" | "self")
+            }) =>
+        {
+            projection(doc, expr, |receiver| {
+                summarize_input(doc, method, body, receiver, depth + 1, budget)
+            })
+        }
         // The same block's result cannot establish its input.
         "yield" => None,
         "op_assign" => summarize_value(doc, method, expr, depth),
