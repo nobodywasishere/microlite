@@ -40,6 +40,7 @@ impl<'a> Analysis<'a> {
             return Some(ty);
         }
         self.parameter_requirement(method, id)
+            .or_else(|| self.structural_receiver(method, id))
     }
 
     // A typed operation in this body restricts its input even if no one

@@ -418,6 +418,7 @@ impl Server {
                             hits: &mut Vec<Value>|
                  -> rename::Checked<bool> {
                     let mut analysis = self.analysis_in(uri, doc, context.clone());
+                    analysis.renaming = new_name.is_some();
                     if analysis.names.program.is_none()
                         && !symbol.local
                         && analysis.files.len() > 32

@@ -60,6 +60,9 @@ fn a_lexical_self_survives_nested_types_and_forwarding_in_an_uncalled_generic() 
   def visit(item)
     item.la¦bel
   end
+end
+class Other
+  def label; end
 end"#;
     assert_eq!(ask(code, "definition"), json!([]));
     let restricted = code.replace("def visit(item)", "def visit(item : self)");

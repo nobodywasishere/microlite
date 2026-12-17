@@ -17,6 +17,7 @@ mod owners;
 mod references;
 pub(crate) use references::CachedReferences;
 mod returns;
+mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
 pub(crate) mod unions;
@@ -43,6 +44,7 @@ pub struct Analysis<'a> {
     inference: inference::Inference,
     pub(crate) exhausted: std::cell::Cell<bool>,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
+    renaming: bool,
     missing_body: std::cell::Cell<bool>,
     missing_hooks: std::cell::OnceCell<bool>,
     visible: Option<owners::Visible<'a>>,
@@ -595,6 +597,20 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    fn call_name(&self, expr: Node, method: Node) -> String {
+        match expr.kind() {
+            "assign_call" => format!("{}=", self.doc.source(method)),
+            "index_call"
+                if expr.parent().is_some_and(|p| {
+                    p.kind() == "assign" && p.child_by_field_name("lhs") == Some(expr)
+                }) =>
+            {
+                "[]=".into()
+            }
+            _ => self.read_name(expr, method).into(),
+        }
+    }
+
     // Calls, setters and index operations have different syntax but need
     // the same dispatch for navigation and for subsequent calls in a chain.
     fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
@@ -615,17 +631,7 @@ impl<'a> Analysis<'a> {
             },
             None => self.implicit(expr),
         };
-        let name = match expr.kind() {
-            "assign_call" => format!("{}=", self.doc.source(method)),
-            "index_call"
-                if expr.parent().is_some_and(|p| {
-                    p.kind() == "assign" && p.child_by_field_name("lhs") == Some(expr)
-                }) =>
-            {
-                "[]=".into()
-            }
-            _ => self.read_name(expr, method).into(),
-        };
+        let name = self.call_name(expr, method);
         if name == "super" && super_calls::is_super(self.doc, expr) {
             return self.super_target(&target, expr);
         }

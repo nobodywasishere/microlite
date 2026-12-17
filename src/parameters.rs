@@ -272,6 +272,15 @@ impl<'a> Call<'a> {
         if expr.has_error() {
             return None;
         }
+        if expr.kind() == "assign_call" {
+            let parent = expr.parent().filter(|p| p.kind() == "assign")?;
+            let mut call = Self::new(expr.child_by_field_name("method")?)?;
+            call.args.push(Argument {
+                node: parent.child_by_field_name("rhs")?,
+                name: None,
+            });
+            return Some(call);
+        }
         // Bracket arguments use the same parameter mapping, without
         // turning [] into a normal call for signature or parameter hints.
         if expr.kind() == "index_call" {

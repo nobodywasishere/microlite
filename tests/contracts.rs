@@ -136,7 +136,10 @@ fn nested_guards_reassignments_and_free_variables_are_not_global_restrictions() 
         "Api.consume(other)",
         "Api.consume(item)\n  Api.consume_bool(item)",
     ] {
-        let lib = format!("{API}\nmodule Api\n def self.consume_bool(value : Bool); end\nend");
+        // A second provider ensures .label alone cannot identify item.
+        let lib = format!(
+            "{API}\nclass Other\n def label : String; end\nend\nmodule Api\n def self.consume_bool(value : Bool); end\nend"
+        );
         assert!(hover(&lib, body).is_null(), "{body}");
     }
     assert!(hover("def consume(value : T) forall T; end", "consume(item)").is_null());

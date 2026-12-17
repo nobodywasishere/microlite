@@ -850,6 +850,9 @@ class Root
 end
 class Middle < Root
   def render(output); end
+end
+class OtherOutput
+  def separator; end
 end"#;
     for intermediate in ["output", "output : _"] {
         let lib = lib.replace("render(output)", &format!("render({intermediate})"));

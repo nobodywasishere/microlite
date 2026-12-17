@@ -233,8 +233,12 @@ end"#,
   end
 end"#;
     open(&mut server, main, &source.replace("HERE", ""));
-    // Neither forwarded call constrains the untyped helper.
-    assert!(at(&mut server, main, "hover", 2, 10).is_null());
+    // The two operations identify the shared protocol, independently
+    // of the two subclasses forwarded into the helper.
+    assert_eq!(
+        at(&mut server, main, "hover", 2, 10)["contents"]["value"],
+        "ctx : ~App::Context"
+    );
     let source = source.replace("def check(ctx)", "def check(ctx : First | Second)");
     for (version, (expr, yes, no)) in [
         ("App::", "Context", "Unrelated"),

@@ -549,7 +549,7 @@ impl super::Document {
 
     // Use the same dominating tests on a live syntax tree and while
     // recording the contract of a method whose tree will be discarded.
-    fn guards_at<'a>(
+    pub(super) fn guards_at<'a>(
         &'a self,
         id: Option<Node<'a>>,
         site: Node<'a>,

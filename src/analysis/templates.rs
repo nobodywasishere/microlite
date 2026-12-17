@@ -103,6 +103,7 @@ impl<'a> Analysis<'a> {
             expansion: None,
             macro_api: None,
             macro_types: Default::default(),
+            renaming: false,
             missing_body: Default::default(),
             missing_hooks: Default::default(),
             visible: None,

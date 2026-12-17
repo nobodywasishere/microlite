@@ -133,7 +133,10 @@ impl Server {
         if self.indexing {
             return Err("Rename requires a complete workspace index");
         }
-        let analysis = self.analysis(uri, doc);
+        // A plausible provider is useful for navigation but cannot prove
+        // which occurrences are safe to edit. Search with the same rule.
+        let mut analysis = self.analysis(uri, doc);
+        analysis.renaming = true;
         let symbol = analysis.symbol(byte, self, None).ok_or(AMBIGUOUS)?;
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);

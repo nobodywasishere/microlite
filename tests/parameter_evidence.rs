@@ -1,8 +1,13 @@
 use microlite::Server;
 use serde_json::{Value, json};
 
+// Competing providers keep these operations structurally ambiguous.
+// Only the inherited contract may identify a specific receiver.
 const BASE: &str = r#"module Draw
   class Canvas
+    def pixels : Int32; 1; end
+  end
+  class Screen
     def pixels : Int32; 1; end
   end
   class Shape; end
@@ -151,7 +156,7 @@ fn cross_file_inputs_do_not_export_their_type_parameters_or_receiver_types() {
   def mark; end
 end
 module Nested
-  class T; end
+  class T; def mark; end; end
 end
 class Driver(T, U)
   def initialize(@sink : Sink, @payload : {ty}); end
@@ -172,6 +177,9 @@ end"#
 fn neither_inherited_nor_overridden_methods_import_argument_types() {
     let lib = r#"class Buffer
   def frame(&); yield; end
+  def text; end
+end
+class FileBuffer
   def text; end
 end
 abstract class Printer
@@ -215,6 +223,9 @@ fn block_inputs_and_locals_in_a_different_file_stay_local() {
   def make_compiler; Engine.new; end
 end
 class Engine
+  def debug!; end
+end
+class Logger
   def debug!; end
 end"#;
     let method = "class Builder\n  private def install(opts); o¦pts; end\nend";

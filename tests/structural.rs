@@ -1,0 +1,244 @@
+//! These tests have no entrypoint or concrete calls into the method under test.
+use microlite::Server;
+use serde_json::{Value, json};
+
+const LIB: &str = "file:///app/protocol.cr";
+const MAIN: &str = "file:///app/main.cr";
+const WRITERS: &str = r#"module Docs
+  class Base
+    def group(&); yield; end
+  end
+  class Encoder < Base
+    # Write a number
+    def put(key : String, value : Int32) : Bool; end
+  end
+  class Reader
+    def put(key : String, value : Int32) : String; end
+  end
+  class Group
+    def group(&); yield; end
+  end
+end
+class Docs::Encoder
+  getter ready : Bool
+end"#;
+
+fn setup(lib: &str, marked: &str) -> (Server, Value) {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":LIB, "text":lib}}));
+    let (l, r) = marked.split_once('¦').unwrap();
+    let pos = json!({"line":1+l.matches('\n').count(), "character":l.rsplit('\n').next().unwrap().encode_utf16().count()});
+    s.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":MAIN,"version":1,"text":format!("require \"./protocol\"\n{l}{r}")
+        }}}),
+    );
+    (s, pos)
+}
+
+fn request(s: &mut Server, method: &str, pos: &Value) -> Value {
+    s.request(
+        json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+            "textDocument":{"uri":MAIN}, "position":pos, "newName":"updated",
+            "context":{"includeDeclaration":true},
+            "range":{"start":{"line":0,"character":0},"end":pos}
+        }}),
+    )
+    .unwrap()
+}
+
+fn query(lib: &str, source: &str, method: &str) -> Value {
+    let (mut s, pos) = setup(lib, source);
+    let reply = request(&mut s, method, &pos);
+    assert!(reply.get("error").is_none(), "{source}: {reply}");
+    reply["result"].clone()
+}
+
+fn inferred(lib: &str, body: &str, expected: Option<&str>) {
+    let src = format!("def render(wri¦ter)\n  {body}\nend");
+    let hover = query(lib, &src, "hover");
+    assert_eq!(
+        hover["contents"]["value"],
+        expected.map_or(Value::Null, |ty| json!(format!("writer : {ty}"))),
+        "{body}: {hover}"
+    );
+}
+
+#[test]
+fn inherited_and_reopened_members_constrain_a_captured_receiver_without_callers() {
+    let body = "writer.group do\n    writer.put(\"key\", 1)\n  end";
+    for calls in [
+        "",
+        "\nrender(Docs::Reader.new)",
+        "\nrender(unknown)\nrender(false)",
+    ] {
+        let src = format!("def render(writer)\n  {body}\nend{calls}");
+        let jump = query(
+            WRITERS,
+            &src.replace("writer.put", "writer.p¦ut"),
+            "definition",
+        );
+        assert_eq!(jump.as_array().unwrap().len(), 1, "{jump}");
+        assert_eq!(jump[0]["uri"], LIB);
+        assert_eq!(jump[0]["range"]["start"]["line"], 6);
+        let hover = query(WRITERS, &src.replace("writer.put", "wri¦ter.put"), "hover");
+        assert_eq!(hover["contents"]["value"], "writer : ~Docs::Encoder");
+        let hints = query(WRITERS, &format!("{src}¦"), "inlayHint");
+        assert!(
+            hints
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["label"] == ": ~Docs::Encoder"),
+            "{hints}"
+        );
+    }
+    inferred(WRITERS, "writer.put(\"key\", 1)", None);
+    inferred(
+        WRITERS,
+        "writer.group { }; writer.ready",
+        Some("~Docs::Encoder"),
+    );
+    let result = query(
+        WRITERS,
+        "def render(writer)\n writer.group { }\n ok = writer.put(\"a\", 2)\n o¦k\nend",
+        "hover",
+    );
+    assert_eq!(result["contents"]["value"], "ok : ~Bool");
+}
+
+#[test]
+fn complete_operations_drive_completion_through_a_partial_edit() {
+    for edit in ["writer.¦", "writer.rea¦"] {
+        let source =
+            format!("def show(writer)\n writer.group {{ }}\n writer.put(\"a\", 1)\n {edit}\nend");
+        let list = query(WRITERS, &source, "completion");
+        assert!(
+            list.as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["label"] == "ready"),
+            "{list}"
+        );
+    }
+}
+
+#[test]
+fn only_matching_public_instance_shapes_are_evidence() {
+    let lib = r#"class Ticket
+  def check(key : Int32, *, mode value = false); end
+  def build(&); end
+  def [](i : Int); end
+  def []?(i : Int); end
+  def []=(i : Int, val : String); end
+  def flag=(value : Bool); end
+end
+class Other
+  def check(key : String); end
+  def build; end
+  def [](start, count); end
+  def self.flag=(value); end
+  private def secret; end
+  protected def hidden; end
+  macro expand; end
+end
+def plain; end"#;
+    for body in [
+        "writer.check(1)",
+        "writer.check(1, mode: true)",
+        "writer.build { 1 }",
+        "v = writer[0]",
+        "writer[0]?",
+        "writer[1] = \"s\"",
+        "writer.flag = false",
+    ] {
+        inferred(lib, body, Some("~Ticket"));
+    }
+    for body in ["writer.build", "writer[1, 2]", "writer.check(\"x\")"] {
+        inferred(lib, body, Some("~Other"));
+    }
+    for body in [
+        "writer.secret",
+        "writer.hidden",
+        "writer.expand",
+        "writer.plain",
+        "writer.check",
+        "writer.check(1, other: true)",
+        "writer.check(false)",
+        "writer.check(*args)",
+        "writer.check(1); writer.build",
+        "writer[true]?",
+        "writer.flag = 1",
+    ] {
+        inferred(lib, body, None);
+    }
+}
+
+#[test]
+fn binding_identity_and_control_flow_bound_the_requirements() {
+    let lib = "class Lamp\n def blink; end\nend\nclass Motor\n def spin; end\nend";
+    for body in [
+        "writer = other; writer.blink",
+        "writer = other if enabled; writer.blink",
+        "items.each { |writer| writer.blink }",
+        "if writer.is_a?(Lamp); writer.blink; end",
+        "return unless writer.responds_to?(:spin)\n  writer.spin",
+        "if flag; writer.blink; else; writer.spin; end",
+        "# writer.blink\n  \"writer.spin\"",
+        "other_out.blink",
+        "writer.blink; writer.spin",
+    ] {
+        inferred(lib, body, None);
+    }
+    for body in [
+        "if writer.blink; true; end",
+        "writer.blink; writer = other; writer.spin",
+        "writer.blink; items.each { |writer| writer.spin }",
+        "items.each { |item| writer.blink }",
+        "return writer.blink",
+    ] {
+        inferred(lib, body, Some("~Lamp"));
+    }
+    let hover = query(lib, "def show(writer : Motor); wri¦ter.blink; end", "hover");
+    assert_eq!(hover["contents"]["value"], "writer : Motor");
+}
+
+#[test]
+fn dependency_edits_invalidate_both_positive_and_negative_matches() {
+    let (mut s, pos) = setup(
+        WRITERS,
+        "def build(writer)\n writer.group { }\n writer.p¦ut(\"a\", 1)\nend",
+    );
+    let targets = |s: &mut Server| {
+        request(s, "definition", &pos)["result"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(targets(&mut s), 1);
+    let extra = format!("{WRITERS}\nclass Docs::Reader\n def group(&); end\nend");
+    s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":LIB,"version":1,"text":extra}}}));
+    assert_eq!(targets(&mut s), 0);
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":LIB}}}));
+    assert_eq!(targets(&mut s), 1);
+}
+
+#[test]
+fn structural_navigation_does_not_authorize_a_rename() {
+    let (mut s, pos) = setup(
+        WRITERS,
+        "def build(writer)\n writer.group { }\n writer.p¦ut(\"a\", 1)\nend",
+    );
+    assert_eq!(request(&mut s, "definition", &pos)["result"][0]["uri"], LIB);
+    for method in ["prepareRename", "rename"] {
+        let reply = request(&mut s, method, &pos);
+        assert!(reply.get("result").is_none_or(Value::is_null), "{reply}");
+    }
+    let (mut s, pos) = setup(
+        "",
+        "class Writer\n def p¦ut; end\nend\ndef build(writer); writer.put; end",
+    );
+    let reply = request(&mut s, "rename", &pos);
+    assert!(reply.get("result").is_none(), "{reply}");
+}

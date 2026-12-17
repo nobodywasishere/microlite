@@ -334,8 +334,16 @@ def preview(item : _)
   item.ti¦tle
 end
 preview(Book.new)"#;
-    assert!(definitions(source).is_empty());
-    assert!(ask(&source.replace("item.ti¦tle", "it¦em.title"), "hover").is_null());
+    // Removing the caller leaves the same open structural constraint.
+    for body in [source.to_owned(), source.replace("preview(Book.new)", "")] {
+        assert_eq!(definitions(&body), [1]);
+        assert_eq!(
+            ask(&body.replace("item.ti¦tle", "it¦em.title"), "hover")["contents"]["value"],
+            "item : ~Book"
+        );
+    }
+    let competing = format!("{source}\nclass Article; def title; end; end");
+    assert!(definitions(&competing).is_empty());
     assert_eq!(
         ask(
             &source
