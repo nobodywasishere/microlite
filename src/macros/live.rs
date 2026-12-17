@@ -813,6 +813,32 @@ impl Live {
                         .values()
                         .any(|paths| paths.contains(path))
             });
+            // A bare include/extend in an expansion belongs to the
+            // enclosing declaration, which is outside the fragment.
+            let owner = owner.clone();
+            for site in &fragment.sites {
+                if site.owner != owner || owner.is_empty() {
+                    continue;
+                }
+                let (Some(module), Some(kind @ ("included" | "extended"))) =
+                    (&site.hook, site.name.as_deref())
+                else {
+                    continue;
+                };
+                let index = overlays[i].get_or_insert_with(|| original.clone());
+                let Some(&id) = index.constants.get(&owner).and_then(|ids| ids.last()) else {
+                    live.open_owners.insert(owner.clone());
+                    continue;
+                };
+                let d = &mut index.declarations[id];
+                if kind == "included" {
+                    d.includes.push(module.clone());
+                } else {
+                    let mut modules = std::mem::take(&mut d.extends).into_vec();
+                    modules.push(module.clone());
+                    d.extends = modules.into();
+                }
+            }
             if depth < 8 {
                 for mut nested in std::mem::take(&mut fragment.sites).into_iter().rev() {
                     nested.start = start;

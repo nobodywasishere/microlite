@@ -139,6 +139,16 @@ impl Index {
             }
             refreshed.push(d);
         }
+        // A fragment can mix a module into a physical type. The caller
+        // already checked that source declarations and macro inputs match.
+        for (d, old) in refreshed
+            .declarations
+            .iter_mut()
+            .zip(&mut self.declarations)
+        {
+            d.includes = std::mem::take(&mut old.includes);
+            d.extends = std::mem::take(&mut old.extends);
+        }
         *self = refreshed;
         Some(())
     }
@@ -160,7 +170,14 @@ impl Index {
         ids?.iter().copied().find(|&i| {
             let old = &self.declarations[i];
             // Reopened types may spell the same qualified path differently.
-            (d.is_type() && old.is_type()) || old.same_signature(d)
+            if d.is_type() && old.is_type() {
+                // A reopening can introduce additional ancestors.
+                (d.includes.is_empty() || d.includes == old.includes)
+                    && (d.extends.is_empty() || d.extends == old.extends)
+                    && (d.superclass.is_none() || d.superclass == old.superclass)
+            } else {
+                old.same_signature(d)
+            }
         })
     }
 

@@ -1034,10 +1034,7 @@ end
         );
         let files = [("app.cr", &idx)];
         let ctx = context(&files);
-        assert_eq!(
-            ctx.resolve("NAMES"),
-            literal("%w[title text]")
-        );
+        assert_eq!(ctx.resolve("NAMES"), literal("%w[title text]"));
         assert_eq!(ctx.resolve("COUNT"), Some(Int(3)));
         assert_eq!(ctx.resolve("::NAMES"), Some(Int(1)));
     }

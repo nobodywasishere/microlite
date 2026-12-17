@@ -236,3 +236,19 @@ class Host::Base::Child < ::Base
 end";
     check_target(lib, "::Host::Base::Child.bu¦ild(\"data\")", Some(1));
 }
+
+#[test]
+fn expansions_can_mix_modules_into_existing_declarations() {
+    for header in [
+        "class Child; {% if true %}include Instance; extend Factory{% end %}; end",
+        "class Child; end\n{% if true %}class Child; include Instance; extend Factory; end{% end %}",
+    ] {
+        let lib = format!(
+            "module Instance; def pour; end; end\nmodule Factory; def build; end; end\n{header}"
+        );
+        check_target(&lib, "Child.bu¦ild", Some(1));
+        check_target(&lib, "Child.new.po¦ur", Some(0));
+        check_target(&lib, "Child.po¦ur", None);
+        check_target(&lib, "Child.new.bu¦ild", None);
+    }
+}
