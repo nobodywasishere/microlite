@@ -159,7 +159,10 @@ impl<'a> Analysis<'a> {
             outer = parent;
         }
         let arg = outer.parent().filter(|n| n.kind() == "block_argument")?;
-        let call = arg.parent()?.parent().filter(|n| n.kind() == "call")?;
+        let call = arg
+            .parent()?
+            .parent()
+            .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
         let source = Receiver {
             name: self.block_input(call, 1, 0, depth + 1)?,
             class: false,

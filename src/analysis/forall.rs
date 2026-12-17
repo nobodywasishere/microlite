@@ -175,18 +175,15 @@ impl<'a> Analysis<'a> {
         (result.name != UNKNOWN).then_some(result)
     }
 
-    // &.field is a call on the element yielded to the block. Only follow
-    // unambiguous public readers without arguments or a further block.
+    // &.field is a call on the first value yielded to the block. Each link
+    // can take arguments and a block of its own, as in &.first?.try(&.doc).
     pub(super) fn project_member(
         &self,
         source: Receiver,
         call: Node<'a>,
         depth: u8,
     ) -> Option<Receiver> {
-        if depth >= 24
-            || call.kind() != "implicit_object_call"
-            || call.child_by_field_name("arguments").is_some()
-        {
+        if depth >= 24 || call.kind() != "implicit_object_call" {
             return None;
         }
         let recv = if let Some(inner) = call.child_by_field_name("receiver") {
@@ -199,19 +196,6 @@ impl<'a> Analysis<'a> {
             .source(call.child_by_field_name("method")?)
             .trim_start_matches('.')
             .trim_start();
-        recv.distribute(|recv| {
-            let mut matches = self.lookup(recv, name, true);
-            matches.retain(|(_, d)| {
-                !d.yields
-                    && d.parameters
-                        .iter()
-                        .all(|p| !p.required && p.kind != ParameterKind::Block)
-            });
-            let member = Self::unique_result(&matches)?;
-            if member.signature.contains("forall") {
-                return None;
-            }
-            self.method_result(recv, member, &mut (24 - depth))
-        })
+        recv.distribute(|arm| self.call_on(call, arm, name, true, depth))
     }
 }

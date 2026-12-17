@@ -990,13 +990,14 @@ impl<'a> Analysis<'a> {
         {
             return Some(ty);
         }
+        let mut candidates = self.call_targets(node, target, name, external);
+        // Projections need an actual result. Ordinary editor lookup tolerates
+        // incomplete calls and would otherwise infer from a mismatched reader.
+        if node.kind() == "implicit_object_call" {
+            candidates.retain(|(_, d)| crate::parameters::accepts_call(self.doc, node, d));
+        }
         let mut dispatch = crate::parameters::Dispatch::default();
-        let matches = self.select_overloads(
-            node,
-            self.call_targets(node, target, name, external),
-            depth,
-            &mut dispatch,
-        );
+        let matches = self.select_overloads(node, candidates, depth, &mut dispatch);
         if !target.class
             && self.has_missing_hooks()
             && let Some(expansion) = self.missing(node, target, name, external, &matches, depth)
