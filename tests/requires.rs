@@ -380,7 +380,8 @@ fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedenc
 fn prelude_imports_follow_the_requesting_workspace_flags_and_live_edits() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["unix"]}]}},{"uri":"file:///other"}
+        {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["linux"]}]}},
+        {"uri":"file:///other","microlite":{"entrypoints":[{"path":"main.cr","flags":["windows"]}]}}
     ]}}));
     sdk(&mut s, "prelude", "require \"core\"\nrequire \"base/*\"");
     sdk(&mut s, "base/shared", "require \"core\"\nclass Common; end");

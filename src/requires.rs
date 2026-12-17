@@ -196,8 +196,9 @@ impl Server {
                 .map(|(dir, _)| dir)
         });
         let target = project
-            .and_then(|p| p.program().libc_target.as_deref())
-            .or(self.libc_target.as_deref());
+            .map_or(&self.default_target, |p| &p.program().target)
+            .libc_target
+            .as_deref();
         let sdk = self.stdlib_root.as_deref();
         let libc = sdk.zip(target);
         // On Linux, c/linux is a symlink to lib_c/linux shared by all architectures.

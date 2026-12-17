@@ -20,10 +20,18 @@ impl Index {
 pub(crate) struct Target {
     pub flags: Vec<String>,
     pub crystal_version: Option<Box<str>>,
+    pub libc_target: Option<String>,
+    pub(super) arch: Option<&'static str>,
+    pub(super) os: Option<&'static str>,
+    pub(super) abi: Option<&'static str>,
 }
 
 pub(crate) static DEFAULT_TARGET: Target = Target {
     flags: Vec::new(),
+    libc_target: None,
+    arch: None,
+    os: None,
+    abi: None,
     crystal_version: None,
 };
 
@@ -39,8 +47,29 @@ impl Target {
         self.crystal_version.as_deref().unwrap_or("1.22.3")
     }
 
-    pub(crate) fn flag(&self, key: &str) -> bool {
-        self.flags.iter().any(|f| f.split('=').next() == Some(key))
+    // Unknown platform facts (e.g. a browser without a target) must not
+    // silently select the opposite branch of a guard.
+    pub(crate) fn flag(&self, key: &str) -> Option<bool> {
+        if self.flags.iter().any(|f| f.split('=').next() == Some(key)) {
+            return Some(true);
+        }
+        Some(match key {
+            "aarch64" | "arm" | "i386" | "x86_64" | "wasm32" | "avr" => self.arch? == key,
+            "bits64" => matches!(self.arch?, "x86_64" | "aarch64"),
+            "bits32" => matches!(self.arch?, "arm" | "i386" | "wasm32"),
+            "bits16" => self.arch? == "avr",
+            "wasm" => self.arch? == "wasm32",
+            "unix" => self.os? != "windows",
+            "win32" => self.os? == "windows",
+            "apple" => self.os? == "darwin",
+            "bsd" => matches!(self.os?, "freebsd" | "openbsd" | "netbsd" | "dragonfly"),
+            "linux" => matches!(self.os?, "linux" | "android"),
+            "darwin" | "windows" | "android" | "solaris" | "freebsd" | "openbsd" | "netbsd"
+            | "dragonfly" | "wasi" => self.os? == key,
+            "armhf" => self.abi? == "gnueabihf",
+            "gnu" | "musl" | "msvc" | "wasip1" | "wasip2" => self.abi? == key,
+            _ => false,
+        })
     }
 }
 
@@ -55,7 +84,6 @@ pub(crate) struct Program {
     id: usize,
     name: Option<String>,
     pub entries: Vec<String>,
-    pub libc_target: Option<String>,
     pub target: Target,
 }
 
@@ -93,11 +121,7 @@ impl Program {
             id,
             name: Some(name.into()),
             entries: vec![format!("./{path}")],
-            libc_target: libc_target(params, &flags),
-            target: Target {
-                flags,
-                crystal_version,
-            },
+            target: Target::detect(params, flags, crystal_version),
         })
     }
 }
@@ -134,8 +158,7 @@ impl Project {
                     format!("{root}src/{name}.cr"),
                     format!("{root}main.cr"),
                 ],
-                libc_target: libc_target(params, &[]),
-                target: Target::default(),
+                target: Target::detect(params, vec![], None),
             });
         }
         let mut project = Self {
@@ -167,8 +190,7 @@ impl Project {
                         id,
                         name: None,
                         entries: vec![],
-                        libc_target: None,
-                        target: Target::default(),
+                        target: Target::detect(params, vec![], None),
                     }],
                 });
             id += project.programs.len();
@@ -194,7 +216,7 @@ impl Project {
         projects.iter().find(|p| uri.starts_with(&p.root))
     }
 
-    pub fn collect(projects: &[Self], doc: &Document) -> Index {
+    pub fn collect(projects: &[Self], fallback: &Target, doc: &Document) -> Index {
         let mut index = Index::collect(doc);
         if doc.text.contains("skip_file") {
             for program in projects.iter().flat_map(|p| &p.programs) {
@@ -202,7 +224,7 @@ impl Project {
                     index.skipped_by.push(Some(program.id));
                 }
             }
-            if DEFAULT_TARGET.skips_file(doc) == Some(true) {
+            if fallback.skips_file(doc) == Some(true) {
                 index.skipped_by.push(None);
             }
         }
@@ -214,13 +236,13 @@ impl Project {
         for program in projects
             .iter()
             .flat_map(|p| &p.programs)
-            .filter(|p| p.target != DEFAULT_TARGET)
+            .filter(|p| &p.target != fallback)
         {
             let mut paths = index.requires.clone();
             program.target.add_imports(doc, &mut paths);
             index.project_requires.insert(program.id, paths);
         }
-        DEFAULT_TARGET.add_imports(doc, &mut index.requires);
+        fallback.add_imports(doc, &mut index.requires);
         index
             .project_requires
             .retain(|_, paths| *paths != index.requires);
@@ -381,7 +403,7 @@ impl Target {
             return None;
         }
         // Crystal treats a configured name=value flag as truthy for flag?(:name).
-        Some(self.flag(flag))
+        self.flag(flag)
     }
 }
 
@@ -413,51 +435,158 @@ fn literal_imports(body: &str, paths: &mut Vec<String>) -> Option<()> {
     Some(())
 }
 
-// CrystalPath adds lib_c/<architecture>-<os> after the SDK. Use the host
-// only to choose this directory, never to inject flags into project macros.
-// WASM runs inside an editor, so its own wasm32-wasi triple is irrelevant.
-pub(crate) fn libc_target(params: &Value, flags: &[String]) -> Option<String> {
-    let choices = |key: &str, default: &'static str| {
-        flags
-            .iter()
-            .map(String::as_str)
-            .chain(params["microliteHost"][key].as_str())
-            .chain((!cfg!(target_arch = "wasm32")).then_some(default))
-    };
-    let arch = choices("arch", std::env::consts::ARCH).find_map(|name| {
-        Some(match name {
-            "x64" | "x86_64" => "x86_64",
-            "arm64" | "aarch64" => "aarch64",
-            "x86" | "ia32" | "i386" => "i386",
-            "arm" => "arm",
-            _ => return None,
-        })
-    });
-    let musl = flags.iter().any(|f| f == "musl")
-        || (cfg!(target_env = "musl") && !flags.iter().any(|f| f == "gnu"));
-    // Use the canonical directories behind Crystal's platform aliases.
-    for platform in choices("platform", std::env::consts::OS) {
-        let os = match platform {
-            "wasi" => return Some("wasm32-wasi".into()),
-            "win32" | "windows" => return Some("x86_64-windows-msvc".into()),
-            "android" => return Some("aarch64-linux-android".into()),
-            "macos" | "darwin" => "darwin",
-            "linux" if arch == Some("arm") => "linux-gnueabihf",
-            "linux" if musl => "linux-musl",
-            "linux" => "linux-gnu",
-            "sunos" => "solaris",
-            "solaris" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => platform,
-            _ => continue,
+impl Target {
+    // The same platform drives guard evaluation and CrystalPath's lib_c
+    // directory. Never mistake the WASM engine's own target for the user's.
+    pub(crate) fn detect(
+        params: &Value,
+        flags: Vec<String>,
+        crystal_version: Option<Box<str>>,
+    ) -> Self {
+        let choices = |key: &str, default: &'static str| {
+            flags
+                .iter()
+                .map(String::as_str)
+                .chain(params["microliteHost"][key].as_str())
+                .chain((!cfg!(target_arch = "wasm32")).then_some(default))
         };
-        return Some(format!("{}-{os}", arch?));
+        let os = choices("platform", std::env::consts::OS).find_map(|name| {
+            Some(match name {
+                "win32" | "windows" => "windows",
+                "macos" | "darwin" => "darwin",
+                "linux" => "linux",
+                "android" => "android",
+                "sunos" | "solaris" => "solaris",
+                "freebsd" => "freebsd",
+                "openbsd" => "openbsd",
+                "netbsd" => "netbsd",
+                "dragonfly" => "dragonfly",
+                "wasm32" | "wasm" | "wasi" | "wasip1" | "wasip2" => "wasi",
+                _ => return None,
+            })
+        });
+        let arch = match os {
+            Some("wasi") => Some("wasm32"),
+            _ => choices("arch", std::env::consts::ARCH).find_map(|name| {
+                Some(match name {
+                    "x64" | "x86_64" => "x86_64",
+                    "arm64" | "aarch64" => "aarch64",
+                    "x86" | "ia32" | "i386" => "i386",
+                    "arm" => "arm",
+                    _ => return None,
+                })
+            }),
+        };
+        let has = |key| flags.iter().any(|f| f == key);
+        let abi = os.map(|os| match os {
+            "linux" if arch == Some("arm") => "gnueabihf",
+            "linux" if has("musl") || (cfg!(target_env = "musl") && !has("gnu")) => "musl",
+            "linux" => "gnu",
+            "windows" if has("gnu") => "gnu",
+            "windows" => "msvc",
+            "wasi" if has("wasip2") => "wasip2",
+            "wasi" => "wasip1",
+            _ => "",
+        });
+        // Windows and Android use canonical directories behind SDK aliases.
+        let libc_target = match os {
+            Some("wasi") => Some("wasm32-wasi".into()),
+            Some("windows") => Some("x86_64-windows-msvc".into()),
+            Some("android") => Some("aarch64-linux-android".into()),
+            Some("linux") => arch
+                .zip(abi)
+                .map(|(arch, abi)| format!("{arch}-linux-{abi}")),
+            _ => arch.zip(os).map(|(arch, os)| format!("{arch}-{os}")),
+        };
+        Target {
+            flags,
+            crystal_version,
+            libc_target,
+            os,
+            arch,
+            abi,
+        }
     }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use crate::Server;
     use serde_json::json;
+
+    #[test]
+    fn builtins_follow_the_selected_program_without_changing_compiler_flags() {
+        let mut s = Server::default();
+        s.request(json!({"method":"initialize","params":{
+            "microliteHost":{"platform":"darwin","arch":"arm64"},
+            "workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[
+                {"path":"main.cr","flags":["custom"]},
+                {"path":"cross.cr","flags":["linux","i386","musl"]},
+                {"path":"win.cr","flags":["win32","x86_64"]},
+                {"path":"web.cr","flags":["wasi"]}
+            ]}}]
+        }}));
+        let uri = "file:///app/main.cr";
+        let check = |target: &super::Target, yes: &[&str], no: &[&str]| {
+            for &key in yes {
+                assert_eq!(target.flag(key), Some(true), "{key}");
+            }
+            for &key in no {
+                assert_eq!(target.flag(key), Some(false), "{key}");
+            }
+        };
+        check(
+            s.target(uri),
+            &["darwin", "unix", "aarch64", "bits64", "custom"],
+            &["win32", "gnu", "x86_64"],
+        );
+        check(
+            s.target("file:///other.cr"),
+            &["unix", "darwin", "aarch64"],
+            &["custom"],
+        );
+        assert_eq!(s.reflection_inputs("file:///app").unwrap().1, ["custom"]);
+        for (path, yes, no) in [
+            (
+                "cross.cr",
+                &["linux", "unix", "musl", "i386", "bits32"][..],
+                &["gnu", "darwin", "bits64", "aarch64"][..],
+            ),
+            (
+                "win.cr",
+                &["win32", "windows", "msvc", "x86_64"],
+                &["darwin", "unix", "gnu"],
+            ),
+            (
+                "web.cr",
+                &["wasm", "wasm32", "wasi", "wasip1", "unix", "bits32"],
+                &["aarch64", "bits64", "darwin"],
+            ),
+        ] {
+            s.request(json!({"method":"microlite/selectEntrypoint","params":{"rootUri":"file:///app","name":path}}));
+            check(s.target(uri), yes, no);
+        }
+    }
+
+    #[test]
+    fn web_without_platform_cannot_resolve_builtin_guards() {
+        let unknown = super::Target::default();
+        assert_eq!(unknown.flag("unix"), None);
+        assert_eq!(unknown.flag("bits64"), None);
+        assert_eq!(unknown.flag("preview"), Some(false));
+    }
+
+    #[test]
+    fn native_platform_is_available_without_workspace_settings() {
+        let s = Server::default();
+        let target = s.target("file:///file.cr");
+        assert_eq!(target.flag("unix"), Some(cfg!(unix)));
+        assert_eq!(target.flag("win32"), Some(cfg!(windows)));
+        assert_eq!(
+            target.flag("bits64"),
+            Some(cfg!(target_pointer_width = "64"))
+        );
+    }
 
     #[test]
     fn obsolete_display_options_do_not_break_entrypoint_selection() {
@@ -469,6 +598,9 @@ mod tests {
         server.request(json!({"method":"microlite/selectEntrypoint","params":{
             "rootUri":"file:///app", "name":"two.cr"
         }}));
-        assert!(server.target("file:///app/view.cr").flag("preview"));
+        assert_eq!(
+            server.target("file:///app/view.cr").flag("preview"),
+            Some(true)
+        );
     }
 }

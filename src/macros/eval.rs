@@ -340,7 +340,7 @@ impl Eval<'_> {
         let Some(recv) = receiver else {
             // No commands, reads or process environment in editor queries.
             return match (name, args.as_slice()) {
-                ("flag?", [Str(key) | Symbol(key)]) => Some(Bool(self.ctx.target.flag(key))),
+                ("flag?", [Str(key) | Symbol(key)]) => self.ctx.target.flag(key).map(Bool),
                 ("compare_versions", [Str(first), Str(second)]) => Some(Int(
                     super::version(first)?.cmp_precedence(&super::version(second)?) as i64,
                 )),

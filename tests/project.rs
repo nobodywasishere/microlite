@@ -56,7 +56,7 @@ fn configured_flags_match_literal_names_and_assignments_with_optional_negation()
         ("if !flag?(:feature)", &["feature"], "off.cr"),
         ("if !flag?(\"feature\")", &[], "on.cr"),
         ("unless !flag?(:feature)", &["feature=1"], "on.cr"),
-        ("if flag?(:unix)", &[], "off.cr"),
+        ("if flag?(:unix)", &["win32"], "off.cr"),
     ] {
         assert_eq!(
             selected(&conditional(condition), flags),
@@ -125,7 +125,7 @@ fn boolean_flags_use_crystal_precedence_and_parentheses() {
         ("if flag?(:a) && !flag?(:b)", &["a", "b"], "off.cr"),
         ("unless !(flag?(:a) || flag?(\"x-y\"))", &["x-y=1"], "on.cr"),
         ("if !!flag?(:a) || flag?(:c)", &[], "off.cr"),
-        ("if flag?(:darwin) || flag?(:unix)", &[], "off.cr"),
+        ("if flag?(:darwin) || flag?(:unix)", &["windows"], "off.cr"),
     ] {
         assert_eq!(
             selected(&conditional(condition), flags),
@@ -173,7 +173,7 @@ fn nested_platform_requires_keep_the_selected_backend_and_shared_imports_in_orde
         (&["wasm32"], &["null.cr"]),
         (&["darwin"], &["mach_o.cr", "dwarf.cr", "libunwind.cr"]),
         (&["win32", "gnu"], &["pe.cr", "dwarf.cr", "libunwind.cr"]),
-        (&[], &["elf.cr", "dwarf.cr", "libunwind.cr"]),
+        (&["linux"], &["elf.cr", "dwarf.cr", "libunwind.cr"]),
     ] {
         assert_eq!(selected_files(source, flags, &files), expected, "{flags:?}");
     }

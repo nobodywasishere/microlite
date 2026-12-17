@@ -355,6 +355,14 @@ test("bundled standard library imports and navigation agree across WASM and nati
   }, true);
   assert.deepEqual(binding.map(d => d.uri), [file("lib_c/aarch64-darwin/c/string").uri]);
 
+  const clock = { uri: "file:///workspace/clock.cr",
+    text: 'require "crystal/system/time"\nCrystal::System::Time.monotonic' };
+  open(clock);
+  const monotonic = send("textDocument/definition", {
+    textDocument: { uri: clock.uri }, position: { line: 1, character: 24 }
+  }, true);
+  assert.deepEqual(monotonic.map(d => d.uri), [file("crystal/system/unix/time").uri]);
+
   const examples = [
     ["http/client", "HTTP::Client", 'client.basic_auth("u", "p")', /def basic_auth\(username, password\)/],
     ["json", "JSON", 'JSON.parse("{}")', /def self.parse\(input : String \| IO\)/],

@@ -60,7 +60,7 @@ pub struct Server {
     pub(crate) indexing: bool,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
-    pub(crate) libc_target: Option<String>,
+    pub(crate) default_target: crate::project::Target,
     pub(crate) open: BTreeMap<String, OpenFile>,
 }
 
@@ -83,7 +83,7 @@ impl Default for Server {
             indexing: false,
             disk: BTreeMap::new(),
             stdlib_root: None,
-            libc_target: None,
+            default_target: crate::project::Target::detect(&Value::Null, vec![], None),
             open: BTreeMap::new(),
         }
     }
@@ -167,7 +167,7 @@ impl Server {
                 self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
                     .as_bool()
                     .unwrap_or(true);
-                self.libc_target = crate::project::libc_target(params, &[]);
+                self.default_target = crate::project::Target::detect(params, vec![], None);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
                         "documentHighlightProvider":true,"documentLinkProvider":{},
@@ -267,8 +267,10 @@ impl Server {
                             self.macro_api =
                                 crate::analysis::macro_api::MacroApi::collect(&doc, uri);
                         }
-                        self.disk
-                            .insert(uri.into(), Project::collect(&self.projects, &doc));
+                        self.disk.insert(
+                            uri.into(),
+                            Project::collect(&self.projects, &self.default_target, &doc),
+                        );
                         if method == "microlite/file" {
                             if let Some(old) = self.sources.get(uri) {
                                 self.spellings.remove(uri, old);
@@ -356,7 +358,7 @@ impl Server {
                         hosts: OnceLock::new(),
                         view: OnceLock::new(),
                         report: OnceLock::new(),
-                        index: Project::collect(&self.projects, &doc),
+                        index: Project::collect(&self.projects, &self.default_target, &doc),
                         doc,
                     },
                 );
@@ -378,7 +380,7 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    let next = Project::collect(&self.projects, &f.doc);
+                    let next = Project::collect(&self.projects, &self.default_target, &f.doc);
                     let previous = self.previous_sdk.take();
                     let imports_changed = next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
@@ -651,8 +653,7 @@ impl Server {
     }
 
     pub(crate) fn target(&self, uri: &str) -> &crate::project::Target {
-        Project::find(&self.projects, uri)
-            .map_or(&crate::project::DEFAULT_TARGET, |p| &p.program().target)
+        Project::find(&self.projects, uri).map_or(&self.default_target, |p| &p.program().target)
     }
 
     // The optional native reflection host must use the same selection as
@@ -689,7 +690,7 @@ impl Server {
 
     fn prepare_live(&mut self, uri: &str) {
         let target = Project::find(&self.projects, uri)
-            .map_or(&crate::project::DEFAULT_TARGET, |p| &p.program().target);
+            .map_or(&self.default_target, |p| &p.program().target);
         if self.live.matches(&self.reachable(uri), target) {
             return;
         }
