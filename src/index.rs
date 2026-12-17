@@ -30,6 +30,7 @@ pub struct Index {
     pub constants: BTreeMap<String, Vec<usize>>,
     pub methods: BTreeMap<String, Vec<usize>>,
     by_member: std::sync::OnceLock<Vec<usize>>,
+    by_mixin: std::sync::OnceLock<BTreeMap<String, Vec<usize>>>,
     pub(crate) fields: BTreeMap<String, Vec<usize>>,
 }
 
@@ -1378,8 +1379,30 @@ impl Index {
             .map(|&i| &self.declarations[i])
     }
 
+    // Includes can be added after the owner is indexed (e.g. record).
+    // Index only explicit edges, including those on reopened types.
+    pub(crate) fn including(&self, name: &str) -> impl Iterator<Item = &Declaration> {
+        let by_name = self.by_mixin.get_or_init(|| {
+            let mut owners = BTreeMap::<String, Vec<usize>>::new();
+            for &id in self.constants.values().flatten() {
+                for mixin in &self.declarations[id].includes {
+                    let base = mixin.split('(').next().unwrap();
+                    let leaf = base.rsplit("::").next().unwrap();
+                    owners.entry(leaf.to_owned()).or_default().push(id);
+                }
+            }
+            owners
+        });
+        by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|&id| &self.declarations[id])
+    }
+
     fn push(&mut self, declaration: Declaration) {
         self.by_member.take();
+        self.by_mixin.take();
         self.has_method_missing |=
             declaration.name == "method_missing" && declaration.macro_scope.is_some();
         let pos = self.declarations.len();

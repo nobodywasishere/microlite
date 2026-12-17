@@ -1,6 +1,8 @@
 //! Structural requirements come from operations on one binding in this
 //! method. The visible program supplies possible implementations, never a
 //! closed universe of types. Even a unique witness stays partial.
+mod mixins;
+
 use super::{Analysis, Node, Receiver, ancestors, unions};
 use crate::{index::Declaration, parameters::Call};
 use std::collections::BTreeSet;
@@ -90,16 +92,23 @@ impl<'a> Analysis<'a> {
             }
             requirements.push((name, call, owners));
         }
-        // Directly intersecting names would lose inherited operations.
-        // Try each declaring owner against the whole set, using normal
-        // lookup to honor overrides and reopened classes.
-        let candidates: BTreeSet<_> = requirements
-            .iter()
-            .flat_map(|(_, _, owners)| owners.iter().copied())
-            .collect();
-        let mut found = None;
+        // Include declarations can be the only place two independent
+        // parts of a contract meet. Verify owners using normal lookup so
+        // reopenings and overrides obey the same rules as navigation.
+        let mut candidates = BTreeSet::new();
+        for (_, _, owners) in &requirements {
+            candidates.extend(owners.iter().map(|s| s.to_string()));
+        }
+        if candidates.len() > 1
+            && requirements
+                .iter()
+                .any(|(name, ..)| *name != requirements[0].0)
+        {
+            self.add_mixin_candidates(&mut candidates)?;
+        }
+        let mut matches = BTreeSet::new();
         for name in candidates {
-            let recv = Receiver::from_member(name);
+            let recv = Receiver::from_member(&name);
             let lineage = self.lineage(&recv);
             if requirements.iter().all(|(member, call, owners)| {
                 lineage.iter().any(|s| owners.contains(s.as_str()))
@@ -107,14 +116,25 @@ impl<'a> Analysis<'a> {
                         owners.contains(d.owner.as_str()) && self.accepts_operation(call, d)
                     })
             }) {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(name);
+                matches.insert(name);
             }
         }
+
+        // A descendant adding no required capability is not a second
+        // independent solution. Keep the least restrictive contract.
+        let mut roots = matches.iter().filter(|name| {
+            !self
+                .lineage(&Receiver::from_member(name))
+                .iter()
+                .skip(1)
+                .any(|parent| matches.contains(parent))
+        });
+        let found = roots.next()?;
+        if roots.next().is_some() {
+            return None;
+        }
         Some(Receiver::from_member(&unions::join([
-            found?,
+            found.as_str(),
             unions::UNKNOWN,
         ])?))
     }
