@@ -2,8 +2,8 @@
 //! Keep inference local to the visible request and share results between
 //! labels (a method's tail often points back to a parameter or assignment).
 use super::{Analysis, Node, Receiver, ancestors, in_text};
+use crate::parameters::{HintLabel, InlayHint};
 use crate::types::display;
-use serde_json::{Value, json};
 
 pub(super) fn parameter(kind: &str) -> bool {
     matches!(
@@ -74,7 +74,7 @@ impl<'a> Analysis<'a> {
         node: Node<'a>,
         start: usize,
         end: usize,
-        hints: &mut Vec<(usize, Value)>,
+        hints: &mut Vec<InlayHint<'_>>,
     ) {
         let visible = |id: Node| {
             let byte = id.end_byte();
@@ -93,14 +93,10 @@ impl<'a> Analysis<'a> {
                 })
         };
         let mut add = |id: Node, ty: Option<Receiver>| {
-            let label = format!(": {}", self.type_label(ty));
-            hints.push((
-                id.end_byte(),
-                json!({
-                    "position": self.doc.range(id)["end"], "label":label,
-                    "kind":1, "paddingLeft":true
-                }),
-            ));
+            hints.push(InlayHint {
+                position: self.doc.span(id).end,
+                label: HintLabel::Type(self.type_label(ty)),
+            });
         };
         match node.kind() {
             "method_def" | "abstract_method_def" | "ERROR"

@@ -619,8 +619,12 @@ impl Server {
                     analysis.restore_types(saved);
                 }
                 let result = match method {
-                    "textDocument/inlayHint" => analysis.inlay_hints(start, end),
-                    "textDocument/signatureHelp" => analysis.signature_help(start),
+                    "textDocument/inlayHint" => {
+                        protocol::inlay_hints(analysis.inlay_hints(start, end))
+                    }
+                    "textDocument/signatureHelp" => {
+                        protocol::signature_help(analysis.signature_help(start))
+                    }
                     "textDocument/hover" => analysis.hover(start),
                     "textDocument/implementation" => {
                         analysis.per_renderer(true, |a| a.implementation(start))

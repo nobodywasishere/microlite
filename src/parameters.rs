@@ -3,14 +3,34 @@ pub(crate) use crate::index::calls::{
 };
 use crate::{
     analysis::{Analysis, macro_api::MacroApi},
+    document::Position,
     index::{Declaration, Parameter, ParameterKind},
     types::{
         Receiver,
         unions::{self, UNKNOWN},
     },
 };
-use serde_json::{Value, json};
 use tree_sitter::Node;
+
+pub(crate) struct SignatureHelp<'a> {
+    pub signatures: Vec<Signature<'a>>,
+    pub active_signature: Option<usize>,
+}
+
+pub(crate) struct Signature<'a> {
+    pub declaration: &'a Declaration,
+    pub active_parameter: Option<usize>,
+}
+
+pub(crate) struct InlayHint<'a> {
+    pub position: Position,
+    pub label: HintLabel<'a>,
+}
+
+pub(crate) enum HintLabel<'a> {
+    Type(String),
+    Parameter(&'a str),
+}
 
 #[derive(Default)]
 pub(crate) struct Dispatch<'a> {
@@ -497,12 +517,10 @@ impl<'a> Analysis<'a> {
         targets.into_iter().filter(|(_, d)| d.callable())
     }
 
-    pub fn signature_help(&self, byte: usize) -> Value {
-        let Some(call) = Call::at(self.doc, byte) else {
-            return Value::Null;
-        };
+    pub(crate) fn signature_help(&self, byte: usize) -> Option<SignatureHelp<'_>> {
+        let call = Call::at(self.doc, byte)?;
         if call.method.kind() == "operator" {
-            return Value::Null;
+            return None;
         }
         let mut signatures = Vec::new();
         let mut best = None;
@@ -510,19 +528,7 @@ impl<'a> Analysis<'a> {
         let evidence = call.evidence(self, 0, api.is_some());
         let types: Vec<_> = evidence.iter().map(Option::as_deref).collect();
         for (_, d) in self.candidates(&call) {
-            let parameters: Vec<_> = d
-                .parameters
-                .iter()
-                .map(|p| json!({"label":p.label}))
-                .collect();
-            let mut signature = json!({"label":d.signature,"parameters":parameters});
-            if let Some(docs) = &d.documentation {
-                signature["documentation"] = json!({"kind":"markdown","value":docs});
-            }
             let active = call.active_parameter(d);
-            if let Some(i) = active {
-                signature["activeParameter"] = json!(i);
-            }
             if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
                 let score = call
                     .mapping(d, false)
@@ -539,22 +545,18 @@ impl<'a> Analysis<'a> {
                     best = Some((signatures.len(), rank));
                 }
             }
-            signatures.push(signature);
+            signatures.push(Signature {
+                declaration: d,
+                active_parameter: active,
+            });
         }
-        if signatures.is_empty() {
-            return Value::Null;
-        }
-        let mut result = json!({"signatures":signatures,"activeSignature":0});
-        if let Some((index, _)) = best {
-            result["activeSignature"] = json!(index);
-            if let Some(active) = result["signatures"][index]["activeParameter"].as_u64() {
-                result["activeParameter"] = json!(active);
-            }
-        }
-        result
+        (!signatures.is_empty()).then_some(SignatureHelp {
+            signatures,
+            active_signature: best.map(|(index, _)| index),
+        })
     }
 
-    pub fn inlay_hints(&self, start: usize, end: usize) -> Value {
+    pub(crate) fn inlay_hints(&self, start: usize, end: usize) -> Vec<InlayHint<'_>> {
         let mut hints = Vec::new();
         let mut cursor = self.doc.tree.walk();
         loop {
@@ -578,19 +580,19 @@ impl<'a> Analysis<'a> {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     // The outer call can contribute hints on both sides of a nested call.
-                    hints.sort_by_key(|(byte, _)| *byte);
-                    return Value::Array(hints.into_iter().map(|(_, hint)| hint).collect());
+                    hints.sort_by_key(|h| (h.position.line, h.position.character));
+                    return hints;
                 }
             }
         }
     }
 
-    fn hints_for_call(
-        &self,
+    fn hints_for_call<'b>(
+        &'b self,
         call: &Call<'a>,
         start: usize,
         end: usize,
-        hints: &mut Vec<(usize, Value)>,
+        hints: &mut Vec<InlayHint<'b>>,
     ) {
         let matches: Vec<_> = self
             .resolved_targets(call.method, call.method.start_byte(), false)
@@ -620,13 +622,10 @@ impl<'a> Analysis<'a> {
             if self.doc.source(expr).trim_start_matches('@') == param.name {
                 continue;
             }
-            hints.push((
-                byte,
-                json!({
-                    "kind":2, "label":format!("{}:",param.name), "paddingRight":true,
-                    "position":self.doc.range(arg.node)["start"]
-                }),
-            ));
+            hints.push(InlayHint {
+                position: self.doc.span(arg.node).start,
+                label: HintLabel::Parameter(&param.name),
+            });
         }
     }
 }

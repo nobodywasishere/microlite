@@ -1,6 +1,7 @@
 //! Translate UTF-16 positions and editor responses at the JSON boundary.
 use crate::{
     document::{Document, Position, Span},
+    parameters::{HintLabel, InlayHint, SignatureHelp},
     syntax::{
         auto_end,
         ranges::{self, FoldKind},
@@ -81,4 +82,57 @@ pub(super) fn selection(doc: &Document, positions: &Value) -> Option<Value> {
         results.push(selection);
     }
     Some(Value::Array(results))
+}
+
+pub(super) fn signature_help(help: Option<SignatureHelp<'_>>) -> Value {
+    let Some(help) = help else {
+        return Value::Null;
+    };
+    let mut result = json!({"activeSignature":help.active_signature.unwrap_or(0)});
+    if let Some(index) = help.active_signature
+        && let Some(active) = help.signatures[index].active_parameter
+    {
+        result["activeParameter"] = json!(active);
+    }
+    let mut signatures = Vec::with_capacity(help.signatures.len());
+    for signature in help.signatures {
+        let d = signature.declaration;
+        let mut item = json!({"label":d.signature});
+        item["parameters"] = Value::Array(
+            d.parameters
+                .iter()
+                .map(|p| json!({"label":p.label}))
+                .collect(),
+        );
+        if let Some(docs) = &d.documentation {
+            item["documentation"] = json!({"kind":"markdown","value":docs});
+        }
+        if let Some(active) = signature.active_parameter {
+            item["activeParameter"] = json!(active);
+        }
+        signatures.push(item);
+    }
+    result["signatures"] = Value::Array(signatures);
+    result
+}
+
+pub(super) fn inlay_hints(hints: Vec<InlayHint<'_>>) -> Value {
+    Value::Array(
+        hints
+            .into_iter()
+            .map(|hint| {
+                let mut item = match hint.label {
+                    HintLabel::Type(ty) => {
+                        json!({"kind":1,"paddingLeft":true,"label":format!(": {ty}")})
+                    }
+                    HintLabel::Parameter(name) => {
+                        json!({"kind":2,"paddingRight":true,"label":format!("{name}:")})
+                    }
+                };
+                item["position"] =
+                    json!({"line":hint.position.line,"character":hint.position.character});
+                item
+            })
+            .collect(),
+    )
 }
