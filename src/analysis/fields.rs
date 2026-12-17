@@ -3,6 +3,7 @@
 //! constructor paths contribute their evidence independently.
 use super::{Analysis, Declaration, Receiver, Summary, unions::Results};
 use crate::analysis::unions::UNKNOWN;
+use crate::index::LazyField;
 
 impl Analysis<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
@@ -27,8 +28,8 @@ impl Analysis<'_> {
 
     pub(super) fn field_targets(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
         let mut fields = self.field_sources(target, name);
-        if fields.iter().any(|(_, d)| !d.lazy_field) {
-            fields.retain(|(_, d)| !d.lazy_field);
+        if fields.iter().any(|(_, d)| d.lazy_field.is_none()) {
+            fields.retain(|(_, d)| d.lazy_field.is_none());
         }
         fields
     }
@@ -47,27 +48,33 @@ impl Analysis<'_> {
             }
         };
         let mut result = Results::default();
-        let has_lazy = fields.iter().any(|(_, d)| d.lazy_field);
-        let mut can_initialize = false;
-        for (_, field) in fields.iter().filter(|(_, d)| !d.lazy_field) {
+        let has_lazy = fields.iter().any(|(_, d)| d.lazy_field.is_some());
+        let mut nilable = false;
+        let mut boolean = false;
+        for (_, field) in fields.iter().filter(|(_, d)| d.lazy_field.is_none()) {
             let ty = resolve(field);
             let ty = ty.as_deref().unwrap_or(UNKNOWN);
             result.add(ty, false)?;
-            if has_lazy && !can_initialize {
-                can_initialize = super::unions::members(ty)
-                    .iter()
-                    .any(|arm| matches!(*arm, "Nil" | "Bool" | UNKNOWN));
+            if has_lazy && !nilable {
+                for arm in super::unions::members(ty) {
+                    nilable |= matches!(arm, "Nil" | UNKNOWN);
+                    boolean |= arm == "Bool";
+                }
             }
         }
-        // A lazy default may not have run yet. A guaranteed truthy
-        // constructor value, on the other hand, bypasses ||= entirely.
-        if has_lazy && fields.iter().all(|(_, d)| d.lazy_field) {
+        // A lazy default may not have run yet. Getter blocks check nil?
+        // explicitly, whereas ||= also initializes a false value.
+        if has_lazy && fields.iter().all(|(_, d)| d.lazy_field.is_some()) {
             result.add("Nil", false)?;
-            can_initialize = true;
+            nilable = true;
         }
-        if can_initialize {
-            for (_, field) in fields.iter().filter(|(_, d)| d.lazy_field) {
-                result.add(resolve(field).as_deref().unwrap_or(UNKNOWN), false)?;
+        if nilable || boolean {
+            for (_, field) in fields {
+                if let Some(kind) = field.lazy_field
+                    && (nilable || kind == LazyField::OrAssign)
+                {
+                    result.add(resolve(field).as_deref().unwrap_or(UNKNOWN), false)?;
+                }
             }
         }
         result.finish()

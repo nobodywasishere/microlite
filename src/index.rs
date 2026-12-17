@@ -99,6 +99,12 @@ pub struct Parameter {
     pub required: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LazyField {
+    OrAssign,
+    Getter,
+}
+
 #[derive(Clone)]
 pub struct Declaration {
     pub(crate) start: usize,
@@ -112,7 +118,7 @@ pub struct Declaration {
     descendants: usize,
     pub(crate) generated: bool,
     pub(crate) field_restriction: bool,
-    pub(crate) lazy_field: bool,
+    pub(crate) lazy_field: Option<LazyField>,
     pub(crate) enum_predicate: bool,
     pub(crate) extends_self: bool,
     pub signature: String,
@@ -913,6 +919,24 @@ fn initializer_type(doc: &Document, expr: Node) -> Option<String> {
     literal_summary(doc, expr, 0)
 }
 
+// The block of an untyped getter supplies an initial value. Keep only a
+// single expression, so params, rescue clauses or early exits cannot hide
+// a second result. A property setter is still unrestricted.
+fn accessor_default(doc: &Document, call: Node) -> Option<String> {
+    let block = call.child_by_field_name("block")?;
+    let body = block.child_by_field_name("body")?;
+    if block.has_error() || block.named_child_count() != 1 {
+        return None;
+    }
+    let mut cursor = body.walk();
+    let mut values = body.named_children(&mut cursor).filter(|n| !n.is_extra());
+    let value = values.next()?;
+    if values.next().is_some() || value.child_by_field_name("block").is_some() {
+        return None;
+    }
+    initializer_type(doc, value)
+}
+
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
 fn field_initializer(doc: &Document, node: Node) -> Option<String> {
@@ -1126,6 +1150,10 @@ impl Index {
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };
+        let default = match name {
+            "getter" | "getter?" | "property" | "property?" => accessor_default(doc, call),
+            _ => None,
+        };
         for arg in args.named_children(&mut args.walk()) {
             let Some(id) = (match arg.kind() {
                 "identifier" => Some(arg),
@@ -1144,11 +1172,14 @@ impl Index {
             let ty = declared_type(doc, arg)
                 .map(str::to_owned)
                 .or_else(|| initializer_type(doc, arg.child_by_field_name("rhs")?));
+            let lazy = default
+                .as_ref()
+                .filter(|_| matches!(arg.kind(), "identifier" | "symbol"));
             let base = doc.source(id);
             // Crystal's instance accessors declare backing storage for typed
             // arguments and assignments. Lazy and bang getters keep nilable
             // storage even when the public method guarantees a value.
-            if !class && let Some(ty) = &ty {
+            if !class && let Some(ty) = ty.as_ref().or(lazy) {
                 let storage = if name.ends_with('!') || call.child_by_field_name("block").is_some()
                 {
                     crate::analysis::unions::join([ty.as_str(), "Nil"])
@@ -1159,6 +1190,7 @@ impl Index {
                 let field = self.declarations.last_mut().unwrap();
                 field.generated = true;
                 field.field_restriction = arg.kind() == "type_declaration";
+                field.lazy_field = lazy.map(|_| LazyField::Getter);
                 field.name = format!("@{base}");
                 field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or(UNKNOWN));
                 field.ty = storage.map(Summary::Named);
@@ -1192,7 +1224,15 @@ impl Index {
                 } else {
                     d.signature.push_str(&restriction);
                 }
-                d.ty = ty.map(Summary::Named);
+                d.ty = match lazy {
+                    Some(default) if class && *suffix != "=" => {
+                        Some(Summary::Named(default.clone()))
+                    }
+                    Some(default) if *suffix != "=" && default != "Nil" => {
+                        Some(Summary::NonNilGetter(format!("@{base}")))
+                    }
+                    _ => ty.map(Summary::Named),
+                };
             }
         }
     }
@@ -1365,7 +1405,7 @@ impl Index {
             descendants: 0,
             generated: false,
             field_restriction: kind == 8 && node.kind() == "type_declaration",
-            lazy_field: kind == 8 && node.kind() == "op_assign",
+            lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
             enum_predicate: false,
             extends_self: node.kind() == "module_def"
                 && body.is_some_and(|b| {
