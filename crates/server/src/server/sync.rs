@@ -21,34 +21,46 @@ impl Server {
         }
         // A save confirming the current buffer changes the disk
         // fallback, but didChange already updated the active program.
-        let current = !sdk
-            && self
-                .open
-                .get(uri)
-                .is_some_and(|f| source == Some(&f.doc.text));
+        let matching = self
+            .open
+            .get(uri)
+            .filter(|f| !sdk && source == Some(&f.doc.text));
+        let current = matching.is_some();
         let macro_sdk = sdk && uri.ends_with("/compiler/crystal/macros.cr");
         match text? {
             Some(text) => {
-                let doc = if self.parse_as_template(uri, language, text) {
-                    Document::new_ecr(&mut self.parser, text.to_owned(), 0)
+                let template = self.parse_as_template(uri, language, text);
+                // A matching save already has an index for these exact bytes.
+                // Reuse its limit flags too. Recovery and language changes
+                // still get a fresh parse before the overlay can close.
+                let (doc, index) = if let Some(file) = matching
+                    && file.doc.template.is_some() == template
+                    && file.doc.recovered_dots.is_empty()
+                    && !file.doc.tree.root_node().has_error()
+                {
+                    (file.doc.clone(), file.index.clone())
                 } else {
-                    Document::new(&mut self.parser, text.to_owned(), 0)
+                    let doc = if template {
+                        Document::new_ecr(&mut self.parser, text.to_owned(), 0)
+                    } else {
+                        Document::new(&mut self.parser, text.to_owned(), 0)
+                    };
+                    let paths = if let Some(file) = matching {
+                        file.index.paths.clone()
+                    } else if self.disk.contains_key(uri) {
+                        Default::default()
+                    } else {
+                        self.paths.clone()
+                    };
+                    if macro_sdk {
+                        self.macro_api =
+                            crate::analysis::macro_api::MacroApi::collect(&doc, uri, &paths);
+                    }
+                    let index =
+                        Project::collect(&paths, &self.projects, &self.default_target, &doc);
+                    (doc, index)
                 };
-                let paths = if current {
-                    self.open[uri].index.paths.clone()
-                } else if self.disk.contains_key(uri) {
-                    Default::default()
-                } else {
-                    self.paths.clone()
-                };
-                if macro_sdk {
-                    self.macro_api =
-                        crate::analysis::macro_api::MacroApi::collect(&doc, uri, &paths);
-                }
-                self.disk.insert(
-                    uri.into(),
-                    Project::collect(&paths, &self.projects, &self.default_target, &doc),
-                );
+                self.disk.insert(uri.into(), index);
                 if !sdk {
                     if let Some(old) = self.sources.get(uri) {
                         self.spellings.remove(uri, old);

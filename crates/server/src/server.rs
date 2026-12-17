@@ -667,6 +667,58 @@ mod expression_cache {
     }
 
     #[test]
+    fn a_confirmed_save_keeps_the_edited_declarations_and_token_offsets_after_close() {
+        let mut s = Server::default();
+        open(&mut s, MAIN, "require \"./lib\"\nanswer = read(1)\nanswer");
+        let old = "def old(value); false; end";
+        rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":old}));
+        open(&mut s, LIB, old);
+        let saved = "# 🔎\r\ndef read(value); :saved; end";
+        for (version, text) in [(2, saved), (3, "def read(value); 42; end")] {
+            rpc(
+                &mut s,
+                "textDocument/didChange",
+                json!({"textDocument":{"uri":LIB,"version":version},"contentChanges":[{"text":text}]}),
+            );
+            if version == 2 {
+                rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":text}));
+                assert_eq!(hover(&mut s), "answer : Symbol");
+            }
+        }
+        assert_eq!(hover(&mut s), "answer : Int32");
+        rpc(
+            &mut s,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":LIB}}),
+        );
+        assert_eq!(hover(&mut s), "answer : Symbol");
+        assert_eq!(s.disk[LIB].declarations[0].selection.start.line, 1);
+        assert_eq!(
+            s.sources[LIB].candidates("read"),
+            [saved.find("read").unwrap()]
+        );
+        assert!(s.sources[LIB].candidates("old").is_empty());
+    }
+
+    #[test]
+    fn equal_bytes_with_different_language_modes_need_different_trees() {
+        let mut s = Server::default();
+        let text = "# header <%= read(1) %>";
+        open(&mut s, MAIN, text);
+        assert!(s.open[MAIN].doc.template.is_none());
+        rpc(
+            &mut s,
+            "microlite/file",
+            json!({"uri":MAIN,"text":text,"languageId":"ecr"}),
+        );
+        assert!(s.sources[MAIN].template);
+        assert_eq!(
+            s.sources[MAIN].candidates("read"),
+            [text.find("read").unwrap()]
+        );
+    }
+
+    #[test]
     fn only_the_current_edit_and_last_save_retain_their_type_tables() {
         let mut s = Server::default();
         let source = |n| format!("struct Item{n}\nend\ndef id(x : Array(Item{n})); x; end");

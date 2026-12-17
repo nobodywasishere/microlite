@@ -71,6 +71,7 @@ impl Span {
 }
 
 /// Only open buffers retain their parse tree.
+#[derive(Clone)]
 pub struct Document {
     pub text: String,
     pub tree: Tree,

@@ -43,6 +43,7 @@ pub fn tags(text: &str) -> impl Iterator<Item = Tag> + '_ {
     })
 }
 
+#[derive(Clone)]
 pub struct Template {
     code: Box<[Range<usize>]>,
 }
