@@ -56,6 +56,8 @@ For a release, change `workspace.package.version` in `Cargo.toml`, update the ex
 
 WASM executes one request at a time. Native reference searches can borrow the snapshot on up to four scoped workers. They share the import graph cache and macro input registry, so those two locks stay in place. All workers join before the next change.
 
+The edit replay runs one deterministic seed for 80 steps by default. To search more histories, run `EDIT_SEEDS=8 EDIT_STEPS=400 cargo test -p microlite-server --test edit_sequence`. A mismatch prints its seed, step and a reduced list of edits. The client sends full text after each range edit, as required by the advertised sync mode. The server computes a minimal edit for tree-sitter.
+
 ## Feature specs
 
 | Check | What fails the test |

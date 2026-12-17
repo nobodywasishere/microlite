@@ -14,10 +14,10 @@ end
 class Token
   install "member.txt"
 end
-box = Box.new
-value = box.answer
 Token.alpha
 Token.beta
+box = Box.new
+value = box.answer
 "#;
 
 const ROUTES: &[&str] = &[
@@ -103,7 +103,7 @@ impl File {
     }
 }
 
-fn fresh(files: &[File], target: &str) -> Server {
+fn fresh(files: &[File], target: &str, text: &str, version: u32) -> Server {
     let mut s = Server::default();
     rpc(
         &mut s,
@@ -120,7 +120,7 @@ fn fresh(files: &[File], target: &str) -> Server {
             file.publish(&mut s);
         }
     }
-    open(&mut s, MAIN, CODE, 1);
+    open(&mut s, MAIN, text, version);
     for file in files {
         if let Some((text, version)) = file.overlay {
             open(&mut s, file.uri, text, version);
@@ -129,23 +129,33 @@ fn fresh(files: &[File], target: &str) -> Server {
     s
 }
 
-fn request(s: &mut Server, method: &str, line: usize, character: usize) -> Value {
+fn after(text: &str, anchor: &str) -> Value {
+    let end = text
+        .find(anchor)
+        .unwrap_or_else(|| panic!("missing {anchor:?} in {text}"))
+        + anchor.len();
+    let head = &text[..end];
+    let col = head.rsplit('\n').next().unwrap().encode_utf16().count();
+    json!({"line":head.matches('\n').count(),"character":col})
+}
+
+fn request(s: &mut Server, text: &str, method: &str, anchor: &str) -> Value {
     rpc(
         s,
         &format!("textDocument/{method}"),
         json!({
             "textDocument":{"uri":MAIN},
-            "position":{"line":line,"character":character},
+            "position":after(text, anchor),
             "context":{"includeDeclaration":true},
-            "range":{"start":{"line":0,"character":0},"end":{"line":13,"character":0}}
+            "range":{"start":after(text,""),"end":after(text,text)}
         }),
     )
 }
 
 // Ticket IDs are server-local. Drive each server as a host would, including
 // the replacement subscription after changing the active entrypoint.
-fn settle(s: &mut Server, watch: &mut Option<u64>, input: Option<&str>) {
-    request(s, "definition", 11, 7);
+fn settle(s: &mut Server, text: &str, watch: &mut Option<u64>, input: Option<&str>) {
+    request(s, text, "definition", "Token.a");
     let jobs = rpc(s, "microlite/macroRequests", Value::Null);
     for job in jobs.as_array().unwrap() {
         assert_eq!(job["uri"], "file:///app/member.txt");
@@ -166,8 +176,39 @@ fn settle(s: &mut Server, watch: &mut Option<u64>, input: Option<&str>) {
     );
 }
 
-#[test]
-fn edits_match_a_fresh_workspace_after_every_step() {
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    File(usize, u32, &'static str),
+    Main(&'static str),
+    Shift,
+    Target,
+    Input,
+}
+
+fn edits(mut seed: u32, steps: usize) -> Vec<Edit> {
+    (0..steps)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            match (seed >> 8) % 16 {
+                8 => Edit::Target,
+                9 => Edit::Input,
+                10 => Edit::Shift,
+                11 => Edit::Main("box."),
+                12 => Edit::Main("box.answer."),
+                13 => Edit::Main("box.ans"),
+                14 => Edit::Main("box.different"),
+                15 => Edit::Main("box.answer"),
+                op => {
+                    let index = (seed >> 16) as usize % 3;
+                    let variants = if index == 0 { ROUTES } else { BOXES };
+                    Edit::File(index, op, variants[(seed >> 24) as usize % variants.len()])
+                }
+            }
+        })
+        .collect()
+}
+
+fn replay(edits: &[Edit]) -> Result<(), (&'static str, usize, String)> {
     let mut files = [
         File {
             uri: "file:///app/route.cr",
@@ -187,20 +228,18 @@ fn edits_match_a_fresh_workspace_after_every_step() {
     ];
     let mut input = Some("alpha");
     let mut target = "stable";
-    let mut warm = fresh(&files, target);
+    let mut text = CODE.to_owned();
+    let mut version = 1;
+    let mut warm = fresh(&files, target, &text, version);
     assert_eq!(
-        request(&mut warm, "definition", 10, 14)[0]["uri"],
+        request(&mut warm, &text, "definition", "box.an")[0]["uri"],
         files[1].uri
     );
     let mut watch = None;
-    let mut seed = 0x53ec_741bu32;
-    for step in 1..=80 {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let index = (seed >> 16) as usize % files.len();
-        let variants = if index == 0 { ROUTES } else { BOXES };
-        let text = variants[(seed >> 24) as usize % variants.len()];
-        match (seed >> 8) % 10 {
-            8 => {
+    for (step, &edit) in edits.iter().enumerate() {
+        match edit {
+            Edit::File(index, op, body) => files[index].edit(&mut warm, op, body, step as u32 + 1),
+            Edit::Target => {
                 target = if target == "stable" { "next" } else { "stable" };
                 rpc(
                     &mut warm,
@@ -208,49 +247,135 @@ fn edits_match_a_fresh_workspace_after_every_step() {
                     json!({"rootUri":ROOT,"name":target}),
                 );
             }
-            9 => {
+            Edit::Input => {
                 input = match input {
                     Some("alpha") => Some("beta"),
                     Some(_) => None,
                     None => Some("alpha"),
                 }
             }
-            op => files[index].edit(&mut warm, op, text, step),
-        }
-
-        let mut cold = fresh(&files, target);
-        settle(&mut warm, &mut watch, input);
-        settle(&mut cold, &mut None, input);
-        let symbols = |s: &mut Server| rpc(s, "workspace/symbol", json!({"query":"answer"}));
-        assert_eq!(
-            symbols(&mut warm),
-            symbols(&mut cold),
-            "workspace symbols at step {step}"
-        );
-        for (method, line, col) in [
-            ("definition", 10, 14),
-            ("hover", 10, 14),
-            ("references", 10, 14),
-            ("completion", 10, 12),
-            ("inlayHint", 0, 0),
-            ("diagnostic", 0, 0),
-            ("documentLink", 0, 0),
-            ("definition", 11, 7),
-            ("definition", 12, 7),
-        ] {
-            let got = request(&mut warm, method, line, col);
-            if method == "definition" && line >= 11 {
-                let member = if line == 11 { "alpha" } else { "beta" };
-                assert_eq!(
-                    !got.as_array().unwrap().is_empty(),
-                    input == Some(member),
-                    "generated {member} at step {step}"
+            Edit::Main(_) | Edit::Shift => {
+                // The extension applies a range edit to its own buffer. Full
+                // sync sends the resulting text and Document::replace finds
+                // the minimal UTF-8 edit, including for a bare trailing dot.
+                let prefix = r#"# 🧪
+def local_answer
+  {% if flag?(:preview) %}
+    42
+  {% else %}
+    false
+  {% end %}
+end
+sample = local_answer
+"#;
+                match edit {
+                    Edit::Main(expr) => {
+                        let at = text.rfind("box.").unwrap();
+                        text.replace_range(at..text.len() - 1, expr);
+                    }
+                    _ if text.starts_with(prefix) => text.replace_range(..prefix.len(), ""),
+                    _ => text.insert_str(0, prefix),
+                }
+                version += 1;
+                rpc(
+                    &mut warm,
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument":{"uri":MAIN,"version":version},
+                        "contentChanges":[{"text":text}]
+                    }),
                 );
             }
-            assert_eq!(
-                got,
-                request(&mut cold, method, line, col),
-                "step {step} {method} at {line}:{col}, {files:?}, {target}, {input:?}"
+        }
+        let mut cold = fresh(&files, target, &text, version);
+        settle(&mut warm, &text, &mut watch, input);
+        settle(&mut cold, &text, &mut None, input);
+        let symbols = |s: &mut Server| rpc(s, "workspace/symbol", json!({"query":"answer"}));
+        if symbols(&mut warm) != symbols(&mut cold) {
+            return Err(("workspace/symbol", step, text));
+        }
+        let expr = text.trim_end().rsplit_once("value = ").unwrap().1;
+        let method_anchor = match expr {
+            "box." => "value = bo",
+            "box.different" => "box.d",
+            _ => "box.a",
+        };
+        let local = if text.contains("sample = ") {
+            "sample = local_a"
+        } else {
+            "value = bo"
+        };
+        for (method, anchor) in [
+            ("definition", method_anchor),
+            ("hover", method_anchor),
+            ("hover", local),
+            ("references", method_anchor),
+            ("completion", expr),
+            ("completion", "box."),
+            ("inlayHint", ""),
+            ("diagnostic", ""),
+            ("documentLink", ""),
+            ("definition", "Token.alpha"),
+            ("definition", "Token.beta"),
+        ] {
+            let got = request(&mut warm, &text, method, anchor);
+            if let Some(member) = anchor.strip_prefix("Token.")
+                && got.as_array().unwrap().is_empty() == (input == Some(member))
+            {
+                return Err((
+                    "generated member",
+                    step,
+                    format!("{member} with input {input:?}: {got}"),
+                ));
+            }
+            let expected = request(&mut cold, &text, method, anchor);
+            if got != expected {
+                return Err((
+                    method,
+                    step,
+                    format!("{anchor:?} in {text}\nwarm {got}\nfresh {expected}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+// On failure, discard the unexecuted suffix and remove any single edit
+// whose absence still reproduces the same failing query.
+fn shrink(mut edits: Vec<Edit>, method: &str) -> Vec<Edit> {
+    let mut i = 0;
+    while i < edits.len() {
+        let mut trial = edits.clone();
+        trial.remove(i);
+        if let Err((failed, step, _)) = replay(&trial)
+            && failed == method
+        {
+            trial.truncate(step + 1);
+            edits = trial;
+            i = 0;
+        } else {
+            i += 1;
+        }
+    }
+    edits
+}
+
+#[test]
+fn edits_match_a_fresh_workspace_after_every_step() {
+    let setting =
+        |key, default| std::env::var(key).map_or(default, |s| s.parse::<usize>().unwrap());
+    let steps = setting("EDIT_STEPS", 80);
+    let seeds = setting("EDIT_SEEDS", 1);
+    assert!(steps > 0 && seeds > 0);
+    for i in 0..seeds {
+        let seed = 0x53ec_741bu32.wrapping_add(i as u32);
+        let edits = edits(seed, steps);
+        if let Err((method, step, details)) = replay(&edits) {
+            let minimal = shrink(edits[..=step].to_vec(), method);
+            panic!(
+                "{method} at seed {seed:#x}, step {}\n{details}\n{minimal:#?}",
+                step + 1
             );
         }
     }

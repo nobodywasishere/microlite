@@ -58,6 +58,7 @@ fn full_sync_requires_a_valid_final_replacement_only_on_newer_versions() {
         json!([{}]),
         json!([{"text":1}]),
         json!([{"range":null,"text":"wrong"}]),
+        json!([{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":8}},"text":"12"}]),
     ] {
         for stale in [1, 2] {
             assert_eq!(
