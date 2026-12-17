@@ -18,12 +18,23 @@ pub(crate) struct Interner(Arc<Tables>);
 #[derive(Default)]
 struct Tables {
     paths: Table<str, OnceLock<TyId>>,
+    next_scope: std::sync::atomic::AtomicU32,
     // Some files only contribute declarations. Allocate the type table
     // on the first semantic query or typed restriction.
     types: OnceLock<Box<Table<super::arena::Ty>>>,
 }
 
 impl Interner {
+    // Binder IDs are local to this arena, just like type IDs. Source offsets
+    // cannot identify a declaration across files or generated fragments.
+    pub(crate) fn next_scope(&self) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0
+            .next_scope
+            .fetch_update(Relaxed, Relaxed, |scope| scope.checked_add(1))
+            .ok()
+    }
+
     pub(super) fn nodes(&self) -> &Table<super::arena::Ty> {
         self.0.types.get_or_init(Default::default)
     }

@@ -1532,6 +1532,23 @@ impl Index {
 
     fn push(&mut self, mut declaration: Declaration) {
         declaration.rebind(&self.paths);
+        // Assign one binder to the whole method, including when an expansion
+        // imports this declaration into a different generation.
+        if declaration.kind == 6
+            && let Some(vars) = crate::types::generics::forall(&declaration.signature)
+            && let Some(scope) = self.paths.next_scope()
+        {
+            for ty in declaration
+                .parameters
+                .iter_mut()
+                .filter_map(|p| p.ty.as_mut())
+            {
+                ty.bind(scope, &vars);
+            }
+            if let Some(Summary::Named(ty)) = &mut declaration.ty {
+                ty.bind(scope, &vars);
+            }
+        }
         self.by_member.take();
         self.by_mixin.take();
         self.has_method_missing |=
@@ -1861,6 +1878,26 @@ end"#;
         ] {
             assert_eq!(ty.as_str(), text);
             assert!(std::ptr::eq(ty.as_str(), dest.paths.typed(text).as_str()));
+        }
+    }
+
+    #[test]
+    fn forall_restrictions_survive_import_and_do_not_capture_constants() {
+        let src = "def copy(x : T, y : Box(T), z : Lib::T) : T forall T; x; end";
+        let f = Index::fragment(&mut crate::parser(), src.into(), "Factory").unwrap();
+        let mut dest = Index::default();
+        dest.push(f.declarations[0].clone());
+        for index in [&f, &dest] {
+            let method = &index.declarations[0];
+            let ty = |slot: usize| method.parameters[slot].ty.as_ref().unwrap();
+            assert!(ty(0).is_parameter());
+            assert!(!ty(1).is_parameter());
+            assert!(!ty(2).is_parameter());
+            let Some(Summary::Named(result)) = &method.ty else {
+                panic!()
+            };
+            assert!(result.is_parameter());
+            assert!(!index.paths.typed("T").is_parameter());
         }
     }
 

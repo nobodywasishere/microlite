@@ -1,6 +1,6 @@
 use super::generics::{any_part, applied, expanded_arms, named_field};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
-use crate::types::generics::{application, types};
+use crate::types::generics::application;
 use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
 use crate::{
@@ -26,8 +26,7 @@ pub(super) fn any_name(ty: &str, test: impl Fn(&str) -> bool) -> bool {
 }
 
 pub(super) fn variables(method: &Declaration) -> Option<Vec<&str>> {
-    let (_, vars) = method.signature.rsplit_once("forall")?;
-    types(vars)
+    crate::types::generics::forall(&method.signature)
 }
 
 // Some optimized implementations (e.g. Array#map_with_index) leave the
@@ -323,8 +322,8 @@ impl<'d> Bindings<'d> {
 pub(crate) fn free_parameter(method: &Declaration, slot: usize) -> bool {
     method.parameters[slot]
         .ty
-        .as_deref()
-        .is_some_and(|ty| variables(method).is_some_and(|vars| vars.contains(&ty)))
+        .as_ref()
+        .is_some_and(|ty| ty.is_parameter())
 }
 
 impl<'a> Analysis<'a> {

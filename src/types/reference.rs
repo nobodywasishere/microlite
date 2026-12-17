@@ -49,6 +49,20 @@ impl TypeRef {
         self.paths.display(self.id?, compact)
     }
 
+    pub(crate) fn bind(&mut self, scope: u32, vars: &[&str]) {
+        if let Some(syntax) = super::parse::Syntax::parse(self.as_str()) {
+            self.id = self
+                .paths
+                .lower(&syntax, &|name| vars.contains(&name).then_some(scope));
+        }
+    }
+
+    pub(crate) fn is_parameter(&self) -> bool {
+        // A bare variable binds the entire argument. A compound restriction
+        // can normalize to a single node but still needs ordinary matching.
+        matches!(self.id.and_then(|id| self.paths.get(id)), Some(Ty::Param { name, .. }) if *name == self.spelling)
+    }
+
     pub(crate) fn is_unknown(&self) -> bool {
         matches!(self.id.and_then(|id| self.paths.get(id)), Some(Ty::Unknown))
     }
@@ -151,6 +165,29 @@ mod tests {
         for name in ["A?", "Array(_)", "{key: _}", "(A -> _)?", "A | Box(B | _)"] {
             assert!(!types.typed(name).has_unknown_arm(), "{name}");
         }
+    }
+
+    #[test]
+    fn binding_one_declaration_never_binds_a_different_use_of_the_same_spelling() {
+        let paths = Interner::default();
+        let mut t = paths.typed("T");
+        let mut independent = t.clone();
+        let mut container = paths.typed("Array(T)");
+        let mut qualified = paths.typed("Scope::T");
+        let scope = paths.next_scope().unwrap();
+        for ty in [&mut t, &mut container, &mut qualified] {
+            ty.bind(scope, &["T"]);
+        }
+        independent.bind(paths.next_scope().unwrap(), &["T"]);
+        assert!(t.is_parameter() && independent.is_parameter());
+        assert_ne!(t.id, independent.id);
+        assert!(!paths.typed("T").is_parameter());
+        assert!(!qualified.is_parameter());
+        assert!(!container.is_parameter());
+        let Some(Ty::Path(_, args)) = paths.get(container.id.unwrap()) else {
+            panic!()
+        };
+        assert_eq!(args.first().copied(), t.id);
     }
 
     #[test]

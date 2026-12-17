@@ -8,6 +8,11 @@ pub(crate) fn types(text: &str) -> Option<Vec<&str>> {
     Some(List::parse_items(text)?.texts())
 }
 
+pub(crate) fn forall(signature: &str) -> Option<Vec<&str>> {
+    let (_, vars) = signature.rsplit_once("forall")?;
+    types(vars)
+}
+
 pub(crate) fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
     Some(List::declaration_parameters(signature, name)?.texts())
 }
