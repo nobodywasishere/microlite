@@ -67,6 +67,8 @@ impl PathMap {
             .map(|&id| self.paths.as_ref().unwrap().resolve(id))
     }
 
+    /// Lexical order for observable results. Use `unordered_keys` when
+    /// building internal lookup tables to avoid allocating and sorting.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[usize])> {
         let mut items: Vec<_> = self
             .rows

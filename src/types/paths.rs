@@ -4,6 +4,8 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
+/// Identity of a spelling within one server. A leading `::` bypasses
+/// lexical scopes, so only name resolution may remove it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PathId(u32);
 
@@ -32,9 +34,10 @@ impl Interner {
     }
 
     pub(crate) fn intern(&self, name: &str) -> PathId {
-        if name.is_empty() {
-            return PathId(0);
+        if let Some(id) = self.lookup(name) {
+            return id;
         }
+        // Another index may have inserted the name since the read.
         let mut names = self.0.names.write().unwrap();
         if let Some(&id) = names.get(name) {
             return id;
@@ -64,6 +67,26 @@ impl Interner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interned_hits_do_not_require_an_exclusive_lock() {
+        let paths = Interner::default();
+        let local = paths.intern("Item");
+        let absolute = paths.intern("::Item");
+        assert_ne!(local, absolute);
+        std::thread::scope(|scope| {
+            let read = paths.0.names.read().unwrap();
+            let (send, recv) = std::sync::mpsc::channel();
+            let table = &paths;
+            scope.spawn(move || {
+                let ids = (table.intern("Item"), table.intern("::Item"));
+                send.send(ids).ok();
+            });
+            let received = recv.recv_timeout(std::time::Duration::from_secs(5));
+            drop(read);
+            assert_eq!(received.unwrap(), (local, absolute));
+        });
+    }
 
     #[test]
     fn borrowed_names_survive_growth_and_overlapping_interns() {
