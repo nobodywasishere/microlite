@@ -12,8 +12,9 @@ import re
 # PLAN.md, phase 3. Only imports within a component or down a layer are legal.
 # Keep legacy module names here until they move to their target component.
 LAYERS = [
-    {"syntax": "document parser", "types": "type_trace"},
-    {"index": "requires", "macros": ""},
+    {"syntax": "document parser", "types": "type_trace", "target": ""},
+    {"index": "requires"},
+    {"macros": ""},
     {"world": "project occurrences"},
     {"semantics": "analysis parameters"},
     {"ide": "diagnostics"},
