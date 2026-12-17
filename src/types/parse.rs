@@ -11,6 +11,19 @@ pub struct Syntax<'a> {
     raw: &'a str,
 }
 
+pub(crate) static NIL: Syntax<'static> = Syntax {
+    kind: Kind::Path {
+        name: "Nil",
+        args: None,
+    },
+    raw: "Nil",
+};
+
+pub(crate) static UNKNOWN: Syntax<'static> = Syntax {
+    kind: Kind::Unknown,
+    raw: "_",
+};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kind<'a> {
     Path {

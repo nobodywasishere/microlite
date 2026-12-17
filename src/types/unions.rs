@@ -1,62 +1,84 @@
-//! The index stores Crystal type names. Split only at the current level:
-//! Array(A | B) is one receiver, Array(A) | Array(B) is two.
-use super::Receiver;
+//! Dispatch on union arms in source order. Unions nested in generic
+//! arguments and tuple slots belong to those slots.
+use super::{
+    Receiver,
+    parse::{self, Kind, List, Syntax},
+};
 use std::collections::BTreeSet;
 
 // A missing type has no dispatch target. Preserve it in partial unions
 // and generic slots. A trailing '?' still means the type includes Nil.
 pub(crate) const UNKNOWN: &str = "_";
 
-pub(crate) fn split(text: &str, sep: char) -> Option<Vec<&str>> {
-    let mut depth = 0usize;
-    let mut args = vec![];
-    let mut start = 0;
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' | '{' | '[' => depth += 1,
-            ')' | '}' | ']' => depth = depth.checked_sub(1)?,
-            _ if c == sep && depth == 0 => {
-                args.push(text[start..i].trim());
-                start = i + 1;
+// Keep each arm's syntax for substitution and binding. Nilable and partial
+// types contribute an additional synthetic arm with a canonical spelling.
+pub(crate) fn arms<'s, 'a>(ty: &'s Syntax<'a>) -> Vec<&'s Syntax<'a>> {
+    fn collect<'s, 'a>(ty: &'s Syntax<'a>, result: &mut Vec<&'s Syntax<'a>>) {
+        let children = match &ty.kind {
+            Kind::Union(arms) => arms,
+            Kind::Path {
+                name: "Union",
+                args: Some(args),
+            } if !matches!(
+                args.items.first().map(|arg| &arg.kind),
+                Some(Kind::Splat(_))
+            ) =>
+            {
+                &args.items
             }
-            _ => {}
+            // Removing proc parentheses would change the next union's
+            // precedence. (A -> B)? and A -> B? are different types.
+            Kind::Group(inner) if !matches!(inner.kind, Kind::Proc { .. }) => {
+                return collect(inner, result);
+            }
+            Kind::Nilable(inner) => {
+                collect(inner, result);
+                result.push(&parse::NIL);
+                return;
+            }
+            Kind::Partial(inner) => {
+                collect(inner, result);
+                result.push(&parse::UNKNOWN);
+                return;
+            }
+            _ => {
+                result.push(ty);
+                return;
+            }
+        };
+        for child in children {
+            collect(child, result);
         }
     }
-    if start < text.len() {
-        args.push(text[start..].trim());
-    }
-    (depth == 0).then_some(args)
+
+    let mut result = Vec::new();
+    collect(ty, &mut result);
+    result
+}
+
+fn may_have_arms(name: &str) -> bool {
+    name.contains('|')
+        || name.ends_with('?')
+        || name.starts_with(['(', '~'])
+        || name.starts_with("Union(")
 }
 
 pub(crate) fn members(name: &str) -> Vec<&str> {
-    let mut result = Vec::new();
-    let mut pending = vec![traced_type!(name.trim())];
-    while let Some(ty) = pending.pop() {
-        if ty.contains('|')
-            && let Some(parts) = split(ty, '|')
-            && parts.len() > 1
-        {
-            pending.extend(parts.into_iter().rev());
-        } else if let Some(base) = ty.strip_suffix('?') {
-            if base.is_empty() {
-                result.push(UNKNOWN);
-            } else {
-                pending.extend(["Nil", base.trim()]);
-            }
-        } else if let Some(body) = ty.strip_prefix("Union(").and_then(|s| s.strip_suffix(')'))
-            && !body.starts_with('*')
-            && let Some(parts) = split(body, ',')
-        {
-            pending.extend(parts.into_iter().rev());
-        } else if let Some(body) = ty.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
-            && split(body, ',').is_some_and(|parts| parts.len() == 1)
-        {
-            pending.push(body.trim());
-        } else {
-            result.push(traced_type!(ty));
-        }
+    let name = traced_type!(name.trim());
+    if name == "?" {
+        return vec![UNKNOWN];
     }
-    result
+    if !may_have_arms(name) {
+        return vec![name];
+    }
+    let Some(ty) = Syntax::parse(name) else {
+        // Incomplete annotations cannot safely be split into dispatch arms.
+        return vec![name];
+    };
+    arms(&ty)
+        .into_iter()
+        .map(|arm| traced_type!(arm.text()))
+        .collect()
 }
 
 // A missing result is unknown. NoReturn is known to contribute no values.
@@ -176,20 +198,26 @@ pub(crate) fn non_nil(ty: &str) -> Option<String> {
 
 impl Receiver {
     pub(crate) fn from_member(name: &str) -> Self {
-        match traced_type!(name).strip_suffix(".class") {
-            Some(name) => Self {
-                name: name.into(),
+        let name = traced_type!(name);
+        if name.ends_with(".class")
+            && let Some(Syntax {
+                kind: Kind::Metaclass(instance),
+                ..
+            }) = Syntax::parse(name)
+        {
+            return Self {
+                name: instance.text().into(),
                 class: true,
-            },
-            None => Self {
-                name: name.into(),
-                class: false,
-            },
+            };
+        }
+        Self {
+            name: name.into(),
+            class: false,
         }
     }
 
     pub(crate) fn alternatives(&self) -> Option<Vec<Self>> {
-        if self.class || !self.name.contains(['|', '?']) {
+        if self.class || !may_have_arms(&self.name) {
             return None;
         }
         let arms = members(&self.name);
@@ -224,7 +252,7 @@ impl Receiver {
         if self.name == UNKNOWN {
             return None;
         }
-        if self.class || !self.name.contains(['|', '?']) {
+        if self.class || !may_have_arms(&self.name) {
             return infer(self);
         }
         let arms = members(&self.name);
@@ -246,50 +274,78 @@ impl Receiver {
 // Format only at the editor boundary. Keep full union members for lookup,
 // overload ranking, narrowing and rename safety.
 pub(crate) fn compact(name: String) -> String {
-    fn render(ty: &str, depth: u8) -> Option<String> {
-        if !ty.contains('_') || !ty.contains('|') {
-            return Some(ty.to_owned());
+    fn render(ty: &Syntax<'_>, depth: u8) -> Option<String> {
+        let text = ty.text();
+        if !text.contains('_') || !text.contains('|') {
+            return Some(text.to_owned());
         }
         let depth = depth.checked_sub(1)?;
-        if let Some((label, value)) = ty.split_once(": ")
-            && label.chars().all(|c| c.is_alphanumeric() || c == '_')
-        {
-            return Some(format!("{label}: {}", render(value, depth)?));
-        }
-        let mut arms = split(ty, '|')?;
-        if arms.len() > 1 {
-            let partial = arms.contains(&UNKNOWN);
-            arms.retain(|&arm| arm != UNKNOWN);
-            let known = arms
-                .into_iter()
-                .map(|arm| render(arm, depth))
-                .collect::<Option<Vec<_>>>()?;
-            return Some(match known.as_slice() {
-                [] => UNKNOWN.to_owned(),
-                _ if !partial => known.join(" | "),
-                [ty] => format!("~{ty}"),
-                [ty, nil] if nil == "Nil" => format!("~{ty}?"),
-                _ => format!("~({})", known.join(" | ")),
-            });
-        }
-        // Generic arguments, tuples and named tuples have independent slots.
-        let Some(open) = ty.find(['(', '{']) else {
-            return Some(ty.to_owned());
+        let child = |t: &Syntax<'_>| render(t, depth);
+        let slots = |list: &List<'_>| {
+            Some(
+                list.items
+                    .iter()
+                    .map(child)
+                    .collect::<Option<Vec<_>>>()?
+                    .join(", "),
+            )
         };
-        let close = ty.rfind([')', '}'])?;
-        let args = split(ty.get(open + 1..close)?, ',')?
-            .into_iter()
-            .map(|arg| render(arg, depth))
-            .collect::<Option<Vec<_>>>()?;
-        Some(format!(
-            "{}{}{}",
-            &ty[..=open],
-            args.join(", "),
-            &ty[close..]
-        ))
+        Some(match &ty.kind {
+            Kind::Union(arms) => {
+                let known = arms
+                    .iter()
+                    .filter(|arm| arm.kind != Kind::Unknown)
+                    .map(child)
+                    .collect::<Option<Vec<_>>>()?;
+                match known.as_slice() {
+                    [] => UNKNOWN.to_owned(),
+                    _ if known.len() == arms.len() => known.join(" | "),
+                    [ty] => format!("~{ty}"),
+                    [ty, nil] if nil == "Nil" => format!("~{ty}?"),
+                    _ => format!("~({})", known.join(" | ")),
+                }
+            }
+            Kind::Field { name, ty } => format!("{name}: {}", child(ty)?),
+            Kind::Path {
+                name,
+                args: Some(args),
+            } => format!("{name}({})", slots(args)?),
+            Kind::Member {
+                owner,
+                name,
+                args: Some(args),
+            } => format!("{owner}.{name}({})", slots(args)?),
+            Kind::Tuple(args) | Kind::NamedTuple(args) => format!("{{{}}}", slots(args)?),
+            Kind::Group(inner) => format!("({})", child(inner)?),
+            Kind::Nilable(inner) => format!("{}?", child(inner)?),
+            Kind::Partial(inner) => format!("~{}", child(inner)?),
+            Kind::Metaclass(inner) => format!("{}.class", child(inner)?),
+            Kind::Splat(inner) => format!("*{}", child(inner)?),
+            Kind::Pointer(inner) => format!("{}*", child(inner)?),
+            Kind::StaticArray { element, size } => format!("{}[{}]", child(element)?, child(size)?),
+            Kind::Proc {
+                params,
+                result,
+                parens,
+            } => {
+                let mut args = slots(params)?;
+                if let Some(space) = parens {
+                    args = format!("({args}){space}");
+                } else if !args.is_empty() {
+                    args.push(' ');
+                }
+                match result {
+                    Some(output) => format!("{args}-> {}", child(output)?),
+                    None => format!("{args}->"),
+                }
+            }
+            _ => text.to_owned(),
+        })
     }
     if name.contains('_') && name.contains('|') {
-        render(&name, 32).unwrap_or(name)
+        Syntax::parse(&name)
+            .and_then(|ty| render(&ty, 32))
+            .unwrap_or(name)
     } else {
         name
     }
@@ -298,6 +354,26 @@ pub(crate) fn compact(name: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flattened_arms_preserve_order_and_respect_proc_precedence() {
+        assert_eq!(
+            members("Union(A, (B | C)?, Array(D | E)) | _"),
+            ["A", "B", "C", "Nil", "Array(D | E)", "_"],
+        );
+        assert_eq!(members("~(Foo | Bar)"), ["Foo", "Bar", "_"]);
+        assert_eq!(members("Union(*Ts)"), ["Union(*Ts)"]);
+        assert_eq!(members("(A -> B)?"), ["(A -> B)", "Nil"]);
+        for ty in ["A -> B?", "(K, V) -> A | B", "A | Array(B", "Union(A, B]"] {
+            assert_eq!(members(ty), [ty]);
+        }
+        let receiver = Receiver::from_member("Union(A, B)");
+        let choices = receiver.alternatives().unwrap();
+        assert_eq!(
+            choices.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+    }
 
     #[test]
     fn unknown_is_distinct_from_nil_and_survives_repeated_joins() {
@@ -336,6 +412,11 @@ mod tests {
             (
                 "Proc(Int32 | _, String | Nil | _)",
                 "Proc(~Int32, ~String?)",
+            ),
+            ("(A, B | _) -> C | _", "(A, ~B) -> ~C"),
+            (
+                "NamedTuple(a: A | _, b: {name: B | _})",
+                "NamedTuple(a: ~A, b: {name: ~B})",
             ),
             ("Array(Int32 | _", "Array(Int32 | _"),
         ] {
