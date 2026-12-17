@@ -714,23 +714,16 @@ impl Live {
             .map(|(path, index)| (path.as_str(), index))
     }
 
-    pub(crate) fn collect(
-        files: &[(&str, &Index)],
-        target: &crate::project::Target,
-        cached: Option<&str>,
-    ) -> Self {
-        Self::collect_with(files, target, None, |_, uri| {
-            cached.is_some_and(|root| uri.starts_with(root))
-        })
+    #[cfg(test)]
+    pub(crate) fn collect(files: &[(&str, &Index)], target: &crate::project::Target) -> Self {
+        Self::collect_with(files, target, None, (0..files.len()).rev().collect())
     }
 
-    // Alternative imports can use macros from the program, but must
-    // never change the declarations available to normal lookup.
     pub(crate) fn collect_with(
         files: &[(&str, &Index)],
         target: &crate::project::Target,
         inputs: Option<crate::server::Inputs<'_>>,
-        cached: impl Fn(usize, &str) -> bool,
+        order: Vec<usize>,
     ) -> Self {
         let mut live = Self {
             target: target.clone(),
@@ -743,20 +736,24 @@ impl Live {
         let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
-        let mut sources = Vec::new();
-        for (i, &(uri, index)) in files.iter().enumerate() {
-            let added = register(&mut macros, i, index, 0);
+        let mut added = Vec::with_capacity(files.len());
+        for (i, &(_, index)) in files.iter().enumerate() {
+            added.push(register(&mut macros, i, index, 0));
             owners.register(i, index, 0);
-            if cached(i, uri) {
-                install(&mut hooks, added);
-                continue;
-            }
+        }
+        let mut sources = Vec::with_capacity(order.len());
+        for &i in order.iter().rev() {
+            sources.push((i, std::mem::take(&mut added[i])));
+            let index = files[i].1;
             live.open_owners
                 .extend(index.incomplete_sites.iter().cloned());
-            sources.push((i, added));
             for site in index.sites.iter().rev().filter(|s| s.finished()) {
                 finished.push(Work::source(i, site));
             }
+        }
+        // Remaining hooks come from the already expanded SDK.
+        for cached in added {
+            install(&mut hooks, cached);
         }
         let mut parser = crate::parser();
         loop {
@@ -993,7 +990,11 @@ impl Live {
             }
             let index = overlays[i].get_or_insert_with(|| original.clone());
             let from = index.declarations.len();
-            if index.merge_fragment(fragment, start, &Default::default(), |span| {
+            let end = match &job {
+                Job::Site(site) if depth == 0 => start + site.code.len(),
+                _ => start,
+            };
+            if index.merge_fragment(fragment, start..end, &Default::default(), |span| {
                 origin.map_or(anchor, |arm| span.shifted(arm))
             }) {
                 install(&mut hooks, register(&mut macros, i, index, from));
@@ -1034,7 +1035,7 @@ mod tests {
     }
 
     fn collect(index: &Index) -> Live {
-        Live::collect(&[("source", index)], &DEFAULT_TARGET, None)
+        Live::collect(&[("source", index)], &DEFAULT_TARGET)
     }
 
     #[test]
@@ -1189,7 +1190,7 @@ extra"#;
 end"#,
         );
         let files = [("app", &after), ("dependency", &before)];
-        let live = Live::collect(&files, &DEFAULT_TARGET, None);
+        let live = Live::collect(&files, &DEFAULT_TARGET);
         assert!(live.complete_for("Report"));
         assert!(live.get("app").is_some_and(|(_, i)| {
             i.declarations

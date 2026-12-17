@@ -255,3 +255,35 @@ Event.record_append"#;
     assert_eq!(definition(&mut s, source, "Event.incomplete"), json!([]));
     points_to(&mut s, source, "Event.record_append", "append");
 }
+
+#[test]
+fn shared_dependency_expands_before_every_consumer_in_either_import_order() {
+    for (first, second) in [("table", "consumer"), ("consumer", "table")] {
+        let mut s = Server::default();
+        let table = r#"{% begin %}
+  {% names = [:run] %}
+  TABLE = {{ names }}
+  {{ "SECOND".id }} = [:other]
+{% end %}"#;
+        let consumer = r#"require "./table"
+class Actions
+  {% for name in TABLE + SECOND %}
+    def self.{{ name.id }}; end
+  {% end %}
+end"#;
+        for (name, text) in [("table", table), ("consumer", consumer)] {
+            rpc(
+                &mut s,
+                "microlite/file",
+                json!({"uri":format!("file:///app/{name}.cr"), "text":text}),
+            );
+        }
+        let source = format!("require \"./{first}\"\nrequire \"./{second}\"\nActions.run");
+        open(&mut s, &source);
+        let result = definition(&mut s, &source, "Actions.run");
+        assert_eq!(
+            result[0]["uri"], "file:///app/consumer.cr",
+            "{source} => {result}"
+        );
+    }
+}

@@ -749,6 +749,47 @@ impl Server {
         analysis
     }
 
+    // Lookup uses the first require of each file. Reversing that order
+    // visits shared dependencies too late for some consumers. Schedule
+    // expansion on DFS exit, leaving declaration and lookup IDs intact.
+    fn macro_order(&self, uri: &str, files: &Scope<'_>, cached: Option<&str>) -> Vec<usize> {
+        let project = Project::find(&self.projects, uri);
+        let mut unseen: HashMap<_, _> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, (path, _))| !cached.is_some_and(|root| path.starts_with(root)))
+            .map(|(i, &(path, _))| (path, i))
+            .collect();
+        let mut order = Vec::with_capacity(unseen.len());
+        let mut pending = Vec::new();
+        for root in (0..files.len()).rev() {
+            pending.push((root, false));
+            while let Some((i, exit)) = pending.pop() {
+                if exit {
+                    order.push(i);
+                    continue;
+                }
+                let (path, index) = files[i];
+                if unseen.remove(path).is_none() {
+                    continue;
+                }
+                pending.push((i, true));
+                let selected = self.input_imports(path, index);
+                for name in selected
+                    .as_deref()
+                    .unwrap_or_else(|| index.imports_for(project))
+                {
+                    for dep in self.project_imports(path, name, project) {
+                        if let Some(&child) = unseen.get(dep.as_str()) {
+                            pending.push((child, false));
+                        }
+                    }
+                }
+            }
+        }
+        order
+    }
+
     fn prepare_live(&mut self, uri: &str) {
         let target = Project::find(&self.projects, uri)
             .map_or(&self.default_target, |p| &p.program().target);
@@ -784,15 +825,21 @@ impl Server {
                 } else {
                     drop(outgoing);
                 }
-                self.sdk = crate::macros::Live::collect(&files, target, None);
+                self.sdk = crate::macros::Live::collect_with(
+                    &files,
+                    target,
+                    None,
+                    self.macro_order(uri, &files, None),
+                );
                 self.previous_sdk = previous;
             }
         }
+        let files = self.reachable(uri);
         self.live = crate::macros::Live::collect_with(
-            &self.reachable(uri),
+            &files,
             target,
             self.inputs_for(uri),
-            |_, path| sdk.is_some_and(|root| path.starts_with(root)),
+            self.macro_order(uri, &files, sdk),
         );
         self.clear_queries();
     }

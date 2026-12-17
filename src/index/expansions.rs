@@ -218,16 +218,17 @@ impl Index {
         start: usize,
         known_types: &std::collections::HashSet<&str>,
     ) -> bool {
-        self.merge_fragment(generated, start, known_types, |_| span)
+        self.merge_fragment(generated, start..start, known_types, |_| span)
     }
 
     pub(crate) fn merge_fragment(
         &mut self,
         generated: Index,
-        start: usize,
+        site: std::ops::Range<usize>,
         known_types: &std::collections::HashSet<&str>,
         map: impl Fn(super::Span) -> super::Span,
     ) -> bool {
+        let start = site.start;
         let before = self.declarations.len();
         for mut d in generated.declarations {
             if d.is_type() && known_types.contains(d.qualified().as_str()) {
@@ -237,6 +238,12 @@ impl Index {
                 // A snapshot knows the macro invocation. Live expansion can
                 // additionally locate the actual name inside a literal arm.
                 let old = &mut self.declarations[i];
+                // A verbatim name can already be indexed inside a macro
+                // begin. Its RHS still needs the bindings of the whole site.
+                if d.kind == 14 && site.contains(&old.start) && d.value.is_some() {
+                    old.value = d.value.take();
+                    old.ty = d.ty.take();
+                }
                 // A reopening or a more complete expansion of an indexed
                 // type can add ancestors without adding a second symbol.
                 if d.is_type() {

@@ -136,7 +136,7 @@ mod tests {
         let files = vec![("type", &ty), ("extra", &extra)];
         let mut other_target = DEFAULT_TARGET.clone();
         other_target.flags.push("preview".into());
-        let program = crate::macros::Live::collect(&files, &DEFAULT_TARGET, None);
+        let program = crate::macros::Live::collect(&files, &DEFAULT_TARGET);
         for (scope, target, shared) in [
             (files.clone(), &DEFAULT_TARGET, true),
             (files.clone(), &other_target, false),
