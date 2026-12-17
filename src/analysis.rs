@@ -38,6 +38,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
+pub(crate) struct Hover<'a> {
+    pub range: crate::document::Span,
+    pub content: String,
+    pub documentation: Option<&'a str>,
+}
+
 pub struct Analysis<'a> {
     inputs: Option<crate::macros::Inputs<'a>>,
     pub(crate) compact_unknowns: bool,
@@ -1369,10 +1375,8 @@ impl<'a> Analysis<'a> {
         )
     }
 
-    pub fn hover(&self, byte: usize) -> Value {
-        let Some(node) = self.token(byte) else {
-            return Value::Null;
-        };
+    pub(crate) fn hover(&self, byte: usize) -> Option<Hover<'_>> {
+        let node = self.token(byte)?;
         let mut docs = None;
         let content = if let Some(ty) = self.macro_local_type(node) {
             format!("{} : {ty}", self.doc.source(node))
@@ -1382,9 +1386,7 @@ impl<'a> Analysis<'a> {
             format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))
         } else if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
         {
-            let Some(recv) = self.receiver(node, 0) else {
-                return Value::Null;
-            };
+            let recv = self.receiver(node, 0)?;
             format!(
                 "{} : {}",
                 self.doc.source(node),
@@ -1414,26 +1416,21 @@ impl<'a> Analysis<'a> {
             }
         };
         if content.is_empty() {
-            return Value::Null;
+            return None;
         }
         let range = if node.kind() == "constant" {
             let path = self.path_at(node, byte);
             let end = node.start_byte() + path.len();
             let leaf = path.rsplit("::").next().unwrap();
-            self.doc.edit_range(end - leaf.len(), end)
+            self.doc.byte_span(end - leaf.len(), end)
         } else {
-            self.doc.range(node)
+            self.doc.span(node)
         };
-        let contents = if let Some(docs) = docs {
-            json!({"kind":"markdown", "value":format!("```crystal
-{content}
-```
-
-{docs}")})
-        } else {
-            json!({"kind":"plaintext","value":content})
-        };
-        json!({"contents":contents,"range":range})
+        Some(Hover {
+            range,
+            content,
+            documentation: docs,
+        })
     }
 
     pub fn completion(&self, byte: usize) -> Value {

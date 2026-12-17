@@ -625,7 +625,7 @@ impl Server {
                     "textDocument/signatureHelp" => {
                         protocol::signature_help(analysis.signature_help(start))
                     }
-                    "textDocument/hover" => analysis.hover(start),
+                    "textDocument/hover" => protocol::hover(analysis.hover(start)),
                     "textDocument/implementation" => {
                         analysis.per_renderer(true, |a| a.implementation(start))
                     }

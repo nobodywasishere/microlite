@@ -1,5 +1,6 @@
 //! Translate UTF-16 positions and editor responses at the JSON boundary.
 use crate::{
+    analysis::Hover,
     document::{Document, Position, Span},
     parameters::{HintLabel, InlayHint, SignatureHelp},
     syntax::{
@@ -135,4 +136,16 @@ pub(super) fn inlay_hints(hints: Vec<InlayHint<'_>>) -> Value {
             })
             .collect(),
     )
+}
+
+pub(super) fn hover(hover: Option<Hover<'_>>) -> Value {
+    let Some(hover) = hover else {
+        return Value::Null;
+    };
+    let contents = if let Some(docs) = hover.documentation {
+        json!({"kind":"markdown", "value":format!("```crystal\n{}\n```\n\n{docs}", hover.content)})
+    } else {
+        json!({"kind":"plaintext", "value":hover.content})
+    };
+    json!({"contents":contents, "range":hover.range.json()})
 }
