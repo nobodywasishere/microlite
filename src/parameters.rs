@@ -6,7 +6,7 @@ use crate::{
     document::Position,
     index::{Declaration, Parameter, ParameterKind},
     types::{
-        Receiver,
+        Interner, Receiver, TypeRef,
         unions::{self, UNKNOWN},
     },
 };
@@ -34,7 +34,7 @@ pub(crate) enum HintLabel<'a> {
 
 #[derive(Default)]
 pub(crate) struct Dispatch<'a> {
-    bindings: Vec<(&'a Declaration, usize, String)>,
+    bindings: Vec<(&'a Declaration, usize, TypeRef)>,
     pub distributed: bool,
     // Unknown inputs can affect selection even if every concrete
     // alternative was covered. Keep that distinct from a real gap.
@@ -44,18 +44,22 @@ pub(crate) struct Dispatch<'a> {
 }
 
 impl<'d> Dispatch<'d> {
-    pub(crate) fn bind(&mut self, method: &'d Declaration, slot: usize, ty: &str) {
-        self.bindings.push((method, slot, ty.to_owned()));
+    pub(crate) fn bind(&mut self, method: &'d Declaration, slot: usize, ty: TypeRef) {
+        self.bindings.push((method, slot, ty));
     }
 
     // A method returning its argument sees only the runtime types that
     // actually selected it, including when it is the fallback overload.
-    pub(crate) fn argument(&self, method: &Declaration, index: usize) -> Option<String> {
-        unions::join(
-            self.bindings.iter().filter_map(|(d, slot, ty)| {
-                (std::ptr::eq(*d, method) && *slot == index).then_some(ty)
-            }),
-        )
+    pub(crate) fn argument(
+        &self,
+        paths: &Interner,
+        method: &Declaration,
+        index: usize,
+    ) -> Option<Receiver> {
+        let name = unions::join(self.bindings.iter().filter_map(|(d, slot, ty)| {
+            (std::ptr::eq(*d, method) && *slot == index).then_some(ty)
+        }))?;
+        Some(paths.member(&name))
     }
 }
 
@@ -94,7 +98,7 @@ fn zero_argument_matches(mut candidates: Vec<Mapped<'_>>) -> Vec<Mapped<'_>> {
 pub(crate) fn select<'d>(
     analysis: &Analysis,
     mut result: Vec<Mapped<'d>>,
-    types: &[Option<String>],
+    types: &[Option<TypeRef>],
     dispatch: &mut Dispatch<'d>,
     rank: impl Fn(usize, &'d Declaration, usize, &str) -> (u8, Vec<(usize, String)>),
 ) -> Vec<Mapped<'d>> {
@@ -214,7 +218,7 @@ pub(crate) fn select<'d>(
         for ((arms, selected), &slot) in axes.iter().zip(projected).zip(map) {
             for (ty, keep) in arms.iter().zip(selected) {
                 if keep && let Some(ty) = ty {
-                    dispatch.bind(method, slot, ty);
+                    dispatch.bind(method, slot, analysis.paths.typed(ty));
                 }
             }
         }
@@ -231,7 +235,7 @@ impl<'a> Analysis<'a> {
     }
 
     // Keep useful evidence even when the next argument is still being typed.
-    fn call_evidence(&self, call: &Call<'a>, depth: u8, syntax: bool) -> Vec<Option<String>> {
+    fn call_evidence(&self, call: &Call<'a>, depth: u8, syntax: bool) -> Vec<Option<TypeRef>> {
         call.args
             .iter()
             .map(|arg| {
@@ -242,6 +246,7 @@ impl<'a> Analysis<'a> {
                 };
                 if syntax {
                     self.macro_type(node, depth + 1)
+                        .map(|name| self.paths.typed(&name))
                 } else {
                     self.argument_type(node, depth + 1)
                 }

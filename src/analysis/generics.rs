@@ -1,6 +1,6 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
-use super::{Analysis, Receiver, numbers, unions};
+use super::{Analysis, Receiver, TypeRef, numbers, unions};
 use crate::types::generics::{application, parameters};
 pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
 use crate::types::parse::{Kind, List, Syntax};
@@ -376,12 +376,15 @@ impl<'a> Analysis<'a> {
             .position(|p| p == name)
     }
 
-    pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
+    pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<TypeRef> {
         let ty = self.receiver(node, depth)?;
         if ty.class || ty.name == UNKNOWN {
             return None;
         }
-        Some(applied_name(ty.name.to_string()))
+        if ty.name.starts_with('{') {
+            return Some(self.paths.typed(&applied_name(ty.name.to_string())));
+        }
+        Some(ty.name)
     }
 
     pub(crate) fn enum_cast(&self, mut arg: Node<'a>, owner: &str, wanted: &str) -> bool {
@@ -502,7 +505,7 @@ impl<'a> Analysis<'a> {
         method: Node<'a>,
         actual: &str,
         restrictions: impl Iterator<Item = (&'d str, &'d str)>,
-    ) -> Option<String> {
+    ) -> Option<TypeRef> {
         let mut restrictions = restrictions.peekable();
         restrictions.peek()?;
         let abstract_types: Vec<_> = unions::members(actual)
@@ -527,7 +530,7 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
-        types.name()
+        types.finish(&self.paths).map(|ty| ty.name)
     }
 
     pub(crate) fn restriction_rank(

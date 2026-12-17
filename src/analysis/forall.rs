@@ -476,8 +476,8 @@ impl<'a> Analysis<'a> {
             else {
                 continue;
             };
-            let value = if let Some(ty) = dispatch.argument(method, i) {
-                Some(self.paths.member(&ty))
+            let value = if let Some(ty) = dispatch.argument(&self.paths, method, i) {
+                Some(ty)
             } else {
                 let expr = if arg.node.kind() == "named_expr" {
                     arg.node.named_child(1)?
@@ -501,9 +501,9 @@ impl<'a> Analysis<'a> {
         let mut vars = Bindings::new(method)?;
         for (slot, param) in method.parameters.iter().enumerate() {
             if let Some(ty) = param.ty.as_deref().filter(|ty| vars.mentions(ty))
-                && let Some(actual) = dispatch.argument(method, slot)
+                && let Some(actual) = dispatch.argument(&self.paths, method, slot)
             {
-                vars.constrain(self, target, method, ty, Some(self.paths.member(&actual)))?;
+                vars.constrain(self, target, method, ty, Some(actual))?;
             }
         }
         let result = vars.resolve(self, target, method, result, false)?;

@@ -372,9 +372,9 @@ impl<'a> Analysis<'a> {
                     .map(|(_, arg)| {
                         let ty = self.summary_result(target, method, arg, call, budget)?;
                         Some(if ty.class {
-                            format!("{}.class", ty.name)
+                            self.paths.typed(&format!("{}.class", ty.name))
                         } else {
-                            ty.name.to_string()
+                            ty.name
                         })
                     })
                     .collect::<Vec<_>>();
@@ -476,9 +476,9 @@ impl<'a> Analysis<'a> {
                 // An argument may supply just one branch of a result. Keep
                 // its call-site type even when other branches are unrelated.
                 if let Some(Inputs { dispatch, .. }) = call
-                    && let Some(ty) = dispatch.argument(method, *index)
+                    && let Some(ty) = dispatch.argument(&self.paths, method, *index)
                 {
-                    return Some(self.paths.member(&ty));
+                    return Some(ty);
                 }
                 if let Some(Inputs {
                     node: Some(node), ..
@@ -510,7 +510,7 @@ impl<'a> Analysis<'a> {
         target: &Receiver,
         name: &str,
         args: &[(Option<String>, Summary)],
-        types: &[Option<String>],
+        types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
     ) -> Option<Receiver> {
         use crate::parameters::{Dispatch, map_slots, select};
@@ -557,10 +557,10 @@ impl<'a> Analysis<'a> {
         let mut agreed = None;
         for (_, d, slots) in matches {
             for (&slot, ty) in slots.iter().zip(types) {
-                if dispatch.argument(d, slot).is_none()
+                if dispatch.argument(&self.paths, d, slot).is_none()
                     && let Some(ty) = ty
                 {
-                    dispatch.bind(d, slot, ty);
+                    dispatch.bind(d, slot, ty.clone());
                 }
             }
             let value = match d.ty.as_ref() {

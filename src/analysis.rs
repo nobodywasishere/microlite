@@ -96,7 +96,7 @@ pub struct Analysis<'a> {
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     // Synthesized types live with the query. Never add a speculative
     // receiver or expansion to the workspace's persistent path table.
-    paths: crate::types::Interner,
+    pub(crate) paths: crate::types::Interner,
     inference: inference::Inference,
     pub(crate) exhausted: std::cell::Cell<bool>,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
