@@ -1,5 +1,7 @@
 //! Index insertion points. Resolve their bindings in the current program only
 //! when the template is queried, so edits to a dependency are visible too.
+pub(crate) mod origins;
+mod trace;
 use super::{Analysis, Receiver, ancestors, in_text, named_key};
 use crate::analysis::unions::UNKNOWN;
 use crate::{
@@ -17,18 +19,32 @@ pub(crate) struct Site {
     path: String,
     from_dir: bool,
     at: usize,
+    direct: bool,
 }
 
 #[derive(Clone)]
 pub(super) struct Host {
+    pub(super) partial: bool,
     pub(super) owner: Receiver,
     pub(super) locals: BTreeMap<String, Capture>,
 }
 
 impl Site {
+    pub(crate) fn possible_text(text: &str) -> bool {
+        text.contains(".ecr\"")
+            || text.contains("ECR.")
+            || text.contains(".cr\"")
+            || text.contains("read_file")
+    }
+    pub(crate) fn direct(&self, source: &str, path: &str) -> bool {
+        self.direct && self.matches(source, path)
+    }
     // Both paths are decoded for comparison. An explicit __DIR__ pins a
     // particular file, even with multiple views sharing the same basename.
     pub(crate) fn matches(&self, source: &str, path: &str) -> bool {
+        if self.path.is_empty() {
+            return false;
+        }
         if self.from_dir {
             let uri = percent_decode_str(source).decode_utf8_lossy();
             crate::requires::relative(&uri, &self.path).as_deref() == Some(path)
@@ -102,7 +118,7 @@ impl<'a> Analysis<'a> {
 
     pub(crate) fn render_sites(doc: &Document) -> Vec<Site> {
         let mut sites = vec![];
-        if !doc.text.contains(".ecr\"") && !doc.text.contains("ECR.") {
+        if !Site::possible_text(&doc.text) {
             return sites;
         }
         let root = doc.tree.root_node();
@@ -113,24 +129,43 @@ impl<'a> Analysis<'a> {
             else {
                 continue;
             };
-            let Some(call) = string
+            let Some(arg) = string
                 .parent()
-                .filter(|args| {
-                    args.kind() == "argument_list" && args.named_child(0) == Some(string)
+                .and_then(|p| {
+                    if p.kind() == "named_expr" {
+                        p.parent()
+                    } else {
+                        Some(p)
+                    }
                 })
-                .and_then(|args| args.parent())
+                .filter(|a| a.kind() == "argument_list")
             else {
+                continue;
+            };
+            let Some(call) = arg.parent().filter(|n| n.kind() == "call") else {
                 continue;
             };
             let Some(method) = call.child_by_field_name("method") else {
                 continue;
             };
-            if !matches!(
-                doc.source(method),
-                "render" | "embed" | "def_to_s" | "layout" | "render_html"
-            ) {
+            if call
+                .child_by_field_name("receiver")
+                .is_some_and(|r| r.kind() != "constant")
+                || ancestors(call).any(|n| n.kind().starts_with("macro_"))
+            {
                 continue;
             }
+            let filename = arg.named_child(0) == Some(string)
+                || string
+                    .parent()
+                    .filter(|n| n.kind() == "named_expr")
+                    .and_then(|n| n.child_by_field_name("name"))
+                    .is_some_and(|id| doc.source(id) == "filename");
+            let direct = filename
+                && call
+                    .child_by_field_name("receiver")
+                    .is_some_and(|r| doc.source(r).trim_start_matches("::") == "ECR")
+                && matches!(doc.source(method), "render" | "embed" | "def_to_s");
             let Some(literal) = doc
                 .source(string)
                 .strip_prefix('"')
@@ -138,15 +173,12 @@ impl<'a> Analysis<'a> {
             else {
                 continue;
             };
-            // Only explicit ECR calls establish templates with other suffixes.
-            let ecr = call
-                .child_by_field_name("receiver")
-                .is_some_and(|r| doc.source(r).trim_start_matches("::") == "ECR");
-            if !ecr && !literal.ends_with(".ecr") {
+            if !direct && !literal.ends_with(".ecr") && !literal.ends_with(".cr") {
                 continue;
             }
             let relative = literal.strip_prefix("#{__DIR__}/");
-            let path = relative.unwrap_or(literal).trim_start_matches("./");
+            let path = relative.unwrap_or(literal);
+            let path = path.strip_prefix("./").unwrap_or(path);
             if path.is_empty() || path.contains("#{") || path.contains('\\') {
                 continue;
             }
@@ -157,59 +189,30 @@ impl<'a> Analysis<'a> {
                     format!("/{path}")
                 },
                 from_dir: relative.is_some(),
-                at,
+                at: method.start_byte(),
+                direct,
             });
+        }
+        if doc.text.contains("read_file") {
+            for (at, _) in doc.text.match_indices("{{") {
+                if let Some(expr) = root.named_descendant_for_byte_range(at, at + 2)
+                    && expr.kind() == "macro_expression"
+                    && doc.source(expr).contains("read_file")
+                    && !ancestors(expr).any(|n| n.kind() == "macro_def")
+                {
+                    sites.push(Site {
+                        path: String::new(),
+                        from_dir: false,
+                        at,
+                        direct: false,
+                    });
+                }
+            }
         }
         sites
     }
 
-    pub(crate) fn load_hosts(&mut self, server: &Server) {
-        if self.doc.template.is_none() {
-            return;
-        }
-        let path = percent_decode_str(self.uri).decode_utf8_lossy();
-        let mut matched = Vec::new();
-        for &(source, index) in &self.files {
-            if !index.guarded_templates && !index.templates.iter().any(|s| s.matches(source, &path))
-            {
-                continue;
-            }
-            server.with_caller(source, self.target, |doc| {
-                let active;
-                let sites = if index.guarded_templates {
-                    active = Self::render_sites(doc);
-                    &active
-                } else {
-                    &index.templates
-                };
-                let mut caller = Analysis::new(source, doc, self.files.clone(), self.target);
-                caller.names.program = self.names.program;
-                let root = doc.tree.root_node();
-                for site in sites.iter().filter(|s| s.matches(source, &path)) {
-                    let Some(call) = root
-                        .named_descendant_for_byte_range(site.at, site.at + 1)
-                        .and_then(|s| s.parent())
-                        .and_then(|args| args.parent())
-                        .filter(|c| c.kind() == "call")
-                    else {
-                        continue;
-                    };
-                    let instance = call
-                        .child_by_field_name("method")
-                        .is_some_and(|m| doc.source(m) == "def_to_s");
-                    matched.push((site.specificity(), caller.capture(call, instance)));
-                }
-            });
-        }
-        let best = matched.iter().map(|(priority, _)| *priority).max();
-        self.hosts = matched
-            .into_iter()
-            .filter(|(p, _)| Some(*p) == best)
-            .map(|(_, h)| h)
-            .collect();
-    }
-
-    fn capture(&self, call: Node<'a>, instance: bool) -> Host {
+    fn capture(&self, call: Node<'a>, instance: bool, origin: Option<&trace::Origin>) -> Host {
         let mut owner = self.implicit(call);
         let mut locals = BTreeMap::new();
         if instance {
@@ -223,9 +226,13 @@ impl<'a> Analysis<'a> {
                 locals.insert(
                     name.to_owned(),
                     Capture {
-                        uri: self.uri.into(),
-                        span: self.doc.span(id),
-                        binding: self.doc.span(self.first_binding(id)),
+                        uri: origin.map_or(self.uri, |o| o.uri).into(),
+                        span: origin
+                            .map_or_else(|| self.doc.span(id), |o| o.location(self.doc, id)),
+                        binding: origin.map_or_else(
+                            || self.doc.span(self.first_binding(id)),
+                            |o| o.location(self.doc, self.first_binding(id)),
+                        ),
                         ty: self
                             .binding_type_at(id, call, 0)
                             .filter(|r| !r.class)
@@ -242,7 +249,21 @@ impl<'a> Analysis<'a> {
                 });
             }
         }
-        Host { owner, locals }
+        let mut partial = false;
+        if !instance
+            && !ancestors(call).any(|n| n.kind() == "method_def")
+            && let [outer] = self.hosts.as_slice()
+        {
+            partial = outer.partial;
+            for (name, value) in &outer.locals {
+                locals.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        Host {
+            owner,
+            locals,
+            partial,
+        }
     }
 
     pub(super) fn capture_locations(&self, name: &str, references: bool) -> Vec<Value> {
@@ -338,6 +359,9 @@ impl<'a> Analysis<'a> {
         for site in &self.hosts {
             let ty = site.locals.get(name)?.ty.as_deref().unwrap_or(UNKNOWN);
             types.add(&self.resolve_in(&site.owner.name, ty), false)?;
+            if site.partial {
+                types.add(UNKNOWN, false)?;
+            }
         }
         types.name()
     }

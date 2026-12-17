@@ -477,7 +477,7 @@ impl Server {
                 index
                     .templates
                     .iter()
-                    .any(|site| site.matches(source, &path))
+                    .any(|site| site.direct(source, &path))
             })
     }
 

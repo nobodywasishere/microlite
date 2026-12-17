@@ -3,7 +3,47 @@
 use super::{Document, Eval, MAX_ITEMS, MAX_SOURCE, Node, Value, rows};
 use Value::*;
 
+fn read_argument<'a>(doc: &Document, call: Node<'a>, name: &str) -> Option<Node<'a>> {
+    if call.kind() != "call"
+        || call.child_by_field_name("receiver").is_some()
+        || call.child_by_field_name("block").is_some()
+        || doc.source(call.child_by_field_name("method")?) != name
+    {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let mut args = args.named_children(&mut cursor).filter(|n| !n.is_extra());
+    let path = args.next()?;
+    args.next().is_none().then_some(path)
+}
+
+pub(super) fn read_splice<'a>(doc: &Document, expr: Node<'a>) -> Option<Node<'a>> {
+    if expr.kind() != "call"
+        || doc.source(expr.child_by_field_name("method")?) != "id"
+        || expr.child_by_field_name("arguments").is_some()
+        || expr.child_by_field_name("block").is_some()
+    {
+        return None;
+    }
+    read_argument(doc, expr.child_by_field_name("receiver")?, "read_file")
+}
+
 impl Eval<'_> {
+    // read_file? returns a string or nil. An indexed path can tell us its
+    // truthiness in a guard, but cannot synthesize a value for other uses.
+    pub(super) fn condition(&mut self, doc: &Document, cond: Node, depth: usize) -> Option<bool> {
+        if let Some(indexed) = self.indexed
+            && let Some(path) = read_argument(doc, cond, "read_file?")
+        {
+            let Str(path) = self.eval(doc, path, depth)?.without_doc() else {
+                return None;
+            };
+            return Some(indexed(&path));
+        }
+        Some(self.eval(doc, cond, depth)?.truthy())
+    }
+
     pub(super) fn eval(&mut self, doc: &Document, node: Node, depth: usize) -> Option<Value> {
         let depth = self.tick(depth)?;
         let word = doc.source(node);
@@ -122,9 +162,7 @@ impl Eval<'_> {
                 }
             }
             "if" | "elsif" | "unless" | "conditional" | "modifier_if" | "modifier_unless" => {
-                let yes = self
-                    .eval(doc, node.child_by_field_name("cond")?, depth)?
-                    .truthy();
+                let yes = self.condition(doc, node.child_by_field_name("cond")?, depth)?;
                 let arm = if yes != matches!(node.kind(), "unless" | "modifier_unless") {
                     "then"
                 } else {

@@ -255,3 +255,40 @@ test("macro editing follows the bundled SDK through incomplete and unsaved expre
   const changed = await at("completion", "{{ foo.id.¦ }}");
   assert.ok(changed.some(i => i.label === "camelcase"));
 });
+
+test("the worker traces generated ECR into edited templates without a compiler", async t => {
+  const { query, notify } = await workspace(t);
+  const uri = "file:///workspace/views/show.ecr";
+  const main = "file:///workspace/main.cr";
+  const generated = "file:///workspace/cache/output.cr";
+  const caller = `class Entry
+  def title : String; end
+end
+macro embed(path)
+  current = item
+  {{read_file(path).id}}
+end
+def show(item : Entry)
+  embed("cache/output.cr")
+end`;
+  notify("microlite/file", { uri: main, text: caller });
+  notify("microlite/file", { uri: generated, text:
+    '#<loc:push>(#<loc:"views/show.ecr",1,4> old.name )#<loc:pop>.to_s io' });
+  notify("textDocument/didOpen", { textDocument: {
+    uri, version: 1, languageId: "html.ecr", text: "<%= old.name %>"
+  } });
+  const at = character => ({ textDocument: { uri }, position: { line: 1, character } });
+  const change = (version, text) => notify("textDocument/didChange", {
+    textDocument: { uri, version }, contentChanges: [{ text }]
+  });
+  change(2, "\n💡<%= current.title %>");
+  assert.equal((await query("textDocument/hover", at(8))).contents.value, "current : ~Entry");
+  const [declaration] = await query("textDocument/definition", at(16));
+  assert.equal(declaration.uri, main);
+  assert.deepEqual(declaration.range.start, { line: 1, character: 6 });
+  change(3, "\n💡<%= current. %>");
+  const items = await query("textDocument/completion", at(14));
+  assert.ok(items.some(i => i.label === "title"));
+  notify("microlite/file", { uri: generated, text: null });
+  assert.deepEqual(await query("textDocument/definition", at(8)), []);
+});

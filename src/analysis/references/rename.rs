@@ -255,7 +255,10 @@ impl Analysis<'_> {
         if !found.targets.iter().any(|t| selected.targets.contains(t)) {
             return Ok(());
         }
-        if found.targets != selected.targets || self.hosts.len() > 1 {
+        if found.targets != selected.targets
+            || self.hosts.len() > 1
+            || self.hosts.iter().any(|s| s.partial)
+        {
             return Err(AMBIGUOUS);
         }
         if self.doc.tree.root_node().has_error() || !self.doc.recovered_dots.is_empty() {

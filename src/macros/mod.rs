@@ -105,6 +105,39 @@ pub(crate) fn expand(
     render(ctx, &def, doc, call)
 }
 
+pub(crate) struct TemplateTrace {
+    pub source: String,
+    pub reads: Vec<(usize, String)>,
+    pub literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
+}
+
+// Leave an expression at each insertion point so the caller can inspect its
+// lexical scope. The only file evidence available here is index membership.
+pub(crate) fn trace_template(
+    ctx: &Context<'_>,
+    template: &str,
+    doc: &Document,
+    call: Node,
+    indexed: &dyn Fn(&str) -> bool,
+) -> Option<TemplateTrace> {
+    if call.has_error() || call.byte_range().len() > MAX_SOURCE || template.len() > MAX_SOURCE {
+        return None;
+    }
+    let mut eval = Eval::new(ctx, doc, call);
+    eval.indexed = Some(indexed);
+    if template.is_empty() {
+        eval.emit(doc, call, DEPTH)?;
+    } else {
+        let def = Document::new(&mut crate::parser(), template.into(), 0);
+        eval.render(&def)?;
+    }
+    Some(TemplateTrace {
+        source: eval.output,
+        reads: eval.reads,
+        literals: eval.literals,
+    })
+}
+
 fn macro_node(def: &Document) -> Option<Node<'_>> {
     let root = def.tree.root_node();
     if root.has_error() || root.named_child_count() != 1 || !def.recovered_dots.is_empty() {
@@ -123,12 +156,8 @@ fn render(
     doc: &Document,
     call: Node,
 ) -> Option<(String, Splices)> {
-    let node = macro_node(def)?;
     let mut eval = Eval::new(ctx, doc, call);
-    eval.bind(def, node)?;
-    if let Some(body) = node.child_by_field_name("body") {
-        eval.emit(def, body, DEPTH)?;
-    }
+    eval.render(def)?;
     Some((eval.output, eval.splices))
 }
 
@@ -187,6 +216,9 @@ struct Eval<'a> {
     temps: BTreeMap<String, usize>,
     output: String,
     splices: Splices,
+    indexed: Option<&'a dyn Fn(&str) -> bool>,
+    reads: Vec<(usize, String)>,
+    literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
     steps: usize,
     remaining: usize,
 }
@@ -201,6 +233,9 @@ impl<'a> Eval<'a> {
             temps: BTreeMap::new(),
             output: String::new(),
             splices: Splices::default(),
+            indexed: None,
+            reads: Vec::new(),
+            literals: Vec::new(),
             steps: 8192,
             remaining: 2 * 1024 * 1024,
         }
@@ -215,6 +250,15 @@ impl<'a> Eval<'a> {
     fn tick(&mut self, depth: usize) -> Option<usize> {
         self.steps = self.steps.checked_sub(1)?;
         depth.checked_sub(1)
+    }
+
+    fn render(&mut self, def: &Document) -> Option<()> {
+        let node = macro_node(def)?;
+        self.bind(def, node)?;
+        if let Some(body) = node.child_by_field_name("body") {
+            self.emit(def, body, DEPTH)?;
+        }
+        Some(())
     }
 
     // Macro args are syntax, not inferred runtime values. Use the external
@@ -312,10 +356,16 @@ impl<'a> Eval<'a> {
 
     // Escaped delimiters defer expansion by one level, e.g. a hook
     // which generates a method containing its own inline macro.
-    fn literal(&mut self, text: &str) -> Option<()> {
+    fn literal(&mut self, doc: &Document, start: usize, end: usize) -> Option<()> {
+        let text = &doc.text[start..end];
         if text.contains(r"\{") {
             self.write(&text.replace(r"\{{", "{{").replace(r"\{%", "{%"))
         } else {
+            if self.indexed.is_some() && !text.is_empty() {
+                let offset = self.output.len();
+                self.literals
+                    .push((offset..offset + text.len(), doc.byte_span(start, start)));
+            }
             self.write(text)
         }
     }
@@ -329,17 +379,26 @@ impl<'a> Eval<'a> {
                     if child.kind() == "macro_content" {
                         continue;
                     }
-                    self.literal(&doc.text[start..child.start_byte()])?;
+                    self.literal(doc, start, child.start_byte())?;
                     self.emit(doc, child, depth)?;
                     start = child.end_byte();
                     if let Some(rest) = doc.text[start..node.end_byte()].strip_prefix('\\') {
                         start = node.end_byte() - rest.trim_start().len();
                     }
                 }
-                self.literal(&doc.text[start..node.end_byte()])?;
+                self.literal(doc, start, node.end_byte())?;
             }
             "macro_expression" => {
                 let expr = node.named_child(0)?;
+                if self.indexed.is_some()
+                    && let Some(path) = eval::read_splice(doc, expr)
+                {
+                    let Value::Str(path) = self.eval(doc, path, depth)?.without_doc() else {
+                        return None;
+                    };
+                    self.reads.push((self.output.len(), path));
+                    return self.write("nil");
+                }
                 let value = self.eval(doc, expr, depth)?;
                 if matches!(value, Value::Id(_)) && self.call.child_by_field_name("block").is_some()
                 {
@@ -374,9 +433,7 @@ impl<'a> Eval<'a> {
                 }
             }
             "macro_if" | "macro_unless" | "macro_elsif" => {
-                let yes = self
-                    .eval(doc, node.child_by_field_name("cond")?, depth)?
-                    .truthy();
+                let yes = self.condition(doc, node.child_by_field_name("cond")?, depth)?;
                 let arm = if yes != (node.kind() == "macro_unless") {
                     "then"
                 } else {
@@ -479,6 +536,83 @@ mod tests {
         let call = doc.tree.root_node().named_child(0)?;
         let (text, _) = expand(&ctx, def, &doc, call)?;
         Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    type Trace = (String, Vec<(usize, String)>);
+    fn trace(def: &str, invocation: &str, indexed: &dyn Fn(&str) -> bool) -> Option<Trace> {
+        let doc = Document::new(&mut crate::parser(), invocation.into(), 0);
+        let ctx = Context {
+            owners: None,
+            files: &[],
+            owner: "",
+            target: &crate::project::DEFAULT_TARGET,
+            uri: "main.cr",
+            before: 0,
+        };
+        let call = doc.tree.root_node().named_child(0)?;
+        trace_template(&ctx, def, &doc, call, indexed).map(|t| (t.source, t.reads))
+    }
+
+    #[test]
+    fn template_trace_follows_guarded_wrappers_and_keeps_byte_offsets() {
+        let wrapper = r##"macro page(name)
+          {% candidate = "mobile/#{name.id}" %}
+          {% if read_file?(candidate) %}
+            Views.show({{candidate}})
+          {% else %}
+            Views.show({{name}})
+          {% end %}
+        end"##;
+        let embed = r##"macro show(file)
+          {%
+            file = file.gsub(/\//, "__")
+            file = "cache/#{file.id}"
+          %}
+          ::String.build do |out|
+            out << "💎"
+            {{read_file(file).id}}
+            {{read_file("footer.cr").id}}
+          end
+        end"##;
+        let call = r#"page("views/user.ecr")"#;
+        assert_eq!(render(wrapper, call), None);
+        for (exists, path) in [
+            (true, "cache/mobile__views__user.ecr"),
+            (false, "cache/views__user.ecr"),
+        ] {
+            let (expanded, reads) =
+                trace(wrapper, call, &|p| p == "mobile/views/user.ecr" && exists).unwrap();
+            assert!(reads.is_empty());
+            assert_eq!(render(embed, &expanded), None);
+            let (output, reads) = trace(embed, &expanded, &|_| false).unwrap();
+            assert_eq!(
+                reads,
+                [
+                    (output.find("nil").unwrap(), path.into()),
+                    (output.rfind("nil").unwrap(), "footer.cr".into())
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn template_trace_only_substitutes_exact_file_splices_and_guards() {
+        assert_eq!(
+            trace("", r#"{{read_file("generated.cr").id}}"#, &|_| false),
+            Some(("nil".into(), vec![(0, "generated.cr".into())]))
+        );
+        for expr in [
+            r#"read_file("file")"#,
+            r#"read_file?("file")"#,
+            r#"read_file("file").id.upcase"#,
+            r#"obj.read_file("file").id"#,
+            r#"read_file("file", "extra").id"#,
+            r#"read_file(dynamic).id"#,
+            r#"run("tool").id"#,
+        ] {
+            let inline = format!("{{{{ {expr} }}}}");
+            assert_eq!(trace("", &inline, &|_| true), None, "{inline}");
+        }
     }
 
     #[test]

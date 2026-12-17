@@ -26,7 +26,7 @@ const FILE: &AsciiSet = &CONTROLS
     .add(b'%')
     .add(b'\\');
 
-fn spellings(path: &str) -> impl Iterator<Item = String> {
+pub(crate) fn spellings(path: &str) -> impl Iterator<Item = String> {
     let editor = utf8_percent_encode(path, EDITOR).to_string();
     let file = editor
         .contains('%')

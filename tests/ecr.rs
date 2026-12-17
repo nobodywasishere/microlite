@@ -703,3 +703,216 @@ fn renderers_capture_joined_locals_and_external_method_results() {
         "user : User"
     );
 }
+
+const GENERATED: &str = "file:///app/out/card.cr";
+const OUTPUT: &str =
+    r#"#<loc:push>(#<loc:"views/show.ecr",1,4> obsolete.title )#<loc:pop>.to_s io"#;
+
+#[test]
+fn generated_locations_link_the_current_buffer_through_nested_wrappers() {
+    let mut s = project();
+    let host = r##"module UI
+  macro inject(filename)
+    badge = Guest.new
+    {{read_file(filename).id}}
+  end
+  macro card(path)
+    ::UI.inject({{"out/" + path}})
+  end
+end
+def show(user : User)
+  UI.card("card.cr")
+end"##;
+    disk(&mut s, HOST, host);
+    disk(&mut s, GENERATED, OUTPUT);
+    disk(&mut s, VIEW, "<%= obsolete.title %>");
+    let view = "🌱<%= user.name %>\n<%= badge.title %>";
+    open(&mut s, VIEW, "ecr", view);
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 7)["contents"]["value"],
+        "user : ~User"
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 7),
+        json!([{"uri":HOST,"range":range(9,9,13)}])
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 12)[0]["uri"], MODEL);
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 1, 6),
+        json!([{"uri":HOST,"range":range(2,4,9)}])
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 1, 12)[0]["uri"], MODEL);
+    change(&mut s, VIEW, 2, "\n💡<% row = user %>\n<%= row.na %>");
+    let items = at(&mut s, VIEW, "completion", 2, 10);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "name"),
+        "{items}"
+    );
+    let hints = query(
+        &mut s,
+        VIEW,
+        "inlayHint",
+        json!({"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":13}}}),
+    );
+    assert!(
+        hints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == ": ~User" && i["position"] == json!({"line":1,"character":8})),
+        "{hints}"
+    );
+    change(&mut s, VIEW, 3, "\n\n🌱<%= user.name %>");
+    assert_eq!(at(&mut s, VIEW, "definition", 2, 12)[0]["uri"], MODEL);
+    open(
+        &mut s,
+        GENERATED,
+        "crystal",
+        &OUTPUT.replace("show.ecr", "gone.ecr"),
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 2, 12), json!([]));
+    s.request(
+        json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":GENERATED}}}),
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 2, 12)[0]["uri"], MODEL);
+    s.request(json!({"method":"microlite/file","params":{"uri":GENERATED,"text":null}}));
+    assert_eq!(at(&mut s, VIEW, "definition", 2, 12), json!([]));
+}
+
+#[test]
+fn an_inline_read_splice_uses_only_exact_indexed_locations_in_the_same_project() {
+    let mut s = project();
+    let host = r#"def show(user : User)
+  {{ read_file("out/card.cr").id }}
+end"#;
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    disk(&mut s, "file:///other/out/card.cr", OUTPUT);
+    for content in [
+        "",
+        &OUTPUT.replace("views/show", "unrelated/views/show"),
+        &OUTPUT.replace("views/show", "../other/views/show"),
+        &OUTPUT.replace("#<loc:pop>", ""),
+        &format!("# {OUTPUT}"),
+    ] {
+        disk(&mut s, GENERATED, content);
+        assert_eq!(
+            at(&mut s, VIEW, "definition", 0, 10),
+            json!([]),
+            "{content}"
+        );
+    }
+    disk(&mut s, GENERATED, OUTPUT);
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    disk(&mut s, HOST, &host.replace(".id", ".stringify"));
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10), json!([]));
+}
+
+#[test]
+fn nested_wrappers_follow_the_selected_body_and_respect_shadowed_helpers() {
+    let mut s = project();
+    let host = r#"module Pages
+  macro layout(path)
+    ::ECR.render({{path}})
+  end
+  macro preview(item, path)
+    author = {{item}}
+    layout({{path}})
+  end
+  def self.show(user : User)
+    preview(user, "views/show.ecr")
+  end
+end"#;
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= author.name %>");
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "author : User"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 12)[0]["uri"], MODEL);
+    change(&mut s, VIEW, 2, "<%= user.name %>");
+    for call in ["ECR.render", "Other.render", "render"] {
+        disk(
+            &mut s,
+            HOST,
+            &format!(
+                r#"module Other
+  def self.render(path); end
+end
+module Pages
+  module ECR
+    macro render(path); 1; end
+  end
+  def self.render(path); end
+  def self.show(user : User)
+    {call}("views/show.ecr")
+  end
+end"#
+            ),
+        );
+        assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]), "{call}");
+    }
+    disk(
+        &mut s,
+        HOST,
+        &host.replace("::ECR.render({{path}})", "preview(nil, {{path}})"),
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
+}
+
+#[test]
+fn a_wrapper_can_rewrite_the_filename_and_select_the_generated_source_in_memory() {
+    let mut s = project();
+    let host = r##"macro output(path)
+  {% file = path.gsub(/\//, "__") %}
+  {% file = "out/#{file.id}" %}
+  {% if read_file?(file) %}
+    {{ read_file(file).id }}
+  {% end %}
+end
+def show(user : User)
+  output("views/show.ecr")
+end"##;
+    let output = "file:///app/out/views__show.ecr";
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10), json!([]));
+    disk(&mut s, output, OUTPUT);
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    disk(&mut s, output, &OUTPUT.replace("show.ecr", "another.ecr"));
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10), json!([]));
+}
+
+#[test]
+fn exact_renderers_combine_named_paths_relative_paths_and_marker_origins() {
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        r##"def a(user : User)
+  ECR.render(filename: "views/show.ecr")
+end
+def b(user : Guest)
+  ECR.embed(io_name: io, filename: "#{__DIR__}/../views/show.ecr")
+end
+def c(user : Visitor)
+  {{read_file("out/card.cr").id}}
+end"##,
+    );
+    disk(&mut s, GENERATED, OUTPUT);
+    open(&mut s, VIEW, "html.ecr", "<%= user.name %>");
+    let definitions = at(&mut s, VIEW, "definition", 0, 5);
+    assert_eq!(definitions.as_array().unwrap().len(), 3, "{definitions}");
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : ~(Guest | User | Visitor)"
+    );
+    let nested = "file:///app/unrelated/views/show.ecr";
+    open(&mut s, nested, "ecr", "<%= user.name %>");
+    assert_eq!(at(&mut s, nested, "definition", 0, 5), json!([]));
+}
