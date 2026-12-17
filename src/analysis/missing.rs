@@ -205,6 +205,9 @@ impl<'a> Analysis<'a> {
         node: Node<'a>,
         byte: usize,
     ) -> Vec<(&str, &Declaration)> {
+        if let Some(targets) = self.macro_targets(node) {
+            return self.narrow_overloads(node, targets, 0);
+        }
         if node.kind() != "identifier"
             || named_key(node)
             || in_text(node)

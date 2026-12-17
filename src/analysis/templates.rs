@@ -66,6 +66,7 @@ impl<'a> Analysis<'a> {
         Self {
             target,
             expansion: None,
+            macro_api: None,
             missing_body: Default::default(),
             missing_hooks: Default::default(),
             visible: None,

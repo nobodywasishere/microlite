@@ -36,6 +36,7 @@ pub struct Server {
     expansions: expansions::Expansions,
     live: crate::macros::Live,
     sdk: crate::macros::Live,
+    macro_api: crate::analysis::macro_api::MacroApi,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
@@ -57,6 +58,7 @@ impl Default for Server {
             expansions: expansions::Expansions::default(),
             live: Default::default(),
             sdk: Default::default(),
+            macro_api: Default::default(),
             graphs: Mutex::default(),
             projects: vec![],
             sources: BTreeMap::new(),
@@ -162,6 +164,8 @@ impl Server {
                 {
                     self.invalidate_expansions(&project.root.clone());
                 }
+                let macro_sdk =
+                    method == "uvite/stdlib" && uri.ends_with("/compiler/crystal/macros.cr");
                 match params.get("text") {
                     Some(Value::String(text)) => {
                         let doc = if self.parse_as_template(uri, &params["languageId"], text) {
@@ -169,6 +173,10 @@ impl Server {
                         } else {
                             Document::new(&mut self.parser, text.clone(), 0)
                         };
+                        if macro_sdk {
+                            self.macro_api =
+                                crate::analysis::macro_api::MacroApi::collect(&doc, uri);
+                        }
                         self.disk
                             .insert(uri.into(), Project::collect(&self.projects, &doc));
                         if method == "uvite/file" {
@@ -191,6 +199,9 @@ impl Server {
                         }
                     }
                     Some(Value::Null) => {
+                        if macro_sdk {
+                            self.macro_api = Default::default();
+                        }
                         self.disk.remove(uri);
                         self.sources.remove(uri);
                     }
@@ -382,7 +393,8 @@ impl Server {
                 {
                     return Ok(items);
                 }
-                let analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+                let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+                analysis.macro_api = Some(&self.macro_api);
                 return Ok(match method {
                     "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),

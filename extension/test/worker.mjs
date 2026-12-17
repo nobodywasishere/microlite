@@ -187,3 +187,48 @@ end`;
     assert.equal(hover?.contents.value, name + " : " + type);
   }
 });
+
+test("macro editing follows the bundled SDK through incomplete and unsaved expressions", async t => {
+  const { query, notify } = await workspace(t);
+  const sdk = new URL("../stdlib/", import.meta.url);
+  const file = new URL("compiler/crystal/macros.cr", sdk);
+  const text = await readFile(file, "utf8");
+  notify("uvite/stdlib", { rootUri: sdk.href, uri: file.href, text });
+  const uri = "file:///workspace/macros.cr";
+  let version = 0;
+  async function at(method, source) {
+    const [left, right] = source.split("¦");
+    const text = "macro name(foo)\n  " + left + right + "\nend\n";
+    if (!version) {
+      notify("textDocument/didOpen", { textDocument: { uri, version: ++version, text } });
+    } else {
+      notify("textDocument/didChange", { textDocument: { uri, version: ++version }, contentChanges: [{ text }] });
+    }
+    return query("textDocument/" + method, {
+      textDocument: { uri }, position: { line: 1, character: 2 + left.length }
+    });
+  }
+  const items = await at("completion", "{{ foo.¦ }}");
+  const id = items.find(i => i.label === "id");
+  assert.equal(id.detail, "def id : MacroId");
+  assert.match(id.documentation.value, /identifier/);
+  assert.ok(items.some(i => i.label === "stringify"));
+  assert.ok(!items.some(i => i.label === "camelcase"));
+  const hover = await at("hover", "{{ foo.i¦d }}");
+  assert.match(hover.contents.value, /def id : MacroId/);
+  assert.match(hover.contents.value, /identifier/);
+  for (const [code, method] of [
+    ["{{ foo.i¦d }}", "id"], ["{{ foo.id.cam¦elcase }}", "camelcase"],
+    ["{{ @type.met¦hods }}", "methods"], ["{{ foo.str¦ingify }}", "stringify"]
+  ]) {
+    const hits = await at("definition", code);
+    assert.equal(hits.length, 1, code);
+    assert.equal(hits[0].uri, file.href);
+    const { start, end } = hits[0].range;
+    assert.equal(text.split("\n")[start.line].slice(start.character, end.character), method);
+  }
+  const seen = await at("completion", "{% for method in @type.methods %}{{ method.¦ }}{% end %}");
+  assert.ok(seen.some(i => i.label === "args"));
+  const changed = await at("completion", "{{ foo.id.¦ }}");
+  assert.ok(changed.some(i => i.label === "camelcase"));
+});

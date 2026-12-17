@@ -6,6 +6,8 @@ mod forall;
 mod generics;
 mod hint_params;
 mod hints;
+pub(crate) mod macro_api;
+mod macro_editor;
 mod macros;
 mod method_returns;
 mod missing;
@@ -30,6 +32,7 @@ use tree_sitter::Node;
 pub struct Analysis<'a> {
     target: &'a crate::project::Target,
     expansion: Option<macros::Expansion<'a>>,
+    pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
@@ -275,6 +278,19 @@ impl<'a> Analysis<'a> {
                         break;
                     }
                     let field = match statement.kind() {
+                        "macro_statement" if self.doc.macro_context(node) => {
+                            if let Some(stmts) = statement.named_child(0) {
+                                for stmt in stmts.named_children(&mut stmts.walk()) {
+                                    if stmt.kind() == "assign"
+                                        && let Some(lhs) = stmt.child_by_field_name("lhs")
+                                        && lhs.kind() == "identifier"
+                                    {
+                                        visible.push(lhs);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         "assign" => "lhs",
                         "type_declaration" => "var",
                         _ => {
@@ -1142,7 +1158,9 @@ impl<'a> Analysis<'a> {
             return Value::Null;
         };
         let mut docs = None;
-        let content = if node.kind() == "instance_var"
+        let content = if let Some(ty) = self.macro_local_type(node) {
+            format!("{} : {ty}", self.doc.source(node))
+        } else if node.kind() == "instance_var"
             && let Some(ty) = self.receiver(node, 0)
         {
             format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))
@@ -1285,6 +1303,12 @@ impl<'a> Analysis<'a> {
             else {
                 return json!([]);
             };
+            if self.doc.macro_context(obj) {
+                for (_, d) in self.macro_members(obj) {
+                    add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                }
+                return Value::Array(items);
+            }
             if let Some(recv) = self.receiver(obj, 0) {
                 // A suggestion must be public on every known alternative.
                 // Unknown arms retain useful candidates while editing.
@@ -1374,6 +1398,17 @@ impl<'a> Analysis<'a> {
                     )
                 }
             });
+            if namespace.is_none()
+                && let Some(node) = context.filter(|n| self.doc.macro_context(*n))
+                && let Some(api) = self.macro_api
+            {
+                for id in self.bindings(node, byte) {
+                    add(self.doc.source(id), 6, "macro variable", None);
+                }
+                for (_, d) in api.methods("Crystal::Macros") {
+                    add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                }
+            }
             if namespace.is_none() && !prefix.is_empty() {
                 for (literal, ty) in [("true", "Bool"), ("false", "Bool"), ("nil", "Nil")] {
                     add(literal, 12, ty, Some("Crystal literal"));

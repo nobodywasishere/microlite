@@ -172,6 +172,35 @@ impl Document {
         }
     }
 
+    pub(crate) fn macro_context(&self, node: Node) -> bool {
+        for n in crate::analysis::ancestors(node) {
+            match n.kind() {
+                "macro_expression" | "macro_statement" | "macro_for" | "macro_if"
+                | "macro_elsif" | "macro_unless" => return true,
+                "macro_content" | "comment" | "method_def" => return false,
+                // An unfinished interpolation can leave its delimiters and
+                // the enclosing macro's parameters directly under ERROR.
+                "ERROR" => {
+                    if let Some(delimiter) = n
+                        .children(&mut n.walk())
+                        .take_while(|t| t.start_byte() <= node.start_byte())
+                        .filter(|t| matches!(t.kind(), "{{" | "{%" | "}}" | "%}"))
+                        .last()
+                    {
+                        return matches!(delimiter.kind(), "{{" | "{%");
+                    }
+                }
+                "macro_def" => {
+                    return n
+                        .child_by_field_name("params")
+                        .is_some_and(|p| p.byte_range().contains(&node.start_byte()));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     // A trailing dot can consume the next control keyword as a method,
     // leaving an "end" parsed as a bare identifier and later methods in
     // the wrong scope. Reuse unaffected subtrees and preserve byte offsets.
@@ -193,38 +222,53 @@ impl Document {
         for (start, _) in self.text.match_indices('.') {
             let tail = &self.text[start + 1..];
             let name = tail.trim_start();
-            if !tail[..tail.len() - name.len()].contains('\n') {
+            let close = name.starts_with("}}") || name.starts_with("%}");
+            if !close && !tail[..tail.len() - name.len()].contains('\n') {
                 continue;
             }
-            let at = self.text.len() - name.len();
-            let Some(id) = root.named_descendant_for_byte_range(at, at + 1) else {
+            let Some(dot) = root.named_descendant_for_byte_range(start, start + 1) else {
                 continue;
             };
-            if id.kind() != "identifier"
-                || !matches!(
-                    self.source(id),
-                    "if" | "elsif"
-                        | "unless"
-                        | "while"
-                        | "until"
-                        | "case"
-                        | "when"
-                        | "begin"
-                        | "rescue"
-                        | "else"
-                        | "ensure"
-                        | "end"
-                        | "def"
-                        | "return"
-                        | "yield"
-                        | "break"
-                        | "next"
-                )
-                || !id
-                    .parent()
-                    .is_some_and(|call| call.child_by_field_name("method") == Some(id))
-            {
-                continue;
+            // Keep the macro tag intact. When the closing delimiter is
+            // missing, erasing the dot can instead destroy its receiver.
+            if self.macro_context(dot) {
+                if !close || crate::analysis::in_text(dot) {
+                    continue;
+                }
+            } else {
+                if close {
+                    continue;
+                }
+                let at = self.text.len() - name.len();
+                let Some(id) = root.named_descendant_for_byte_range(at, at + 1) else {
+                    continue;
+                };
+                if id.kind() != "identifier"
+                    || !matches!(
+                        self.source(id),
+                        "if" | "elsif"
+                            | "unless"
+                            | "while"
+                            | "until"
+                            | "case"
+                            | "when"
+                            | "begin"
+                            | "rescue"
+                            | "else"
+                            | "ensure"
+                            | "end"
+                            | "def"
+                            | "return"
+                            | "yield"
+                            | "break"
+                            | "next"
+                    )
+                    || !id
+                        .parent()
+                        .is_some_and(|call| call.child_by_field_name("method") == Some(id))
+                {
+                    continue;
+                }
             }
             let (text, tree) =
                 repaired.get_or_insert_with(|| (self.text.clone(), self.tree.clone()));

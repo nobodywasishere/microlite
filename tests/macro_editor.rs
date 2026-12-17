@@ -1,0 +1,225 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+const MAIN: &str = "file:///app/main.cr";
+const API: &str = "file:///sdk/compiler/crystal/macros.cr";
+const DOCS: &str = r#"{% skip_file unless flag?(:docs) %}
+module Crystal::Macros
+  # The current compiler flag.
+  def flag?(name) : BoolLiteral; end
+  abstract class ASTNode
+    # Converts the node into an identifier.
+    def id : MacroId; end
+    def stringify : StringLiteral; end
+    def class_name : StringLiteral; end
+  end
+  class MacroId < ASTNode
+    def camelcase : MacroId; end
+  end
+  class StringLiteral < ASTNode
+    def upcase : StringLiteral; end
+  end
+  class TypeNode < ASTNode
+    def methods : ArrayLiteral(Def); end
+  end
+  class Def < ASTNode
+    def name : MacroId; end
+    def args : ArrayLiteral(Arg); end
+  end
+  class Arg < ASTNode
+    def restriction : ASTNode; end
+  end
+  class ArrayLiteral < ASTNode
+    def empty? : BoolLiteral; end
+  end
+  class NumberLiteral < ASTNode
+    def round : NumberLiteral; end
+  end
+end"#;
+
+fn send(s: &mut Server, method: &str, params: Value) -> Value {
+    let reply = s
+        .request(json!({"id":1, "method":method,"params":params}))
+        .unwrap();
+    assert!(reply["error"].is_null(), "{reply}");
+    reply["result"].clone()
+}
+
+fn server() -> Server {
+    let mut s = Server::default();
+    send(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{"uri":"file:///app"}]}),
+    );
+    send(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":API,"text":DOCS}),
+    );
+    send(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":"file:///sdk/prelude.cr",
+        "text":"class String\n def runtime_only; end\nend\nclass ASTNode\n def unrelated; end\nend"}),
+    );
+    s
+}
+
+fn query(s: &mut Server, raw: &str, feature: &str) -> Value {
+    let (left, right) = raw.split_once('¦').unwrap();
+    send(
+        s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":MAIN,"text":format!("{left}{right}"),"version":1}}),
+    );
+    send(
+        s,
+        &format!("textDocument/{feature}"),
+        json!({"textDocument":{"uri":MAIN},
+        "position":{"line":left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()}}),
+    )
+}
+
+fn body(s: &mut Server, text: &str, feature: &str) -> Value {
+    query(s, &format!("macro name(foo)\n  {text}\nend"), feature)
+}
+
+fn labels(items: &Value) -> Vec<&str> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["label"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn incomplete_macro_arguments_complete_the_ast_api_with_docs_and_exact_edits() {
+    let mut s = server();
+    for expr in ["{{ foo.¦ }}", "{{ foo.¦", "{% foo.¦ %}", "{{ foo.¦\n}}"] {
+        let items = body(&mut s, expr, "completion");
+        let names = labels(&items);
+        assert!(
+            names.contains(&"stringify") && names.contains(&"id"),
+            "{expr}: {names:?}"
+        );
+        assert!(!names.contains(&"unrelated") && !names.contains(&"upcase"));
+        let id = &items[names.iter().position(|n| *n == "id").unwrap()];
+        assert_eq!(id["detail"], "def id : MacroId");
+        assert!(
+            id["documentation"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("identifier")
+        );
+        assert_eq!(
+            id["textEdit"]["range"],
+            json!({"start":{"line":1,"character":9},"end":{"line":1,"character":9}})
+        );
+    }
+    let partial = body(&mut s, "{{ foo.s¦tringify }}", "completion");
+    assert_eq!(labels(&partial), ["stringify"]);
+    assert_eq!(partial[0]["textEdit"]["range"]["end"]["character"], 18);
+}
+
+#[test]
+fn definitions_and_hover_distinguish_parameters_from_macro_methods_and_globals() {
+    let mut s = server();
+    let arg = body(&mut s, "{{ fo¦o.id }}", "definition");
+    assert_eq!(arg[0]["uri"], MAIN);
+    assert_eq!(arg[0]["range"]["start"], json!({"line":0, "character":11}));
+    assert_eq!(
+        body(&mut s, "{{ fo¦o.id }}", "hover")["contents"]["value"],
+        "foo : ASTNode"
+    );
+    let result = body(&mut s, "{{ foo.i¦d }}", "hover");
+    let doc = result["contents"]["value"].as_str().unwrap();
+    assert!(
+        doc.contains("def id : MacroId") && doc.contains("identifier"),
+        "{doc}"
+    );
+    for (expr, line) in [
+        ("{{ foo.i¦d }}", 6),
+        ("{{ foo.id.cam¦elcase }}", 11),
+        ("{% if fl¦ag?(:a) %} yes {% end %}", 3),
+        ("{{ @type.met¦hods }}", 17),
+    ] {
+        let hit = body(&mut s, expr, "definition");
+        assert_eq!(hit[0]["uri"], API, "{expr}: {hit}");
+        assert_eq!(hit[0]["range"]["start"]["line"], line, "{expr}: {hit}");
+    }
+}
+
+#[test]
+fn chained_results_and_loop_variables_follow_sdk_types_across_macro_tags() {
+    let mut s = server();
+    for (expr, name) in [
+        ("{{ foo.id.¦ }}", "camelcase"),
+        ("{{ foo.stringify.¦ }}", "upcase"),
+        ("{{ @type.¦ }}", "methods"),
+        ("{{ @type.methods.¦ }}", "empty?"),
+        ("{{ @type.methods[0].¦ }}", "args"),
+        (
+            "{% list = @type.methods %} {% for m in list %} {{ m.¦ }} {% end %}",
+            "name",
+        ),
+        (
+            "{% for m, i in @type.methods %} {{ i.¦ }} {% end %}",
+            "round",
+        ),
+        (
+            "{% for m in @type.methods %} {% for arg in m.args %} {{ arg.¦ }} {% end %} {% end %}",
+            "restriction",
+        ),
+        (
+            "{% if foo.is_a?(StringLiteral) %} {{ foo.¦ }} {% end %}",
+            "upcase",
+        ),
+    ] {
+        let items = body(&mut s, expr, "completion");
+        let names = labels(&items);
+        assert!(names.contains(&name), "{expr}: {names:?}");
+    }
+    let id = body(&mut s, "{% n = foo.id %} {{ n¦.camelcase }}", "definition");
+    assert_eq!(id[0]["range"]["start"], json!({"line":1,"character":5}));
+    let names = body(
+        &mut s,
+        "{% if foo.is_a?(StringLiteral) %} ok {% end %} {{ foo.¦ }}",
+        "completion",
+    );
+    assert!(!labels(&names).contains(&"upcase"));
+}
+
+#[test]
+fn runtime_and_macro_methods_stay_separate_even_in_the_same_buffer() {
+    let mut s = server();
+    let code = r#"macro name(foo)
+  {{ "hi".¦ }}
+end
+"hi"."#;
+    let macros = query(&mut s, code, "completion");
+    assert!(labels(&macros).contains(&"upcase"));
+    assert!(!labels(&macros).contains(&"runtime_only"));
+    let runtime = query(
+        &mut s,
+        &format!(
+            "{}¦",
+            code.replace('¦', "")
+                .replace("\"hi\". }}", "\"hi\".upcase }}")
+        ),
+        "completion",
+    );
+    assert!(labels(&runtime).contains(&"runtime_only"));
+    assert!(!labels(&runtime).contains(&"stringify"));
+    assert_eq!(query(&mut s, "# {{ foo.¦ }}", "completion"), json!([]));
+    let gone = DOCS.replace("stringify", "transformed");
+    send(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":API,"text":gone}),
+    );
+    let current = body(&mut s, "{{ foo.¦ }}", "completion");
+    assert!(labels(&current).contains(&"transformed"));
+    assert!(!labels(&current).contains(&"stringify"));
+}
