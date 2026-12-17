@@ -203,6 +203,30 @@ impl Eval<'_> {
         Some(Method(f, i))
     }
 
+    // Crystal looks up the type syntax in the macro AST hierarchy. A path
+    // never refers to a project constant here. T? adds ::Nil, which is not
+    // an AST class (the literal node is named NilLiteral).
+    fn matches_type(
+        &mut self,
+        doc: &Document,
+        value: &Value,
+        ty: Node,
+        depth: usize,
+    ) -> Option<bool> {
+        let depth = self.tick(depth)?;
+        match ty.kind() {
+            "constant" if ty.named_child_count() == 0 => Some(value.is_a(doc.source(ty))),
+            "union_type" | "nilable_type" | "nilable_constant" => {
+                let mut matched = false;
+                for part in ty.named_children(&mut ty.walk()).filter(|n| !n.is_extra()) {
+                    matched |= self.matches_type(doc, value, part, depth)?;
+                }
+                Some(matched)
+            }
+            _ => None,
+        }
+    }
+
     fn call_value(&mut self, doc: &Document, node: Node, depth: usize) -> Option<Value> {
         // &.[:key] is wrapped in an implicit call with an index_call child.
         if node.kind() == "implicit_object_call" && node.child_by_field_name("method").is_none() {
@@ -224,6 +248,18 @@ impl Eval<'_> {
             }
             None => None,
         };
+        if name == "is_a?" {
+            let list = node.child_by_field_name("arguments")?;
+            let mut cursor = list.walk();
+            let mut types = list.named_children(&mut cursor).filter(|n| !n.is_extra());
+            let ty = types.next()?;
+            if types.next().is_some() || node.child_by_field_name("block").is_some() {
+                return None;
+            }
+            return self
+                .matches_type(doc, receiver.as_ref()?, ty, depth)
+                .map(Bool);
+        }
         // Appending to an array preserves the syntax node itself, including
         // any comment. Other operations compare only the argument's value.
         let mutating = matches!(name, "<<" | "push" | "unshift" | "clear")
@@ -242,7 +278,6 @@ impl Eval<'_> {
                 }
                 match arg.kind() {
                     "block_argument" if block.is_none() => block = Some(arg.named_child(0)?),
-                    "constant" if name == "is_a?" => args.push(Id(doc.source(arg).to_owned())),
                     "named_expr"
                         if matches!(
                             (name, doc.source(arg.named_child(0)?)),

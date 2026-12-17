@@ -129,6 +129,14 @@ impl Value {
                 "and" => "And",
                 "or" => "Or",
                 "not" => "Not",
+                "pointerof" => "PointerOf",
+                "sizeof" => "SizeOf",
+                "instance_sizeof" => "InstanceSizeOf",
+                "alignof" => "AlignOf",
+                "instance_alignof" => "InstanceAlignOf",
+                "offsetof" => "OffsetOf",
+                "out" => "Out",
+                "macro_verbatim" => "MacroVerbatim",
                 "return" => "Return",
                 "break" => "Break",
                 "next" => "Next",
@@ -272,6 +280,34 @@ impl Value {
         }
     }
 
+    // The intermediate parents in compiler/crystal/macros/types.cr.
+    // The compiler accepts a leading :: but no nested namespaces.
+    pub(super) fn is_a(&self, ty: &str) -> bool {
+        let ty = ty.strip_prefix("::").unwrap_or(ty);
+        let actual = self.class_name();
+        ty == actual
+            || ty == "ASTNode"
+            || match ty {
+                "BinaryOp" => matches!(actual, "And" | "Or"),
+                "ControlExpression" => matches!(actual, "Break" | "Return" | "Next"),
+                "Def" => actual == "External",
+                "UnaryExpression" => matches!(
+                    actual,
+                    "Not"
+                        | "Splat"
+                        | "DoubleSplat"
+                        | "Out"
+                        | "PointerOf"
+                        | "SizeOf"
+                        | "InstanceSizeOf"
+                        | "AlignOf"
+                        | "InstanceAlignOf"
+                        | "MacroVerbatim"
+                ),
+                _ => false,
+            }
+    }
+
     fn id(&self) -> Option<String> {
         match self {
             Str(s) | Id(s) | Symbol(s) => Some(s.clone()),
@@ -400,26 +436,6 @@ impl Value {
             ("truthy?", []) => Bool(self.truthy()),
             ("!", []) => Bool(!self.truthy()),
             ("nil?", []) => Bool(matches!(self, Nil | Nop)),
-            ("is_a?", [Id(ty)]) => Bool(ty.split('|').any(|name| {
-                let ty = name.trim().trim_start_matches("::");
-                ty == self.class_name()
-                    || ty == "ASTNode"
-                    || matches!(
-                        (ty, self.class_name()),
-                        ("BinaryOp", "And" | "Or")
-                            | ("ControlExpression", "Break" | "Return" | "Next")
-                            | (
-                                "UnaryExpression",
-                                "Not"
-                                    | "Splat"
-                                    | "DoubleSplat"
-                                    | "Out"
-                                    | "PointerOf"
-                                    | "SizeOf"
-                                    | "InstanceSizeOf"
-                            )
-                    )
-            })),
             ("==" | "!=", [other]) => {
                 let same = match (self, other) {
                     (Id(a), Str(b) | Symbol(b)) | (Str(a) | Symbol(a), Id(b)) => a == b,
@@ -1291,7 +1307,7 @@ impl Value {
             }
             ("And" | "Or", "left") => read(node.named_child(0)?),
             ("And" | "Or", "right") => read(node.named_child(2)?),
-            ("Not" | "Splat" | "DoubleSplat", "exp") => read(
+            (_, "exp") if self.is_a("UnaryExpression") => read(
                 children(node)?
                     .into_iter()
                     .find(|n| n.kind() != "operator")?,
@@ -1344,6 +1360,25 @@ mod tests {
     }
 
     #[test]
+    fn macro_ast_subclasses_share_their_intermediate_parent() {
+        for (source, parent) in [
+            ("return 1", "ControlExpression"),
+            ("true || false", "BinaryOp"),
+            ("instance_sizeof(Foo)", "UnaryExpression"),
+            ("instance_alignof(Foo)", "UnaryExpression"),
+            ("pointerof(@x)", "UnaryExpression"),
+        ] {
+            let value = parse(source);
+            assert!(value.is_a(parent), "{value:?}");
+            assert!(value.is_a("ASTNode"));
+            assert!(!value.is_a("NoReturn"));
+        }
+        assert!(Ast("External".into(), String::new()).is_a("Def"));
+        assert!(!parse("offsetof(Foo, @x)").is_a("UnaryExpression"));
+        assert_eq!(prop(&parse("alignof(Foo)"), "exp"), parse("Foo"));
+    }
+
+    #[test]
     fn ids_strings_and_symbols_keep_their_interpolation_semantics() {
         let s = parse(r#""a\n\"b""#);
         assert_eq!(s, Str("a\n\"b".into()));
@@ -1366,14 +1401,8 @@ mod tests {
             parse(":x").intrinsic("==", &[Id("x".into())]),
             Some(Bool(true))
         );
-        assert_eq!(
-            parse(":x").intrinsic("is_a?", &[Id("SymbolLiteral".into())]),
-            Some(Bool(true))
-        );
-        assert_eq!(
-            parse(":x").intrinsic("is_a?", &[Id("StringLiteral".into())]),
-            Some(Bool(false))
-        );
+        assert!(parse(":x").is_a("SymbolLiteral"));
+        assert!(!parse(":x").is_a("StringLiteral"));
         assert_eq!(prop(&parse("'é'"), "ord"), Int(233));
         assert_eq!(prop(&Int(233), "chr"), parse("'é'"));
         assert_eq!(
