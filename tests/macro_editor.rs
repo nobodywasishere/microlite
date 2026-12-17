@@ -346,3 +346,58 @@ fn macro_blocks_and_shorthand_keep_the_yielded_element_through_chains() {
     let maybe = body(&mut s, "{% m = @type.methods.first %} {{ m¦ }}", "hover");
     assert_eq!(maybe["contents"]["value"], "m : Def | NilLiteral");
 }
+
+#[test]
+fn macro_collections_preserve_syntax_kinds_and_common_methods() {
+    let mut s = server();
+    let sdk = DOCS.replace("    def upcase : StringLiteral; end", "    def upcase : StringLiteral; end\n    def size : NumberLiteral; end\n  end\n  class SymbolLiteral < ASTNode\n    def upcase : SymbolLiteral; end\n  end\n  class HashLiteral < ASTNode\n    def map(&) : ArrayLiteral; end");
+    send(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":API,"text":sdk}),
+    );
+    for (expr, kind) in [
+        (r#"{{ ["one", "two"].map { |v| v¦.id } }}"#, "StringLiteral"),
+        (
+            r#"{{ {1 => "one"}.map { |k, v| k¦.round } }}"#,
+            "NumberLiteral",
+        ),
+        (
+            r#"{{ {1 => "one"}.map { |k, v| v¦.upcase } }}"#,
+            "StringLiteral",
+        ),
+        (
+            r#"{% for v in ["str", :sym] %}{{ v¦ }}{% end %}"#,
+            "StringLiteral | SymbolLiteral",
+        ),
+        (
+            r#"{% v = ["str", :sym].map(&.upcase)[0] %}{{ v¦ }} "#,
+            "StringLiteral | SymbolLiteral",
+        ),
+        (
+            r#"{% for k, v in {hello: "hey"} %}{{ k¦ }}{% end %}"#,
+            "MacroId",
+        ),
+    ] {
+        let hover = body(&mut s, expr, "hover");
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .is_some_and(|v| v.ends_with(kind)),
+            "{expr}: {hover}"
+        );
+    }
+    let items = body(
+        &mut s,
+        r#"{{ ["str", :sym].map { |v| v.¦ } }}"#,
+        "completion",
+    );
+    assert!(labels(&items).contains(&"upcase"));
+    assert!(!labels(&items).contains(&"size"));
+    let where_ = body(
+        &mut s,
+        r#"{{ ["str", :sym].map { |v| v.upc¦ase } }}"#,
+        "definition",
+    );
+    assert_eq!(where_.as_array().unwrap().len(), 2);
+}

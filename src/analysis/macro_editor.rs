@@ -38,6 +38,17 @@ impl<'a> Analysis<'a> {
         for other in arms {
             let next = api.methods(other);
             methods.retain(|(_, d)| next.iter().any(|(_, n)| n.name == d.name));
+            // Different SDK types can implement the same operation with
+            // different return types. Keep both signatures for inference.
+            for candidate in next {
+                if methods.iter().any(|(_, d)| d.name == candidate.1.name)
+                    && !methods.iter().any(|(_, d)| {
+                        d.owner == candidate.1.owner && d.selection == candidate.1.selection
+                    })
+                {
+                    methods.push(candidate);
+                }
+            }
         }
         methods
     }
@@ -73,6 +84,15 @@ impl<'a> Analysis<'a> {
             .as_deref()
             .map_or_else(Vec::new, |ty| self.api_members(ty));
         methods.retain(|(_, d)| d.name == self.doc.source(id).trim_start_matches('.').trim_start());
+        // Shared SDK declarations such as def_string_methods have one location.
+        let mut seen = Vec::new();
+        methods.retain(|(_, d)| {
+            if seen.contains(&d.selection) {
+                return false;
+            }
+            seen.push(d.selection);
+            true
+        });
         // Unqualified calls can also be user macros.
         if owner.as_deref() == Some("Crystal::Macros") && methods.is_empty() {
             methods = self.targets(id, id.start_byte());
@@ -138,6 +158,18 @@ impl<'a> Analysis<'a> {
         if depth >= 16 {
             return None;
         }
+        // A mapped receiver or a repeated variable in a literal can be
+        // queried many times within one request. Cache only this document.
+        let key = (node.id(), depth);
+        if let Some(found) = self.macro_types.borrow().get(&key) {
+            return found.clone();
+        }
+        let ty = self.infer_macro_type(node, depth);
+        self.macro_types.borrow_mut().insert(key, ty.clone());
+        ty
+    }
+
+    fn infer_macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
         let next = |expr| self.macro_type(expr, depth + 1);
         let name = self.doc.source(node);
         Some(
@@ -187,15 +219,19 @@ impl<'a> Analysis<'a> {
                         .source(node.child_by_field_name("method").unwrap_or(node));
                     let owner = self.macro_owner(node, depth)?;
                     let method = method.trim_start_matches('.').trim_start();
-                    let methods = self.api_members(&owner);
-                    let mut candidates = methods.iter().filter(|(_, d)| d.name == method);
-                    let (_, first) = candidates.next()?;
-                    let Summary::Named(ty) = first.ty.as_ref()? else {
-                        return None;
-                    };
-                    if !candidates.all(|(_, d)| d.ty == first.ty) {
-                        return None;
+                    let methods = self
+                        .api_members(&owner)
+                        .into_iter()
+                        .filter(|(_, d)| d.name == method)
+                        .collect();
+                    let mut results = unions::Results::default();
+                    for (_, d) in self.narrow_overloads(node, methods, depth + 1) {
+                        let Summary::Named(ty) = d.ty.as_ref()? else {
+                            return None;
+                        };
+                        results.add(ty, false)?;
                     }
+                    let ty = results.name()?;
                     // The SDK erases the element type from these declarations.
                     // Carry it through filters and substitute a map's block result.
                     if let Some(container) = collection(&owner) {
@@ -214,7 +250,7 @@ impl<'a> Analysis<'a> {
                             _ => {}
                         }
                     }
-                    return Some(ty.clone());
+                    return Some(ty);
                 }
                 "index_call" => {
                     let receiver = next(node.child_by_field_name("receiver")?)?;
@@ -253,10 +289,18 @@ impl<'a> Analysis<'a> {
                 "integer" | "float" => "NumberLiteral",
                 "true" | "false" => "BoolLiteral",
                 "nil" => "NilLiteral",
-                "array" => "ArrayLiteral",
-                "hash" => "HashLiteral",
-                "tuple" => "TupleLiteral",
-                "named_tuple" => "NamedTupleLiteral",
+                "array" | "tuple" | "hash" | "named_tuple" => {
+                    let kind = match node.kind() {
+                        "array" => "ArrayLiteral",
+                        "tuple" => "TupleLiteral",
+                        "hash" => "HashLiteral",
+                        _ => "NamedTupleLiteral",
+                    };
+                    return Some(
+                        self.literal_collection(node, kind, depth)
+                            .unwrap_or_else(|| kind.into()),
+                    );
+                }
                 "regex" => "RegexLiteral",
                 "range" => "RangeLiteral",
                 "expressions" if node.named_child_count() == 1 => {
@@ -266,6 +310,38 @@ impl<'a> Analysis<'a> {
             }
             .to_owned(),
         )
+    }
+
+    // Keep literal collection inspection small, even for generated tables.
+    fn literal_collection(&self, node: Node<'a>, kind: &str, depth: u8) -> Option<String> {
+        if node.named_child_count() > 32 || node.child_by_field_name("of").is_some() {
+            return None;
+        }
+        let mut keys = unions::Results::default();
+        let mut values = unions::Results::default();
+        for entry in node
+            .named_children(&mut node.walk())
+            .filter(|n| !n.is_extra())
+        {
+            let value = match entry.kind() {
+                "hash_entry" => {
+                    keys.add(&self.macro_type(entry.named_child(0)?, depth + 1)?, false)?;
+                    entry.named_child(1)?
+                }
+                "named_expr" => {
+                    keys.add("MacroId", false)?;
+                    entry.named_child(1)?
+                }
+                "splat" | "double_splat" => return None,
+                _ => entry,
+            };
+            values.add(&self.macro_type(value, depth + 1)?, false)?;
+        }
+        let values = values.name()?;
+        Some(match keys.name() {
+            Some(keys) => format!("{kind}({keys}, {values})"),
+            None => format!("{kind}({values})"),
+        })
     }
 
     // A macro parameter is an arbitrary syntax node until a guard proves

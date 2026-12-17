@@ -33,6 +33,7 @@ pub struct Analysis<'a> {
     target: &'a crate::project::Target,
     expansion: Option<macros::Expansion<'a>>,
     pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
+    macro_types: std::cell::RefCell<BTreeMap<(usize, u8), Option<String>>>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,

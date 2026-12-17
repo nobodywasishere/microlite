@@ -362,7 +362,7 @@ impl<'a> Call<'a> {
                     arg.node
                 };
                 if syntax {
-                    analysis.macro_type(node, 0)
+                    analysis.macro_type(node, depth + 1)
                 } else {
                     analysis.argument_type(node, depth + 1)
                 }
