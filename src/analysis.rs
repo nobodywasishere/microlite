@@ -24,7 +24,7 @@ pub(crate) mod super_calls;
 pub(crate) mod templates;
 use crate::{
     document::Document,
-    index::{Declaration, Summary, declared_type, literal_type, qualify},
+    index::{Declaration, PathMap, Summary, declared_type, literal_type, qualify},
     server::Server,
     syntax::{ancestors, in_text},
     types::{
@@ -179,8 +179,9 @@ impl<'a> Analysis<'a> {
     }
 
     fn alias_target(&self, path: &str) -> Option<(&str, &str)> {
+        let mut lookup = PathMap::lookup(path);
         self.contributing(path).find_map(|(_, index)| {
-            index.constants.get(path)?.iter().find_map(|&id| {
+            lookup(&index.constants)?.iter().find_map(|&id| {
                 let d = &index.declarations[id];
                 if d.signature.starts_with("alias ")
                     && let Some(Summary::Named(target)) = &d.ty
@@ -205,6 +206,12 @@ impl<'a> Analysis<'a> {
         value
     }
 
+    fn has_constant(&self, path: &str) -> bool {
+        let mut lookup = PathMap::lookup(path);
+        self.contributing(path)
+            .any(|(_, index)| lookup(&index.constants).is_some())
+    }
+
     fn uncached_path(&self, owner: &str, name: &str, namespace: bool) -> String {
         let mut path = name.to_owned();
         let mut scope = owner;
@@ -219,14 +226,7 @@ impl<'a> Analysis<'a> {
             while !scope.is_empty() {
                 let head = qualify(scope, first);
                 let full = qualify(scope, base);
-                if self
-                    .contributing(&head)
-                    .any(|(_, idx)| idx.constants.contains_key(&head))
-                    || (full != head
-                        && self
-                            .contributing(&full)
-                            .any(|(_, idx)| idx.constants.contains_key(&full)))
-                {
+                if self.has_constant(&head) || (full != head && self.has_constant(&full)) {
                     break;
                 }
                 scope = scope.rsplit_once("::").map_or("", |s| s.0);
@@ -500,10 +500,10 @@ impl<'a> Analysis<'a> {
         class: bool,
         implicit: bool,
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
-        self.contributing(&name).flat_map(move |(uri, index)| {
-            index
-                .methods
-                .get(&name)
+        let files = self.contributing(&name);
+        let mut lookup = PathMap::lookup(name);
+        files.flat_map(move |(uri, index)| {
+            lookup(&index.methods)
                 .into_iter()
                 .flatten()
                 .map(move |i| (*uri, &index.declarations[*i]))

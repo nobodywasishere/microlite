@@ -30,6 +30,24 @@ impl PathMap {
         self.rows.get(&paths.lookup(name)?).map(Vec::as_slice)
     }
 
+    // Resolve a spelling once for maps sharing a scope's interner.
+    // Standalone indexes can assign the same numeric ID to a different name.
+    pub(crate) fn lookup<'a>(name: impl AsRef<str>) -> impl FnMut(&'a Self) -> Option<&'a [usize]> {
+        let mut cached = None;
+        move |map| {
+            if map.rows.len() <= 1 {
+                return map.get(name.as_ref());
+            }
+            let paths = map.paths.as_ref()?;
+            let (origin, id) = *cached.get_or_insert_with(|| (paths, paths.lookup(name.as_ref())));
+            if paths.shared_with(origin) {
+                map.rows.get(&id?).map(Vec::as_slice)
+            } else {
+                map.get(name.as_ref())
+            }
+        }
+    }
+
     pub fn contains_key(&self, name: &str) -> bool {
         self.get(name).is_some()
     }
@@ -79,6 +97,29 @@ impl std::ops::Index<&str> for PathMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_file_lookup_respects_interner_identity_for_hits_and_misses() {
+        let shared = Interner::default();
+        let foreign = Interner::default();
+        let mut files: [PathMap; 5] = Default::default();
+        files[1].push(&shared, "A", 1);
+        files[2].push(&shared, "A", 2);
+        files[2].push(&shared, "B", 3);
+        files[3].push(&foreign, "C", 4);
+        files[3].push(&foreign, "A", 5);
+        files[4].push(&shared, "A", 6);
+        files[4].push(&shared, "A", 7);
+        files[4].push(&shared, "B", 8);
+        for path in ["A", "B", "C", "Missing", ""] {
+            let mut lookup = PathMap::lookup(path);
+            for file in &files {
+                assert_eq!(lookup(file), file.get(path));
+            }
+        }
+        assert_eq!(shared.lookup("C"), None);
+        assert_eq!(foreign.lookup("B"), None);
+    }
 
     #[test]
     fn lexical_keys_and_source_order_survive_reopenings_and_different_intern_order() {
