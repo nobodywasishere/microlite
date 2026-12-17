@@ -8,6 +8,7 @@ mod protocol;
 mod queries;
 mod references;
 mod requires;
+mod revisions;
 mod symbols;
 mod sync;
 use crate::occurrences::{Source, Spellings};
@@ -140,24 +141,6 @@ impl Server {
             params["version"] = after.or(before)?.into();
         }
         Some(json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":params}))
-    }
-
-    // Captures depend on callers, macros and generated files, including
-    // sources outside the require graph. Cache only while the program is stable.
-    fn clear_queries(&mut self) {
-        self.types = None;
-        self.references.clear();
-        for f in self.open.values_mut() {
-            f.hosts.take();
-            f.report.take();
-        }
-    }
-
-    fn clear_program(&mut self) {
-        self.previous_sdk = None;
-        self.clear_queries();
-        self.live = Default::default();
-        self.graphs.get_mut().unwrap().clear();
     }
 
     fn snapshot(&self) -> Snapshot<'_> {
