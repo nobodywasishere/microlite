@@ -5,6 +5,7 @@ use crate::types::generics::{application, parameters};
 pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
+use microlite_types::traced_type;
 use tree_sitter::Node;
 
 pub(super) fn any_part(syntax: &Syntax<'_>, test: &dyn Fn(&Kind<'_>) -> bool) -> bool {

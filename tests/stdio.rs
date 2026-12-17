@@ -149,6 +149,7 @@ impl Client {
         }
         let mut c = Self::start();
         let result = c.call("initialize", params);
+        assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
         let capabilities = &result["capabilities"];
         assert_eq!(capabilities["textDocumentSync"], 1);
         assert!(capabilities.get("semanticTokensProvider").is_none());

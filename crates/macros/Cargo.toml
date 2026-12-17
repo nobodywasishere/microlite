@@ -1,0 +1,19 @@
+[package]
+name = "microlite-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+microlite-syntax.workspace = true
+microlite-types.workspace = true
+microlite-target.workspace = true
+microlite-macro-values.workspace = true
+microlite-index.workspace = true
+percent-encoding.workspace = true
+semver.workspace = true
+tree-sitter.workspace = true
+
+[dev-dependencies]
+microlite-types = { workspace = true, features = ["test-probes"] }

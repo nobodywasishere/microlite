@@ -35,6 +35,7 @@ use crate::{
         unions::{self, UNKNOWN},
     },
 };
+use microlite_types::traced_type;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 

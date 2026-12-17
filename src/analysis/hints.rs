@@ -4,6 +4,7 @@
 use super::{Analysis, Node, Receiver, ancestors, in_text};
 use crate::parameters::{HintLabel, InlayHint};
 use crate::types::display;
+use microlite_types::traced_type;
 
 pub(super) fn parameter(kind: &str) -> bool {
     matches!(

@@ -1,0 +1,16 @@
+[package]
+name = "microlite-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+trace-types = []
+test-probes = []

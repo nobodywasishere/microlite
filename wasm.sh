@@ -7,6 +7,6 @@ export AR_wasm32_wasip1="${AR_wasm32_wasip1:-llvm-ar}"
 export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SYSROOT -DNDEBUG"
 # Only the WASM host needs a cdylib. A native cdylib collides with the
 # integration-test rlib when Cargo builds both panic strategies with LTO.
-cargo rustc --locked --release --target wasm32-wasip1 --lib --crate-type cdylib
+cargo rustc -p microlite --locked --release --target wasm32-wasip1 --lib --crate-type cdylib
 mkdir -p extension
 cp target/wasm32-wasip1/release/microlite.wasm extension/

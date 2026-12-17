@@ -1,40 +1,23 @@
 //! Microlite's host-independent Crystal analysis.
+pub use microlite_index as index;
+use microlite_index::requires;
+use microlite_macro_values as macro_values;
+use microlite_macros as macros;
+use microlite_syntax as syntax;
+pub use microlite_syntax::{document, parser};
+use microlite_target as target;
+use microlite_types as types;
 #[cfg(feature = "trace-types")]
-mod type_trace;
+use microlite_types::type_trace;
+use microlite_world::{self as world, occurrences, project};
 #[cfg(feature = "trace-types")]
 pub use type_trace::{live_type_counts, take_type_trace};
 
-// Keep each probe at the producer. Normal builds evaluate only the original expression.
-macro_rules! traced_type {
-    ($name:expr) => {{
-        #[cfg(feature = "trace-types")]
-        {
-            $crate::type_trace::record($name)
-        }
-        #[cfg(not(feature = "trace-types"))]
-        {
-            $name
-        }
-    }};
-}
-
-pub mod index;
-
 mod analysis;
 mod diagnostics;
-mod macro_values;
-mod macros;
-mod occurrences;
 mod parameters;
-mod project;
-mod requires;
 mod server;
-mod syntax;
-mod target;
-mod types;
-mod world;
 pub use server::{DocumentExt, IndexExt, Server, SpanExt};
-pub use syntax::{document, parser};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

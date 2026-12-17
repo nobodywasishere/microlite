@@ -133,6 +133,7 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
     assert_eq!(c.request("tools/list", json!({}))["error"]["code"], -32002);
     let result = c.initialize("future");
     assert_eq!(result["serverInfo"]["name"], "microlite");
+    assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(result["protocolVersion"], "2025-11-25");
     assert_eq!(result["capabilities"], json!({"tools":{}}));
     let response = c.request("tools/list", json!({}));

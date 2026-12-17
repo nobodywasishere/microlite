@@ -22,9 +22,11 @@ async function workspace(t) {
     return response.result;
   }
 
-  await query("initialize", { capabilities: {}, workspaceFolders: [
+  const init = await query("initialize", { capabilities: {}, workspaceFolders: [
     { uri: "file:///workspace", name: "workspace" }
   ] });
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(init.serverInfo.version, manifest.version);
   notify("initialized", {});
   return { query, notify };
 }

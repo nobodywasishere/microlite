@@ -324,7 +324,8 @@ class Not
   def runtime_only; end
 end"#;
         let doc = Document::new(&mut crate::parser(), source.into(), 0);
-        let api = MacroApi::collect(&doc, URI, &Default::default());
+        let paths = Default::default();
+        let api = MacroApi::collect(&doc, URI, &paths);
         assert_eq!(api.methods("")[0].1.name, "compare_versions");
         assert!(api.methods("Missing").is_empty());
         assert!(api.is_a("Not", "Not"));
@@ -347,7 +348,7 @@ end"#;
         assert_eq!(items[3].1.documentation.as_deref(), Some("Keep my text."));
         assert_eq!(
             items[3].1.ty,
-            Some(Summary::Named(items[3].1.paths.typed("StringLiteral")))
+            Some(Summary::Named(paths.typed("StringLiteral")))
         );
         assert_eq!(selected(&doc, items[4].1), "__crystal_pseudo_is_a?");
         assert_eq!(
@@ -377,20 +378,21 @@ module Crystal::Macros
   end
 end"#;
         let doc = Document::new(&mut crate::parser(), source.replace('\n', "\r\n"), 0);
-        let api = MacroApi::collect(&doc, URI, &Default::default());
+        let paths = Default::default();
+        let api = MacroApi::collect(&doc, URI, &paths);
         for node in ["MacroId", "StringLiteral"] {
             let items = api.methods(node);
             let find = |name| items.iter().find(|(_, d)| d.name == name).unwrap().1;
             let d = find("normalize");
             assert_eq!(d.owner(), format!("Crystal::Macros::{node}"));
-            assert_eq!(d.ty, Some(Summary::Named(d.paths.typed(node))));
+            assert_eq!(d.ty, Some(Summary::Named(paths.typed(node))));
             assert_eq!(d.documentation.as_deref(), Some("Normalize this node."));
             assert_eq!(selected(&doc, d), "normalize");
             assert_eq!(d.parameters[0].name, "lower");
             assert_eq!(
                 find("parts").ty,
                 Some(Summary::Named(
-                    d.paths.typed(&format!("ArrayLiteral({node})"))
+                    paths.typed(&format!("ArrayLiteral({node})"))
                 ))
             );
             assert_eq!(selected(&doc, find("parts")), "parts");

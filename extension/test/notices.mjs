@@ -13,12 +13,17 @@ test("the extension ships Microlite's own license", () => {
 
 test("third-party notices list each locked WASM runtime crate and version", () => {
   const notices = read("extension/THIRD_PARTY_NOTICES.md");
+  const workspace = JSON.parse(execFileSync("cargo", [
+    "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"
+  ], { cwd: root, encoding: "utf8" }));
+  const local = new Set(workspace.packages.map(pkg => pkg.name));
   const tree = execFileSync("cargo", [
-    "tree", "--locked", "--offline", "--target", "wasm32-wasip1",
+    "tree", "-p", "microlite", "--locked", "--offline", "--target", "wasm32-wasip1",
     "--edges", "normal", "--prefix", "none", "--format", "{p}"
   ], { cwd: root, encoding: "utf8" });
-  for (const row of tree.trim().split("\n").slice(1)) {
+  for (const row of tree.trim().split("\n")) {
     const [name, version] = row.trim().split(" ");
+    if (local.has(name)) continue;
     const label = name + " " + version.slice(1);
     assert.ok(notices.includes(label), "Missing third-party notice for " + label);
   }

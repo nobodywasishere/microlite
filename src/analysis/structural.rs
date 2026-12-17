@@ -7,6 +7,7 @@ mod mixins;
 
 use super::{Analysis, Node, Receiver, unions};
 use crate::{index::Declaration, parameters::Call};
+use microlite_types::traced_type;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq)]

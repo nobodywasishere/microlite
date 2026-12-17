@@ -1,0 +1,13 @@
+[package]
+name = "microlite-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-language.workspace = true
+
+[build-dependencies]
+cc = "1"

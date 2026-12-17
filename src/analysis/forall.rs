@@ -7,6 +7,7 @@ use crate::{
     index::ParameterKind,
     parameters::{Call, Dispatch},
 };
+use microlite_types::traced_type;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 

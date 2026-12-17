@@ -179,15 +179,91 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "microlite"
 version = "0.32.0"
 dependencies = [
- "cc",
  "crabsat",
+ "microlite-index",
+ "microlite-macro-values",
+ "microlite-macros",
+ "microlite-syntax",
+ "microlite-target",
+ "microlite-types",
+ "microlite-world",
  "percent-encoding",
- "regex",
- "semver",
  "serde_json",
  "tree-sitter",
- "tree-sitter-language",
  "url",
+]
+
+[[package]]
+name = "microlite-index"
+version = "0.32.0"
+dependencies = [
+ "microlite-macro-values",
+ "microlite-syntax",
+ "microlite-types",
+ "percent-encoding",
+ "tree-sitter",
+]
+
+[[package]]
+name = "microlite-macro-values"
+version = "0.32.0"
+dependencies = [
+ "microlite-syntax",
+ "microlite-types",
+ "regex",
+ "serde_json",
+ "tree-sitter",
+]
+
+[[package]]
+name = "microlite-macros"
+version = "0.32.0"
+dependencies = [
+ "microlite-index",
+ "microlite-macro-values",
+ "microlite-syntax",
+ "microlite-target",
+ "microlite-types",
+ "percent-encoding",
+ "semver",
+ "tree-sitter",
+]
+
+[[package]]
+name = "microlite-syntax"
+version = "0.32.0"
+dependencies = [
+ "cc",
+ "tree-sitter",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "microlite-target"
+version = "0.32.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "microlite-types"
+version = "0.32.0"
+dependencies = [
+ "serde_json",
+ "tree-sitter",
+]
+
+[[package]]
+name = "microlite-world"
+version = "0.32.0"
+dependencies = [
+ "microlite-index",
+ "microlite-macros",
+ "microlite-syntax",
+ "microlite-target",
+ "microlite-types",
+ "serde_json",
+ "tree-sitter",
 ]
 
 [[package]]
