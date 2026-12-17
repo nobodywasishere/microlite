@@ -497,3 +497,46 @@ fn integer_diagnostics_and_inference_share_the_same_signed_and_radix_boundaries(
         }
     }
 }
+
+#[test]
+fn branch_diagnostics_distinguish_repeated_constants_from_repeatable_calls() {
+    for literal in [
+        "nil", "true", "1", "'a'", ":key", "Int32", "\"word\"", "{1, 2}", "/a/",
+    ] {
+        let text = format!("case x; when {literal}, false; 1; when {literal}; 2; end");
+        let items = report(&mut open(CR, &text), CR);
+        assert_eq!(items.len(), 1, "{text}: {items:?}");
+        assert_eq!(items[0]["code"], "duplicate-branch", "{text}");
+        let at = text.rfind(literal).unwrap() as u32;
+        assert_eq!(items[0]["range"], range(0, at, at + literal.len() as u32));
+    }
+    for text in [
+        "case x; when f(); when f(); end",
+        "case x; when \"#{next_item}\"; when \"#{next_item}\"; end",
+        "case x; when {foo, 1}; when {foo, 1}; end",
+        "case {x, y}; when {_, .even?}; end",
+        "case x; when {*ys}; end",
+        "case x; when 1; case y; when 1; end; end",
+        "select; when value = c.receive; when c.send(1); end",
+    ] {
+        assert!(report(&mut open(CR, text), CR).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn case_patterns_match_the_subject_and_select_requires_a_call() {
+    for text in [
+        "case {x, y}; when {1}; end",
+        "case {x, y}; when {1, 2}, {3}; end",
+        "case {*xs}; when {1}; end",
+        "case {x}; when {*ys}; end",
+        "case; when .foo?; end",
+    ] {
+        let items = report(&mut open(CR, text), CR);
+        assert_eq!(items.len(), 1, "{text}");
+        assert_eq!(items[0]["code"], "invalid-case", "{text}");
+    }
+    let items = report(&mut open(CR, "select\nwhen 1\n2\nend"), CR);
+    assert_eq!(items[0]["code"], "invalid-select");
+    assert_eq!(items[0]["range"], range(1, 5, 6));
+}

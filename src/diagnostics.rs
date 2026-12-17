@@ -1,4 +1,5 @@
 //! Local diagnostics from the current buffer. Never run macros or a compiler.
+mod branches;
 mod declarations;
 mod parameters;
 
@@ -120,6 +121,9 @@ fn problems(doc: &Document) -> Vec<Problem> {
                     if !node.has_error() =>
                 {
                     check_list(doc, node, &mut issues);
+                }
+                "case" | "select" if node.is_named() && !node.has_error() => {
+                    issues.extend(branches::check(doc, node));
                 }
                 "integer" if !node.has_error() => {
                     if let Err(message) = crate::index::integer_type(doc.source(node)) {
