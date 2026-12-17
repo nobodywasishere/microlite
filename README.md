@@ -2,6 +2,8 @@
 
 A small Crystal language server in Rust. The native executable and the VS Code extension use the same parser, declaration index and type queries. Both run without an installed Crystal compiler.
 
+See the [feature inventory](FEATURES.md) for a comparison with other Crystal language servers and proposed editor improvements.
+
 ## Upgrading to Microlite
 
 Rename `.uvite.json` to `.microlite.json`. The entries, versions and flags keep their existing format. Change editor and MCP launch commands to `microlite`. If you set a custom SDK environment variable, use `MICROLITE_STDLIB_PATH`. Earlier benchmark reports describe builds made under the previous name.
