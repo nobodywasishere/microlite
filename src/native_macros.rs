@@ -264,7 +264,7 @@ fn records(output: impl Read, marker: &str, root: &Path) -> Option<Vec<Value>> {
 }
 
 // Match the editor's checks.cjs. Crystal supplies platform defines itself.
-const TARGET_FLAGS: &str = "unix darwin linux win32 windows android solaris bsd freebsd netbsd openbsd dragonfly wasm wasi wasip1 x86_64 i386 aarch64 arm armhf wasm32 avr bits16 bits32 bits64 msvc gnu musl apple";
+const TARGET_FLAGS: &str = "unix darwin linux win32 windows android solaris bsd freebsd netbsd openbsd dragonfly wasm wasi wasip1 wasip2 x86_64 i386 aarch64 arm armhf wasm32 avr bits16 bits32 bits64 msvc gnu musl apple";
 
 fn entry(root: &Path, configured: Option<&str>, saved: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(name) = configured.filter(|s| !s.is_empty()) {

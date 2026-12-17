@@ -10,7 +10,7 @@ const { reflection, declarations } = require("./expansions.cjs");
 // Crystal::Program#flags_for_target already supplies them to the compiler.
 const targetFlags = new Set([
   "unix", "darwin", "linux", "win32", "windows", "android", "solaris",
-  "bsd", "freebsd", "netbsd", "openbsd", "dragonfly", "wasm", "wasi", "wasip1",
+  "bsd", "freebsd", "netbsd", "openbsd", "dragonfly", "wasm", "wasi", "wasip1", "wasip2",
   "x86_64", "i386", "aarch64", "arm", "armhf", "wasm32", "avr", "bits16", "bits32", "bits64",
   "msvc", "gnu", "musl", "apple"
 ]);

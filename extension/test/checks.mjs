@@ -110,7 +110,7 @@ test("compiler target flags stay out of builds, including when saving a required
   const view = await h.write(h.a, "views/home.ecr", "🌗<%= text.foo %>\r\n");
   const other = await h.write(h.a, "src/main.cr", "");
   await h.write(h.a, "sdk/prelude.cr", "");
-  const flags = ["unix", "darwin", "linux", "win32", "windows", "msvc", "bits64", "x86_64", "aarch64",
+  const flags = ["unix", "darwin", "linux", "win32", "windows", "msvc", "wasip2", "bits64", "x86_64", "aarch64",
     "preview", "name=with spaces & dots", "unix_socket", "darwin_preview"];
   h.settings[h.a] = { entrypoints: [{ name: "app", path: "apps\\my app.cr", flags }],
     activeEntrypoint: "app", stdlibPath: "sdk" };
