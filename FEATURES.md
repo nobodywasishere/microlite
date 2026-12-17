@@ -4,6 +4,10 @@
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
+## Next release
+
+- Hover keeps a nilable proc grouped. For example, `(Entry -> Int32)?` inside `Data` displays as `(Data::Entry -> Int32)?`. A nilable return still displays as `Data::Entry -> Int32?`.
+
 ## What the servers advertise
 
 The survey queried six local servers over stdio in empty workspaces with the same [initialize request](bench/lsp.mjs). The table covers the 30 non-proposed fields ending in `Provider` in the [LSP 3.17 model](https://github.com/microsoft/lsprotocol/blob/53a0c4910dd052fb6c9b1e35e7aaa170f270ce1b/generator/lsp.json). **Yes** means the server returned `true` or a provider object. A dash means absent or disabled. A provider can cover only part of a feature. The counts measure breadth and give a color picker the same weight as completion.

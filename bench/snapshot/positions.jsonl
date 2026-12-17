@@ -59,6 +59,7 @@
 {"project":"kemal","file":"src/kemal/route_handler.cr","line":34,"character":34,"anchor":"found?"}
 {"project":"kemal","file":"src/kemal.cr","line":32,"character":4,"anchor":"config.setup","replace":"Kemal.run(trap_signal: \"yes\")","codes":["argument-type"]}
 {"project":"kemal","file":"src/kemal.cr","line":32,"character":4,"anchor":"config.setup","replace":"config.setup; timeout : Int32 = \"30\"","codes":["type-mismatch"]}
+{"project":"ameba","file":"src/ameba/reportable.cr","line":24,"character":69,"anchor":"block"}
 {"project":"ameba","file":"src/ameba/source.cr","line":14,"character":34,"anchor":"expand"}
 {"project":"ameba","file":"src/ameba/source.cr","line":27,"character":45,"anchor":"String"}
 {"project":"ameba","file":"src/ameba/source.cr","line":34,"character":25,"anchor":"Issue"}
