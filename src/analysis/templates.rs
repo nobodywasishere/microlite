@@ -2,7 +2,7 @@
 //! when the template is queried, so edits to a dependency are visible too.
 mod trace;
 mod yields;
-use super::{Analysis, Receiver, ancestors, in_text, named_key};
+use super::{Analysis, Completion, Receiver, ancestors, in_text, named_key};
 use crate::types::unions::UNKNOWN;
 pub(super) use crate::world::templates::Host;
 use crate::{
@@ -165,45 +165,57 @@ impl<'a> Analysis<'a> {
         sites
     }
 
-    // The same template may be rendered with a parameter in one class
-    // and an implicit getter in another. Keep distinct definitions, but
-    // suggest only members available at every known render site.
-    pub fn per_renderer(&mut self, definitions: bool, query: impl Fn(&Self) -> Value) -> Value {
+    fn each_renderer(&mut self, mut visit: impl FnMut(&Self) -> bool) {
+        for host in std::mem::take(&mut self.hosts) {
+            self.hosts.push(host);
+            // A literal may contain a captured variable from this renderer.
+            self.inference = Default::default();
+            let more = visit(self);
+            self.hosts.clear();
+            if !more {
+                break;
+            }
+        }
+    }
+
+    // Suggest only members available at every known render site.
+    pub(crate) fn completion(&mut self, byte: usize) -> Vec<Completion> {
+        if self.hosts.len() < 2 {
+            return self.completion_at(byte);
+        }
+        let mut result = Vec::new();
+        self.each_renderer(|analysis| {
+            let items = analysis.completion_at(byte);
+            if result.is_empty() {
+                result = items;
+            } else {
+                let labels: std::collections::BTreeSet<_> =
+                    items.iter().map(|item| &item.label).collect();
+                result.retain(|item| labels.contains(&item.label));
+            }
+            !result.is_empty()
+        });
+        result
+    }
+
+    // A template may capture a parameter in one class and invoke an
+    // implicit getter in another. Retain each distinct definition.
+    pub(crate) fn locations(&mut self, query: impl Fn(&Self) -> Value) -> Value {
         if self.hosts.len() < 2 {
             return query(self);
         }
         let mut result = Vec::new();
-        for (i, host) in std::mem::take(&mut self.hosts).into_iter().enumerate() {
-            self.hosts.push(host);
-            // A literal may contain a captured variable from this renderer.
-            self.inference = Default::default();
-            let Value::Array(items) = query(self) else {
-                return Value::Null;
+        self.each_renderer(|analysis| {
+            let Value::Array(items) = query(analysis) else {
+                return false;
             };
-            self.hosts.clear();
-            if definitions {
-                for item in items {
-                    if !result.contains(&item) {
-                        result.push(item)
-                    }
-                }
-            } else if i == 0 {
-                result = items;
-            } else {
-                let labels: std::collections::BTreeSet<_> = items
-                    .iter()
-                    .filter_map(|item| item["label"].as_str())
-                    .collect();
-                result.retain(|item| {
-                    item["label"]
-                        .as_str()
-                        .is_some_and(|label| labels.contains(label))
-                });
-                if result.is_empty() {
-                    break;
+            for item in items {
+                if !result.contains(&item) {
+                    result.push(item);
                 }
             }
-        }
+            true
+        });
         Value::Array(result)
     }
 

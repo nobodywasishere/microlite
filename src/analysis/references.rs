@@ -257,7 +257,7 @@ impl<'a> Analysis<'a> {
                 let mut analysis = self.nested(self.uri, self.doc);
                 analysis.macro_api = self.macro_api;
                 analysis.hosts.clone_from(&self.hosts);
-                analysis.per_renderer(true, resolve)
+                analysis.locations(resolve)
             } else {
                 resolve(self)
             };

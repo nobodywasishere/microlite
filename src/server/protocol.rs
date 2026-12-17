@@ -1,6 +1,6 @@
 //! Translate UTF-16 positions and editor responses at the JSON boundary.
 use crate::{
-    analysis::Hover,
+    analysis::{Completion, CompletionKind, Hover},
     document::{Document, Position, Span},
     parameters::{HintLabel, InlayHint, SignatureHelp},
     syntax::{
@@ -148,4 +148,33 @@ pub(super) fn hover(hover: Option<Hover<'_>>) -> Value {
         json!({"kind":"plaintext", "value":hover.content})
     };
     json!({"contents":contents, "range":hover.range.json()})
+}
+
+pub(super) fn completion(items: Vec<Completion>) -> Value {
+    Value::Array(
+        items
+            .into_iter()
+            .map(|item| {
+                let kind = match item.kind {
+                    CompletionKind::Method => 2,
+                    CompletionKind::Constructor => 4,
+                    CompletionKind::Field => 5,
+                    CompletionKind::Variable => 6,
+                    CompletionKind::Class => 7,
+                    CompletionKind::Module => 9,
+                    CompletionKind::Literal => 12,
+                    CompletionKind::Enum => 13,
+                    CompletionKind::EnumMember => 20,
+                    CompletionKind::Constant => 21,
+                    CompletionKind::Struct => 22,
+                };
+                let mut result = json!({"label":item.label,"kind":kind,"detail":item.detail,
+            "textEdit":{"newText":item.edit.text,"range":item.edit.span.json()}});
+                if let Some(docs) = item.documentation {
+                    result["documentation"] = json!({"kind":"markdown","value":docs});
+                }
+                result
+            })
+            .collect(),
+    )
 }

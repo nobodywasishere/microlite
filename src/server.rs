@@ -627,15 +627,14 @@ impl Server {
                     }
                     "textDocument/hover" => protocol::hover(analysis.hover(start)),
                     "textDocument/implementation" => {
-                        analysis.per_renderer(true, |a| a.implementation(start))
+                        analysis.locations(|a| a.implementation(start))
                     }
                     "textDocument/typeDefinition" => {
-                        analysis.per_renderer(true, |a| a.type_definition(start))
+                        analysis.locations(|a| a.type_definition(start))
                     }
-                    "textDocument/definition" => analysis.per_renderer(true, |a| {
-                        a.definition(start, |path| self.imports(a.uri, path))
-                    }),
-                    _ => analysis.per_renderer(false, |a| a.completion(start)),
+                    "textDocument/definition" => analysis
+                        .locations(|a| a.definition(start, |path| self.imports(a.uri, path))),
+                    _ => protocol::completion(analysis.completion(start)),
                 };
                 if view.is_none() {
                     self.types = analysis.into_cached_types();

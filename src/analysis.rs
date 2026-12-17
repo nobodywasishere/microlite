@@ -38,6 +38,29 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
+pub(crate) struct Completion {
+    pub label: String,
+    pub kind: CompletionKind,
+    pub detail: String,
+    pub documentation: Option<String>,
+    pub edit: crate::document::TextEdit,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum CompletionKind {
+    Method,
+    Constructor,
+    Field,
+    Variable,
+    Class,
+    Module,
+    Literal,
+    Enum,
+    EnumMember,
+    Constant,
+    Struct,
+}
+
 pub(crate) struct Hover<'a> {
     pub range: crate::document::Span,
     pub content: String,
@@ -1437,7 +1460,8 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub fn completion(&self, byte: usize) -> Value {
+    fn completion_at(&self, byte: usize) -> Vec<Completion> {
+        use CompletionKind::*;
         let before = &self.doc.text[..byte];
         let root = self.doc.tree.root_node();
         // Editors disagree on whether @, ? and ! belong to a word. Supply
@@ -1457,25 +1481,25 @@ impl<'a> Analysis<'a> {
         if end > start && rest.starts_with(['?', '!']) && !rest.starts_with("!=") {
             end += 1;
         }
-        let range = self.doc.edit_range(start, end.max(byte));
+        let range = self.doc.byte_span(start, end.max(byte));
         let tail = self.doc.text[end..].trim_start_matches([' ', '\t']);
         let has_operator = tail.starts_with(['=', '<', '>']) || tail.starts_with("!=");
         let prefix = &before[start..];
-        let mut items: Vec<Value> = Vec::new();
+        let mut items: Vec<Completion> = Vec::new();
         let mut seen = BTreeMap::<String, usize>::new();
-        let mut add = |name: &str, kind: u8, detail: &str, docs: Option<&str>| {
+        let mut add = |name: &str, kind: CompletionKind, detail: &str, docs: Option<&str>| {
             if !name.starts_with(prefix) {
                 return;
             }
             if let Some(&i) = seen.get(name) {
                 // Prefer a documented overload when a project reopens a core type.
                 if let Some(text) = docs
-                    && items[i]["documentation"].is_null()
-                    && kind == 2
-                    && items[i]["kind"] == 2
+                    && items[i].documentation.is_none()
+                    && kind == Method
+                    && items[i].kind == Method
                 {
-                    items[i]["documentation"] = json!({"kind":"markdown","value":text});
-                    items[i]["detail"] = json!(detail);
+                    items[i].documentation = Some(text.to_owned());
+                    items[i].detail = detail.to_owned();
                 }
             } else {
                 seen.insert(name.to_owned(), items.len());
@@ -1485,18 +1509,22 @@ impl<'a> Analysis<'a> {
                     .strip_suffix('=')
                     .filter(|stem| has_operator && stem.ends_with(word))
                     .unwrap_or(name);
-                let mut item = json!({"label":name,"kind":kind,"detail":detail,
-                    "textEdit":{"newText":insert,"range":range}});
-                if let Some(docs) = docs {
-                    item["documentation"] = json!({"kind":"markdown","value":docs});
-                }
-                items.push(item);
+                items.push(Completion {
+                    label: name.to_owned(),
+                    kind,
+                    detail: detail.to_owned(),
+                    documentation: docs.map(str::to_owned),
+                    edit: crate::document::TextEdit {
+                        span: range,
+                        text: insert.to_owned(),
+                    },
+                });
             }
         };
         if let Some(left) = before[..start].strip_suffix('.') {
             let end = left.trim_end().len();
             if end == 0 || left.ends_with('.') {
-                return json!([]);
+                return vec![];
             }
             if left.ends_with('&')
                 && let Some(node) = root.named_descendant_for_byte_range(end - 1, end)
@@ -1505,10 +1533,10 @@ impl<'a> Analysis<'a> {
             {
                 if let Some(ty) = self.shorthand_type(node, end, 0) {
                     for (_, d) in self.api_members(&ty) {
-                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
                     }
                 }
-                return Value::Array(items);
+                return items;
             }
             // A dangling dot can consume the next line as the method name.
             // Locate the expression immediately to its left even in an ERROR node.
@@ -1518,7 +1546,7 @@ impl<'a> Analysis<'a> {
                 .root_node()
                 .named_descendant_for_byte_range(end - 1, end)
             else {
-                return json!([]);
+                return vec![];
             };
             // Do not absorb the surrounding call in a bare argument (puts user.).
             let Some(obj) = ancestors(leaf)
@@ -1545,13 +1573,13 @@ impl<'a> Analysis<'a> {
                 })
                 .last()
             else {
-                return json!([]);
+                return vec![];
             };
             if self.doc.macro_context(obj) {
                 for (_, d) in self.macro_members(obj) {
-                    add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                    add(&d.name, Method, &d.signature, d.documentation.as_deref());
                 }
-                return Value::Array(items);
+                return items;
             }
             if let Some(recv) = self.receiver(obj, 0) {
                 // A suggestion must be accessible on every known alternative.
@@ -1565,7 +1593,7 @@ impl<'a> Analysis<'a> {
                     .unwrap_or_else(|| vec![recv.clone()])
                     .into_iter();
                 let Some(first) = arms.next() else {
-                    return json!([]);
+                    return vec![];
                 };
                 let mut methods: Vec<_> = public(&first).collect();
                 for arm in arms {
@@ -1576,7 +1604,7 @@ impl<'a> Analysis<'a> {
                 hide_overridden_predicates(&mut methods);
                 for (_, d) in methods {
                     if d.name != "initialize" {
-                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
                     }
                 }
                 if !recv.class
@@ -1588,13 +1616,13 @@ impl<'a> Analysis<'a> {
                     // These two casts are language operations with method syntax.
                     add(
                         "as",
-                        2,
+                        Method,
                         "as(Type)",
                         Some("Casts the receiver to the given type. Raises if the cast fails."),
                     );
                     add(
                         "as?",
-                        2,
+                        Method,
                         "as?(Type)",
                         Some(
                             "Casts the receiver to the given type, returning nil if the cast fails.",
@@ -1608,7 +1636,12 @@ impl<'a> Analysis<'a> {
                         .into_iter()
                         .find(|(_, d)| self.accessible(obj, d))
                 {
-                    add("new", 4, &ctor.signature, ctor.documentation.as_deref());
+                    add(
+                        "new",
+                        Constructor,
+                        &ctor.signature,
+                        ctor.documentation.as_deref(),
+                    );
                 }
             }
         } else {
@@ -1617,7 +1650,7 @@ impl<'a> Analysis<'a> {
                     .named_descendant_for_byte_range(byte - 1, byte)
                     .is_some_and(in_text)
             {
-                return json!([]);
+                return vec![];
             }
             // Trailing whitespace belongs to the outer syntax node. Anchor
             // completion to the preceding statement list when still inside it.
@@ -1652,45 +1685,45 @@ impl<'a> Analysis<'a> {
                         && namespace.as_deref().unwrap_or("").is_empty()
                     {
                         for (_, d) in api.types() {
-                            add(&d.name, 7, &d.signature, d.documentation.as_deref());
+                            add(&d.name, Class, &d.signature, d.documentation.as_deref());
                         }
                     }
-                    return Value::Array(items);
+                    return items;
                 }
                 if namespace.is_none() {
                     for (name, ty) in macro_editor::VARIABLES {
-                        add(name, 6, ty, None);
+                        add(name, Variable, ty, None);
                     }
                     for id in self.bindings(node, byte) {
                         let ty = self.macro_local_type(id);
                         add(
                             self.doc.source(id),
-                            6,
+                            Variable,
                             ty.as_deref().unwrap_or("macro variable"),
                             None,
                         );
                     }
                     if let Some(api) = self.macro_api {
                         for (_, d) in api.methods("Crystal::Macros") {
-                            add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                            add(&d.name, Method, &d.signature, d.documentation.as_deref());
                         }
                     }
                 }
             }
             if namespace.is_none() && !prefix.is_empty() {
                 for (literal, ty) in [("true", "Bool"), ("false", "Bool"), ("nil", "Nil")] {
-                    add(literal, 12, ty, Some("Crystal literal"));
+                    add(literal, Literal, ty, Some("Crystal literal"));
                 }
             }
             let owner = context.map(|node| {
                 if namespace.is_none() && macro_node.is_none() {
                     for id in self.bindings(node, byte) {
-                        add(self.doc.source(id), 6, "local", None);
+                        add(self.doc.source(id), Variable, "local", None);
                     }
                     for (name, local) in self.macro_locals(node) {
                         add(
                             name,
-                            6,
+                            Variable,
                             local.ty.as_ref().map_or("macro local", |r| r.name.as_str()),
                             None,
                         );
@@ -1698,7 +1731,7 @@ impl<'a> Analysis<'a> {
                     if let Some(host) = self.hosts.first() {
                         for name in host.locals.keys() {
                             if self.hosts.iter().all(|site| site.locals.contains_key(name)) {
-                                add(name, 6, "template local", None);
+                                add(name, Variable, "template local", None);
                             }
                         }
                     }
@@ -1720,7 +1753,7 @@ impl<'a> Analysis<'a> {
                         .collect::<Vec<_>>();
                     items.sort_by_key(|(_, d)| d.macro_scope.is_none());
                     for (_, d) in items {
-                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
                     }
                 }
             }
@@ -1741,12 +1774,12 @@ impl<'a> Analysis<'a> {
                     };
                     if visible {
                         let kind = match d.kind {
-                            2 => 9,
-                            10 => 13,
-                            14 => 21,
-                            22 => 20,
-                            23 => 22,
-                            _ => 7,
+                            2 => Module,
+                            10 => Enum,
+                            14 => Constant,
+                            22 => EnumMember,
+                            23 => Struct,
+                            _ => Class,
                         };
                         add(leaf, kind, &d.signature, d.documentation.as_deref());
                     }
@@ -1754,19 +1787,19 @@ impl<'a> Analysis<'a> {
                     continue;
                 } else if let Some(scope) = &namespace {
                     if scope.is_empty() && d.owner().is_empty() && d.callable() {
-                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
                     }
                 } else if d.kind == 8
                     && owner
                         .as_ref()
                         .is_some_and(|r| !r.class && r.name == d.owner())
                 {
-                    add(&d.name, 5, &d.signature, d.documentation.as_deref());
+                    add(&d.name, Field, &d.signature, d.documentation.as_deref());
                 } else if d.callable() && d.owner().is_empty() && owner.is_some() {
-                    add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                    add(&d.name, Method, &d.signature, d.documentation.as_deref());
                 }
             }
         }
-        Value::Array(items)
+        items
     }
 }
