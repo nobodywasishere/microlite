@@ -332,10 +332,11 @@ impl Eval<'_> {
             .iter()
             .enumerate()
             .find(|(_, (uri, _))| *uri == self.ctx.uri)?;
-        let span = self.caller.range(id);
-        let i = index.declarations.iter().position(|d| {
-            d.kind == 6 && d.name == self.caller.source(id) && d.selection.json() == span
-        })?;
+        let span = self.caller.span(id);
+        let i = index
+            .declarations
+            .iter()
+            .position(|d| d.kind == 6 && d.name == self.caller.source(id) && d.selection == span)?;
         Some(Method(f, i))
     }
 

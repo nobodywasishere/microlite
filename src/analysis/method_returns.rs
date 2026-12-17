@@ -5,7 +5,7 @@ use tree_sitter::Node;
 
 impl<'a> Analysis<'a> {
     pub(super) fn local_return_hint(&self, method: &super::Declaration) -> Option<Receiver> {
-        let start = self.doc.offset(&method.selection.json()["start"])?;
+        let start = self.doc.byte_offset(method.selection.start)?;
         let def = self
             .doc
             .tree

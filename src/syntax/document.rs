@@ -1,20 +1,24 @@
 use super::{ancestors, ecr::Template, in_text, word};
-use serde_json::{Value, json};
 use std::sync::OnceLock;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 // Two spans per declaration add up across an entire SDK. Store just the
-// UTF-16 coordinates and allocate JSON objects only for requested results.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// UTF-16 coordinates rather than retaining the tree or a source excerpt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
-    start: Position,
-    end: Position,
+    pub(crate) start: Position,
+    pub(crate) end: Position,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Position {
-    line: usize,
-    character: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Position {
+    pub line: usize,
+    pub character: usize,
+}
+
+pub(crate) struct TextEdit {
+    pub span: Span,
+    pub text: String,
 }
 
 impl Span {
@@ -63,13 +67,6 @@ impl Span {
             }
             .shifted(new),
         )
-    }
-
-    pub fn json(&self) -> Value {
-        json!({
-            "start":{"line":self.start.line, "character":self.start.character},
-            "end":{"line":self.end.line, "character":self.end.character}
-        })
     }
 }
 
@@ -436,10 +433,6 @@ impl Document {
         &self.text[node.byte_range()]
     }
 
-    pub fn range(&self, node: Node) -> Value {
-        self.span(node).json()
-    }
-
     pub(crate) fn span(&self, node: Node) -> Span {
         if self.template.is_some() {
             // Template separators add newlines only in the parser input.
@@ -449,10 +442,6 @@ impl Document {
             start: position(&self.text, node.start_byte(), node.start_position()),
             end: position(&self.text, node.end_byte(), node.end_position()),
         }
-    }
-
-    pub fn edit_range(&self, start: usize, end: usize) -> Value {
-        self.byte_span(start, end).json()
     }
 
     pub(crate) fn byte_span(&self, start: usize, end: usize) -> Span {
@@ -479,9 +468,9 @@ impl Document {
         })
     }
 
-    pub fn offset(&self, position: &Value) -> Option<usize> {
-        let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
-        let mut units = usize::try_from(position.get("character")?.as_u64()?).ok()?;
+    pub(crate) fn byte_offset(&self, position: Position) -> Option<usize> {
+        let line = position.line;
+        let mut units = position.character;
         let start = *self.line_starts().get(line)?;
         let mut offset = start;
         for c in self.text[start..].chars() {
@@ -619,11 +608,17 @@ mod tests {
             assert!(!root.has_error(), "{}", root.to_sexp());
             let id = root.named_child(3).unwrap();
             assert_eq!(doc.source(id), "val");
-            assert_eq!(doc.range(id)["start"], json!({"line":2, "character":6}));
+            assert_eq!(
+                doc.span(id).start,
+                Position {
+                    line: 2,
+                    character: 6
+                }
+            );
             for at in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
-                let pos = doc.edit_range(at, at);
+                let pos = doc.byte_span(at, at).start;
                 let middle = text[..at].ends_with('\r') && text[at..].starts_with('\n');
-                assert_eq!(doc.offset(&pos["start"]), Some(at - usize::from(middle)));
+                assert_eq!(doc.byte_offset(pos), Some(at - usize::from(middle)));
             }
         }
     }
@@ -632,10 +627,19 @@ mod tests {
     fn positions_are_utf16() {
         let mut parser = crate::syntax::parser();
         let doc = Document::new(&mut parser, "a\r\n\"🤗\"; Foo".into(), 1);
-        let start = json!({"line":1,"character":6});
-        assert_eq!(doc.offset(&start), Some(doc.text.find("Foo").unwrap()));
-        assert_eq!(doc.offset(&json!({"line":1,"character":2})), None);
-        assert_eq!(doc.range(doc.tree.root_node())["end"]["character"], 9);
+        let start = Position {
+            line: 1,
+            character: 6,
+        };
+        assert_eq!(doc.byte_offset(start), Some(doc.text.find("Foo").unwrap()));
+        assert_eq!(
+            doc.byte_offset(Position {
+                line: 1,
+                character: 2
+            }),
+            None
+        );
+        assert_eq!(doc.span(doc.tree.root_node()).end.character, 9);
     }
 
     #[test]
@@ -684,13 +688,16 @@ mod tests {
             assert_eq!(doc.source(node), word);
             assert!(doc.in_code(at));
             assert_eq!(
-                doc.range(node),
-                json!({
-                    "start":{"line":line,"character":character},
-                    "end":{"line":line,"character":character+word.len()}
-                })
+                doc.span(node),
+                Span {
+                    start: Position { line, character },
+                    end: Position {
+                        line,
+                        character: character + word.len()
+                    }
+                }
             );
-            assert_eq!(doc.offset(&doc.range(node)["start"]), Some(at));
+            assert_eq!(doc.byte_offset(doc.span(node).start), Some(at));
         }
     }
 

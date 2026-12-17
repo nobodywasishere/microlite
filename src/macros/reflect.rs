@@ -1056,7 +1056,7 @@ impl Context<'_> {
                 return None;
             }
             return self.inputs?.inspect(uri, |doc| {
-                let at = doc.offset(&d.selection.json()["start"])?;
+                let at = doc.byte_offset(d.selection.start)?;
                 let id = doc
                     .tree
                     .root_node()

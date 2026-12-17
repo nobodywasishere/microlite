@@ -1,14 +1,12 @@
 //! A newline may have exposed a missing block terminator. Try a single
 //! synthetic end against the open tree, without changing the indexed file.
-use super::{ancestors, document::Document};
-use serde_json::{Value, json};
+use super::{
+    ancestors,
+    document::{Document, TextEdit},
+};
 use tree_sitter::{InputEdit, Node, Point, Tree};
 
-pub(crate) fn edit(doc: &Document, byte: usize, options: &Value) -> Value {
-    insertion(doc, byte, options).unwrap_or(Value::Null)
-}
-
-fn insertion(doc: &Document, byte: usize, options: &Value) -> Option<Value> {
+pub(crate) fn edit(doc: &Document, byte: usize, unit: &str) -> Option<TextEdit> {
     if doc.template.is_some() || !doc.tree.root_node().has_error() {
         return None;
     }
@@ -77,22 +75,15 @@ fn insertion(doc: &Document, byte: usize, options: &Value) -> Option<Value> {
     if !unclosed(doc, block, indent) {
         return None;
     }
-    let unit = if options["insertSpaces"].as_bool()? {
-        let width = options["tabSize"]
-            .as_u64()
-            .filter(|n| (1..=16).contains(n))?;
-        " ".repeat(width as usize)
-    } else {
-        "\t".to_owned()
-    };
     let newline = if text[..start].ends_with("\r\n") {
         "\r\n"
     } else {
         &text[start - 1..start]
     };
-    Some(
-        json!({"range": doc.edit_range(start, byte), "newText": format!("{indent}{unit}{newline}{indent}end")}),
-    )
+    Some(TextEdit {
+        span: doc.byte_span(start, byte),
+        text: format!("{indent}{unit}{newline}{indent}end"),
+    })
 }
 
 fn indentation(text: &str, at: usize) -> &str {

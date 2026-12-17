@@ -2,6 +2,7 @@ mod expansions;
 mod inputs;
 #[cfg(test)]
 mod project;
+mod protocol;
 mod references;
 mod requires;
 mod symbols;
@@ -195,11 +196,9 @@ impl Server {
                 let uri = params["textDocument"]["uri"].as_str().ok_or(invalid)?;
                 let file = self.open.get(uri).ok_or(invalid)?;
                 let byte = file.doc.offset(&params["position"]).ok_or(invalid)?;
-                return Ok(crate::syntax::auto_end::edit(
-                    &file.doc,
-                    byte,
-                    &params["options"],
-                ));
+                return Ok(
+                    protocol::auto_end(&file.doc, byte, &params["options"]).unwrap_or(Value::Null)
+                );
             }
             "workspace/symbol" => {
                 return Ok(self.workspace_symbols(params["query"].as_str().ok_or(invalid)?));
@@ -561,12 +560,11 @@ impl Server {
             }
             "textDocument/foldingRange" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                return Ok(crate::syntax::ranges::folding(&f.doc));
+                return Ok(protocol::folding(&f.doc));
             }
             "textDocument/selectionRange" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                return crate::syntax::ranges::selection(&f.doc, &params["positions"])
-                    .ok_or(invalid);
+                return protocol::selection(&f.doc, &params["positions"]).ok_or(invalid);
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

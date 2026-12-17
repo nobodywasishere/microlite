@@ -1109,15 +1109,7 @@ end"#;
             index
                 .declarations
                 .iter()
-                .map(|d| {
-                    (
-                        d.name.clone(),
-                        d.start,
-                        d.selection.json(),
-                        d.range.json(),
-                        d.ty.clone(),
-                    )
-                })
+                .map(|d| (d.name.clone(), d.start, d.selection, d.range, d.ty.clone()))
                 .collect::<Vec<_>>()
         };
         let mut live = collect(&old);
@@ -1170,7 +1162,6 @@ end"#;
                     .find(|d| d.owner() == "A" && d.name == "mine")
                     .unwrap()
                     .selection
-                    .json()
             };
             assert_eq!(generated(&live), generated(&collect(&index(&editing))));
             doc.change(&mut parser, source.clone(), 3);

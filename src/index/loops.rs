@@ -67,9 +67,8 @@ impl Index {
             let first = self.declarations.len();
             self.visit(&fragment, fragment.tree.root_node(), owner);
             let original = |span: &Span| {
-                let range = span.json();
-                let offset = |key: &str| origins.get(fragment.offset(&range[key])?).copied();
-                Some(doc.byte_span(offset("start")?, offset("end")?))
+                let offset = |pos| origins.get(fragment.byte_offset(pos)?).copied();
+                Some(doc.byte_span(offset(span.start)?, offset(span.end)?))
             };
             for d in &mut self.declarations[first..] {
                 d.generated = true;

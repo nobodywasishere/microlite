@@ -1,13 +1,18 @@
 //! Editor ranges come from the current parse tree, independent of indexing.
 use super::{ancestors, document::Document};
-use serde_json::{Value, json};
 use std::ops::Range;
 use tree_sitter::Node;
 
-struct Fold {
-    start: usize,
-    end: usize,
-    kind: Option<&'static str>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoldKind {
+    Comment,
+    Imports,
+}
+
+pub(crate) struct Fold {
+    pub start: usize,
+    pub end: usize,
+    pub kind: Option<FoldKind>,
 }
 
 fn foldable(node: Node) -> bool {
@@ -34,7 +39,7 @@ fn foldable(node: Node) -> bool {
         .is_some_and(|last| matches!(last.kind(), "end" | ")" | "]" | "}" | "}}" | "%}"))
 }
 
-pub(crate) fn folding(doc: &Document) -> Value {
+pub(crate) fn folding(doc: &Document) -> Vec<Fold> {
     // ECR adds synthetic newlines between tags. Count original lines only.
     let lines = doc.line_starts();
     let line = |byte| lines.partition_point(|&at| at <= byte) - 1;
@@ -48,9 +53,9 @@ pub(crate) fn folding(doc: &Document) -> Value {
                 let start = line(n.start_byte());
                 if doc.text[lines[start]..n.start_byte()].trim().is_empty() {
                     let kind = Some(if n.kind() == "comment" {
-                        "comment"
+                        FoldKind::Comment
                     } else {
-                        "imports"
+                        FoldKind::Imports
                     });
                     if let Some(prev) = folds.last_mut()
                         && prev.kind == kind
@@ -102,77 +107,60 @@ pub(crate) fn folding(doc: &Document) -> Value {
         if ends.last().is_some_and(|&e| e < end) {
             continue;
         }
-        let mut fold = json!({"startLine":start, "endLine":end});
-        if let Some(kind) = kind {
-            fold["kind"] = kind.into();
-        }
-        results.push(fold);
+        results.push(Fold { start, end, kind });
         ends.push(end);
         last = Some(start);
     }
-    Value::Array(results)
+    results
 }
 
-pub(crate) fn selection(doc: &Document, positions: &Value) -> Option<Value> {
-    let mut results = Vec::new();
-    for pos in positions.as_array()? {
-        let byte = doc.offset(pos)?;
-        let mut spans: Vec<Range<usize>> = Vec::new();
-        if doc.code_end(byte).is_some() {
-            let root = doc.tree.root_node();
-            // Prefer the identifier on either side of punctuation, including
-            // at EOF. Never expose a zero-width parser repair as a selection.
-            let leaf = [Some(byte), byte.checked_sub(1)]
-                .into_iter()
-                .flatten()
-                .filter_map(|start| root.named_descendant_for_byte_range(start, byte))
-                .filter(|n| !n.byte_range().is_empty())
-                .min_by_key(|n| n.byte_range().len());
-            // Limit the depth of the recursively encoded JSON response.
-            for n in leaf.into_iter().flat_map(ancestors).take(48) {
-                let mut span = n.byte_range();
-                if !n.is_named()
-                    || n.is_error()
-                    || doc.code_end(span.start).is_none()
-                    || doc.code_end(span.end).is_none()
-                {
-                    continue;
-                }
-                // Statements, branches and raw macro chunks can own the
-                // newline or indentation of the next statement.
-                if n.kind() != "literal_content" {
-                    span.end = span.start + doc.source(n).trim_end().len();
-                }
-                if span.end >= byte
-                    && !span.is_empty()
-                    && spans
-                        .last()
-                        .is_none_or(|child| child.end <= span.end && *child != span)
-                {
-                    spans.push(span);
-                }
+pub(crate) fn selection(doc: &Document, byte: usize) -> Vec<Range<usize>> {
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    if doc.code_end(byte).is_some() {
+        let root = doc.tree.root_node();
+        // Prefer the identifier on either side of punctuation, including
+        // at EOF. Never expose a zero-width parser repair as a selection.
+        let leaf = [Some(byte), byte.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|start| root.named_descendant_for_byte_range(start, byte))
+            .filter(|n| !n.byte_range().is_empty())
+            .min_by_key(|n| n.byte_range().len());
+        // Bound the depth of the selection hierarchy.
+        for n in leaf.into_iter().flat_map(ancestors).take(48) {
+            let mut span = n.byte_range();
+            if !n.is_named()
+                || n.is_error()
+                || doc.code_end(span.start).is_none()
+                || doc.code_end(span.end).is_none()
+            {
+                continue;
+            }
+            // Statements, branches and raw macro chunks can own the
+            // newline or indentation of the next statement.
+            if n.kind() != "literal_content" {
+                span.end = span.start + doc.source(n).trim_end().len();
+            }
+            if span.end >= byte
+                && !span.is_empty()
+                && spans
+                    .last()
+                    .is_none_or(|child| child.end <= span.end && *child != span)
+            {
+                spans.push(span);
             }
         }
-        if spans.is_empty() {
-            let lines = doc.line_starts();
-            let i = lines.partition_point(|&at| at <= byte) - 1;
-            let end = lines.get(i + 1).copied().unwrap_or(doc.text.len());
-            let line = doc.text[lines[i]..end].trim_end_matches(['\r', '\n']);
-            spans.push(lines[i]..lines[i] + line.len());
-        }
-        let file = 0..doc.text.len();
-        if spans.last() != Some(&file) {
-            spans.push(file);
-        }
-        let mut selection = Value::Null;
-        for span in spans.into_iter().rev() {
-            let mut child = json!({"range":doc.edit_range(span.start, span.end)});
-            if !selection.is_null() {
-                child["parent"] = selection;
-            }
-            selection = child;
-        }
-        results.push(selection);
     }
-    Some(Value::Array(results))
+    if spans.is_empty() {
+        let lines = doc.line_starts();
+        let i = lines.partition_point(|&at| at <= byte) - 1;
+        let end = lines.get(i + 1).copied().unwrap_or(doc.text.len());
+        let line = doc.text[lines[i]..end].trim_end_matches(['\r', '\n']);
+        spans.push(lines[i]..lines[i] + line.len());
+    }
+    let file = 0..doc.text.len();
+    if spans.last() != Some(&file) {
+        spans.push(file);
+    }
+    spans
 }

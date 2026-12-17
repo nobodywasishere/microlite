@@ -67,7 +67,7 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        let start = self.doc.offset(&d.selection.json()["start"])?;
+        let start = self.doc.byte_offset(d.selection.start)?;
         let name = self
             .doc
             .tree

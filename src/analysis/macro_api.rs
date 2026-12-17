@@ -67,11 +67,10 @@ impl MacroApi {
             if d.start > byte {
                 return false;
             }
-            let range = d.selection.json();
-            let Some(start) = doc.offset(&range["start"]) else {
+            let Some(start) = doc.byte_offset(d.selection.start) else {
                 return false;
             };
-            let Some(end) = doc.offset(&range["end"]) else {
+            let Some(end) = doc.byte_offset(d.selection.end) else {
                 return false;
             };
             (start..=end).contains(&byte)
@@ -256,8 +255,8 @@ mod tests {
     const URI: &str = "file:///sdk/compiler/crystal/macros.cr";
 
     fn selected<'a>(doc: &'a Document, method: &Declaration) -> &'a str {
-        let span = method.selection.json();
-        &doc.text[doc.offset(&span["start"]).unwrap()..doc.offset(&span["end"]).unwrap()]
+        let span = method.selection;
+        &doc.text[doc.byte_offset(span.start).unwrap()..doc.byte_offset(span.end).unwrap()]
     }
 
     #[test]
@@ -295,7 +294,7 @@ end"#;
             assert_eq!(d.documentation.as_deref(), Some("A macro string."));
             assert_eq!(d.signature, "class StringLiteral < ASTNode");
             assert_eq!(selected(&doc, d), "StringLiteral");
-            assert_eq!(d.selection.json()["start"]["line"], 3);
+            assert_eq!(d.selection.start.line, 3);
         }
         assert!(api.type_decl("Hidden").is_none());
         assert!(api.type_decl("Other::StringLiteral").is_none());
