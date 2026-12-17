@@ -9,9 +9,11 @@ mod symbols;
 use crate::occurrences::{Source, Spellings};
 use crate::world::{MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
+pub use protocol::{DocumentExt, SpanExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
+pub use symbols::IndexExt;
 use tree_sitter::Parser;
 
 struct CachedGraph {

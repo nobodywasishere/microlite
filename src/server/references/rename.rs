@@ -1,4 +1,5 @@
 //! Validate a rename against workspace sources and emit versioned edits.
+use super::super::SpanExt;
 use super::{Checked, Document, Server};
 use crate::{
     analysis::{

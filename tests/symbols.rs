@@ -1,6 +1,6 @@
 //! Exercise the editor-facing outline, including nesting, exact selections
 //! and signatures. Every selection must point back to the advertised name.
-use microlite::{Server, document::Document};
+use microlite::{DocumentExt, Server, document::Document};
 use serde_json::{Value, json};
 use std::ops::Range;
 

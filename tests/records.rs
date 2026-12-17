@@ -1,4 +1,4 @@
-use microlite::{Server, document::Document, index::Index, parser};
+use microlite::{IndexExt, Server, document::Document, index::Index, parser};
 use serde_json::{Value, json};
 
 const URI: &str = "file:///app/model.cr";

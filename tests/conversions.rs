@@ -1,4 +1,4 @@
-use microlite::{Server, document::Document, index::Index, parser};
+use microlite::{IndexExt, Server, document::Document, index::Index, parser};
 use serde_json::json;
 
 // Smaller version of the numeric template in Crystal's primitives.cr.

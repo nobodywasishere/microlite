@@ -1,5 +1,5 @@
 //! Exercise pull diagnostics and quick fixes over the same protocol as the editor.
-use microlite::{Server, document::Document};
+use microlite::{DocumentExt, Server, document::Document};
 use serde_json::{Value, json};
 
 const CR: &str = "file:///app/example.cr";

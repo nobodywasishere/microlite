@@ -1,4 +1,4 @@
-use microlite::{Server, document::Document, index::Index, parser};
+use microlite::{IndexExt, Server, SpanExt, document::Document, index::Index, parser};
 use serde_json::json;
 
 const SOURCE: &str = r#"class File

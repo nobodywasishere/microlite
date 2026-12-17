@@ -1,5 +1,5 @@
 //! Select require roots for the active program and serialize editor responses.
-use super::{Document, Project, Server};
+use super::{Document, DocumentExt, Project, Server};
 use crate::requires::{Completion, Files, Resolver};
 use serde_json::{Value, json};
 

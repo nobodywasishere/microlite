@@ -1,6 +1,6 @@
 //! Macro-generated declarations must work from a closed dependency. All
 //! returned locations must still be valid positions in the original file.
-use microlite::{Server, document::Document, index::Index, parser};
+use microlite::{IndexExt, Server, SpanExt, document::Document, index::Index, parser};
 use serde_json::{Value, json};
 
 const LIB: &str = "file:///app/client.cr";

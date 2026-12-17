@@ -33,7 +33,7 @@ mod syntax;
 mod target;
 mod types;
 mod world;
-pub use server::Server;
+pub use server::{DocumentExt, IndexExt, Server, SpanExt};
 pub use syntax::{document, parser};
 
 #[cfg(target_arch = "wasm32")]

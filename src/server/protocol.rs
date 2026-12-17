@@ -12,8 +12,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-impl Span {
-    pub fn json(&self) -> Value {
+/// Serialize an existing UTF-16 span as an LSP range.
+pub trait SpanExt {
+    fn json(&self) -> Value;
+}
+
+impl SpanExt for Span {
+    fn json(&self) -> Value {
         json!({
             "start":{"line":self.start.line, "character":self.start.character},
             "end":{"line":self.end.line, "character":self.end.character}
@@ -21,19 +26,26 @@ impl Span {
     }
 }
 
-impl Document {
-    pub fn offset(&self, position: &Value) -> Option<usize> {
+/// Convert between document offsets and LSP positions or ranges.
+pub trait DocumentExt {
+    fn offset(&self, position: &Value) -> Option<usize>;
+    fn range(&self, node: tree_sitter::Node) -> Value;
+    fn edit_range(&self, start: usize, end: usize) -> Value;
+}
+
+impl DocumentExt for Document {
+    fn offset(&self, position: &Value) -> Option<usize> {
         self.byte_offset(Position {
             line: usize::try_from(position.get("line")?.as_u64()?).ok()?,
             character: usize::try_from(position.get("character")?.as_u64()?).ok()?,
         })
     }
 
-    pub fn range(&self, node: tree_sitter::Node) -> Value {
+    fn range(&self, node: tree_sitter::Node) -> Value {
         self.span(node).json()
     }
 
-    pub fn edit_range(&self, start: usize, end: usize) -> Value {
+    fn edit_range(&self, start: usize, end: usize) -> Value {
         self.byte_span(start, end).json()
     }
 }

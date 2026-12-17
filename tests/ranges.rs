@@ -1,5 +1,5 @@
 //! Folding and structural selection over live .cr and .ecr buffers.
-use microlite::{Server, document::Document};
+use microlite::{DocumentExt, Server, document::Document};
 use serde_json::{Value, json};
 
 const CR: &str = "file:///example.cr";

@@ -1,4 +1,5 @@
 //! Search declarations without parsing closed files or expanding a program.
+use super::SpanExt;
 use crate::{
     Server,
     index::{Declaration, Index, outline},
@@ -6,8 +7,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-impl Index {
-    pub fn symbols(&self) -> Value {
+/// Serialize the lexical outline as LSP document symbols.
+pub trait IndexExt {
+    fn symbols(&self) -> Value;
+}
+
+impl IndexExt for Index {
+    fn symbols(&self) -> Value {
         fn symbols(declarations: &[Declaration]) -> Value {
             let mut result = Vec::new();
             for (item, children) in outline(declarations) {
