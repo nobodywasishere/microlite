@@ -5,7 +5,26 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { definitions } from "./phase-definitions.mjs";
 import { test } from "node:test";
-import { compareTimings } from "./phase-stats.mjs";
+import { compareTimings, measureEdits } from "./phase-stats.mjs";
+
+test("edit sessions alternate builds, record wall time and load, and keep every round", () => {
+  const builds = [{ name: "before" }, { name: "after" }];
+  const replay = (round, build) => ({ exact: 24, timings: { save: [round, build.name] } });
+  const { edits, sessions } = measureEdits(builds, 3, replay);
+  assert.equal(edits.length, 5);
+  assert.deepEqual(edits[4].after.save, [5, "after"]);
+  assert.deepEqual(sessions.map(s => s.build), [
+    "before", "after", "after", "before", "before", "after", "after", "before", "before", "after"
+  ]);
+  for (const [i, s] of sessions.entries()) {
+    assert.equal(s.round, Math.floor(i / 2) + 1);
+    assert.ok(Number.isFinite(s.wallMs) && s.wallMs >= 0);
+    assert.equal(s.load.length, 3);
+    assert.ok(s.load.every(Number.isFinite));
+  }
+  assert.equal(measureEdits(builds, 6, replay).edits.length, 6);
+  assert.throws(() => measureEdits(builds, 3, () => ({ exact: 23 })), /24 exact/);
+});
 
 function pair(typical, slow = typical) {
   return {
@@ -13,6 +32,13 @@ function pair(typical, slow = typical) {
     after: [...Array(18).fill(typical), slow, 5000]
   };
 }
+
+test("an isolated stall and a borderline round do not mask a sustained regression", () => {
+  const noisy = [pair(900, 900), pair(11.6, 116), pair(10, 100)];
+  assert.equal(compareTimings(noisy, 20).pass, false);
+  assert.equal(compareTimings([...noisy, pair(10, 100), pair(10, 100)], 20).pass, true);
+  assert.equal(compareTimings([...noisy, pair(10, 100), pair(12, 120)], 20).pass, false);
+});
 
 test("median of separate nearest-rank p50 and p95 values tolerates one slow round", () => {
   const result = compareTimings([pair(900), pair(11.5, 115), pair(10, 110)], 20);

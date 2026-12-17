@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { connect } from "./lsp.mjs";
 import { connectWasm } from "./wasm-client.mjs";
 import { definitions } from "./phase-definitions.mjs";
-import { compareTimings } from "./phase-stats.mjs";
+import { compareTimings, measureEdits } from "./phase-stats.mjs";
 
 const [, , stage, before, after, out, count = "3"] = process.argv;
 const rounds = Number(count);
@@ -63,14 +63,14 @@ assert.deepEqual(digests(), initial, "build changed during replay");
 
 // Run edit sessions one at a time so their writes and reference searches never compete.
 const cycles = 240;
-for (let round = 1; round <= rounds; round++) {
-  for (const build of round % 2 ? builds : builds.toReversed()) {
-    const label = round + "-" + build.name;
-    console.log("edit cycles", cycles, label);
-    execFileSync(process.execPath, ["bench/stress.mjs", root, build.native, String(cycles),
-      join(out, label + ".json")], { stdio: "inherit" });
-  }
-}
+const { edits, sessions } = measureEdits(builds, rounds, (round, build) => {
+  const label = round + "-" + build.name;
+  const path = join(out, label + ".json");
+  console.log("edit cycles", cycles, label);
+  execFileSync(process.execPath, ["bench/stress.mjs", root, build.native, String(cycles), path],
+    { stdio: "inherit" });
+  return JSON.parse(readFileSync(path));
+});
 assert.deepEqual(digests(), initial, "build changed during replay");
 
 const sequence = Array.from({ length: rounds }, (_, i) => i + 1);
@@ -94,20 +94,11 @@ for (const [sample, , wasm, native] of samples) {
     timings[label] = compareTimings(pairs, host === "native" ? native : wasm);
   }
 }
-const edits = sequence.map(round => {
-  const pair = {};
-  for (const { name } of builds) {
-    const report = JSON.parse(readFileSync(join(out, round + "-" + name + ".json")));
-    assert.equal(report.exact, 24, "edit probes require 24 exact definitions");
-    pair[name] = report.timings;
-  }
-  return pair;
-});
 for (const key of ["open", "references", "incomplete", "save", "reopen", "revert"]) {
   const pairs = edits.map(({ before, after }) => ({ before: before[key], after: after[key] }));
   timings[key] = compareTimings(pairs, key === "references" ? 2 * Math.ceil(cycles / 25) : cycles);
 }
-const summary = JSON.stringify({ rounds, accuracy, timings }, null, 2);
+const summary = JSON.stringify({ rounds, editRounds: edits.length, sessions, accuracy, timings }, null, 2);
 writeFileSync(join(out, "summary.json"), summary);
 console.log(summary);
 for (const [name, row] of Object.entries(timings))
