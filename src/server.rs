@@ -465,6 +465,21 @@ impl Server {
         Ok(Value::Null)
     }
 
+    // Generated files and parent templates can sit outside the entrypoint
+    // import graph. Use the latest index for each workspace source.
+    pub(crate) fn template_files(&self) -> impl Iterator<Item = (&str, &Index)> {
+        self.disk
+            .iter()
+            .filter(|(key, _)| !self.open.contains_key(*key))
+            .chain(self.open.iter().map(|(key, f)| (key, &f.index)))
+            .filter(|(uri, index)| {
+                !index.template_origins.is_empty()
+                    || ((!index.templates.is_empty() || index.guarded_templates)
+                        && self.is_template(uri))
+            })
+            .map(|(key, index)| (key.as_str(), index))
+    }
+
     pub(crate) fn is_template(&self, uri: &str) -> bool {
         match self.open.get(uri) {
             Some(f) => f.doc.template.is_some(),

@@ -34,6 +34,7 @@ struct Query<'a> {
     path: &'a str,
     root: &'a str,
     outputs: BTreeSet<&'a str>,
+    parents: crate::server::Scope<'a>,
     found: Vec<((bool, usize), Host)>,
 }
 
@@ -62,27 +63,25 @@ fn project_path(root: &str, filename: &str) -> Option<String> {
 impl<'a> Query<'a> {
     fn new(server: &'a Server, uri: &str, path: &'a str, root: &'a str) -> Self {
         let mut outputs = BTreeSet::new();
+        let mut parents = vec![];
         if !root.is_empty() {
             let base = percent_decode_str(root).decode_utf8_lossy();
             let requested = path.strip_prefix(base.as_ref());
-            for key in server
-                .sources
-                .keys()
-                .filter(|k| !server.open.contains_key(*k))
-                .chain(server.open.keys())
-            {
-                if key == uri || !key.starts_with(root) {
+            for (key, index) in server.template_files() {
+                if key == uri
+                    || !key.starts_with(root)
+                    || !Project::find(&server.projects, key).is_some_and(|p| p.root == root)
+                {
                     continue;
                 }
-                let Some(index) = server.index(key) else {
-                    continue;
-                };
-                if index
+                if index.template_origins.is_empty() {
+                    parents.push((key, index));
+                } else if index
                     .template_origins
                     .iter()
                     .any(|s| requested.is_some() && project_path(root, s).as_deref() == requested)
                 {
-                    outputs.insert(key.as_str());
+                    outputs.insert(key);
                 }
             }
         }
@@ -91,6 +90,7 @@ impl<'a> Query<'a> {
             path,
             root,
             outputs,
+            parents,
             found: Vec::new(),
         }
     }
@@ -138,7 +138,10 @@ impl<'a> Query<'a> {
         let root = doc.tree.root_node();
         let mut visited = BTreeSet::new();
         for site in sites {
-            if *remaining == 0 || (depth == 0 && !self.candidate(caller.uri, site)) {
+            if self.found.len() > 64 || *remaining == 0 {
+                return;
+            }
+            if depth == 0 && !self.candidate(caller.uri, site) {
                 continue;
             }
             let Some(token) = root.named_descendant_for_byte_range(site.at, site.at + 1) else {
@@ -268,17 +271,39 @@ impl Analysis<'_> {
         self.hosts = if let Some(file) = server.open.get(self.uri)
             && self.names.program.is_some()
         {
-            file.hosts.get_or_init(|| self.find_hosts(server)).clone()
+            file.hosts
+                .get_or_init(|| self.find_hosts(server, &mut vec![], &mut 32))
+                .clone()
         } else {
-            self.find_hosts(server)
+            self.find_hosts(server, &mut vec![], &mut 32)
         };
     }
 
-    fn find_hosts(&self, server: &Server) -> Vec<Host> {
+    // A nested view borrows only from parents that can themselves be
+    // reached from a real caller. Don't initialize a parent's cache here:
+    // that would wait for itself on a cycle and retain path-dependent results.
+    fn find_hosts(
+        &self,
+        server: &Server,
+        stack: &mut Vec<String>,
+        remaining: &mut usize,
+    ) -> Vec<Host> {
+        if stack.len() >= 8 || *remaining == 0 || stack.iter().any(|uri| uri == self.uri) {
+            return vec![];
+        }
+        *remaining -= 1;
+        stack.push(self.uri.into());
         let path = percent_decode_str(self.uri).decode_utf8_lossy();
         let root = Project::find(&server.projects, self.uri).map_or("", |p| p.root.as_str());
         let mut query = Query::new(server, self.uri, &path, root);
-        for &(source, index) in &self.files {
+        let parents = std::mem::take(&mut query.parents);
+        for (source, index) in self
+            .files
+            .iter()
+            .copied()
+            .filter(|(uri, _)| *uri != self.uri)
+            .chain(parents)
+        {
             if !index.guarded_templates
                 && !index.templates.iter().any(|s| query.candidate(source, s))
             {
@@ -294,8 +319,23 @@ impl Analysis<'_> {
                 };
                 let mut caller = Analysis::new(source, doc, self.files.clone(), self.target);
                 caller.names.program = self.names.program;
-                query.visit(&caller, sites, None, 0, &mut 64);
+                if doc.template.is_none() {
+                    query.visit(&caller, sites, None, 0, &mut 64);
+                } else if sites.iter().any(|s| query.candidate(source, s)) {
+                    for host in caller.find_hosts(server, stack, remaining) {
+                        let mut parent =
+                            Analysis::new(source, doc, self.files.clone(), self.target);
+                        parent.names.program = self.names.program;
+                        parent.hosts.push(host);
+                        query.visit(&parent, sites, None, 0, &mut 64);
+                    }
+                }
             });
+        }
+        stack.pop();
+        // Never present a truncated list as if it covered every renderer.
+        if query.found.len() > 64 {
+            return vec![];
         }
         let best = query.found.iter().map(|(priority, _)| *priority).max();
         query

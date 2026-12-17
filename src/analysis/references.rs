@@ -369,7 +369,14 @@ impl Server {
             {
                 let mut candidates = offsets.clone();
                 let context = self.reachable_in(uri, &mut graphs);
+                let nested = self.is_template(uri)
+                    && symbol.targets.iter().any(|t| {
+                        t["uri"]
+                            .as_str()
+                            .is_some_and(|target| self.is_template(target))
+                    });
                 if !sdk
+                    && !nested
                     && !context
                         .iter()
                         .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))

@@ -967,3 +967,60 @@ end"#
         );
     }
 }
+
+#[test]
+fn nested_views_capture_the_current_parent_block_and_drop_unreachable_cycles() {
+    const PARENT: &str = "file:///app/views/list.ecr";
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        r#"def page(items : Rows, label : String)
+  ECR.render("views/list.ecr")
+end
+class Rows
+  def each(& : User ->); end
+end"#,
+    );
+    let parent = "<% items.each do |row| %>\n<% user = row %>\n<%= ECR.render(\"views/show.ecr\") %>\n<% end %>";
+    disk(&mut s, PARENT, parent);
+    let child = "<%= user.name %>\n<%= label %>\n<%= ECR.render(\"views/list.ecr\") %>";
+    open(&mut s, VIEW, "ecr", child);
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5),
+        json!([{"uri":PARENT,"range":range(1,3,7)}])
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 1, 5)["contents"]["value"],
+        "label : String"
+    );
+    open(&mut s, PARENT, "ecr", parent);
+    let refs = query(
+        &mut s,
+        PARENT,
+        "references",
+        json!({"position":{"line":1,"character":4},"context":{"includeDeclaration":false}}),
+    );
+    assert!(
+        refs.as_array()
+            .unwrap()
+            .contains(&json!({"uri":VIEW,"range":range(0,4,8)})),
+        "{refs}"
+    );
+    change(
+        &mut s,
+        PARENT,
+        2,
+        &format!("\n💡{}", parent.replace("user = row", "user = Guest.new")),
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10), json!([]));
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : Guest"
+    );
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":PARENT}}}));
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    disk(&mut s, HOST, "");
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
+}
