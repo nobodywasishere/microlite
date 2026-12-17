@@ -710,3 +710,34 @@ end"#;
     let overflow = lib.replace("apply(tool)", &"apply(tool)\n".repeat(65));
     assert!(lookup(&overflow, source, "hover").is_null());
 }
+
+#[test]
+fn a_long_caller_preserves_only_unmodified_typed_inputs() {
+    let source = "abstract struct Shape\n  def draw(value); val¦ue; end\nend";
+    let lib = format!(
+        "struct Ring < Shape\n  def run(tool : Pen)\n{}    draw(tool)\n  ensure\n    clean\n  end\nend",
+        "    nil\n".repeat(320)
+    );
+    let hint = lookup(&lib, source, "hover");
+    assert_eq!(hint["contents"]["value"], "value : ~Pen", "{hint}");
+    for changed in [
+        "tool = other",
+        "tool, item = pair",
+        "tool ||= other",
+        "read(out tool)",
+        "if cond; tool = other; end",
+    ] {
+        let caller = lib.replacen("    nil", changed, 1);
+        let hint = lookup(&caller, source, "hover");
+        assert!(hint.is_null(), "{changed}: {hint}");
+    }
+    let caller = lib.replace("draw(tool)", "while running; draw(tool); tool = other; end");
+    assert!(lookup(&caller, source, "hover").is_null());
+
+    let caller = lib.replace("draw(tool)", "tool.paint(42)");
+    let helper = "struct Pen\n  def paint(value); val¦ue; end\nend";
+    assert_eq!(
+        lookup(&caller, helper, "hover")["contents"]["value"],
+        "value : ~Int32"
+    );
+}

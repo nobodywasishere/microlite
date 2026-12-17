@@ -49,25 +49,52 @@ impl Index {
         }
         // Rescue and ensure are siblings of the method's body.
         let mut plain_yield = decl.yields && !method.has_error();
+        // A typed argument that is never rebound needs no per-call flow
+        // scan, even in a very long method. Check the whole body first:
+        // a write later in a loop can reach an earlier call on the next lap.
+        let mut stable: Vec<_> = decl
+            .parameters
+            .iter()
+            .filter(|p| p.ty.is_some() && !method.has_error())
+            .take(16)
+            .map(|p| p.name.as_str())
+            .collect();
+        let mut calls = Vec::new();
         let mut cursor = method.walk();
-        loop {
+        'walk: loop {
             let node = cursor.node();
             // 'with ... yield' can change the receiver of a bare call.
             if node.kind() == "yield" && node.child_by_field_name("with").is_some() {
                 plain_yield = false;
             }
-            if node.kind() == "call"
-                && let Some((name, site)) = site(doc, method, node, decl, caller)
-            {
-                let key = if site.receiver == Summary::Receiver {
-                    local_key(&decl.owner, decl.class_method, name).into()
-                } else {
-                    name.into()
-                };
-                let entries = self.call_sites.entry(key).or_default();
-                // Keep an overflow marker so a query won't infer from a prefix.
-                if entries.len() <= 64 {
-                    entries.push(site);
+            if node.kind() == "call" {
+                calls.push(node);
+            }
+            if !stable.is_empty() {
+                let mut forget = |id: Node| stable.retain(|name| *name != doc.source(id));
+                match node.kind() {
+                    "assign" | "op_assign" => {
+                        for id in node.children_by_field_name("lhs", &mut node.walk()) {
+                            forget(if id.kind() == "splat" {
+                                id.named_child(0).unwrap_or(id)
+                            } else {
+                                id
+                            });
+                        }
+                    }
+                    "out" | "rescue" | "type_declaration" => {
+                        if let Some(id) = node.named_child(0) {
+                            forget(id);
+                        }
+                    }
+                    "param" | "splat_param" | "block_body_param"
+                        if node.parent() != method.child_by_field_name("params") =>
+                    {
+                        if let Some(id) = node.child_by_field_name("name") {
+                            forget(id);
+                        }
+                    }
+                    _ => {}
                 }
             }
             if node.is_named()
@@ -79,11 +106,25 @@ impl Index {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
-                    self.declarations[caller].plain_yield = plain_yield;
-                    return;
+                    break 'walk;
                 }
             }
         }
+        for node in calls {
+            if let Some((name, site)) = site(doc, method, node, decl, caller, &stable) {
+                let key = if site.receiver == Summary::Receiver {
+                    local_key(&decl.owner, decl.class_method, name).into()
+                } else {
+                    name.into()
+                };
+                let entries = self.call_sites.entry(key).or_default();
+                // Keep an overflow marker so a query won't infer from a prefix.
+                if entries.len() <= 64 {
+                    entries.push(site);
+                }
+            }
+        }
+        self.declarations[caller].plain_yield = plain_yield;
     }
 }
 
@@ -102,11 +143,16 @@ fn value(
     decl: &Declaration,
     expr: Node,
     block: Option<Node>,
+    stable: &[&str],
 ) -> Option<Summary> {
     match expr.kind() {
         "instance_var" if !decl.class_method => returns::collect(doc, method, expr),
         "identifier" if !decl.signature.contains("forall") => {
-            let writes = doc.writes_before(method, expr, &mut 64)?;
+            let writes = if stable.contains(&doc.source(expr)) {
+                vec![None]
+            } else {
+                doc.writes_before(method, expr, &mut 64)?
+            };
             match writes.as_slice() {
                 [None] => {
                     let arg @ Summary::Argument { index, .. } = summarize_expr(doc, method, expr)?
@@ -160,6 +206,7 @@ fn enclosing_block<'a>(
     method: Node,
     decl: &Declaration,
     scope: Node,
+    stable: &[&str],
 ) -> Option<(Box<EnclosingBlock>, Vec<&'a str>)> {
     let mut params = Vec::new();
     let outer = scope.parent()?;
@@ -174,7 +221,7 @@ fn enclosing_block<'a>(
         return None;
     }
     let recv = match outer.child_by_field_name("receiver") {
-        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv, None)?,
+        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv, None, stable)?,
         _ => Summary::Receiver,
     };
     if let Some(list) = scope.child_by_field_name("params") {
@@ -206,6 +253,7 @@ fn site<'a>(
     call: Node,
     decl: &Declaration,
     caller: usize,
+    stable: &[&str],
 ) -> Option<(&'a str, Site)> {
     let args = call.child_by_field_name("arguments")?;
     if call.byte_range().len() > 4096
@@ -222,7 +270,7 @@ fn site<'a>(
     let mut enclosing = None;
     let mut params = Vec::new();
     let receiver = match call.child_by_field_name("receiver") {
-        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv, None)?,
+        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv, None, stable)?,
         _ => {
             // A block may be invoked with a different implicit receiver.
             // Also exclude ::calls and calls in defaults.
@@ -235,7 +283,7 @@ fn site<'a>(
             let mut scopes = scopes(call);
             let scope = scopes.next()?;
             if scope.kind() == "block" && scopes.next()? == method {
-                let (block, names) = enclosing_block(doc, method, decl, scope)?;
+                let (block, names) = enclosing_block(doc, method, decl, scope, stable)?;
                 params = names;
                 enclosing = Some((scope, block));
             } else if scope != method {
@@ -268,7 +316,7 @@ fn site<'a>(
         }
         let block = enclosing.as_ref().map(|(scope, _)| *scope);
         values.push(
-            value(doc, method, decl, arg, block)
+            value(doc, method, decl, arg, block, stable)
                 .or_else(|| literal_summary(doc, arg, 0).map(Summary::Named))
                 .unwrap_or(Summary::Unknown),
         );
