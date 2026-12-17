@@ -65,6 +65,29 @@ Server RSS across 147 samples after indexing started at 112.44 MiB, peaked at 11
 
 The extracted VSIX ran in a separate VS Code profile against a disposable compiler project. The two save promises resolved in 25.7 ms and 21.9 ms. The real error appeared after 11.26 s and cleared after 6.99 s. All 414 Go to Definition calls issued while waiting returned the correct file and line, with a 1.78 ms median, 6.65 ms p95 and 37.45 ms maximum. These waits include the debounce. This measures one repeated editor command and leaves UI frame time unmeasured.
 
+## Typing new names
+
+Run `cargo run --locked --release --features trace-types --example churn -- 10000`.
+Each cycle renames a struct and a parameter, then types a new `Array(ItemN)`
+restriction one character at a time. The test checks the parameter hover on
+every completed restriction and drains the spelling log. The counts cover
+all live tables in the process. RSS comes from `ps` where available.
+
+On macOS, one open document received 148,894 full-text changes. The original
+shared table at `013ae25` retained about two spellings and two type nodes per
+cycle. In this run RSS grew by 4.5 MiB after warmup. With a separate table
+for each document revision, the same interval added 32 KiB.
+
+| Cycles | Shared paths | Shared nodes | RSS (KiB) | Revision paths | Revision nodes | RSS (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 214 | 213 | 5,152 | 3 | 2 | 5,248 |
+| 2,000 | 4,014 | 4,013 | 6,256 | 3 | 2 | 5,264 |
+| 5,000 | 10,014 | 10,013 | 7,520 | 3 | 2 | 5,280 |
+| 10,000 | 20,014 | 20,013 | 9,760 | 3 | 2 | 5,280 |
+
+This isolates retention from changing type spellings. Use the project edit
+and save benchmark above to measure the full workspace.
+
 ## Limits
 
 Interactive inference still approximates macros, generic restrictions and dynamic dispatch. Guarded rename refuses uncertain cases but cannot prove safety in generated code. The native Windows workflow needs a real Windows run. No comparable gopls process was measured.
