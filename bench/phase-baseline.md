@@ -170,6 +170,36 @@ Both versions returned empty arrays on the two trailing-dot edits to `src/uri.cr
 
 Every nonempty list in this table contained the original method. Both intact calls jumped to the expected definitions in `string.cr` (lines 5352 and 5392). Receiver hover showed `host : ~String` for the intact calls, disappeared after truncation and returned as soon as we typed `s` or `e`. This isolates an existing incomplete-code issue with the untyped receiver.
 
+## 0.32.0 to 0.33.0
+
+The December 17, 2026 comparison of 0.32.0 and 0.33.0 used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
+
+The one-minute load average reached 201 during the definition rounds and fell below 9 by the end of the edits. The same 0.32.0 binary recorded higher absolute definition timings here than in the previous comparison. Compare the two builds within this table. All rounds are included.
+
+Each entry shows the median of three run p50 values followed by the median of three run p95 values in milliseconds.
+
+| Workload | Per build per round | 0.32.0 | 0.33.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 2.215 / 14.045 | 2.242 / 14.966 |
+| Native definitions, additional | 4,072 | 2.143 / 10.845 | 2.131 / 10.881 |
+| WASM definitions, initial | 1,024 | 3.216 / 12.002 | 3.384 / 12.039 |
+| WASM definitions, additional | 4,096 | 3.560 / 9.301 | 3.394 / 9.660 |
+| Open to definition | 240 | 3.262 / 8.729 | 3.295 / 9.150 |
+| References | 20 | 21.231 / 55.033 | 19.810 / 56.903 |
+| Incomplete line completion | 240 | 2.117 / 29.235 | 2.130 / 29.449 |
+| Save to definition | 240 | 4.466 / 30.117 | 4.521 / 30.678 |
+| Reopen to hover | 240 | 2.641 / 12.904 | 2.657 / 12.865 |
+| Revert to definition | 240 | 3.831 / 14.628 | 4.005 / 14.634 |
+
+All 20 latency comparisons passed the 15% limit. The largest increase was 6.6% in p95 on the initial native definition sample. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 209.69 MiB for 0.32.0 and 210.55 MiB for 0.33.0.
+
+A separate 24-cycle replay captured all completion responses. Both native builds returned identical ordered lists across all sites, including signatures, documentation and text edits (3,798 items total). Both offered the original method with the correct insertion at 22 of 24 sites. The two edits ending in `host.` at `src/uri.cr:208` still returned empty lists.
+
+On `Crystal::Command.` the first item of 62 was `run`. On `compiler.` item 62 of 96 was `compile`. The latter site at `src/compiler/crystal/command.cr:380:16` remains slow, with a median of its three per-round p50 values of 453.67 ms on 0.32.0 and 465.12 ms on 0.33.0. It accounted for all ten completion requests above 400 ms in each 240-cycle session. Overall completion p99 rose from 461.73 to 471.63 ms.
+
+- 0.32.0 used native SHA-256 `216f16d5d8e9b88dbb692b97a45389a3486c68f9d711c13960f30dc18db6528f` and WASM SHA-256 `a0ad810950d522ef8c9594ae6c709e1cb7fef2f30ece2a44689b3e21d159cca6`.
+- 0.33.0 used native SHA-256 `191352b0c13199149cca0a30c0f7a1fd6eb55d36a5ffc3837d3fe8a98390e183` and WASM SHA-256 `1ef022f217be4efe74226807ebd8a70115c3ac309c7d30ff469d7c767210fa76`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
