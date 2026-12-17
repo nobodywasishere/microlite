@@ -204,6 +204,19 @@ impl<'a> Analysis<'a> {
             .filter(|_| node.child_by_field_name("receiver").is_some())
             .map_or(caller.name.as_str(), |d| d.owner.as_str());
         let ctx = crate::macros::Context {
+            inputs: self.inputs.map(|view| {
+                let origin = method
+                    .and_then(|d| {
+                        self.files.iter().find(|(_, index)| {
+                            index
+                                .declarations
+                                .as_ptr_range()
+                                .contains(&std::ptr::from_ref(d))
+                        })
+                    })
+                    .map_or(self.uri, |(uri, _)| *uri);
+                view.at(origin)
+            }),
             owners: self.names.program,
             files: &self.files,
             owner,
@@ -276,6 +289,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut generated = Analysis::new(self.uri, fragment, self.files.clone(), self.target);
+        generated.inputs = self.inputs;
         generated.names.program = self.names.program;
         generated.expansion = Some(Expansion {
             owner,

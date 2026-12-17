@@ -131,6 +131,7 @@ impl<'a> Analysis<'a> {
         self.charge_expansion(depth)?;
         let (invocation, arguments) = invocation(&call, name)?;
         let ctx = macros::Context {
+            inputs: self.inputs.map(|view| view.at(hook.0)),
             owners: self.names.program,
             files: &self.files,
             owner: &owner.name,

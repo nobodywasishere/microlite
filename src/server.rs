@@ -1,4 +1,6 @@
 mod expansions;
+mod inputs;
+pub(crate) use inputs::Inputs;
 mod guards;
 mod symbols;
 use crate::occurrences::{Source, Spellings};
@@ -73,6 +75,7 @@ struct PreviousSdk {
 }
 
 pub struct Server {
+    inputs: Mutex<inputs::Cache>,
     types: Option<crate::analysis::inference::CachedTypes>,
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
@@ -99,6 +102,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Self {
+            inputs: Default::default(),
             types: None,
             references: VecDeque::new(),
             parser: crate::parser(),
@@ -191,7 +195,10 @@ impl Server {
     fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, (i32, &'static str)> {
         let invalid = (-32602, "Invalid parameters");
         match method {
+            "microlite/macroRequests" => return Ok(self.inputs.get_mut().unwrap().drain()),
+            "microlite/macroInput" => return self.macro_input(params).ok_or(invalid),
             "initialize" => {
+                self.inputs.get_mut().unwrap().reset(None);
                 self.clear_program();
                 self.expansions = expansions::Expansions::default();
                 self.sdk = Default::default();
@@ -237,6 +244,7 @@ impl Server {
                     .find(|p| p.root == root)
                     .ok_or(invalid)?;
                 project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
+                self.inputs.get_mut().unwrap().reset(Some(&root));
                 for (uri, file) in &mut self.open {
                     if uri.starts_with(&root) {
                         file.view.take();
@@ -271,6 +279,7 @@ impl Server {
                         .get(uri)
                         .is_some_and(|f| params["text"].as_str() == Some(&f.doc.text));
                 if !current {
+                    self.inputs.get_mut().unwrap().forget(uri);
                     self.clear_program();
                     if method == "microlite/stdlib"
                         || self
@@ -422,6 +431,7 @@ impl Server {
                         self.graphs.get_mut().unwrap().clear();
                     }
                     if imports_changed
+                        || self.inputs.get_mut().unwrap().reads(uri)
                         || self.expansions.affects(uri, &f.index)
                         || self.expansions.affects(uri, &next)
                     {
@@ -447,6 +457,9 @@ impl Server {
                     } else {
                         self.live.refresh(uri, &f.index, &next);
                     }
+                    if self.live.file_count() == 0 {
+                        self.inputs.get_mut().unwrap().forget(uri);
+                    }
                     f.index = next;
                     f.view.take();
                     self.clear_queries();
@@ -458,6 +471,7 @@ impl Server {
                 if let Some(file) = self.open.remove(uri)
                     && !self.matches_disk(uri, &file.doc)
                 {
+                    self.inputs.get_mut().unwrap().forget(uri);
                     self.clear_program();
                     if sdk_file {
                         self.sdk = Default::default();
@@ -766,7 +780,12 @@ impl Server {
                 self.previous_sdk = previous;
             }
         }
-        self.live = crate::macros::Live::collect(&self.reachable(uri), target, sdk);
+        self.live = crate::macros::Live::collect_with(
+            &self.reachable(uri),
+            target,
+            self.inputs_for(uri),
+            |_, path| sdk.is_some_and(|root| path.starts_with(root)),
+        );
         self.clear_queries();
     }
 
@@ -842,9 +861,12 @@ impl Server {
             .then(|| {
                 let mut inputs = alternatives.clone();
                 inputs.extend_from_slice(files);
-                let extra = crate::macros::Live::collect_with(&inputs, target, |i, _| {
-                    i >= alternatives.len()
-                });
+                let extra = crate::macros::Live::collect_with(
+                    &inputs,
+                    target,
+                    self.inputs_for(uri),
+                    |i, _| i >= alternatives.len(),
+                );
                 Box::new(extra)
             });
         Some(MethodEvidence {

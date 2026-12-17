@@ -40,28 +40,6 @@ struct Query<'a> {
     found: Vec<((bool, usize), Host)>,
 }
 
-// File names in pragmas and read_file calls are relative to the selected
-// project, outside the require graph. Never search by suffix for these.
-fn project_path(root: &str, filename: &str) -> Option<String> {
-    let mut path = filename.replace('\\', "/");
-    let base = percent_decode_str(root).decode_utf8().ok()?;
-    if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
-        let mut directory = base.strip_prefix("file://")?.to_owned();
-        if path.as_bytes().get(1) == Some(&b':') {
-            directory = directory.trim_start_matches('/').into();
-            if !directory.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                return None;
-            }
-            directory[..1].make_ascii_lowercase();
-            path[..1].make_ascii_lowercase();
-        }
-        path = path.strip_prefix(&directory)?.into();
-    }
-    requires::relative(&base, &path)?
-        .strip_prefix(base.as_ref())
-        .map(str::to_owned)
-}
-
 impl<'a> Query<'a> {
     fn new(
         server: &'a Server,
@@ -84,11 +62,9 @@ impl<'a> Query<'a> {
                 }
                 if index.template_origins.is_empty() {
                     parents.push((key, index));
-                } else if index
-                    .template_origins
-                    .iter()
-                    .any(|s| requested.is_some() && project_path(root, s).as_deref() == requested)
-                {
+                } else if index.template_origins.iter().any(|s| {
+                    requested.is_some() && requires::project_path(root, s).as_deref() == requested
+                }) {
                     outputs.insert(key);
                 }
             }
@@ -127,7 +103,7 @@ impl<'a> Query<'a> {
     }
 
     fn indexed(&self, path: &str) -> Option<String> {
-        let relative = project_path(self.root, path)?;
+        let relative = requires::project_path(self.root, path)?;
         requires::spellings(&relative)
             .map(|name| format!("{}{name}", self.root))
             .find(|key| self.server.open.contains_key(key) || self.server.sources.contains_key(key))
@@ -269,6 +245,9 @@ impl<'a> Query<'a> {
             *remaining -= 1;
             let owner = caller.implicit(call);
             let ctx = macros::Context {
+                inputs: caller
+                    .inputs
+                    .map(|view| view.at(location.map_or(caller.uri, |(uri, _)| uri))),
                 owners: caller.names.program,
                 files: &caller.files,
                 owner: &owner.name,

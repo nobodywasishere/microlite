@@ -100,6 +100,7 @@ impl<'a> Analysis<'a> {
         Self {
             target,
             compact_unknowns: true,
+            inputs: None,
             method_evidence: None,
             expansion: None,
             macro_api: None,
@@ -123,6 +124,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(crate) fn prepare_request(&mut self, server: &'a Server, renaming: bool) {
+        self.inputs = server.inputs_for(self.uri);
         self.macro_api = Some(&server.macro_api);
         self.renaming = renaming;
         self.load_hosts(server);
@@ -135,6 +137,7 @@ impl<'a> Analysis<'a> {
         'a: 'b,
     {
         let mut child = Analysis::new(uri, doc, self.files.clone(), self.target);
+        child.inputs = self.inputs;
         child.names.program = self.names.program;
         child.renaming = self.renaming;
         child

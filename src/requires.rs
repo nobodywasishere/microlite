@@ -364,3 +364,25 @@ pub(crate) fn relative(uri: &str, path: &str) -> Option<String> {
     }
     Some(uri)
 }
+
+// File names in pragmas and read_file calls are relative to the selected
+// project, outside the require graph. Never search by suffix for these.
+pub(crate) fn project_path(root: &str, filename: &str) -> Option<String> {
+    let mut path = filename.replace('\\', "/");
+    let base = percent_decode_str(root).decode_utf8().ok()?;
+    if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
+        let mut directory = base.strip_prefix("file://")?.to_owned();
+        if path.as_bytes().get(1) == Some(&b':') {
+            directory = directory.trim_start_matches('/').into();
+            if !directory.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                return None;
+            }
+            directory[..1].make_ascii_lowercase();
+            path[..1].make_ascii_lowercase();
+        }
+        path = path.strip_prefix(&directory)?.into();
+    }
+    relative(&base, &path)?
+        .strip_prefix(base.as_ref())
+        .map(str::to_owned)
+}

@@ -81,6 +81,7 @@ impl Eval<'_> {
             // A macro constant holds the syntax it emits. Evaluate it where it
             // was defined, with fresh bindings but the caller's remaining budget.
             let ctx = Context {
+                inputs: self.ctx.inputs.map(|view| view.at(uri)),
                 owner: &d.owner,
                 uri,
                 before: d.start,
@@ -926,6 +927,7 @@ mod tests {
     fn context<'a>(files: &'a [(&'a str, &'a Index)]) -> Context<'a> {
         Context {
             files,
+            inputs: None,
             owners: None,
             owner: "App::Child",
             uri: "app.cr",

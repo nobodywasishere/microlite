@@ -227,6 +227,7 @@ impl Site {
                     continue;
                 }
                 let local = Context {
+                    inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
                     owner: &owner,
                     ..*ctx
                 };
@@ -702,7 +703,7 @@ impl Live {
         target: &crate::project::Target,
         cached: Option<&str>,
     ) -> Self {
-        Self::collect_with(files, target, |_, uri| {
+        Self::collect_with(files, target, None, |_, uri| {
             cached.is_some_and(|root| uri.starts_with(root))
         })
     }
@@ -712,6 +713,7 @@ impl Live {
     pub(crate) fn collect_with(
         files: &[(&str, &Index)],
         target: &crate::project::Target,
+        inputs: Option<crate::server::Inputs<'_>>,
         cached: impl Fn(usize, &str) -> bool,
     ) -> Self {
         let mut live = Self {
@@ -801,6 +803,7 @@ impl Live {
                 }
             };
             let ctx = Context {
+                inputs: inputs.map(|view| view.at(uri)),
                 owners: Some(owners),
                 files: &view,
                 uri,
@@ -825,7 +828,11 @@ impl Live {
                         live.incomplete = true;
                         continue;
                     };
-                    super::method_hook(&ctx, parsed, Value::Method(i, *method))
+                    let hook_ctx = Context {
+                        inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
+                        ..ctx
+                    };
+                    super::method_hook(&hook_ctx, parsed, Value::Method(i, *method))
                         .map(|text| (text, None))
                 }
             };

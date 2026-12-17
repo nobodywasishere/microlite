@@ -12,6 +12,7 @@ use tree_sitter::Node;
 pub(crate) use value::Value;
 
 pub(crate) struct Context<'a> {
+    pub inputs: Option<crate::server::Inputs<'a>>,
     pub(super) owners: Option<&'a reflect::Owners>,
     pub files: &'a [(&'a str, &'a Index)],
     pub owner: &'a str,
@@ -21,7 +22,7 @@ pub(crate) struct Context<'a> {
 }
 use std::collections::BTreeMap;
 
-const MAX_SOURCE: usize = 64 * 1024;
+pub(crate) const MAX_SOURCE: usize = 64 * 1024;
 pub(crate) const MAX_ITEMS: usize = 512;
 const DEPTH: usize = 32;
 
@@ -71,6 +72,7 @@ pub(crate) fn version_guard(
         return None;
     }
     let ctx = Context {
+        inputs: None,
         owners: None,
         files: &[],
         owner: "",
@@ -337,7 +339,11 @@ impl<'a> Eval<'a> {
                             let default = param
                                 .children_by_field_name("default", &mut param.walk())
                                 .find(Node::is_named)?;
-                            Value::syntax(def, default)?
+                            if default.kind() == "pseudo_constant" {
+                                eval::location(self.ctx.uri, def.source(default))?
+                            } else {
+                                Value::syntax(def, default)?
+                            }
                         }
                     }
                     _ => return None,
@@ -536,6 +542,7 @@ mod tests {
     fn render(def: &str, invocation: &str) -> Option<String> {
         let doc = Document::new(&mut crate::parser(), invocation.into(), 0);
         let ctx = Context {
+            inputs: None,
             owners: None,
             files: &[],
             owner: "Box",
@@ -555,6 +562,7 @@ mod tests {
     fn trace(def: &str, invocation: &str, indexed: &dyn Fn(&str) -> bool) -> Option<Trace> {
         let doc = Document::new(&mut crate::parser(), invocation.into(), 0);
         let ctx = Context {
+            inputs: None,
             owners: None,
             files: &[],
             owner: "",

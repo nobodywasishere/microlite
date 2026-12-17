@@ -308,7 +308,7 @@ impl Value {
             }
     }
 
-    fn id(&self) -> Option<String> {
+    pub(super) fn id(&self) -> Option<String> {
         match self {
             Str(s) | Id(s) | Symbol(s) => Some(s.clone()),
             Ast(c, s) if c == "CharLiteral" => Some(character(s)?.to_string()),
@@ -1451,6 +1451,7 @@ mod tests {
     #[test]
     fn macro_ids_match_anchored_patterns_inside_the_interpreter() {
         let ctx = crate::macros::Context {
+            inputs: None,
             owners: None,
             files: &[],
             owner: "Example",

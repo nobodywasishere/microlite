@@ -29,6 +29,21 @@ pub(super) fn read_splice<'a>(doc: &Document, expr: Node<'a>) -> Option<Node<'a>
     read_argument(doc, expr.child_by_field_name("receiver")?, "read_file")
 }
 
+// Magic constants in default arguments point at the call. Within the
+// macro body they refer to its own source file.
+pub(super) fn location(uri: &str, word: &str) -> Option<Value> {
+    let path = percent_encoding::percent_decode_str(uri.strip_prefix("file://")?)
+        .decode_utf8()
+        .ok()?;
+    let path = path.as_ref();
+    Some(Str(match word {
+        "__DIR__" => path.rsplit_once('/')?.0,
+        "__FILE__" => path,
+        _ => return None,
+    }
+    .to_owned()))
+}
+
 impl Eval<'_> {
     // read_file? returns a string or nil. An indexed path can tell us its
     // truthiness in a guard, but cannot synthesize a value for other uses.
@@ -58,6 +73,7 @@ impl Eval<'_> {
                 }
                 last
             }
+            "pseudo_constant" => location(self.ctx.inputs?.origin, word)?,
             "identifier" => self.vars.get(word)?.clone(),
             "constant" | "generic_instance_type" => self.resolve(word, false, depth)?,
             "instance_var" => match word {
@@ -231,8 +247,16 @@ impl Eval<'_> {
                         "literal_content" => s.push_str(doc.source(part)),
                         "escape_sequence" => s.push(super::value::escape(doc.source(part))?),
                         "interpolation" if part.named_child_count() == 1 => {
-                            let value = self.eval(doc, part.named_child(0)?, depth)?;
-                            s.push_str(&self.ctx.render(&value)?);
+                            let expr = part.named_child(0)?;
+                            let value = self.eval(doc, expr, depth)?;
+                            // Literal segments (including expanded magic constants)
+                            // are already strings. Macro variables render as syntax.
+                            match value {
+                                Str(raw) if matches!(expr.kind(), "pseudo_constant" | "string") => {
+                                    s.push_str(&raw)
+                                }
+                                _ => s.push_str(&self.ctx.render(&value)?),
+                            }
                         }
                         _ => return None,
                     }
@@ -364,7 +388,14 @@ impl Eval<'_> {
             }
         }
         let Some(recv) = receiver else {
-            // No commands, reads or process environment in editor queries.
+            // The snapshot never blocks on host I/O. An unavailable input
+            // must leave a guard unknown, including a nilable read.
+            if matches!(name, "read_file" | "read_file?" | "file_exists?")
+                && block.is_none()
+                && let [path] = args.as_slice()
+            {
+                return self.ctx.inputs?.read(self.ctx.uri, name, &path.id()?);
+            }
             return match (name, args.as_slice()) {
                 ("flag?", [Str(key) | Symbol(key)]) => self.ctx.target.flag(key).map(Bool),
                 ("compare_versions", [Str(first), Str(second)]) => Some(Int(

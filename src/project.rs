@@ -331,6 +331,7 @@ impl Target {
             return None;
         }
         let context = crate::macros::Context {
+            inputs: None,
             owners: None,
             files: &[],
             owner: "",
