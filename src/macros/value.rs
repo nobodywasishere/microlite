@@ -81,10 +81,7 @@ impl Value {
         Some(match node.kind() {
             "nil" => Nil,
             "true" | "false" => Bool(text == "true"),
-            "integer" => integer(text)
-                .map(Int)
-                .unwrap_or_else(|| ast("NumberLiteral")),
-            "float" => ast("NumberLiteral"),
+            "integer" | "float" => numeric::literal(text).unwrap_or_else(|| ast("NumberLiteral")),
             "char" => ast("CharLiteral"),
             "regex" => ast("RegexLiteral"),
             "string" | "symbol" => {
@@ -463,7 +460,8 @@ impl Value {
             ("splat", [] | [Str(_)]) if matches!(self, Array(_) | Tuple(_)) => self.splat(args)?,
             ("double_splat", [] | [Str(_)]) if matches!(self, Pairs(..)) => self.splat(args)?,
             _ => match self {
-                Int(n) => number(*n, name, args)?,
+                Int(_) => numeric::apply(self, name, args)?,
+                Ast(class, _) if class == "NumberLiteral" => numeric::apply(self, name, args)?,
                 Str(s) | Symbol(s) | Id(s) => match string(s, name, args)? {
                     Str(result) if matches!(self, Symbol(_)) => Symbol(result),
                     Str(result) if matches!(self, Id(_)) => Id(result),
@@ -1187,6 +1185,12 @@ pub(super) fn sort_by_key<T>(rows: &mut [(Value, T)]) -> Option<()> {
         rows.sort_by_key(|(v, _)| if let Int(n) = v { *n } else { 0 });
     } else if rows.iter().all(|(v, _)| matches!(v, Str(_) | Id(_))) {
         rows.sort_by_cached_key(|(v, _)| v.id());
+    } else if rows.iter().all(|(v, _)| numeric::as_float(v).is_some()) {
+        rows.sort_by(|(a, _), (b, _)| {
+            numeric::as_float(a)
+                .partial_cmp(&numeric::as_float(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
     } else {
         return None;
     }
@@ -1233,6 +1237,7 @@ fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Opti
 }
 
 mod ast;
+mod numeric;
 
 #[cfg(test)]
 mod tests {
