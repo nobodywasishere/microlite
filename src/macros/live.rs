@@ -591,7 +591,7 @@ impl Live {
     pub(crate) fn collect_with(
         files: &[(&str, &Index)],
         target: &crate::target::Target,
-        inputs: Option<crate::world::Inputs<'_>>,
+        inputs: Option<super::Inputs<'_>>,
         order: Vec<usize>,
     ) -> Self {
         let mut live = Self {

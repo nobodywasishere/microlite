@@ -1,7 +1,7 @@
 //! External macro inputs. Queries only inspect the current snapshot. Hosts
 //! drain requests afterwards and keep sending changes on the same ticket.
 use super::{Project, Server};
-use crate::world::{Inputs, MacroHost};
+use crate::macros::{Inputs, MacroHost};
 use crate::{macro_values::Value as MacroValue, requires};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -158,7 +158,7 @@ impl Server {
         Some(Inputs {
             host: self,
             origin: uri,
-            project: Project::find(&self.projects, uri)?,
+            root: &Project::find(&self.projects, uri)?.root,
         })
     }
 
@@ -226,15 +226,15 @@ impl MacroHost for Server {
         ))
     }
 
-    fn generator(&self, project: &Project, origin: &str, path: &str) -> Option<String> {
+    fn generator(&self, root: &str, origin: &str, path: &str) -> Option<String> {
         if path.is_empty() || path.len() > 4096 || path.contains(['\0', '*']) {
             return None;
         }
+        let project = self.projects.iter().find(|p| p.root == root)?;
         if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
-            let relative = requires::project_path(&project.root, path)?;
-            let origin = &project.root;
+            let relative = requires::project_path(root, path)?;
             return self
-                .project_imports(origin, &format!("./{relative}"), Some(project))
+                .project_imports(root, &format!("./{relative}"), Some(project))
                 .into_iter()
                 .next();
         }
@@ -248,9 +248,9 @@ impl MacroHost for Server {
             .is_some_and(|sdk| uri.strip_prefix(sdk) == Some("ecr/process.cr"))
     }
 
-    fn run(&self, project: &Project, uri: String, argv: Vec<String>) -> Option<String> {
-        let root = &project.root;
-        if Project::find(&self.projects, &uri)?.root != *root
+    fn run(&self, root: &str, uri: String, argv: Vec<String>) -> Option<String> {
+        let project = Project::find(&self.projects, &uri)?;
+        if project.root != root
             || !self.sources.contains_key(&uri)
             || self
                 .open
@@ -278,7 +278,7 @@ impl MacroHost for Server {
             cache.runs.insert(
                 key,
                 Invocation {
-                    root: root.clone(),
+                    root: root.to_owned(),
                     ticket,
                     output: None,
                 },
@@ -287,17 +287,16 @@ impl MacroHost for Server {
         None
     }
 
-    fn read(&self, project: &Project, caller: &str, name: &str, path: &str) -> Option<MacroValue> {
+    fn read(&self, root: &str, caller: &str, name: &str, path: &str) -> Option<MacroValue> {
         if path.is_empty() || path.len() > 4096 || path.contains('\0') {
             return None;
         }
-        let root = &project.root;
         let relative = requires::project_path(root, path)?;
         let candidates: Vec<_> = requires::spellings(&relative)
             .map(|s| format!("{root}{s}"))
             .collect();
         let uri = candidates.first()?;
-        if Project::find(&self.projects, uri)?.root != *root {
+        if Project::find(&self.projects, uri)?.root != root {
             return None;
         }
         for key in &candidates {

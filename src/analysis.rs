@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
-    inputs: Option<crate::world::Inputs<'a>>,
+    inputs: Option<crate::macros::Inputs<'a>>,
     pub(crate) compact_unknowns: bool,
     pub(crate) method_evidence: Option<crate::world::MethodEvidence<'a>>,
     target: &'a crate::target::Target,

@@ -258,7 +258,7 @@ impl Target {
     pub(crate) fn input_imports(
         &self,
         doc: &Document,
-        inputs: crate::world::Inputs<'_>,
+        inputs: crate::macros::Inputs<'_>,
     ) -> Vec<String> {
         let mut paths = Index::collect(doc).requires;
         self.add_imports(doc, &mut paths, Some(inputs));
@@ -269,7 +269,7 @@ impl Target {
         &self,
         doc: &Document,
         requires: &mut Vec<String>,
-        inputs: Option<crate::world::Inputs<'_>>,
+        inputs: Option<crate::macros::Inputs<'_>>,
     ) -> Option<Vec<String>> {
         let mut uncertain = Some(Vec::new());
         let root = doc.tree.root_node();
@@ -306,7 +306,7 @@ impl Target {
         &self,
         doc: &Document,
         node: Node,
-        inputs: Option<crate::world::Inputs<'_>>,
+        inputs: Option<crate::macros::Inputs<'_>>,
     ) -> Option<Vec<String>> {
         if !doc.source(node).contains("require") {
             return None;

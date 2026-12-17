@@ -3,8 +3,10 @@
 //! discard the invocation, including any text already produced.
 mod compiler;
 mod ecr;
+mod inputs;
 mod live;
 pub(crate) use crate::index::sites::Site;
+pub(crate) use inputs::{Inputs, MacroHost};
 pub(crate) use live::Live;
 mod reflect;
 pub(crate) use reflect::{Owners, builtin};
@@ -14,7 +16,7 @@ use crate::{document::Document, index::Index};
 use tree_sitter::Node;
 
 pub(crate) struct Context<'a> {
-    pub inputs: Option<crate::world::Inputs<'a>>,
+    pub inputs: Option<Inputs<'a>>,
     pub(super) owners: Option<&'a reflect::Owners>,
     pub files: &'a [(&'a str, &'a Index)],
     pub owner: &'a str,
