@@ -370,3 +370,19 @@ Coffee.dispatch(1)
         assert!(issues[0]["message"].as_str().unwrap().contains("Too many"));
     }
 }
+
+#[test]
+fn repeated_calls_cannot_turn_a_truncated_lookup_into_an_argument_error() {
+    let mut source = String::from("class Ancestor0\n  def self.take(x, y); end\nend\n");
+    for i in 1..=70 {
+        source.push_str(&format!("class Ancestor{i} < Ancestor{}; end\n", i - 1));
+    }
+    source.push_str("class Leaf < Ancestor70\n  def self.take(x); end\nend\n");
+    source.push_str("Leaf.take(1, 2)\nLeaf.take(3, 4)\nAncestor0.take(5)\n");
+    let items = report(&mut open(&source));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        items[0]["range"]["start"]["line"],
+        source.lines().count() - 1
+    );
+}

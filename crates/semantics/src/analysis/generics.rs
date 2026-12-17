@@ -191,22 +191,27 @@ impl Ctx<'_> {
         // Leave a recursive reference spelled as the alias. Only type
         // inference expands unions and instantiated types. Navigation still targets the alias.
         self.queries.aliases.borrow_mut().insert(path.clone(), None);
-        if let Some((owner, target)) = self.alias_target(&path)
-            && let Some(expanded) = self.substitute(None, owner, target, depth + 1)
-            && Syntax::parse(&expanded).is_some_and(|value| {
-                application(&value).is_some()
-                    || any_part(&value, &|k| {
-                        matches!(k, Kind::Union(_) | Kind::Nilable(_) | Kind::Partial(_))
-                    })
-            })
-        {
+        let result = self.queries.dependencies.capture(|| {
+            let (owner, target) = self.alias_target(&path)?;
+            let expanded = self.substitute(None, owner, target, depth + 1)?;
+            let value = Syntax::parse(&expanded)?;
+            (application(&value).is_some()
+                || any_part(&value, &|k| {
+                    matches!(k, Kind::Union(_) | Kind::Nilable(_) | Kind::Partial(_))
+                }))
+            .then_some(expanded)
+        });
+        // A shallower substitution may have enough budget to expand this
+        // alias. Do not leave the recursion sentinel behind after exhaustion.
+        if !result.is_complete() {
+            self.queries.aliases.borrow_mut().remove(&path);
+        } else if result.value.is_some() {
             self.queries
                 .aliases
                 .borrow_mut()
-                .insert(path, Some(expanded.clone()));
-            return Some(expanded);
+                .insert(path.clone(), result.value.clone());
         }
-        Some(path)
+        Some(self.queries.dependencies.read(result).unwrap_or(path))
     }
 
     pub(crate) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {

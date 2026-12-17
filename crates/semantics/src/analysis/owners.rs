@@ -1,11 +1,11 @@
 //! When resolving calls across many documents, most files in the program
 //! cannot contribute a declaration for a particular receiver. Index their
 //! owners once for the search, then intersect with each caller's own imports.
-use super::{Ctx, Receiver};
+use super::{Ctx, Receiver, outcome::Memo};
 use crate::index::Index;
 use std::{
     borrow::Cow,
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, OnceCell},
     collections::HashMap,
 };
 
@@ -16,8 +16,8 @@ pub(super) struct Names<'a> {
     pub program: Option<&'a crate::macros::Owners>,
     lookups: Cell<usize>,
     files: OnceCell<HashMap<&'a str, Vec<usize>>>,
-    pub paths: RefCell<HashMap<(String, String, bool), String>>,
-    pub lineages: RefCell<HashMap<Receiver, Vec<Receiver>>>,
+    pub paths: Memo<(String, String, bool), String>,
+    pub lineages: Memo<Receiver, Vec<Receiver>>,
 }
 
 // A file that both declares and reopens a type contributes only once.
@@ -126,6 +126,30 @@ impl<'a> Ctx<'a> {
 mod tests {
     use super::*;
     use crate::{document::Document, target::DEFAULT_TARGET};
+
+    #[test]
+    fn repeated_alias_lookups_preserve_limits_and_shallower_lookups_can_retry() {
+        use super::super::Reason;
+        use microlite_types::Limits;
+        let mut source = String::new();
+        for i in 0..=Limits::ALIASES {
+            source.push_str(&format!("alias Link{i} = Link{}\n", i + 1));
+        }
+        source.push_str("alias Maybe = String?\n");
+        let doc = Document::new(&mut crate::parser(), source, 0);
+        let index = Index::collect(&doc);
+        let ctx = Ctx::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
+        let deps = &ctx.queries.dependencies;
+        for _ in 0..2 {
+            let result = deps.capture(|| ctx.resolve_path("", "Link0", true));
+            assert_eq!(result.reason, Some(Reason::Limit("ALIASES")));
+        }
+        let shallow = deps.capture(|| ctx.substitute(None, "", "Maybe", Limits::GENERIC_DEPTH - 1));
+        assert_eq!(shallow.reason, Some(Reason::Limit("GENERIC_DEPTH")));
+        let retried = deps.capture(|| ctx.substitute(None, "", "Maybe", 0));
+        assert!(retried.is_complete());
+        assert_eq!(retried.value.as_deref(), Some("String?"));
+    }
 
     #[test]
     fn program_positions_require_the_same_import_order_and_target() {

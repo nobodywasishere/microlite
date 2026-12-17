@@ -58,7 +58,25 @@ impl Default for Dependencies {
     }
 }
 
+pub(super) type Memo<K, V> = std::cell::RefCell<std::collections::HashMap<K, Outcome<V>>>;
+
 impl Dependencies {
+    // A cached prefix is useful, but cannot prove that an overload is absent.
+    // Release the map borrow while computing nested names or macro expressions.
+    pub fn memo<K: Eq + std::hash::Hash, V: Clone>(
+        &self,
+        cache: &Memo<K, V>,
+        key: K,
+        compute: impl FnOnce(&K) -> V,
+    ) -> V {
+        if let Some(saved) = cache.borrow().get(&key) {
+            return self.read(saved.clone());
+        }
+        let result = self.capture(|| compute(&key));
+        cache.borrow_mut().insert(key, result.clone());
+        self.read(result)
+    }
+
     /// Read a child result, transferring its completeness to the parent.
     pub fn read<T>(&self, child: Outcome<T>) -> T {
         if self.0.get().is_complete()

@@ -210,17 +210,14 @@ impl<'a> Ctx<'a> {
         // A mapped receiver or a repeated variable in a literal can be
         // queried many times within one request. Cache only this document.
         let key = (node.id(), depth);
-        if let Some(found) = self.queries.macro_types.borrow().get(&key) {
-            return found.clone();
-        }
-        let ty = self.infer_macro_type(node, depth);
-        #[cfg(feature = "trace-types")]
-        let ty = ty.map(crate::type_trace::record);
         self.queries
-            .macro_types
-            .borrow_mut()
-            .insert(key, ty.clone());
-        ty
+            .dependencies
+            .memo(&self.queries.macro_types, key, |_| {
+                let ty = self.infer_macro_type(node, depth);
+                #[cfg(feature = "trace-types")]
+                let ty = ty.map(crate::type_trace::record);
+                ty
+            })
     }
 
     fn infer_macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {

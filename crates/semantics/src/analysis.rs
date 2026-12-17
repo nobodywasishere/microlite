@@ -78,7 +78,7 @@ impl Default for Options {
 // Only complete expression slots may escape through CachedTypes.
 #[derive(Default)]
 pub(crate) struct Queries<'a> {
-    macro_types: std::cell::RefCell<BTreeMap<(usize, u8), Option<String>>>,
+    macro_types: outcome::Memo<(usize, u8), Option<String>>,
     names: owners::Names<'a>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
@@ -266,16 +266,11 @@ impl<'a> Ctx<'a> {
     // intact for "go to definition" on the alias itself.
     fn resolve_path(&self, owner: &str, name: &str, namespace: bool) -> String {
         let key = (owner.to_owned(), name.to_owned(), namespace);
-        if let Some(value) = self.queries.names.paths.borrow().get(&key) {
-            return value.clone();
-        }
-        let value = traced_type!(self.uncached_path(owner, name, namespace));
         self.queries
-            .names
-            .paths
-            .borrow_mut()
-            .insert(key, value.clone());
-        value
+            .dependencies
+            .memo(&self.queries.names.paths, key, |_| {
+                traced_type!(self.uncached_path(owner, name, namespace))
+            })
     }
 
     fn has_constant(&self, path: &str) -> bool {
@@ -478,9 +473,14 @@ impl<'a> Ctx<'a> {
             name: self.paths.resolved(&recv.name, generics::base(&recv.name)),
             class: recv.class,
         };
-        if let Some(owners) = self.queries.names.lineages.borrow().get(&key) {
-            return owners.clone();
-        }
+        self.queries
+            .dependencies
+            .memo(&self.queries.names.lineages, key, |key| {
+                self.uncached_scopes(key)
+            })
+    }
+
+    fn uncached_scopes(&self, key: &Receiver) -> Vec<Receiver> {
         let mut owners = Vec::new();
         let mut pending = vec![key.clone()];
         while let Some(scope) = pending.pop() {
@@ -557,11 +557,6 @@ impl<'a> Ctx<'a> {
             }
             pending.extend(includes);
         }
-        self.queries
-            .names
-            .lineages
-            .borrow_mut()
-            .insert(key, owners.clone());
         owners
     }
 
