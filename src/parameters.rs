@@ -338,30 +338,38 @@ impl<'a> Call<'a> {
         map: &[usize],
         api: Option<&MacroApi>,
     ) -> u8 {
+        let mut bound = std::collections::BTreeMap::new();
         types
             .iter()
             .zip(map)
             .zip(&self.args)
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
-                Some(self.argument_rank(analysis, d, slot, arg.node, ty, api))
+                let (rank, bindings) = self.argument_rank(analysis, d, slot, arg.node, ty, api);
+                for (var, value) in bindings {
+                    if bound.get(var).is_some_and(|prior| prior != &value) {
+                        return Some(0);
+                    }
+                    bound.insert(var, value);
+                }
+                Some(rank)
             })
             .min()
             .unwrap_or(0)
     }
 
-    fn argument_rank(
+    fn argument_rank<'d>(
         &self,
         analysis: &Analysis<'a>,
-        d: &Declaration,
+        d: &'d Declaration,
         slot: usize,
         arg: Node<'a>,
         ty: &str,
         api: Option<&MacroApi>,
-    ) -> u8 {
+    ) -> (u8, Vec<(&'d str, String)>) {
         // Direct matches (including unrestricted arguments) precede
         // Crystal's implicit casts, which only apply to literals.
-        match (restriction(&d.parameters[slot]), api) {
+        let rank = match (restriction(&d.parameters[slot]), api) {
             (None, _) => 2,
             // Macro arguments are syntax nodes. Use only the SDK's
             // inheritance graph when matching their restrictions.
@@ -377,21 +385,18 @@ impl<'a> Call<'a> {
                     0
                 }
             }
-            (Some(restriction), None)
-                if d.signature
-                    .rsplit_once("forall")
-                    .is_some_and(|(_, vars)| vars.split(',').any(|v| v.trim() == restriction)) =>
-            {
-                2
-            }
             (Some(restriction), None) => {
+                if let Some(rank) = analysis.forall_match(self.method, d, ty, restriction) {
+                    return rank;
+                }
                 match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
                     0 if ty == "Symbol" && analysis.enum_cast(arg, &d.owner, restriction) => 1,
                     0 => 0,
                     rank => rank + 2,
                 }
             }
-        }
+        };
+        (rank, vec![])
     }
 
     // When deciding whether to invoke a fallback, unknown evidence must
@@ -513,27 +518,44 @@ impl<'a> Call<'a> {
             }
             let candidates: Vec<_> = result
                 .iter()
-                .map(|(_, d, map)| coverage::Candidate {
-                    shape: compare_shapes.then(|| specificity(d)),
-                    ranks: axes
+                .map(|(_, d, map)| {
+                    let mut bindings = coverage::Bindings::default();
+                    let ranks = axes
                         .iter()
                         .enumerate()
                         .map(|(i, arms)| {
                             arms.iter()
-                                .map(|&arm| match arm {
-                                    Some(ty) if !ignore[i] => self.argument_rank(
+                                .enumerate()
+                                .map(|(j, &arm)| {
+                                    let Some(ty) = arm.filter(|_| !ignore[i]) else {
+                                        return 6;
+                                    };
+                                    let (rank, vars) = self.argument_rank(
                                         analysis,
                                         d,
                                         map[i],
                                         self.args[i].node,
                                         ty,
                                         api,
-                                    ),
-                                    _ => 6,
+                                    );
+                                    for (var, value) in vars {
+                                        bindings
+                                            .entry(var)
+                                            .or_default()
+                                            .entry(value)
+                                            .or_default()
+                                            .push((i, j));
+                                    }
+                                    rank
                                 })
                                 .collect()
                         })
-                        .collect(),
+                        .collect();
+                    coverage::Candidate {
+                        bindings,
+                        shape: compare_shapes.then(|| specificity(d)),
+                        ranks,
+                    }
                 })
                 .collect();
             let Some(coverage) = coverage::solve(&candidates) else {

@@ -102,7 +102,12 @@ impl Formula {
     }
 }
 
-pub(super) struct Candidate {
+// Each observed binding is guarded by the argument arm that produced it.
+// Sharing a variable across arguments only constrains this one overload.
+pub(super) type Bindings<'a> = BTreeMap<&'a str, BTreeMap<String, Vec<(usize, usize)>>>;
+
+pub(super) struct Candidate<'a> {
+    pub bindings: Bindings<'a>,
     pub shape: Option<(bool, usize)>,
     // ranks[argument][arm]. Zero means incompatible, one is a literal cast.
     pub ranks: Vec<Vec<u8>>,
@@ -124,6 +129,19 @@ pub(super) fn solve(candidates: &[Candidate]) -> Option<Coverage> {
         .collect();
     let mut levels = BTreeMap::new();
     for (id, candidate) in candidates.iter().enumerate() {
+        let mut conflicts = vec![];
+        for values in candidate.bindings.values().filter(|v| v.len() > 1) {
+            let mut seen = -TRUE;
+            for slots in values.values() {
+                let causes = slots
+                    .iter()
+                    .map(|&(i, j)| choices[i][j])
+                    .collect::<Vec<_>>();
+                let bound = formula.any(&causes);
+                conflicts.push(-formula.any(&[-seen, -bound]));
+                seen = formula.any(&[seen, bound]);
+            }
+        }
         // The score of a call is its weakest restriction. At each threshold
         // forbid every arm that falls below it. No argument products.
         let mut thresholds = candidate
@@ -136,7 +154,7 @@ pub(super) fn solve(candidates: &[Candidate]) -> Option<Coverage> {
         thresholds.sort_unstable();
         thresholds.dedup();
         for rank in thresholds {
-            let mut excluded = vec![];
+            let mut excluded = conflicts.clone();
             for (axis, arms) in candidate.ranks.iter().zip(&choices) {
                 for (&score, &arm) in axis.iter().zip(arms) {
                     if score < rank {
@@ -203,6 +221,7 @@ mod tests {
             let sizes = [1 + next(4), 1 + next(3), 1 + next(2)];
             let candidates = (0..1 + next(5))
                 .map(|_| Candidate {
+                    bindings: Bindings::default(),
                     shape: (case % 2 == 0).then(|| (next(2) == 1, next(3))),
                     ranks: sizes
                         .iter()

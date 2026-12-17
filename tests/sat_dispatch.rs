@@ -106,3 +106,30 @@ end",
     let hover = query(&mut server, "hover", 5, 3);
     assert_eq!(hover["contents"]["value"], "result : ~Symbol");
 }
+
+#[test]
+fn repeated_generic_variables_are_local_to_the_winning_arm() {
+    for (left, right, expected) in [
+        ("Int32", "String", "Bool"),
+        ("Int32 | String", "String", "Bool | Symbol"),
+        ("Int32 | String", "Float64 | Char", "Bool"),
+        ("Int32 | String", "Int32 | String", "Bool | Symbol"),
+    ] {
+        let src = format!(
+            "def pick(a : T, b : T) : Symbol forall T; :equal; end
+def pick(*args) : Bool; false; end
+def unused(a : {left}, b : {right})
+  result = pick(a, b)
+  result
+end"
+        );
+        let mut server = Server::default();
+        open(&mut server, &src);
+        let hover = query(&mut server, "hover", 4, 3);
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{src}"
+        );
+    }
+}
