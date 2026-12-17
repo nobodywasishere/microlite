@@ -18,7 +18,7 @@ fn only_an_attempt_past_the_last_step_marks_a_flow_incomplete() {
 
 #[test]
 fn a_truncated_tuple_keeps_its_siblings_and_does_not_taint_yields() {
-    let fields = vec!["1"; Limits::INDEX_TUPLE_WIDTH].join(", ");
+    let fields = ["1"; Limits::INDEX_TUPLE_WIDTH].join(", ");
     let index = index(format!(
         "def fits\n  {{{fields}}}\nend\n\
          def partial\n  yield 1\n  {{true, {{{fields}, 2}}}}\nend\n\
@@ -44,7 +44,7 @@ fn a_truncated_tuple_keeps_its_siblings_and_does_not_taint_yields() {
 #[test]
 fn yield_caps_are_local_to_the_block_inputs() {
     let sites = "  yield 1\n".repeat(Limits::INDEX_YIELD_SITES);
-    let args = vec!["1"; Limits::INDEX_YIELD_ARGS].join(", ");
+    let args = ["1"; Limits::INDEX_YIELD_ARGS].join(", ");
     let index = index(format!(
         "def fits : Nil\n{sites}end\n\
          def many : Nil\n{sites}  yield 2\nend\n\
@@ -71,7 +71,7 @@ fn oversized_bodies_do_not_obscure_explicit_results_or_ordinary_unknowns() {
     let index = index(format!(
         "def inferred\n  \"{long}\"\nend\n\
          def annotated : String\n  \"{long}\"\nend\n\
-         def unknown\n  external_name\nend"
+         def unknown\n  1 + 2\nend"
     ));
     let [inferred, annotated, unknown] = index.declarations.as_slice() else {
         panic!("expected three methods")
@@ -79,7 +79,7 @@ fn oversized_bodies_do_not_obscure_explicit_results_or_ordinary_unknowns() {
     assert!(inferred.summary_limited && inferred.ty.is_none());
     assert!(!annotated.summary_limited);
     assert!(matches!(&annotated.ty, Some(Summary::Named(ty)) if ty.as_str() == "String"));
-    assert!(!unknown.summary_limited);
+    assert!(unknown.ty.is_none() && !unknown.summary_limited);
 }
 
 #[test]
@@ -93,4 +93,20 @@ fn deep_constant_projection_is_local_to_its_initializer() {
     };
     assert!(!first.summary_limited && first.ty.is_some());
     assert!(second.summary_limited && second.ty.is_none());
+}
+
+#[cfg(feature = "trace-types")]
+#[test]
+fn nested_write_scans_charge_the_enclosing_yield_budget_once() {
+    // An explicit return restriction bypasses the much smaller method walk.
+    let statements = "  1\n".repeat(Limits::INDEX_INPUT_STEPS);
+    Limits::start();
+    let result = index(format!(
+        "def emit(value) : Nil\n{statements}  yield value\nend"
+    ));
+    let counts = Limits::take();
+    assert!(result.declarations[0].block_inputs_limited);
+    assert_eq!(counts.get("INDEX_INPUT_STEPS"), Some(&1));
+    assert!(!counts.contains_key("INDEX_WRITE_STEPS"));
+    assert!(!counts.contains_key("INDEX_FLOW_STEPS"));
 }

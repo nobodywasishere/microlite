@@ -12,7 +12,7 @@ impl Limits {
     pub const INDEX_WRITE_STEPS: usize = 64;
     /// Visits to find all writes leaving a branch.
     pub const INDEX_REACHING_STEPS: usize = 128;
-    /// Distinct control-flow alternatives retained before joining a result.
+    /// Control-flow alternatives retained before joining a result.
     pub const INDEX_ALTERNATIVES: usize = 8;
     /// Nested projections and value expressions in a return summary.
     pub const INDEX_VALUE_DEPTH: u8 = 4;
