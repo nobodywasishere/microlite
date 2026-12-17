@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.16.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.17.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -15,7 +15,13 @@ uvite inspect src/main.cr:12:5
 `inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.uvite.json` or the source file's directory.
 
 ## Live macro expansion
-Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crystal/macros.cr` documentation for member completion, hover and F12. For example, `foo.` on a macro parameter offers common `ASTNode` methods such as `id` and `stringify`. Type `foo.id.` for `MacroId` methods. Uvite follows simple assignments, positive `is_a?` guards and typed loops such as `{% for method in @type.methods %}`. It cannot always infer the concrete node passed by a caller. The SDK documentation file must be indexed for these member lookups.
+Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.
+
+- A parameter in `macro name(foo)` starts as an `ASTNode`. Type `foo.` for methods such as `id` and `stringify`, or `foo.id.` for `MacroId` methods.
+- In `foo.is_a?(StringLiteral | SymbolLiteral)`, completion and F12 use the macro node types. Inside the positive branch, Uvite offers methods shared by both kinds.
+- In `@type.methods.map { |m| m.name }`, hover on `m` shows `Def`. F12 on `name` also works in `@type.methods.map(&.name)`. A variable assigned from `@type.methods.first` keeps the type `Def | NilLiteral`.
+
+For optional macro values, completion includes the methods available when a value is present. Check for `nil` before relying on those methods. Uvite cannot always infer the concrete node passed by a caller.
 
 The [Rust interpreter](src/macros/mod.rs) runs in the native server and the VS Code WASM worker. Edit a macro definition, its arguments or the surrounding code and query the result immediately, including across open files and inside uncalled methods. No compiler, save, entrypoint or feature switch is required. Normal require resolution and configured flags still determine which declarations are visible. See the [editor example](extension/README.md#macros-and-blocks).
 

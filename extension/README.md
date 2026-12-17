@@ -11,7 +11,13 @@ Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `
 Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Uvite supplies the ECR, Slang and Markdown wrappers.
 
 ## Macros and blocks
-Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crystal/macros.cr` documentation for member completion, hover and F12. For example, `foo.` on a macro parameter offers common `ASTNode` methods such as `id` and `stringify`. Type `foo.id.` for `MacroId` methods. Uvite follows simple assignments, positive `is_a?` guards and typed loops such as `{% for method in @type.methods %}`. It cannot always infer the concrete node passed by a caller. The SDK documentation file must be indexed for these member lookups.
+Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.
+
+- A parameter in `macro name(foo)` starts as an `ASTNode`. Type `foo.` for methods such as `id` and `stringify`, or `foo.id.` for `MacroId` methods.
+- In `foo.is_a?(StringLiteral | SymbolLiteral)`, completion and F12 use the macro node types. Inside the positive branch, Uvite offers methods shared by both kinds.
+- In `@type.methods.map { |m| m.name }`, hover on `m` shows `Def`. F12 on `name` also works in `@type.methods.map(&.name)`. A variable assigned from `@type.methods.first` keeps the type `Def | NilLiteral`.
+
+For optional macro values, completion includes the methods available when a value is present. Check for `nil` before relying on those methods. Uvite cannot always infer the concrete node passed by a caller.
 
 Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
 
