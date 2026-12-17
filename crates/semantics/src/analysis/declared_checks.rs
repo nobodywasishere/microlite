@@ -152,11 +152,12 @@ impl<'a> Ctx<'a> {
                 "call" if matches!(n.kind(), "argument_list" | "block") => {
                     self.may_call_macro(parent)
                 }
-                "expressions" | "then" => {
-                    std::iter::successors(n.prev_named_sibling(), |s| s.prev_named_sibling())
-                        .take(Limits::EXIT_LOOKBACK)
-                        .any(|stmt| Flow::exits(self.doc, stmt))
-                }
+                // Only proven contradictions reach this check. A forward
+                // cursor sees distant exits without a fixed lookback window.
+                "expressions" | "then" => parent
+                    .named_children(&mut parent.walk())
+                    .take_while(|&s| s != n)
+                    .any(|stmt| Flow::exits(self.doc, stmt)),
                 _ => false,
             }
         })

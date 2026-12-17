@@ -620,6 +620,28 @@ mod tests {
     }
 
     #[test]
+    fn a_distant_exit_is_distinct_from_a_long_list_of_ordinary_siblings() {
+        for first in ["return", "1"] {
+            let preceding = "  1\n".repeat(350);
+            let source = format!("def f\n  {first}\n{preceding}  target(0)\nend");
+            let start = source.find("target").unwrap();
+            let doc = Document::new(&mut crate::parser(), source, 1);
+            let ctx = Ctx::new("file:///main.cr", &doc, vec![], &DEFAULT_TARGET);
+            let leaf = doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(start, start + 1)
+                .unwrap();
+            let call = ancestors(leaf).find(|n| n.kind() == "call").unwrap();
+            let check = ctx
+                .queries
+                .dependencies
+                .capture(|| ctx.skipped_expression(call));
+            assert_eq!(check, Outcome::complete(first == "return"));
+        }
+    }
+
+    #[test]
     fn a_wide_call_cannot_hide_a_later_declared_type_error() {
         let args = vec!["1"; Limits::DIAGNOSTIC_ARGUMENTS + 1].join(", ");
         let result = check(format!("take({args})\ndef bad : Int32\n true\nend"));

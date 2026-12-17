@@ -102,7 +102,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         self.method_result(&self.implicit(method), declaration, &mut {
-            Limits::EXPRESSION_DEPTH
+            Limits::SUMMARY_BUDGET
         })
     }
 

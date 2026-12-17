@@ -119,7 +119,7 @@ impl Ctx<'_> {
                             };
                             let matches = self.lookup(recv, method, true);
                             Self::unique_result(&matches).and_then(|method| {
-                                self.method_result(recv, method, &mut { Limits::EXPRESSION_DEPTH })
+                                self.method_result(recv, method, &mut { Limits::SUMMARY_BUDGET })
                             })
                         }
                     };

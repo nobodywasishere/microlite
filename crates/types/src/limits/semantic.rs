@@ -24,6 +24,8 @@ impl Limits {
     pub const DECLARED_FLOW: usize = 256;
     /// Nested receiver, block and method queries along a single expression.
     pub const EXPRESSION_DEPTH: u8 = 24;
+    /// A summary reached from an expression shares its remaining depth.
+    pub const SUMMARY_BUDGET: u8 = Self::EXPRESSION_DEPTH;
     /// Nested substitutions or comparisons of generic syntax.
     pub const GENERIC_DEPTH: u8 = 8;
     /// Distinct instantiated parents considered while specializing a receiver.
@@ -92,8 +94,6 @@ impl Limits {
     pub const MACRO_API_BYTES: usize = 256 * 1024;
     /// Nesting inspected when comparing constant branch patterns.
     pub const CONSTANT_PATTERN_DEPTH: u8 = 8;
-    /// Previous siblings checked for dominating exits in a diagnostic.
-    pub const EXIT_LOOKBACK: usize = 64;
 
     /// Record the bound only on the path that actually stops the query.
     pub fn reached(name: &'static str, reached: bool) -> bool {
@@ -112,7 +112,7 @@ impl Limits {
     }
 
     pub fn summary_budget(depth: u8) -> Option<u8> {
-        Self::EXPRESSION_DEPTH.checked_sub(depth).or_else(|| {
+        Self::SUMMARY_BUDGET.checked_sub(depth).or_else(|| {
             Self::hit("EXPRESSION_DEPTH");
             None
         })
@@ -121,7 +121,7 @@ impl Limits {
     /// A detached structural search may have more work left than a single
     /// expression permits. It starts a fresh expression at depth zero.
     pub fn depth_from_budget(remaining: u8) -> u8 {
-        Self::EXPRESSION_DEPTH.saturating_sub(remaining)
+        Self::SUMMARY_BUDGET.saturating_sub(remaining)
     }
 
     pub fn refine_structural(count: usize) -> bool {
