@@ -152,7 +152,7 @@ impl Site {
                 {
                     return Some((String::new(), None));
                 }
-                *incomplete |= opaque_splice(&doc);
+                *incomplete |= opaque_splice(&doc) || calls_macro(&self.code, macros);
                 return None;
             };
             // Nested expansions have already lost their original offsets.
@@ -519,6 +519,24 @@ fn escapes_owner(source: &str) -> bool {
         }
     }
     false
+}
+
+// An unevaluated arm can invoke a macro that reopens a different
+// owner. Look for calls at statement boundaries, including inline arms.
+// A matching name inside a declaration (e.g. fun) is not a call.
+fn calls_macro(source: &str, macros: &Macros) -> bool {
+    source
+        .split("%}")
+        .flat_map(|part| part.split(['\n', ';']))
+        .any(|line| {
+            let head = line
+                .trim_start()
+                .split([' ', '\t', '(', '{'])
+                .next()
+                .unwrap_or("");
+            let name = head.rsplit(['.', ':']).next().unwrap_or("");
+            macros.contains_key(name)
+        })
 }
 
 // Unrenderable interpolations are open-ended unless they can only
@@ -921,6 +939,21 @@ end"#,
             let live = collect(&index(&format!("class Item\n{body}\nend")));
             assert!(!live.complete_for("Other"), "{body}");
         }
+    }
+
+    #[test]
+    fn a_macro_in_an_unresolved_guard_can_reopen_another_owner() {
+        let program = index(
+            r#"macro install
+  class ::Other
+    def optional; end
+  end
+end
+class Item
+  {% if read_file?("word.txt") %} install {% end %}
+end"#,
+        );
+        assert!(!collect(&program).complete_for("Other"));
     }
 
     #[test]
