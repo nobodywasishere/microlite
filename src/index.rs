@@ -584,10 +584,10 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
                 return None;
             }
             summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
-                summarize_expr(doc, method, rhs)
+                summarize_expr(doc, method, rhs).or_else(|| returns::collect(doc, method, rhs))
             })?;
         } else if local {
-            arms.push(Summary::Unknown);
+            arms.push(returns::guarded_local(doc, method, expr).unwrap_or(Summary::Unknown));
         } else {
             let summary =
                 summarize_expr(doc, method, expr).or_else(|| returns::collect(doc, method, expr));

@@ -20,6 +20,8 @@ pub enum Source {
     },
     Index {
         member: String,
+        arity: usize,
+        guarded: bool,
         optional: bool,
     },
     Constant(String),
@@ -180,9 +182,36 @@ fn single(node: Node) -> Option<Node> {
 }
 
 pub(super) fn collect(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+    paths(doc, method, expr, false)
+}
+
+fn paths(doc: &Document, method: Node, expr: Node, discard_nil: bool) -> Option<Summary> {
     let mut exits = Vec::new();
-    collect_expr(doc, method, expr, false, &mut exits, 0)?;
+    collect_expr(doc, method, expr, discard_nil, &mut exits, 0)?;
     Some(Summary::Paths(exits.into_boxed_slice()))
+}
+
+// A guarded early return reads the local at the guard, not at the end
+// of the method. Only a single, unambiguous write can stand in for it.
+pub(super) fn guarded_local(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+    let ret = expr.parent()?.parent()?;
+    let guard = ret.parent()?;
+    if ret.kind() != "return"
+        || guard.kind() != "modifier_if"
+        || guard.child_by_field_name("then")? != ret
+        || doc.source(guard.child_by_field_name("cond")?) != doc.source(expr)
+    {
+        return None;
+    }
+    let writes = doc.writes_before(method.child_by_field_name("body")?, expr, &mut 64)?;
+    let [Some(id)] = writes.as_slice() else {
+        return None;
+    };
+    let assignment = id.parent()?;
+    if assignment.kind() != "assign" || assignment.named_child_count() != 2 {
+        return None;
+    }
+    paths(doc, method, assignment.child_by_field_name("rhs")?, true)
 }
 
 // Follow one local alias of a field. A parameter, shadowing block or
@@ -292,31 +321,42 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
         {
             return None;
         }
+        if id.kind() == "identifier"
+            && doc
+                .writes_before(method.child_by_field_name("body")?, id, &mut 64)?
+                .as_slice()
+                != [None]
+        {
+            return None;
+        }
         Some(name.to_owned())
+    };
+    let indexed = |index: Node, guarded| {
+        let (arity, false) = projection_shape(doc, index)? else {
+            return None;
+        };
+        Some(Source::Index {
+            member: member(expr.child_by_field_name("receiver")?)?,
+            arity,
+            guarded,
+            optional: doc.source(index).ends_with('?'),
+        })
     };
     Some(match expr.kind() {
         "constant" => Source::Constant(doc.source(expr).into()),
         "identifier" | "instance_var" => Source::Member(member(expr)?),
-        "index_call" if !doc.source(expr).ends_with('?') => Source::Index {
-            member: member(expr.child_by_field_name("receiver")?)?,
-            optional: false,
-        },
+        "index_call" => indexed(expr, false)?,
         "call" if doc.source(expr.child_by_field_name("method")?) == "try" => {
-            let args = expr.child_by_field_name("arguments")?;
-            let block = args.named_child(0)?;
-            let call = block.named_child(0)?.named_child(0)?;
-            if args.named_child_count() != 1
-                || block.kind() != "block_argument"
+            // @items.try &.[key]? guards the receiver and sends []?.
+            let block = single(expr.child_by_field_name("arguments")?)?;
+            let call = single(single(block)?)?;
+            if block.kind() != "block_argument"
                 || call.kind() != "index_call"
                 || call.child_by_field_name("receiver").is_some()
-                || doc.source(call).ends_with('?')
             {
                 return None;
             }
-            Source::Index {
-                member: member(expr.child_by_field_name("receiver")?)?,
-                optional: true,
-            }
+            indexed(call, true)?
         }
         "call" => {
             let (0, block) = projection_shape(doc, expr)? else {

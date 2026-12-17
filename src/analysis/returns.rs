@@ -501,25 +501,36 @@ impl<'a> Analysis<'a> {
                 recv.distribute(|arm| self.member_type(arm, name, true, 0, *block, budget))?
                     .name
             }
-            Source::Index { member, optional } => {
+            Source::Index {
+                member,
+                arity,
+                guarded,
+                optional,
+            } => {
+                let name = if *optional { "[]?" } else { "[]" };
                 let store = self.member_type(target, member, false, 0, false, budget)?;
                 store
                     .distribute(|arm| {
-                        if *optional && arm.name == "Nil" {
+                        if *guarded && arm.name == "Nil" {
                             return Some(arm.clone());
                         }
                         // A recursive index operation adds no new values.
-                        if arm == target && method.name == "[]" {
+                        if arm == target && method.name == name {
                             return Some(Receiver::from_member("NoReturn"));
                         }
-                        if let Some(value) = self.collection_element(arm) {
+                        if *arity == 1
+                            && let Some(value) = self.collection_element(arm)
+                        {
                             return Some(Receiver {
-                                name: value,
+                                name: if *optional {
+                                    unions::optional(&value)?
+                                } else {
+                                    value
+                                },
                                 class: false,
                             });
                         }
-                        let indexers = self.lookup(arm, "[]", true);
-                        self.detached_result(arm, &indexers, budget)
+                        self.member_type(arm, name, true, *arity, false, budget)
                     })?
                     .name
             }
