@@ -276,7 +276,13 @@ impl Eval<'_> {
                             // Literal segments (including expanded magic constants)
                             // are already strings. Macro variables render as syntax.
                             match value {
-                                Str(raw) if matches!(expr.kind(), "pseudo_constant" | "string") => {
+                                Str(raw)
+                                    if expr.kind() == "pseudo_constant"
+                                        || expr.kind() == "string"
+                                            && !expr
+                                                .named_children(&mut expr.walk())
+                                                .any(|c| c.kind() == "interpolation") =>
+                                {
                                     s.push_str(&raw)
                                 }
                                 _ => s.push_str(&self.ctx.render(&value)?),

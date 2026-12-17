@@ -396,8 +396,16 @@ impl<'a> Eval<'a> {
         match node.kind() {
             "expressions" => {
                 let mut start = node.start_byte();
-                for child in node.named_children(&mut node.walk()) {
-                    if child.kind() == "macro_content" {
+                // A quoted macro literal can itself contain {{ ... }} and
+                // {% ... %}, even inside a runtime string interpolation.
+                // Only consume those splices. Leave surrounding syntax intact.
+                let mut pending: Vec<_> = node.named_children(&mut node.walk()).collect();
+                pending.reverse();
+                while let Some(child) = pending.pop() {
+                    if child.kind() == "macro_content" || !child.kind().starts_with("macro_") {
+                        let at = pending.len();
+                        pending.extend(child.named_children(&mut child.walk()));
+                        pending[at..].reverse();
                         continue;
                     }
                     self.literal(doc, start, child.start_byte())?;
@@ -577,6 +585,36 @@ mod tests {
         };
         let call = doc.tree.root_node().named_child(0)?;
         trace_template(&ctx, def, &doc, call, indexed).map(|t| (t.source, t.reads))
+    }
+
+    #[test]
+    fn expands_macros_inside_literal_strings_and_preserves_runtime_interpolation() {
+        let template = r###"macro show(key)
+          puts "pre {{key.id}} post"
+          puts "mode: {% if key.id == "bob" %}yes{% else %}no{% end %}"
+          puts "num #{ {{key.id}}_count } #{runtime}"
+          puts "\#{{key.id}}"
+        end"###;
+        assert_eq!(
+            render(template, r#"show("bob")"#).as_deref(),
+            Some(
+                r###"puts "pre bob post" puts "mode: yes" puts "num #{ bob_count } #{runtime}" puts "\#bob""###
+            )
+        );
+        assert_eq!(render(r#"macro m; puts "x {{missing}} y"; end"#, "m"), None);
+    }
+
+    #[test]
+    fn interpolation_in_evaluated_strings_uses_crystal_ast_printing() {
+        // Crystal appends literal segments directly, but stringifies the
+        // result of a nested computation, including its quotes.
+        let template = r###"macro label(s)
+          {{ "#{s}|#{s.id}|#{"ab"}|#{"X#{s.id}"}|#{s.upcase}|#{1 == 1}".id }}
+        end"###;
+        assert_eq!(
+            render(template, r#"label("bob")"#).as_deref(),
+            Some(r#""bob"|bob|ab|"Xbob"|"BOB"|true"#)
+        );
     }
 
     #[test]

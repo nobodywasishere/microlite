@@ -790,7 +790,7 @@ module.exports = grammar({
       $._line_continuation,
       alias($._macro_string_contents, $.literal_content),
       alias($.string_escape_sequence, $.escape_sequence),
-      alias(token.immediate('\\#{'), $.escape_sequence),
+      // ignored_backslash consumes \# only. The next {{ or {% starts a macro.
       alias($.ignored_backslash, $.escape_sequence),
       alias($.macro_interpolation, $.interpolation),
       $._macro_node,
