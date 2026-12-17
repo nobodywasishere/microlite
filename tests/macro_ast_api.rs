@@ -169,3 +169,24 @@ end"#;
         ["generated_4"]
     );
 }
+
+#[test]
+fn large_constant_and_annotation_evidence_follows_the_buffer() {
+    let mut server = Server::default();
+    let source = r#"annotation Mark; end
+TABLE = ["payload", :current]
+class Example
+  @[Mark("annotation_text")]
+  def marker; end
+  {% if TABLE.first.size == 70000 && @type.methods.first.annotation(Mark)[0].size == 12000 %}
+    def self.generated_{{TABLE.last.id}}; end
+  {% end %}
+end"#
+        .replace("payload", &"x".repeat(70_000))
+        .replace("annotation_text", &"y".repeat(12_000));
+    assert_eq!(generated(&mut server, 1, &source), ["generated_current"]);
+    let edited = source.replace(":current", ":changed");
+    assert_eq!(generated(&mut server, 2, &edited), ["generated_changed"]);
+    let shorter = edited.replacen("yyyy", "y", 1);
+    assert!(generated(&mut server, 3, &shorter).is_empty());
+}

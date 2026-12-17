@@ -1614,12 +1614,11 @@ impl Index {
         {
             preceding = annotation;
         }
-        let annotations = (preceding != full && full.start_byte() - preceding.start_byte() <= 8192)
-            .then(|| {
-                doc.text[preceding.start_byte()..full.start_byte()]
-                    .trim()
-                    .into()
-            });
+        let annotations = (preceding != full).then(|| {
+            doc.text[preceding.start_byte()..full.start_byte()]
+                .trim()
+                .into()
+        });
         let value = node
             .child_by_field_name("rhs")
             .or_else(|| node.child_by_field_name("value"))

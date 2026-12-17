@@ -51,6 +51,9 @@ impl Index {
             }
             let bindings = vars.iter().copied().zip(values).collect();
             let (text, origins) = expand(doc, body, bindings, &mut budget)?;
+            // An empty expansion still retains a tree. Charge each fragment
+            // and its source map until the complete loop can be committed.
+            budget = budget.checked_sub(size_of::<Document>() + size_of_val(origins.as_slice()))?;
             let fragment = Document::new(&mut parser, text, 0);
             if fragment.tree.root_node().has_error() || !fragment.recovered_dots.is_empty() {
                 return None;
