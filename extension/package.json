@@ -13,6 +13,7 @@
   "activationEvents": ["onLanguage:crystal", "onLanguage:html.ecr", "onLanguage:ecr"],
   "contributes": {
     "commands": [
+      { "command": "microlite.allowMacroGenerators", "title": "Allow Macro Generators for This Session", "category": "Microlite" },
       { "command": "microlite.selectEntrypoint", "title": "Select Entrypoint", "category": "Microlite" }
     ],
     "keybindings": [{

@@ -310,7 +310,9 @@ test("generated locations and edited buffers do not receive misleading ranges", 
 });
 
 test("missing compilers and templates without a host clear earlier errors", async t => {
-  const h = await host(t);
+  const client = snapshotClient(), availability = [];
+  client.generators = { compilerMissing(key, missing) { availability.push({ key, missing }); } };
+  const h = await host(t, client);
   const source = await h.write(h.a, "leaf.cr", "broken");
   const view = await h.write(h.a, "view.ecr", "<%= text %>");
   const first = await h.next(source);
@@ -325,6 +327,10 @@ test("missing compilers and templates without a host clear earlier errors", asyn
   h.save(source);
   await until(() => h.errors.size === 0);
   assert.match(h.log, /compiler on PATH/);
+  assert.deepEqual(availability.at(-1), { key: uri(h.a).toString(), missing: true });
+  h.enabled = false;
+  h.configure();
+  assert.equal(availability.at(-1).missing, false);
   assert.equal(h.calls.length, 2);
   assert.equal(h.items.length, 2);
   assert.ok(h.items.every(item => !item.visible));

@@ -85,9 +85,9 @@ function runBuild(command, args, cwd, signal, timeout = 300000) {
     });
     child.once("close", (code, reason) => {
       if (code == null) return stop(new Error("Crystal build terminated by " + reason));
-      if (finish()) resolve({
-        code, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString()
-      });
+      if (!finish()) return;
+      const output = Buffer.concat(stdout);
+      resolve({ code, stdout: command.rawOutput ? output : output.toString(), stderr: Buffer.concat(stderr).toString() });
     });
     signal?.addEventListener("abort", abort, { once: true });
   });

@@ -311,6 +311,145 @@ const activity = {
   "textDocument/inlayHint": "Inferring types"
 };
 
+// Browsers and remote hosts can still evaluate pure macros and reads.
+// A trusted local folder needs separate session consent to start generators.
+function generatorHost(context, client) {
+  const projects = new Map(), missing = new Set();
+  const command = "microlite.allowMacroGenerators";
+  const local = () => workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
+    client.workspaceFolders.every(f => Uri.parse(f.uri).scheme === "file");
+  let status;
+
+  const dirty = key => workspace.textDocuments.some(d =>
+    !d.isClosed && d.isDirty && workspace.getWorkspaceFolder(d.uri)?.uri.toString() === key);
+
+  function project(folder) {
+    const key = folder.uri.toString();
+    if (!projects.has(key)) projects.set(key, { folder, key, dirty: dirty(key), generation: 0 });
+    return projects.get(key);
+  }
+
+  function show() {
+    const partial = [...projects.values()].filter(p => p.reason);
+    if (!partial.length && !missing.size) {
+      status?.dispose();
+      status = undefined;
+      return;
+    }
+    status ??= vscode.window.createStatusBarItem("microlite.partial", vscode.StatusBarAlignment.Left);
+    status.name = "Microlite analysis";
+    status.text = "$(info) Microlite · Partial";
+    const reasons = partial.map(p => p.folder.name + " — " + p.reason);
+    if (missing.size) reasons.push("Build diagnostics are unavailable because Crystal was not found on PATH.");
+    status.tooltip = reasons.join("\n");
+    const blocked = partial.find(p => p.blocked);
+    status.command = blocked && { command, title: "Allow Macro Generators", arguments: [blocked.key] };
+    status.show();
+  }
+
+  function reset(p, rebuild, revoke = false) {
+    if (!p) return;
+    p.generation++;
+    p.runner?.reset(rebuild);
+    p.reason = undefined;
+    if (revoke) projects.delete(p.key);
+    show();
+    client.notify("microlite/invalidateRuns", { rootUri: p.key });
+  }
+
+  async function allow(key) {
+    if (!local()) {
+      return vscode.window.showInformationMessage("Macro generators require a trusted local desktop workspace.");
+    }
+    const folders = workspace.workspaceFolders || [];
+    const folder = key ? folders.find(f => f.uri.toString() === key) :
+      folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick();
+    if (!folder) return;
+    const p = project(folder);
+    const config = client.workspaceFolders.find(f => f.uri === p.key);
+    if (!config || p.runner || client.stale.has(p.key)) return;
+    const action = "Allow for This Session";
+    const answer = await vscode.window.showWarningMessage(
+      "Allow Microlite to run Crystal macro generators in " + folder.name + "?",
+      { modal: true, detail: folder.uri.fsPath + "\n\nGenerators run arbitrary project code with your permissions during analysis. Only allow this if you trust the code." },
+      action);
+    if (answer !== action || !local() || projects.get(p.key) !== p || client.stale.has(p.key) || p.runner) return;
+    p.runner = require("./generators.cjs").generators(folder.uri.fsPath,
+      () => crystalCommand(client.workspaceFolders, require("node:path")), config.microlite?.stdlibPath);
+    reset(p, true);
+  }
+
+  async function accept(request) {
+    const { rootUri, ticket } = request;
+    const folder = workspace.workspaceFolders?.find(f => f.uri.toString().replace(/\/?$/, "/") === rootUri);
+    const reply = (state, text) => client.notify("microlite/macroInput", { ticket, state, text });
+    if (!folder) return reply("unavailable");
+    const p = project(folder);
+    const generation = p.generation;
+    function partial(reason, blocked = false, state = "unavailable") {
+      p.reason = reason;
+      p.blocked = blocked;
+      show();
+      reply(state);
+    }
+    if (!local()) return partial("Macro generators require a trusted local desktop workspace.");
+    if (request.crystalVersion) return partial("Macro generators are disabled for pinned Crystal versions.");
+    if (client.stale.has(p.key)) return partial("Reload the window to apply updated project settings.");
+    if (!p.runner) return partial("Click to allow Crystal macro generators for this session.", true);
+    const uri = Uri.parse(request.uri);
+    if (uri.scheme !== "file" || workspace.getWorkspaceFolder(uri)?.uri.toString() !== p.key) {
+      return partial("A macro generator is outside this workspace folder.");
+    }
+    if (dirty(p.key)) {
+      return partial("Macro generators are waiting for unsaved changes.");
+    }
+    try {
+      const text = await p.runner.run(uri.fsPath, request);
+      if (generation !== p.generation) return;
+      if (text === undefined) return partial("No Crystal compiler was found on PATH.");
+      reply("file", text);
+    } catch {
+      if (generation === p.generation) partial("A Crystal macro generator failed.", false, "error");
+    }
+  }
+
+  function changed(uri, saved) {
+    if (!projects.size) return;
+    const key = workspace.getWorkspaceFolder(uri)?.uri.toString();
+    const p = projects.get(key);
+    if (!p) return;
+    // Ignore clean tabs opening and repeated keystrokes while dirty.
+    const pending = dirty(key);
+    if (!saved && p.dirty === pending) return;
+    p.dirty = pending;
+    reset(p, saved && uri.path.endsWith(".cr"));
+  }
+
+  context.subscriptions.push(vscode.commands.registerCommand(command, allow), { dispose() {
+    for (const p of projects.values()) {
+      p.generation++;
+      p.runner?.reset(true);
+    }
+    projects.clear();
+    missing.clear();
+    show();
+  } });
+  if (workspace.onDidChangeWorkspaceFolders) context.subscriptions.push(
+    workspace.onDidChangeWorkspaceFolders(({ removed }) => {
+      for (const { uri } of removed) reset(projects.get(uri.toString()), true, true);
+    })
+  );
+  return {
+    accept, changed,
+    clear(key) { reset(projects.get(key), true); },
+    compilerMissing(key, absent) {
+      if (absent) missing.add(key);
+      else missing.delete(key);
+      show();
+    }
+  };
+}
+
 // Macro inputs share one watch per file. A negative lookup is a dependency
 // too. The worker owns the ticket until the last consumer releases it.
 function macroInputs(context, client) {
@@ -370,13 +509,17 @@ function macroInputs(context, client) {
     send(file.ticket, workspace.isTrusted && folder(file.root) ? result : unavailable);
   }
 
-  function changed(uri) {
-    if (!uri || !files.size) return;
+  function changed(uri, saved = false) {
+    if (!uri) return;
+    client.generators?.changed(uri, saved);
+    if (!files.size) return;
     const file = files.get(uri.toString());
     if (file) return update(file);
   }
 
-  function accept({ kind, rootUri, uri: raw, ticket }) {
+  function accept(request) {
+    if (request.kind === "run") return client.generators.accept(request);
+    const { kind, rootUri, uri: raw, ticket } = request;
     const uri = Uri.parse(raw), key = uri.toString();
     const previous = files.get(key);
     if (kind === "drop" && previous?.ticket !== ticket) return;
@@ -401,9 +544,10 @@ function macroInputs(context, client) {
       const literal = relative.replace(/[\[\]*?{}]/g, "[$&]");
       const pattern = new vscode.RelativePattern(root, literal);
       const watcher = file.watcher = workspace.createFileSystemWatcher(pattern);
-      watcher.onDidCreate(changed);
-      watcher.onDidChange(changed);
-      watcher.onDidDelete(changed);
+      const disk = uri => changed(uri, true);
+      watcher.onDidCreate(disk);
+      watcher.onDidChange(disk);
+      watcher.onDidDelete(disk);
     }
     files.set(key, file);
     return update(file);
@@ -519,6 +663,7 @@ async function connect(context) {
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
+  client.generators = generatorHost(context, client);
   client.inputs = inputs = macroInputs(context, client);
   return client;
 }
@@ -543,7 +688,7 @@ function syncFiles(context, client, library) {
 
   async function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
-    if (!indexing) client.inputs.changed(uri);
+    if (!indexing) client.inputs.changed(uri, true);
     const ticket = {};
     reading.set(key, ticket);
     if (!indexing && !overlaid(key)) client.changed.fire(key);
@@ -568,7 +713,7 @@ function syncFiles(context, client, library) {
   context.subscriptions.push(watcher,
     { dispose: () => { stopped = true; } },
     workspace.onDidSaveTextDocument(doc => {
-      client.inputs.changed(doc.uri);
+      client.inputs.changed(doc.uri, true);
       if (!languageId(doc)) return;
       if (doc.isDirty) return refresh(doc.uri);
       const uri = doc.uri.toString();
@@ -722,6 +867,7 @@ function configureProjects(context, client) {
     const folder = folders.find(f => Uri.joinPath(Uri.parse(f.uri), ".microlite.json").toString() === uri.toString());
     if (!folder || stale.has(folder.uri)) return;
     stale.add(folder.uri);
+    client.generators.clear(folder.uri);
     if (checks) {
       checks.clear(folder.uri);
       client.notify("microlite/beginExpansions", { rootUri: folder.uri });
@@ -774,6 +920,7 @@ function configureProjects(context, client) {
       throw new Error("Microlite could not select " + name + ".");
     }
     selected.set(rootUri, name);
+    client.generators.clear(rootUri);
     checks?.clear(rootUri);
     client.refresh(rootUri);
   }

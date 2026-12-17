@@ -28,6 +28,20 @@ async function exists(file) {
   }
 }
 
+// Both the save check and a run generator build target the local host.
+async function configureBuild(command, args, cwd, flags, stdlibPath) {
+  for (const flag of flags || []) {
+    if (!targetFlags.has(flag)) args.push("-D", flag);
+  }
+  if (stdlibPath) {
+    const sdk = path.resolve(cwd, stdlibPath);
+    if (await exists(path.join(sdk, "prelude.cr"))) {
+      const env = command.options.env;
+      env.CRYSTAL_PATH = ["lib", sdk, env.CRYSTAL_PATH].filter(Boolean).join(path.delimiter);
+    }
+  }
+}
+
 async function target(root, saved, entrypoint) {
   if (entrypoint) {
     const file = path.resolve(root, entrypoint.replaceAll("\\", "/"));
@@ -155,23 +169,15 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
       anchor = entry;
       const command = await compiler();
       if (signal.aborted) return;
+      client?.generators?.compilerMissing(root.toString(), !command);
       if (!command) {
         state.diagnostics.clear();
         log.appendLine("No Crystal compiler on PATH. Skipping build in " + cwd);
         return;
       }
       const args = ["build", "--no-codegen", "--no-debug", "--no-color", "--error-trace", "--format", "json"];
-      for (const flag of selected?.flags || []) {
-        if (!targetFlags.has(flag)) args.push("-D", flag);
-      }
+      await configureBuild(command, args, cwd, selected?.flags, settings.stdlibPath);
       args.push(entry);
-      if (settings.stdlibPath) {
-        const sdk = path.resolve(cwd, settings.stdlibPath);
-        if (await exists(path.join(sdk, "prelude.cr"))) {
-          const env = command.options.env;
-          env.CRYSTAL_PATH = ["lib", sdk, env.CRYSTAL_PATH].filter(Boolean).join(path.delimiter);
-        }
-      }
       if (signal.aborted || !enabled(root)) return;
       // Show one indicator across reflection and any retry, only once Crystal runs.
       const run = (cmd, argv) => {
@@ -250,6 +256,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   }
 
   function remove(key, state) {
+    client?.generators?.compilerMissing(key, false);
     client?.notify("microlite/beginExpansions", { rootUri: key });
     cancel(state);
     state.diagnostics.dispose();
@@ -282,6 +289,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
     { dispose() { for (const [key, state] of projects) remove(key, state); } }
   );
   return { clear(key) {
+    client?.generators?.compilerMissing(key, false);
     const state = projects.get(key);
     if (!state) return;
     cancel(state);
@@ -289,4 +297,4 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   } };
 }
 
-module.exports = { register };
+module.exports = { register, configureBuild };
