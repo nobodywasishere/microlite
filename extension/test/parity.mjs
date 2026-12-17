@@ -552,3 +552,44 @@ test("union coverage above 64 combinations follows overload edits and undo in WA
   assert.deepEqual(replies.slice(1, 4).map(r => r.result.contents.value),
     ["result : Int32 | String", "result : ~Int32", "result : Int32 | String"]);
 });
+
+test("structural constraints follow unsaved provider edits and undo without callers", async () => {
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
+  const uri = "file:///workspace/main.cr", lib = "file:///workspace/sinks.cr";
+  const messages = [];
+  const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
+  send("initialize", isolated, 0);
+  send("initialized", {});
+  const text = 'require "./sinks"\ndef render(sink)\n  sink.flush\n  sink.write(1)\nend\n';
+  const providers = [
+    "class FileSink", "  def flush; end", "  def write(x : Int32); end", "end",
+    "class Other", "  def write(x : Int32); end", "end", ""
+  ].join("\n");
+  const open = (uri, text) => send("textDocument/didOpen", {
+    textDocument: { uri, text, version: 1, languageId: "crystal" }
+  });
+  open(uri, text);
+  open(lib, providers);
+  const probe = id => {
+    send("textDocument/definition", { textDocument: { uri }, position: { line: 3, character: 8 } }, id);
+    send("textDocument/hover", { textDocument: { uri }, position: { line: 3, character: 3 } }, id + 1);
+  };
+  probe(1);
+  const change = (version, text) => send("textDocument/didChange", {
+    textDocument: { uri: lib, version }, contentChanges: [{ text }]
+  });
+  change(2, providers + "class Other; def flush; end; end\n");
+  probe(3);
+  change(3, providers);
+  probe(5);
+  send("shutdown", null, 7);
+  send("exit", {});
+  const replies = messages.map(run).filter(Boolean);
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  const results = replies.map(r => r.result);
+  assert.deepEqual(results[1].map(d => [d.uri, d.range.start.line]), [[lib, 2]]);
+  assert.equal(results[2].contents.value, "sink : ~FileSink");
+  assert.deepEqual(results[3], []);
+  assert.equal(results[4], null);
+  assert.deepEqual(results.slice(5, 7), results.slice(1, 3));
+});

@@ -71,10 +71,16 @@ def dispatch(x)
 end
 def working(user : User)
   user.ping
+end
+class Other; def ping; end; end
+class User; def ready; end; end
+def inferred(input)
+  input.ready
+  input.ping
 end`;
     const { call, pair, run } = fixture(t, source);
     const result = run([...pair("one", [call(3), call(5), call(6)]),
-      ...pair("two", [call(7), call(8), call(9), call(12)])], process.env.MICROLITE);
+      ...pair("two", [call(7), call(8), call(9), call(12), call(18)])], process.env.MICROLITE);
     assert.equal(result.status, 0, result.stderr);
     const rows = result.stdout.trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(rows[0].receiver.position, { line: 2, character: 8 });
@@ -84,8 +90,10 @@ end`;
       [{ shape: "shorthand" }, { shape: "indexed" }, { shape: "parenthesized" }]);
     assert.equal(rows[6].receiver.hover, "user : User");
     assert.equal(rows[6].status, "correct");
+    assert.equal(rows[7].receiver.hover, "input : ~User");
+    assert.equal(rows[7].status, "correct");
     const summary = JSON.parse(result.stderr);
-    assert.deepEqual(summary.current, { unanswered: 6, correct: 1 });
+    assert.deepEqual(summary.current, { unanswered: 6, correct: 2 });
     assert.deepEqual(summary.remaining.targets, { "ping model.cr:2": 6 });
     assert.equal(summary.remaining.groups["bare / no hover / assignment"], 1);
   });
