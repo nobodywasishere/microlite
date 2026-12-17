@@ -10,7 +10,7 @@ VS Code treats Microlite as a separate extension. [Migrate your settings](extens
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.25.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.25.1.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In VS Code, hovering a method declaration shows that overload’s documentation and inferred types. Inline type and argument hints are off by default. Set `"microlite.inlayHints.enabled": true` in VS Code settings to enable them. Set `"microlite.compactUnknowns": false` there to expand `~String` to `String | _` in hints and hovers. The old `compactUnknowns` field in `.microlite.json` is ignored. Native clients can set `initializationOptions.compactUnknowns` or pass `compactUnknowns` on individual hover and inlay hint requests.
 

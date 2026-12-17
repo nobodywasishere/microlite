@@ -3,7 +3,7 @@
   "displayName": "Microlite",
   "description": "Crystal language support with highlighting, navigation, formatting and compiler checks on save.",
   "publisher": "nobodywasishere",
-  "version": "0.25.0",
+  "version": "0.25.1",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Formatters"],
   "type": "module",
