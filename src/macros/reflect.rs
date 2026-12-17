@@ -1,4 +1,4 @@
-//! Reflection reads declaration handles, never method bodies. Resolve an
+//! Follow declaration handles, reading bodies on demand. Resolve an
 //! unrestricted return type or an incomplete constant to unknown rather
 //! than evaluating Crystal code to fill in the gaps.
 use super::{Context, Eval, Value};
@@ -623,6 +623,76 @@ impl Context<'_> {
             }
         }
         Value::Array(types)
+    }
+
+    // Like Crystal's stable_abi?, decline extensible structs and modules.
+    // The target, never the WASM process, determines address width.
+    pub(super) fn layout(&self, path: &str, depth: usize) -> Option<(u32, u32)> {
+        let depth = depth.checked_sub(1)?;
+        let Value::Type(ty) = self.resolve(path)? else {
+            return None;
+        };
+        let pointer = || match self.target.arch? {
+            "x86_64" | "aarch64" => Some(8u32),
+            "i386" | "arm" | "wasm32" => Some(4),
+            "avr" => Some(2),
+            _ => None,
+        };
+        let align_up = |n: u32, a: u32| n.checked_next_multiple_of(a);
+        let size = match ty.as_str() {
+            "Nil" => return Some((0, 1)),
+            "Void" | "Bool" | "Int8" | "UInt8" => 1,
+            "Int16" | "UInt16" | "Float16" => 2,
+            "Int32" | "UInt32" | "Float32" | "Char" | "Symbol" => 4,
+            "Int64" | "UInt64" | "Float64" => 8,
+            "Int128" | "UInt128" => 16,
+            _ if ty.ends_with(".class") => 4,
+            _ if ty.starts_with("Pointer(") => pointer()?,
+            _ if ty.starts_with("Proc(") => return Some((2 * pointer()?, pointer()?)),
+            _ if ty.starts_with("StaticArray(") => {
+                let args = arguments(&ty)?;
+                let [item, count] = args.as_slice() else {
+                    return None;
+                };
+                let (size, align) = self.layout(item, depth)?;
+                return Some((size.checked_mul(count.parse().ok()?)?, align));
+            }
+            _ if ty.starts_with("Tuple(") || ty.starts_with("NamedTuple(") => {
+                let mut size = 0;
+                let mut align = 1;
+                for item in arguments(&ty)? {
+                    let item = if ty.starts_with("NamedTuple(") {
+                        item.split_once(':')?.1.trim()
+                    } else {
+                        item
+                    };
+                    let (n, a) = self.layout(item, depth)?;
+                    size = align_up(size, a)?.checked_add(n)?;
+                    align = align.max(a);
+                }
+                return Some((align_up(size, align)?, align));
+            }
+            // A nilable reference is a nullable pointer. A tagged value
+            // union needs the compiler's layout and is left unresolved.
+            _ => {
+                let ty = ty.strip_suffix('?').unwrap_or(&ty);
+                if !matches!(
+                    self.reflect(&Value::Type(ty.to_owned()), "class?", &[]),
+                    Some(Value::Bool(true))
+                ) {
+                    return None;
+                }
+                pointer()?
+            }
+        };
+        let alignment = match (self.target.arch, self.target.os) {
+            (Some("i386"), Some("linux" | "darwin")) if size == 8 => 4,
+            (Some("avr"), _) => 1,
+            (Some("arm"), _) if size == 16 => 8,
+            (None, _) if size > 4 => return None,
+            _ => size,
+        };
+        Some((size, alignment))
     }
 
     // Match Crystal's codegen/types.cr on types whose fields are available.

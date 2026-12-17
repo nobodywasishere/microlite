@@ -267,3 +267,35 @@ end"#;
         ["generated_fast", "generated_known"]
     );
 }
+
+#[test]
+fn sizeof_and_alignof_follow_target_width_and_stable_layouts() {
+    let body = r#"struct Open; end
+class Example
+  {% if sizeof(String) == 8 && sizeof(Pointer(Void)) == 8 && sizeof(Proc(Nil)) == 16 %}
+    def self.generated_wide; end
+  {% end %}
+  {% if sizeof(Void*) == 4 && alignof(Int64) == 4 %}
+    def self.generated_narrow; end
+  {% end %}
+  {% if sizeof(Int32[5]) == 20 && sizeof({UInt8, Int32, UInt8}) == 12 && alignof(Char) == 4 %}
+    def self.generated_fixed; end
+  {% end %}
+  {% if sizeof(Open) == 0 %}
+    def self.generated_unsound; end
+  {% else %}
+    def self.generated_guessed; end
+  {% end %}
+end"#;
+    for (target, width) in [
+        ("x86_64-unknown-linux-gnu", "generated_wide"),
+        ("i386-unknown-linux-gnu", "generated_narrow"),
+    ] {
+        let mut s = setup(json!({"path":"main.cr", "compilerConstants":{"TARGET_TRIPLE":target}}));
+        assert_eq!(
+            generated(&mut s, body),
+            ["generated_fixed", width],
+            "{target}"
+        );
+    }
+}

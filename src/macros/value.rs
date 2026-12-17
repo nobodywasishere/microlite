@@ -764,10 +764,10 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
         }
         ("=~", [_]) => Bool(false),
         ("gsub", [Ast(class, raw), Str(replacement)]) if class == "RegexLiteral" => {
-            regex_transform(s, name, raw, replacement)?
+            gsub(s, raw, |out, caps| replace_captures(out, replacement, caps))?
         }
         ("split" | "match" | "scan", [Ast(class, raw)]) if class == "RegexLiteral" => {
-            regex_transform(s, name, raw, "")?
+            regex_transform(s, name, raw)?
         }
         ("split", [Str(x)]) if x.is_empty() && s.is_empty() => Array(vec![Str(String::new())]),
         ("split", [Str(x)]) if x.is_empty() => strings(s.chars().map(|c| Str(c.into())))?,
@@ -847,7 +847,61 @@ fn compile_regex(raw: &str) -> Option<Regex> {
     })
 }
 
-fn regex_transform(s: &str, name: &str, raw: &str, replacement: &str) -> Option<Value> {
+fn gsub(
+    s: &str,
+    raw: &str,
+    mut replace: impl FnMut(&mut String, &Captures) -> Option<()>,
+) -> Option<Value> {
+    let mut start = 0;
+    let mut out = String::new();
+    let mut work = MAX_BYTES * 8;
+    for caps in compile_regex(raw)?.captures_iter(s) {
+        work = work.checked_sub(s.len() - start)?;
+        let matched = caps.get(0)?;
+        out.push_str(&s[start..matched.start()]);
+        replace(&mut out, &caps)?;
+        if out.len() > MAX_BYTES {
+            return None;
+        }
+        start = matched.end();
+    }
+    out.push_str(&s[start..]);
+    Some(Str(out))
+}
+
+pub(super) fn gsub_block(
+    receiver: &Value,
+    pattern: &Value,
+    mut block: impl FnMut(Vec<Value>) -> Option<Value>,
+) -> Option<Value> {
+    let (Str(s) | Id(s) | Symbol(s), Ast(class, raw)) = (receiver, pattern) else {
+        return None;
+    };
+    if class != "RegexLiteral" {
+        return None;
+    }
+    let Str(result) = gsub(s, raw, |out, caps| {
+        let mut remaining = MAX_BYTES;
+        let mut groups = Vec::new();
+        for group in caps.iter() {
+            remaining = remaining.checked_sub(group.map_or(0, |m| m.len()) + size_of::<Value>())?;
+            groups.push(group.map_or(Nil, |m| Str(m.as_str().into())));
+        }
+        let matched = groups.first()?.clone();
+        out.push_str(&block(vec![matched, Array(groups)])?.id()?);
+        Some(())
+    })?
+    else {
+        return None;
+    };
+    Some(match receiver {
+        Id(_) => Id(result),
+        Symbol(_) => Symbol(result),
+        _ => Str(result),
+    })
+}
+
+fn regex_transform(s: &str, name: &str, raw: &str) -> Option<Value> {
     let re = compile_regex(raw)?;
     if name == "split" && re.as_str().is_empty() {
         return string(s, "split", &[Str(String::new())]);
@@ -859,18 +913,13 @@ fn regex_transform(s: &str, name: &str, raw: &str, replacement: &str) -> Option<
         parts.push(v);
         Some(())
     };
-    let mut output = String::new();
     let mut start = 0;
     // Iterating captures can rescan the remaining input at every match.
     let mut work = MAX_BYTES * 8;
     for caps in re.captures_iter(s) {
-        work = work.checked_sub(s.len() - start + replacement.len())?;
+        work = work.checked_sub(s.len() - start)?;
         let m = caps.get(0)?;
         match name {
-            "gsub" => {
-                output.push_str(&s[start..m.start()]);
-                replace_captures(&mut output, replacement, &caps)?;
-            }
             "split" => {
                 if m.end() == start {
                     continue;
@@ -901,10 +950,6 @@ fn regex_transform(s: &str, name: &str, raw: &str, replacement: &str) -> Option<
         start = m.end();
     }
     match name {
-        "gsub" => {
-            output.push_str(&s[start..]);
-            Some(Str(output))
-        }
         "match" => Some(Nil),
         "split" => {
             push(Str(s[start..].into()))?;

@@ -308,6 +308,11 @@ impl Eval<'_> {
                 .eval(doc, node.named_child(0)?, depth)?
                 .intrinsic(node.kind(), &[])?,
             "yield" => self.yield_value(doc, node, depth)?,
+            "sizeof" | "alignof" => {
+                let ty = doc.source(node.named_child(0)?);
+                let (size, align) = self.ctx.layout(ty, depth)?;
+                Int(if node.kind() == "sizeof" { size } else { align } as i64)
+            }
             "integer" | "float" | "true" | "false" | "boolean" | "nil" | "char" | "symbol"
             | "string" | "regex" => Value::syntax(doc, node)?,
             _ => return None,
@@ -477,6 +482,7 @@ impl Eval<'_> {
                 ("compare_versions", [Str(first), Str(second)]) => Some(Int(
                     super::version(first)?.cmp_precedence(&super::version(second)?) as i64,
                 )),
+                ("warning", _) => Some(Nil),
                 ("parse_type", [Str(ty)]) => {
                     let doc = Document::new(&mut crate::parser(), format!("value : {ty}"), 0);
                     let root = doc.tree.root_node();
@@ -486,9 +492,7 @@ impl Eval<'_> {
                     let node = root.named_child(0)?.child_by_field_name("type")?;
                     Value::syntax(&doc, node)
                 }
-                ("puts" | "p" | "pp" | "p!" | "pp!" | "print" | "debug" | "warning", _) => {
-                    Some(Nop)
-                }
+                ("puts" | "p" | "pp" | "p!" | "pp!" | "print" | "debug", _) => Some(Nop),
                 _ => None,
             };
         };
@@ -512,13 +516,13 @@ impl Eval<'_> {
         if let Some(b) = block {
             let seed = match (name, args.as_slice()) {
                 (_, []) => None,
-                ("reduce", [seed]) => Some(seed.clone()),
+                ("reduce" | "gsub", [seed]) => Some(seed.clone()),
                 _ => return None,
             };
             return self.collection(doc, recv, name, b, seed, depth);
         }
-        if name == "warning" && args.len() == 1 {
-            return Some(Nop);
+        if name == "warning" {
+            return Some(Nil);
         }
         if mutating {
             let value = recv.intrinsic(name, &args)?;
@@ -611,6 +615,18 @@ impl Eval<'_> {
         } else {
             block.child_by_field_name("body")?
         };
+        let mut evaluate = |row| {
+            let old = self.push(&params, row);
+            let value = self.eval(doc, body, depth);
+            self.restore(old);
+            value
+        };
+        if name == "gsub" {
+            if params.len() > 2 {
+                return None;
+            }
+            return super::value::gsub_block(&items, memo.as_ref()?, evaluate);
+        }
         let tuple = items.class_name() == "TupleLiteral";
         let named = items.class_name() == "NamedTupleLiteral";
         let pairs = named || items.class_name() == "HashLiteral";
@@ -638,10 +654,7 @@ impl Eval<'_> {
             if params.len() > row.len() {
                 return None;
             }
-            let old = self.push(&params, row.clone());
-            let value = self.eval(doc, body, depth);
-            self.restore(old);
-            let value = value?;
+            let value = evaluate(row.clone())?;
             let first = || row.first().cloned();
             match name {
                 "reduce" => memo = Some(value),

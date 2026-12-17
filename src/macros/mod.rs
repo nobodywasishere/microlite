@@ -647,6 +647,21 @@ mod tests {
     }
 
     #[test]
+    fn regex_blocks_receive_the_match_and_all_optional_captures() {
+        let def = r###"macro m
+          {% groups = "outer" %}
+          {{ "a2 b c5".gsub(/([a-z])(\d)?/) { |match, groups| groups[2] || match.upcase } }}
+          {{ groups }}
+          {{ "xy".id.gsub(/./, &.upcase) }}
+          {{ "abc".gsub(/z/) { |m| unknown } }}
+        end"###;
+        assert_eq!(
+            render(def, "m").as_deref(),
+            Some(r#""2 B 5" "outer" XY "abc""#)
+        );
+    }
+
+    #[test]
     fn indexed_blocks_reductions_and_stable_sort_keep_container_kinds() {
         let def = r###"macro m
           {% values = [3, 1, 2] %}
