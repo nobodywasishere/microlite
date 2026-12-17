@@ -34,21 +34,21 @@ struct Record {
 }
 
 impl Server {
-    pub(super) fn invalidate_expansions(&mut self, root: &str) {
+    pub(super) fn discard_expansions(&mut self, root: &str) -> bool {
         self.expansions.pending.remove(root);
         if self.expansions.files.is_empty() {
-            return;
+            return false;
         }
         self.clear_reflected_sdk();
         self.expansions
             .files
             .retain(|uri, _| Project::find(&self.projects, uri).is_none_or(|p| p.root != root));
-        self.clear_program();
+        true
     }
 
     // A checkout can supply its own SDK. Compiler records merged into a
     // cached SDK expansion must disappear when the snapshot is replaced.
-    fn clear_reflected_sdk(&mut self) {
+    pub(super) fn clear_reflected_sdk(&mut self) {
         if let Some(root) = &self.stdlib_root
             && self
                 .expansions
@@ -142,7 +142,7 @@ impl Server {
         self.projects.iter().find(|p| p.root == root)?;
         // The installed compiler may have taken a different version arm.
         self.reflection_inputs(&root)?;
-        self.invalidate_expansions(&root);
+        self.invalidate(ChangeSet::BeginExpansions(&root));
         self.expansions.next += 1;
         self.expansions.pending.insert(root, self.expansions.next);
         Some(json!(self.expansions.next))
@@ -238,8 +238,7 @@ impl Server {
         {
             self.refresh_expansions(&uri);
         }
-        self.clear_reflected_sdk();
-        self.clear_program();
+        self.invalidate(ChangeSet::InstalledExpansions);
         Some(json!(true))
     }
 }

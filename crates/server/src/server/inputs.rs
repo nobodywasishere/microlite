@@ -1,6 +1,6 @@
 //! External macro inputs. Queries only inspect the current snapshot. Hosts
 //! drain requests afterwards and keep sending changes on the same ticket.
-use super::{Project, Server};
+use super::{ChangeSet, Project, Server};
 use crate::macros::{Inputs, MacroHost};
 use crate::{macro_values::Value as MacroValue, requires};
 use serde_json::{Value, json};
@@ -173,7 +173,7 @@ impl Server {
                 return Some(Value::Bool(false));
             }
             run.output = output.map(str::to_owned);
-            self.clear_program();
+            self.invalidate(ChangeSet::Input(None));
             return Some(Value::Bool(true));
         }
         let used: usize = cache.watches.values().map(|w| w.state.bytes()).sum();
@@ -200,8 +200,7 @@ impl Server {
         }
         watch.state = state;
         let root = watch.root.clone();
-        self.invalidate_expansions(&root);
-        self.clear_program();
+        self.invalidate(ChangeSet::Input(Some(&root)));
         Some(Value::Bool(true))
     }
 }

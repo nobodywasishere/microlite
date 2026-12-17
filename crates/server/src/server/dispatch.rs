@@ -127,17 +127,13 @@ impl Server {
     fn invalidate_runs(&mut self, root: String) -> Reply {
         let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
         if changed {
-            self.invalidate_expansions(&root);
-            self.clear_program();
+            self.invalidate(ChangeSet::Input(Some(&root)));
         }
         Ok(Value::Bool(changed))
     }
 
     fn initialize(&mut self, params: &Value) -> Reply {
-        self.inputs.get_mut().unwrap().reset(None);
-        self.clear_program();
-        self.expansions = expansions::Expansions::default();
-        self.sdk = Default::default();
+        self.invalidate(ChangeSet::Target(None));
         self.projects = Project::folders(params);
         self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
             .as_bool()
@@ -163,15 +159,7 @@ impl Server {
             .find(|p| p.root == root)
             .ok_or(INVALID)?;
         project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
-        self.inputs.get_mut().unwrap().reset(Some(&root));
-        for (uri, file) in &mut self.open {
-            if uri.starts_with(&root) {
-                file.view.take();
-            }
-        }
-        self.invalidate_expansions(&root);
-        self.clear_program();
-        self.sdk = Default::default();
+        self.invalidate(ChangeSet::Target(Some(&root)));
         Ok(Value::Bool(true))
     }
 }

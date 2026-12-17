@@ -4,12 +4,6 @@ use super::params::{Change, DiskFile, Open};
 use super::*;
 
 impl Server {
-    pub(super) fn sdk_file(&self, uri: &str) -> bool {
-        self.stdlib_root
-            .as_ref()
-            .is_some_and(|root| uri.starts_with(root))
-    }
-
     pub(super) fn index_file(&mut self, file: DiskFile<'_>) -> Reply {
         let DiskFile {
             uri,
@@ -32,17 +26,6 @@ impl Server {
                 .open
                 .get(uri)
                 .is_some_and(|f| source == Some(&f.doc.text));
-        if !current {
-            self.inputs.get_mut().unwrap().changed(uri);
-            self.inputs.get_mut().unwrap().forget(uri);
-            self.clear_program();
-            if sdk || self.sdk_file(uri) {
-                self.sdk = Default::default();
-            }
-        }
-        if !sdk && let Some(project) = Project::find(&self.projects, uri) {
-            self.invalidate_expansions(&project.root.clone());
-        }
         let macro_sdk = sdk && uri.ends_with("/compiler/crystal/macros.cr");
         match text? {
             Some(text) => {
@@ -101,6 +84,7 @@ impl Server {
                 }
             }
         }
+        self.invalidate(ChangeSet::Disk { uri, sdk, current });
         Ok(Value::Null)
     }
 
@@ -117,20 +101,12 @@ impl Server {
             Document::new(&mut self.parser, text.to_owned(), version)
         };
         let saved = self.matches_disk(uri, &doc);
-        if self.open.contains_key(uri) || !saved {
-            self.inputs.get_mut().unwrap().changed(uri);
-            self.clear_program();
-            if self.sdk_file(uri) {
-                self.sdk = Default::default();
-            }
-        }
+        let changed = self.open.contains_key(uri) || !saved;
         let paths = if saved {
             self.disk[uri].paths.clone()
         } else {
             Default::default()
         };
-        // Even a byte-identical reopen creates a different tree.
-        self.types = None;
         self.open.insert(
             uri.to_owned(),
             OpenFile {
@@ -141,7 +117,7 @@ impl Server {
                 doc,
             },
         );
-        self.refresh_expansions(uri);
+        self.invalidate(ChangeSet::Overlay { uri, changed });
         Ok(Value::Null)
     }
 
@@ -153,28 +129,20 @@ impl Server {
         }
         f.doc
             .change(&mut self.parser, text.ok_or(INVALID)?.to_owned(), version);
-        let next = Project::collect(
+        let mut next = Project::collect(
             &Default::default(),
             &self.projects,
             &self.default_target,
             &f.doc,
         );
-        self.replace_index(uri, next);
+        self.invalidate(ChangeSet::Edit(uri, &mut next));
         Ok(Value::Null)
     }
 
     pub(super) fn did_close(&mut self, uri: &str) -> Reply {
-        let sdk_file = self.sdk_file(uri);
-        self.types = None;
-        if let Some(file) = self.open.remove(uri)
-            && !self.matches_disk(uri, &file.doc)
-        {
-            self.inputs.get_mut().unwrap().forget(uri);
-            self.clear_program();
-            if sdk_file {
-                self.sdk = Default::default();
-            }
-            self.refresh_expansions(uri);
+        if let Some(file) = self.open.remove(uri) {
+            let changed = !self.matches_disk(uri, &file.doc);
+            self.invalidate(ChangeSet::Overlay { uri, changed });
         }
         Ok(Value::Null)
     }

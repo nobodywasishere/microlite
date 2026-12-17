@@ -9,6 +9,7 @@ mod queries;
 mod references;
 mod requires;
 mod revisions;
+use revisions::ChangeSet;
 mod symbols;
 mod sync;
 use crate::occurrences::{Source, Spellings};
@@ -328,7 +329,7 @@ impl Server {
             self.inputs_for(uri),
             self.macro_order(uri, &files, sdk),
         );
-        self.clear_queries();
+        self.invalidate(ChangeSet::Scope);
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
