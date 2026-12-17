@@ -1318,7 +1318,7 @@ impl Index {
             if !class && let Some(ty) = ty.as_ref().or(lazy) {
                 let storage = if name.ends_with('!') || call.child_by_field_name("block").is_some()
                 {
-                    crate::types::unions::join([ty.as_str(), "Nil"])
+                    crate::types::unions::optional(ty)
                 } else {
                     Some(ty.clone())
                 };
@@ -1338,13 +1338,11 @@ impl Index {
                 d.class_method = class;
                 d.name = format!("{base}{suffix}");
                 let receiver = if class { "self." } else { "" };
-                let ty = ty.as_deref().map(|ty| {
-                    if *suffix == "?" && name.ends_with('!') && !ty.ends_with('?') {
-                        format!("{ty}?")
-                    } else {
-                        ty.to_owned()
-                    }
-                });
+                let ty = if *suffix == "?" && name.ends_with('!') {
+                    ty.as_deref().and_then(crate::types::unions::optional)
+                } else {
+                    ty.clone()
+                };
                 let restriction = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
                 d.signature = format!("def {receiver}{}", d.name);
                 if *suffix == "=" {
@@ -1411,7 +1409,7 @@ impl Index {
             let mut owners = PathMap::default();
             for &id in self.constants.values().flatten() {
                 for mixin in self.declarations[id].mixins(false) {
-                    let base = mixin.split('(').next().unwrap();
+                    let base = crate::types::parse::Syntax::path_head(mixin);
                     let leaf = base.rsplit("::").next().unwrap();
                     owners.push(&self.paths, leaf, id);
                 }

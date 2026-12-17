@@ -437,3 +437,22 @@ end"#;
         assert_eq!(query(lib, &usage, "definition"), json!([]), "{usage}");
     }
 }
+
+#[test]
+fn bang_getter_makes_the_outer_result_optional() {
+    let lib = r#"class Config
+  property! choice : Int32 | String
+  property! items : Array(String?)
+end"#;
+    for (getter, expected) in [
+        ("choice?", "Int32 | String | Nil"),
+        ("items?", "Array(String?)?"),
+        ("items", "Array(String?)"),
+    ] {
+        hover(
+            lib,
+            &format!("value = Config.new.{getter}\n¦value"),
+            &format!("value : {expected}"),
+        );
+    }
+}
