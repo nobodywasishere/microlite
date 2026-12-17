@@ -1,5 +1,5 @@
 use super::generics::{any_part, applied, expanded_arms, named_field};
-use super::{Analysis, Declaration, Receiver, Summary, unions};
+use super::{Analysis, Declaration, Receiver, Summary, TypeRef, unions};
 use crate::types::generics::application;
 use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
@@ -78,7 +78,7 @@ pub(super) fn mentions(method: &Declaration, ty: &str) -> bool {
 // Each application of a method gets its own set of type variables. A
 // restriction and its result are resolved in the declaration's namespace,
 // while the types assigned to those variables keep the caller's scope.
-struct Bindings<'d>(BTreeMap<&'d str, Option<String>>);
+struct Bindings<'d>(BTreeMap<&'d str, Option<TypeRef>>);
 
 impl<'d> Bindings<'d> {
     fn new(method: &'d Declaration) -> Option<Self> {
@@ -101,25 +101,25 @@ impl<'d> Bindings<'d> {
         any_name(ty, |name| self.0.contains_key(name))
     }
 
-    fn assign(slot: &mut Option<String>, actual: &str) -> Option<()> {
+    fn assign(analysis: &Analysis, slot: &mut Option<TypeRef>, actual: &str) -> Option<()> {
         if actual.len() > 4096 {
             return None;
         }
         let Some(old) = slot else {
-            *slot = Some(actual.to_owned());
+            *slot = Some(analysis.paths.typed(actual));
             return Some(());
         };
-        if old == actual {
+        if old.as_str() == actual {
             return Some(());
         }
         // Unknown arms leave the known part of a repeated variable intact
         // regardless of which occurrence was seen first.
         let known =
             |ty: &str| unions::join(unions::members(ty).into_iter().filter(|&t| t != UNKNOWN));
-        if old != UNKNOWN && actual != UNKNOWN && known(old) != known(actual) {
+        if old.as_str() != UNKNOWN && actual != UNKNOWN && known(old) != known(actual) {
             return None;
         }
-        *old = unions::join([old.as_str(), actual])?;
+        *old = analysis.paths.typed(&unions::join([old.as_str(), actual])?);
         Some(())
     }
 
@@ -143,12 +143,12 @@ impl<'d> Bindings<'d> {
             return Some(());
         }
         if let Some(slot) = self.0.get_mut(pattern.text()) {
-            return Self::assign(slot, actual);
+            return Self::assign(analysis, slot, actual);
         }
         if actual == UNKNOWN {
             for (&name, slot) in &mut self.0 {
                 if has_name(pattern, &|part| part == name) {
-                    Self::assign(slot, UNKNOWN)?;
+                    Self::assign(analysis, slot, UNKNOWN)?;
                 }
             }
             return Some(());
@@ -178,6 +178,7 @@ impl<'d> Bindings<'d> {
             }
             for (var, types) in arms {
                 Self::assign(
+                    analysis,
                     self.0.get_mut(var)?,
                     types.name().as_deref().unwrap_or(UNKNOWN),
                 )?;
@@ -420,7 +421,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let score = if let Some(slot) = vars.0.get_mut(wanted) {
-            *slot = Some(actual.to_owned());
+            *slot = Some(self.paths.typed(actual));
             2
         } else {
             let pattern = vars.resolve(self, &recv, decl, wanted, true)?;
@@ -445,7 +446,7 @@ impl<'a> Analysis<'a> {
             .enumerate()
             .filter_map(|(var, ty)| {
                 let ty = ty?;
-                (!any_name(&ty, |s| s == UNKNOWN)).then_some((var, ty))
+                (!any_name(&ty, |s| s == UNKNOWN)).then(|| (var, ty.to_string()))
             })
             .collect();
         Some((score, known))
