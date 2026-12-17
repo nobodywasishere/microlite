@@ -72,6 +72,54 @@ Each entry shows the median of three run p50 values followed by the median of th
 
 All 20 latency comparisons passed. The largest increase was 13.1% in the initial native definition p95. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 211.92 MiB for 0.30.0 and 210.08 MiB for 0.31.0.
 
+## Phase 2 edit measurements
+
+On December 17, 2026 we ran the same three-round comparison twice on Apple Silicon.
+Each comparison matched all 30,636 paired definition responses in order, including
+ranges. All six edit sessions per comparison completed 240 cycles, with 24/24
+exact initial jumps and no stale definitions or references. Values are median p50 / p95 in ms.
+
+### 0.31.0 to `c851202`
+
+| Workload | Per build per round | 0.31.0 | `c851202` |
+| --- | ---: | ---: | ---: |
+| Open to definition | 240 | 3.503 / 10.306 | 3.633 / 10.507 |
+| References | 20 | 21.855 / 65.027 | 21.773 / 64.221 |
+| Incomplete line completion | 240 | 3.548 / 478.426 | 5.752 / 494.910 |
+| Save to definition | 240 | 6.841 / 32.917 | 7.844 / 33.403 |
+| Reopen to hover | 240 | 3.097 / 13.752 | 3.309 / 14.784 |
+| Revert to definition | 240 | 4.385 / 16.747 | 4.706 / 16.962 |
+
+19 of 20 latency checks passed. The incomplete completion p50 increased 62.1%.
+In the three baseline runs the 120th fastest response took 3.91, 3.55 and 2.39 ms.
+The 121st took 5.72, 5.77 and 5.61 ms. A few slower responses could move
+the median between these groups. Calculating each of the 24 sites separately
+gave a median relative increase of 2.1%. The aggregate check still failed.
+The two slowest locations, `src/compiler/crystal.cr:15:18` and
+`src/compiler/crystal/command.cr:380:16`, each took about half a second.
+Median sampled peak RSS was 210.36 MiB before and 208.86 MiB after.
+
+### Document revision tables from `f5c9f62` to `d990707`
+
+This isolates the lifetime change for unsaved and replaced files, before
+the separate macro overlay and subsequent lookup optimization.
+
+| Workload | Per build per round | `f5c9f62` | `d990707` |
+| --- | ---: | ---: | ---: |
+| Open to definition | 240 | 3.410 / 11.546 | 3.362 / 9.624 |
+| References | 20 | 19.389 / 65.332 | 20.618 / 58.316 |
+| Incomplete line completion | 240 | 3.144 / 462.906 | 2.877 / 473.039 |
+| Save to definition | 240 | 6.325 / 30.896 | 6.348 / 31.722 |
+| Reopen to hover | 240 | 2.884 / 13.789 | 3.014 / 13.799 |
+| Revert to definition | 240 | 4.070 / 18.093 | 4.054 / 15.792 |
+
+All 20 latency checks passed. The largest increase was 7.0% in p95 on the
+additional WASM definition sample. The median sampled peak RSS across
+the three compiler edit runs rose from 198.98 to 207.86 MiB. One candidate
+run was slower across all operations. All runs are included. The
+[unique-name replay](RESULTS.md#typing-new-names) measures retained entries
+as the same file changes over time.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
