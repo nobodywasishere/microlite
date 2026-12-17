@@ -1,6 +1,6 @@
 use crate::analysis::unions::UNKNOWN;
 use crate::{
-    analysis::{Analysis, ancestors, macro_api::MacroApi, unions},
+    analysis::{Analysis, Receiver, ancestors, macro_api::MacroApi, unions},
     document::Document,
     index::{Declaration, Parameter, ParameterKind},
 };
@@ -533,7 +533,7 @@ impl<'a> Call<'a> {
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
                 let (rank, bindings) =
-                    self.argument_rank(analysis, d, slot, arg.node, (ty, None), api);
+                    self.argument_rank(analysis, (d, slot), arg.node, (ty, None), api, None);
                 for (var, value) in bindings {
                     if bound.get(&var).is_some_and(|prior| prior != &value) {
                         return Some(0);
@@ -549,11 +549,11 @@ impl<'a> Call<'a> {
     fn argument_rank(
         &self,
         analysis: &Analysis<'a>,
-        d: &Declaration,
-        slot: usize,
+        (d, slot): (&Declaration, usize),
         arg: Node<'a>,
         (ty, whole): (&str, Option<&str>),
         api: Option<&MacroApi>,
+        receiver: Option<&Receiver>,
     ) -> (u8, Vec<(usize, String)>) {
         // Direct matches (including unrestricted arguments) precede
         // Crystal's implicit casts, which only apply to literals.
@@ -576,6 +576,9 @@ impl<'a> Call<'a> {
             (Some(restriction), None) => {
                 if let Some(rank) = analysis.forall_match(
                     || {
+                        if let Some(receiver) = receiver {
+                            return receiver.clone();
+                        }
                         self.method
                             .parent()
                             .and_then(|expr| expr.child_by_field_name("receiver"))
@@ -589,7 +592,20 @@ impl<'a> Call<'a> {
                 ) {
                     return rank;
                 }
-                match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
+                // Implementation search tests each possible concrete receiver.
+                // Its bindings can differ from the static type of the expression.
+                let rank = if let Some(receiver) = receiver {
+                    match analysis
+                        .specialize(receiver, &d.owner, restriction)
+                        .as_deref()
+                    {
+                        None | Some(UNKNOWN) => 1,
+                        Some(wanted) => analysis.resolved_rank(ty, wanted),
+                    }
+                } else {
+                    analysis.restriction_rank(self.method, &d.owner, ty, restriction)
+                };
+                match rank {
                     0 if ty == "Symbol" && analysis.enum_cast(arg, &d.owner, restriction) => 1,
                     0 if analysis.lib_conversion(d, arg, ty, restriction) => 1,
                     0 => 0,
@@ -625,6 +641,7 @@ impl<'a> Call<'a> {
         candidates: impl Iterator<Item = (&'b str, &'b Declaration)>,
         depth: u8,
         dispatch: &mut Dispatch<'b>,
+        receiver: Option<&Receiver>,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
         let result: Vec<_> = candidates
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
@@ -653,11 +670,11 @@ impl<'a> Call<'a> {
             return select(analysis, result, &types, dispatch, |i, d, slot, ty| {
                 self.argument_rank(
                     analysis,
-                    d,
-                    slot,
+                    (d, slot),
                     self.args[i].node,
                     (ty, types[i].as_deref()),
                     api,
+                    receiver,
                 )
             });
         }
@@ -714,6 +731,25 @@ pub(crate) fn argument_for<'a>(
 }
 
 impl<'a> Analysis<'a> {
+    // Normal navigation can show the signature of an invalid call to help
+    // fix it. A conflicting signature is not a possible implementation.
+    pub(crate) fn applicable_overloads<'b>(
+        &self,
+        expr: Node<'a>,
+        receiver: &Receiver,
+        targets: Vec<(&'b str, &'b Declaration)>,
+    ) -> Vec<(&'b str, &'b Declaration)> {
+        let Some(call) = Call::from_expr(self.doc, expr) else {
+            return vec![];
+        };
+        let mut dispatch = Dispatch::default();
+        let matches = call.matching(self, targets.into_iter(), 0, &mut dispatch, Some(receiver));
+        if dispatch.incompatible {
+            return vec![];
+        }
+        matches.into_iter().map(|(uri, d, _)| (uri, d)).collect()
+    }
+
     pub(crate) fn narrow_overloads<'b>(
         &self,
         expr: Node<'a>,
@@ -740,7 +776,7 @@ impl<'a> Analysis<'a> {
         let Some(call) = Call::from_expr(self.doc, expr) else {
             return targets;
         };
-        let mut matches = call.matching(self, targets.iter().copied(), depth, dispatch);
+        let mut matches = call.matching(self, targets.iter().copied(), depth, dispatch, None);
         // Array#[](range) and Indexable#[](index) have the same arity.
         // A variable index is common in loops. Keep both when its type
         // is unknown, and don't treat any user-defined index as an Int.

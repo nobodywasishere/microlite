@@ -160,6 +160,13 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    pub(crate) fn is_abstract(&self) -> bool {
+        self.signature
+            .split_whitespace()
+            .take(2)
+            .any(|word| word == "abstract")
+    }
+
     pub(crate) fn accepts_block(&self) -> bool {
         self.yields
             || self

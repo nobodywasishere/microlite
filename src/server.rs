@@ -132,7 +132,7 @@ impl Server {
                     .unwrap_or(true);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
-                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,
+                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
                         "documentHighlightProvider":true,"documentLinkProvider":{},
                         "renameProvider":{"prepareProvider":true},"hoverProvider":true,
                         "foldingRangeProvider":true,"selectionRangeProvider":true,
@@ -280,6 +280,7 @@ impl Server {
             "textDocument/hover"
                 | "textDocument/definition"
                 | "textDocument/typeDefinition"
+                | "textDocument/implementation"
                 | "textDocument/completion"
                 | "textDocument/signatureHelp"
                 | "textDocument/inlayHint"
@@ -460,6 +461,7 @@ impl Server {
             "textDocument/hover"
             | "textDocument/definition"
             | "textDocument/typeDefinition"
+            | "textDocument/implementation"
             | "textDocument/completion"
             | "textDocument/signatureHelp"
             | "textDocument/inlayHint" => {
@@ -485,6 +487,7 @@ impl Server {
                         return Ok(match method {
                             "textDocument/definition"
                             | "textDocument/typeDefinition"
+                            | "textDocument/implementation"
                             | "textDocument/completion" => json!([]),
                             _ => Value::Null,
                         });
@@ -507,6 +510,9 @@ impl Server {
                     "textDocument/inlayHint" => analysis.inlay_hints(start, end),
                     "textDocument/signatureHelp" => analysis.signature_help(start),
                     "textDocument/hover" => analysis.hover(start),
+                    "textDocument/implementation" => {
+                        analysis.per_renderer(true, |a| a.implementation(start))
+                    }
                     "textDocument/typeDefinition" => {
                         analysis.per_renderer(true, |a| a.type_definition(start))
                     }

@@ -6,6 +6,7 @@ mod forall;
 mod generics;
 mod hint_params;
 mod hints;
+mod implementation;
 pub(crate) mod inference;
 pub(crate) mod macro_api;
 mod macro_editor;
@@ -646,6 +647,18 @@ impl<'a> Analysis<'a> {
     fn overrides(&self, recv: &Receiver, local: &Declaration, inherited: &Declaration) -> bool {
         use crate::index::ParameterKind::Block;
         if local.owner == inherited.owner || local.accepts_block() != inherited.accepts_block() {
+            return false;
+        }
+        // An included abstract requirement can be fulfilled by an unrelated
+        // superclass later in the lookup order. It cannot hide that body.
+        if local.is_abstract()
+            && !self
+                .lineage(&Receiver {
+                    name: local.owner.clone(),
+                    class: local.class_method,
+                })
+                .contains(&inherited.owner)
+        {
             return false;
         }
         // An abstract block contract describes the values yielded by the

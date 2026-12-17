@@ -210,7 +210,7 @@ impl Analysis<'_> {
         Some(path)
     }
 
-    pub(super) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
+    pub(crate) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
         if owner.is_empty()
             || (!ty.contains(['(', '{', '|', '*', '['])
                 && !ty.starts_with("self")
@@ -434,7 +434,7 @@ impl<'a> Analysis<'a> {
         self.resolve_in(owner, wanted)
     }
 
-    fn is_abstract_type(&self, ty: &str) -> bool {
+    pub(super) fn is_abstract_type(&self, ty: &str) -> bool {
         let name = base(ty);
         self.contributing(name).any(|(_, index)| {
             let Some(ids) = index.constants.get(name) else {
@@ -442,11 +442,7 @@ impl<'a> Analysis<'a> {
             };
             ids.iter().any(|&id| {
                 let d = &index.declarations[id];
-                matches!(d.kind, 5 | 23)
-                    && d.signature
-                        .split_whitespace()
-                        .take(2)
-                        .any(|w| w == "abstract")
+                matches!(d.kind, 5 | 23) && d.is_abstract()
             })
         })
     }
@@ -503,7 +499,7 @@ impl<'a> Analysis<'a> {
         self.resolved_rank(actual, &restriction)
     }
 
-    pub(super) fn resolved_rank(&self, actual: &str, restriction: &str) -> u8 {
+    pub(crate) fn resolved_rank(&self, actual: &str, restriction: &str) -> u8 {
         let score = rank(actual, restriction, 0);
         if score != 0 {
             return score;
