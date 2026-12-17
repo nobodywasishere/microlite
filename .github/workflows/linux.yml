@@ -41,5 +41,8 @@ jobs:
           test "$(wc -c < extension/microlite.wasm)" -le 12756369
       - name: Load the built module in the extension worker and query unsaved files
         run: node --test --test-name-pattern='^the packaged worker answers' extension/test/worker.mjs
-      - name: Check release test linking with LTO
+      - name: Run release tests with LTO and longer edit histories
+        env:
+          EDIT_SEEDS: "64"
+          EDIT_STEPS: "400"
         run: cargo test --locked --workspace --release
