@@ -105,6 +105,43 @@ for (const [root, entry, anchor, target, signature] of [
   });
 }
 
+test("Crystal Expressions.from hovers follow the selected overload during unsaved edits", async () => {
+  const run = await createEngine(bytes);
+  const file = pathToFileURL(join(crystal, "src/compiler/crystal/syntax/ast.cr"));
+  const text = readFileSync(file, "utf8");
+  const lines = text.split(/\r?\n/);
+  const textDocument = { uri: file.href };
+  run({ method: "textDocument/didOpen", params: { textDocument: { ...textDocument, version: 1, text } } });
+  const hover = (param, result, compactUnknowns = true) => {
+    const signature = "def self.from(obj : " + param + ")";
+    const line = lines.findIndex(s => s.trim() === signature);
+    assert.ok(line >= 0, signature);
+    const position = { line, character: lines[line].indexOf("from") + 1 };
+    const reply = run({ id: 1, method: "textDocument/hover", params: { textDocument, position, compactUnknowns } });
+    assert.ifError(reply.error);
+    assert.equal(selected(lines, reply.result.range), "from");
+    assert.equal(reply.result.contents.value, signature + " : " + result);
+    return line;
+  };
+  hover("Nil", "Crystal::Nop");
+  const partial = "~(Crystal::Expressions | Crystal::Nop)";
+  const start = hover("Array", partial);
+  hover("Array", "Crystal::Expressions | Crystal::Nop | _", false);
+  const end = hover("ASTNode", "Crystal::ASTNode");
+
+  const row = lines.findIndex((s, i) => i > start && i < end && s.trim() === "obj.first");
+  assert.ok(row > start);
+  const edit = (version, text) => run({ method: "textDocument/didChange", params: {
+    textDocument: { ...textDocument, version }, contentChanges: [{ text }]
+  } });
+  lines[row] = lines[row].replace("obj.first", "Nop.new");
+  edit(2, lines.join("\n"));
+  hover("Array", "Crystal::Expressions | Crystal::Nop");
+  hover("ASTNode", "Crystal::ASTNode");
+  edit(3, text);
+  hover("Array", partial);
+});
+
 test("Ameba properties follow edits to Crystal syntax in WASM alone", async t => {
   const run = await createEngine(bytes);
   const app = pathToFileURL(ameba).href;
