@@ -2,7 +2,7 @@
 //! files receiving new declarations need a second index. A fragment never
 //! replaces source text or changes imports. Only verbatim guard arms
 //! preserve their own declaration positions.
-use super::{Context, Document, Index, Node, Value, WORK_BYTES};
+use super::{CompilerTarget, Context, Document, Index, Node, Value, WORK_BYTES};
 use crate::{
     document::Span,
     index::sites::{Site, escapes_owner},

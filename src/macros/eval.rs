@@ -1,6 +1,6 @@
 //! Evaluate Crystal macro syntax. An unsupported operation propagates None
 //! to the expansion boundary. In particular it cannot select an else arm.
-use super::{Document, Eval, Node, Value, rows};
+use super::{CompilerTarget, Document, Eval, Node, Value, rows};
 use Value::*;
 
 fn read_argument<'a>(doc: &Document, call: Node<'a>, name: &str) -> Option<Node<'a>> {

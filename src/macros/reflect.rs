@@ -1,7 +1,7 @@
 //! Follow declaration handles, reading bodies on demand. Resolve an
 //! unrestricted return type or an incomplete constant to unknown rather
 //! than evaluating Crystal code to fill in the gaps.
-use super::{Context, Eval, Value};
+use super::{CompilerTarget, Context, Eval, Value};
 use crate::{
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_spelling, qualify},

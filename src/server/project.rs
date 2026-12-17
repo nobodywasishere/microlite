@@ -1,6 +1,10 @@
 use super::Server;
-use crate::target::Target;
+use crate::{macros::CompilerTarget, target::Target};
 use serde_json::json;
+
+fn flag(target: &Target, key: &str) -> Option<bool> {
+    target.flag_value(key, false).map(|value| value.truthy())
+}
 
 #[test]
 fn builtins_follow_the_selected_program_without_changing_compiler_flags() {
@@ -17,10 +21,10 @@ fn builtins_follow_the_selected_program_without_changing_compiler_flags() {
     let uri = "file:///app/main.cr";
     let check = |target: &Target, yes: &[&str], no: &[&str]| {
         for &key in yes {
-            assert_eq!(target.flag(key), Some(true), "{key}");
+            assert_eq!(flag(target, key), Some(true), "{key}");
         }
         for &key in no {
-            assert_eq!(target.flag(key), Some(false), "{key}");
+            assert_eq!(flag(target, key), Some(false), "{key}");
         }
     };
     check(
@@ -60,10 +64,10 @@ fn builtins_follow_the_selected_program_without_changing_compiler_flags() {
 fn native_platform_is_available_without_workspace_settings() {
     let s = Server::default();
     let target = s.target("file:///file.cr");
-    assert_eq!(target.flag("unix"), Some(cfg!(unix)));
-    assert_eq!(target.flag("win32"), Some(cfg!(windows)));
+    assert_eq!(flag(target, "unix"), Some(cfg!(unix)));
+    assert_eq!(flag(target, "win32"), Some(cfg!(windows)));
     assert_eq!(
-        target.flag("bits64"),
+        flag(target, "bits64"),
         Some(cfg!(target_pointer_width = "64"))
     );
 }
@@ -79,7 +83,7 @@ fn obsolete_display_options_do_not_break_entrypoint_selection() {
         "rootUri":"file:///app", "name":"two.cr"
     }}));
     assert_eq!(
-        server.target("file:///app/view.cr").flag("preview"),
+        flag(server.target("file:///app/view.cr"), "preview"),
         Some(true)
     );
 }

@@ -10,8 +10,18 @@ use tree_sitter::Node;
 // The desktop hosts strip target selection flags before constructing -D.
 const PLATFORM: &str = "unix darwin linux win32 windows android solaris bsd freebsd netbsd openbsd dragonfly wasm wasi wasip1 wasip2 x86_64 i386 aarch64 arm armhf wasm32 avr bits16 bits32 bits64 msvc gnu musl apple";
 
-impl Target {
-    pub(crate) fn predefined(&self, path: &str) -> bool {
+// Keep the target independent of macro values, syntax and evaluation.
+pub(crate) trait CompilerTarget {
+    fn predefined(&self, path: &str) -> bool;
+    fn flags_for(&self, host: bool) -> Option<Vec<&str>>;
+    fn flag_value(&self, key: &str, host: bool) -> Option<Value>;
+    fn compiler_constant(&self, path: &str) -> Option<Value>;
+    fn selected_arm<'a>(&self, doc: &Document, n: Node<'a>) -> Option<Option<Node<'a>>>;
+    fn condition(&self, doc: &Document, node: Node<'_>) -> Option<bool>;
+}
+
+impl CompilerTarget for Target {
+    fn predefined(&self, path: &str) -> bool {
         if !predefined(path) {
             return false;
         }
@@ -22,11 +32,6 @@ impl Target {
             "Crystal::LIBRARY_RPATH" => (Some((1, 9))..Some((1, 13))).contains(&version()),
             _ => true,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn flag(&self, key: &str) -> Option<bool> {
-        self.flag_value(key, false).map(|v| v.truthy())
     }
 
     // Preserve the compiler's insertion order, including the first position
@@ -107,7 +112,7 @@ impl Target {
         Some(flags)
     }
 
-    pub(crate) fn flag_value(&self, key: &str, host: bool) -> Option<Value> {
+    fn flag_value(&self, key: &str, host: bool) -> Option<Value> {
         let mut flags = self.flags_for(host);
         if flags.is_none() && !host {
             let mut explicit = Vec::new();
@@ -140,7 +145,7 @@ impl Target {
         Some(Value::Bool(false))
     }
 
-    pub(crate) fn compiler_constant(&self, path: &str) -> Option<Value> {
+    fn compiler_constant(&self, path: &str) -> Option<Value> {
         use Value::*;
         let list = |items: Vec<&str>| {
             let array = Array(items.into_iter().map(|s| Str(s.to_owned())).collect());
@@ -167,11 +172,7 @@ impl Target {
     }
 
     // Unknown conditions and known empty branches have different semantics.
-    pub(crate) fn selected_arm<'a>(
-        &self,
-        doc: &Document,
-        mut n: Node<'a>,
-    ) -> Option<Option<Node<'a>>> {
+    fn selected_arm<'a>(&self, doc: &Document, mut n: Node<'a>) -> Option<Option<Node<'a>>> {
         if !matches!(n.kind(), "macro_if" | "macro_unless") {
             return None;
         }
@@ -195,7 +196,7 @@ impl Target {
 
     // The skipped side of a short circuit may refer to an unavailable
     // platform-specific constant, so don't validate it ahead of time.
-    pub(crate) fn condition(&self, doc: &Document, node: Node<'_>) -> Option<bool> {
+    fn condition(&self, doc: &Document, node: Node<'_>) -> Option<bool> {
         enum Step<'a> {
             Test(Node<'a>),
             Negate,

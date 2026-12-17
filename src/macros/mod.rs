@@ -2,6 +2,7 @@
 //! No host calls. Missing syntax, unknown operations and exhausted budgets
 //! discard the invocation, including any text already produced.
 mod compiler;
+pub(crate) use compiler::CompilerTarget;
 mod ecr;
 mod inputs;
 mod live;

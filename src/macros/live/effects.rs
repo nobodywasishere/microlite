@@ -1,7 +1,9 @@
 //! A failed expansion contributes no declarations. Its literal structure can
 //! still tell us where methods could have been added. Make one scratch index
 //! containing all alternatives. Never install that index or perform I/O.
-use super::{Context, Document, HashMap, HashSet, Index, Live, Macros, Node, Site, Tables};
+use super::{
+    CompilerTarget, Context, Document, HashMap, HashSet, Index, Live, Macros, Node, Site, Tables,
+};
 
 fn method<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     Some(

@@ -1,4 +1,9 @@
-use crate::{document::Document, index::Index, macros::import_branches, target::Target};
+use crate::{
+    document::Document,
+    index::Index,
+    macros::{CompilerTarget, import_branches},
+    target::Target,
+};
 use serde_json::Value;
 use tree_sitter::Node;
 
@@ -431,11 +436,13 @@ fn literal_imports(body: &str, paths: &mut Vec<String>) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::macros::CompilerTarget;
     #[test]
     fn web_without_platform_cannot_resolve_builtin_guards() {
         let unknown = super::Target::default();
-        assert_eq!(unknown.flag("unix"), None);
-        assert_eq!(unknown.flag("bits64"), None);
-        assert_eq!(unknown.flag("preview"), Some(false));
+        let flag = |key| unknown.flag_value(key, false).map(|v| v.truthy());
+        assert_eq!(flag("unix"), None);
+        assert_eq!(flag("bits64"), None);
+        assert_eq!(flag("preview"), Some(false));
     }
 }

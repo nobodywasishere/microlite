@@ -1,7 +1,7 @@
 //! The grammar keeps macro arms as raw template text. For a known version or
 //! flag guard, parse the chosen literal code in its original lexical scope.
 //! Keep the raw tree for editing, macros, diagnostics and conservative rename.
-use crate::{document::Document, target::Target};
+use crate::{document::Document, macros::CompilerTarget, target::Target};
 use std::ops::Range;
 
 pub(crate) struct View {
