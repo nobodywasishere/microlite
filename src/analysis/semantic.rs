@@ -5,7 +5,7 @@ use super::{
     numbers, unions,
 };
 use crate::{
-    diagnostics::Problem,
+    analysis::Problem,
     index::flow::Flow,
     parameters::coverage::{self, Candidate, Verdict},
     parameters::{Call, SlotError, match_slots},

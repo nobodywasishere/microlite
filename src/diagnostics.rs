@@ -3,56 +3,19 @@ mod branches;
 mod declarations;
 mod parameters;
 
+use crate::analysis::Problem;
 use crate::document::Document;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::ops::Range;
 use tree_sitter::Node;
 
 const LIMIT: usize = 64;
 
-pub(crate) struct Problem {
-    span: Range<usize>,
-    code: &'static str,
-    message: String,
-    fix: Option<Fix>,
-}
-
-struct Fix {
-    title: String,
-    span: Range<usize>,
-    text: String,
-}
-
-impl Problem {
-    pub(crate) fn new(span: Range<usize>, code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            span,
-            code,
-            message: message.into(),
-            fix: None,
-        }
-    }
-
-    fn replace(mut self, span: Range<usize>, text: impl Into<String>, title: String) -> Self {
-        self.fix = Some(Fix {
-            title,
-            span,
-            text: text.into(),
-        });
-        self
-    }
-
-    pub(crate) fn within(&self, node: Node) -> bool {
-        node.start_byte() <= self.span.start && self.span.end <= node.end_byte()
-    }
-
-    fn diagnostic(&self, doc: &Document) -> Value {
-        json!({
-            "range": doc.edit_range(self.span.start, self.span.end),
-            "source": "Microlite", "severity": 1, "code": self.code, "message": self.message
-        })
-    }
+fn diagnostic(issue: &Problem, doc: &Document) -> Value {
+    json!({
+        "range": doc.edit_range(issue.span.start, issue.span.end),
+        "source": "Microlite", "severity": 1, "code": issue.code, "message": issue.message
+    })
 }
 
 pub(crate) fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis>) -> Value {
@@ -61,7 +24,7 @@ pub(crate) fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis
         analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
         issues.sort_by_key(|p| p.span.start);
     }
-    let items: Vec<_> = issues.iter().map(|p| p.diagnostic(doc)).collect();
+    let items: Vec<_> = issues.iter().map(|p| diagnostic(p, doc)).collect();
     json!({"kind": "full", "items": items})
 }
 
@@ -90,7 +53,7 @@ pub(crate) fn actions(uri: &str, doc: &Document, start: usize, end: usize) -> Va
         let range = doc.edit_range(fix.span.start, fix.span.end);
         actions.push(json!({
             "title": fix.title, "kind": "quickfix", "isPreferred": true,
-            "diagnostics": [issue.diagnostic(doc)],
+            "diagnostics": [diagnostic(issue, doc)],
             "edit": {"documentChanges": [{
                 "textDocument": {"uri": uri, "version": doc.version},
                 "edits": [{"range": range, "newText": fix.text}]

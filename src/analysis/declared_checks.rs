@@ -3,7 +3,7 @@
 use super::{
     Analysis, Node, Receiver, ancestors, declared_type, generics, literal_type, numbers, unions,
 };
-use crate::{diagnostics::Problem, index::flow::Flow};
+use crate::{analysis::Problem, index::flow::Flow};
 
 pub(super) fn scalar(name: &str) -> bool {
     matches!(name, "Bool" | "Nil" | "Char" | "String" | "Symbol")
