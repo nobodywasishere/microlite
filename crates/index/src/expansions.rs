@@ -311,6 +311,7 @@ impl Index {
                 if d.kind == 14 && site.contains(&old.start) && d.value.is_some() {
                     old.value = d.value.take();
                     old.ty = d.ty.take();
+                    old.summary_limited = d.summary_limited;
                 }
                 // A reopening or a more complete expansion of an indexed
                 // type can add ancestors without adding a second symbol.

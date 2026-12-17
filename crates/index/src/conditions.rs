@@ -1,7 +1,7 @@
 //! Shared branch predicates and reaching writes for closed-file summaries
 //! and live queries. Resolve symbolic guards against actual types in analysis.
 use super::{
-    Document, Node, Summary,
+    Document, Limits, Node, Steps, Summary,
     flow::{Flow, Guard, assignments, endless},
 };
 use crate::syntax::{ancestors, is_scope};
@@ -118,7 +118,12 @@ fn arm_guard<'a>(
         );
     }
     let subject = arm.parent()?.child_by_field_name("cond");
-    if arm.named_child_count() > 33 || subject.is_some_and(|s| !same(s)) {
+    // The body is also a named child.
+    if arm.named_child_count() > Limits::INDEX_GUARD_ARMS + 1 {
+        Limits::hit("INDEX_GUARD_ARMS");
+        return None;
+    }
+    if subject.is_some_and(|s| !same(s)) {
         return None;
     }
     arm.children_by_field_name("cond", &mut arm.walk())
@@ -170,7 +175,8 @@ fn continuation<'a>(
         "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
             let mut branch = stmt;
             loop {
-                if arms.len() == 32 {
+                if arms.len() == Limits::INDEX_GUARD_ARMS {
+                    Limits::hit("INDEX_GUARD_ARMS");
                     return None;
                 }
                 arms.push((
@@ -189,7 +195,8 @@ fn continuation<'a>(
         }
         "case" => {
             for arm in stmt.named_children(&mut stmt.walk()) {
-                if arms.len() == 32 {
+                if arms.len() == Limits::INDEX_GUARD_ARMS {
+                    Limits::hit("INDEX_GUARD_ARMS");
                     return None;
                 }
                 match arm.kind() {
@@ -270,10 +277,14 @@ pub fn guards_at<'a>(
         {
             continue;
         }
-        for stmt in
-            std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling()).take(32)
+        for (distance, stmt) in
+            std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling()).enumerate()
         {
             if id.is_some_and(|id| stmt.end_byte() <= id.start_byte()) {
+                break;
+            }
+            if distance == Limits::INDEX_GUARD_LOOKBACK {
+                Limits::hit("INDEX_GUARD_LOOKBACK");
                 break;
             }
             if !branch(stmt.kind()) || !doc.source(stmt).contains(name) {
@@ -299,7 +310,11 @@ fn guard<'a>(
     same: &impl Fn(Node<'a>) -> bool,
     depth: u8,
 ) -> Option<Guard> {
-    if depth >= 16 || test.has_error() {
+    if depth >= Limits::INDEX_GUARD_DEPTH {
+        Limits::hit("INDEX_GUARD_DEPTH");
+        return None;
+    }
+    if test.has_error() {
         return None;
     }
     match test.kind() {
@@ -355,10 +370,11 @@ pub(crate) fn guarded_argument(
         |n, _| n.kind() == "identifier" && doc.source(n) == name,
         |_| false,
     );
+    let mut budget = Limits::INDEX_WRITE_STEPS;
     if guards.is_empty()
         || method
             .child_by_field_name("body")
-            .and_then(|body| writes_before(doc, body, expr, &mut 64))
+            .and_then(|body| writes_before(doc, body, expr, &mut budget))
             .as_deref()
             != Some(&[None])
     {
@@ -374,13 +390,14 @@ pub(crate) fn guarded_argument(
 // assignments can still reach a read after a branch.
 pub fn reaching_writes<'a>(doc: &Document, root: Node<'a>, name: &str) -> Option<Writes<'a>> {
     let mut writes = vec![None];
+    let mut budget = Steps::new(Limits::INDEX_REACHING_STEPS, "INDEX_REACHING_STEPS");
     follow(
         doc,
         root,
         name,
         &mut writes,
         &mut LoopExits::default(),
-        &mut 128,
+        &mut budget,
     )?;
     Some(writes)
 }
@@ -401,15 +418,28 @@ pub fn writes_before<'a>(
 // to check every intervening assignment in the current iteration.
 pub fn writes_at_read<'a>(
     doc: &Document,
-    mut scope: Node<'a>,
+    scope: Node<'a>,
     read: Node<'a>,
     budget: &mut usize,
+    first_iteration: bool,
+) -> Option<Writes<'a>> {
+    let mut steps = Steps::new(*budget, "INDEX_WRITE_STEPS");
+    let result = writes(doc, scope, read, &mut steps, first_iteration);
+    *budget = steps.remaining;
+    result
+}
+
+pub(super) fn writes<'a>(
+    doc: &Document,
+    mut scope: Node<'a>,
+    read: Node<'a>,
+    budget: &mut Steps,
     first_iteration: bool,
 ) -> Option<Writes<'a>> {
     let name = doc.source(read);
     let mut live = vec![None];
     while scope != read && !live.is_empty() {
-        *budget = budget.checked_sub(1)?;
+        budget.visit()?;
         // Tree-sitter returns None for an immediate child.
         let next = scope.child_containing_descendant(read).unwrap_or(read);
         if let Some(cond) = scope.child_by_field_name("cond").filter(|n| *n != next) {
@@ -484,12 +514,12 @@ fn follow<'a>(
     name: &str,
     live: &mut Writes<'a>,
     exits: &mut LoopExits<'a>,
-    budget: &mut usize,
+    budget: &mut Steps,
 ) -> Option<()> {
     if live.is_empty() {
         return Some(());
     }
-    *budget = budget.checked_sub(1)?;
+    budget.visit()?;
     let mut run = |n, current: &mut Writes<'a>| follow(doc, n, name, current, exits, budget);
     match node.kind() {
         "expressions" | "then" | "else" => {

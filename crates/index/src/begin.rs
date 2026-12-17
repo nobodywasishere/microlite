@@ -1,4 +1,4 @@
-use super::{Declaration, Document, Index, Node};
+use super::{Declaration, Document, Index, Limits, Node};
 use crate::macro_values::{MAX_BYTES, Value};
 use std::collections::HashMap;
 use tree_sitter::{Parser, Range};
@@ -120,7 +120,11 @@ impl<'a> Primitives<'a, '_> {
             if self.steps == 0 || self.bytes == 0 {
                 return;
             }
-            if part.kind() == "macro_for" && depth < 3 {
+            if part.kind() == "macro_for" {
+                if depth >= Limits::INDEX_PRIMITIVE_LOOPS {
+                    Limits::hit("INDEX_PRIMITIVE_LOOPS");
+                    continue;
+                }
                 let Some(inner) = part.child_by_field_name("body") else {
                     continue;
                 };

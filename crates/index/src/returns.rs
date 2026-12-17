@@ -1,6 +1,8 @@
 //! Keep only simple return paths. Resolve their members on the actual
 //! receiver at query time, including overrides from other files.
-use super::{Declaration, Document, Interner, Node, ParameterKind, Summary, TypeRef, literal_type};
+use super::{
+    Declaration, Document, Interner, Limits, Node, ParameterKind, Summary, TypeRef, literal_type,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -101,7 +103,11 @@ pub(super) fn constructor(doc: &Document, expr: Node) -> Option<Constructor> {
 // Only reparse one ordinary call per complete, interpolation-free branch.
 fn static_constructor(text: &str) -> Option<Constructor> {
     let text = text.trim();
-    if text.len() > 2048 || !text.contains("new") || text.contains("{{") || text.contains("{%") {
+    if text.len() > Limits::INDEX_CONSTRUCTOR_BYTES {
+        Limits::hit("INDEX_CONSTRUCTOR_BYTES");
+        return None;
+    }
+    if !text.contains("new") || text.contains("{{") || text.contains("{%") {
         return None;
     }
     let branch = Document::new(&mut crate::parser(), text.to_owned(), 0);
@@ -128,7 +134,11 @@ pub(super) fn forward(doc: &Document, method: Node, expr: Node) -> Option<Summar
     let params = method.child_by_field_name("params")?;
     let args = expr.child_by_field_name("arguments")?;
     let count = params.named_child_count();
-    if !(1..=3).contains(&count) || args.named_child_count() != count {
+    if count == 0 || args.named_child_count() != count {
+        return None;
+    }
+    if count > Limits::INDEX_FORWARD_ARGS {
+        Limits::hit("INDEX_FORWARD_ARGS");
         return None;
     }
     for i in 0..count {
@@ -220,8 +230,13 @@ pub(super) fn guarded_local(
     {
         return None;
     }
-    let writes =
-        super::conditions::writes_before(doc, method.child_by_field_name("body")?, expr, &mut 64)?;
+    let mut budget = Limits::INDEX_WRITE_STEPS;
+    let writes = super::conditions::writes_before(
+        doc,
+        method.child_by_field_name("body")?,
+        expr,
+        &mut budget,
+    )?;
     let [Some(id)] = writes.as_slice() else {
         return None;
     };
@@ -245,7 +260,8 @@ fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option
         return Some((recv, false));
     }
     let body = method.child_by_field_name("body")?;
-    let writes = super::conditions::writes_before(doc, body, recv, &mut 64)?;
+    let mut budget = Limits::INDEX_WRITE_STEPS;
+    let writes = super::conditions::writes_before(doc, body, recv, &mut budget)?;
     let id = match writes.as_slice() {
         [None] => return Some((recv, false)),
         [Some(id)] => id,
@@ -280,7 +296,12 @@ fn collect_expr(
     out: &mut Vec<Exit>,
     depth: u8,
 ) -> Option<()> {
-    if depth >= 8 || out.len() >= 8 {
+    if depth >= Limits::INDEX_FALLBACK_DEPTH {
+        Limits::hit("INDEX_FALLBACK_DEPTH");
+        return None;
+    }
+    if out.len() >= Limits::INDEX_ALTERNATIVES {
+        Limits::hit("INDEX_ALTERNATIVES");
         return None;
     }
     if expr.kind() == "or" {
@@ -319,7 +340,7 @@ pub(super) fn projection_shape(doc: &Document, expr: Node) -> Option<(usize, boo
     let block = expr.child_by_field_name("block");
     if let Some(node) = block
         && doc.source(node).contains("break")
-        && !super::flow::Flow::collect(doc, node, 32)?.breaks.is_empty()
+        && !super::flow::Flow::expression(doc, node)?.breaks.is_empty()
     {
         return None;
     }
@@ -353,9 +374,15 @@ pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<Stri
     {
         return None;
     }
+    let mut budget = Limits::INDEX_WRITE_STEPS;
     if id.kind() == "identifier"
-        && super::conditions::writes_before(doc, method.child_by_field_name("body")?, id, &mut 64)?
-            .as_slice()
+        && super::conditions::writes_before(
+            doc,
+            method.child_by_field_name("body")?,
+            id,
+            &mut budget,
+        )?
+        .as_slice()
             != [None]
     {
         return None;
@@ -405,9 +432,13 @@ fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<
             // document closes. Require agreement across all positional matches.
             let (recv, arity) = if recv.kind() == "call" {
                 let id = recv.child_by_field_name("method")?;
-                let (arity @ 0..=8, false) = projection_shape(doc, recv)? else {
+                let (arity, false) = projection_shape(doc, recv)? else {
                     return None;
                 };
+                if arity > Limits::INDEX_RECEIVER_ARGS {
+                    Limits::hit("INDEX_RECEIVER_ARGS");
+                    return None;
+                }
                 if recv
                     .child_by_field_name("receiver")
                     .is_some_and(|n| n.kind() != "self")
@@ -448,7 +479,8 @@ fn constant_value(
     owner: &str,
     depth: u8,
 ) -> Option<Summary> {
-    if depth > 4 {
+    if depth > Limits::INDEX_CONSTANT_DEPTH {
+        Limits::hit("INDEX_CONSTANT_DEPTH");
         return None;
     }
     if let Some(ty) = super::literal_summary(paths, doc, rhs) {

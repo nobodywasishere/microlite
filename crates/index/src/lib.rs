@@ -2,9 +2,9 @@ pub mod requires;
 use microlite_macro_values as macro_values;
 use microlite_syntax::{self as syntax, document, parser};
 use microlite_types as types;
-use microlite_types::traced_type;
 #[cfg(feature = "trace-types")]
 use microlite_types::type_trace;
+use microlite_types::{Limits, traced_type};
 
 mod begin;
 pub mod calls;
@@ -12,6 +12,8 @@ pub mod conditions;
 mod enums;
 pub mod expansions;
 pub mod flow;
+#[cfg(test)]
+mod limit_tests;
 mod loops;
 pub mod macros;
 mod origins;
@@ -219,11 +221,16 @@ pub struct Declaration {
     pub documentation: Option<String>,
     pub yields: bool,
     pub block_inputs: BlockInputs,
+    /// A bound was reached while collecting the method's yield sites.
+    pub block_inputs_limited: bool,
     pub macro_scope: Option<Box<macros::MacroScope>>,
     pub parameters: Vec<Parameter>,
     superclass: Option<PathId>,
     includes: Vec<PathId>,
     pub ty: Option<Summary>,
+    /// A limit truncated the return or initializer. An absent summary alone
+    /// can simply mean there was no body or its shape was unsupported.
+    pub summary_limited: bool,
     pub range: Span,
     pub selection: Span,
 }
@@ -525,7 +532,11 @@ fn yields(
     loop {
         let node = cursor.node();
         if node.is_named() && node.kind() == "yield" {
-            if block.is_some_and(|p| p.ty.is_some()) || sites.len() >= 8 {
+            if block.is_some_and(|p| p.ty.is_some()) {
+                return (true, BlockInputs::Unknown);
+            }
+            if sites.len() >= Limits::INDEX_YIELD_SITES {
+                Limits::hit("INDEX_YIELD_SITES");
                 return (true, BlockInputs::Unknown);
             }
             let Some(args) = node
@@ -534,7 +545,8 @@ fn yields(
             else {
                 return (true, BlockInputs::Unknown);
             };
-            if args.named_child_count() > 8 {
+            if args.named_child_count() > Limits::INDEX_YIELD_ARGS {
+                Limits::hit("INDEX_YIELD_ARGS");
                 return (true, BlockInputs::Unknown);
             }
             // Resolve local writes in the clause containing this yield.
@@ -551,7 +563,8 @@ fn yields(
                 } else {
                     arg
                 };
-                let value = summarize_input(paths, doc, method, body, expr, 0, &mut 128)
+                let mut budget = Steps::new(Limits::INDEX_INPUT_STEPS, "INDEX_INPUT_STEPS");
+                let value = summarize_input(paths, doc, method, body, expr, 0, &mut budget)
                     .unwrap_or(Summary::Unknown);
                 values.push(YieldInput { value, splat });
             }
@@ -577,6 +590,28 @@ fn yields(
     }
 }
 
+// Nested scans borrow the caller's remaining steps, including the limit
+// name, so a write inside a yield is charged to that yield.
+struct Steps {
+    remaining: usize,
+    name: &'static str,
+}
+
+impl Steps {
+    fn new(remaining: usize, name: &'static str) -> Self {
+        Self { remaining, name }
+    }
+
+    fn visit(&mut self) -> Option<()> {
+        if self.remaining == 0 {
+            Limits::hit(self.name);
+            return None;
+        }
+        self.remaining -= 1;
+        Some(())
+    }
+}
+
 // Resolve local copies at their reads while the syntax tree is available.
 // Alias chains and branches share a statement budget per input.
 fn summarize_input<'a>(
@@ -586,15 +621,16 @@ fn summarize_input<'a>(
     body: Node<'a>,
     expr: Node<'a>,
     depth: u8,
-    budget: &mut usize,
+    budget: &mut Steps,
 ) -> Option<Summary> {
-    if depth > 8 {
+    if depth > Limits::INDEX_INPUT_DEPTH {
+        Limits::hit("INDEX_INPUT_DEPTH");
         return None;
     }
-    *budget = budget.checked_sub(1)?;
+    budget.visit()?;
     match expr.kind() {
         "identifier" => {
-            let Some(writes) = conditions::writes_before(doc, body, expr, budget) else {
+            let Some(writes) = conditions::writes(doc, body, expr, budget, false) else {
                 // A block parameter shadows the enclosing method's locals.
                 // Follow its actual receiver, never a same-named outer input.
                 let block = crate::syntax::ancestors(expr)
@@ -605,8 +641,11 @@ fn summarize_input<'a>(
                     .named_children(&mut params.walk())
                     .filter(|n| !n.is_extra())
                     .collect::<Vec<_>>();
-                if names.len() > 8
-                    || doc.source(params).contains(['(', '*'])
+                if names.len() > Limits::INDEX_YIELD_ARGS {
+                    Limits::hit("INDEX_YIELD_ARGS");
+                    return None;
+                }
+                if doc.source(params).contains(['(', '*'])
                     || names
                         .iter()
                         .any(|n| !matches!(n.kind(), "param" | "block_body_param"))
@@ -617,7 +656,7 @@ fn summarize_input<'a>(
                     .iter()
                     .position(|n| doc.source(*n) == doc.source(expr))?;
                 let local = block.child_by_field_name("body")?;
-                if conditions::writes_before(doc, local, expr, budget)?.as_slice() != [None] {
+                if conditions::writes(doc, local, expr, budget, false)?.as_slice() != [None] {
                     return None;
                 }
                 let call = block.parent()?;
@@ -707,11 +746,13 @@ fn summarize_input<'a>(
 
 fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> {
     let body = method.child_by_field_name("body")?;
-    if body.byte_range().len() > 8192 {
+    if body.byte_range().len() > Limits::INDEX_BODY_BYTES {
+        Limits::hit("INDEX_BODY_BYTES");
         return None;
     }
-    let flow = flow::Flow::collect(doc, method, 64)?;
-    if flow.values.len() > 8 {
+    let flow = flow::Flow::collect(doc, method, Limits::INDEX_FLOW_STEPS)?;
+    if flow.values.len() > Limits::INDEX_ALTERNATIVES {
+        Limits::hit("INDEX_ALTERNATIVES");
         return None;
     }
     if flow.values.is_empty() {
@@ -762,7 +803,8 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
 }
 
 fn alternatives(mut arms: Vec<Summary>) -> Option<Summary> {
-    if arms.len() > 8 {
+    if arms.len() > Limits::INDEX_ALTERNATIVES {
+        Limits::hit("INDEX_ALTERNATIVES");
         return None;
     }
     let first = arms.first()?;
@@ -782,7 +824,8 @@ fn summarize_writes<'a>(
     mut summarize_rhs: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<()> {
     for write in writes {
-        if arms.len() >= 8 {
+        if arms.len() >= Limits::INDEX_ALTERNATIVES {
+            Limits::hit("INDEX_ALTERNATIVES");
             return None;
         }
         let Some(id) = write else {
@@ -804,7 +847,7 @@ fn summarize_writes<'a>(
             arms.push(Summary::Unknown);
             continue;
         }
-        let Some(flow) = flow::Flow::collect(doc, assign, 32) else {
+        let Some(flow) = flow::Flow::expression(doc, assign) else {
             arms.push(Summary::Unknown);
             continue;
         };
@@ -902,13 +945,19 @@ fn receiver_projection(
     expr: Node,
     depth: u8,
 ) -> Option<Summary> {
-    if depth > 4 {
+    if depth > Limits::INDEX_VALUE_DEPTH {
+        Limits::hit("INDEX_VALUE_DEPTH");
         return None;
     }
     match expr.kind() {
         "identifier" => {
-            let writes =
-                conditions::writes_before(doc, method.child_by_field_name("body")?, expr, &mut 64)?;
+            let mut budget = Limits::INDEX_WRITE_STEPS;
+            let writes = conditions::writes_before(
+                doc,
+                method.child_by_field_name("body")?,
+                expr,
+                &mut budget,
+            )?;
             if writes.as_slice() == [None] {
                 return summarize_expr(paths, doc, method, expr);
             }
@@ -942,7 +991,8 @@ fn summarize_value(
     expr: Node,
     depth: u8,
 ) -> Option<Summary> {
-    if depth > 4 {
+    if depth > Limits::INDEX_VALUE_DEPTH {
+        Limits::hit("INDEX_VALUE_DEPTH");
         return None;
     }
     // A factory can delegate to a different new overload with the same arity.
@@ -995,7 +1045,11 @@ fn summarize_value(
                 && expr.child(0)?.kind() != "::" =>
         {
             let args = expr.child_by_field_name("arguments")?;
-            if args.has_error() || args.named_child_count() > 16 {
+            if args.has_error() {
+                return None;
+            }
+            if args.named_child_count() > Limits::INDEX_SEND_ARGS {
+                Limits::hit("INDEX_SEND_ARGS");
                 return None;
             }
             let name = returns::member_name(doc, method, expr.child_by_field_name("method")?)?;
@@ -1059,7 +1113,9 @@ fn summarize_value(
             let operand = |node: Node| {
                 let value = match node.kind() {
                     "identifier" | "instance_var" => {
-                        summarize_input(paths, doc, method, body, node, depth + 1, &mut 64)
+                        let mut budget =
+                            Steps::new(Limits::INDEX_OPERAND_STEPS, "INDEX_OPERAND_STEPS");
+                        summarize_input(paths, doc, method, body, node, depth + 1, &mut budget)
                     }
                     _ => summarize_value(paths, doc, method, node, depth + 1),
                 };
@@ -1113,7 +1169,8 @@ fn summarize_tuple<'a>(
     expr: Node<'a>,
     mut summarize_field: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
-    if expr.named_child_count() > 32 {
+    if expr.named_child_count() > Limits::INDEX_TUPLE_WIDTH {
+        Limits::hit("INDEX_TUPLE_WIDTH");
         return None;
     }
     let mut fields = Vec::new();
@@ -1134,7 +1191,8 @@ fn literal_summary(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeR
 }
 
 fn literal_at_depth(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> Option<TypeRef> {
-    if depth > 8 {
+    if depth > Limits::INDEX_LITERAL_DEPTH {
+        Limits::hit("INDEX_LITERAL_DEPTH");
         return None;
     }
     let annotation = |field| {
@@ -1398,12 +1456,12 @@ impl Index {
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };
-        let default = match name {
+        let (default, default_limit) = Limits::capture(|| match name {
             "getter" | "getter?" | "property" | "property?" => {
                 accessor_default(&self.paths, doc, call)
             }
             _ => None,
-        };
+        });
         for arg in args.named_children(&mut args.walk()) {
             let Some(id) = (match arg.kind() {
                 "identifier" => Some(arg),
@@ -1419,8 +1477,10 @@ impl Index {
             }) else {
                 continue;
             };
-            let ty = declared_type(&self.paths, doc, arg)
-                .or_else(|| initializer_type(&self.paths, doc, arg.child_by_field_name("rhs")?));
+            let (ty, type_limit) = Limits::capture(|| {
+                declared_type(&self.paths, doc, arg)
+                    .or_else(|| initializer_type(&self.paths, doc, arg.child_by_field_name("rhs")?))
+            });
             let lazy = default
                 .as_ref()
                 .filter(|_| matches!(arg.kind(), "identifier" | "symbol"));
@@ -1429,12 +1489,13 @@ impl Index {
             // arguments and assignments. Lazy and bang getters keep nilable
             // storage even when the public method guarantees a value.
             if !class && let Some(ty) = ty.as_ref().or(lazy) {
-                let storage = if name.ends_with('!') || call.child_by_field_name("block").is_some()
-                {
-                    crate::types::unions::optional(ty).map(|s| self.paths.typed(&s))
-                } else {
-                    Some(ty.clone())
-                };
+                let (storage, storage_limit) = Limits::capture(|| {
+                    if name.ends_with('!') || call.child_by_field_name("block").is_some() {
+                        crate::types::unions::optional(ty).map(|s| self.paths.typed(&s))
+                    } else {
+                        Some(ty.clone())
+                    }
+                });
                 self.declare(doc, call, id, owner, 8);
                 let field = self.declarations.last_mut().unwrap();
                 field.generated = true;
@@ -1443,6 +1504,9 @@ impl Index {
                 field.name = format!("@{base}");
                 field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or(UNKNOWN));
                 field.ty = storage.map(Summary::Named);
+                field.summary_limited = type_limit.is_some()
+                    || storage_limit.is_some()
+                    || (lazy.is_some() && default_limit.is_some());
             }
             for suffix in suffixes {
                 self.declare(doc, call, id, owner, 6);
@@ -1451,13 +1515,20 @@ impl Index {
                 d.class_method = class;
                 d.name = format!("{base}{suffix}");
                 let receiver = if class { "self." } else { "" };
-                let ty = if *suffix == "?" && name.ends_with('!') {
-                    ty.as_deref()
-                        .and_then(crate::types::unions::optional)
-                        .map(|s| self.paths.typed(&s))
-                } else {
-                    ty.clone()
-                };
+                let (ty, optional_limit) = Limits::capture(|| {
+                    if *suffix == "?" && name.ends_with('!') {
+                        ty.as_deref()
+                            .and_then(crate::types::unions::optional)
+                            .map(|s| self.paths.typed(&s))
+                    } else {
+                        ty.clone()
+                    }
+                });
+                d.summary_limited = type_limit.is_some()
+                    || optional_limit.is_some()
+                    || (*suffix != "="
+                        && default_limit.is_some()
+                        && matches!(arg.kind(), "identifier" | "symbol"));
                 let restriction = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
                 d.signature = format!("def {receiver}{}", d.name);
                 if *suffix == "=" {
@@ -1618,22 +1689,24 @@ impl Index {
         {
             signature = &doc.text[full.start_byte()..id.end_byte()];
         }
-        let ty = declared_type(&self.paths, doc, node)
-            .filter(|name| name.as_str() != UNKNOWN)
-            .map(Summary::Named)
-            .or_else(|| {
-                if kind == 6 {
-                    summarize(&self.paths, doc, node)
-                } else if node.kind() == "macro_def" {
-                    macros::expression(&self.paths, doc, body?)
-                } else if kind == 8 {
-                    field_initializer(&self.paths, doc, node).map(Summary::Named)
-                } else if node.kind() == "const_assign" {
-                    returns::constant(&self.paths, doc, node, owner)
-                } else {
-                    None
-                }
-            });
+        let (ty, summary_limit) = Limits::capture(|| {
+            declared_type(&self.paths, doc, node)
+                .filter(|name| name.as_str() != UNKNOWN)
+                .map(Summary::Named)
+                .or_else(|| {
+                    if kind == 6 {
+                        summarize(&self.paths, doc, node)
+                    } else if node.kind() == "macro_def" {
+                        macros::expression(&self.paths, doc, body?)
+                    } else if kind == 8 {
+                        field_initializer(&self.paths, doc, node).map(Summary::Named)
+                    } else if node.kind() == "const_assign" {
+                        returns::constant(&self.paths, doc, node, owner)
+                    } else {
+                        None
+                    }
+                })
+        });
         // The grammar splits an external variable's '$' from its identifier.
         let (name, selection) = if node.kind() == "global_var" {
             let start = node.start_byte();
@@ -1683,13 +1756,13 @@ impl Index {
         } else {
             vec![]
         };
-        let (yields, block_inputs) = match node.kind() {
+        let ((yields, block_inputs), block_limit) = Limits::capture(|| match node.kind() {
             "method_def" => yields(&self.paths, doc, node, &parameters),
             _ => (
                 scope.as_ref().is_some_and(|s| s.yields),
                 BlockInputs::Unknown,
             ),
-        };
+        });
         let mut preceding = full;
         while let Some(annotation) = preceding
             .prev_named_sibling()
@@ -1750,6 +1823,8 @@ impl Index {
             documentation: docs,
             yields,
             block_inputs,
+            block_inputs_limited: block_limit.is_some(),
+            summary_limited: summary_limit.is_some(),
             macro_scope: is_macro.then(|| Box::new(scope.unwrap_or_default())),
             parameters,
             ty,

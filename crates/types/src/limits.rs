@@ -1,4 +1,5 @@
 //! Resource limits shared by type construction and its callers.
+mod index;
 use std::cell::Cell;
 #[cfg(feature = "trace-types")]
 use std::{cell::RefCell, collections::BTreeMap};

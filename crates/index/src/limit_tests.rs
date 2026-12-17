@@ -1,0 +1,96 @@
+use super::*;
+
+fn index(source: String) -> Index {
+    Index::fragment(&mut crate::parser(), source, "Example").unwrap()
+}
+
+#[test]
+fn only_an_attempt_past_the_last_step_marks_a_flow_incomplete() {
+    let doc = Document::new(&mut crate::parser(), "1".into(), 0);
+    let value = doc.tree.root_node().named_child(0).unwrap();
+    let (flow, hit) = Limits::capture(|| flow::Flow::collect(&doc, value, 1));
+    assert!(flow.is_some());
+    assert_eq!(hit, None);
+    let (flow, hit) = Limits::capture(|| flow::Flow::collect(&doc, value, 0));
+    assert!(flow.is_none());
+    assert_eq!(hit, Some("INDEX_FLOW_STEPS"));
+}
+
+#[test]
+fn a_truncated_tuple_keeps_its_siblings_and_does_not_taint_yields() {
+    let fields = vec!["1"; Limits::INDEX_TUPLE_WIDTH].join(", ");
+    let index = index(format!(
+        "def fits\n  {{{fields}}}\nend\n\
+         def partial\n  yield 1\n  {{true, {{{fields}, 2}}}}\nend\n\
+         def other\n  1\nend"
+    ));
+    let [fits, partial, other] = index.declarations.as_slice() else {
+        panic!("expected three methods")
+    };
+    assert!(!fits.summary_limited);
+    assert!(
+        matches!(&fits.ty, Some(Summary::Tuple(parts)) if parts.len() == Limits::INDEX_TUPLE_WIDTH)
+    );
+    assert!(partial.summary_limited);
+    let Some(Summary::Tuple(parts)) = &partial.ty else {
+        panic!("partial tuple was lost")
+    };
+    assert!(matches!(&**parts, [Summary::Named(ty), Summary::Unknown] if ty.as_str() == "Bool"));
+    assert!(!partial.block_inputs_limited);
+    assert!(matches!(partial.block_inputs, BlockInputs::Sites(_)));
+    assert!(!other.summary_limited);
+}
+
+#[test]
+fn yield_caps_are_local_to_the_block_inputs() {
+    let sites = "  yield 1\n".repeat(Limits::INDEX_YIELD_SITES);
+    let args = vec!["1"; Limits::INDEX_YIELD_ARGS].join(", ");
+    let index = index(format!(
+        "def fits : Nil\n{sites}end\n\
+         def many : Nil\n{sites}  yield 2\nend\n\
+         def wide\n  yield {args}, 2\n  1\nend"
+    ));
+    let [fits, many, wide] = index.declarations.as_slice() else {
+        panic!("expected three methods")
+    };
+    assert!(!fits.block_inputs_limited);
+    assert!(
+        matches!(&fits.block_inputs, BlockInputs::Sites(s) if s.len() == Limits::INDEX_YIELD_SITES)
+    );
+    for method in [many, wide] {
+        assert!(method.block_inputs_limited);
+        assert!(matches!(method.block_inputs, BlockInputs::Unknown));
+        assert!(!method.summary_limited);
+        assert!(matches!(method.ty, Some(Summary::Named(_))));
+    }
+}
+
+#[test]
+fn oversized_bodies_do_not_obscure_explicit_results_or_ordinary_unknowns() {
+    let long = "x".repeat(Limits::INDEX_BODY_BYTES);
+    let index = index(format!(
+        "def inferred\n  \"{long}\"\nend\n\
+         def annotated : String\n  \"{long}\"\nend\n\
+         def unknown\n  external_name\nend"
+    ));
+    let [inferred, annotated, unknown] = index.declarations.as_slice() else {
+        panic!("expected three methods")
+    };
+    assert!(inferred.summary_limited && inferred.ty.is_none());
+    assert!(!annotated.summary_limited);
+    assert!(matches!(&annotated.ty, Some(Summary::Named(ty)) if ty.as_str() == "String"));
+    assert!(!unknown.summary_limited);
+}
+
+#[test]
+fn deep_constant_projection_is_local_to_its_initializer() {
+    let chain = ".item".repeat(usize::from(Limits::INDEX_CONSTANT_DEPTH));
+    let index = index(format!(
+        "FIRST = Widget.new{chain}\nSECOND = Widget.new{chain}.item"
+    ));
+    let [first, second] = index.declarations.as_slice() else {
+        panic!("expected two constants")
+    };
+    assert!(!first.summary_limited && first.ty.is_some());
+    assert!(second.summary_limited && second.ty.is_none());
+}

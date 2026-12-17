@@ -1,6 +1,6 @@
 //! One bounded walk identifies reachable values for return hints, blocks,
 //! and closed-file summaries. None is a real Nil path, e.g. a missing else.
-use super::{Document, Node};
+use super::{Document, Limits, Node, Steps};
 
 // In a = cache[key] = b = value every write receives the same value.
 // Follow only a single RHS, never calls, block bodies or conditional writes.
@@ -62,7 +62,7 @@ enum Scope {
 pub struct Flow<'a> {
     doc: &'a Document,
     scope: Scope,
-    budget: usize,
+    budget: Steps,
     pub incomplete: bool,
     pub values: Vec<Option<Node<'a>>>,
     pub breaks: Vec<Option<Node<'a>>>,
@@ -71,7 +71,7 @@ pub struct Flow<'a> {
 }
 
 impl<'a> Flow<'a> {
-    fn new(doc: &'a Document, scope: Scope, budget: usize) -> Self {
+    fn new(doc: &'a Document, scope: Scope, budget: Steps) -> Self {
         Self {
             doc,
             scope,
@@ -85,10 +85,28 @@ impl<'a> Flow<'a> {
     }
 
     pub fn exits(doc: &'a Document, node: Node<'a>) -> bool {
-        Self::new(doc, Scope::Method, 64).return_paths(Some(node), false) == Some(false)
+        Self::new(
+            doc,
+            Scope::Method,
+            Steps::new(Limits::INDEX_FLOW_STEPS, "INDEX_FLOW_STEPS"),
+        )
+        .return_paths(Some(node), false)
+            == Some(false)
     }
 
     pub fn collect(doc: &'a Document, node: Node<'a>, budget: usize) -> Option<Self> {
+        Self::collect_with(doc, node, Steps::new(budget, "INDEX_FLOW_STEPS"))
+    }
+
+    pub(super) fn expression(doc: &'a Document, node: Node<'a>) -> Option<Self> {
+        Self::collect_with(
+            doc,
+            node,
+            Steps::new(Limits::INDEX_EXPRESSION_STEPS, "INDEX_EXPRESSION_STEPS"),
+        )
+    }
+
+    fn collect_with(doc: &'a Document, node: Node<'a>, budget: Steps) -> Option<Self> {
         // An unfinished expression can swallow the closing end. Only
         // collect explicit exits from intact statements after the signature.
         if node.is_error() && node.child(0)?.kind() == "def" {
@@ -133,9 +151,13 @@ impl<'a> Flow<'a> {
         !node.has_error()
             && !endless(node)
             && (!doc.source(node).contains("break")
-                || Self::new(doc, Scope::Method, 64)
-                    .loop_body(node)
-                    .is_some_and(|b| b.is_empty()))
+                || Self::new(
+                    doc,
+                    Scope::Method,
+                    Steps::new(Limits::INDEX_FLOW_STEPS, "INDEX_FLOW_STEPS"),
+                )
+                .loop_body(node)
+                .is_some_and(|b| b.is_empty()))
     }
 
     // An else replaces the success value; every rescue contributes its own
@@ -173,7 +195,7 @@ impl<'a> Flow<'a> {
     // Add every explicit return plus any reachable tail values. The boolean
     // says whether execution can continue to the following statement.
     fn return_paths(&mut self, node: Option<Node<'a>>, tail: bool) -> Option<bool> {
-        self.budget = self.budget.checked_sub(1)?;
+        self.budget.visit()?;
         let Some(node) = node else {
             if tail {
                 self.values.push(None);

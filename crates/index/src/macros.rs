@@ -1,5 +1,5 @@
 //! Static evidence from macro expressions and block splices. No user code runs.
-use super::{Document, Interner, Node, Span, Summary, declared_spelling};
+use super::{Document, Interner, Limits, Node, Span, Summary, declared_spelling};
 use crate::syntax::ancestors;
 use std::collections::BTreeMap;
 
@@ -298,7 +298,8 @@ fn value(
     slots: &mut BTreeMap<usize, Summary>,
     depth: u8,
 ) -> Option<Summary> {
-    if depth > 8 {
+    if depth > Limits::INDEX_MACRO_DEPTH {
+        Limits::hit("INDEX_MACRO_DEPTH");
         return None;
     }
     let mut inner = |child| value(paths, doc, child, slots, depth + 1);
