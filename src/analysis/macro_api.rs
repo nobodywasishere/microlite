@@ -74,12 +74,23 @@ impl MacroApi {
             .collect()
     }
 
+    fn ancestors<'a>(&'a self, ty: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        let mut seen = BTreeSet::new();
+        std::iter::successors(Some(short(ty)), move |owner| {
+            self.types.get(*owner)?.superclass.as_deref().map(short)
+        })
+        .take_while(move |owner| seen.insert(*owner))
+    }
+
+    pub(crate) fn is_a(&self, actual: &str, wanted: &str) -> bool {
+        let wanted = short(wanted);
+        !wanted.is_empty() && self.ancestors(actual).any(|owner| owner == wanted)
+    }
+
     pub(crate) fn methods(&self, ty: &str) -> Vec<(&str, &Declaration)> {
         let mut methods = Vec::new();
-        let mut seen = BTreeSet::new();
         let mut hidden = BTreeSet::new();
-        let mut owner = short(ty);
-        while seen.insert(owner) {
+        for owner in self.ancestors(ty) {
             if let Some(local) = self.methods.get(owner) {
                 // An override hides its inherited name, never sibling overloads.
                 methods.extend(
@@ -90,10 +101,6 @@ impl MacroApi {
                 );
                 hidden.extend(local.iter().map(|d| d.name.as_str()));
             }
-            let Some(parent) = self.types.get(owner).and_then(|d| d.superclass.as_deref()) else {
-                break;
-            };
-            owner = short(parent);
         }
         methods
     }
@@ -303,6 +310,12 @@ end"#;
         let api = MacroApi::collect(&doc, URI);
         assert_eq!(api.methods("")[0].1.name, "compare_versions");
         assert!(api.methods("Missing").is_empty());
+        assert!(api.is_a("Not", "Not"));
+        assert!(api.is_a("::Crystal::Macros::Not", "UnaryExpression"));
+        assert!(api.is_a("Not", "Crystal::Macros::ASTNode"));
+        assert!(!api.is_a("ASTNode", "Not"));
+        assert!(!api.is_a("Unknown", "ASTNode"));
+        assert!(!api.is_a("", "Crystal::Macros"));
         let items = api.methods("::Crystal::Macros::Not");
         assert_eq!(
             items
@@ -392,6 +405,8 @@ end"#;
             api.type_decl("ArrayLiteral(StringLiteral)").unwrap().1.name,
             "ArrayLiteral"
         );
+        assert!(api.is_a("ArrayLiteral(StringLiteral)", "Parent"));
+        assert!(!api.is_a("ArrayLiteral(StringLiteral)", "Unrelated"));
         let items = api.methods("ArrayLiteral(StringLiteral)");
         assert_eq!(
             items
