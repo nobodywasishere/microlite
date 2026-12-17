@@ -201,6 +201,39 @@ impl<'a> Analysis<'a> {
                 let recv = self.summary_result(target, method, source, call, budget)?;
                 recv.distribute(|arm| self.member_type(arm, name, true, *arity, *block, budget))
             }
+            Summary::Indexed { operands, optional } => {
+                let recv = self.summary_result(target, method, &operands[0], call, budget)?;
+                let key = self.summary_result(target, method, &operands[1], call, budget)?;
+                let name = if *optional { "[]?" } else { "[]" };
+                recv.distribute(|arm| {
+                    key.distribute(|arg| {
+                        if arm.class || arg.class {
+                            return None;
+                        }
+                        let mut indexers = self.lookup(arm, name, true);
+                        indexers.retain(|(_, d)| {
+                            !d.accepts_block()
+                                && d.parameters.len() == 1
+                                && d.parameters[0].ty.as_deref().is_none_or(|ty| {
+                                    self.specialize(arm, &d.owner, ty).is_some_and(|ty| {
+                                        super::generics::rank(&arg.name, &ty, 0) > 0
+                                    })
+                                })
+                        });
+                        let [(_, indexer)] = indexers.as_slice() else {
+                            return None;
+                        };
+                        if let Some(element) = self.index_element(arm, indexer) {
+                            return Some(Receiver::from_member(&if *optional {
+                                unions::optional(&element)?
+                            } else {
+                                element
+                            }));
+                        }
+                        self.method_result(arm, indexer, budget)
+                    })
+                })
+            }
             Summary::Forward { .. } => {
                 let (node, _) = call?;
                 self.forwarded_call(target, method, node, budget, |arm, name, depth| {

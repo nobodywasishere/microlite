@@ -273,7 +273,7 @@ impl Analysis<'_> {
 
 // A restriction can be less specific than the argument, e.g. Array(Array)
 // for Array(Array(Int32)). A conflicting type argument is never a match.
-fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
+pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
     let wanted = wanted.trim_start_matches("::");
     if actual == wanted {
         return 4;

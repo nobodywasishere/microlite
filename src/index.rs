@@ -46,6 +46,10 @@ pub enum Summary {
         arity: usize,
         block: bool,
     },
+    Indexed {
+        operands: Box<[Summary; 2]>,
+        optional: bool,
+    },
     Forward {
         member: String,
         name: String,
@@ -299,7 +303,13 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
 pub(crate) enum BlockInputs {
     Unknown,
     Unused,
-    Sites(Box<[Box<[Summary]>]>),
+    Sites(Box<[YieldSite]>),
+}
+
+#[derive(Clone)]
+pub(crate) struct YieldSite {
+    pub start: usize,
+    pub values: Box<[Summary]>,
 }
 
 fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bool, BlockInputs) {
@@ -348,7 +358,10 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
                     .unwrap_or(Summary::Unknown);
                 values.push(summary);
             }
-            sites.push(values.into_boxed_slice());
+            sites.push(YieldSite {
+                start: node.start_byte(),
+                values: values.into_boxed_slice(),
+            });
         }
         if !matches!(node.kind(), "method_def" | "macro_def") && cursor.goto_first_child() {
             continue;
@@ -398,6 +411,18 @@ fn summarize_input<'a>(
             summarize_input(doc, method, body, field, depth + 1, budget)
         }),
         "instance_var" => returns::collect(doc, method, expr),
+        "index_call" => {
+            let receiver = expr.child_by_field_name("receiver")?;
+            let args = expr.child_by_field_name("arguments")?;
+            if args.named_child_count() != 1 || expr.has_error() {
+                return None;
+            }
+            let mut input = |n| summarize_input(doc, method, body, n, depth + 1, budget);
+            Some(Summary::Indexed {
+                operands: Box::new([input(receiver)?, input(args.named_child(0)?)?]),
+                optional: doc.source(expr).ends_with('?'),
+            })
+        }
         // The same block's result cannot establish its input.
         "yield" => None,
         "op_assign" => summarize_value(doc, method, expr, depth),

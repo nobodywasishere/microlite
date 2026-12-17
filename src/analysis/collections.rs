@@ -85,19 +85,10 @@ impl<'a> Analysis<'a> {
         kind
     }
 
-    pub(super) fn collection_result(
-        &self,
-        node: Node<'a>,
-        target: &Receiver,
-        method: &Declaration,
-        depth: u8,
-    ) -> Option<Receiver> {
-        if node.has_error() || depth >= 24 {
-            return None;
-        }
+    pub(super) fn index_element(&self, target: &Receiver, method: &Declaration) -> Option<String> {
         // The SDK delegates indexed reads to fetch. A miss either raises,
         // returns Nil, or contributes the value of a fallback argument/block.
-        let element = match method.owner.as_str() {
+        Some(match method.owner.as_str() {
             "Indexable"
                 if method.name == "fetch"
                     || (method.parameters.len() == 1
@@ -111,7 +102,20 @@ impl<'a> Analysis<'a> {
             }
             "Hash" => self.collection_element(target)?,
             _ => return None,
-        };
+        })
+    }
+
+    pub(super) fn collection_result(
+        &self,
+        node: Node<'a>,
+        target: &Receiver,
+        method: &Declaration,
+        depth: u8,
+    ) -> Option<Receiver> {
+        if node.has_error() || depth >= 24 {
+            return None;
+        }
+        let element = self.index_element(target, method)?;
         argument_for(self.doc, node, method, 0)??;
         let name = match method.name.as_str() {
             "[]" => element,

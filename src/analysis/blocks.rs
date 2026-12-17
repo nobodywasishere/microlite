@@ -174,7 +174,7 @@ impl<'a> Analysis<'a> {
             );
         }
         let mut result = None;
-        for (_, method) in candidates {
+        for (uri, method) in candidates {
             let block = method
                 .parameters
                 .iter()
@@ -231,7 +231,7 @@ impl<'a> Analysis<'a> {
                 }
                 builder
             } else if let Some(ty) =
-                self.inferred_block_input(method, call, recv, pos, count, depth)
+                self.inferred_block_input((uri, method), call, recv, pos, count, depth)
             {
                 ty
             } else {
@@ -250,7 +250,7 @@ impl<'a> Analysis<'a> {
 
     fn inferred_block_input(
         &self,
-        method: &Declaration,
+        (uri, method): (&str, &Declaration),
         call: Node<'a>,
         recv: &Receiver,
         pos: usize,
@@ -266,15 +266,26 @@ impl<'a> Analysis<'a> {
         let mut result = unions::Results::default();
         let mut budget = 23u8.checked_sub(depth)?;
         for site in sites {
-            let unpack = count > 1 && site.len() == 1;
-            let summary = site.get(if unpack { 0 } else { pos })?;
-            let value = self.summary_result(
-                recv,
-                method,
-                summary,
-                Some((call, &Default::default())),
-                &mut budget,
-            );
+            let unpack = count > 1 && site.values.len() == 1;
+            let slot = if unpack { 0 } else { pos };
+            let summary = site.values.get(slot)?;
+            // A yield inside another block can depend on that block's
+            // arguments. Only the original live tree can resolve those names.
+            let value = if uri == self.uri
+                && !method.generated
+                && self.expansion.is_none()
+                && matches!(summary, Summary::Unknown)
+            {
+                self.local_yield_value(site.start, slot)
+            } else {
+                self.summary_result(
+                    recv,
+                    method,
+                    summary,
+                    Some((call, &Default::default())),
+                    &mut budget,
+                )
+            };
             if unpack {
                 let field = value.and_then(|ty| tuple_field(&ty.name, pos, count));
                 result.add(field.as_deref().unwrap_or(UNKNOWN), false)?;
@@ -283,6 +294,25 @@ impl<'a> Analysis<'a> {
             }
         }
         result.name()
+    }
+
+    fn local_yield_value(&self, start: usize, slot: usize) -> Option<Receiver> {
+        let site = self
+            .doc
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(start, start + 1)?;
+        if site.kind() != "yield" {
+            return None;
+        }
+        let args = site
+            .named_children(&mut site.walk())
+            .find(|n| n.kind() == "argument_list")?;
+        let expr = args
+            .named_children(&mut args.walk())
+            .filter(|n| !n.is_extra())
+            .nth(slot)?;
+        self.hint_type(expr)
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
