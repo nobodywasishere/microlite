@@ -1116,3 +1116,49 @@ end"#;
         MODEL
     );
 }
+
+#[test]
+fn file_arguments_can_come_from_the_macro_body_in_a_different_file() {
+    let mut s = project();
+    let macros = r#"macro profile(item)
+  user = {{item}}
+  ECR.render("views/show.ecr")
+end
+macro embedded_card
+  {{read_file("out/card.cr").id}}
+end"#;
+    disk(
+        &mut s,
+        ENTRY,
+        &format!("{macros}\nrequire \"./user\"\nrequire \"./pages\""),
+    );
+    disk(&mut s, GENERATED, OUTPUT);
+    disk(
+        &mut s,
+        HOST,
+        "def show(person : User)\n  profile(person)\nend",
+    );
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : User"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    open(
+        &mut s,
+        HOST,
+        "crystal",
+        "def show(user : Guest)\n  embedded_card\nend",
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : ~Guest"
+    );
+    change(
+        &mut s,
+        HOST,
+        2,
+        "def show(user : Guest)\n  embedded_card = 4\n  embedded_card\nend",
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
+}

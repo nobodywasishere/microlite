@@ -34,6 +34,7 @@ struct Query<'a> {
     path: &'a str,
     root: &'a str,
     outputs: BTreeSet<&'a str>,
+    wrappers: BTreeSet<&'a str>,
     parents: crate::server::Scope<'a>,
     found: Vec<((bool, usize), Host)>,
 }
@@ -61,7 +62,13 @@ fn project_path(root: &str, filename: &str) -> Option<String> {
 }
 
 impl<'a> Query<'a> {
-    fn new(server: &'a Server, uri: &str, path: &'a str, root: &'a str) -> Self {
+    fn new(
+        server: &'a Server,
+        uri: &str,
+        path: &'a str,
+        root: &'a str,
+        files: &[(&str, &'a crate::index::Index)],
+    ) -> Self {
         let mut outputs = BTreeSet::new();
         let mut parents = vec![];
         if !root.is_empty() {
@@ -85,7 +92,29 @@ impl<'a> Query<'a> {
                 }
             }
         }
+        // A macro may supply the whole filename. This is just a prefilter:
+        // the call must still resolve to the declaration and expand to the file.
+        let names: Vec<_> = outputs
+            .iter()
+            .copied()
+            .chain([path])
+            .filter_map(|s| s.rsplit('/').next())
+            .map(|name| percent_decode_str(name).decode_utf8_lossy())
+            .collect();
+        let wrappers = files
+            .iter()
+            .filter(|(source, _)| source.starts_with(root))
+            .flat_map(|(_, index)| &index.declarations)
+            .filter_map(|d| {
+                let body = d.macro_scope.as_ref()?.template.as_deref()?;
+                names
+                    .iter()
+                    .any(|name| body.contains(name.as_ref()))
+                    .then_some(d.name.as_str())
+            })
+            .collect();
         Self {
+            wrappers,
             server,
             path,
             root,
@@ -123,6 +152,28 @@ impl<'a> Query<'a> {
             })
     }
 
+    fn wrapper_sites(&self, doc: &Document, sites: &mut Vec<Site>) {
+        let root = doc.tree.root_node();
+        for &name in &self.wrappers {
+            for (at, _) in doc.text.match_indices(name) {
+                let Some(id) = root.named_descendant_for_byte_range(at, at + name.len()) else {
+                    continue;
+                };
+                if id.kind() == "identifier"
+                    && doc.source(id) == name
+                    && !super::ancestors(id).any(|n| n.kind().starts_with("macro_"))
+                {
+                    sites.push(Site {
+                        at,
+                        direct: false,
+                        path: String::new(),
+                        from_dir: false,
+                    });
+                }
+            }
+        }
+    }
+
     fn visit(
         &mut self,
         caller: &Analysis,
@@ -141,7 +192,7 @@ impl<'a> Query<'a> {
             if self.found.len() > 64 || *remaining == 0 {
                 return;
             }
-            if depth == 0 && !self.candidate(caller.uri, site) {
+            if depth == 0 && !site.path.is_empty() && !self.candidate(caller.uri, site) {
                 continue;
             }
             let Some(token) = root.named_descendant_for_byte_range(site.at, site.at + 1) else {
@@ -151,8 +202,15 @@ impl<'a> Query<'a> {
             let (call, template, location) = if inline {
                 (token, "", None)
             } else {
-                let Some(call) = token.parent().filter(|n| n.kind() == "call") else {
-                    continue;
+                let call = match token.parent() {
+                    Some(n) if n.child_by_field_name("method") == Some(token) => n,
+                    _ if site.path.is_empty()
+                        && caller.local(token).is_none()
+                        && !super::named_key(token) =>
+                    {
+                        token
+                    }
+                    _ => continue,
                 };
                 let name = doc.source(token);
                 let targets = caller.targets(token, site.at);
@@ -227,7 +285,13 @@ impl<'a> Query<'a> {
                         .is_some_and(|key| self.outputs.contains(key.as_str()))
                 })
                 .collect();
-            if reads.is_empty() && !Site::possible_text(&trace.source) {
+            if reads.is_empty()
+                && !Site::possible_text(&trace.source)
+                && !self
+                    .wrappers
+                    .iter()
+                    .any(|&name| trace.source.contains(name))
+            {
                 continue;
             }
             let fragment = Document::new(&mut crate::parser(), trace.source, 0);
@@ -257,7 +321,8 @@ impl<'a> Query<'a> {
                 host.partial = true;
                 self.found.push(((true, 0), host));
             }
-            let nested = Analysis::render_sites(&fragment);
+            let mut nested = Analysis::render_sites(&fragment);
+            self.wrapper_sites(&fragment, &mut nested);
             self.visit(&generated, &nested, mapped.as_ref(), depth + 1, remaining);
         }
     }
@@ -295,7 +360,13 @@ impl Analysis<'_> {
         stack.push(self.uri.into());
         let path = percent_decode_str(self.uri).decode_utf8_lossy();
         let root = Project::find(&server.projects, self.uri).map_or("", |p| p.root.as_str());
-        let mut query = Query::new(server, self.uri, &path, root);
+        let mut query = Query::new(server, self.uri, &path, root, &self.files);
+        let additional: BTreeSet<_> = query
+            .wrappers
+            .iter()
+            .filter_map(|name| server.spellings.files(name))
+            .flatten()
+            .collect();
         let parents = std::mem::take(&mut query.parents);
         for (source, index) in self
             .files
@@ -304,30 +375,37 @@ impl Analysis<'_> {
             .filter(|(uri, _)| *uri != self.uri)
             .chain(parents)
         {
-            if !index.guarded_templates
+            let wrapped = !query.wrappers.is_empty()
+                && (additional.contains(source)
+                    || server.open.get(source).is_some_and(|f| {
+                        query.wrappers.iter().any(|&name| f.doc.text.contains(name))
+                    }));
+            if !wrapped
+                && !index.guarded_templates
                 && !index.templates.iter().any(|s| query.candidate(source, s))
             {
                 continue;
             }
             server.with_caller(source, self.target, |doc| {
-                let active;
-                let sites = if index.guarded_templates {
-                    active = Analysis::render_sites(doc);
-                    &active
+                let mut sites = if index.guarded_templates {
+                    Analysis::render_sites(doc)
                 } else {
-                    &index.templates
+                    index.templates.clone()
                 };
+                if wrapped {
+                    query.wrapper_sites(doc, &mut sites);
+                }
                 let mut caller = Analysis::new(source, doc, self.files.clone(), self.target);
                 caller.names.program = self.names.program;
                 if doc.template.is_none() {
-                    query.visit(&caller, sites, None, 0, &mut 64);
-                } else if sites.iter().any(|s| query.candidate(source, s)) {
+                    query.visit(&caller, &sites, None, 0, &mut 64);
+                } else if wrapped || sites.iter().any(|s| query.candidate(source, s)) {
                     for host in caller.find_hosts(server, stack, remaining) {
                         let mut parent =
                             Analysis::new(source, doc, self.files.clone(), self.target);
                         parent.names.program = self.names.program;
                         parent.hosts.push(host);
-                        query.visit(&parent, sites, None, 0, &mut 64);
+                        query.visit(&parent, &sites, None, 0, &mut 64);
                     }
                 }
             });
