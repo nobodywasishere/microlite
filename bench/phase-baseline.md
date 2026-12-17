@@ -380,6 +380,34 @@ Median sampled peak RSS was 211.59 MiB for A, 211.64 MiB for B and 210.91 MiB fo
 
 The five failed edit checks from the first comparison did not recur, even with the original candidate binary. Revert p95 rose 1.8% from A to C here, compared with 30.0% in the first run. The balanced comparison does not isolate a regression to either runtime commit. All three builds used the original save path, so these results cannot establish a benefit from later save reuse.
 
+## 0.36.0 to 0.37.0 with save reuse
+
+The December 17, 2026 comparison of 0.36.0 and the revised 0.37.0 candidate used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
+
+Each entry shows the median of three run p50 values followed by the median of three run p95 values in milliseconds.
+
+| Workload | Per build per round | 0.36.0 | 0.37.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.547 / 6.559 | 0.555 / 6.747 |
+| Native definitions, additional | 4,072 | 0.481 / 3.975 | 0.480 / 3.920 |
+| WASM definitions, initial | 1,024 | 1.527 / 5.659 | 1.529 / 5.639 |
+| WASM definitions, additional | 4,096 | 1.529 / 5.065 | 1.534 / 4.989 |
+| Open to definition | 240 | 3.201 / 11.006 | 3.235 / 9.686 |
+| References | 20 | 19.854 / 52.951 | 20.099 / 55.445 |
+| Incomplete line completion | 240 | 2.095 / 28.778 | 2.171 / 29.939 |
+| Save to definition | 240 | 4.382 / 30.577 | 2.815 / 27.398 |
+| Reopen to hover | 240 | 2.585 / 12.582 | 2.667 / 12.988 |
+| Revert to definition | 240 | 3.758 / 14.570 | 2.144 / 11.211 |
+
+All 20 latency comparisons passed the 15% limit. Save to definition fell 35.8% at p50 and 10.4% at p95. Revert to definition fell 43.0% at p50 and 23.1% at p95. The largest increase was 4.7% in references p95. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 211.38 MiB for 0.36.0 and 208.69 MiB for 0.37.0.
+
+A separate 24-cycle completion replay returned the same 3,798 suggestions in order, including detail, documentation and insertion edits. Both builds offered the expected method at 22 sites. Both returned empty lists for the two trailing-dot edits at `src/uri.cr:208`.
+
+The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for all ten completion requests above 400 ms per run. Completion p99 went from 459.85 to 483.04 ms.
+
+- 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
+- 0.37.0 used native SHA-256 `af09a037b069571c29c7348d1ec1a2f667b88462ac68fd1c901111a04d7c7fe6` and WASM SHA-256 `8377645b87407a2c9acc20407fb59fb3b48aa3dbf264d7f071bf552abaf16c25`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
