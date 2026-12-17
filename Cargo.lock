@@ -179,18 +179,11 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "microlite"
 version = "0.32.0"
 dependencies = [
- "microlite-ide",
  "microlite-index",
- "microlite-macro-values",
- "microlite-macros",
- "microlite-semantics",
+ "microlite-server",
  "microlite-syntax",
- "microlite-target",
  "microlite-types",
- "microlite-world",
- "percent-encoding",
  "serde_json",
- "tree-sitter",
  "url",
 ]
 
@@ -257,6 +250,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "microlite-server"
+version = "0.32.0"
+dependencies = [
+ "microlite-ide",
+ "microlite-index",
+ "microlite-macro-values",
+ "microlite-macros",
+ "microlite-semantics",
+ "microlite-syntax",
+ "microlite-target",
+ "microlite-types",
+ "microlite-world",
+ "percent-encoding",
+ "serde_json",
+ "tree-sitter",
+]
+
+[[package]]
 name = "microlite-syntax"
 version = "0.32.0"
 dependencies = [
@@ -284,7 +295,7 @@ dependencies = [
 name = "microlite-wasm"
 version = "0.32.0"
 dependencies = [
- "microlite",
+ "microlite-server",
  "serde_json",
 ]
 

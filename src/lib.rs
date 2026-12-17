@@ -1,19 +1,6 @@
-//! Microlite's host-independent Crystal analysis.
+//! Public host API for the native executable, editor probes and tests.
 pub use microlite_index as index;
-use microlite_index::requires;
-use microlite_macro_values as macro_values;
-use microlite_macros as macros;
-use microlite_syntax as syntax;
+pub use microlite_server::{DocumentExt, IndexExt, Server, SpanExt};
 pub use microlite_syntax::{document, parser};
-use microlite_target as target;
-use microlite_types as types;
 #[cfg(feature = "trace-types")]
-use microlite_types::type_trace;
-use microlite_world::{self as world, occurrences, project};
-#[cfg(feature = "trace-types")]
-pub use type_trace::{live_type_counts, take_type_trace};
-
-use microlite_ide::diagnostics;
-use microlite_semantics::{analysis, parameters};
-mod server;
-pub use server::{DocumentExt, IndexExt, Server, SpanExt};
+pub use microlite_types::type_trace::{live_type_counts, take_type_trace};

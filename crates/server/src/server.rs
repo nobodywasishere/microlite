@@ -317,11 +317,13 @@ impl Server {
                                 .map(|root| format!("{}/", root.trim_end_matches('/')))
                                 .filter(|root| uri.starts_with(root))
                                 .or_else(|| {
-                                    include_str!("../stdlib.txt").lines().find_map(|name| {
-                                        uri.strip_suffix(name)
-                                            .filter(|s| s.ends_with('/'))
-                                            .map(str::to_owned)
-                                    })
+                                    include_str!("../../../stdlib.txt")
+                                        .lines()
+                                        .find_map(|name| {
+                                            uri.strip_suffix(name)
+                                                .filter(|s| s.ends_with('/'))
+                                                .map(str::to_owned)
+                                        })
                                 });
                         }
                     }
@@ -1085,7 +1087,7 @@ impl Server {
         if let Some(root) = &self.stdlib_root {
             let implicit = prelude.unwrap_or_else(|| {
                 // Small SDK fixtures and incomplete installations can lack a prelude.
-                include_str!("../stdlib.txt")
+                include_str!("../../../stdlib.txt")
                     .lines()
                     .filter_map(|name| {
                         let uri = format!("{root}{name}");
