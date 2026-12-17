@@ -342,3 +342,55 @@ end"#;
         assert_eq!(query(lib, src, "definition"), json!([]), "{src}");
     }
 }
+
+#[test]
+fn aliases_share_requirements_only_while_the_copied_value_reaches_a_read() {
+    inferred(
+        WRITERS,
+        r#"x = writer; y = x; writer.group { }; y.put("a", 1)"#,
+        Some("~Docs::Encoder"),
+    );
+    inferred(
+        WRITERS,
+        r#"x = writer; writer = other; x.ready"#,
+        Some("~Docs::Encoder"),
+    );
+    for body in [
+        r#"x = writer; x = other; x.ready"#,
+        r#"x = writer; x = other if flag; x.ready"#,
+        r#"x = writer; items.each { |x| x.ready }"#,
+        r#"x = writer, other; x.ready"#,
+        r#"x = writer if flag; x.ready"#,
+        r#"if writer.is_a?(Docs::Encoder); x = writer; x.ready; end"#,
+    ] {
+        inferred(WRITERS, body, None);
+    }
+}
+
+#[test]
+fn overload_constraints_respect_independent_argument_types_and_repeated_writes() {
+    let lib = r#"class Text
+  def write(x : String); end
+  def label=(text : String); end
+  def []=(i : Int32, text : String); end
+  def pair(x : T, y : T) forall T; end
+end
+class Number
+  def write(x : Int32); end
+  def label=(n : Int32); end
+  def []=(i : Int32, n : Int32); end
+  def pair(x : String, y : Int32); end
+end"#;
+    let src = "def f(writer, value : String); wri¦ter.write(value); end";
+    assert_eq!(
+        query(lib, src, "hover")["contents"]["value"],
+        "writer : ~Text"
+    );
+    inferred(lib, "writer.label = 1; writer.label = \"s\"", None);
+    inferred(lib, "writer[0] = 1; writer[0] = \"s\"", None);
+    inferred(lib, "writer.pair(\"s\", 2)", Some("~Number"));
+    inferred(lib, "writer.pair(1, 2)", Some("~Text"));
+    inferred(lib, "writer.write(unknown)", None);
+    inferred(lib, "writer.write(writer)", None);
+    inferred(lib, &"writer.write(1); ".repeat(64), Some("~Number"));
+}

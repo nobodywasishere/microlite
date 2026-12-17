@@ -27,10 +27,9 @@ impl<'a> Analysis<'a> {
         self.solve_receiver(id, Some(expr))
     }
 
-    fn solve_receiver(&self, id: Node<'a>, projection: Option<Node<'a>>) -> Option<Receiver> {
-        if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
-            return None;
-        }
+    // Follow plain value copies in the same scope. A read must still see
+    // exactly the original write, even inside a branch or captured block.
+    fn receiver_uses(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
         // Each assignment starts a fresh slot. Only reads whose reaching
         // write is this exact binding may constrain it.
         let scope =
@@ -39,48 +38,76 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let body = scope.child_by_field_name("body")?;
-        let write = (id.parent()?.kind() == "assign").then_some(id);
-        let spelling = self.doc.source(id);
         let source = self.doc.source(body);
-        if source.len() > 65536 || spelling.is_empty() {
+        let mut pending = vec![id];
+        let mut uses = Vec::new();
+        let mut budget = 16usize;
+        while let Some(id) = pending.pop() {
+            budget = budget.checked_sub(1)?;
+            let write = (id.parent()?.kind() == "assign").then_some(id);
+            let spelling = self.doc.source(id);
+            if source.len() > 65536 || spelling.is_empty() {
+                return None;
+            }
+
+            for (offset, _) in source.match_indices(spelling) {
+                let start = body.start_byte() + offset;
+                let Some(read) =
+                    body.named_descendant_for_byte_range(start, start + spelling.len())
+                else {
+                    continue;
+                };
+                if read.start_byte() != start
+                    || read.end_byte() != start + spelling.len()
+                    || read.kind() != "identifier"
+                {
+                    continue;
+                }
+                let expr = read.parent()?;
+                let copy = expr.kind() == "assign" && expr.child_by_field_name("rhs") == Some(read);
+                if (!copy && expr.child_by_field_name("receiver") != Some(read))
+                    || self.local(read) != Some(id)
+                    || ancestors(expr)
+                        .take_while(|&n| n != scope)
+                        .any(|n| n.kind().starts_with("macro_"))
+                    || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[write])
+                    || !self
+                        .doc
+                        .guards_at(
+                            Some(id),
+                            read,
+                            spelling,
+                            |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
+                            |_| false,
+                        )
+                        .is_empty()
+                {
+                    continue;
+                }
+                if copy {
+                    if expr.named_child_count() == 2
+                        && let Some(lhs) = expr.child_by_field_name("lhs").filter(|n| {
+                            n.kind() == "identifier" && n.start_byte() > id.start_byte()
+                        })
+                    {
+                        pending.push(lhs);
+                    }
+                } else {
+                    uses.push(expr);
+                }
+            }
+        }
+        Some(uses)
+    }
+
+    fn solve_receiver(&self, id: Node<'a>, projection: Option<Node<'a>>) -> Option<Receiver> {
+        if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
             return None;
         }
-
         let mut requirements = Vec::new();
         let mut remaining = 1024usize;
         let mut seen = BTreeSet::new();
-        for (offset, _) in source.match_indices(spelling) {
-            let start = body.start_byte() + offset;
-            let Some(read) = body.named_descendant_for_byte_range(start, start + spelling.len())
-            else {
-                continue;
-            };
-            if read.start_byte() != start
-                || read.end_byte() != start + spelling.len()
-                || read.kind() != "identifier"
-            {
-                continue;
-            }
-            let expr = read.parent()?;
-            if expr.child_by_field_name("receiver") != Some(read)
-                || self.local(read) != Some(id)
-                || ancestors(expr)
-                    .take_while(|&n| n != scope)
-                    .any(|n| n.kind().starts_with("macro_"))
-                || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[write])
-                || !self
-                    .doc
-                    .guards_at(
-                        Some(id),
-                        read,
-                        spelling,
-                        |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
-                        |_| false,
-                    )
-                    .is_empty()
-            {
-                continue;
-            }
+        for expr in self.receiver_uses(id)? {
             let Some(call) = Call::from_expr(self.doc, expr) else {
                 continue;
             };
@@ -96,7 +123,12 @@ impl<'a> Analysis<'a> {
             let next = expr
                 .parent()
                 .filter(|n| n.child_by_field_name("receiver") == Some(expr));
-            if !seen.insert(self.doc.source(next.unwrap_or(expr))) && projection != Some(expr) {
+            let signature = if name.ends_with('=') {
+                expr.parent()?
+            } else {
+                next.unwrap_or(expr)
+            };
+            if !seen.insert(self.doc.source(signature)) && projection != Some(expr) {
                 continue;
             }
             let mut owners = BTreeSet::new();
@@ -245,6 +277,7 @@ impl<'a> Analysis<'a> {
         let Some(slots) = call.mapping(method, true) else {
             return false;
         };
+        let mut bound = std::collections::BTreeMap::new();
         call.args.iter().zip(slots).all(|(arg, slot)| {
             let Some(wanted) = method.parameters[slot].ty.as_deref() else {
                 return true;
@@ -254,16 +287,42 @@ impl<'a> Analysis<'a> {
             } else {
                 arg.node
             };
-            let Some(actual) = super::literal_type(self.doc, value) else {
+            let typed;
+            let actual = if let Some(ty) = super::literal_type(self.doc, value) {
+                ty
+            } else if let Some(param) = self
+                .local(value)
+                .and_then(|n| n.parent())
+                .filter(|n| n.kind() == "param")
+                && let Some(ty) = super::declared_type(self.doc, param)
+                && ty != unions::UNKNOWN
+                && unions::members(ty).len() == 1
+            {
+                typed = self.resolve_type(param, ty);
+                typed.as_str()
+            } else {
                 return true;
             };
             if wanted == unions::UNKNOWN
-                || super::forall::mentions(method, wanted)
                 || wanted
                     .split(super::forall::separator)
                     .any(|v| self.type_parameter(&method.owner, v).is_some())
             {
                 return true;
+            }
+            if let Some((rank, vars)) = self.forall_match(
+                || Receiver::from_member(&method.owner),
+                method,
+                actual,
+                wanted,
+                None,
+            ) {
+                return rank > 0
+                    && vars.into_iter().all(|(slot, ty)| {
+                        bound
+                            .insert(slot, ty.clone())
+                            .is_none_or(|prior| prior == ty)
+                    });
             }
             let restriction = self.resolve_in(&method.owner, wanted);
             self.resolved_rank(actual, &restriction) > 0
