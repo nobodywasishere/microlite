@@ -3,7 +3,9 @@
 ## Native host and responsiveness
 
 - [ ] Resolve the native and WASM handling of HTML macro data. Opening `_macros_inherited.html` over stdio returns `-32602`. Verify all 28 excluded definition sites before comparing the two hosts on the full corpus.
-- [ ] Profile completion on an incomplete line. The [two baseline runs](bench/phase-baseline.md) put p95 at 485–754 ms. Measure inference limits and repeated work for that operation separately when instrumenting Phase 6.
+- [ ] Profile completion on an incomplete line. The [Phase 2 comparison](bench/phase-baseline.md#phase-2-edit-measurements) found two half-second sites in the compiler probes. Recheck both when instrumenting Phase 6.
+  - `src/compiler/crystal.cr:15:18` removes a live `record` invocation. Measure the cost of refreshing macro expansions.
+  - `src/compiler/crystal/command.cr:380:16` leaves `Crystal::Command.` incomplete. Check that edits still reuse unrelated expansions after `684154d`.
 
 ## Live ECR in the caller’s scope
 

@@ -120,6 +120,14 @@ run was slower across all operations. All runs are included. The
 [unique-name replay](RESULTS.md#typing-new-names) measures retained entries
 as the same file changes over time.
 
+The revision tables cost 8.88 MiB (+4.5%) at peak in this comparison.
+They stopped the retained name and type counts from growing on successive
+edits. The 4.5 MiB saved over 10,000 cycles in one small document measures
+a different workload. For a lower peak on large projects, we could reuse
+already interned names from the server and keep only new names in the
+revision table. That would add a lookup on each miss. Revisit it if peak
+memory becomes a problem.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
