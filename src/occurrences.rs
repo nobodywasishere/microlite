@@ -1,7 +1,7 @@
 //! Closed workspace files retain compact candidate offsets, never trees.
 //! A hash hit is only a prefilter. Check the spelling and resolve the actual
 //! token in its current project before returning any locations.
-use crate::{document::Document, project::Target};
+use crate::{document::Document, project::Target, syntax::word};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hasher},
@@ -29,10 +29,6 @@ fn hash(name: &str) -> u32 {
     let mut h = DefaultHasher::new();
     h.write(name.as_bytes());
     h.finish() as u32
-}
-
-pub(crate) fn word(c: char) -> bool {
-    c == '_' || c.is_alphanumeric() || c >= '\u{a0}'
 }
 
 // A file appears at most once per spelling. Unsaved buffers and rename

@@ -1,5 +1,5 @@
 use super::{Document, Node, Problem};
-use crate::analysis::ancestors;
+use crate::syntax::ancestors;
 
 // Mirror the parser's def, fun, type and constant-assignment contexts. Blocks
 // and control flow don't reset those contexts or introduce one on their own.

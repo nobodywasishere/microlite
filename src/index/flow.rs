@@ -202,7 +202,7 @@ impl<'a> Flow<'a> {
             "return" if self.scope == Scope::Ensure => None,
             "next" if self.loop_breaks.is_some() => Some(false),
             "next" | "break" if self.scope == Scope::Ensure && self.loop_breaks.is_none() => {
-                crate::analysis::ancestors(node)
+                crate::syntax::ancestors(node)
                     .take_while(|n| !matches!(n.kind(), "ensure" | "modifier_ensure"))
                     .any(|n| matches!(n.kind(), "block" | "while" | "until"))
                     .then_some(false)

@@ -1,7 +1,8 @@
 use crate::{
-    analysis::{Analysis, ancestors, macro_api::MacroApi},
+    analysis::{Analysis, macro_api::MacroApi},
     document::Document,
     index::{Declaration, Parameter, ParameterKind},
+    syntax::ancestors,
     types::{
         Receiver,
         unions::{self, UNKNOWN},

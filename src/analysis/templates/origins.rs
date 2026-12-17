@@ -16,7 +16,7 @@ pub(crate) fn templates(doc: &Document) -> Vec<String> {
         if doc.text.match_indices("<%").any(|(at, _)| {
             !root
                 .named_descendant_for_byte_range(at, at + 2)
-                .is_some_and(crate::analysis::in_text)
+                .is_some_and(crate::syntax::in_text)
         }) {
             return vec![];
         }

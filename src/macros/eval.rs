@@ -321,7 +321,7 @@ impl Eval<'_> {
     }
 
     fn current_def(&self) -> Option<Value> {
-        let Some(def) = crate::analysis::ancestors(self.call).find(|n| n.kind() == "method_def")
+        let Some(def) = crate::syntax::ancestors(self.call).find(|n| n.kind() == "method_def")
         else {
             return Some(Nil);
         };
@@ -450,7 +450,7 @@ impl Eval<'_> {
                     let Str(text) = inputs.read(self.ctx.uri, "read_file", filename)? else {
                         return None;
                     };
-                    return crate::ecr::process_string(&text, filename, buffer).map(Id);
+                    return super::ecr::process_string(&text, filename, buffer).map(Id);
                 }
                 // Speculative template tracing cannot authorize an execution.
                 if self.indexed.is_some() {

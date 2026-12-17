@@ -1,6 +1,6 @@
 //! A newline may have exposed a missing block terminator. Try a single
 //! synthetic end against the open tree, without changing the indexed file.
-use crate::{analysis::ancestors, document::Document};
+use super::{ancestors, document::Document};
 use serde_json::{Value, json};
 use tree_sitter::{InputEdit, Node, Point, Tree};
 
@@ -165,7 +165,7 @@ fn with_end(doc: &Document, byte: usize, at: Point) -> Option<Tree> {
         new_end_position: Point::new(at.row, at.column + 3),
     });
     let bytes = doc.text.as_bytes();
-    crate::parser().parse_with(
+    super::parser().parse_with(
         &mut |i, _| {
             if i < byte {
                 &bytes[i..byte]

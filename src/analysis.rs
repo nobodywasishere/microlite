@@ -26,6 +26,7 @@ use crate::{
     document::Document,
     index::{Declaration, Summary, declared_type, literal_type, qualify},
     server::Server,
+    syntax::{ancestors, in_text},
     types::{
         Receiver, numbers,
         unions::{self, UNKNOWN},
@@ -58,10 +59,6 @@ pub struct Analysis<'a> {
     pub uri: &'a str,
     hosts: Vec<templates::Host>,
     pub files: crate::server::Scope<'a>,
-}
-
-pub(crate) fn ancestors(node: Node) -> impl Iterator<Item = Node> {
-    std::iter::successors(Some(node), |n| n.parent())
 }
 
 fn is_namespace(kind: &str) -> bool {
@@ -110,19 +107,6 @@ fn named_key(node: Node) -> bool {
     node.parent().is_some_and(|parent| {
         parent.kind() == "named_expr" && parent.child_by_field_name("name") == Some(node)
     })
-}
-
-// Interpolation re-enters Crystal even though it has a string ancestor.
-pub(crate) fn in_text(node: Node) -> bool {
-    for n in ancestors(node) {
-        match n.kind() {
-            "interpolation" => return false,
-            "comment" | "literal_content" | "string" | "regex" | "symbol" | "char"
-            | "heredoc_body" | "command" => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 fn is_scope(kind: &str) -> bool {

@@ -1,5 +1,5 @@
 //! Editor ranges come from the current parse tree, independent of indexing.
-use crate::{analysis::ancestors, document::Document};
+use super::{ancestors, document::Document};
 use serde_json::{Value, json};
 use std::ops::Range;
 use tree_sitter::Node;

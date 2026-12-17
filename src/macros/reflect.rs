@@ -1049,7 +1049,7 @@ impl Context<'_> {
                     .named_descendant_for_byte_range(at, at)?;
                 let mut node = match recv {
                     Field(..) => id,
-                    _ => crate::analysis::ancestors(id)
+                    _ => crate::syntax::ancestors(id)
                         .find(|n| matches!(n.kind(), "method_def" | "abstract_method_def"))?,
                 };
                 if let Arg(_, _, p) = *recv {

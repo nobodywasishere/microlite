@@ -1,6 +1,6 @@
 //! Static evidence from macro expressions and block splices. No user code runs.
 use super::{Document, Node, Span, Summary, declared_type};
-use crate::analysis::ancestors;
+use crate::syntax::ancestors;
 use std::collections::BTreeMap;
 
 #[derive(Default, Clone)]

@@ -1,4 +1,4 @@
-use crate::{analysis::ancestors, document::Document, project::Project, server::Server};
+use crate::{document::Document, project::Project, server::Server, syntax::ancestors};
 use percent_encoding::{
     AsciiSet, CONTROLS, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode,
 };

@@ -1,4 +1,4 @@
-use crate::ecr::Template;
+use super::{ancestors, ecr::Template, in_text, word};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
@@ -206,7 +206,7 @@ impl Document {
     }
 
     pub(crate) fn macro_context(&self, node: Node) -> bool {
-        for n in crate::analysis::ancestors(node) {
+        for n in ancestors(node) {
             match n.kind() {
                 "macro_expression" | "macro_statement" | "macro_for" | "macro_if"
                 | "macro_elsif" | "macro_unless" => return true,
@@ -275,7 +275,7 @@ impl Document {
             // Keep the macro tag intact. When the closing delimiter is
             // missing, erasing the dot can instead destroy its receiver.
             if self.macro_context(dot) {
-                if !close || crate::analysis::in_text(dot) {
+                if !close || in_text(dot) {
                     continue;
                 }
             } else {
@@ -288,7 +288,7 @@ impl Document {
                 if enclosure.is_none()
                     && (root.has_error() || unbalanced)
                     && matches!(dot.kind(), "call" | "assign_call" | "ERROR")
-                    && !crate::analysis::in_text(dot)
+                    && !in_text(dot)
                 {
                     let line = self.text[..start].rsplit('\n').next().unwrap();
                     let indent = |s: &str| s.len() - s.trim_start().len();
@@ -398,7 +398,7 @@ impl Document {
     // Retain the condition's scope when completion is retriggered after
     // typing a prefix. Never pull an indented body out of a real guard.
     fn partial_condition(&self, dot: usize) -> Option<(usize, usize, &'static str)> {
-        let rest = self.text[dot + 1..].trim_start_matches(crate::occurrences::word);
+        let rest = self.text[dot + 1..].trim_start_matches(word);
         let at = self.text.len() - rest.len();
         if at == dot + 1 || !rest.trim_start_matches([' ', '\r', '\t']).starts_with('\n') {
             return None;
@@ -416,7 +416,7 @@ impl Document {
         if next.is_empty()
             || indent.len() > keyword.start_position().column
             || self.macro_context(call)
-            || crate::analysis::in_text(call)
+            || in_text(call)
         {
             return None;
         }
@@ -495,7 +495,7 @@ impl Document {
 // as a setter and use the enclosing method's end to close the condition.
 // Even under ERROR the keyword survives as the condition's previous token.
 fn condition_keyword(dot: Node) -> Option<Node> {
-    for expr in crate::analysis::ancestors(dot) {
+    for expr in ancestors(dot) {
         if matches!(expr.kind(), "expressions" | "then" | "block" | "method_def") {
             break;
         }
@@ -551,7 +551,7 @@ mod tests {
     use super::*;
     #[test]
     fn edits_match_fresh_parses() {
-        let mut parser = crate::parser();
+        let mut parser = crate::syntax::parser();
         let mut doc = Document::new(&mut parser, "x = \"🤔\"\r\n".into(), 1);
         for (i, s) in [
             "x = \"🤗\"\r\nx.",
@@ -569,7 +569,7 @@ mod tests {
     }
     #[test]
     fn mixed_newlines_use_the_same_positions_after_reparse() {
-        let mut parser = crate::parser();
+        let mut parser = crate::syntax::parser();
         let mut doc = Document::new(&mut parser, String::new(), 0);
         for (i, text) in [
             "# ignored\rval = 1\r\n\"🍂\"; val\n",
@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn positions_are_utf16() {
-        let mut parser = crate::parser();
+        let mut parser = crate::syntax::parser();
         let doc = Document::new(&mut parser, "a\r\n\"🤗\"; Foo".into(), 1);
         let start = json!({"line":1,"character":6});
         assert_eq!(doc.offset(&start), Some(doc.text.find("Foo").unwrap()));
@@ -608,7 +608,7 @@ mod tests {
     fn ecr_parses_one_scope_across_tags_and_ignores_markup_and_comments() {
         let text = "<% def render(items) %><p><% items.each do |item| %> \
             <%# fake.name %> <%= item.name %></p><% end %><% end %>";
-        let doc = Document::new_ecr(&mut crate::parser(), text.into(), 1);
+        let doc = Document::new_ecr(&mut crate::syntax::parser(), text.into(), 1);
         let root = doc.tree.root_node();
         assert!(!root.has_error(), "{}", root.to_sexp());
         assert_eq!(root.named_child_count(), 1);
@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn ecr_positions_use_original_utf16_columns_even_after_inline_comments() {
         let text = "💎<% n = 1 # local %>🤔<%= n.succ %>\r\n<% # comment %><%= n.abs %>";
-        let doc = Document::new_ecr(&mut crate::parser(), text.into(), 1);
+        let doc = Document::new_ecr(&mut crate::syntax::parser(), text.into(), 1);
         assert_eq!(doc.text, text);
         for needle in ["local", "comment"] {
             assert!(!doc.in_code(text.find(needle).unwrap()));
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn ecr_edits_and_undo_match_fresh_parses_after_delimiter_changes() {
-        let mut parser = crate::parser();
+        let mut parser = crate::syntax::parser();
         let mut doc = Document::new_ecr(&mut parser, String::new(), 0);
         for (i, text) in [
             "abc <%= foo.",

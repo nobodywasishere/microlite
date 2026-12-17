@@ -2,10 +2,11 @@
 //! one editable declaration and one unambiguous answer at every affected use.
 use super::{Analysis, Server, Symbol, in_text, named_key, selection};
 use crate::{
-    analysis::{ancestors, constant},
+    analysis::constant,
     document::Document,
     index::Declaration,
     project::Project,
+    syntax::ancestors,
     types::{
         Receiver,
         unions::{self, UNKNOWN},

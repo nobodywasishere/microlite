@@ -227,7 +227,11 @@ impl Server {
                 let uri = params["textDocument"]["uri"].as_str().ok_or(invalid)?;
                 let file = self.open.get(uri).ok_or(invalid)?;
                 let byte = file.doc.offset(&params["position"]).ok_or(invalid)?;
-                return Ok(crate::auto_end::edit(&file.doc, byte, &params["options"]));
+                return Ok(crate::syntax::auto_end::edit(
+                    &file.doc,
+                    byte,
+                    &params["options"],
+                ));
             }
             "workspace/symbol" => {
                 return Ok(self.workspace_symbols(params["query"].as_str().ok_or(invalid)?));
@@ -571,11 +575,12 @@ impl Server {
             }
             "textDocument/foldingRange" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                return Ok(crate::ranges::folding(&f.doc));
+                return Ok(crate::syntax::ranges::folding(&f.doc));
             }
             "textDocument/selectionRange" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                return crate::ranges::selection(&f.doc, &params["positions"]).ok_or(invalid);
+                return crate::syntax::ranges::selection(&f.doc, &params["positions"])
+                    .ok_or(invalid);
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

@@ -1,10 +1,10 @@
 //! Pure implementation of the SDK's ecr/process generator. All inputs come
 //! from the current macro invocation, including the name of the IO local.
-use super::tags;
-use crate::macros::WORK_BYTES;
+use super::WORK_BYTES;
+use crate::syntax::ecr::tags;
 use std::fmt::Write;
 
-pub(crate) fn process_string(text: &str, filename: &str, buffer: &str) -> Option<String> {
+pub(super) fn process_string(text: &str, filename: &str, buffer: &str) -> Option<String> {
     if text.len() > WORK_BYTES || filename.len() > WORK_BYTES || buffer.len() > WORK_BYTES {
         return None;
     }

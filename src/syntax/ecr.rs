@@ -2,22 +2,19 @@
 //! template's byte offsets so editor positions need no source map.
 use std::ops::Range;
 
-mod process;
-pub(crate) use process::process_string;
-
-struct Tag {
-    open: usize,
-    body: Range<usize>,
-    end: Option<usize>,
-    output: bool,
-    escaped: bool,
-    trim_before: bool,
-    trim_after: bool,
+pub(crate) struct Tag {
+    pub(crate) open: usize,
+    pub(crate) body: Range<usize>,
+    pub(crate) end: Option<usize>,
+    pub(crate) output: bool,
+    pub(crate) escaped: bool,
+    pub(crate) trim_before: bool,
+    pub(crate) trim_after: bool,
 }
 
 // The editor can still project an incomplete final tag. The generator needs
 // the closing delimiter, including on comments and escaped tags.
-fn tags(text: &str) -> impl Iterator<Item = Tag> + '_ {
+pub(crate) fn tags(text: &str) -> impl Iterator<Item = Tag> + '_ {
     let mut cursor = 0;
     std::iter::from_fn(move || {
         let open = cursor + text[cursor..].find("<%")?;
@@ -127,7 +124,7 @@ mod tests {
 
     #[test]
     fn control_flow_spans_tags_but_output_expressions_stay_separate() {
-        let mut parser = crate::parser();
+        let mut parser = crate::syntax::parser();
         for (text, kind) in [
             ("<% case x %><% when 1 %>a<% else %>b<% end %>", "case"),
             (

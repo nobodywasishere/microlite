@@ -95,8 +95,8 @@ impl<'a> Analysis<'a> {
         for (offset, _) in source.match_indices(spelling) {
             let start = body.start_byte() + offset;
             if start <= id.start_byte()
-                || source[..offset].ends_with(crate::occurrences::word)
-                || source[offset + spelling.len()..].starts_with(crate::occurrences::word)
+                || source[..offset].ends_with(crate::syntax::word)
+                || source[offset + spelling.len()..].starts_with(crate::syntax::word)
             {
                 continue;
             }

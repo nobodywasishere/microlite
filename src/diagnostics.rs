@@ -105,7 +105,7 @@ fn problems(doc: &Document) -> Vec<Problem> {
         .recovered_dots
         .iter()
         .take(LIMIT)
-        .filter(|&&at| !doc.text[at + 1..].starts_with(crate::occurrences::word))
+        .filter(|&&at| !doc.text[at + 1..].starts_with(crate::syntax::word))
         .map(|&at| missing_method(at))
         .collect();
     let mut cursor = doc.tree.walk();

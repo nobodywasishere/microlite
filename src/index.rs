@@ -536,7 +536,7 @@ fn summarize_input<'a>(
             let Some(writes) = doc.writes_before(body, expr, budget) else {
                 // A block parameter shadows the enclosing method's locals.
                 // Follow its actual receiver, never a same-named outer input.
-                let block = crate::analysis::ancestors(expr)
+                let block = crate::syntax::ancestors(expr)
                     .take_while(|n| *n != body)
                     .find(|n| n.kind() == "block")?;
                 let params = block.child_by_field_name("params")?;

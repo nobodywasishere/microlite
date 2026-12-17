@@ -2,7 +2,7 @@
 //! sources containing the spelling need a tree, and only one tree at a time.
 mod rename;
 use super::{Analysis, Node, ancestors, conditions, in_text, is_scope, named_key};
-use crate::{document::Document, occurrences::word, server::Server};
+use crate::{document::Document, server::Server, syntax::word};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 

@@ -16,14 +16,14 @@ fn invocation(doc: &Document, line: usize, column: usize) -> Option<Node<'_>> {
         .tree
         .root_node()
         .descendant_for_byte_range(at, at + ch.len_utf8())?;
-    (!token.is_error() && !crate::analysis::in_text(token)).then_some(token)
+    (!token.is_error() && !crate::syntax::in_text(token)).then_some(token)
 }
 
 // Only reuse a saved expansion when the text through its whole invocation
 // still matches. A multiline argument may change without moving the name.
 pub(crate) fn invocation_end(doc: &Document, line: usize, column: usize) -> Option<usize> {
     let token = invocation(doc, line, column)?;
-    let end = crate::analysis::ancestors(token)
+    let end = crate::syntax::ancestors(token)
         .take_while(|n| {
             !matches!(
                 n.kind(),
