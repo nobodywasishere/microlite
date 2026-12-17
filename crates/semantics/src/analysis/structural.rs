@@ -513,7 +513,7 @@ impl<'a> Ctx<'a> {
             self.lookup(&receiver, &reader.name, true)
                 .into_iter()
                 .any(|(_, d)| {
-                    let slot = match &d.ty {
+                    let slot = match self.indexed_summary(d) {
                         Some(crate::index::Summary::Named(t)) => {
                             self.specialize(&receiver, d.owner(), t)
                         }

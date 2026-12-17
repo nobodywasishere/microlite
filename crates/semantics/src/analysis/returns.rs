@@ -14,6 +14,15 @@ pub(super) struct Inputs<'a, 'd> {
 }
 
 impl<'a> Ctx<'a> {
+    // Even an absent summary can be the result of truncation. Propagate
+    // that dependency before trying a fallback or selecting a single arm.
+    pub(super) fn indexed_summary<'d>(&self, method: &'d Declaration) -> Option<&'d Summary> {
+        self.queries
+            .dependencies
+            .read_summary(method.summary_limited);
+        method.ty.as_ref()
+    }
+
     fn member_type(
         &self,
         target: &Receiver,
@@ -67,8 +76,9 @@ impl<'a> Ctx<'a> {
         let mut result = None;
         let mut recursive = None;
         for (_, method) in matches {
+            let summary = self.indexed_summary(method);
             if method.signature.contains("forall") {
-                let ty = match method.ty.as_ref()? {
+                let ty = match summary? {
                     Summary::Named(ty) => ty.as_str(),
                     Summary::Argument { index, .. } => {
                         method.parameters.get(*index)?.ty.as_deref()?
@@ -83,7 +93,7 @@ impl<'a> Ctx<'a> {
             // A same-name call can delegate to a sibling overload. First
             // collect only the exits that do not depend on that call.
             if matches.len() > 1
-                && let Some(Summary::Alternatives(arms)) = &method.ty
+                && let Some(Summary::Alternatives(arms)) = summary
                 && arms.contains(&Summary::Recursion)
             {
                 *budget = Limits::consume_summary(*budget)?;
@@ -127,14 +137,12 @@ impl<'a> Ctx<'a> {
         method: &Declaration,
         budget: &mut u8,
     ) -> Option<Receiver> {
-        if method.generated && method.ty.is_none() && !target.class && !method.name.ends_with('=') {
+        let summary = self.indexed_summary(method);
+        if method.generated && summary.is_none() && !target.class && !method.name.ends_with('=') {
             let field = format!("@{}", method.name.trim_end_matches('?'));
             return self.field_type(target, &field);
         }
-        self.queries
-            .dependencies
-            .read_summary(method.summary_limited);
-        let summary = method.ty.as_ref()?;
+        let summary = summary?;
         let result = self.summary(target, method, budget, |budget| {
             self.summary_result(target, method, summary, None, budget)
         });
@@ -153,10 +161,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let mut budget = Limits::summary_budget(depth)?;
-        self.queries
-            .dependencies
-            .read_summary(method.summary_limited);
-        if let Some(summary) = &method.ty {
+        if let Some(summary) = self.indexed_summary(method) {
             budget = Limits::consume_summary(budget)?;
             let value = self.summary_result(
                 target,
@@ -192,7 +197,7 @@ impl<'a> Ctx<'a> {
         budget: &mut u8,
         infer: impl Fn(&Receiver, &str, u8) -> Option<Receiver>,
     ) -> Option<Receiver> {
-        let Summary::Forward { member, name } = method.ty.as_ref()? else {
+        let Summary::Forward { member, name } = self.indexed_summary(method)? else {
             return None;
         };
         if *budget == 0
@@ -211,7 +216,8 @@ impl<'a> Ctx<'a> {
             // wrappers or interpret a callee macro in the caller's scope.
             if matches.iter().any(|(_, d)| {
                 d.macro_scope.is_some()
-                    || (arm != &receiver && matches!(d.ty, Some(Summary::Forward { .. })))
+                    || (arm != &receiver
+                        && matches!(self.indexed_summary(d), Some(Summary::Forward { .. })))
             }) || !matches
                 .iter()
                 .any(|(_, d)| crate::parameters::accepts_call(self.doc, node, d))
@@ -298,7 +304,7 @@ impl<'a> Ctx<'a> {
                     return None;
                 }
                 *budget = Limits::consume_summary(*budget)?;
-                let arms = match callee.ty.as_ref()? {
+                let arms = match self.indexed_summary(callee)? {
                     Summary::Alternatives(arms) => arms.as_ref(),
                     arm => std::slice::from_ref(arm),
                 };
@@ -584,7 +590,7 @@ impl<'a> Ctx<'a> {
                     dispatch.bind(d, slot, ty.clone());
                 }
             }
-            let value = match d.ty.as_ref() {
+            let value = match self.indexed_summary(d) {
                 Some(Summary::Named(ty)) if d.signature.contains("forall") => {
                     self.bound_return(target, d, ty, &dispatch)
                 }
@@ -616,7 +622,7 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
         d.name != "new"
-            || match &d.ty {
+            || match self.indexed_summary(d) {
                 Some(Summary::Named(ty)) => ty.as_str() == "self",
                 Some(Summary::Construct(shape)) => self.delegated_type(target, *shape).is_some(),
                 _ => false,
@@ -648,14 +654,14 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 matched = true;
-                if d.name != "new"
-                    || matches!(&d.ty, Some(Summary::Named(ty)) if ty.as_str() == "self")
-                {
+                if d.name != "new" {
                     anchored = true;
-                } else if let Some(Summary::Construct(next)) = d.ty {
-                    pending.push(next);
-                } else {
-                    return None;
+                    continue;
+                }
+                match self.indexed_summary(d)? {
+                    Summary::Named(ty) if ty.as_str() == "self" => anchored = true,
+                    Summary::Construct(next) => pending.push(*next),
+                    _ => return None,
                 }
             }
             if !matched {
@@ -766,5 +772,74 @@ impl<'a> Ctx<'a> {
             }
             Source::Literal(name) => name.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analysis::Reason, document::Document, index::Index, target::DEFAULT_TARGET};
+
+    // The caller cannot fall back to a local method body in another file.
+    fn check_call(index: &Index, call: &str, expected: Option<&str>, limited: bool) {
+        let doc = Document::new(&mut crate::parser(), call.into(), 1);
+        let ctx = Ctx::new("main.cr", &doc, vec![("lib.cr", index)], &DEFAULT_TARGET);
+        let expr = doc.tree.root_node().named_child(0).unwrap();
+        let value = ctx.receiver(expr, 0).map(|r| r.name);
+        assert_eq!(value.as_deref(), expected, "{call}");
+        assert_eq!(
+            ctx.queries.dependencies.status().reason,
+            limited.then_some(Reason::SummaryBudget),
+            "{call}"
+        );
+        assert_eq!(ctx.into_cached_types().is_none(), limited, "{call}");
+    }
+
+    #[test]
+    fn a_send_keeps_partial_tuple_evidence_without_caching_it() {
+        let fields = ["1"; Limits::INDEX_TUPLE_WIDTH + 1].join(", ");
+        let source = format!(
+            "def pair(x)\n  {{true, {{{fields}}}}}\nend\n\
+             def wrapper\n  pair(1)\nend\n\
+             def other\n  1\nend"
+        );
+        let index = Index::fragment(&mut crate::parser(), source, "").unwrap();
+        assert!(index.declarations[0].summary_limited);
+        assert!(!index.declarations[1].summary_limited);
+        assert!(matches!(
+            index.declarations[1].ty,
+            Some(Summary::Send { .. })
+        ));
+        check_call(&index, "pair(1)", Some("{Bool, _}"), true);
+        check_call(&index, "wrapper()", Some("{Bool, _}"), true);
+        check_call(&index, "other()", Some("Int32"), false);
+    }
+
+    #[test]
+    fn absent_block_and_generic_summaries_propagate_the_reason() {
+        let long = "x".repeat(Limits::INDEX_BODY_BYTES);
+        let source = format!(
+            "def emit\n  \"{long}\"\n  yield\nend\n\
+             def wrapper\n  emit {{ 1 }}\nend\n\
+             def generic(x : T) forall T\n  \"{long}\"\nend"
+        );
+        let index = Index::fragment(&mut crate::parser(), source, "").unwrap();
+        let [emit, wrapper, generic] = index.declarations.as_slice() else {
+            panic!("expected three methods")
+        };
+        assert!(emit.summary_limited && emit.ty.is_none());
+        assert!(matches!(wrapper.ty, Some(Summary::LiteralBlock { .. })));
+        check_call(&index, "wrapper()", None, true);
+
+        let doc = Document::new(&mut crate::parser(), "1".into(), 1);
+        let ctx = Ctx::new("main.cr", &doc, vec![("lib.cr", &index)], &DEFAULT_TARGET);
+        let mut budget = Limits::SUMMARY_BUDGET;
+        let result =
+            ctx.detached_result(&ctx.paths.instance(""), &[("lib.cr", generic)], &mut budget);
+        assert!(result.is_none());
+        assert_eq!(
+            ctx.queries.dependencies.status().reason,
+            Some(Reason::SummaryBudget)
+        );
     }
 }

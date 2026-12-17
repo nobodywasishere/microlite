@@ -289,7 +289,7 @@ impl<'a> Ctx<'a> {
                         .collect();
                     let mut results = unions::Results::new(&self.paths);
                     for (_, d) in self.narrow_overloads(node, methods, depth + 1) {
-                        let Summary::Named(ty) = d.ty.as_ref()? else {
+                        let Summary::Named(ty) = self.indexed_summary(d)? else {
                             return None;
                         };
                         results.add(ty, false)?;

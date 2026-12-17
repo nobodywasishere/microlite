@@ -96,7 +96,7 @@ impl<'a> Ctx<'a> {
         // call with a concrete base case. Match this exact declaration.
         let declaration = self.declared_method(method.child_by_field_name("name")?)?;
         if !matches!(
-            &declaration.ty,
+            self.indexed_summary(declaration),
             Some(Summary::Paths(_) | Summary::Alternatives(_) | Summary::NonNilGetter(_))
         ) {
             return None;

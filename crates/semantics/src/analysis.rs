@@ -1114,6 +1114,10 @@ impl<'a> Ctx<'a> {
                 class: false,
             });
         }
+        // Agreement and inherited contracts inspect the whole overload set.
+        self.queries
+            .dependencies
+            .read_summary(matches.iter().any(|(_, d)| d.summary_limited));
         if let Some(contract) = forall::contract(matches) {
             return self.forall_result(node, target, contract, dispatch, depth + 1);
         }
@@ -1159,7 +1163,10 @@ impl<'a> Ctx<'a> {
                     method.ty,
                     Some(Summary::Alternatives(_) | Summary::Named(_) | Summary::Tuple(_))
                 ))
-            && let Some(local) = self.local_return_hint(method).value
+            && let Some(local) = self
+                .queries
+                .dependencies
+                .read(self.local_return_hint(method))
         {
             if let Some(specific) = &indexed
                 && let Some(refined) = specific.fill_tuple(&self.paths, &local)
