@@ -36,7 +36,7 @@ pub struct Server {
     expansions: expansions::Expansions,
     live: crate::macros::Live,
     sdk: crate::macros::Live,
-    macro_api: crate::analysis::macro_api::MacroApi,
+    pub(crate) macro_api: crate::analysis::macro_api::MacroApi,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
@@ -369,8 +369,8 @@ impl Server {
             | "textDocument/inlayHint" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
                 let view = f.view(self.target(uri));
-                let doc = view.map_or(&f.doc, |v| &v.doc);
                 if method == "textDocument/inlayHint" {
+                    let doc = view.map_or(&f.doc, |v| &v.doc);
                     let start = doc.offset(&params["range"]["start"]).ok_or(invalid)?;
                     let end = doc.offset(&params["range"]["end"]).ok_or(invalid)?;
                     if start > end {
@@ -381,13 +381,14 @@ impl Server {
                     analysis.macro_api = Some(&self.macro_api);
                     return Ok(analysis.inlay_hints(start, end));
                 }
-                let byte = doc.offset(&params["position"]).ok_or(invalid)?;
-                if !doc.in_code(byte) || view.is_some_and(|v| v.hidden(byte)) {
+                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
+                let source = view.map_or(Some(&f.doc), |v| v.document_at(&f.doc, byte));
+                let Some(doc) = source.filter(|doc| doc.in_code(byte)) else {
                     return Ok(match method {
                         "textDocument/definition" | "textDocument/completion" => json!([]),
                         _ => Value::Null,
                     });
-                }
+                };
                 if method == "textDocument/completion"
                     && let Some(items) = self.require_completion(uri, doc, byte)
                 {
