@@ -12,6 +12,7 @@ use std::{
 use url::Url;
 
 mod mcp;
+mod native_generators;
 mod native_inputs;
 mod native_macros;
 
@@ -29,7 +30,7 @@ fn main() -> io::Result<()> {
         [cmd, location] if cmd == "inspect" => inspect(location),
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "microlite [--stdio] [--macros]\n  --macros runs project macros after indexing and on save. Use only with trusted workspaces.\nmicrolite --mcp [ROOT]\nmicrolite inspect PATH:LINE:COLUMN (1-based UTF-16)"
+                "microlite [--stdio] [--macros]\n  --macros enables compiler reflection and on-demand generators. Use only with trusted workspaces.\nmicrolite --mcp [ROOT]\nmicrolite inspect PATH:LINE:COLUMN (1-based UTF-16)"
             );
             Ok(())
         }
@@ -417,7 +418,12 @@ fn indexing_state(server: &mut Server, active: bool) {
     server.request(json!({"method":"microlite/indexing", "params":{"active":active}}));
 }
 
-fn update(server: &mut Server, message: &Value, diagnostics: &mut Diagnostics) -> bool {
+fn update(
+    server: &mut Server,
+    message: &Value,
+    diagnostics: &mut Diagnostics,
+    inputs: &native_inputs::Inputs,
+) -> bool {
     let params = &message["params"];
     let mut complete = true;
     let mut refresh = |uri: &Value, deleted| {
@@ -426,7 +432,14 @@ fn update(server: &mut Server, message: &Value, diagnostics: &mut Diagnostics) -
             && source(&path, false)
         {
             let deleted = deleted || matches!(path.try_exists(), Ok(false));
-            complete &= disk_file(server, uri, &path, None, deleted);
+            let target = inputs.index_target(&path);
+            complete &= disk_file(
+                server,
+                uri,
+                target.as_deref().unwrap_or(&path),
+                None,
+                deleted || target.is_none(),
+            );
             if params.get("changes").is_some() {
                 diagnostics.invalidate(server, Some(uri));
             }
@@ -707,12 +720,13 @@ fn serve(macros: bool) -> io::Result<()> {
                 diagnostics.invalidate(&server, None);
             }
         }
-        if inputs.poll(&mut server) {
+        if inputs.poll(&mut server) | inputs.generators.poll(&mut server) {
             diagnostics.invalidate(&server, None);
         }
         let wake = [
             diagnostics.wait(),
             inputs.wait(),
+            inputs.generators.wait(),
             building.then_some(Duration::from_millis(25)),
         ]
         .into_iter()
@@ -789,6 +803,7 @@ fn serve(macros: bool) -> io::Result<()> {
                 diagnostics.initialize(&message["params"]);
                 inputs = native_inputs::Inputs::new(&roots);
                 if macros {
+                    inputs.generators.folders = native_macros::Folder::all(&message["params"]);
                     builds = native_macros::Builds::new(&message["params"]);
                 }
                 stdlib = stdlib_files(setting, roots.clone()).peekable();
@@ -814,6 +829,7 @@ fn serve(macros: bool) -> io::Result<()> {
             }
             (State::Running, "initialized") => {
                 builds.ready = true;
+                inputs.generators.ready = macros;
                 if matches!(indicator, Progress::Ready) && (indexing || indexed != 0) {
                     write_message(
                         &mut output,
@@ -856,7 +872,7 @@ fn serve(macros: bool) -> io::Result<()> {
                 {
                     builds.save(file);
                 }
-                if !update(&mut server, &message, &mut diagnostics) {
+                if !update(&mut server, &message, &mut diagnostics, &inputs) {
                     indexing_state(&mut server, true);
                     diagnostics.invalidate(&server, None);
                     complete_on_finish = false;
@@ -871,9 +887,14 @@ fn serve(macros: bool) -> io::Result<()> {
                 {
                     if let Some(mut report) = server.sync_and_publish(method, params, versioned) {
                         if inputs.drain(&mut server)
-                            && let Some(mut current) = inputs.request(&mut server,json!({"id":0,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":params["textDocument"]["uri"]}}}))
-                            && let Some(items) = current.pointer_mut("/result/items") {
-                                report["params"]["diagnostics"] = items.take();
+                            && let Some(mut current) = inputs.request(
+                                &mut server,
+                                json!({"id":0, "method":"textDocument/diagnostic",
+                                "params":{"textDocument":{"uri":params["textDocument"]["uri"]}}}),
+                            )
+                            && let Some(items) = current.pointer_mut("/result/items")
+                        {
+                            report["params"]["diagnostics"] = items.take();
                         }
                         write_message(&mut output, &report)?;
                         diagnostics.observe(

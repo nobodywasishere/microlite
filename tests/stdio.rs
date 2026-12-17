@@ -1326,6 +1326,182 @@ exit 1
         client.notify("textDocument/didSave", json!({"textDocument":{"uri":uri}}));
     }
 
+    // A fake compiler records its arguments and emits a controlled helper.
+    // No project code or system Crystal installation is used in this suite.
+    fn generator_client(project: &Project, tools: &Project, enabled: bool) -> Client {
+        let mut cmd = compiler(tools, project);
+        tools.write(
+            "bin/crystal",
+            r#"#!/bin/sh
+[ "$1" = build ] || exit 42
+for arg do
+  case "$arg" in
+    --no-codegen) cat >/dev/null; exit 0 ;;
+    -o) output=1; continue ;;
+  esac
+  if [ "$output" = 1 ]; then exe=$arg; break; fi
+done
+[ -n "$exe" ] || exit 45
+printf '%s\n' "$*" >>.compiles
+printf '%s' "$exe" >.executable
+cat >"$exe" <<'SCRIPT'
+#!/bin/sh
+printf '%s\n' "$1" >>.calls
+[ "$#" = 3 ] && [ "$2" = 'λ ; touch bad' ] && [ "$3" = '' ] || exit 13
+case "$1" in
+  first) printf 'def self.%s; end\n' "$(cat method.txt)" ;;
+  other) printf 'def self.other; end\n' ;;
+  fail) printf 'def self.invalid; end'; exit 1 ;;
+  slow)
+    printf 'def self.stale; end'
+    ( /bin/sleep 1; touch .escaped ) &
+    touch .waiting
+    wait
+    ;;
+esac
+SCRIPT
+chmod 700 "$exe"
+"#,
+        );
+        if enabled {
+            cmd.arg("--macros");
+        }
+        let mut c = Client::start_with(&mut cmd);
+        c.call("initialize",json!({"rootUri":project.uri(""),"initializationOptions":{"stdlibPath":false,"macros":true}}));
+        c.notify("initialized", json!({}));
+        c
+    }
+
+    const GENERATOR: &str = r#"class Generated
+  {{ run("./generate", "first", "λ ; touch bad", "") }}
+  {{ run("./generate", "other", "λ ; touch bad", "") }}
+  {{ run("./generate", "fail", "λ ; touch bad", "") }}
+end
+Generated.original
+Generated.other
+Generated.invalid
+Generated.changed
+"#;
+
+    #[test]
+    fn native_generators_are_opt_in_preserve_argv_cache_binaries_and_retract_stale_results() {
+        let project = Project::new();
+        let tools = Project::new();
+        let app = project.write("main.cr", GENERATOR);
+        project.write(
+            ".microlite.json",
+            r#"{"entrypoints":[{"path":"main.cr","flags":["unix","feature"]}]}"#,
+        );
+        let generator = project.write("generate.cr", "# fake");
+        let data = project.write("method.txt", "original");
+        let mut plain = generator_client(&project, &tools, false);
+        plain.open(&app, GENERATOR);
+        assert_eq!(plain.at(&app, "definition", 5, 13), json!([]));
+        plain.finish();
+        assert!(!project.0.join(".compiles").exists());
+
+        let mut c = generator_client(&project, &tools, true);
+        c.open(&app, GENERATOR);
+        let logs = |file: &str| fs::read_to_string(project.0.join(file)).unwrap_or_default();
+        wait_for(|| c.at(&app, "definition", 5, 13)[0]["uri"] == app);
+        wait_for(|| c.at(&app, "definition", 6, 13)[0]["uri"] == app);
+        wait_for(|| logs(".calls").contains("fail"));
+        assert_eq!(c.at(&app, "definition", 7, 13), json!([]));
+        assert_eq!(logs(".compiles").lines().count(), 1);
+        assert!(logs(".compiles").contains("-D feature"));
+        assert!(!logs(".compiles").contains("unix"));
+        assert_eq!(logs(".calls").lines().count(), 3);
+        assert!(!project.0.join("bad").exists());
+        assert!(!project.0.join(".wrong_compiler").exists());
+
+        c.change(&app, 2, &format!("{GENERATOR}# unsaved"));
+        assert_eq!(c.at(&app, "definition", 5, 13), json!([]));
+        assert_eq!(logs(".calls").lines().count(), 3);
+        c.change(&app, 3, GENERATOR);
+        project.write("method.txt", "changed");
+        c.watched(&data, 2);
+        wait_for(|| c.at(&app, "definition", 8, 13)[0]["uri"] == app);
+        assert_eq!(c.at(&app, "definition", 5, 13), json!([]));
+        assert_eq!(logs(".compiles").lines().count(), 1);
+        project.write("generate.cr", "# modified");
+        c.watched(&generator, 2);
+        wait_for(|| c.at(&app, "definition", 8, 13)[0]["uri"] == app);
+        assert_eq!(logs(".compiles").lines().count(), 2);
+        c.finish();
+        assert!(!PathBuf::from(logs(".executable")).exists());
+    }
+
+    #[test]
+    fn native_stuck_generator_does_not_block_queries_or_survive_save_or_shutdown() {
+        let tools = Project::new();
+        let mut projects = vec![];
+        for save in [false, true] {
+            let project = Project::new();
+            let text = GENERATOR
+                .replace("\"first\"", "\"slow\"")
+                .replace("Generated.original", "Generated.stale");
+            let app = project.write("main.cr", &text);
+            project.write("generate.cr", "# helper");
+            project.write("method.txt", "original");
+            let mut c = generator_client(&project, &tools, true);
+            c.open(&app, &text);
+            wait_for(|| {
+                c.at(&app, "definition", 5, 13);
+                project.0.join(".waiting").exists()
+            });
+            assert_eq!(c.at(&app, "definition", 5, 13), json!([]));
+            let started = std::time::Instant::now();
+            if save {
+                project.write("main.cr", GENERATOR);
+                c.change(&app, 2, GENERATOR);
+                saved(&mut c, &app);
+                wait_for(|| c.at(&app, "definition", 5, 13)[0]["uri"] == app);
+            }
+            c.finish();
+            assert!(started.elapsed() < Duration::from_secs(3));
+            projects.push(project);
+        }
+        std::thread::sleep(Duration::from_millis(1100));
+        for project in projects {
+            assert!(!project.0.join(".escaped").exists());
+        }
+    }
+
+    #[test]
+    fn native_generator_target_switch_respects_version_pins_and_declines_unsaved_data() {
+        let tools = Project::new();
+        let project = Project::new();
+        let app = project.write("main.cr", GENERATOR);
+        project.write("generate.cr", "# helper");
+        let data = project.write("method.txt", "original");
+        project.write(
+            ".microlite.json",
+            json!({"entrypoints":[
+                {"name":"pinned","path":"main.cr","crystalVersion":"1.13.0"},
+                {"name":"local","path":"main.cr"}
+            ]})
+            .to_string(),
+        );
+        let mut c = generator_client(&project, &tools, true);
+        c.open(&app, GENERATOR);
+        assert_eq!(c.at(&app, "definition", 5, 13), json!([]));
+        c.notify("textDocument/didOpen",json!({"textDocument":{"uri":data,"version":1,"languageId":"plaintext","text":"draft"}}));
+        c.call(
+            "microlite/selectEntrypoint",
+            json!({"rootUri":project.uri(""),"name":"local"}),
+        );
+        assert_eq!(c.at(&app, "definition", 5, 13), json!([]));
+        assert!(!project.0.join(".compiles").exists());
+        c.close(&data);
+        wait_for(|| c.at(&app, "definition", 5, 13)[0]["uri"] == app);
+        c.call(
+            "microlite/selectEntrypoint",
+            json!({"rootUri":project.uri(""),"name":"pinned"}),
+        );
+        assert_eq!(c.at(&app, "definition", 5, 13), json!([]));
+        c.finish();
+    }
+
     #[test]
     fn native_macros_are_opt_in_and_follow_the_selected_entry_flags_and_sdk() {
         let project = Project::new();
@@ -1669,5 +1845,28 @@ fn native_macro_inputs_check_symlink_targets_on_every_refresh() {
     outside.write("method 💎.txt", "draft");
     c.watched(&file, 1);
     assert_eq!(c.at(&main, "definition", 15, 11), json!([]));
+    c.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn watched_crystal_symlinks_cannot_smuggle_external_macro_inputs_into_the_source_index() {
+    let project = Project::new();
+    let outside = Project::new();
+    let text = INPUT_MACRO.replace(METHOD_FILE, "linked/name.cr");
+    let main = project.write("main.cr", &text);
+    let external = outside.write("name.cr", "draft\n");
+    std::os::unix::fs::symlink(&outside.0, project.0.join("linked")).unwrap();
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    c.open(&main, &text);
+    c.watched(&project.uri("linked/name.cr"), 1);
+    assert_eq!(c.at(&main, "definition", 15, 11), json!([]));
+    assert_eq!(c.at(&main, "definition", 13, 11), json!([]));
+    // A user can still explicitly open another document outside the folder.
+    c.open(&external, USER);
+    assert_eq!(
+        c.at(&external, "hover", 1, 7)["contents"]["value"],
+        "def name : String"
+    );
     c.finish();
 }

@@ -3,7 +3,7 @@
 //! just the active paths, including the ones that don't exist yet.
 use super::{Server, Value, file_path, json, source};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -15,6 +15,8 @@ const INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Inputs {
+    pub generators: super::native_generators::Generators,
+    dirty: BTreeSet<PathBuf>,
     roots: BTreeMap<PathBuf, PathBuf>,
     watched: BTreeMap<u64, Watch>,
     open: BTreeMap<PathBuf, (i64, Option<String>)>,
@@ -81,7 +83,7 @@ fn read(path: &Path, len: u64) -> io::Result<Option<String>> {
     })
 }
 
-fn reply(server: &mut Server, ticket: u64, state: &str, text: Option<&str>) {
+pub(super) fn reply(server: &mut Server, ticket: u64, state: &str, text: Option<&str>) {
     server.request(json!({"method":"microlite/macroInput",
         "params":{"ticket":ticket,"state":state,"text":text}}));
 }
@@ -129,10 +131,36 @@ impl Inputs {
         }
     }
 
+    // A watched source also becomes a raw macro input. Resolve it under
+    // the original workspace before putting its contents in the disk index.
+    // Standalone documents outside all workspaces remain editable as usual.
+    pub fn index_target(&self, path: &Path) -> Option<PathBuf> {
+        let Some((_, root)) = self
+            .roots
+            .iter()
+            .filter(|(folder, _)| path.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.components().count())
+        else {
+            return Some(path.to_owned());
+        };
+        let real = path.canonicalize().ok()?;
+        real.starts_with(root).then_some(real)
+    }
+
     // Retry only read-only queries. A small bound lets a macro compute its
     // next file name from the previous read without an unbounded I/O loop.
     pub fn request(&mut self, server: &mut Server, message: Value) -> Option<Value> {
         let method = message["method"].as_str()?;
+        if method == "microlite/selectEntrypoint"
+            && let Some(root) = message["params"]["rootUri"].as_str().and_then(file_path)
+        {
+            let response = server.request(message);
+            if response.as_ref().is_none_or(|r| r["result"] == true) {
+                self.generators.invalidate(server, &root, false);
+                self.drain(server);
+            }
+            return response;
+        }
         if message.get("id").is_none()
             || !(method.starts_with("textDocument/") || method == "workspace/symbol")
             || method.starts_with("textDocument/did")
@@ -162,6 +190,7 @@ impl Inputs {
             };
             if req["kind"] == "drop" {
                 self.watched.remove(&ticket);
+                self.generators.cancel(ticket);
                 continue;
             }
             let (Some(path), Some(root)) = (
@@ -170,6 +199,21 @@ impl Inputs {
             ) else {
                 continue;
             };
+            if req["kind"] == "run" {
+                if !self
+                    .roots
+                    .get(&root)
+                    .is_some_and(|real| matches!(stamp(real, &path), Stamp::File(..)))
+                    || self.dirty.iter().any(|p| p.starts_with(&root))
+                    || self
+                        .generators
+                        .queue(server, ticket, req, path, &root)
+                        .is_none()
+                {
+                    reply(server, ticket, "unavailable", None);
+                }
+                continue;
+            }
             if req["kind"] != "read"
                 || !path.starts_with(&root)
                 || !self.roots.contains_key(&root)
@@ -205,7 +249,11 @@ impl Inputs {
         self.next = Some(Instant::now() + INTERVAL);
         let mut changed = false;
         for (ticket, watch) in &mut self.watched {
-            changed |= watch.refresh(server, *ticket, self.open.get(&watch.path), false);
+            if watch.refresh(server, *ticket, self.open.get(&watch.path), false) {
+                self.generators
+                    .invalidate(server, &watch.path, source(&watch.path, true));
+                changed = true;
+            }
         }
         changed
     }
@@ -220,6 +268,19 @@ impl Inputs {
         changed
     }
 
+    fn identical_on_disk(&self, path: &Path, text: &Value) -> bool {
+        self.roots.iter().any(|(root, real)| {
+            if path.starts_with(root)
+                && let Stamp::File(file, len, _) = stamp(real, path)
+                && let Some(saved) = read(&file, len).ok().flatten()
+            {
+                text.as_str() == Some(saved.as_str())
+            } else {
+                false
+            }
+        })
+    }
+
     // Only source buffers belong in the Crystal index. Clients that also
     // synchronize data files can still provide their unsaved contents.
     pub fn observe(
@@ -231,10 +292,12 @@ impl Inputs {
     ) -> bool {
         if method == "workspace/didChangeWatchedFiles" {
             for change in params["changes"].as_array().into_iter().flatten() {
-                if let Some(path) = change["uri"].as_str().and_then(file_path)
-                    && self.refresh(server, &path)
-                {
-                    diagnostics.invalidate(server, change["uri"].as_str());
+                if let Some(path) = change["uri"].as_str().and_then(file_path) {
+                    self.generators
+                        .invalidate(server, &path, source(&path, true));
+                    if self.refresh(server, &path) || self.generators.ready {
+                        diagnostics.invalidate(server, change["uri"].as_str());
+                    }
                 }
             }
         }
@@ -242,7 +305,35 @@ impl Inputs {
         let Some(path) = doc["uri"].as_str().and_then(file_path) else {
             return false;
         };
-        if source(&path, false) || !self.roots.keys().any(|root| path.starts_with(root)) {
+        if !self.roots.keys().any(|root| path.starts_with(root)) {
+            return false;
+        }
+        if self.generators.ready {
+            // Avoid re-running an arbitrary generator just because a client
+            // opened or closed an unchanged buffer.
+            let changed = match method {
+                "textDocument/didChange" | "textDocument/didSave" => true,
+                "textDocument/didOpen" => !self.identical_on_disk(&path, &doc["text"]),
+                "textDocument/didClose" => {
+                    self.dirty.contains(&path) || self.generators.dirty(server, &path)
+                }
+                _ => false,
+            };
+            if changed {
+                let save = method == "textDocument/didSave";
+                self.generators
+                    .invalidate(server, &path, save && source(&path, true));
+                diagnostics.invalidate(server, doc["uri"].as_str());
+                if !source(&path, false) {
+                    if save || method == "textDocument/didClose" {
+                        self.dirty.remove(&path);
+                    } else {
+                        self.dirty.insert(path.clone());
+                    }
+                }
+            }
+        }
+        if source(&path, false) {
             return false;
         }
         match method {

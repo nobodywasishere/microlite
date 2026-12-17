@@ -2,6 +2,8 @@
 //! Keep one child active and one pending save per folder. Pipe I/O happens
 //! off the request thread, which also owns cancellation on shutdown or EOF.
 use super::{Server, Url, Value, compiler_command, file_path, json, source};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     collections::{VecDeque, hash_map::RandomState},
     env, fs,
@@ -22,14 +24,14 @@ pub(super) struct Builds {
     job: Option<Job>,
 }
 
-struct Folder {
-    path: PathBuf,
-    uri: String,
+pub(super) struct Folder {
+    pub path: PathBuf,
+    pub uri: String,
     stdlib: Option<PathBuf>,
 }
 
-impl Builds {
-    pub fn new(params: &Value) -> Self {
+impl Folder {
+    pub fn all(params: &Value) -> Vec<Self> {
         let mut folders = vec![];
         for folder in params["workspaceFolders"].as_array().into_iter().flatten() {
             let Some(uri) = folder["uri"].as_str() else {
@@ -48,6 +50,46 @@ impl Builds {
             });
         }
         folders.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
+        folders
+    }
+
+    pub fn build(
+        &self,
+        folders: &[Self],
+        flags: &[String],
+        options: &[&str],
+    ) -> Option<std::process::Command> {
+        let root = &self.path;
+        let roots = folders.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        let mut command = compiler_command(&roots)?;
+        command.current_dir(root).arg("build").args(options);
+        #[cfg(unix)]
+        command.process_group(0);
+        for flag in flags {
+            if !TARGET_FLAGS
+                .split_ascii_whitespace()
+                .any(|target| flag == target)
+            {
+                command.args(["-D", flag]);
+            }
+        }
+        if let Some(path) = &self.stdlib {
+            let sdk = root.join(path);
+            if sdk.join("prelude.cr").is_file() {
+                let mut paths = vec![PathBuf::from("lib"), sdk];
+                if let Some(extra) = env::var_os("CRYSTAL_PATH") {
+                    paths.extend(env::split_paths(&extra));
+                }
+                command.env("CRYSTAL_PATH", env::join_paths(paths).ok()?);
+            }
+        }
+        Some(command)
+    }
+}
+
+impl Builds {
+    pub fn new(params: &Value) -> Self {
+        let folders = Folder::all(params);
         Self {
             pending: (0..folders.len()).map(|i| (i, None)).collect(),
             folders,
@@ -111,38 +153,17 @@ impl Builds {
             return None;
         }
         let mut input = fs::File::open(&file).ok()?;
-        let roots = self
-            .folders
-            .iter()
-            .map(|f| f.path.clone())
-            .collect::<Vec<_>>();
-        let mut command = compiler_command(&roots)?;
-        command.current_dir(root).args([
-            "build",
-            "--no-codegen",
-            "--no-debug",
-            "--no-color",
-            "--format",
-            "json",
-        ]);
-        for flag in flags {
-            if !TARGET_FLAGS
-                .split_ascii_whitespace()
-                .any(|target| flag == target)
-            {
-                command.args(["-D", flag]);
-            }
-        }
-        if let Some(path) = &folder.stdlib {
-            let sdk = root.join(path);
-            if sdk.join("prelude.cr").is_file() {
-                let mut paths = vec![PathBuf::from("lib"), sdk];
-                if let Some(extra) = env::var_os("CRYSTAL_PATH") {
-                    paths.extend(env::split_paths(&extra));
-                }
-                command.env("CRYSTAL_PATH", env::join_paths(paths).ok()?);
-            }
-        }
+        let mut command = folder.build(
+            &self.folders,
+            flags,
+            &[
+                "--no-codegen",
+                "--no-debug",
+                "--no-color",
+                "--format",
+                "json",
+            ],
+        )?;
         let uri = folder.uri.clone();
         let ticket = server.request(
             json!({"method":"microlite/beginExpansions","id":0,"params":{"rootUri":uri}}),
@@ -174,9 +195,10 @@ impl Builds {
                 let _ = writeln!(stdin, "\n\n{suffix}");
             }
         });
+        let root = root.to_owned();
         let (tx, result) = mpsc::channel();
         thread::spawn(move || {
-            if let Some(records) = records(stdout, &marker, &roots[i]) {
+            if let Some(records) = records(stdout, &marker, &root) {
                 let _ = tx.send(json!({"method":"microlite/expansions","params":{"rootUri":uri,"ticket":ticket,"records":records}}));
             }
         });
@@ -222,9 +244,45 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop(&mut self.child);
     }
+}
+
+// Both the compiler and a generator may spawn a subprocess that holds the
+// output pipe open. Cancel the process tree while the leader still owns its ID.
+pub(super) fn stop(child: &mut Child) {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn killpg(group: i32, signal: i32) -> i32;
+        }
+        // SAFETY: spawned with process_group(0). Its positive ID denotes the
+        // child's own group, and the parent has not reaped the child.
+        if let Ok(group) = i32::try_from(child.id())
+            && group > 1
+        {
+            unsafe {
+                killpg(group, 9);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Some(root) = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        let _ = std::process::Command::new(root.join("System32").join("taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn records(output: impl Read, marker: &str, root: &Path) -> Option<Vec<Value>> {
