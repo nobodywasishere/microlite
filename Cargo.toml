@@ -2,6 +2,7 @@
 name = "microlite"
 version = "0.28.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 [lib]

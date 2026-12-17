@@ -30,7 +30,7 @@ Package locally with `@vscode/vsce` on a compatible Node LTS release. The extens
 
 ```sh
 cd extension
-vsce package --no-dependencies --allow-missing-repository --skip-license
+vsce package --no-dependencies --allow-missing-repository
 ```
 
 Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `extension/microlite-*.vsix`.
