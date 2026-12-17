@@ -70,7 +70,6 @@ fn unrelated_and_dynamic_macros_do_not_create_numeric_methods() {
     for text in [
         TEMPLATE.replace("::Primitive", "Other"),
         TEMPLATE.replace(":unchecked_convert", ":other"),
-        TEMPLATE.replace("UInt8 Float32", &"UInt8 ".repeat(19)),
         TEMPLATE.replace("%w(Int32 UInt8 Float32 Float64)", "other_names"),
         TEMPLATE.replace("{{num.id}}", "{{name.id}}"),
         format!("module Other\n{TEMPLATE}\nend"),
@@ -165,16 +164,40 @@ fn numeric_operators_have_typed_overloads_and_point_at_their_source() {
 }
 
 #[test]
-fn numeric_operators_require_bounded_literal_inputs_and_primitive_annotations() {
+fn numeric_operators_require_literal_inputs_and_primitive_annotations() {
     for text in [
         ARITHMETIC.replace("::Primitive", "Other"),
         ARITHMETIC.replace("%w(Float32 Float64)", "dynamic"),
-        ARITHMETIC.replace("Float32 Float64", &"Float32 ".repeat(20)),
         ARITHMETIC.replace("{{float.id}}", "{{other.id}}"),
         format!("module Other\n{ARITHMETIC}\nend"),
     ] {
         let doc = Document::new(&mut parser(), text, 1);
         assert!(Index::collect(&doc).methods.is_empty());
+    }
+}
+
+#[test]
+fn primitive_tables_can_exceed_sixteen_owners() {
+    let owners = (0..32)
+        .map(|i| format!("Number{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (template, table, name) in [
+        (TEMPLATE, "%w(Int32 UInt8 Float32 Float64)", "to_i"),
+        (ARITHMETIC, "%w(Float32 Float64)", "*"),
+    ] {
+        let source = template.replace(table, &format!("%w({owners})"));
+        let index = Index::collect(&Document::new(&mut parser(), source, 1));
+        for i in 0..32 {
+            let owner = format!("Number{i}");
+            assert!(
+                index
+                    .declarations
+                    .iter()
+                    .any(|d| d.owner == owner && d.name == name),
+                "{owner}#{name}"
+            );
+        }
     }
 }
 
