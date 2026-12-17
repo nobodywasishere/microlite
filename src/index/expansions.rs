@@ -126,6 +126,22 @@ impl Declaration {
 }
 
 impl Index {
+    // Macro output can change even when the file containing the invocation
+    // is untouched. Keep generated names out of the source file's table.
+    pub(crate) fn overlay(&self, paths: &crate::types::Interner) -> Self {
+        let mut index = Self {
+            paths: paths.clone(),
+            constants: Default::default(),
+            methods: Default::default(),
+            fields: Default::default(),
+            ..self.clone()
+        };
+        for d in std::mem::take(&mut index.declarations) {
+            index.push(d);
+        }
+        index
+    }
+
     pub(crate) fn same_macro_declarations(&self, next: &Self) -> bool {
         self.incomplete_sites == next.incomplete_sites
             && self.declarations.len() == next.declarations.len()
@@ -162,7 +178,7 @@ impl Index {
         next: &Self,
         anchors: &std::collections::BTreeMap<usize, (usize, super::Span, super::Span)>,
     ) -> Option<()> {
-        let mut refreshed = next.clone();
+        let mut refreshed = next.overlay(&Default::default());
         for mut d in self.declarations.drain(next.declarations.len()..) {
             let &(start, old, new) = anchors.get(&d.start)?;
             d.start = start;

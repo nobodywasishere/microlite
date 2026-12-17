@@ -602,6 +602,7 @@ impl Live {
         let mut macros = Macros::default();
         let mut hooks = Macros::default();
         let owners = &mut live.owners;
+        let generated = crate::types::Interner::default();
         let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
@@ -790,8 +791,7 @@ impl Live {
                 live.position_sensitive.insert(uri.into());
             }
             let local = !owner.is_empty() && !escapes_owner(&source);
-            let Some(mut fragment) =
-                Index::fragment_in(&original.paths, &mut parser, source, owner)
+            let Some(mut fragment) = Index::fragment_in(&generated, &mut parser, source, owner)
             else {
                 if local {
                     live.open_owners.insert(owner.to_owned());
@@ -821,7 +821,7 @@ impl Live {
                 else {
                     continue;
                 };
-                let index = overlays[i].get_or_insert_with(|| original.clone());
+                let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
                 let Some(&id) = index.constants.get(&owner).and_then(|ids| ids.last()) else {
                     live.open_owners.insert(owner.to_owned());
                     continue;
@@ -853,7 +853,7 @@ impl Live {
             if fragment.declarations.is_empty() {
                 continue;
             }
-            let index = overlays[i].get_or_insert_with(|| original.clone());
+            let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
             let from = index.declarations.len();
             let end = match &job {
                 Job::Site(site) if depth == 0 => start + site.code.len(),
@@ -1062,6 +1062,24 @@ end"#,
                 .iter()
                 .any(|d| d.name == "title" && d.generated)
         }));
+    }
+
+    #[test]
+    fn generated_restrictions_live_only_as_long_as_the_overlay() {
+        let original = index("macro emit\n  def id(x : Array(Transient)); x; end\nend\nemit");
+        let mut live = collect(&original);
+        let generated = |live: &Live| {
+            let (_, overlay) = live.get("source").unwrap();
+            assert!(overlay.paths.lookup("Transient").is_some());
+            assert_eq!(original.paths.lookup("Transient"), None);
+            overlay.paths.release_probe()
+        };
+        let released = generated(&live);
+        assert!(live.refresh("source", &original, &original));
+        assert!(released());
+        let released = generated(&live);
+        drop(live);
+        assert!(released());
     }
 
     #[test]
