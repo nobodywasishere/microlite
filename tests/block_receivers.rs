@@ -75,3 +75,23 @@ end"#;
     );
     assert!(result.is_null(), "{result}");
 }
+
+#[test]
+fn a_yielded_call_uses_the_live_block_result_when_its_indexed_projection_is_incomplete() {
+    let source = r#"class Provider
+  def produce(&)
+    yield
+  end
+end
+def forward(provider : Provider, &)
+  box = provider
+  payload = box.produce { "ready" }
+  yield 1, payload
+end
+forward(Provider.new) { |i, data| d¦ata }
+"#;
+    hover("", source, "data : String");
+    hover("", &source.replace("\"ready\"", "false"), "data : Bool");
+    let unresolved = source.replace("\"ready\"", "missing");
+    assert!(query("", &unresolved, "hover").is_null());
+}

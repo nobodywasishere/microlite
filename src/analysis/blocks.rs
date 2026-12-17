@@ -420,23 +420,26 @@ impl<'a> Analysis<'a> {
         for site in sites {
             let mut infer = |slot: usize| {
                 let summary = &site.values.get(slot)?.value;
-                if call.is_some()
+                let dispatch = Default::default();
+                let value = self.summary_result(
+                    recv,
+                    method,
+                    summary,
+                    call.map(|node| (node, &dispatch)),
+                    &mut budget,
+                );
+                if value.is_none()
+                    && call.is_some()
                     && uri == self.uri
                     && !method.generated
                     && self.expansion.is_none()
-                    && matches!(summary, Summary::Unknown)
+                    && matches!(summary, Summary::Unknown | Summary::Projection { .. })
                 {
-                    // A nested yield can depend on the enclosing block's locals.
+                    // A stored projection knows a block exists but cannot
+                    // infer its body. The current document still has it.
                     self.local_yield_value(site.start, slot)
                 } else {
-                    let dispatch = Default::default();
-                    self.summary_result(
-                        recv,
-                        method,
-                        summary,
-                        call.map(|node| (node, &dispatch)),
-                        &mut budget,
-                    )
+                    value
                 }
             };
             if site.values.iter().any(|input| input.splat) {
