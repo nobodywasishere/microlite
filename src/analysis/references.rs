@@ -255,7 +255,7 @@ impl<'a> Analysis<'a> {
                             .collect(),
                     )
                 } else {
-                    a.definition(byte, workspace)
+                    a.definition(byte, |path| workspace.imports(a.uri, path))
                 }
             };
             let result = if self.hosts.len() > 1 {

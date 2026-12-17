@@ -25,7 +25,6 @@ pub(crate) mod templates;
 use crate::{
     document::Document,
     index::{Declaration, PathMap, Summary, declared_type, literal_type, qualify},
-    server::Server,
     syntax::{ancestors, in_text},
     types::{
         Receiver, numbers,
@@ -1332,7 +1331,7 @@ impl<'a> Analysis<'a> {
         Value::Array(result)
     }
 
-    pub fn definition(&self, byte: usize, workspace: &Server) -> Value {
+    pub fn definition(&self, byte: usize, imports: impl FnOnce(&str) -> Vec<String>) -> Value {
         let Some(node) = self.token(byte) else {
             return json!([]);
         };
@@ -1345,8 +1344,7 @@ impl<'a> Analysis<'a> {
             let path = self.doc.source(string).trim_matches('"');
             let start = json!({"line":0,"character":0});
             return Value::Array(
-                workspace
-                    .imports(self.uri, path)
+                imports(path)
                     .into_iter()
                     .map(|uri| json!({"uri":uri,"range":{"start":start,"end":start}}))
                     .collect(),

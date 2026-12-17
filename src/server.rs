@@ -3,6 +3,7 @@ mod guards;
 mod inputs;
 #[cfg(test)]
 mod project;
+mod requires;
 mod symbols;
 use crate::occurrences::{Source, Spellings};
 use crate::world::{MethodEvidence, Scope, SearchGraphs};
@@ -637,9 +638,9 @@ impl Server {
                     "textDocument/typeDefinition" => {
                         analysis.per_renderer(true, |a| a.type_definition(start))
                     }
-                    "textDocument/definition" => {
-                        analysis.per_renderer(true, |a| a.definition(start, self))
-                    }
+                    "textDocument/definition" => analysis.per_renderer(true, |a| {
+                        a.definition(start, |path| self.imports(a.uri, path))
+                    }),
                     _ => analysis.per_renderer(false, |a| a.completion(start)),
                 };
                 if view.is_none() {

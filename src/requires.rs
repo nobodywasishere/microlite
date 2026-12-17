@@ -1,9 +1,10 @@
-use crate::{document::Document, project::Project, server::Server, syntax::ancestors};
+//! Resolve Crystal requires against a caller's file set and search roots.
+//! Link targets and accepted completion edits follow the same lookup rules.
+use crate::{document::Document, syntax::ancestors};
 use percent_encoding::{
     AsciiSet, CONTROLS, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode,
 };
-use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 // VS Code escapes "+" and "@". Standard file URLs can leave them literal.
 const EDITOR: &AsciiSet = &NON_ALPHANUMERIC
@@ -35,8 +36,29 @@ pub(crate) fn spellings(path: &str) -> impl Iterator<Item = String> {
     std::iter::once(editor).chain(file)
 }
 
-impl Server {
-    pub(crate) fn require_links(&self, uri: &str, doc: &Document) -> Value {
+// A direct lookup also sees expanded indexes. Prefix scans enumerate only
+// physical sources and open buffers, whose keys can overlap.
+pub(crate) trait Files {
+    fn contains(&self, uri: &str) -> bool;
+    fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str>;
+}
+
+pub(crate) struct Resolver<'a, F> {
+    pub files: &'a F,
+    pub uri: &'a str,
+    pub workspace: Option<&'a str>,
+    pub sdk: Option<&'a str>,
+    pub libc_target: Option<&'a str>,
+}
+
+pub(crate) struct Completion {
+    pub range: Range<usize>,
+    pub closed: bool,
+    pub labels: BTreeSet<String>,
+}
+
+impl<F: Files> Resolver<'_, F> {
+    pub(crate) fn links(&self, doc: &Document) -> Vec<(Range<usize>, String)> {
         let root = doc.tree.root_node();
         let mut links = Vec::new();
         // The keyword is only a candidate. Consult the current syntax tree to
@@ -63,22 +85,18 @@ impl Server {
             }
             // A DocumentLink has one destination. F12 can still present
             // every match for a wildcard import.
-            if let [target] = self.imports(uri, path).as_slice() {
-                links.push(json!({
-                    "range":doc.edit_range(literal.start_byte()+1, literal.end_byte()-1),
-                    "target":target
-                }));
+            let mut targets = self.imports(path);
+            if targets.len() == 1 {
+                links.push((
+                    literal.start_byte() + 1..literal.end_byte() - 1,
+                    targets.remove(0),
+                ));
             }
         }
-        Value::Array(links)
+        links
     }
 
-    pub(crate) fn require_completion(
-        &self,
-        uri: &str,
-        doc: &Document,
-        byte: usize,
-    ) -> Option<Value> {
+    pub(crate) fn completion(&self, doc: &Document, byte: usize) -> Option<Completion> {
         let leaf = doc
             .tree
             .root_node()
@@ -96,10 +114,20 @@ impl Server {
         let closed = line.ends_with('"');
         let text = line.strip_suffix('"').unwrap_or(line);
         let end = start + text.len();
-        if byte > end || text.contains(['"', '\\']) || text.contains("#{") {
-            return Some(json!([]));
-        }
-        let prefix = &doc.text[start..byte];
+        let labels = if byte > end || text.contains(['"', '\\']) || text.contains("#{") {
+            BTreeSet::new()
+        } else {
+            self.candidates(&doc.text[start..byte])
+        };
+        Some(Completion {
+            range: start..end,
+            closed,
+            labels,
+        })
+    }
+
+    fn candidates(&self, prefix: &str) -> BTreeSet<String> {
+        let uri = self.uri;
         let mut names = BTreeSet::new();
         let mut add = |path: String, key: &str| {
             if uri == key || path.contains(['\n', '\r', '"', '\\']) || path.contains("#{") {
@@ -121,7 +149,7 @@ impl Server {
                 // Search order, collisions, URI encoding and open overrides
                 // must agree with navigation for every offered edit.
                 if self
-                    .imports(uri, &name)
+                    .imports(&name)
                     .first()
                     .is_some_and(|found| found == key)
                 {
@@ -142,7 +170,7 @@ impl Server {
                 let Some(base) = relative(uri, &encoded[..split]) else {
                     break;
                 };
-                for key in self.under(&format!("{base}{}", &encoded[split..])) {
+                for key in self.files.under(&format!("{base}{}", &encoded[split..])) {
                     if let Some(path) = decoded(&key[base.len()..]) {
                         add(format!("{dir}{path}"), key);
                     }
@@ -152,7 +180,7 @@ impl Server {
         if !prefix.starts_with('.') {
             // A shard's src directory can sit between the first and second
             // path segments. Narrow by the shard name, then check the alias.
-            for (root, alias) in self.search_roots(uri, Project::find(&self.projects, uri)) {
+            for (root, alias) in self.search_roots() {
                 let shard = prefix
                     .strip_prefix(alias)
                     .unwrap_or("")
@@ -160,7 +188,7 @@ impl Server {
                     .next()
                     .unwrap();
                 for head in spellings(shard) {
-                    for key in self.under(&format!("{root}{head}")) {
+                    for key in self.files.under(&format!("{root}{head}")) {
                         if let Some(path) = decoded(&key[root.len()..]) {
                             add(format!("{alias}{}", package_name(&path)), key);
                         }
@@ -168,39 +196,22 @@ impl Server {
                 }
             }
         }
-        let range = doc.edit_range(start, end);
-        Some(Value::Array(
-            names
-                .into_iter()
-                .map(|label| {
-                    let insert = if closed {
-                        label.clone()
-                    } else {
-                        format!("{label}\"")
-                    };
-                    json!({"label":label,"kind":17,"textEdit":{"newText":insert,"range":range}})
-                })
-                .collect(),
-        ))
+        names
     }
 
     // Search the current project's lib before the SDK selected by the host.
-    fn search_roots(
-        &self,
-        uri: &str,
-        project: Option<&Project>,
-    ) -> impl Iterator<Item = (String, &'static str)> {
-        let workspace = project.map(|p| p.root.trim_end_matches('/')).or_else(|| {
-            uri.split_once("/src/")
-                .or_else(|| uri.rsplit_once('/'))
-                .map(|(dir, _)| dir)
-        });
-        let target = project
-            .map_or(&self.default_target, |p| &p.program().target)
-            .libc_target
-            .as_deref();
-        let sdk = self.stdlib_root.as_deref();
-        let libc = sdk.zip(target);
+    fn search_roots(&self) -> impl Iterator<Item = (String, &'static str)> {
+        let uri = self.uri;
+        let workspace = self
+            .workspace
+            .map(|root| root.trim_end_matches('/'))
+            .or_else(|| {
+                uri.split_once("/src/")
+                    .or_else(|| uri.rsplit_once('/'))
+                    .map(|(dir, _)| dir)
+            });
+        let sdk = self.sdk;
+        let libc = sdk.zip(self.libc_target);
         // On Linux, c/linux is a symlink to lib_c/linux shared by all architectures.
         [
             workspace.map(|root| (format!("{root}/lib/"), "")),
@@ -213,36 +224,18 @@ impl Server {
         .flatten()
     }
 
-    fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a String> {
-        self.disk
-            .range(prefix.to_owned()..)
-            .map(|(k, _)| k)
-            .take_while(move |k| k.starts_with(prefix))
-            .chain(
-                self.open
-                    .range(prefix.to_owned()..)
-                    .map(|(k, _)| k)
-                    .take_while(move |k| k.starts_with(prefix)),
-            )
-    }
-
-    pub(crate) fn imports(&self, uri: &str, path: &str) -> Vec<String> {
-        let mut targets = self.project_imports(uri, path, Project::find(&self.projects, uri));
+    pub(crate) fn imports(&self, path: &str) -> Vec<String> {
+        let mut targets = self.resolve(path);
         // A wildcard can include the importing file. Never navigate back
         // to its first line or treat it as an additional destination.
-        targets.retain(|target| target != uri);
+        targets.retain(|target| target != self.uri);
         targets
     }
 
-    pub(crate) fn project_imports(
-        &self,
-        uri: &str,
-        path: &str,
-        project: Option<&Project>,
-    ) -> Vec<String> {
+    pub(crate) fn resolve(&self, path: &str) -> Vec<String> {
         if path.starts_with('.') {
             for name in spellings(path) {
-                let Some(base) = relative(uri, &name) else {
+                let Some(base) = relative(self.uri, &name) else {
                     break;
                 };
                 if let Some(files) = self.files_at(&base, None) {
@@ -250,7 +243,7 @@ impl Server {
                 }
             }
         } else if !path.split('/').any(|s| matches!(s, "" | "." | "..")) {
-            for (root, alias) in self.search_roots(uri, project) {
+            for (root, alias) in self.search_roots() {
                 let Some(name) = path.strip_prefix(alias) else {
                     continue;
                 };
@@ -270,13 +263,13 @@ impl Server {
             let recursive = base.ends_with("/**");
             // CrystalPath stops at the first existing directory. A descendant
             // proves it exists even when a nonrecursive glob matches no files.
-            let mut entries = self.under(prefix).peekable();
+            let mut entries = self.files.under(prefix).peekable();
             entries.peek()?;
             let mut paths = Vec::new();
             for key in entries {
                 let suffix = &key[prefix.len()..];
                 if suffix.ends_with(".cr") && (recursive || !suffix.contains('/')) {
-                    paths.push(key.clone());
+                    paths.push(key.to_owned());
                 }
             }
             // Crystal visits sorted files first, then subdirectories.
@@ -292,7 +285,7 @@ impl Server {
         // the non-namespaced and namespaced src layouts, then nested modules.
         let stem = base.strip_suffix(".cr").unwrap_or(base);
         let direct = format!("{stem}.cr");
-        if self.index(&direct).is_some() {
+        if self.files.contains(&direct) {
             return Some(vec![direct]);
         }
         let name = stem.rsplit('/').next().unwrap();
@@ -314,7 +307,7 @@ impl Server {
         };
         candidates
             .into_iter()
-            .find(|key| self.index(key).is_some())
+            .find(|key| self.files.contains(key))
             .map(|path| vec![path])
     }
 }
