@@ -37,6 +37,41 @@ Each native [stress run](stress.mjs) indexed 4,034 files, completed 2,000 cycles
 
 Both runs used the same executable. The variation makes isolated timing comparisons unreliable. For a release decision, measure the baseline and candidate back to back under comparable load.
 
+## Phase release gate
+
+Use [the same compiler export](README.md#prepare-one-shared-corpus) on Apple Silicon. Keep both builds available in separate directories, each containing `target/release/microlite` and `extension/microlite.wasm`. Choose a fresh output directory.
+
+```sh
+node bench/phase-gate.mjs "$stage" "$before" "$after" "$stage/comparison"
+```
+
+The gate runs at least three paired rounds. An optional final argument increases the round count. Each round measures each definition sample in the table above in fresh native and WASM servers. The two builds answer the same query back to back. They alternate which goes first at every position and start in reverse order the next round. A different response, including a different target range, fails the run.
+
+The edit comparison runs one server at a time and reverses build order after each round. Each run uses [240 cycles](stress.mjs), ten passes over the 24 checked edits. This gives 240 timings each for open, incomplete completion, save, reopen and revert, plus 20 reference timings. The [2,000-cycle check](phase-baseline.sh) remains the longer memory and invalidation test.
+
+For every host and definition sample, and for each edit operation, compute nearest-rank p50 and p95 in each run. Compare the median of each percentile across the rounds. **The candidate fails if either median exceeds 115% of the corresponding baseline median.** Faster responses pass. The runner rejects changed samples, incomplete timings, build changes and failed requests. Review `summary.json` and the raw per-round files in the output directory. When machine load changes sharply, repeat the whole comparison and retain both results.
+
+## 0.30.0 to 0.31.0
+
+The December 17, 2026 comparison used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact answers, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
+
+Each entry shows the median of three run p50 values followed by the median of three run p95 values in milliseconds.
+
+| Workload | Per build per round | 0.30.0 | 0.31.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.683 / 7.670 | 0.685 / 8.677 |
+| Native definitions, additional | 4,072 | 0.600 / 4.907 | 0.590 / 4.959 |
+| WASM definitions, initial | 1,024 | 1.734 / 5.924 | 1.719 / 5.778 |
+| WASM definitions, additional | 4,096 | 1.630 / 4.657 | 1.636 / 4.576 |
+| Open to definition | 240 | 3.492 / 10.284 | 3.364 / 9.756 |
+| References | 20 | 20.026 / 63.883 | 19.878 / 57.373 |
+| Incomplete line completion | 240 | 2.481 / 461.484 | 2.397 / 459.342 |
+| Save to definition | 240 | 6.036 / 32.544 | 5.380 / 32.818 |
+| Reopen to hover | 240 | 2.985 / 13.753 | 2.909 / 13.415 |
+| Revert to definition | 240 | 4.261 / 16.012 | 4.200 / 15.922 |
+
+All 20 latency comparisons passed. The largest increase was 13.1% in the initial native definition p95. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 211.92 MiB for 0.30.0 and 210.08 MiB for 0.31.0.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.

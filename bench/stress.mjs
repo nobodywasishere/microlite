@@ -11,8 +11,8 @@ import { memory } from "./memory.mjs";
 import { probes } from "./probes.mjs";
 import { scorer } from "./score.mjs";
 
-const [, , folder, program, count = "1000"] = process.argv;
-if (!program || !/^[1-9]\d*$/.test(count)) throw Error("usage: node bench/stress.mjs PREPARED_ROOT MICROLITE [CYCLES]");
+const [, , folder, program, count = "1000", report] = process.argv;
+if (!program || !/^[1-9]\d*$/.test(count)) throw Error("usage: node bench/stress.mjs PREPARED_ROOT MICROLITE [CYCLES] [REPORT.json]");
 const binary = realpathSync(program);
 const sha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
 const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-stress-"));
@@ -115,6 +115,7 @@ try {
     && score(q.expected, baseline.get(q.source)).status === "correct").length;
   console.error("baseline exact definitions", exact + "/" + baseline.size);
   assert.ok(exact > 0, "no correct definitions to validate");
+  if (report) writeFileSync(report, JSON.stringify({ exact, timings: Object.fromEntries(times) }));
   for (const [method, values] of times) {
     values.sort((a, b) => a - b);
     const p = n => values[Math.ceil(values.length * n) - 1].toFixed(2);
