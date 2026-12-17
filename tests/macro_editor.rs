@@ -422,3 +422,28 @@ fn unclosed_macro_blocks_retain_the_inner_and_outer_bindings() {
         );
     }
 }
+
+#[test]
+fn combining_macro_collections_preserves_both_sides_after_reassignment() {
+    let mut s = server();
+    let sdk = DOCS.replace("    def map(&)", "    def +(other : ArrayLiteral) : ArrayLiteral; end\n    def reject(&) : ArrayLiteral; end\n    def map(&)");
+    send(
+        &mut s,
+        "uvite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":API,"text":sdk}),
+    );
+    let expr = "{% list = @type.methods.select(&.name)\n list = list.reject(&.name) + list.select(&.name) %}\n{% for item in list %}{{ item.¦ }}{% end %}";
+    let items = body(&mut s, expr, "completion");
+    assert!(labels(&items).contains(&"args"), "{items}");
+    for (rhs, kind) in [("[1]", "Def | NumberLiteral"), ("unknown", "~Def")] {
+        let code = format!(
+            "{{% list = @type.methods + {rhs} %}} {{% for item in list %}} {{{{ it¦em }}}} {{% end %}}"
+        );
+        assert_eq!(
+            body(&mut s, &code, "hover")["contents"]["value"],
+            format!("item : {kind}")
+        );
+        let items = body(&mut s, &code.replace("it¦em", "item.¦"), "completion");
+        assert_eq!(labels(&items).contains(&"args"), rhs == "unknown");
+    }
+}

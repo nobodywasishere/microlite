@@ -42,7 +42,7 @@ impl<'a> Analysis<'a> {
         // present value while editing. Hover still shows the NilLiteral arm.
         let mut arms = unions::members(ty)
             .into_iter()
-            .filter(|t| *t != "NilLiteral");
+            .filter(|t| *t != "NilLiteral" && *t != unions::UNKNOWN);
         let mut methods = api.methods(arms.next().unwrap_or(ty));
         for other in arms {
             let next = api.methods(other);
@@ -194,7 +194,8 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        self.macro_type(node, 0)
+        let ty = self.macro_type(node, 0)?;
+        Some(self.type_label(Some(super::Receiver::from_member(&ty))))
     }
 
     pub(crate) fn macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
@@ -295,6 +296,21 @@ impl<'a> Analysis<'a> {
                                 return unions::join([element(container, 0), "NilLiteral"]);
                             }
                             "select" | "reject" | "shuffle" | "sort" | "sort_by" | "uniq" => {
+                                return Some(container.into());
+                            }
+                            "+" if matches!(ty.as_str(), "ArrayLiteral" | "TupleLiteral") => {
+                                let right = node
+                                    .child_by_field_name("arguments")?
+                                    .named_child(0)
+                                    .and_then(next);
+                                let item = right
+                                    .as_deref()
+                                    .and_then(collection)
+                                    .map_or(unions::UNKNOWN, |r| element(r, 0));
+                                let merged = unions::join([element(container, 0), item])?;
+                                return Some(format!("{ty}({merged})"));
+                            }
+                            "-" | "*" if matches!(ty.as_str(), "ArrayLiteral" | "TupleLiteral") => {
                                 return Some(container.into());
                             }
                             "map" | "map_with_index" => {
@@ -457,7 +473,7 @@ fn block_result(call: Node) -> Option<Node> {
 fn collection(ty: &str) -> Option<&str> {
     let mut arms = unions::members(ty)
         .into_iter()
-        .filter(|t| *t != "NilLiteral");
+        .filter(|t| *t != "NilLiteral" && *t != unions::UNKNOWN);
     let container = arms.next()?;
     (arms.next().is_none()
         && matches!(
