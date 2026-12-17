@@ -2,24 +2,29 @@
 mod guards;
 pub(crate) mod templates;
 use crate::{
-    document::Document,
+    document::{Document, Span},
     index::Index,
     occurrences::{Source, Spellings},
     project::Project,
     target::Target,
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::OnceLock,
 };
+
+pub(crate) struct Diagnostic {
+    pub range: Span,
+    pub code: &'static str,
+    pub message: String,
+}
 
 pub(crate) struct OpenFile {
     pub(crate) doc: Document,
     pub(crate) index: Index,
     pub(crate) hosts: OnceLock<Vec<templates::Host>>,
     pub(crate) view: OnceLock<Option<guards::View>>,
-    pub(crate) report: OnceLock<Value>,
+    pub(crate) report: OnceLock<Vec<Diagnostic>>,
 }
 
 impl OpenFile {

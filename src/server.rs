@@ -480,10 +480,10 @@ impl Server {
             "textDocument/diagnostic" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
                 if self.indexing || params["syntaxOnly"] == true {
-                    return Ok(crate::diagnostics::report(&f.doc, None));
+                    return Ok(protocol::report(&crate::diagnostics::report(&f.doc, None)));
                 }
                 if let Some(report) = f.report.get() {
-                    return Ok(report.clone());
+                    return Ok(protocol::report(report));
                 }
                 self.prepare_live(uri);
                 let f = &self.open[uri];
@@ -500,13 +500,14 @@ impl Server {
                     analysis.restore_types(saved);
                 }
                 let report = crate::diagnostics::report(&f.doc, Some(&analysis));
+                let response = protocol::report(&report);
                 if !analysis.exhausted.get() {
-                    let _ = f.report.set(report.clone());
+                    let _ = f.report.set(report);
                 }
                 if view.is_none() {
                     self.types = analysis.into_cached_types();
                 }
-                return Ok(report);
+                return Ok(response);
             }
             "textDocument/codeAction" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
@@ -524,7 +525,8 @@ impl Server {
                 {
                     return Ok(json!([]));
                 }
-                return Ok(crate::diagnostics::actions(uri, &f.doc, start, end));
+                let fixes = crate::diagnostics::actions(&f.doc, start, end);
+                return Ok(protocol::actions(uri, f.doc.version, fixes));
             }
             "textDocument/prepareRename" | "textDocument/rename" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

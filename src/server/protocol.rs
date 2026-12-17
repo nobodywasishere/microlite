@@ -1,12 +1,14 @@
 //! Translate UTF-16 positions and editor responses at the JSON boundary.
 use crate::{
     analysis::{Completion, CompletionKind, Hover, Location, references::Highlight},
+    diagnostics::QuickFix,
     document::{Document, Position, Span},
     parameters::{HintLabel, InlayHint, SignatureHelp},
     syntax::{
         auto_end,
         ranges::{self, FoldKind},
     },
+    world::Diagnostic,
 };
 use serde_json::{Value, json};
 
@@ -193,6 +195,37 @@ pub(super) fn highlights(items: Vec<Highlight>) -> Value {
         items
             .into_iter()
             .map(|hit| json!({"range":hit.range.json(), "kind":if hit.write { 3 } else { 2 }}))
+            .collect(),
+    )
+}
+
+fn diagnostic(issue: &Diagnostic) -> Value {
+    json!({
+        "range": issue.range.json(), "source": "Microlite", "severity": 1,
+        "code": issue.code, "message": issue.message
+    })
+}
+
+pub(super) fn report(issues: &[Diagnostic]) -> Value {
+    let mut result = json!({"kind":"full"});
+    result["items"] = Value::Array(issues.iter().map(diagnostic).collect());
+    result
+}
+
+pub(super) fn actions(uri: &str, version: i64, fixes: Vec<QuickFix>) -> Value {
+    Value::Array(
+        fixes
+            .into_iter()
+            .map(|fix| {
+                json!({
+                    "title":fix.title, "kind":"quickfix", "isPreferred":true,
+                    "diagnostics":[diagnostic(&fix.diagnostic)],
+                    "edit":{"documentChanges":[{
+                        "textDocument":{"uri":uri, "version":version},
+                        "edits":[{"range":fix.edit.span.json(), "newText":fix.edit.text}]
+                    }]}
+                })
+            })
             .collect(),
     )
 }

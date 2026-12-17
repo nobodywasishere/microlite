@@ -4,41 +4,54 @@ mod declarations;
 mod parameters;
 
 use crate::analysis::Problem;
-use crate::document::Document;
-use serde_json::{Value, json};
+use crate::document::{Document, TextEdit};
+use crate::world::Diagnostic;
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 const LIMIT: usize = 64;
 
-fn diagnostic(issue: &Problem, doc: &Document) -> Value {
-    json!({
-        "range": doc.edit_range(issue.span.start, issue.span.end),
-        "source": "Microlite", "severity": 1, "code": issue.code, "message": issue.message
-    })
+pub(crate) struct QuickFix {
+    pub title: String,
+    pub diagnostic: Diagnostic,
+    pub edit: TextEdit,
 }
 
-pub(crate) fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis>) -> Value {
+fn diagnostic(issue: Problem, doc: &Document) -> Diagnostic {
+    Diagnostic {
+        range: doc.byte_span(issue.span.start, issue.span.end),
+        code: issue.code,
+        message: issue.message,
+    }
+}
+
+pub(crate) fn report(
+    doc: &Document,
+    analysis: Option<&crate::analysis::Analysis>,
+) -> Vec<Diagnostic> {
     let mut issues = problems(doc);
     if let Some(analysis) = analysis {
         analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
         issues.sort_by_key(|p| p.span.start);
     }
-    let items: Vec<_> = issues.iter().map(|p| diagnostic(p, doc)).collect();
-    json!({"kind": "full", "items": items})
+    issues
+        .into_iter()
+        .map(|issue| diagnostic(issue, doc))
+        .collect()
 }
 
-pub(crate) fn actions(uri: &str, doc: &Document, start: usize, end: usize) -> Value {
+pub(crate) fn actions(doc: &Document, start: usize, end: usize) -> Vec<QuickFix> {
     let issues = problems(doc);
+    let original_count = issues.len();
     let mut actions = Vec::new();
     // Recovery can propose a delimiter at the wrong site. Verify only local
     // candidates, on demand, without changing the open document or its index.
-    for issue in issues
-        .iter()
+    for mut issue in issues
+        .into_iter()
         .filter(|p| p.fix.is_some() && p.span.end >= start && p.span.start <= end)
         .take(4)
     {
-        let fix = issue.fix.as_ref().unwrap();
+        let fix = issue.fix.take().unwrap();
         let mut text = doc.text.clone();
         text.replace_range(fix.span.clone(), &fix.text);
         let parse = if doc.template.is_some() {
@@ -47,20 +60,19 @@ pub(crate) fn actions(uri: &str, doc: &Document, start: usize, end: usize) -> Va
             Document::new
         };
         let patched = parse(&mut crate::parser(), text, doc.version);
-        if problems(&patched).len() >= issues.len() {
+        if problems(&patched).len() >= original_count {
             continue;
         }
-        let range = doc.edit_range(fix.span.start, fix.span.end);
-        actions.push(json!({
-            "title": fix.title, "kind": "quickfix", "isPreferred": true,
-            "diagnostics": [diagnostic(issue, doc)],
-            "edit": {"documentChanges": [{
-                "textDocument": {"uri": uri, "version": doc.version},
-                "edits": [{"range": range, "newText": fix.text}]
-            }]}
-        }));
+        actions.push(QuickFix {
+            title: fix.title,
+            diagnostic: diagnostic(issue, doc),
+            edit: TextEdit {
+                span: doc.byte_span(fix.span.start, fix.span.end),
+                text: fix.text,
+            },
+        });
     }
-    Value::Array(actions)
+    actions
 }
 
 fn problems(doc: &Document) -> Vec<Problem> {
