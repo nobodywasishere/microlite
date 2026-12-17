@@ -1167,7 +1167,7 @@ impl Value {
 
         // Some nodes are valid only inside another construct.
         let text = match class {
-            "NamedArgument" => format!("f({raw})"),
+            "NamedArgument" | "TypeDeclaration" => format!("f({raw})"),
             "Arg" => format!("def f({raw}); end"),
             "Block" => format!("f {raw}"),
             "Generic" | "Union" => format!("v : {raw}"),
@@ -1180,7 +1180,9 @@ impl Value {
         }
         let first = root.named_child(0)?;
         let node = match class {
-            "NamedArgument" => first.child_by_field_name("arguments")?.named_child(0)?,
+            "NamedArgument" | "TypeDeclaration" => {
+                first.child_by_field_name("arguments")?.named_child(0)?
+            }
             "Arg" => first.child_by_field_name("params")?.named_child(0)?,
             "Block" => first.child_by_field_name("block")?,
             "Generic" | "Union" => first.child_by_field_name("type")?,
@@ -1703,6 +1705,16 @@ mod tests {
         assert_eq!(prop(&arg, "restriction"), parse("Int32"));
         assert_eq!(prop(&arg, "default_value"), Int(0));
         assert_eq!(prop(&def, "body").class_name(), "Var");
+    }
+
+    #[test]
+    fn macro_arguments_can_use_keywords_as_declaration_names() {
+        for name in ["next", "return", "break"] {
+            let args = prop(&parse(&format!("declare({name} : Node?)")), "args");
+            let decl = prop(&args, "first");
+            assert_eq!(prop(&decl, "var"), Id(name.into()));
+            assert_eq!(prop(&decl, "type").class_name(), "Union");
+        }
     }
 
     #[test]
