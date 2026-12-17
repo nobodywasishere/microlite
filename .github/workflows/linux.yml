@@ -45,4 +45,4 @@ jobs:
         env:
           EDIT_SEEDS: "64"
           EDIT_STEPS: "400"
-        run: cargo test --locked --workspace --release
+        run: EDIT_SEED_BASE="${GITHUB_SHA:0:8}" cargo test --locked --workspace --release

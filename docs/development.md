@@ -56,7 +56,7 @@ For a release, change `workspace.package.version` in `Cargo.toml`, update the ex
 
 WASM executes one request at a time. Native reference searches can borrow the snapshot on up to four scoped workers. They share the import graph cache and macro input registry, so those two locks stay in place. All workers join before the next change.
 
-The edit replay runs one deterministic seed for 80 steps by default. The Linux release tests run 64 seeds of 400 steps. To search more histories, run `EDIT_SEEDS=8 EDIT_STEPS=400 cargo test -p microlite-server --test edit_sequence`. A mismatch prints its seed, step and a reduced list of edits. The client sends full text after each range edit, as required by the advertised sync mode. The server computes a minimal edit for tree-sitter.
+The edit replay defaults to 80 steps from the fixed seed 53ec741b. Linux release CI starts 64 seeds of 400 steps at the first eight hexadecimal digits of the commit SHA. Reproduce a failing seed with `EDIT_SEED_BASE=53ec741b EDIT_STEPS=400 cargo test -p microlite-server --test edit_sequence`. Use the printed seed in place of 53ec741b. Set EDIT_SEEDS to search consecutive seeds. A mismatch also prints the step and a reduced list of edits. The client sends full text after each range edit, as required by the advertised sync mode. The server computes a minimal edit for tree-sitter.
 
 ## Feature specs
 

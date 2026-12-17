@@ -368,8 +368,13 @@ fn edits_match_a_fresh_workspace_after_every_step() {
     let steps = setting("EDIT_STEPS", 80);
     let seeds = setting("EDIT_SEEDS", 1);
     assert!(steps > 0 && seeds > 0);
+    let base = std::env::var("EDIT_SEED_BASE").map_or(0x53ec_741b, |s| {
+        u32::from_str_radix(s.strip_prefix("0x").unwrap_or(&s), 16)
+            .expect("EDIT_SEED_BASE must be a hexadecimal u32")
+    });
     for i in 0..seeds {
-        let seed = 0x53ec_741bu32.wrapping_add(i as u32);
+        let seed = base.wrapping_add(i as u32);
+        eprintln!("EDIT_SEED_BASE={base:08x} seed={seed:08x} EDIT_STEPS={steps}");
         let edits = edits(seed, steps);
         if let Err((method, step, details)) = replay(&edits) {
             let minimal = shrink(edits[..=step].to_vec(), method);
