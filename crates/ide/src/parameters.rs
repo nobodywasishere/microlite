@@ -1,0 +1,94 @@
+use microlite_index::{ParameterKind, calls::Call};
+pub use microlite_semantics::parameters::{HintLabel, InlayHint};
+use microlite_semantics::{analysis::Analysis, parameters::Signature};
+
+pub struct SignatureHelp<'a> {
+    pub signatures: Vec<Signature<'a>>,
+    pub active_signature: Option<usize>,
+}
+
+pub fn signature_help<'a>(ctx: &'a Analysis<'_>, byte: usize) -> Option<SignatureHelp<'a>> {
+    let call = Call::at(ctx.doc, byte)?;
+    if call.method.kind() == "operator" {
+        return None;
+    }
+
+    let (signatures, active_signature) = ctx.signatures(call);
+    (!signatures.is_empty()).then_some(SignatureHelp {
+        signatures,
+        active_signature,
+    })
+}
+
+pub fn inlay_hints<'a>(ctx: &'a Analysis<'_>, start: usize, end: usize) -> Vec<InlayHint<'a>> {
+    let mut hints = Vec::new();
+    let mut cursor = ctx.doc.tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.start_byte() < end && node.end_byte() > start {
+            if node.is_named() && !node.is_missing() {
+                ctx.type_hints_for(node, start, end, &mut hints);
+            }
+            if node.kind() == "argument_list"
+                && !node.has_error()
+                && let Some(call) = Call::from_list(ctx.doc, node, 0)
+                && call.method.kind() != "operator"
+                && call.args.iter().any(|arg| arg.name.is_none())
+            {
+                hints_for_call(ctx, &call, start, end, &mut hints);
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                // The outer call can contribute hints on both sides of a nested call.
+                hints.sort_by_key(|h| (h.position.line, h.position.character));
+                return hints;
+            }
+        }
+    }
+}
+
+fn hints_for_call<'a, 'b>(
+    ctx: &'b Analysis<'a>,
+    call: &Call<'a>,
+    start: usize,
+    end: usize,
+    hints: &mut Vec<InlayHint<'b>>,
+) {
+    let matches: Vec<_> = ctx
+        .resolved_targets(call.method, call.method.start_byte(), false)
+        .into_iter()
+        .filter(|(_, d)| d.callable())
+        .filter_map(|(_, d)| Some((d, call.mapping(d, true)?)))
+        .collect();
+    let Some((first, indices)) = matches.first() else {
+        return;
+    };
+    for (i, arg) in call.args.iter().enumerate() {
+        let byte = arg.node.start_byte();
+        if !(start..end).contains(&byte) || arg.name.is_some() {
+            continue;
+        }
+        let param = &first.parameters[indices[i]];
+        if param.kind != ParameterKind::Positional
+            || matches!(param.name.as_str(), "" | "_")
+            || matches.iter().any(|(d, map)| {
+                let p = &d.parameters[map[i]];
+                p.kind != param.kind || p.name != param.name
+            })
+        {
+            continue;
+        }
+        let expr = arg.node.child_by_field_name("method").unwrap_or(arg.node);
+        if ctx.doc.source(expr).trim_start_matches('@') == param.name {
+            continue;
+        }
+        hints.push(InlayHint {
+            position: ctx.doc.span(arg.node).start,
+            label: HintLabel::Parameter(&param.name),
+        });
+    }
+}

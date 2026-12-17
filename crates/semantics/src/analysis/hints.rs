@@ -23,7 +23,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(crate) fn type_hints_for(
+    pub fn type_hints_for(
         &self,
         node: Node<'a>,
         start: usize,

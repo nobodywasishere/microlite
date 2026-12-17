@@ -631,10 +631,10 @@ impl Server {
                 }
                 let result = match method {
                     "textDocument/inlayHint" => {
-                        protocol::inlay_hints(analysis.inlay_hints(start, end))
+                        protocol::inlay_hints(microlite_ide::inlay_hints(&analysis, start, end))
                     }
                     "textDocument/signatureHelp" => {
-                        protocol::signature_help(analysis.signature_help(start))
+                        protocol::signature_help(microlite_ide::signature_help(&analysis, start))
                     }
                     "textDocument/hover" => protocol::hover(microlite_ide::hover(&analysis, start)),
                     "textDocument/implementation" => {

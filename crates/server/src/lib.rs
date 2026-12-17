@@ -3,7 +3,7 @@ use microlite_ide::diagnostics;
 use microlite_index::{self as index, requires};
 use microlite_macro_values as macro_values;
 use microlite_macros as macros;
-use microlite_semantics::{analysis, parameters};
+use microlite_semantics::analysis;
 use microlite_syntax::{self as syntax, document, parser};
 use microlite_target as target;
 use microlite_types as types;

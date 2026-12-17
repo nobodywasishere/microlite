@@ -12,11 +12,6 @@ use crate::{
 };
 use tree_sitter::Node;
 
-pub struct SignatureHelp<'a> {
-    pub signatures: Vec<Signature<'a>>,
-    pub active_signature: Option<usize>,
-}
-
 pub struct Signature<'a> {
     pub declaration: &'a Declaration,
     pub active_parameter: Option<usize>,
@@ -515,11 +510,7 @@ impl<'a> Analysis<'a> {
         targets.into_iter().filter(|(_, d)| d.callable())
     }
 
-    pub fn signature_help(&self, byte: usize) -> Option<SignatureHelp<'_>> {
-        let call = Call::at(self.doc, byte)?;
-        if call.method.kind() == "operator" {
-            return None;
-        }
+    pub fn signatures(&self, call: Call<'a>) -> (Vec<Signature<'_>>, Option<usize>) {
         let mut signatures = Vec::new();
         let mut best = None;
         let api = self.call_macro_api(&call);
@@ -548,82 +539,6 @@ impl<'a> Analysis<'a> {
                 active_parameter: active,
             });
         }
-        (!signatures.is_empty()).then_some(SignatureHelp {
-            signatures,
-            active_signature: best.map(|(index, _)| index),
-        })
-    }
-
-    pub fn inlay_hints(&self, start: usize, end: usize) -> Vec<InlayHint<'_>> {
-        let mut hints = Vec::new();
-        let mut cursor = self.doc.tree.walk();
-        loop {
-            let node = cursor.node();
-            if node.start_byte() < end && node.end_byte() > start {
-                if node.is_named() && !node.is_missing() {
-                    self.type_hints_for(node, start, end, &mut hints);
-                }
-                if node.kind() == "argument_list"
-                    && !node.has_error()
-                    && let Some(call) = Call::from_list(self.doc, node, 0)
-                    && call.method.kind() != "operator"
-                    && call.args.iter().any(|arg| arg.name.is_none())
-                {
-                    self.hints_for_call(&call, start, end, &mut hints);
-                }
-                if cursor.goto_first_child() {
-                    continue;
-                }
-            }
-            while !cursor.goto_next_sibling() {
-                if !cursor.goto_parent() {
-                    // The outer call can contribute hints on both sides of a nested call.
-                    hints.sort_by_key(|h| (h.position.line, h.position.character));
-                    return hints;
-                }
-            }
-        }
-    }
-
-    fn hints_for_call<'b>(
-        &'b self,
-        call: &Call<'a>,
-        start: usize,
-        end: usize,
-        hints: &mut Vec<InlayHint<'b>>,
-    ) {
-        let matches: Vec<_> = self
-            .resolved_targets(call.method, call.method.start_byte(), false)
-            .into_iter()
-            .filter(|(_, d)| d.callable())
-            .filter_map(|(_, d)| Some((d, call.mapping(d, true)?)))
-            .collect();
-        let Some((first, indices)) = matches.first() else {
-            return;
-        };
-        for (i, arg) in call.args.iter().enumerate() {
-            let byte = arg.node.start_byte();
-            if !(start..end).contains(&byte) || arg.name.is_some() {
-                continue;
-            }
-            let param = &first.parameters[indices[i]];
-            if param.kind != ParameterKind::Positional
-                || matches!(param.name.as_str(), "" | "_")
-                || matches.iter().any(|(d, map)| {
-                    let p = &d.parameters[map[i]];
-                    p.kind != param.kind || p.name != param.name
-                })
-            {
-                continue;
-            }
-            let expr = arg.node.child_by_field_name("method").unwrap_or(arg.node);
-            if self.doc.source(expr).trim_start_matches('@') == param.name {
-                continue;
-            }
-            hints.push(InlayHint {
-                position: self.doc.span(arg.node).start,
-                label: HintLabel::Parameter(&param.name),
-            });
-        }
+        (signatures, best.map(|(index, _)| index))
     }
 }

@@ -7,3 +7,5 @@ use microlite_world as world;
 pub mod diagnostics;
 mod hover;
 pub use hover::{Hover, hover};
+mod parameters;
+pub use parameters::{HintLabel, InlayHint, SignatureHelp, inlay_hints, signature_help};

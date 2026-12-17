@@ -202,7 +202,7 @@ impl<'a> Analysis<'a> {
 
     // Rank overloads independently for each receiver. A typed parameter on
     // one member of a union cannot outrank a method on a different member.
-    pub(crate) fn resolved_targets(
+    pub fn resolved_targets(
         &self,
         node: Node<'a>,
         byte: usize,

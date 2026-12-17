@@ -3,14 +3,13 @@ use crate::{
     analysis::{Completion, CompletionKind, Location, references::Highlight},
     diagnostics::QuickFix,
     document::{Document, Position, Span},
-    parameters::{HintLabel, InlayHint, SignatureHelp},
     syntax::{
         auto_end,
         ranges::{self, FoldKind},
     },
     world::Diagnostic,
 };
-use microlite_ide::Hover;
+use microlite_ide::{HintLabel, Hover, InlayHint, SignatureHelp};
 use serde_json::{Value, json};
 
 /// Serialize an existing UTF-16 span as an LSP range.
