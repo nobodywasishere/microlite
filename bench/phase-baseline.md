@@ -307,6 +307,24 @@ The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for a
 - 0.35.0 used native SHA-256 `c3b6f7f8af18de3bb445f36c30197e90b73047601cf9470a8b9525c13e7f403e` and WASM SHA-256 `10e1c5d9506d6c61b7d05e500d3fcfc028c205b2dd765cb529245c7da7560458`.
 - 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
 
+### Where revert time went
+
+The 12.9% increase in revert p95 came from a different site in each candidate run. Splitting each build's 720 reverts by site gives 30 measurements per site. The median fell at 16 of the 24 sites. The largest rise at any one site was 5.3%. The same breakdown for incomplete-line completion shows a maximum rise of 3.0%. The aggregate changes warranted profiling without assuming that the new checks caused them.
+
+A separate native profile of `8d6790c` ran 480 serial cycles of `bench/stress.mjs` in one release LTO process. Each mode ran four sweeps of the 24 sites, alternating forward and reverse mode order. The switches applied only from the final `didChange` through definition. All 24 initial jumps were exact and all stale-result checks passed. These nearest-rank timings include instrumentation and are separate from the release gate.
+
+| Revert path | Client p50 / p95 (ms) | Disk parse and index p50 (ms) |
+| --- | ---: | ---: |
+| Full checks | 4.289 / 15.692 | 1.637 |
+| Skip index limit capture | 4.557 / 17.346 | 1.692 |
+| Skip completeness propagation for paths and ancestors | 4.275 / 15.439 | 1.636 |
+| Skip both plus dependency and limit propagation | 4.412 / 20.949 | 1.705 |
+| Full checks, reuse matching open document and index | 2.673 / 12.272 | 0.011 |
+
+Server timers put the original edit at 0.058 ms for the document update and 0.515 ms for indexing at p50. Name and ancestor lookups took 0.046 ms at p50 including the lookup itself, counting nested calls once. In the full run's p95 sample at `src/path.cr:278`, confirming the save spent 3.808 ms parsing and indexing the same bytes again and 5.253 ms rebuilding occurrences and spellings. Name lookups took 0.028 ms.
+
+Bypassing checks was a measurement control. Each bypass saved at most 0.032 ms by the median of the 24 differences in site medians. Reusing the clean open tree and index when bytes and template mode matched improved every site's median, with a median saving of 1.739 ms. The profile identifies duplicate save work and does not isolate the cause of the version-to-version change.
+
 ## 0.36.0 to 0.37.0 before save reuse
 
 The December 17, 2026 comparison of the candidate through `bc9df54` used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
