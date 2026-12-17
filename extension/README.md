@@ -35,6 +35,8 @@ Hover, Go to Definition and completion follow namespace aliases, typed block par
 
 Microlite infers a method from its declaration and body, even if nobody calls it. For example, if `identity(x)` returns `x`, the parameter stays open while `identity(1)` returns `Int32` and `identity("abc")` returns `String`. If the body passes an untyped parameter directly to a method requiring a `Writer`, Microlite can suggest `: ~Writer`. For union arguments, it combines the results of reachable overloads and keeps a partial type when some combinations are unresolved.
 
+For an untyped receiver, Microlite looks for visible types that support the operations used in the body. For example, `json.object { json.field("id", 1) }` can suggest `~JSON::Builder` without a single call to the enclosing method. This partial match can guide hover, completion and Go to Definition. Rename requires independent evidence.
+
 Microlite can infer block parameters from assignments a macro generates before inserting `{{ block.body }}`. If the macro inserts the body more than once, the parameter may have a different type each time and Microlite leaves it unresolved.
 
 Microlite also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.

@@ -134,6 +134,10 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 Microlite infers each method from its declaration and body. Adding or deleting callers does not change the types inside it. For example, an untyped `identity(x)` that returns `x` keeps `x` open. Each call binds its own arguments, so `identity(1)` returns `Int32` and `identity("abc")` returns `String`. A parameter passed unconditionally to a method that requires a `Writer` can get a partial hint of `: ~Writer` even if nobody calls the enclosing method.
 
+Microlite also collects the operations required by an untyped receiver. For example, `json.object { json.field("id", 1) }` requires the same value to support a block-taking `object` and a two-argument `field`. When `JSON::Builder` is the only visible match, Microlite suggests `~JSON::Builder`. The `~` leaves room for implementations outside the indexed program.
+
+The search uses public instance methods, inherited methods and mixins from the current imports. A direct copy keeps the requirements of the original value until reassignment. Conflicting uses, unrelated matches and large searches can leave the receiver unknown. If multiple readers return the same type, navigation can still continue through their result. Rename always rechecks the code without these guesses.
+
 Hover, navigation and hints request expression types on demand. Microlite keeps a bounded cache for the active Crystal tree and clears it when documents or project inputs change. Indexed method summaries live with their source files. Recursive summaries use reachable exits to refine the result within a work limit.
 
 For union arguments, [CrabSAT](https://crates.io/crates/crabsat) checks which overloads can win and whether any argument combination is uncovered. Microlite computes Crystal restrictions and precedence in Rust, then queries one formula per call under different assumptions. This avoids enumerating the product of all union members. Simple concrete calls skip the SAT solver. A missing alternative contributes `_`, preserving the known results. Complex calls can still exceed the analysis budget.
