@@ -75,6 +75,97 @@ impl Index {
     }
 }
 
+fn value(doc: &Document, method: Node, decl: &Declaration, expr: Node) -> Option<Summary> {
+    match expr.kind() {
+        "instance_var" if !decl.class_method => returns::collect(doc, method, expr),
+        "identifier" if !decl.signature.contains("forall") => {
+            let writes = doc.writes_before(method, expr, &mut 64)?;
+            match writes.as_slice() {
+                [None] => {
+                    let arg @ Summary::Argument { index, .. } = summarize_expr(doc, method, expr)?
+                    else {
+                        return None;
+                    };
+                    decl.parameters.get(index)?.ty.as_ref()?;
+                    Some(arg)
+                }
+                [Some(id)] => {
+                    // Follow just the initializer that reaches this call.
+                    // An implicit getter is resolved in the caller's scope.
+                    let write = id.parent()?;
+                    if write.kind() != "assign" || write.named_child_count() != 2 {
+                        return None;
+                    }
+                    let rhs = write.child_by_field_name("rhs")?;
+                    match rhs.kind() {
+                        "identifier" if doc.source(rhs) != doc.source(*id) => {
+                            returns::collect(doc, method, rhs)
+                        }
+                        "instance_var" if !decl.class_method => returns::collect(doc, method, rhs),
+                        "call" if rhs.child_by_field_name("receiver")?.kind() == "constant" => {
+                            summarize_expr(doc, method, rhs)
+                        }
+                        _ => literal_summary(doc, rhs, 0).map(Summary::Named),
+                    }
+                }
+                _ => None,
+            }
+        }
+        "call"
+            if doc.source(expr.child_by_field_name("method")?) == "new"
+                && expr.child_by_field_name("receiver")?.kind() == "constant" =>
+        {
+            summarize_expr(doc, method, expr)
+        }
+        _ => None,
+    }
+}
+
+fn enclosing_block<'a>(
+    doc: &'a Document,
+    method: Node,
+    decl: &Declaration,
+    scope: Node,
+) -> Option<(Box<EnclosingBlock>, Vec<&'a str>)> {
+    let mut params = Vec::new();
+    let outer = scope.parent()?;
+    let id = outer.child_by_field_name("method")?;
+    if outer.kind() != "call"
+        || id.kind() != "identifier"
+        || id.prev_sibling().is_some_and(|n| n.kind() == "::")
+        || outer
+            .child_by_field_name("arguments")
+            .is_some_and(|a| a.named_child_count() > 0)
+    {
+        return None;
+    }
+    let recv = match outer.child_by_field_name("receiver") {
+        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv)?,
+        _ => Summary::Receiver,
+    };
+    if let Some(list) = scope.child_by_field_name("params") {
+        for param in list
+            .named_children(&mut list.walk())
+            .filter(|n| !n.is_extra())
+        {
+            if params.len() >= 8 || !matches!(param.kind(), "param" | "block_body_param") {
+                return None;
+            }
+            params.push(doc.source(param.child_by_field_name("name")?));
+        }
+    }
+
+    Some((
+        Box::new(EnclosingBlock {
+            receiver: recv,
+            method: doc.source(id).into(),
+            count: params.len(),
+            inputs: vec![],
+        }),
+        params,
+    ))
+}
+
 fn site<'a>(
     doc: &'a Document,
     method: Node,
@@ -94,28 +185,10 @@ fn site<'a>(
     if id.kind() != "identifier" || id.byte_range().len() > 128 {
         return None;
     }
-    let value = |expr: Node| match expr.kind() {
-        "instance_var" if !decl.class_method => returns::collect(doc, method, expr),
-        "identifier" if !decl.parameters.is_empty() && !decl.signature.contains("forall") => {
-            let arg @ Summary::Argument { index, .. } = summarize_expr(doc, method, expr)? else {
-                return None;
-            };
-            decl.parameters.get(index)?.ty.as_ref()?;
-            let writes = doc.writes_before(method, expr, &mut 64)?;
-            (writes.as_slice() == [None]).then_some(arg)
-        }
-        "call"
-            if doc.source(expr.child_by_field_name("method")?) == "new"
-                && expr.child_by_field_name("receiver")?.kind() == "constant" =>
-        {
-            summarize_expr(doc, method, expr)
-        }
-        _ => None,
-    };
     let mut enclosing = None;
     let mut params = Vec::new();
     let receiver = match call.child_by_field_name("receiver") {
-        Some(recv) if recv.kind() != "self" => value(recv)?,
+        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv)?,
         _ => {
             // A block may be invoked with a different implicit receiver.
             // Also exclude ::calls and calls in defaults.
@@ -133,43 +206,9 @@ fn site<'a>(
             });
             let scope = scopes.next()?;
             if scope.kind() == "block" && scopes.next()? == method {
-                let outer = scope.parent()?;
-                let id = outer.child_by_field_name("method")?;
-                if outer.kind() != "call"
-                    || id.kind() != "identifier"
-                    || id.prev_sibling().is_some_and(|n| n.kind() == "::")
-                    || outer
-                        .child_by_field_name("arguments")
-                        .is_some_and(|a| a.named_child_count() > 0)
-                {
-                    return None;
-                }
-                let recv = match outer.child_by_field_name("receiver") {
-                    Some(recv) if recv.kind() != "self" => value(recv)?,
-                    _ => Summary::Receiver,
-                };
-                if let Some(list) = scope.child_by_field_name("params") {
-                    for param in list
-                        .named_children(&mut list.walk())
-                        .filter(|n| !n.is_extra())
-                    {
-                        if params.len() >= 8
-                            || !matches!(param.kind(), "param" | "block_body_param")
-                        {
-                            return None;
-                        }
-                        params.push(doc.source(param.child_by_field_name("name")?));
-                    }
-                }
-                enclosing = Some((
-                    scope,
-                    Box::new(EnclosingBlock {
-                        receiver: recv,
-                        method: doc.source(id).into(),
-                        count: params.len(),
-                        inputs: vec![],
-                    }),
-                ));
+                let (block, names) = enclosing_block(doc, method, decl, scope)?;
+                params = names;
+                enclosing = Some((scope, block));
             } else if scope != method {
                 return None;
             }
@@ -199,7 +238,7 @@ fn site<'a>(
             continue;
         }
         values.push(
-            value(arg)
+            value(doc, method, decl, arg)
                 .or_else(|| literal_summary(doc, arg, 0).map(Summary::Named))
                 .unwrap_or(Summary::Unknown),
         );

@@ -506,3 +506,50 @@ end"#;
         assert!(hint.is_null(), "{invalid}: {hint}");
     }
 }
+
+#[test]
+fn a_single_reaching_initializer_supplies_the_argument_to_a_reopened_helper() {
+    let lib = r#"class Tool
+  def run
+    compiler = make_compiler
+    install(compiler)
+  end
+  private def make_compiler
+    @current = Engine.new
+  end
+end
+class Engine
+  def debug!; end
+end"#;
+    let method = "class Tool\n private def install(object); ob¦ject; end\nend";
+    for value in ["make_compiler", "Engine.new"] {
+        let lib = lib.replace("compiler = make_compiler", &format!("compiler = {value}"));
+        let hint = lookup(&lib, method, "hover");
+        assert_eq!(hint["contents"]["value"], "object : ~Engine", "{hint}");
+        let jump = lookup(
+            &lib,
+            &method.replace("ob¦ject", "object.de¦bug!"),
+            "definition",
+        );
+        assert_eq!(jump[0]["range"]["start"]["line"], 10, "{jump}");
+    }
+    for bad in [
+        lib.replace(
+            "install(compiler)",
+            "compiler = missing\n install(compiler)",
+        ),
+        lib.replace(
+            "install(compiler)",
+            "compiler = missing if cond\n install(compiler)",
+        ),
+        lib.replace("def run", "def run(make_compiler)"),
+        lib.replace(
+            "compiler = make_compiler",
+            "compiler, other = make_compiler",
+        ),
+        lib.replace("compiler = make_compiler", "compiler = compiler"),
+    ] {
+        let result = lookup(&bad, method, "hover");
+        assert!(result.is_null(), "{bad}: {result}");
+    }
+}
