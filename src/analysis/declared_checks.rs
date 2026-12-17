@@ -1,0 +1,144 @@
+//! Compare actual literals with explicitly declared scalar types. A missing
+//! lookup or one open union member leaves the declaration undecided.
+use super::{
+    Analysis, Node, Receiver, ancestors, declared_type, generics, literal_type, numbers, unions,
+};
+use crate::{diagnostics::Problem, index::flow::Flow};
+
+fn scalar(name: &str) -> bool {
+    matches!(name, "Bool" | "Nil" | "Char" | "String" | "Symbol")
+        || matches!(numbers::parent(name), Some("Int" | "Float"))
+}
+
+impl<'a> Analysis<'a> {
+    // Even a built-in spelling may name a type parameter, a private alias,
+    // or a constant inherited from a superclass or an included module.
+    fn builtin(&self, owner: &str, arm: &str) -> bool {
+        let name = arm.trim_start_matches("::");
+        if !scalar(name) {
+            return false;
+        }
+        if arm.starts_with("::") {
+            return true;
+        }
+        if self.contributing(name).any(|(_, index)| {
+            index
+                .constants
+                .get(name)
+                .is_some_and(|ids| ids.iter().any(|&i| index.declarations[i].ty.is_some()))
+        }) {
+            return false;
+        }
+        if owner.is_empty() {
+            return true;
+        }
+        let recv = Receiver::from_member(generics::base(owner));
+        self.lineage(&recv).iter().all(|scope| {
+            self.type_parameter(scope, name).is_none() && self.resolve_in(scope, name) == name
+        })
+    }
+
+    pub(crate) fn scalar_mismatch(&self, owner: &str, expected: &str, actual: &str) -> bool {
+        self.disjoint(owner, expected, actual, false)
+    }
+
+    fn disjoint(&self, owner: &str, expected: &str, actual: &str, returning: bool) -> bool {
+        if !scalar(actual) {
+            return false;
+        }
+        let arms = unions::members(expected);
+        // A Nil return annotation discards the result. Assignments and
+        // arguments can autocast numeric literals, method results cannot.
+        if returning && arms.iter().all(|arm| arm.trim_start_matches("::") == "Nil") {
+            return false;
+        }
+        arms.iter().all(|arm| {
+            let name = arm.trim_start_matches("::");
+            name != actual
+                && (returning
+                    || numbers::parent(actual).is_none()
+                    || numbers::parent(name).is_none())
+                && self.builtin(owner, arm)
+        })
+    }
+
+    // Macro arguments are syntax. In particular a block with a return
+    // expression may be discarded by its macro without ever being expanded.
+    pub(super) fn inside_macro_argument(&self, node: Node) -> bool {
+        ancestors(node).any(|n| match n.kind() {
+            "argument_list" | "block" => n
+                .parent()
+                .is_some_and(|call| call.kind() == "call" && self.macro_at_call(call).is_some()),
+            kind => kind.starts_with("macro_"),
+        })
+    }
+
+    pub(crate) fn check_declared(&self, node: Node<'a>) -> Option<Problem> {
+        let expected = declared_type(self.doc, node)?;
+        if ancestors(node).any(|n| {
+            n.kind() == "argument_list"
+                || (n.kind() == "method_def" && n.child_by_field_name("forall").is_some())
+        }) {
+            return None;
+        }
+        let returning = node.kind() == "method_def";
+        let name = node.child_by_field_name(match node.kind() {
+            "method_def" => "name",
+            "const_assign" => "lhs",
+            "type_declaration" => "var",
+            _ => return None,
+        })?;
+        let owner = if node.kind() == "const_assign" {
+            match self.doc.source(name).rsplit_once("::") {
+                Some((path, _)) => self.resolve_type(node, path),
+                None => self.owner(node),
+            }
+        } else {
+            self.implicit(node).name
+        };
+        let check = |value: Node<'a>| {
+            let actual = literal_type(self.doc, value)?;
+            if self.doc.text[value.end_byte()..].starts_with('.')
+                || !self.disjoint(&owner, expected, actual, returning)
+                || self.inside_macro_argument(value)
+            {
+                return None;
+            }
+            let name = self.doc.source(name);
+            let message = if returning {
+                format!("Method '{name}' must return {expected}, got {actual}")
+            } else {
+                format!("Expected {expected} for '{name}', got {actual}")
+            };
+            Some(Problem::new(value.byte_range(), "type-mismatch", message))
+        };
+        if !returning {
+            return check(node.child_by_field_name(if node.kind() == "const_assign" {
+                "rhs"
+            } else {
+                "value"
+            })?);
+        }
+        if unions::members(expected)
+            .iter()
+            .any(|arm| !scalar(arm.trim_start_matches("::")))
+        {
+            return None;
+        }
+        let flow = Flow::collect(self.doc, node, 256)?;
+        if flow.incomplete {
+            return None;
+        }
+        flow.values.into_iter().flatten().find_map(|value| {
+            // Flow follows the RHS of tail assignments. The target can
+            // convert the literal before the method returns it.
+            if ancestors(value)
+                .take_while(|&n| n != node)
+                .any(|n| n.kind() == "assign")
+            {
+                return None;
+            }
+            check(value)
+        })
+    }
+}

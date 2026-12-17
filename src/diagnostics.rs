@@ -1,4 +1,4 @@
-//! Local diagnostics from the current buffer. Never run macros or a compiler.
+//! Buffer-local syntax checks and optional diagnostics from the selected program.
 mod branches;
 mod declarations;
 mod parameters;
@@ -11,7 +11,7 @@ use tree_sitter::Node;
 
 const LIMIT: usize = 64;
 
-struct Problem {
+pub(crate) struct Problem {
     span: Range<usize>,
     code: &'static str,
     message: String,
@@ -25,7 +25,7 @@ struct Fix {
 }
 
 impl Problem {
-    fn new(span: Range<usize>, code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(span: Range<usize>, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             span,
             code,
@@ -51,8 +51,13 @@ impl Problem {
     }
 }
 
-pub(crate) fn report(doc: &Document) -> Value {
-    let items: Vec<_> = problems(doc).iter().map(|p| p.diagnostic(doc)).collect();
+pub(crate) fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis>) -> Value {
+    let mut issues = problems(doc);
+    if let Some(analysis) = analysis {
+        analysis.semantic_problems(&mut issues, LIMIT);
+        issues.sort_by_key(|p| p.span.start);
+    }
+    let items: Vec<_> = issues.iter().map(|p| p.diagnostic(doc)).collect();
     json!({"kind": "full", "items": items})
 }
 

@@ -102,6 +102,13 @@ impl Server {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_versions(&self) -> impl Iterator<Item = (&str, i64)> {
+        self.open
+            .iter()
+            .map(|(uri, file)| (uri.as_str(), file.doc.version))
+    }
+
     // Apply a native document notification exactly once. The stored version
     // tells us whether a change took effect. An editor can reopen at version 1.
     #[cfg(not(target_arch = "wasm32"))]
@@ -165,7 +172,7 @@ impl Server {
                         "renameProvider":{"prepareProvider":true},"hoverProvider":true,
                         "foldingRangeProvider":true,"selectionRangeProvider":true,
                         "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
-                        "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
+                        "diagnosticProvider":{"interFileDependencies":true,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
                         "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
                     "serverInfo":{"name":"Microlite","version":env!("CARGO_PKG_VERSION")}
@@ -422,7 +429,23 @@ impl Server {
             }
             "textDocument/diagnostic" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
-                return Ok(crate::diagnostics::report(&f.doc));
+                if self.indexing || params["syntaxOnly"] == true {
+                    return Ok(crate::diagnostics::report(&f.doc, None));
+                }
+                self.prepare_live(uri);
+                let f = &self.open[uri];
+                let view = f.view(self.target(uri));
+                let doc = view.map_or(&f.doc, |v| &v.doc);
+                let saved = self.types.take();
+                let mut analysis = self.analysis(uri, doc);
+                if view.is_none() && doc.template.is_none() {
+                    analysis.restore_types(saved);
+                }
+                let report = crate::diagnostics::report(&f.doc, Some(&analysis));
+                if view.is_none() {
+                    self.types = analysis.into_cached_types();
+                }
+                return Ok(report);
             }
             "textDocument/codeAction" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

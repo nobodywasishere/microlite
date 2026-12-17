@@ -1,6 +1,7 @@
 mod blocks;
 pub(crate) mod collections;
 mod conditions;
+mod declared_checks;
 mod fields;
 mod forall;
 mod generics;
@@ -18,6 +19,7 @@ mod owners;
 mod references;
 pub(crate) use references::CachedReferences;
 mod returns;
+mod semantic;
 mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;

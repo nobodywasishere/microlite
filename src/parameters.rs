@@ -47,6 +47,16 @@ pub(crate) struct Argument<'a> {
     pub(crate) name: Option<&'a str>,
 }
 
+impl<'a> Argument<'a> {
+    pub(crate) fn value(&self) -> Node<'a> {
+        if self.node.kind() == "named_expr" {
+            self.node.named_child(1).unwrap_or(self.node)
+        } else {
+            self.node
+        }
+    }
+}
+
 // Crystal orders viable non-splat overloads ahead of variadic fallbacks.
 // Among splats, a longer fixed prefix wins. A bare * is represented by
 // the first named-only parameter in the declaration index.
@@ -67,42 +77,60 @@ pub(crate) fn map_slots<'a>(
     labels: impl ExactSizeIterator<Item = Option<&'a str>>,
     complete: bool,
 ) -> Option<Vec<usize>> {
+    match_slots(d, labels, complete).ok()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotError {
+    Extra(usize),
+    UnknownLabel(usize),
+    Duplicate(usize),
+    Missing(usize),
+}
+
+pub(crate) fn match_slots<'a>(
+    d: &Declaration,
+    labels: impl ExactSizeIterator<Item = Option<&'a str>>,
+    complete: bool,
+) -> Result<Vec<usize>, SlotError> {
     use ParameterKind::*;
+    use SlotError::*;
     let params = &d.parameters;
     let mut result = Vec::with_capacity(labels.len());
     let mut pos = 0;
-    for label in labels {
+    for (arg, label) in labels.enumerate() {
         let i = if let Some(name) = label {
             params
                 .iter()
                 .position(|p| {
                     matches!(p.kind, Positional | Named) && p.name == name && p.name != "_"
                 })
-                .or_else(|| params.iter().position(|p| p.kind == Keywords))?
+                .or_else(|| params.iter().position(|p| p.kind == Keywords))
+                .ok_or(UnknownLabel(arg))?
         } else {
-            match params.get(pos)?.kind {
+            match params.get(pos).ok_or(Extra(arg))?.kind {
                 Positional => {
                     pos += 1;
                     pos - 1
                 }
                 Splat => pos,
-                _ => return None,
+                _ => return Err(Extra(arg)),
             }
         };
         if !matches!(params[i].kind, Splat | Keywords) && result.contains(&i) {
-            return None;
+            return Err(Duplicate(arg));
         }
         result.push(i);
     }
     if complete
-        && params
+        && let Some((slot, _)) = params
             .iter()
             .enumerate()
-            .any(|(i, p)| p.required && !result.contains(&i))
+            .find(|(i, p)| p.required && !result.contains(i))
     {
-        return None;
+        return Err(Missing(slot));
     }
-    Some(result)
+    Ok(result)
 }
 
 type Mapped<'d> = (&'d str, &'d Declaration, Vec<usize>);
@@ -248,6 +276,15 @@ pub(crate) fn select<'d>(
     result
 }
 
+fn label<'a>(doc: &'a Document, node: Node<'a>) -> Option<&'a str> {
+    let name = doc.source(node.child_by_field_name("name")?);
+    Some(
+        name.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(name),
+    )
+}
+
 pub(crate) struct Call<'a> {
     pub(crate) method: Node<'a>,
     pub(crate) args: Vec<Argument<'a>>,
@@ -351,6 +388,42 @@ impl<'a> Call<'a> {
         Some(call)
     }
 
+    // A literal tuple fixes the arity and preserves each argument's
+    // source range. A dynamic splat may still fill any missing slot.
+    pub(crate) fn expand_splats(&mut self, doc: &'a Document) -> Option<()> {
+        if !self
+            .args
+            .iter()
+            .any(|a| matches!(a.node.kind(), "splat" | "double_splat"))
+        {
+            return Some(());
+        }
+        for arg in std::mem::take(&mut self.args) {
+            let kind = match arg.node.kind() {
+                "splat" => "tuple",
+                "double_splat" => "named_tuple",
+                _ => {
+                    self.args.push(arg);
+                    continue;
+                }
+            };
+            let tuple = arg.node.named_child(0).filter(|n| n.kind() == kind)?;
+            for node in tuple
+                .named_children(&mut tuple.walk())
+                .filter(|n| !n.is_extra())
+            {
+                if node.kind() == "splat" {
+                    return None;
+                }
+                self.args.push(Argument {
+                    node,
+                    name: label(doc, node),
+                });
+            }
+        }
+        Some(())
+    }
+
     // The normalizer expands bare super to the enclosing method's local
     // parameters. super() is an explicit argument list and bypasses this.
     fn forward_parameters(&mut self, doc: &'a Document, expr: Node<'a>) -> Option<()> {
@@ -419,7 +492,7 @@ impl<'a> Call<'a> {
             if n.kind() == "," && n.end_byte() <= byte {
                 call.active += 1;
             }
-            if !n.is_named() || n.is_missing() || matches!(n.kind(), "comment" | "ERROR") {
+            if !n.is_named() || n.is_missing() || n.is_extra() || n.is_error() {
                 continue;
             }
             // A forwarded &proc or &.method is the block, not a positional value.
@@ -428,7 +501,7 @@ impl<'a> Call<'a> {
                 continue;
             }
             let name = match n.kind() {
-                "named_expr" => n.child_by_field_name("name").map(|id| doc.source(id)),
+                "named_expr" => label(doc, n),
                 // While typing "fetch(limit: )" the colon is an ERROR node.
                 "identifier" if list.has_error() && doc.text[n.end_byte()..].starts_with(':') => {
                     Some(doc.source(n))

@@ -68,7 +68,7 @@ impl<'a> Analysis<'a> {
             .get_or_init(|| self.files.iter().any(|(_, index)| index.has_method_missing))
     }
 
-    fn missing_hook(&self, owner: &Receiver) -> Option<(&str, &Declaration)> {
+    pub(super) fn missing_hook(&self, owner: &Receiver) -> Option<(&str, &Declaration)> {
         for scope in self.lineage(owner) {
             let mut shadowed = false;
             for item @ (_, d) in self

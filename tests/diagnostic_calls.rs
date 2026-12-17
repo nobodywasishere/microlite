@@ -1,0 +1,141 @@
+//! Protocol regressions from isolated Crystal 1.22.3 --no-codegen programs.
+//! Crystal does not instantiate the uncalled methods. We check their bodies too.
+use microlite::Server;
+use serde_json::{Value, json};
+
+const URI: &str = "file:///app/main.cr";
+
+fn open(source: &str) -> Server {
+    let mut s = Server::default();
+    s.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":URI,"version":1,"text":source
+        }}}),
+    );
+    s
+}
+
+fn report(s: &mut Server) -> Vec<Value> {
+    s.request(json!({"id":1,"method":"textDocument/diagnostic","params":{
+        "textDocument":{"uri":URI}
+    }}))
+    .unwrap()["result"]["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn compiler_fixtures() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/semantic_calls.json")).unwrap();
+    let mut failures = vec![];
+    for case in cases {
+        let items = report(&mut open(case["source"].as_str().unwrap()));
+        if items.len() != usize::from(!case["code"].is_null())
+            || items.first().is_some_and(|p| p["code"] != case["code"])
+        {
+            failures.push(format!(
+                "{} expected {} got {items:?}",
+                case["id"], case["code"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn highlight_the_argument_or_label_in_utf16() {
+    for (call, message) in [
+        ("take(\"🌲\", «1»)", "Too many"),
+        ("take(\"🌲\", «key»: 2)", "Unknown named"),
+        ("take(\"🌲\", «x»: 2)", "already supplied"),
+        ("«take»()", "Missing"),
+        ("take(x: «false»)", "Bool"),
+    ] {
+        let (before, end) = call.split_once('«').unwrap();
+        let (target, after) = end.split_once('»').unwrap();
+        let items = report(&mut open(&format!(
+            "def take(x : String); end\n{before}{target}{after}"
+        )));
+        assert_eq!(items.len(), 1, "{call}: {items:?}");
+        let p = &items[0];
+        assert!(
+            p["message"].as_str().unwrap().contains(message),
+            "{call}: {p}"
+        );
+        let start = before.encode_utf16().count();
+        assert_eq!(
+            p["range"],
+            json!({"start":{"line":1,"character":start},
+            "end":{"line":1,"character":start+target.encode_utf16().count()}})
+        );
+    }
+}
+
+#[test]
+fn open_world_and_incomplete_inputs_stay_quiet() {
+    for call in [
+        "probe(*args)",
+        "probe(**opts)",
+        "probe(value)",
+        "unknown(1)",
+        "def unused(obj); obj.probe(); end",
+        "def unused(obj); probe(obj); end",
+        "probe(\"x\",",
+        "probe(\"x\") {",
+        "probe(x: )",
+        "probe(1.)",
+        "macro probe(x); 1; end\nprobe(\"x\")",
+    ] {
+        let items = report(&mut open(&format!("def probe(x : Int32); end\n{call}")));
+        assert!(
+            !items.iter().any(|i| {
+                let code = i["code"].as_str().unwrap();
+                code.starts_with("argument-") || code == "block-mismatch"
+            }),
+            "{call}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_does_not_hide_an_independent_contradiction() {
+    let mut s =
+        open("def take(value, *, path : String); end\ndef unused(x); take(x, path: false); end");
+    let items = report(&mut s);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["code"], "argument-type");
+    assert!(items[0]["message"].as_str().unwrap().contains("String"));
+}
+
+#[test]
+fn literal_splats_keep_labels_and_heredoc_bodies_are_not_arguments() {
+    for (call, expected) in [
+        ("take(<<-TEXT\n  hello\n  TEXT\n)", None),
+        ("take(*{\"x\"})", None),
+        ("take(**{x: \"x\"})", None),
+        ("take(**{x: 1})", Some("argument-type")),
+        ("take(**{y: 1})", Some("argument-label")),
+        ("take(*{*args})", None),
+        ("take(*{1, 2})", Some("argument-count")),
+    ] {
+        let items = report(&mut open(&format!("def take(x : String); end\n{call}")));
+        assert_eq!(
+            items.len(),
+            usize::from(expected.is_some()),
+            "{call}: {items:?}"
+        );
+        assert_eq!(
+            items.first().and_then(|i| i["code"].as_str()),
+            expected,
+            "{call}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn macro_arguments_need_not_be_called() {
+    let source = "macro ignore(x); nil; end\ndef go(x); end\nignore(go(1,2))";
+    assert_eq!(report(&mut open(source)), Vec::<Value>::new());
+}
