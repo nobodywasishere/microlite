@@ -407,14 +407,17 @@ pub(crate) struct YieldInput {
     pub splat: bool,
 }
 
-fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bool, BlockInputs) {
+fn yields(doc: &Document, method: Node, params: &[Parameter]) -> (bool, BlockInputs) {
     let block = params.iter().find(|p| p.kind == ParameterKind::Block);
-    if !doc.source(body).contains("yield") {
+    // Rescue, else and ensure are siblings of the main body. A method can
+    // even consist solely of an exception handler.
+    if !doc.source(method).contains("yield") {
         // A method that accepts a block without ever invoking it contributes
         // no values to a union receiver's block inputs (e.g. Nil#try).
         if let Some(param) = block
             && param.ty.is_none()
             && !param.name.is_empty()
+            && let Some(body) = method.child_by_field_name("body")
             && !doc.source(body).contains(&param.name)
             && !body.has_error()
             && method.child_by_field_name("rescue").is_none()
@@ -425,7 +428,7 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
         return (false, BlockInputs::Unknown);
     }
     let mut sites = Vec::new();
-    let mut cursor = body.walk();
+    let mut cursor = method.walk();
     loop {
         let node = cursor.node();
         if node.is_named() && node.kind() == "yield" {
@@ -441,6 +444,9 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
             if args.named_child_count() > 8 {
                 return (true, BlockInputs::Unknown);
             }
+            // Resolve local writes in the clause containing this yield.
+            let clause = method.child_containing_descendant(node).unwrap_or(method);
+            let body = clause.child_by_field_name("body").unwrap_or(clause);
             let mut values = Vec::new();
             for arg in args
                 .named_children(&mut args.walk())
@@ -461,7 +467,9 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
                 values: values.into_boxed_slice(),
             });
         }
-        if !matches!(node.kind(), "method_def" | "macro_def") && cursor.goto_first_child() {
+        if (node == method || !matches!(node.kind(), "method_def" | "macro_def"))
+            && cursor.goto_first_child()
+        {
             continue;
         }
         while !cursor.goto_next_sibling() {
@@ -1554,8 +1562,8 @@ impl Index {
         } else {
             vec![]
         };
-        let (yields, block_inputs) = match (kind, body) {
-            (6, Some(body)) => yields(doc, node, body, &parameters),
+        let (yields, block_inputs) = match node.kind() {
+            "method_def" => yields(doc, node, &parameters),
             _ => (
                 scope.as_ref().is_some_and(|s| s.yields),
                 BlockInputs::Unknown,

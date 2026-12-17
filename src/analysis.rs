@@ -422,9 +422,11 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let mut parent = None;
-            let mut fallback = (!recv.class
-                && matches!(name.as_str(), "Reference" | "Value" | "Nil"))
-            .then_some("Object");
+            // A metaclass inherits its superclass's metaclass, including
+            // Crystal's implicit Reference and Value parents. Instance
+            // includes still belong only to the instance lookup chain.
+            let mut fallback =
+                matches!(name.as_str(), "Reference" | "Value" | "Nil").then_some("Object");
             let mut includes = vec![];
             for (_, index) in self.contributing(&name) {
                 let Some(ids) = index.constants.get(&name) else {
@@ -449,14 +451,14 @@ impl<'a> Analysis<'a> {
                         for mixin in &d.includes {
                             includes.push(self.resolve_in(&name, mixin.split('(').next().unwrap()));
                         }
-                        fallback = match (name.as_str(), d.kind) {
-                            ("Object", _) => None,
-                            ("Value" | "Reference", _) => fallback,
-                            (_, 23) => Some("Value"),
-                            (_, 5) if d.signature.contains("class ") => Some("Reference"),
-                            _ => fallback,
-                        };
                     }
+                    fallback = match (name.as_str(), d.kind) {
+                        ("Object", _) => None,
+                        ("Value" | "Reference", _) => fallback,
+                        (_, 23) => Some("Value"),
+                        (_, 5) if d.signature.contains("class ") => Some("Reference"),
+                        _ => fallback,
+                    };
                 }
             }
             let builtin = numbers::parent(&name).or(fallback);
