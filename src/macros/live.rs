@@ -307,7 +307,47 @@ impl Work {
     }
 }
 
+// Split a fixed reserve between active files before sharing spare work.
+// An early dependency can't spend a later file's share. Count even empty
+// expansions and ineligible hook pairs, which cost time but no output bytes.
 const FUEL: usize = 4096;
+const RESERVED: usize = 2 * FUEL;
+
+#[derive(Clone)]
+struct Budget {
+    used: Vec<usize>,
+    share: Vec<usize>,
+    spare: usize,
+}
+
+impl Budget {
+    fn new(files: usize, active: impl ExactSizeIterator<Item = usize>) -> Self {
+        let mut share = vec![0; files];
+        let count = active.len();
+        for (rank, file) in active.enumerate() {
+            share[file] = RESERVED / count + usize::from(rank < RESERVED % count);
+        }
+        Self {
+            used: vec![0; files],
+            share,
+            spare: FUEL,
+        }
+    }
+
+    fn take(&mut self, file: usize) -> bool {
+        if self.used[file] == FUEL {
+            return false;
+        }
+        if self.used[file] >= self.share[file] {
+            if self.spare == 0 {
+                return false;
+            }
+            self.spare -= 1;
+        }
+        self.used[file] += 1;
+        true
+    }
+}
 
 // Only schedule matching instance defs, using handles rather than retaining
 // a second copy of every method in every project. Hooks execute in order.
@@ -318,9 +358,9 @@ fn schedule(
     index: &Index,
     from: usize,
     depth: u8,
-    remaining: &mut usize,
+    budget: &mut Budget,
 ) {
-    if hooks.is_empty() || *remaining == 0 {
+    if hooks.is_empty() {
         return;
     }
     let first = queue.len();
@@ -341,10 +381,9 @@ fn schedule(
         for (hook, candidate) in candidates.iter().enumerate() {
             // Charge pairs even when a later hook is ineligible. A file can
             // contain many methods before many hook definitions.
-            if *remaining == 0 {
+            if !budget.take(file) {
                 break 'methods;
             }
-            *remaining -= 1;
             if method < from && (candidate.file != file || candidate.index < from) {
                 continue;
             }
@@ -504,7 +543,6 @@ impl Live {
         };
         let mut macros = Macros::default();
         let mut hooks = Macros::default();
-        let mut remaining = FUEL;
         let owners = &mut live.owners;
         let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
@@ -523,10 +561,11 @@ impl Live {
             }
         }
         let mut parser = crate::parser();
-        let mut fuel = FUEL;
+        let mut fuel = Budget::new(files.len(), sources.iter().map(|s| s.0));
+        let mut hook_pairs = fuel.clone();
         let mut bytes = 4 * 1024 * 1024;
 
-        while fuel > 0 {
+        loop {
             // Schedule a file only after its dependencies had a chance to
             // install hooks. Keep finished hooks in their own final pass.
             while pending.is_empty()
@@ -537,7 +576,7 @@ impl Live {
                 for site in index.sites.iter().rev().filter(|s| !s.finished()) {
                     pending.push(Work::source(i, site));
                 }
-                schedule(&mut pending, &hooks, i, index, 0, 0, &mut remaining);
+                schedule(&mut pending, &hooks, i, index, 0, 0, &mut hook_pairs);
             }
             let Some(Work {
                 file: i,
@@ -556,7 +595,9 @@ impl Live {
             {
                 continue;
             }
-            fuel -= 1;
+            if !fuel.take(i) {
+                continue;
+            }
             let (uri, original) = files[i];
             let view: Vec<_> = files
                 .iter()
@@ -649,7 +690,7 @@ impl Live {
                         index,
                         from,
                         depth + 1,
-                        &mut remaining,
+                        &mut hook_pairs,
                     );
                 }
             }
@@ -675,6 +716,42 @@ mod tests {
 
     fn collect(index: &Index) -> Live {
         Live::collect(&[("source", index)], &DEFAULT_TARGET, None)
+    }
+
+    #[test]
+    fn the_macro_budget_limits_both_single_files_and_the_complete_program() {
+        let mut budget = Budget::new(1000, 0..997);
+        let mut total = 0;
+        for file in (0..997).rev() {
+            let mut calls = 0;
+            while budget.take(file) {
+                calls += 1;
+            }
+            assert!((1..=FUEL).contains(&calls));
+            total += calls;
+        }
+        assert_eq!(total, FUEL + RESERVED);
+    }
+
+    #[test]
+    fn a_busy_dependency_cannot_starve_later_source_macros() {
+        let before = index(&"{% if true %}  {% end %}\n".repeat(FUEL + 1));
+        assert!(before.sites.len() > FUEL);
+        let after = index(
+            r#"class Report
+  FIELDS = [:title]
+  {% for key in FIELDS %}
+    def {{ key.id }} : String; ""; end
+  {% end %}
+end"#,
+        );
+        let files = [("app", &after), ("dependency", &before)];
+        let live = Live::collect(&files, &DEFAULT_TARGET, None);
+        assert!(live.get("app").is_some_and(|(_, i)| {
+            i.declarations
+                .iter()
+                .any(|d| d.name == "title" && d.generated)
+        }));
     }
 
     #[test]
