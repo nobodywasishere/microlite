@@ -145,17 +145,27 @@ impl<'a> Analysis<'a> {
         if id.kind() != "identifier" || body.named_child_count() > 128 {
             return None;
         }
-        let mut requirement: Option<String> = None;
+        let mut bounds = Vec::new();
         for read in self.input_reads(id)? {
-            if let Some(ty) = self.input_requirement(method, read) {
-                if requirement.as_ref().is_some_and(|prev| prev != &ty) {
-                    return None;
-                }
-                requirement = Some(ty);
+            if let Some(ty) = self.input_requirement(method, read)
+                && !bounds.contains(&ty)
+            {
+                bounds.push(ty);
             }
         }
+        // An input may be passed to both a base and a more specific API.
+        // Use a stated bound only if it satisfies every other restriction.
+        let mut viable = bounds.iter().filter(|ty| {
+            bounds.iter().all(|other| {
+                *ty == other
+                    || (unions::members(ty).len() == 1 && self.resolved_rank(ty, other) > 0)
+            })
+        });
         let mut result = Results::default();
-        result.add(&requirement?, false)?;
+        result.add(viable.next()?, false)?;
+        if viable.next().is_some() {
+            return None;
+        }
         result.add(UNKNOWN, false)?;
         result.finish()
     }

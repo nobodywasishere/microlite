@@ -164,3 +164,22 @@ fn non_nil_checks_allow_structural_operations_but_do_not_impose_typed_arguments(
         check(body, None);
     }
 }
+
+#[test]
+fn independent_input_bounds_select_the_most_specific_known_restriction() {
+    for body in [
+        "use(item); save(item)",
+        "save(item); use(item)",
+        "consume([item] of Base); save(item)",
+    ] {
+        let src = format!(
+            "class Base; end\nclass Child < Base; def run; end; end\ndef use(x : Base); end\ndef save(x : Child); end\ndef show(it¦em); {body}; end"
+        );
+        let result = query(&src, "hover");
+        assert_eq!(
+            result["contents"]["value"], "item : ~Child",
+            "{body}: {result}"
+        );
+    }
+    check("[item] of Array(String); [item] of Array(Int32)", None);
+}
