@@ -1,46 +1,76 @@
 //! A lookup failure is not a contradiction. Check complete calls against
 //! all available declarations before navigation applies its fallbacks.
-use super::{Analysis, Declaration, Node, declared_checks, forall, literal_type, numbers, unions};
-use crate::{
-    diagnostics::Problem,
-    parameters::{Call, SlotError, match_slots},
+use super::{
+    Analysis, Declaration, Node, ancestors, declared_checks, forall, literal_type, numbers, unions,
 };
 use crate::{
+    diagnostics::Problem,
     index::flow::Flow,
     parameters::coverage::{self, Candidate, Verdict},
+    parameters::{Call, SlotError, match_slots},
 };
 
 impl<'a> Analysis<'a> {
-    pub(crate) fn semantic_problems(&self, issues: &mut Vec<Problem>, limit: usize) {
-        let mut cursor = self.doc.tree.walk();
+    pub(crate) fn semantic_problems(
+        &self,
+        issues: &mut Vec<Problem>,
+        limit: usize,
+        edit: Option<usize>,
+    ) {
+        let root = self.doc.tree.root_node();
+        let focus = edit.and_then(|at| {
+            let leaf = root.named_descendant_for_byte_range(at, at)?;
+            if ancestors(leaf).any(|n| n.is_error() || n.kind().starts_with("macro_")) {
+                return None;
+            }
+            ancestors(leaf).find(|n| {
+                matches!(
+                    n.kind(),
+                    "call" | "method_def" | "const_assign" | "type_declaration"
+                )
+            })
+        });
+        // The changed expression gets first use of the request budget, even
+        // after hundreds of other calls. Skip it on the full-buffer pass.
+        let syntax = issues.len();
         let mut remaining = 256;
-        while issues.len() < limit && !self.exhausted.get() {
-            let n = cursor.node();
-            let skip = n.is_error() || n.kind().starts_with("macro_");
-            if !skip && !n.has_error() {
-                match n.kind() {
-                    "method_def" | "type_declaration" | "const_assign" => {
-                        if let Some(p) = self.check_declared(n) {
-                            issues.push(p);
+        for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
+            let mut cursor = start.walk();
+            while issues.len() < limit && !self.exhausted.get() {
+                let n = cursor.node();
+                let ignore = Some(n) == skip || n.is_error() || n.kind().starts_with("macro_");
+                if !ignore && !n.has_error() {
+                    match n.kind() {
+                        "method_def" | "type_declaration" | "const_assign" => {
+                            if let Some(p) = self.check_declared(n)
+                                && !self.exhausted.get()
+                            {
+                                issues.push(p);
+                            }
                         }
-                    }
-                    "call" if remaining > 0 => {
-                        if let Verdict::Contradiction(p) = self.check_call(n, &mut remaining)
-                            && !self.inside_macro_argument(n)
-                            && !self.exhausted.get()
+                        "call"
+                            if remaining > 0 && !issues[..syntax].iter().any(|p| p.within(n)) =>
                         {
-                            issues.push(p);
+                            if let Verdict::Contradiction(p) = self.check_call(n, &mut remaining)
+                                && !self.inside_macro_argument(n)
+                                && !self.exhausted.get()
+                            {
+                                issues.push(p);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            if !skip && cursor.goto_first_child() {
-                continue;
-            }
-            while !cursor.goto_next_sibling() {
-                if !cursor.goto_parent() {
-                    return;
+                if !ignore && cursor.goto_first_child() {
+                    continue;
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        break;
+                    }
+                }
+                if cursor.node() == start {
+                    break;
                 }
             }
         }

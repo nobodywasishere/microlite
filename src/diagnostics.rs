@@ -43,6 +43,10 @@ impl Problem {
         self
     }
 
+    pub(crate) fn within(&self, node: Node) -> bool {
+        node.start_byte() <= self.span.start && self.span.end <= node.end_byte()
+    }
+
     fn diagnostic(&self, doc: &Document) -> Value {
         json!({
             "range": doc.edit_range(self.span.start, self.span.end),
@@ -54,7 +58,7 @@ impl Problem {
 pub(crate) fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis>) -> Value {
     let mut issues = problems(doc);
     if let Some(analysis) = analysis {
-        analysis.semantic_problems(&mut issues, LIMIT);
+        analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
         issues.sort_by_key(|p| p.span.start);
     }
     let items: Vec<_> = issues.iter().map(|p| p.diagnostic(doc)).collect();

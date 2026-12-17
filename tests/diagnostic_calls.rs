@@ -240,3 +240,65 @@ fn block_outputs_are_checked_independently_of_yield_arity() {
         assert!(items.iter().all(|p| p["code"] == "block-return"));
     }
 }
+
+fn replace(server: &mut Server, version: i64, text: &str) {
+    server.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":URI,"version":version},"contentChanges":[{"text":text}]
+    }}));
+}
+
+#[test]
+fn recent_edits_get_first_use_of_the_budget_and_invalid_edits_never_stick() {
+    let mut src = String::from("def take(x : Int32); end\n");
+    src.push_str(&"take(1)\n".repeat(350));
+    let mut s = open(&format!("{src}take(2)"));
+    assert!(report(&mut s).is_empty());
+    for (version, arg, count) in [(2, "\"bad\"", 1), (3, "1", 0), (4, "nil", 1), (5, "2", 0)] {
+        replace(&mut s, version, &format!("{src}take({arg})"));
+        let items = report(&mut s);
+        assert_eq!(items.len(), count, "{arg}: {items:?}");
+        assert!(
+            items
+                .iter()
+                .all(|i| i["code"] == "argument-type" && i["range"]["start"]["line"] == 351)
+        );
+        assert_eq!(report(&mut s), items);
+    }
+}
+
+#[test]
+fn syntax_precedes_semantics_and_changed_imports_supersede_cached_answers() {
+    let mut s = open("require \"./lib\"\ntake(x: 1, x: 2)\ntake(1)");
+    for (expected, ty) in [(0, "Int32"), (1, "String"), (0, "Int32")] {
+        s.request(
+            json!({"method":"microlite/file","params":{"uri":"file:///app/lib.cr","text":
+            format!("def take(x : {ty}); end")}}),
+        );
+        let items = report(&mut s);
+        assert_eq!(items.len(), 1 + expected, "{ty}: {items:?}");
+        assert_eq!(items[0]["code"], "duplicate-name");
+        if expected > 0 {
+            assert_eq!(items[1]["code"], "argument-type");
+        }
+        s.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+        assert_eq!(report(&mut s), items[..1]);
+        s.request(json!({"method":"microlite/indexing","params":{"active":false}}));
+        assert_eq!(report(&mut s), items);
+    }
+}
+
+#[test]
+fn ecr_uses_the_original_buffer_for_ranges() {
+    let mut s = Server::default();
+    let uri = "file:///app/example.ecr";
+    s.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"version":1,"text":"<% def take(x : String); end %>\n🌲<%= take(1) %> take(1)"
+        }}}),
+    );
+    let reply=s.request(json!({"id":1,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":uri}}})).unwrap();
+    let items = reply["result"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["code"], "argument-type");
+    assert_eq!(items[0]["range"]["start"], json!({"line":1,"character":11}));
+}

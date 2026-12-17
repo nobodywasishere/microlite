@@ -77,6 +77,7 @@ pub struct Document {
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
     pub(crate) recovered_dots: Vec<usize>,
+    pub(crate) edit_start: Option<usize>,
     pub(crate) template: Option<Template>,
     pub version: i64,
 }
@@ -91,6 +92,7 @@ impl Document {
             lines: OnceLock::new(),
             original: None,
             recovered_dots: Vec::new(),
+            edit_start: None,
             template: None,
             version,
         };
@@ -168,6 +170,7 @@ impl Document {
         while !old.is_char_boundary(start) || !text.is_char_boundary(start) {
             start -= 1;
         }
+        self.edit_start = Some(start);
         let suffix: usize = old[start..]
             .chars()
             .rev()

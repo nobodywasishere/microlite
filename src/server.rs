@@ -13,6 +13,7 @@ pub(crate) struct OpenFile {
     index: Index,
     pub(crate) hosts: OnceLock<Vec<crate::analysis::templates::Host>>,
     view: OnceLock<Option<guards::View>>,
+    report: OnceLock<Value>,
 }
 
 impl OpenFile {
@@ -144,6 +145,7 @@ impl Server {
         self.references.clear();
         for f in self.open.values_mut() {
             f.hosts.take();
+            f.report.take();
         }
     }
 
@@ -353,6 +355,7 @@ impl Server {
                     OpenFile {
                         hosts: OnceLock::new(),
                         view: OnceLock::new(),
+                        report: OnceLock::new(),
                         index: Project::collect(&self.projects, &doc),
                         doc,
                     },
@@ -432,6 +435,9 @@ impl Server {
                 if self.indexing || params["syntaxOnly"] == true {
                     return Ok(crate::diagnostics::report(&f.doc, None));
                 }
+                if let Some(report) = f.report.get() {
+                    return Ok(report.clone());
+                }
                 self.prepare_live(uri);
                 let f = &self.open[uri];
                 let view = f.view(self.target(uri));
@@ -442,6 +448,9 @@ impl Server {
                     analysis.restore_types(saved);
                 }
                 let report = crate::diagnostics::report(&f.doc, Some(&analysis));
+                if !analysis.exhausted.get() {
+                    let _ = f.report.set(report.clone());
+                }
                 if view.is_none() {
                     self.types = analysis.into_cached_types();
                 }
