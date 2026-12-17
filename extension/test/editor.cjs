@@ -214,6 +214,18 @@ exports.run = async function () {
   assert.equal(broken.getText(), "foo(1)");
   await waitFor(() => live().length === 0, "Live diagnostics survived a correction");
 
+  // No saved file, caller or build. A compatible overload clears the
+  // error without editing the failing expression.
+  await edit(broken.uri, broken.lineAt(0).range, [
+    "def accept(x : Int32); end", "def unused", '  accept("🌗")', "end", ""
+  ].join("\n"));
+  const mismatch = await waitFor(() => live().find(d => d.code === "argument-type"),
+    "No semantic diagnostic for an unsaved, uncalled method");
+  assert.equal(broken.getText(mismatch.range), '"🌗"');
+  assert.match(mismatch.message, /Int32.*String/);
+  await edit(broken.uri, broken.lineAt(4).range, "def accept(x : String); end\n");
+  await waitFor(() => live().length === 0, "An overload did not clear the argument diagnostic");
+
   const sample = [
     "def label_for(item)", '  title = "ready"', "  mark(7)", "  title", "end",
     "def mark(code : Int32) : Int32", "  count : Int32 = code", "  count", "end",

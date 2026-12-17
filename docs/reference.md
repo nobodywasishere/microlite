@@ -73,11 +73,15 @@ The eight read-only tools are `definition`, `hover`, `completion`, `references`,
 
 ## Live diagnostics and quick fixes
 
-Microlite checks the current Crystal or ECR buffer as you type. It catches incomplete expressions, unclosed tags, invalid method signatures, misplaced declarations, duplicate names and constant branches, argument order errors and out-of-range integer literals. These checks work without Crystal, even in methods that nobody calls.
+Microlite checks unsaved Crystal and ECR buffers without running Crystal. Syntax checks stay active during indexing. They catch unfinished expressions, unclosed tags, duplicate names, invalid signatures and out-of-range integer literals.
+
+After indexing, Microlite checks calls against the active program, even in methods nobody calls. It can flag missing or extra arguments, invalid labels, missing or unexpected blocks, and incompatible argument types. For a union, the message can show a combination of types that no overload accepts. It also checks literal initializers and returns against explicit types.
+
+An unknown receiver, dynamic splat or missing definition can leave a call undecided. Microlite keeps those calls quiet. It checks the latest edit first and limits work in large files.
 
 In VS Code, type `foo(1` and open **Quick Fix** to insert the closing parenthesis. Microlite checks the proposed edit against the current buffer before offering it.
 
-**Problems** labels live errors as **Microlite**. Errors from a build on save appear under **Crystal**. Editing a file clears its saved errors immediately. Use a build to check types, overload resolution and expanded macros across the program.
+**Problems** labels live errors as **Microlite**. Errors from a build on save appear under **Crystal**. Editing a file clears its saved errors immediately. Use a build to verify the full program, including macro expansions and cases that live analysis leaves undecided.
 
 ## References and rename
 

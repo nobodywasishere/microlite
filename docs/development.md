@@ -65,6 +65,7 @@ Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `ex
 | [Ancestor lookup](../tests/super_calls.rs) and [parameter evidence](../tests/parameter_evidence.rs) | Implicit or explicit arguments to `super`, inherited union restrictions and distinct overloads in uncalled code. |
 | [Compiler expansions](../tests/expansions.rs) | Wrong source or owner, stale compiler output, duplicate types, unsafe generated rename and losing completion while typing after a macro call. |
 | [References](../tests/references.rs) and [rename](../tests/rename_safety.rs) | Shadowing, cross-file edits, changed overlays, conflicting declarations and unsafe overrides. |
+| [Semantic diagnostics](../tests/diagnostic_calls.rs), [declarations](../tests/diagnostic_types.rs) and [lookup](../tests/diagnostic_lookup.rs) | Incorrect argument mapping, uncovered union combinations, type mismatches and false alarms in uncalled or incomplete code. |
 | [Live analysis](../tests/diagnostics.rs) and [MCP](../tests/mcp.rs) | Invalid edit ranges, incomplete documents, read-only tools and workspace boundaries. |
 | [Native process](../tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
 | [Host parity](../extension/test/parity.mjs) and [worker](../extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, Unicode, unsaved edits and full standard library navigation. Set `MICROLITE` as above to enable the native comparisons. |
@@ -86,6 +87,8 @@ nvim --clean --headless -l tests/neovim.lua
 ```
 
 ## Measure
+
+The [call fixtures](../tests/fixtures/semantic_calls.json) contain isolated programs checked with Crystal 1.22.3. Run `cargo test --locked --test diagnostic_calls` to exercise them through the server without a compiler. A null code expects silence, including the missing-method case. The compiler can skip uncalled bodies, so test those separately from instantiated calls. When adding a diagnostic, include a valid near miss and check that correcting the error clears it without a save.
 
 [Replay the Crystal parser examples](../bench/README.md#live-diagnostics) to track missed errors and false alarms in the WASM build.
 
