@@ -1,6 +1,6 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::index::{ParameterKind, YieldSite};
-pub(super) use crate::types::generics::types;
+use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
 
@@ -23,15 +23,19 @@ pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String
 }
 
 fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
-    let fields = tuple
-        .strip_prefix('{')
-        .and_then(|s| s.strip_suffix('}'))
-        .or_else(|| tuple.strip_prefix("Tuple(")?.strip_suffix(')'))?;
-    let fields = types(fields)?;
-    (!fields
+    let fields = match Syntax::parse(tuple)?.kind {
+        Kind::Tuple(fields)
+        | Kind::Path {
+            name: "Tuple",
+            args: Some(fields),
+        } => fields,
+        _ => return None,
+    };
+    fields
+        .items
         .iter()
-        .any(|s| super::generics::named_field(s).is_some()))
-    .then_some(fields)
+        .all(|field| !matches!(field.kind, Kind::Field { .. }))
+        .then(|| fields.texts())
 }
 
 // A spread expands in place before the compiler binds any block parameters.
@@ -109,19 +113,20 @@ pub(super) fn enumerable_zip(method: &Declaration) -> bool {
 
 // Crystal accepts both `& : T, U -> V` and `& : Proc(T, U, V)`.
 pub(super) fn signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
-    if let Some(proc) = restriction.strip_prefix("Proc(") {
-        let mut args = types(proc.strip_suffix(')')?)?;
-        let output = args.pop()?;
-        return Some((args, output));
+    match Syntax::parse(restriction)?.kind {
+        Kind::Path {
+            name: "Proc",
+            args: Some(args),
+        } => {
+            let mut args = args.texts();
+            let output = args.pop()?;
+            Some((args, output))
+        }
+        Kind::Proc { params, result, .. } => {
+            Some((params.texts(), result.as_deref().map_or("", Syntax::text)))
+        }
+        _ => None,
     }
-    let (args, output) = restriction.split_once("->")?;
-    let args = args.trim();
-    let inputs = types(
-        args.strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .unwrap_or(args),
-    )?;
-    Some((inputs, output.trim()))
 }
 
 impl<'a> Analysis<'a> {
@@ -523,5 +528,23 @@ impl<'a> Analysis<'a> {
         } else {
             expr
         })
+    }
+}
+
+#[cfg(test)]
+mod type_tests {
+    use super::*;
+    #[test]
+    fn block_signatures_keep_nested_arrows_and_grouped_inputs() {
+        assert_eq!(
+            signature("(Array(A | B), (C -> D)) -> {E, F}"),
+            Some((vec!["Array(A | B)", "(C -> D)"], "{E, F}"))
+        );
+        assert_eq!(
+            signature("Proc(Proc(A, B), C)"),
+            Some((vec!["Proc(A, B)"], "C"))
+        );
+        assert_eq!(signature("->"), Some((vec![], "")));
+        assert_eq!(signature("Proc("), None);
     }
 }

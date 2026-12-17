@@ -1,5 +1,6 @@
 pub(crate) mod generics;
 pub(crate) mod numbers;
+pub(crate) mod parse;
 mod paths;
 pub(crate) use paths::{Interner, PathId};
 pub(crate) mod unions;

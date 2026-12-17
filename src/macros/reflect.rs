@@ -135,7 +135,9 @@ fn base(name: &str) -> &str {
 }
 
 fn arguments(name: &str) -> Option<Vec<&str>> {
-    unions::split(name.split_once('(')?.1.strip_suffix(')')?, ',')
+    // A declaration signature can include the leading class or module keyword.
+    let params = name.split_once('(')?.1.strip_suffix(')')?;
+    Some(crate::types::parse::List::parse_items(params)?.texts())
 }
 
 // Root types Crystal::Program installs even before loading the prelude.

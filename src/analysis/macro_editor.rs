@@ -479,18 +479,15 @@ fn collection(ty: &str) -> Option<&str> {
     let container = arms.next()?;
     (arms.next().is_none()
         && matches!(
-            container.split('(').next()?,
+            crate::types::generics::base(container),
             "ArrayLiteral" | "TupleLiteral" | "HashLiteral" | "NamedTupleLiteral" | "RangeLiteral"
         ))
     .then_some(container)
 }
 
 fn element(container: &str, index: usize) -> &str {
-    let (kind, slots) = container.split_once('(').unwrap_or((container, ""));
-    let slots = slots
-        .strip_suffix(')')
-        .and_then(super::blocks::types)
-        .unwrap_or_default();
+    let (kind, slots) =
+        crate::types::generics::applied(container).unwrap_or_else(|| (container, Vec::new()));
     match (kind, index) {
         ("NamedTupleLiteral", 0) => "MacroId",
         ("RangeLiteral", _) => "NumberLiteral",

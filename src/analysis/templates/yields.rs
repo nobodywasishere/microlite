@@ -169,12 +169,11 @@ impl<'a> Analysis<'a> {
         let output = if let Some(ret) = ty.child_by_field_name("return") {
             self.doc.source(ret)
         } else {
-            let args = self
-                .doc
-                .source(ty)
-                .strip_prefix("Proc(")?
-                .strip_suffix(')')?;
-            *blocks::types(args)?.last()?
+            let (_, result) = blocks::signature(self.doc.source(ty))?;
+            if result.is_empty() {
+                return None;
+            }
+            result
         };
         if output == unions::UNKNOWN
             || method.child_by_field_name("forall").is_some_and(|vars| {
