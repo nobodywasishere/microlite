@@ -3,6 +3,8 @@ use microlite::Server;
 use std::io::{self, BufRead, Write};
 
 fn main() -> io::Result<()> {
+    #[cfg(feature = "trace-types")]
+    microlite_types::Limits::start();
     let mut server = Server::default();
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
@@ -15,7 +17,12 @@ fn main() -> io::Result<()> {
     out.flush()?;
     #[cfg(feature = "trace-types")]
     if let Some(path) = std::env::args_os().nth(1) {
-        serde_json::to_writer(std::fs::File::create(path)?, &microlite::take_type_trace())?;
+        let path = std::path::PathBuf::from(path);
+        serde_json::to_writer(std::fs::File::create(&path)?, &microlite::take_type_trace())?;
+        serde_json::to_writer(
+            std::fs::File::create(path.with_extension("limits.json"))?,
+            &microlite_types::Limits::take(),
+        )?;
     }
     Ok(())
 }

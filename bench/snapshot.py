@@ -94,7 +94,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repos", type=Path, help="parent of four local git clones, for offline use")
     parser.add_argument("--update", action="store_true", help="replace reviewed baseline hashes")
-    parser.add_argument("--trace-types", action="store_true", help="also record inferred type spellings")
+    parser.add_argument("--trace-types", action="store_true", help="also record inferred type spellings and limit hits")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     probes = [json.loads(line) for line in (CORPUS / "positions.jsonl").read_text().splitlines()]
@@ -102,7 +102,7 @@ def main():
             (q["project"], q["file"], q["line"], q["character"], q.get("replace")) for q in probes}) != len(probes):
         raise ValueError("missing project or duplicate position")
     sdk = sources("crystal", args.repos)
-    types, hashes = set(), []
+    types, hashes, limits = set(), [], {}
     with (OUT / "responses.jsonl").open("w") as log:
         for name in PROJECTS:
             files = sdk if name == "crystal" else sources(name, args.repos)
@@ -132,10 +132,13 @@ def main():
                 raise ValueError(f"{name}: unexpected extra reply")
             if args.trace_types:
                 types.update(json.loads(trace.read_text()))
+                limits[name] = json.loads(trace.with_suffix(".limits.json").read_text())
             print(f"{name}: {len(files)} files, {len(group)} positions", flush=True)
     if args.trace_types:
         (OUT / "types.jsonl").write_text("".join(encode(t) + "\n" for t in sorted(types)))
         print(f"{len(types)} type spellings")
+        (OUT / "limits.json").write_text(json.dumps(limits, indent=2, sort_keys=True) + "\n")
+        print(f"{sum(sum(row.values()) for row in limits.values())} limit hits")
     actual = "\n".join(hashes) + "\n"
     (OUT / "hashes.jsonl").write_text(actual)
     baseline = CORPUS / "hashes.jsonl"
