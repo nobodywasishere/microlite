@@ -1,0 +1,346 @@
+//! Compile-time methods are described in the SDK's virtual Crystal::Macros
+//! module. Keep these declarations separate from the runtime type graph.
+use crate::{
+    document::Document,
+    index::{Declaration, Index},
+};
+use std::collections::{BTreeMap, BTreeSet};
+use tree_sitter::Node;
+
+const MODULE: &str = "Crystal::Macros";
+
+#[derive(Clone, Default)]
+pub(crate) struct MacroApi {
+    uri: String,
+    methods: BTreeMap<String, Vec<Declaration>>,
+    parents: BTreeMap<String, String>,
+}
+
+fn short(ty: &str) -> &str {
+    let ty = ty
+        .split('(')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches("::");
+    match ty {
+        MODULE => "",
+        _ => ty.strip_prefix("Crystal::Macros::").unwrap_or(ty),
+    }
+}
+
+impl MacroApi {
+    pub(crate) fn collect(doc: &Document, uri: &str) -> Self {
+        let mut api = Self {
+            uri: uri.into(),
+            ..Self::default()
+        };
+        let mut index = Index::collect(doc);
+        shared_methods(doc, &mut index.declarations);
+        for mut d in index.declarations {
+            if d.owner != MODULE && !d.owner.starts_with("Crystal::Macros::") {
+                continue;
+            }
+            if d.is_type() {
+                if let Some(parent) = &d.superclass {
+                    api.parents
+                        .insert(short(&d.qualified()).into(), short(parent).into());
+                }
+            } else if d.kind == 6 && !d.private && !d.class_method {
+                // The SDK prefixes names that are reserved Crystal syntax.
+                // Retain the spelling's physical selection for navigation.
+                if let Some(name) = d.name.strip_prefix("__crystal_pseudo_") {
+                    d.signature = d.signature.replacen(&d.name, name, 1);
+                    d.name = name.into();
+                }
+                api.methods
+                    .entry(short(&d.owner).into())
+                    .or_default()
+                    .push(d);
+            }
+        }
+        api
+    }
+
+    pub(crate) fn methods(&self, ty: &str) -> Vec<(&str, &Declaration)> {
+        let mut methods = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut hidden = BTreeSet::new();
+        let mut owner = short(ty);
+        while seen.insert(owner) {
+            if let Some(local) = self.methods.get(owner) {
+                // An override hides its inherited name, never sibling overloads.
+                methods.extend(
+                    local
+                        .iter()
+                        .filter(|d| !hidden.contains(d.name.as_str()))
+                        .map(|d| (self.uri.as_str(), d)),
+                );
+                hidden.extend(local.iter().map(|d| d.name.as_str()));
+            }
+            let Some(parent) = self.parents.get(owner) else {
+                break;
+            };
+            owner = parent;
+        }
+        methods
+    }
+}
+
+// The SDK shares method declarations between string-like nodes with a
+// top-level template whose sole argument is the return type. Only accept
+// direct substitutions of that argument. The names themselves are literal,
+// so their locations belong in the template, not on the invocation.
+fn shared_methods(doc: &Document, out: &mut Vec<Declaration>) {
+    let mut helpers = BTreeMap::new();
+    let mut pending = vec![doc.tree.root_node()];
+    let mut parser = crate::parser();
+    let mut budget = 256 * 1024;
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "expressions" | "visibility_modifier" | "class_def" | "module_def" | "struct_def" => {
+                let start = pending.len();
+                pending.extend(node.named_children(&mut node.walk()));
+                pending[start..].reverse();
+            }
+            "macro_def" if doc.lexical_owner(node).is_empty() => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    helpers.insert(doc.source(name), node);
+                }
+            }
+            "call" if node.child_by_field_name("receiver").is_none() => {
+                let owner = doc.lexical_owner(node);
+                if !owner.starts_with("Crystal::Macros::") {
+                    continue;
+                }
+                let Some(method) = node.child_by_field_name("method") else {
+                    continue;
+                };
+                let Some(&def) = helpers.get(doc.source(method)) else {
+                    continue;
+                };
+                let Some((text, offsets)) = instantiate(doc, def, node, &mut budget) else {
+                    continue;
+                };
+                let body = Document::new(&mut parser, text, 0);
+                let root = body.tree.root_node();
+                if root.has_error() || !body.recovered_dots.is_empty() {
+                    continue;
+                }
+                // Substitution can change byte offsets even if line numbers
+                // agree. Translate each endpoint via its last literal segment.
+                let original = |byte| {
+                    let (start, source) =
+                        offsets[offsets.partition_point(|&(offset, _)| offset <= byte) - 1];
+                    source + (byte - start)
+                };
+                for mut d in Index::collect(&body).declarations {
+                    if d.kind != 6 || !d.owner.is_empty() || d.generated || d.private {
+                        continue;
+                    }
+                    let Some(method) = root.named_descendant_for_byte_range(d.start, d.start + 1)
+                    else {
+                        continue;
+                    };
+                    let Some(name) = method.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let range = original(name.start_byte())..original(name.end_byte());
+                    if doc.text.get(range.clone()) != Some(d.name.as_str()) {
+                        continue;
+                    }
+                    d.owner = owner.clone();
+                    d.start = original(method.start_byte());
+                    d.range = doc.byte_span(d.start, original(method.end_byte()));
+                    d.selection = doc.byte_span(range.start, range.end);
+                    d.generated = true;
+                    out.push(d);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn instantiate(
+    doc: &Document,
+    def: Node,
+    call: Node,
+    budget: &mut usize,
+) -> Option<(String, Vec<(usize, usize)>)> {
+    let params = def.child_by_field_name("params")?;
+    let args = call.child_by_field_name("arguments")?;
+    if def.has_error()
+        || call.has_error()
+        || params.named_child_count() != 1
+        || args.named_child_count() != 1
+    {
+        return None;
+    }
+    let param = doc.source(params.named_child(0)?.child_by_field_name("name")?);
+    let ty = doc.source(args.named_child(0).filter(|arg| arg.kind() == "constant")?);
+    let body = def.child_by_field_name("body")?;
+    *budget = budget.checked_sub(body.byte_range().len())?;
+    let mut text = String::new();
+    let mut offset = body.start_byte();
+    let mut offsets = vec![(0, offset)];
+    for item in body.named_children(&mut body.walk()) {
+        if item.kind() == "macro_content" {
+            continue;
+        }
+        // Documentation examples can themselves contain {{ ... }}. They
+        // are part of the displayed explanation and never evaluated here.
+        let line = doc.text[..item.start_byte()].rsplit(['\r', '\n']).next()?;
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if item.kind() != "macro_expression"
+            || item.named_child_count() != 1
+            || doc.source(item.named_child(0)?) != param
+            || doc.source(item).contains(['\r', '\n'])
+        {
+            return None;
+        }
+        *budget = budget.checked_sub(ty.len())?;
+        text.push_str(&doc.text[offset..item.start_byte()]);
+        text.push_str(ty);
+        offset = item.end_byte();
+        offsets.push((text.len(), offset));
+    }
+    text.push_str(&doc.text[offset..body.end_byte()]);
+    Some((text, offsets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::Summary;
+
+    const URI: &str = "file:///sdk/compiler/crystal/macros.cr";
+
+    fn selected<'a>(doc: &'a Document, method: &Declaration) -> &'a str {
+        let span = method.selection.json();
+        &doc.text[doc.offset(&span["start"]).unwrap()..doc.offset(&span["end"]).unwrap()]
+    }
+
+    #[test]
+    fn members_keep_overloads_and_inherit_documented_methods_through_intermediate_types() {
+        let source = r#"module Crystal::Macros
+  def compare_versions(a : StringLiteral, b : StringLiteral) : NumberLiteral; end
+  abstract class ASTNode
+    # Keep my text.
+    def stringify : StringLiteral; end
+    def __crystal_pseudo_is_a?(type : TypeNode) : BoolLiteral; end
+    def id : MacroId; end
+  end
+  abstract class UnaryExpression < ASTNode
+    def exp : ASTNode; end
+  end
+  class Not < UnaryExpression
+    def id : MacroId; end
+    def id(arg : StringLiteral) : StringLiteral; end
+    private def hidden; end
+  end
+end
+class Not
+  def runtime_only; end
+end"#;
+        let doc = Document::new(&mut crate::parser(), source.into(), 0);
+        let api = MacroApi::collect(&doc, URI);
+        assert_eq!(api.methods("")[0].1.name, "compare_versions");
+        assert!(api.methods("Missing").is_empty());
+        let items = api.methods("::Crystal::Macros::Not");
+        assert_eq!(
+            items
+                .iter()
+                .map(|(uri, d)| {
+                    assert_eq!(*uri, URI);
+                    d.name.as_str()
+                })
+                .collect::<Vec<_>>(),
+            ["id", "id", "exp", "stringify", "is_a?"]
+        );
+        assert_eq!(items[3].1.documentation.as_deref(), Some("Keep my text."));
+        assert_eq!(items[3].1.ty, Some(Summary::Named("StringLiteral".into())));
+        assert_eq!(selected(&doc, items[4].1), "__crystal_pseudo_is_a?");
+        assert_eq!(
+            items[4].1.signature,
+            "def is_a?(type : TypeNode) : BoolLiteral"
+        );
+    }
+
+    #[test]
+    fn shared_declarations_bind_the_concrete_node_and_point_at_the_template_name() {
+        let source = r#"private macro shared(kind)
+  # Normalize this node.
+  def normalize(*, lower : BoolLiteral = false) : {{kind}}
+  end
+  # {{ "literal".to_utf16 }}
+  def parts : ArrayLiteral({{kind}}); end; def label : {{kind}}; end
+end
+module Crystal::Macros
+  abstract class ASTNode
+    def id : MacroId; end
+  end
+  class MacroId < ASTNode
+    shared MacroId
+  end
+  class StringLiteral < ASTNode
+    shared(StringLiteral)
+  end
+end"#;
+        let doc = Document::new(&mut crate::parser(), source.replace('\n', "\r\n"), 0);
+        let api = MacroApi::collect(&doc, URI);
+        for node in ["MacroId", "StringLiteral"] {
+            let items = api.methods(node);
+            let find = |name| items.iter().find(|(_, d)| d.name == name).unwrap().1;
+            let d = find("normalize");
+            assert_eq!(d.owner, format!("Crystal::Macros::{node}"));
+            assert_eq!(d.ty, Some(Summary::Named(node.into())));
+            assert_eq!(d.documentation.as_deref(), Some("Normalize this node."));
+            assert_eq!(selected(&doc, d), "normalize");
+            assert_eq!(d.parameters[0].name, "lower");
+            assert_eq!(
+                find("parts").ty,
+                Some(Summary::Named(format!("ArrayLiteral({node})")))
+            );
+            assert_eq!(selected(&doc, find("parts")), "parts");
+            let label = find("label");
+            assert_eq!(selected(&doc, label), "label");
+            assert!(doc.text[label.start..].starts_with("def label"));
+            assert_eq!(
+                find("parts").documentation.as_deref(),
+                Some("{{ \"literal\".to_utf16 }}")
+            );
+            assert_eq!(find("id").owner, "Crystal::Macros::ASTNode");
+        }
+    }
+
+    #[test]
+    fn unsupported_helpers_and_cyclic_parents_do_not_hide_explicit_methods() {
+        let source = r#"private macro conditional(kind)
+  {% if enabled? %}
+    def maybe : {{kind}}; end
+  {% end %}
+end
+module Crystal::Macros
+  class ArrayLiteral < Parent
+    conditional ArrayLiteral
+    def first : ASTNode; end
+  end
+  class Parent < ArrayLiteral
+    def empty? : BoolLiteral; end
+  end
+end"#;
+        let doc = Document::new(&mut crate::parser(), source.into(), 0);
+        let api = MacroApi::collect(&doc, URI);
+        let items = api.methods("ArrayLiteral(StringLiteral)");
+        assert_eq!(
+            items
+                .iter()
+                .map(|(_, d)| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "empty?"]
+        );
+    }
+}
