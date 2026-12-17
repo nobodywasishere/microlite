@@ -20,13 +20,20 @@ module Model
     def pick(i : Int) : Item; end
     private def hidden; end
   end
+end
+class Array(T)
+  def [](i : Int) : T; end
+  def []?(i : Int) : T?; end
+end
+class Shelf
+  def items : Array(Model::Item); end
 end"#;
 
 fn query(method: &str, body: &str) -> Value {
     let mut server = Server::default();
     server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":LIB}}));
     let source = format!(
-        "require \"./model\"\nclass Child\n def read(items : Array(Model::Item)?)\n {body}\n end\nend"
+        "require \"./model\"\nclass Child\n def read(items : Array(Model::Item)?, shelf : Shelf?)\n {body}\n end\nend"
     );
     let (prefix, suffix) = source.split_once('¦').unwrap();
     let uri = "file:///view.cr";
@@ -87,6 +94,35 @@ fn nested_shorthand_propagates_the_inner_result() {
         let value = query("hover", &format!("value = {expression}\n va¦lue"));
         assert_eq!(
             value["contents"]["value"], expected,
+            "{expression}: {value}"
+        );
+    }
+}
+
+#[test]
+fn shorthand_indexes_keep_the_yielded_receiver_and_optional_result() {
+    for expression in [
+        "items.try(&.[0]?).try(&.do¦c)",
+        "items.try &.[0]?.try &.do¦c",
+        "items.try &.[0].do¦c",
+        "shelf.try &.items[0]?.try &.do¦c",
+        "shelf.try &.items[0].do¦c",
+        "Shelf.new.items[0]?.try &.do¦c",
+        "Shelf.new.items[0].do¦c",
+    ] {
+        definition(expression, 13);
+    }
+    for expression in ["items.try &.[0]?.do¦c", "shelf.try &.items[0]?.do¦c"] {
+        assert_eq!(query("definition", expression), json!([]), "{expression}");
+    }
+    for base in ["items.try &.", "shelf.try &.items", "Shelf.new.items"] {
+        definition(&format!("{base}¦[0]"), 19);
+        definition(&format!("{base}¦[0]?"), 20);
+    }
+    for expression in ["items.try &.[0]?", "shelf.try &.items[0]?"] {
+        let value = query("hover", &format!("value = {expression}\n va¦lue"));
+        assert_eq!(
+            value["contents"]["value"], "value : Model::Item?",
             "{expression}: {value}"
         );
     }

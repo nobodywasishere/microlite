@@ -191,11 +191,11 @@ impl<'a> Analysis<'a> {
         } else {
             source
         };
-        let name = self
-            .doc
-            .source(call.child_by_field_name("method")?)
-            .trim_start_matches('.')
-            .trim_start();
+        let call = call
+            .named_child(0)
+            .filter(|n| n.kind() == "index_call")
+            .unwrap_or(call);
+        let name = self.read_name(call, call.child_by_field_name("method")?);
         recv.distribute(|arm| self.call_on(call, arm, name, true, depth))
     }
 }

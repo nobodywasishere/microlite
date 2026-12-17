@@ -561,17 +561,39 @@ impl<'a> Analysis<'a> {
         })
     }
 
+    // &.[i] nests an index_call inside the shorthand, whereas &.items[i]
+    // puts the operator on the shorthand itself. Keep the enclosing block
+    // for the receiver but use the actual argument list for overloads.
+    fn shorthand(expr: Node) -> Option<Node> {
+        match expr.kind() {
+            "implicit_object_call" => Some(expr),
+            "index_call" => expr.parent().filter(|p| p.kind() == "implicit_object_call"),
+            _ => None,
+        }
+    }
+
+    fn read_name(&self, expr: Node, method: Node) -> &str {
+        let name = self.doc.source(method);
+        if expr.kind() == "index_call" || name == "[" {
+            if self.doc.source(expr).ends_with('?') {
+                "[]?"
+            } else {
+                "[]"
+            }
+        } else if expr.kind() == "implicit_object_call" {
+            name.trim_start_matches('.').trim_start()
+        } else {
+            name
+        }
+    }
+
     // Calls, setters and index operations have different syntax but need
     // the same dispatch for navigation and for subsequent calls in a chain.
     fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
-        if expr.kind() == "implicit_object_call" {
-            let source = self.shorthand_receiver(expr, depth)?;
-            let method = self.doc.source(expr.child_by_field_name("method")?);
-            return Some((
-                source,
-                method.trim_start_matches('.').trim_start().into(),
-                true,
-            ));
+        if let Some(shorthand) = Self::shorthand(expr) {
+            let source = self.shorthand_receiver(shorthand, depth)?;
+            let name = self.read_name(expr, expr.child_by_field_name("method")?);
+            return Some((source, name.into(), true));
         }
         let method = expr.child_by_field_name("method").unwrap_or(expr);
         let obj = expr.child_by_field_name("receiver");
@@ -594,9 +616,7 @@ impl<'a> Analysis<'a> {
             {
                 "[]=".into()
             }
-            "index_call" if self.doc.source(expr).ends_with('?') => "[]?".into(),
-            "index_call" => "[]".into(),
-            _ => self.doc.source(method).into(),
+            _ => self.read_name(expr, method).into(),
         };
         if name == "super" && super_calls::is_super(self.doc, expr) {
             return self.super_target(&target, expr);
@@ -993,7 +1013,7 @@ impl<'a> Analysis<'a> {
         let mut candidates = self.call_targets(node, target, name, external);
         // Projections need an actual result. Ordinary editor lookup tolerates
         // incomplete calls and would otherwise infer from a mismatched reader.
-        if node.kind() == "implicit_object_call" {
+        if Self::shorthand(node).is_some() {
             candidates.retain(|(_, d)| crate::parameters::accepts_call(self.doc, node, d));
         }
         let mut dispatch = crate::parameters::Dispatch::default();
