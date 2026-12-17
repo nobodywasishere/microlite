@@ -134,6 +134,7 @@ impl Server {
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"referencesProvider":true,
                         "renameProvider":{"prepareProvider":true},"hoverProvider":true,
+                        "foldingRangeProvider":true,"selectionRangeProvider":true,
                         "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
                         "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
@@ -422,6 +423,14 @@ impl Server {
                     .as_bool()
                     .ok_or(invalid)?;
                 return Ok(self.references(uri, byte, include));
+            }
+            "textDocument/foldingRange" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                return Ok(crate::ranges::folding(&f.doc));
+            }
+            "textDocument/selectionRange" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                return crate::ranges::selection(&f.doc, &params["positions"]).ok_or(invalid);
             }
             "textDocument/documentSymbol" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

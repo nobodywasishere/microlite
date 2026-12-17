@@ -487,6 +487,10 @@ function documentation(doc) {
   return doc?.kind === "markdown" ? new vscode.MarkdownString(doc.value) : doc?.value;
 }
 
+function selectionRange(item) {
+  return new vscode.SelectionRange(range(item.range), item.parent && selectionRange(item.parent));
+}
+
 function symbol(item) {
   const result = new vscode.DocumentSymbol(
     item.name, item.detail || "", item.kind - 1, range(item.range), range(item.selectionRange)
@@ -653,8 +657,10 @@ exports.activate = async context => {
     }, token);
     if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
     if (renaming && incomplete()) return;
-    // The outline only reads this document.
-    if (method === "documentSymbol" || revision === client.revision) return result;
+    // Syntax queries only depend on this document.
+    if (revision === client.revision || ["documentSymbol", "foldingRange", "selectionRange"].includes(method)) {
+      return result;
+    }
   };
 
   const typeRequest = async (method, doc, token, params) => {
@@ -786,6 +792,20 @@ exports.activate = async context => {
           hint.tooltip = documentation(item.tooltip);
           return hint;
         });
+      }
+    }),
+    languages.registerFoldingRangeProvider(selector, {
+      async provideFoldingRanges(doc, context, token) {
+        const items = await request("foldingRange", doc, token);
+        return items?.map(item => new vscode.FoldingRange(item.startLine, item.endLine,
+          item.kind === "comment" ? vscode.FoldingRangeKind.Comment :
+          item.kind === "imports" ? vscode.FoldingRangeKind.Imports : undefined));
+      }
+    }),
+    languages.registerSelectionRangeProvider(selector, {
+      async provideSelectionRanges(doc, positions, token) {
+        const items = await request("selectionRange", doc, token, { positions: positions.map(point) });
+        return items?.map(selectionRange);
       }
     }),
     languages.registerWorkspaceSymbolProvider({

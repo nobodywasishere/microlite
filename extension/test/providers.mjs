@@ -184,6 +184,8 @@ async function activate(t, {
       registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
       registerHoverProvider: register("hover"),
+      registerFoldingRangeProvider: register("folding"),
+      registerSelectionRangeProvider: register("selection"),
       registerWorkspaceSymbolProvider(provider) {
         providers.set("workspace", provider.provideWorkspaceSymbols);
         return { dispose: () => providers.delete("workspace") };
@@ -214,6 +216,8 @@ async function activate(t, {
     SignatureHelp: class {}, SignatureInformation: args("label", "documentation"),
     ParameterInformation: args("label", "documentation"), InlayHint: args("position", "label", "kind"),
     Hover: args("contents", "range"), CompletionItem: args("label", "kind"),
+    FoldingRange: args("start", "end", "kind"), FoldingRangeKind: { Comment: "comment", Imports: "imports" },
+    SelectionRange: args("range", "parent"),
     SymbolInformation: args("name", "kind", "containerName", "location"),
     DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
   };
@@ -299,7 +303,8 @@ async function activate(t, {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
   assert.deepEqual([...providers.keys()].sort(), [
-    "actions", "completion", "definition", "hints", "hover", "references", "rename", "signature", "symbols", "workspace"
+    "actions", "completion", "definition", "folding", "hints", "hover", "references", "rename",
+    "selection", "signature", "symbols", "workspace"
   ]);
   return host;
 }
@@ -324,6 +329,12 @@ for (const browser of [true, false]) {
     assert.deepEqual(symbols.map(i => i.name), ["User"]);
     assert.equal(symbols[0].kind, 4);
     assert.deepEqual(symbols[0].children.map(i => i.name), ["@name", "ready?", "debug"]);
+    const folds = await providers.get("folding")(b, {}, {});
+    assert.deepEqual(folds.map(f => [f.start, f.end]), [[0, 8], [2, 4], [5, 7]]);
+    const [methodName, receiver] = await providers.get("selection")(a, [pos(2, 10), pos(2, 3)], {});
+    assert.deepEqual(structuredClone(methodName.range), span(2, 7, 13));
+    assert.deepEqual(structuredClone(methodName.parent.range), span(2, 2, 13));
+    assert.deepEqual(structuredClone(receiver.range), span(2, 2, 6));
     const search = providers.get("workspace");
     const [ready] = await search("User#rdy", {});
     assert.equal(ready.name, "ready?");
