@@ -102,6 +102,34 @@ impl Server {
         })
     }
 
+    // Apply a native document notification exactly once. The stored version
+    // tells us whether a change took effect. An editor can reopen at version 1.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn sync_and_publish(
+        &mut self,
+        method: &str,
+        params: &Value,
+        versioned: bool,
+    ) -> Option<Value> {
+        let uri = params["textDocument"]["uri"].as_str()?;
+        let before = self.open.get(uri).map(|f| f.doc.version);
+        self.dispatch(method, params).ok()?;
+        let after = self.open.get(uri).map(|f| f.doc.version);
+        if before == after && method != "textDocument/didOpen" {
+            return None;
+        }
+        let diagnostics = if after.is_some() {
+            self.dispatch("textDocument/diagnostic", params).ok()?["items"].take()
+        } else {
+            json!([])
+        };
+        let mut params = json!({"uri":uri,"diagnostics":diagnostics});
+        if versioned {
+            params["version"] = after.or(before)?.into();
+        }
+        Some(json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":params}))
+    }
+
     // Captures depend on callers, macros and generated files, including
     // sources outside the require graph. Cache only while the program is stable.
     fn clear_queries(&mut self) {

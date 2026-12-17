@@ -511,6 +511,7 @@ fn serve(macros: bool) -> io::Result<()> {
     }
     let mut state = State::Starting;
     let mut builds = native_macros::Builds::default();
+    let mut push_diagnostics = None;
     let mut indicator = Progress::Off;
     let mut indexed = 0;
     let mut complete_on_finish = false;
@@ -596,6 +597,13 @@ fn serve(macros: bool) -> io::Result<()> {
                 if message["params"]["capabilities"]["window"]["workDoneProgress"] == true {
                     indicator = Progress::Ready;
                 }
+                // Prefer pull when a client offers both modes. Some editors
+                // such as Helix only consume publishDiagnostics notifications.
+                let text = &message["params"]["capabilities"]["textDocument"];
+                let publish = &text["publishDiagnostics"];
+                if publish.is_object() && !text["diagnostic"].is_object() {
+                    push_diagnostics = Some(publish["versionSupport"] == true);
+                }
                 let (roots, setting) = workspace(&mut message["params"]);
                 if macros {
                     builds = native_macros::Builds::new(&message["params"]);
@@ -653,6 +661,20 @@ fn serve(macros: bool) -> io::Result<()> {
                     indexing_state(&mut server, true);
                     complete_on_finish = false;
                 }
+                if let Some(versioned) = push_diagnostics
+                    && message.get("id").is_none()
+                    && matches!(
+                        method,
+                        "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+                    )
+                {
+                    if let Some(report) =
+                        server.sync_and_publish(method, &message["params"], versioned)
+                    {
+                        write_message(&mut output, &report)?;
+                    }
+                    continue;
+                }
             }
         }
         if let Some(token) = &reference_token {
@@ -670,6 +692,12 @@ fn serve(macros: bool) -> io::Result<()> {
             if initialize {
                 let capabilities = &mut response["result"]["capabilities"];
                 capabilities["referencesProvider"] = json!({"workDoneProgress":true});
+                if push_diagnostics.is_some() {
+                    capabilities
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("diagnosticProvider");
+                }
                 if macros {
                     capabilities["textDocumentSync"] =
                         json!({"openClose":true,"change":1,"save":true});

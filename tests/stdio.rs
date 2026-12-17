@@ -212,6 +212,96 @@ impl Drop for Client {
 }
 
 #[test]
+fn push_only_clients_receive_the_current_report_and_clear_on_edit_or_close() {
+    let mut c = Client::start();
+    let caps = c.call(
+        "initialize",
+        json!({
+            "capabilities":{"textDocument":{"publishDiagnostics":{"versionSupport":true}}},
+            "initializationOptions":{"stdlibPath":false}
+        }),
+    );
+    assert!(caps["capabilities"].get("diagnosticProvider").is_none());
+    c.notify("initialized", json!({}));
+    let uri = "file:///app/input.cr";
+    let broken = "\"💎\"; foo(1";
+    c.open(uri, broken);
+    let first = c.recv();
+    let report = c.call(
+        "textDocument/diagnostic",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    assert_eq!(report["items"][0]["code"], "missing-token");
+    assert_eq!(
+        report["items"][0]["range"]["start"]["character"],
+        broken.encode_utf16().count()
+    );
+    assert_eq!(
+        first,
+        json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
+        "params":{"uri":uri,"version":1,"diagnostics":report["items"]}})
+    );
+
+    // Ignored changes must not republish a stale version or clear valid errors.
+    c.change(uri, 1, "ok");
+    c.change(uri, 0, "ok");
+    c.change("file:///app/closed.cr", 2, "foo.");
+    c.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},
+        "contentChanges":[{"range":{},"text":"ignored"}]}),
+    );
+    c.change(uri, 2, "foo(1)");
+    let clear = json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
+        "params":{"uri":uri,"version":2,"diagnostics":[]}});
+    assert_eq!(c.recv(), clear);
+    c.change(uri, 3, "foo.");
+    let issue = c.recv();
+    assert_eq!(issue["params"]["version"], 3);
+    assert_eq!(issue["params"]["diagnostics"][0]["code"], "missing-method");
+    c.close(uri);
+    let mut closed = clear;
+    closed["params"]["version"] = 3.into();
+    assert_eq!(c.recv(), closed);
+    c.close(uri);
+    c.open(uri, broken);
+    assert_eq!(c.recv(), first);
+    c.finish();
+}
+
+#[test]
+fn unversioned_push_includes_templates_and_pull_clients_never_get_duplicates() {
+    let uri = "file:///app/view.ecr";
+    let mut push = Client::init(json!({"capabilities":{"textDocument":{"publishDiagnostics":{}}}}));
+    push.open(uri, "<%= item");
+    let msg = push.recv();
+    assert_eq!(msg["method"], "textDocument/publishDiagnostics");
+    assert_eq!(msg["params"]["uri"], uri);
+    assert!(msg["params"].get("version").is_none());
+    assert!(!msg["params"]["diagnostics"].as_array().unwrap().is_empty());
+    push.close(uri);
+    assert_eq!(push.recv()["params"], json!({"uri":uri,"diagnostics":[]}));
+    push.finish();
+
+    for caps in [
+        json!({"diagnostic":{},"publishDiagnostics":{"versionSupport":true}}),
+        json!({"diagnostic":{}}),
+        json!({}),
+    ] {
+        let mut c = Client::init(json!({"capabilities":{"textDocument":caps}}));
+        c.open(uri, "<%= item");
+        let report = c.call(
+            "textDocument/diagnostic",
+            json!({"textDocument":{"uri":uri}}),
+        );
+        assert_eq!(report["items"], msg["params"]["diagnostics"]);
+        c.change(uri, 2, "<%= item %>");
+        c.close(uri);
+        c.finish();
+    }
+}
+
+#[test]
 fn inspect_matches_stdio_across_a_shard_root_and_utf16_columns() {
     let project = Project::new();
     project.write("shard.yml", "name: example");
