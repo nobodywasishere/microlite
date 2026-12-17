@@ -25,9 +25,9 @@ pub(super) struct Names<'a> {
 fn record<'a, T: Copy + Eq>(owners: &mut HashMap<&'a str, Vec<T>>, index: &'a Index, file: T) {
     for key in index
         .constants
-        .keys()
-        .chain(index.methods.keys())
-        .chain(index.fields.keys())
+        .unordered_keys()
+        .chain(index.methods.unordered_keys())
+        .chain(index.fields.unordered_keys())
     {
         let files = owners.entry(key).or_default();
         if files.last() != Some(&file) {

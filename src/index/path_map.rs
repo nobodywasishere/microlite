@@ -42,6 +42,13 @@ impl PathMap {
         self.rows.is_empty()
     }
 
+    // Building a hash index only needs paths in source-file order across files.
+    pub(crate) fn unordered_keys(&self) -> impl Iterator<Item = &str> {
+        self.rows
+            .keys()
+            .map(|&id| self.paths.as_ref().unwrap().resolve(id))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[usize])> {
         let mut items: Vec<_> = self
             .rows
