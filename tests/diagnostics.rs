@@ -296,8 +296,6 @@ fn mixed_line_endings_survive_unsaved_edits_in_crystal_and_ecr() {
             let text = format!("{prefix}\r\n{sep}{fixed}\n");
             change(&mut s, uri, version + 1, &text);
             assert!(report(&mut s, uri).is_empty(), "{text:?}");
-            let tokens = query(&mut s, uri, "semanticTokens/full", json!({}));
-            assert_eq!(tokens["data"][0], 2, "{text:?}: {tokens}");
         }
     }
 }

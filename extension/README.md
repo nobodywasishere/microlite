@@ -16,7 +16,7 @@ Disable the previous extension to avoid duplicate results and build checks. Rena
 
 ## Highlighting
 
-Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
+Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Your theme colors the TextMate scopes, including Crystal expressions inside ECR tags. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
 
 Microlite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Microlite supplies the ECR, Slang and Markdown wrappers.
 

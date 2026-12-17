@@ -1,7 +1,7 @@
 mod expansions;
 mod guards;
 use crate::occurrences::{Source, Spellings};
-use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
+use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
@@ -10,7 +10,6 @@ use tree_sitter::Parser;
 pub(crate) struct OpenFile {
     pub(crate) doc: Document,
     index: Index,
-    tokens: OnceLock<Vec<u32>>,
     pub(crate) hosts: OnceLock<Vec<crate::analysis::templates::Host>>,
     view: OnceLock<Option<guards::View>>,
 }
@@ -137,7 +136,6 @@ impl Server {
                         "documentSymbolProvider":true,"inlayHintProvider":true,
                         "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false},
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
-                        "semanticTokensProvider":{"legend":syntax::legend(),"full":true},
                         "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
                     "serverInfo":{"name":"Microlite","version":env!("CARGO_PKG_VERSION")}
                 }));
@@ -303,7 +301,6 @@ impl Server {
                 self.open.insert(
                     uri.to_owned(),
                     OpenFile {
-                        tokens: OnceLock::new(),
                         hosts: OnceLock::new(),
                         view: OnceLock::new(),
                         index: Project::collect(&self.projects, &doc),
@@ -363,7 +360,6 @@ impl Server {
                         self.live.refresh(uri, &f.index, &next);
                     }
                     f.index = next;
-                    f.tokens.take();
                     f.view.take();
                     self.clear_queries();
                     self.refresh_expansions(uri);
@@ -402,11 +398,6 @@ impl Server {
                     return Ok(json!([]));
                 }
                 return Ok(crate::diagnostics::actions(uri, &f.doc, start, end));
-            }
-            "textDocument/semanticTokens/full" => {
-                let f = self.open.get(uri).ok_or(invalid)?;
-                let data = f.tokens.get_or_init(|| syntax::tokens(&f.doc, &f.index));
-                return Ok(json!({"data":data}));
             }
             "textDocument/prepareRename" | "textDocument/rename" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

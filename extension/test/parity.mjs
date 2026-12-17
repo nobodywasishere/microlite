@@ -176,7 +176,8 @@ test("all seven providers agree across native stdio and the WASM worker as the c
   }, true);
 
   const init = await send("initialize", isolated, true);
-  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint", "semanticTokens"]) {
+  assert.equal(init.capabilities.semanticTokensProvider, undefined);
+  for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint"]) {
     assert.ok(init.capabilities[provider + "Provider"]);
   }
   await send("initialized", {});
@@ -194,8 +195,6 @@ test("all seven providers agree across native stdio and the WASM worker as the c
     await send("textDocument/didChange", {
       textDocument: { uri: main, version: ++version }, contentChanges: [{ text }]
     });
-    const highlights = await at("semanticTokens/full", 0, 0);
-    assert.ok(highlights.data.length && highlights.data.length % 5 === 0);
     const names = await at("documentSymbol", 0, 0);
     assert.deepEqual(names.map(s => s.name), ["draft", "after"], expr);
     const start = 2 + expr.lastIndexOf(".") + 1;

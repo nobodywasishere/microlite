@@ -151,6 +151,7 @@ impl Client {
         let result = c.call("initialize", params);
         let capabilities = &result["capabilities"];
         assert_eq!(capabilities["textDocumentSync"], 1);
+        assert!(capabilities.get("semanticTokensProvider").is_none());
         for key in [
             "definitionProvider",
             "hoverProvider",
@@ -472,7 +473,11 @@ fn failed_requests_preserve_string_ids_and_the_last_good_document() {
             "contentChanges":[{"text":"bad", "range":{}}]
         }),
     );
-    for (method, code) in [("textDocument/hover", -32602), ("unknown/request", -32601)] {
+    for (method, code) in [
+        ("textDocument/hover", -32602),
+        ("textDocument/semanticTokens/full", -32601),
+        ("unknown/request", -32601),
+    ] {
         c.frame(
             &json!({"jsonrpc":"2.0", "id":"session:🌎", "method":method,
                 "params":{"textDocument":{"uri":uri},"position":{"line":-1,"character":0}}

@@ -28,10 +28,6 @@ exports.run = async function () {
   const commands = await vscode.commands.getCommands(true);
   assert.ok(commands.includes("microlite.selectEntrypoint"));
   assert.ok(commands.includes("microlite.cancelBuild"));
-  const legend = await run("vscode.provideDocumentSemanticTokensLegend", main);
-  const tokens = await run("vscode.provideDocumentSemanticTokens", main);
-  const kinds = [...tokens.data].filter((_, i) => i % 5 === 3).map(k => legend.tokenTypes[k]);
-  assert.ok(kinds.includes("parameter") && kinds.includes("method"), kinds.join(","));
   const slang = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, "view.slang"));
   assert.equal(slang.languageId, "slang");
 

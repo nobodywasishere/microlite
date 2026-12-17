@@ -167,12 +167,6 @@ async function activate(t, {
         host.format = provider.provideDocumentFormattingEdits;
         return { dispose() { delete host.format; } };
       },
-      registerDocumentSemanticTokensProvider(selector, provider, legend) {
-        assert.ok(legend.tokenTypes.includes("parameter"));
-        assert.ok(legend.tokenModifiers.includes("declaration"));
-        host.legend = legend;
-        return register("tokens")(selector, provider);
-      },
       createDiagnosticCollection(name) {
         assert.equal(name, "microlite");
         const entries = host.diagnostics = new Map();
@@ -202,7 +196,6 @@ async function activate(t, {
       replace(uri, range, text) { this.edits.push({ uri: String(uri), range, text }); }
     },
     EndOfLine: { LF: 1, CRLF: 2 }, TextEdit: { replace: (range, newText) => ({ range, newText }) },
-    SemanticTokens: args("data"), SemanticTokensLegend: args("tokenTypes", "tokenModifiers"),
     Uri, FileType: { File: 1, Directory: 2, SymbolicLink: 64 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
     EventEmitter: class {
@@ -300,7 +293,9 @@ async function activate(t, {
   } finally {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
-  assert.equal(providers.size, 10);
+  assert.deepEqual([...providers.keys()].sort(), [
+    "actions", "completion", "definition", "hints", "hover", "references", "rename", "signature", "symbols"
+  ]);
   return host;
 }
 
@@ -1234,24 +1229,6 @@ test("require completion replaces the path and leaves exactly one closing quote"
     assert.deepEqual(structuredClone(choice.range), span(0, 9, before.length));
     assert.equal(line.slice(0, 9) + choice.insertText + suffix, 'require "./user"');
   }
-});
-
-test("the worker highlights Crystal in edits without coloring surrounding template text", async t => {
-  const source = doc(sourceUri, caller);
-  const template = doc(workspaceUri + "/view.ecr", "🌙 <%= user.ready? %> user.ready?", "html.ecr");
-  const host = await activate(t, { documents: [source, template] });
-  const kinds = async document => {
-    const { data } = await host.providers.get("tokens")(document, {});
-    assert.ok(data instanceof Uint32Array);
-    return [...data].filter((_, i) => i % 5 === 3).map(k => host.legend.tokenTypes[k]);
-  };
-  assert.ok((await kinds(source)).includes("parameter"));
-  assert.deepEqual(await kinds(template), ["method"]);
-  host.edit(template, "<%# user.ready? %>");
-  assert.deepEqual(await kinds(template), []);
-  host.edit(source, "def user; end");
-  assert.deepEqual(await kinds(source), ["function"]);
-  assert.equal(host.format, undefined);
 });
 
 test("formatting preserves CRLF, respects cancellation and ignores stale or failed output", async t => {

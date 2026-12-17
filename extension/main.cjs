@@ -386,19 +386,17 @@ async function connect(context) {
     });
   }
 
-  let legend;
   const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
   try {
     const microliteHost = browser ? undefined : { arch: process.arch, platform: process.platform };
-    const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders, microliteHost });
-    legend = capabilities.semanticTokensProvider.legend;
+    await request("initialize", { processId: null, capabilities: {}, workspaceFolders, microliteHost });
     notify("initialized", {});
     indexing = indexingStatus();
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
   return {
-    notify, request, refresh, hints, legend, workspaceFolders, indexing,
+    notify, request, refresh, hints, workspaceFolders, indexing,
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
@@ -655,8 +653,8 @@ exports.activate = async context => {
     }, token);
     if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
     if (renaming && incomplete()) return;
-    // Both highlighting and the outline read only this document.
-    if (method === "semanticTokens/full" || method === "documentSymbol" || revision === client.revision) return result;
+    // The outline only reads this document.
+    if (method === "documentSymbol" || revision === client.revision) return result;
   };
 
   const typeRequest = async (method, doc, token, params) => {
@@ -693,12 +691,6 @@ exports.activate = async context => {
         client.notify("textDocument/didClose", { textDocument: documentId(doc) });
       }
     }),
-    languages.registerDocumentSemanticTokensProvider(selector, {
-      async provideDocumentSemanticTokens(doc, token) {
-        const result = await request("semanticTokens/full", doc, token);
-        if (result) return new vscode.SemanticTokens(Uint32Array.from(result.data));
-      }
-    }, new vscode.SemanticTokensLegend(client.legend.tokenTypes, client.legend.tokenModifiers)),
     languages.registerCodeActionsProvider(selector, {
       async provideCodeActions(doc, selection, context, token) {
         if (context.only && !context.only.contains(vscode.CodeActionKind.QuickFix)) return [];

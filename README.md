@@ -10,7 +10,7 @@ VS Code treats Microlite as a separate extension. [Migrate your settings](extens
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.25.1.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.26.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In VS Code, hovering a method declaration shows that overload’s documentation and inferred types. Inline type and argument hints are off by default. Set `"microlite.inlayHints.enabled": true` in VS Code settings to enable them. Set `"microlite.compactUnknowns": false` there to expand `~String` to `String | _` in hints and hovers. The old `compactUnknowns` field in `.microlite.json` is ignored. Native clients can set `initializationOptions.compactUnknowns` or pass `compactUnknowns` on individual hover and inlay hint requests.
 
@@ -77,7 +77,7 @@ After indexing, use **F2** on a local variable, parameter, method or constant. R
 
 ## Highlighting and formatting
 
-The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. Crystal syntax highlighting uses the unmodified TextMate grammar from [vscode-crystal-lang 0.10.0-alpha15](extension/THIRD_PARTY_NOTICES.md#crystal-textmate-grammar). Optional semantic tokens distinguish roles such as a parameter and a property in Crystal and embedded Crystal in ECR. The [extension guide](extension/README.md#formatting) covers optional format on save.
+The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. Crystal syntax highlighting uses the unmodified TextMate grammar from [vscode-crystal-lang 0.10.0-alpha15](extension/THIRD_PARTY_NOTICES.md#crystal-textmate-grammar). The [extension guide](extension/README.md#formatting) covers optional format on save.
 
 ## Build checks on save
 
@@ -220,7 +220,7 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Live analysis](tests/diagnostics.rs) and [MCP](tests/mcp.rs) | Invalid edit ranges, incomplete documents, read-only tools and workspace boundaries. |
 | [Native process](tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
 | [Host parity](extension/test/parity.mjs) and [worker](extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, Unicode, unsaved edits and full standard library navigation. Set `MICROLITE` as above to enable the native comparisons. |
-| [Highlighting](tests/syntax.rs) and [grammars](extension/test/syntax.mjs) | Token kinds, UTF-16 positions, overlaps, edits and embedded language boundaries. TextMate tests check the upstream file digest, representative scopes and embedded languages, then scan every bundled Crystal file for changes in end-of-file scopes. Install the optional test dependencies described in the test file. |
+| [TextMate highlighting](extension/test/syntax.mjs) | Tests check the upstream file digest, representative scopes and embedded languages, then scan every bundled Crystal file for changes in end-of-file scopes. Install the optional test dependencies described in the test file. |
 | [Provider bridge](extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
 | [Save checks](extension/test/checks.mjs) and [compiler process](extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
 | [VS Code](extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion ranges, unsaved edits and compiler errors that should appear and clear on save. Set `MICROLITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
