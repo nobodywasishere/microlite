@@ -38,6 +38,7 @@ pub enum Summary {
     Named(String),
     Receiver,
     BlockResult,
+    Pack(usize),
     Tuple(Box<[Summary]>),
     NonNilGetter(String),
     Projection {
@@ -745,9 +746,12 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
                 {
                     continue;
                 }
-                if param.kind() == "param"
+                if matches!(param.kind(), "param" | "splat_param")
                     && doc.source(param.child_by_field_name("name")?) == doc.source(expr)
                 {
+                    if param.kind() == "splat_param" {
+                        return Some(Summary::Pack(arity));
+                    }
                     index = Some(arity);
                 }
                 arity += 1;

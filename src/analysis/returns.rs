@@ -236,6 +236,7 @@ impl<'a> Analysis<'a> {
                 let source = Receiver::from_member(&self.block_input(node, 1, 0, depth)?);
                 self.project_member(source, expr, depth)
             }
+            Summary::Pack(slot) => self.variadic_tuple(call?.0, method, *slot, 24 - *budget, None),
             Summary::Tuple(fields) => {
                 let mut names = Vec::new();
                 for field in fields {

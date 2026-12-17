@@ -601,3 +601,125 @@ fn blocks_on_shorthand_calls_bind_the_inner_yielded_values() {
     let source = format!("{defs}unknown.try &.each do |item|\n item.gr¦eet\nend");
     assert_eq!(query("definition", &source), json!([]));
 }
+
+#[test]
+fn a_yielded_splat_is_one_tuple_of_the_arguments_in_its_slot() {
+    let lib = format!(
+        r#"{LIB}
+def gather(head, *values, tag : String, &)
+  copy = values
+  yield copy
+end
+def grouped(head, *tail)
+  yield {{head, tail}}
+end
+def packed(*items)
+  items
+end"#
+    );
+    for (code, expected) in [
+        (
+            r#"gather(0, Person.new, "hi", tag: "ok") { |pair| pa¦ir }"#,
+            "pair : {Person, String}",
+        ),
+        (
+            r#"gather(0, Person.new, missing, 3, tag: "ok") { |p, _, i| p.gr¦eet }"#,
+            "def greet : String",
+        ),
+        (
+            r#"gather(0, Person.new, missing, 3, tag: "ok") { |row| ro¦w }"#,
+            "row : {Person, _, Int32}",
+        ),
+        (r#"gather(0, tag: "ok") { |row| ro¦w }"#, "row : {}"),
+        (
+            "grouped(1, Person.new, true) { |n, rest| re¦st }",
+            "rest : {Person, Bool}",
+        ),
+        ("tuple = packed(1, true)\ntu¦ple", "tuple : {Int32, Bool}"),
+    ] {
+        let hint = query_with(&lib, "hover", code);
+        assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
+    }
+    for code in [
+        r#"gather(0, *unknown, tag: "ok") { |row| ro¦w }"#,
+        "gather(0, 1) { |row| ro¦w }",
+        "grouped(0, *unknown) { |n, rest| re¦st }",
+    ] {
+        let hint = query_with(&lib, "hover", code);
+        assert!(hint.is_null(), "{code}: {hint}");
+    }
+}
+
+#[test]
+fn zip_preserves_each_iterables_element_type_and_only_pads_secondary_slots() {
+    let lib = format!(
+        r#"{LIB}
+module Iterable(T); end
+module Iterator(T); end
+module Indexable(T)
+  include Enumerable(T)
+end
+struct Tuple
+  include Indexable(Union(*T))
+end
+struct Stream(V)
+  include Iterable(V)
+end
+class Cursor(V)
+  include Iterator(V)
+end
+module Enumerable(T)
+  def zip(*others : Indexable | Iterable | Iterator, &)
+    Enumerable.zip(self, others) do |elems|
+      yield elems
+    end
+  end
+  def zip?(*others : Indexable | Iterable | Iterator, &)
+    Enumerable.zip?(self, others) do |elems|
+      yield elems
+    end
+  end
+end"#
+    );
+    for (expr, expected) in [
+        ("xs.zip(ys) { |person, row| per¦son }", "person : Person"),
+        ("xs.zip(ys) { |person, row| ro¦w }", "row : Source::Row"),
+        (
+            "xs.zip(ys, stream, cursor) { |tuple| tu¦ple }",
+            "tuple : {Person, Source::Row, Int32, Bool}",
+        ),
+        (
+            "xs.zip?(ys, stream, cursor) { |tuple| tu¦ple }",
+            "tuple : {Person, Source::Row?, Int32?, Bool?}",
+        ),
+        ("xs.zip?(ys) { |person, row| ro¦w }", "row : Source::Row?"),
+        (
+            "xs.zip(unknown, ys) { |tuple| tu¦ple }",
+            "tuple : {Person, _, Source::Row}",
+        ),
+        ("xs.zip({1, true}) { |x, y| ¦y }", "y : Bool | Int32"),
+        ("xs.zip(mixed) { |x, y| ¦y }", "y : Int32 | String"),
+        ("xs.zip(ys) { |p, row| p.gr¦eet }", "def greet : String"),
+    ] {
+        let code = format!(
+            "def run(xs : Array(Person), ys : Array(Source::Row), stream : Stream(Int32), cursor : Cursor(Bool), mixed : Array(Int32) | Stream(String))\n  {expr}\nend"
+        );
+        let hint = query_with(&lib, "hover", &code);
+        assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
+    }
+    let target = query_with(
+        &lib,
+        "definition",
+        "[Person.new].zip([Source::Row.new]) do |p, row|\n  row.i¦d\nend",
+    );
+    assert_eq!(
+        target[0]["range"]["start"],
+        json!({"line":5,"character":8}),
+        "{target}"
+    );
+    let user = "class MyList\n  def zip(*args, &); yield true; end\nend\nMyList.new.zip([Person.new]) { |row| ro¦w }";
+    let hint = query_with(&lib, "hover", user);
+    assert_eq!(hint["contents"]["value"], "row : Bool", "{hint}");
+    let unknown = query_with(&lib, "hover", "[Person.new].zip(*others) { |p, row| ro¦w }");
+    assert!(unknown.is_null(), "{unknown}");
+}

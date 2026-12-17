@@ -251,6 +251,62 @@ impl<'a> Analysis<'a> {
         })
     }
 
+    // A splat parameter is a tuple of the arguments mapped to that slot.
+    // Keep fixed and named arguments out, and retain unknown tuple fields.
+    pub(super) fn variadic_tuple(
+        &self,
+        call: Node<'a>,
+        method: &Declaration,
+        slot: usize,
+        depth: u8,
+        zip: Option<&Receiver>,
+    ) -> Option<Receiver> {
+        if depth >= 24 {
+            return None;
+        }
+        let call = crate::parameters::Call::from_expr(self.doc, call)?;
+        if call.args.len() > 32 {
+            return None;
+        }
+        let mapping = call.mapping(method, true)?;
+        let values = call
+            .args
+            .iter()
+            .zip(mapping)
+            .filter(|(_, position)| *position == slot)
+            .map(|(arg, _)| self.receiver(arg.node, depth + 1));
+        let mut fields = Vec::new();
+        if let Some(main) = zip {
+            // The primary enumerable sets the length. Only secondary
+            // collections can run short and produce Nil in zip?.
+            let owners = unions::members(method.parameters[slot].ty.as_deref()?);
+            fields.push(self.specialize(main, &method.owner, "T")?);
+            for actual in values {
+                let element = actual.and_then(|value| {
+                    value.distribute(|arm| {
+                        if arm.class {
+                            return None;
+                        }
+                        let ty = owners.iter().find_map(|owner| {
+                            self.specialize(arm, owner, "T").filter(|name| name != "T")
+                        })?;
+                        Some(Receiver::from_member(&ty))
+                    })
+                });
+                let name = super::hints::display(element);
+                fields.push(if method.name == "zip?" {
+                    unions::optional(&name)?
+                } else {
+                    name
+                });
+            }
+        } else {
+            fields.extend(values.map(super::hints::display));
+        }
+        let name = format!("{{{}}}", fields.join(", "));
+        (name.len() <= 4096).then_some(Receiver { name, class: false })
+    }
+
     fn inferred_block_input(
         &self,
         (uri, method): (&str, &Declaration),
@@ -272,13 +328,24 @@ impl<'a> Analysis<'a> {
             let unpack = count > 1 && site.values.len() == 1;
             let slot = if unpack { 0 } else { pos };
             let summary = site.values.get(slot)?;
-            // A yield inside another block can depend on that block's
-            // arguments. Only the original live tree can resolve those names.
-            let value = if uri == self.uri
+            // Enumerable forwards a single tuple from a macro-generated
+            // loop over its variadic collection argument. Each field has
+            // the element type of its own input, not a union of all inputs.
+            let value = if !recv.class
+                && method.owner == "Enumerable"
+                && matches!(method.name.as_str(), "zip" | "zip?")
+                && method.parameters.len() == 2
+                && method.parameters[0].kind == ParameterKind::Splat
+                && method.parameters[1].kind == ParameterKind::Block
+                && matches!(site.values.as_ref(), [Summary::Unknown])
+            {
+                self.variadic_tuple(call, method, 0, depth, Some(recv))
+            } else if uri == self.uri
                 && !method.generated
                 && self.expansion.is_none()
                 && matches!(summary, Summary::Unknown)
             {
+                // A nested yield can depend on the enclosing block's locals.
                 self.local_yield_value(site.start, slot)
             } else {
                 self.summary_result(

@@ -300,7 +300,7 @@ impl<'a> Call<'a> {
 
     // Match shape, not types. An unknown expansion makes later positions
     // uncertain; treat the entire mapping as unavailable in that case.
-    fn mapping(&self, d: &Declaration, complete: bool) -> Option<Vec<usize>> {
+    pub(crate) fn mapping(&self, d: &Declaration, complete: bool) -> Option<Vec<usize>> {
         use ParameterKind::*;
         if complete && !self.block_matches(d) {
             return None;
