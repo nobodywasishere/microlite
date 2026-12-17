@@ -258,6 +258,25 @@ The [2,000-cycle replays](RESULTS.md#0340-to-0350-over-2000-cycles) checked memo
 - 0.34.0 used native SHA-256 `5c168cb23ef133dc241f07ef240b7d00fefa3814ba28972b4857271445d015e0` and WASM SHA-256 `b6e0a6805782d72ea339a6340cdb30e3e5df6420f5f61c81c1e6efad850f730d`.
 - 0.35.0 used native SHA-256 `c3b6f7f8af18de3bb445f36c30197e90b73047601cf9470a8b9525c13e7f403e` and WASM SHA-256 `10e1c5d9506d6c61b7d05e500d3fcfc028c205b2dd765cb529245c7da7560458`.
 
+### Cache counts during the 0.35.0 replay
+
+A separate native release build of `49fc9e8` recorded cache sizes after the final close of every cycle, after all 160 reference searches and after each operation in the 24-site sequences ending at cycles 100, 500 and 2,000. The replay used the same 2,000-cycle workload and passed all definition and reference checks. The table shows counts after close.
+
+| Retained entries | 100 | 500 | 2,000 |
+| --- | ---: | ---: | ---: |
+| Disk indexes / revision keys | 2,388 / 2,388 | 2,388 / 2,388 | 2,388 / 2,388 |
+| Import graphs / paths | 2 / 781 | 2 / 781 | 2 / 781 |
+| Live / SDK / displaced SDK indexes | 15 / 318 / 0 | 15 / 318 / 0 | 15 / 318 / 0 |
+| All interned paths / type nodes | 56,152 / 25,472 | 56,152 / 25,472 | 56,152 / 25,472 |
+| Cached type slots / reference answers | 0 / 0 | 0 / 0 | 0 / 0 |
+| Expansion snapshots / macro input watches | 0 / 0 | 0 / 0 | 0 / 0 |
+| Lazy method offsets / reserved slots | 5,778 / 9,424 | 6,185 / 10,052 | 6,185 / 10,052 |
+| File occurrences / reserved slots | 235,283 / 437,064 | 235,283 / 437,304 | 235,283 / 437,312 |
+
+During the sampled operations we saw up to 30 cached type slots, 1 reference answer (23,671 bytes including its key) and 1 displaced SDK. All three cleared by the end of every cycle. The revision map held one key per distinct disk URI, with capacity for 3,584 entries and 290,843 bytes reserved for key strings throughout. The 4,034 indexing operations include the compiler source tree both as project files and as the SDK. One edited-provider marker remained at all three checkpoints, with no pending expansions or outputs.
+
+Only the lazy reverse method index added retained rows between cycles 100 and 500. Its offset count rose on cycles 426 and 476, both of which searched for references. The method and spelling indexes reserved room for 628 additional offsets and 240 additional file references across their vectors, about 8.7 KiB combined on this host. The measured cache growth does not explain the [4.47 MiB difference in peak RSS](RESULTS.md#0340-to-0350-over-2000-cycles). This replay counted live entries and reserved slots. It cannot attribute the remaining RSS difference. No measured cache retained one entry per edit.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
