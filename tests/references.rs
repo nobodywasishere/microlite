@@ -1073,3 +1073,28 @@ fn closed_reference_candidates_follow_flag_and_version_switches_and_overlays() {
     assert_eq!(refs(&mut s, MODEL, 1, 7, false), [title]);
     assert!(refs(&mut s, MODEL, 2, 7, false).is_empty());
 }
+
+#[test]
+fn custom_generated_views_offer_navigation_but_do_not_authorize_edits() {
+    let mut s = workspace();
+    let entry = CALLER.replace(
+        "ECR.render(\"row.html.ecr\")",
+        "{{ read_file(\"out.cr\").id }}",
+    );
+    disk(&mut s, ENTRY, &entry);
+    disk(
+        &mut s,
+        "file:///app/out.cr",
+        r#"#<loc:push>(#<loc:"row.html.ecr",1,4> stale.value )#<loc:pop>.to_s io"#,
+    );
+    open(&mut s, ENTRY, &entry);
+    assert!(refs(&mut s, ENTRY, 2, 6, false).contains(&location(VIEW, 0, 29, 34)));
+    for (line, col, new) in [(2, 6, "caption"), (1, 10, "post")] {
+        let response = rename(&mut s, ENTRY, line, col, Some(new));
+        assert_eq!(
+            response["error"]["message"], "Rename requires one unambiguous workspace declaration",
+            "{response}"
+        );
+        assert!(response.get("result").is_none(), "{response}");
+    }
+}

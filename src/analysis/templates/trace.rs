@@ -77,7 +77,7 @@ impl<'a> Query<'a> {
             for (key, index) in server.template_files() {
                 if key == uri
                     || !key.starts_with(root)
-                    || !Project::find(&server.projects, key).is_some_and(|p| p.root == root)
+                    || Project::find(&server.projects, key).is_none_or(|p| p.root != root)
                 {
                     continue;
                 }
