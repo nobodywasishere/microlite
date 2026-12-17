@@ -376,6 +376,20 @@ impl<'a> Syntax<'a> {
     }
 }
 
+/// Preserve the distinction between a grouped input list and an entire
+/// grouped proc, including the case where the return restriction is absent.
+pub(crate) fn proc_label(mut args: String, result: Option<String>, parens: Option<&str>) -> String {
+    if let Some(space) = parens {
+        args = format!("({args}){space}");
+    } else if !args.is_empty() {
+        args.push(' ');
+    }
+    match result {
+        Some(output) => format!("{args}-> {output}"),
+        None => format!("{args}->"),
+    }
+}
+
 fn sequence(f: &mut Formatter<'_>, items: &[Syntax<'_>], sep: &str) -> fmt::Result {
     for (i, ty) in items.iter().enumerate() {
         if i > 0 {

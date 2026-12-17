@@ -323,16 +323,11 @@ pub(crate) fn compact(name: String) -> String {
                 result,
                 parens,
             } => {
-                let mut args = slots(params)?;
-                if let Some(space) = parens {
-                    args = format!("({args}){space}");
-                } else if !args.is_empty() {
-                    args.push(' ');
-                }
-                match result {
-                    Some(output) => format!("{args}-> {}", child(output)?),
-                    None => format!("{args}->"),
-                }
+                let result = match result {
+                    Some(value) => Some(child(value)?),
+                    None => None,
+                };
+                parse::proc_label(slots(params)?, result, *parens)
             }
             _ => text.to_owned(),
         })

@@ -177,3 +177,23 @@ end
         assert_eq!(send("", calls), [2, 3], "{calls}");
     }
 }
+
+#[test]
+fn grouped_proc_lookups_use_the_declaring_namespace() {
+    for (restriction, expected) in [
+        ("(Entry ->)?", "(Data::Entry ->)?"),
+        ("(Entry -> Entry)?", "(Data::Entry -> Data::Entry)?"),
+        ("(Entry -> Entry?)", "Data::Entry -> Data::Entry?"),
+        (
+            "(Entry, Array(Entry) -> Bool)?",
+            "(Data::Entry, Array(Data::Entry) -> Bool)?",
+        ),
+        ("(Entry ->) | String", "(Data::Entry ->) | String"),
+        ("(::Entry ->)?", "(Entry ->)?"),
+    ] {
+        hover(
+            &format!("module Data\n def take(handler : {restriction})\n  ¦handler\n end\nend"),
+            &format!("handler : {expected}"),
+        );
+    }
+}

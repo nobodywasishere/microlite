@@ -111,6 +111,24 @@ impl Analysis<'_> {
             return result.name();
         }
         match &syntax.kind {
+            // Proc parentheses bind the nilable suffix or union to the
+            // whole callable. Resolve the types inside without dropping them.
+            Kind::Group(inner) => return Some(format!("({})", sub(inner)?)),
+            Kind::Proc {
+                params,
+                result,
+                parens,
+            } => {
+                let result = match result {
+                    Some(value) => Some(sub(value)?),
+                    None => None,
+                };
+                return Some(crate::types::parse::proc_label(
+                    slots(params)?,
+                    result,
+                    *parens,
+                ));
+            }
             Kind::Field { name, ty } => return Some(format!("{name}: {}", sub(ty)?)),
             Kind::Metaclass(inner) => {
                 if let Some(value) = variable(inner.text()) {
