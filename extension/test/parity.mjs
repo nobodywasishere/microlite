@@ -25,6 +25,11 @@ function native(messages) {
     replies.push(JSON.parse(rest.subarray(split + 4, split + 4 + length)));
     rest = rest.subarray(split + 4 + length);
   }
+  // Native stdio reports work-done tokens. VS Code tracks the time a
+  // request spends in the WASM worker in the extension host instead.
+  const capabilities = replies[0].result.capabilities;
+  assert.deepEqual(capabilities.referencesProvider, { workDoneProgress: true });
+  capabilities.referencesProvider = true;
   return replies;
 }
 
