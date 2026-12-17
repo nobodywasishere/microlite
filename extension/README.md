@@ -89,7 +89,7 @@ Before saving, hover over `journal_score` in the uncalled method or press F12 to
 
 Go to Definition on `super` opens the ancestor method. Microlite follows implicit forwarding and can infer return types and block arguments through simple wrappers such as `delegate fetch, to: @reader`. If a call resolves through `method_missing`, Go to Definition opens the macro or the call that generated it, such as `forward_missing_to @reader`. A following call like `proxy.fetch(1).title` can still navigate to the concrete `title` method. Dynamic calls cannot be renamed safely.
 
-A `method_added` hook can inspect the signature, annotations and visibility of a newly added instance method. It can emit more definitions as you type. Microlite suppresses recursive notifications and leaves unsupported reflection unresolved.
+A `method_added` hook can inspect a new instance method’s signature, annotations, visibility and body when its source is available. It can emit more definitions as you type. Microlite suppresses recursive notifications and leaves unsupported reflection unresolved.
 
 Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved.
 
@@ -110,6 +110,8 @@ Microlite checks unsaved Crystal and ECR buffers without running Crystal. Syntax
 After indexing, Microlite checks calls against the active program, even in methods nobody calls. It can flag missing or extra arguments, invalid labels, missing or unexpected blocks, and incompatible argument types. For a union, the message can show a combination of types that no overload accepts. It also checks literal initializers and returns against explicit types.
 
 An unknown receiver, dynamic splat or missing definition can leave a call undecided. Microlite keeps those calls quiet. It checks the latest edit first and limits work in large files.
+
+When a macro guard is undecided, Microlite tracks the types each branch might change. An unknown library version can suppress a missing-method error on an affected type while leaving unrelated typos visible. Missing imports and macros that can inject arbitrary source can still suppress these checks across the program.
 
 In VS Code, type `foo(1` and open **Quick Fix** to insert the closing parenthesis. Microlite checks the proposed edit against the current buffer before offering it.
 
@@ -229,6 +231,7 @@ Run **Microlite: Select Entrypoint** in VS Code to switch programs without savin
 * `crystalVersion` sets `Crystal::VERSION` in the live interpreter. Use a full semantic version, including a prerelease suffix if needed. The default is `1.22.3`, matching the bundled SDK. For example, `compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0` selects only the `next` entry’s newer code in this example.
 * `flags` accepts names or `name=value` strings without `-D`. A valued flag returns its string, so `flag?(:mode) == "fast"` works in a guard. `host_flag?` uses only the compiler host platform. `Crystal::USER_FLAGS` excludes platform selectors, while `Crystal::ALL_FLAGS` includes platform and debug flags. The selected Crystal version controls which constants exist. Literal imports and declarations use the same guards.
 * Optional per-entrypoint `compilerConstants` supplies build metadata for analysis, for example `{"LLVM_VERSION":"18.1.8","BUILD_COMMIT":null,"TARGET_TRIPLE":"x86_64-unknown-linux-musl"}`. Other names include `BUILD_DATE`, `CACHE_DIR`, `DEFAULT_PATH`, `DESCRIPTION`, `PATH`, `LIBRARY_PATH`, legacy `LIBRARY_RPATH` and `HOST_TRIPLE`. Values are strings. Only `BUILD_COMMIT` accepts `null` for a known nil. Missing build metadata stays unresolved. Microlite derives canonical target and host triples from platform information when available. Supply exact triples to preserve vendor or OS version details. These settings never change the build command or grant file access.
+* Use `"macroEnv": {"MODE": "fast", "DISABLED": null}` in an entrypoint to model `env("MODE")` and `env("DISABLED")` during analysis. A string is a known value, `null` means absent and an omitted key stays unknown. Microlite never consults the host environment for these lookups or forwards these values to a build.
 * `stdlibPath` stays at the top level. It can point to a Crystal source directory containing `string.cr` using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
 A pin controls analysis only. It does not install or switch compilers or change the SDK sources. Save checks use the installed Crystal compiler with the selected path and custom flags. Pinned programs skip compiler reflection so a different installed version cannot add declarations from the wrong branch.
