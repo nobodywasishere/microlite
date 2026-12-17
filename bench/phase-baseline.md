@@ -307,6 +307,36 @@ The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for a
 - 0.35.0 used native SHA-256 `c3b6f7f8af18de3bb445f36c30197e90b73047601cf9470a8b9525c13e7f403e` and WASM SHA-256 `10e1c5d9506d6c61b7d05e500d3fcfc028c205b2dd765cb529245c7da7560458`.
 - 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
 
+## 0.36.0 to 0.37.0 before save reuse
+
+The December 17, 2026 comparison of the candidate through `bc9df54` used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
+
+Each entry shows the median of three run p50 values followed by the median of three run p95 values in milliseconds.
+
+| Workload | Per build per round | 0.36.0 | 0.37.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.551 / 6.858 | 0.552 / 6.831 |
+| Native definitions, additional | 4,072 | 0.469 / 3.984 | 0.469 / 3.958 |
+| WASM definitions, initial | 1,024 | 1.497 / 5.584 | 1.516 / 5.604 |
+| WASM definitions, additional | 4,096 | 1.533 / 5.160 | 1.539 / 5.294 |
+| Open to definition | 240 | 3.256 / 9.181 | 3.448 / 10.808 |
+| References | 20 | 22.177 / 54.305 | 22.452 / 54.778 |
+| Incomplete line completion | 240 | 2.153 / 29.406 | 2.331 / 31.580 |
+| Save to definition | 240 | 4.496 / 31.351 | 5.191 / 34.014 |
+| Reopen to hover | 240 | 2.655 / 12.726 | 3.122 / 14.591 |
+| Revert to definition | 240 | 3.838 / 15.303 | 4.554 / 19.900 |
+
+15 of 20 latency comparisons passed. Open to definition p95 rose 17.7%. Save to definition p50 rose 15.5%. Reopen to hover p50 rose 17.6%. Revert to definition p50 rose 18.7%. Revert to definition p95 rose 30.0%. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 211.27 MiB for 0.36.0 and 211.06 MiB for 0.37.0.
+
+Edit sessions on 0.37.0 took 25.46, 20.09 and 19.01 s, compared with 20.01, 18.48 and 18.47 s on 0.36.0. All six are included.
+
+A separate 24-cycle completion replay returned the same 3,798 suggestions in order, including detail, documentation and insertion edits. Both builds offered the expected method at 22 sites. Both returned empty lists for the two trailing-dot edits at `src/uri.cr:208`.
+
+The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for all ten completion requests above 400 ms per run. Completion p99 went from 462.60 to 484.16 ms.
+
+- 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
+- 0.37.0 used native SHA-256 `dfcde5ff3532a0851f9e1ee5daf674ff2f885549a376f6f501062067feb33e42` and WASM SHA-256 `7103d426ec6e296e039b429bb2046fb406b746f4197989c9b2afd085f76504f9`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
