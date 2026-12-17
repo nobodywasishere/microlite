@@ -1,4 +1,5 @@
 //! Local diagnostics from the current buffer. Never run macros or a compiler.
+mod declarations;
 mod parameters;
 
 use crate::document::Document;
@@ -112,6 +113,7 @@ fn problems(doc: &Document) -> Vec<Problem> {
                 issues.push(issue);
             }
         } else {
+            declarations::check(doc, node, &mut issues);
             parameters::check(doc, node, &mut issues);
             match node.kind() {
                 "param_list" | "argument_list" | "named_tuple"
