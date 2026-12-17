@@ -195,6 +195,21 @@ impl Server {
     fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, (i32, &'static str)> {
         let invalid = (-32602, "Invalid parameters");
         match method {
+            "microlite/invalidateRuns" => {
+                let root = format!(
+                    "{}/",
+                    params["rootUri"]
+                        .as_str()
+                        .ok_or(invalid)?
+                        .trim_end_matches('/')
+                );
+                let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
+                if changed {
+                    self.invalidate_expansions(&root);
+                    self.clear_program();
+                }
+                return Ok(Value::Bool(changed));
+            }
             "microlite/macroRequests" => return Ok(self.inputs.get_mut().unwrap().drain()),
             "microlite/macroInput" => return self.macro_input(params).ok_or(invalid),
             "initialize" => {
@@ -279,6 +294,7 @@ impl Server {
                         .get(uri)
                         .is_some_and(|f| params["text"].as_str() == Some(&f.doc.text));
                 if !current {
+                    self.inputs.get_mut().unwrap().changed(uri);
                     self.inputs.get_mut().unwrap().forget(uri);
                     self.clear_program();
                     if method == "microlite/stdlib"
@@ -386,6 +402,7 @@ impl Server {
                     Document::new(&mut self.parser, text, version()?)
                 };
                 if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
+                    self.inputs.get_mut().unwrap().changed(uri);
                     self.clear_program();
                     if sdk_file {
                         self.sdk = Default::default();
@@ -427,11 +444,12 @@ impl Server {
                         || next.project_requires != f.index.project_requires
                         || next.uncertain_requires != f.index.uncertain_requires
                         || next.skipped_by != f.index.skipped_by;
-                    if imports_changed {
+                    let input_changed = self.inputs.get_mut().unwrap().changed(uri);
+                    if imports_changed || input_changed {
                         self.graphs.get_mut().unwrap().clear();
                     }
                     if imports_changed
-                        || self.inputs.get_mut().unwrap().reads(uri)
+                        || input_changed
                         || self.expansions.affects(uri, &f.index)
                         || self.expansions.affects(uri, &next)
                     {
@@ -864,7 +882,7 @@ impl Server {
                 let extra = crate::macros::Live::collect_with(
                     &inputs,
                     target,
-                    self.inputs_for(uri),
+                    None, // Possible imports must not execute generators.
                     |i, _| i >= alternatives.len(),
                 );
                 Box::new(extra)

@@ -515,8 +515,13 @@ fn possible_owners(
     if !matches!(call.kind(), "macro_if" | "macro_unless") {
         return None;
     }
+    // Exploring an unresolved arm cannot initiate reads or generators.
+    let speculative = Context {
+        inputs: None,
+        ..*ctx
+    };
     for choice in [false, true] {
-        let mut eval = super::Eval::new(ctx, doc, call);
+        let mut eval = super::Eval::new(&speculative, doc, call);
         eval.unknown_guard = Some(choice);
         eval.emit(doc, call, super::DEPTH)?;
         let fragment = Index::fragment(parser, eval.output, "")?;

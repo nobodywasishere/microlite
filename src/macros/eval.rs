@@ -388,6 +388,34 @@ impl Eval<'_> {
             }
         }
         let Some(recv) = receiver else {
+            if name == "run" && block.is_none() {
+                let (generator, rest) = args.split_first()?;
+                let argv = rest.iter().map(Value::id).collect::<Option<Vec<_>>>()?;
+                let inputs = self.ctx.inputs?;
+                let uri = inputs.generator(&generator.id()?)?;
+                if inputs.ecr(&uri) {
+                    let [filename, buffer] = argv.as_slice() else {
+                        return None;
+                    };
+                    if self.indexed.is_some() {
+                        // A transformed result needn't embed the template at all.
+                        if node.parent()?.kind() != "macro_expression" {
+                            return None;
+                        }
+                        self.renders.push((self.output.len(), filename.clone()));
+                        return Some(Nil);
+                    }
+                    let Str(text) = inputs.read(self.ctx.uri, "read_file", filename)? else {
+                        return None;
+                    };
+                    return crate::ecr::process_string(&text, filename, buffer).map(Id);
+                }
+                // Speculative template tracing cannot authorize an execution.
+                if self.indexed.is_some() {
+                    return None;
+                }
+                return inputs.run(uri, argv).map(Id);
+            }
             // The snapshot never blocks on host I/O. An unavailable input
             // must leave a guard unknown, including a nilable read.
             if matches!(name, "read_file" | "read_file?" | "file_exists?")

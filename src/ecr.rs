@@ -2,6 +2,50 @@
 //! template's byte offsets so editor positions need no source map.
 use std::ops::Range;
 
+mod process;
+pub(crate) use process::process_string;
+
+struct Tag {
+    open: usize,
+    body: Range<usize>,
+    end: Option<usize>,
+    output: bool,
+    escaped: bool,
+    trim_before: bool,
+    trim_after: bool,
+}
+
+// The editor can still project an incomplete final tag. The generator needs
+// the closing delimiter, including on comments and escaped tags.
+fn tags(text: &str) -> impl Iterator<Item = Tag> + '_ {
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        let open = cursor + text[cursor..].find("<%")?;
+        let tail = &text[open + 2..];
+        let trim_before = tail.starts_with('-');
+        let tail = tail.strip_prefix('-').unwrap_or(tail);
+        let escaped = tail.starts_with('%');
+        let output = tail.starts_with('=');
+        let tail = tail.strip_prefix(['=', '%']).unwrap_or(tail);
+        let start = text.len() - tail.len();
+        let (body, end) = match tail.split_once("%>") {
+            Some((body, _)) => (body, Some(start + body.len() + 2)),
+            None => (tail, None),
+        };
+        cursor = end.unwrap_or(text.len());
+        let trim_after = end.is_some() && body.ends_with('-');
+        Some(Tag {
+            open,
+            body: start..start + body.len() - usize::from(trim_after),
+            end,
+            output,
+            escaped,
+            trim_before: trim_before && !escaped,
+            trim_after: trim_after && !escaped,
+        })
+    })
+}
+
 pub(crate) struct Template {
     code: Box<[Range<usize>]>,
 }
@@ -9,29 +53,14 @@ pub(crate) struct Template {
 impl Template {
     pub fn new(text: &str) -> Self {
         let mut code = Vec::new();
-        let mut cursor = 0;
-        while let Some(open) = text[cursor..].find("<%") {
-            let tail = &text[cursor + open + 2..];
-            let tail = tail.strip_prefix('-').unwrap_or(tail);
-            let escaped = tail.starts_with('%');
+        for tag in tags(text) {
+            let mut span = tag.body;
             // Also tolerate the double-equals output spelling in editor buffers.
-            let tail = tail
-                .strip_prefix("==")
-                .or_else(|| tail.strip_prefix(['=', '%']))
-                .unwrap_or(tail);
-            let start = text.len() - tail.len();
-            let body = match tail.split_once("%>") {
-                Some((body, _)) => {
-                    cursor = start + body.len() + 2;
-                    body.strip_suffix('-').unwrap_or(body)
-                }
-                None => {
-                    cursor = text.len();
-                    tail
-                }
-            };
-            if !escaped && !body.starts_with('#') {
-                code.push(start..start + body.len());
+            if tag.output && text[span.clone()].starts_with('=') {
+                span.start += 1;
+            }
+            if !tag.escaped && !text[span.clone()].starts_with('#') {
+                code.push(span);
             }
         }
         Self {

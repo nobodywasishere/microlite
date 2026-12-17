@@ -32,11 +32,16 @@ pub(crate) struct Host {
 }
 
 impl Site {
+    fn possible_generator(text: &str) -> bool {
+        text.contains("{{") && text.contains("run")
+    }
+
     pub(crate) fn possible_text(text: &str) -> bool {
         text.contains(".ecr\"")
             || text.contains("ECR.")
             || text.contains(".cr\"")
             || text.contains("read_file")
+            || Self::possible_generator(text)
     }
     pub(crate) fn direct(&self, source: &str, path: &str) -> bool {
         self.direct && self.matches(source, path)
@@ -220,19 +225,27 @@ impl<'a> Analysis<'a> {
                 direct,
             });
         }
-        if doc.text.contains("read_file") {
+        if doc.text.contains("read_file") || Site::possible_generator(&doc.text) {
             for (at, _) in doc.text.match_indices("{{") {
                 if let Some(expr) = root.named_descendant_for_byte_range(at, at + 2)
                     && expr.kind() == "macro_expression"
-                    && doc.source(expr).contains("read_file")
                     && !ancestors(expr).any(|n| n.kind() == "macro_def")
                 {
-                    sites.push(Site {
-                        path: String::new(),
-                        from_dir: false,
-                        at,
-                        direct: false,
-                    });
+                    // Only a direct splice can insert the generated code.
+                    // Resolve the generator in the caller's project at query time.
+                    let direct = expr
+                        .named_child(0)
+                        .filter(|n| n.child_by_field_name("receiver").is_none())
+                        .and_then(|n| n.child_by_field_name("method"))
+                        .is_some_and(|m| doc.source(m) == "run");
+                    if direct || doc.source(expr).contains("read_file") {
+                        sites.push(Site {
+                            path: String::new(),
+                            from_dir: false,
+                            at,
+                            direct,
+                        });
+                    }
                 }
             }
         }

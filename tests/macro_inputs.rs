@@ -280,3 +280,205 @@ fn guards_on_real_inputs_do_not_fall_through_on_host_failures() {
     reply(&mut s, &job["ticket"], "file", Some(""));
     assert!(defined(&mut s, 7));
 }
+
+const GENERATOR: &str = "file:///app/lib/tool.cr";
+
+fn generator_fixture() -> Server {
+    let mut s = workspace(
+        "require \"./lib/emit\"\nclass Box\n  emit \"size\"\n  emit \"count\"\nend\nBox.size\nBox.count\nBox.bad",
+    );
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":GENERATOR,"text":"puts ARGV.first"}),
+    );
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":"file:///app/lib/emit.cr","text":r#"macro emit(key)
+  def self.{{run("./tool", key, "a b", :tag, 42, "").chomp}} : Int32; 1; end
+end"#}),
+    );
+    s
+}
+
+#[test]
+fn generator_results_are_exact_per_invocation_and_only_live_tickets_can_change_the_index() {
+    let mut s = generator_fixture();
+    assert!(!defined(&mut s, 5));
+    let jobs = requests(&mut s);
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    for (job, name) in jobs.iter().zip(["size", "count"]) {
+        assert_eq!(job["kind"], "run");
+        assert_eq!(job["uri"], GENERATOR);
+        assert_eq!(job["argv"], json!([name, "a b", "tag", "42", ""]));
+        assert_eq!(job["flags"], json!(["custom"]));
+        assert_eq!(job["rootUri"], "file:///app/");
+    }
+    assert!(!requests(&mut s).iter().any(|j| j["kind"] == "run"));
+    reply(&mut s, &jobs[0]["ticket"], "file", Some("size\r\n"));
+    assert!(defined(&mut s, 5));
+    assert!(!defined(&mut s, 6));
+    reply(&mut s, &jobs[1]["ticket"], "error", Some("bad"));
+    assert!(!defined(&mut s, 7));
+    assert!(requests(&mut s).is_empty());
+    rpc(
+        &mut s,
+        "microlite/invalidateRuns",
+        json!({"rootUri":"file:///unrelated"}),
+    );
+    assert!(defined(&mut s, 5));
+    rpc(
+        &mut s,
+        "microlite/invalidateRuns",
+        json!({"rootUri":"file:///app"}),
+    );
+    assert!(!reply(&mut s, &jobs[0]["ticket"], "file", Some("bad")));
+    assert!(!defined(&mut s, 5));
+    let next = requests(&mut s);
+    assert_eq!(next.len(), 2);
+    assert!(!reply(
+        &mut s,
+        &next[0]["ticket"],
+        "file",
+        Some(&"x".repeat(65537))
+    ));
+    rpc(
+        &mut s,
+        "microlite/selectEntrypoint",
+        json!({"rootUri":"file:///app","name":"b"}),
+    );
+    assert!(!reply(&mut s, &next[1]["ticket"], "file", Some("bad")));
+    assert!(!defined(&mut s, 7));
+    assert!(
+        requests(&mut s)
+            .iter()
+            .all(|j| j["crystalVersion"] == "1.20.0")
+    );
+}
+
+#[test]
+fn run_in_uncalled_macro_expression_is_a_raw_macro_id_and_deduplicated() {
+    let mut s = workspace(
+        r#"require "./lib/emit"
+def never
+  value = emit("key")
+  value
+end
+class Box
+  {{ run("./lib/tool", "key") }}
+end
+Box.size"#,
+    );
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":GENERATOR,"text":"puts 1"}),
+    );
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":"file:///app/lib/emit.cr","text":r#"macro emit(key)
+  {{run("./tool",key).chomp.stringify}}
+end"#}),
+    );
+    query(&mut s, "hover", 3, 3);
+    let jobs = requests(&mut s);
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    reply(
+        &mut s,
+        &jobs[0]["ticket"],
+        "file",
+        Some("def self.size; end\n"),
+    );
+    assert!(defined(&mut s, 8));
+    let hover = query(&mut s, "hover", 3, 3);
+    assert!(hover.to_string().contains("String"), "{hover}");
+    assert!(requests(&mut s).is_empty());
+}
+
+#[test]
+fn generators_are_never_scheduled_for_dirty_or_unknown_source_or_speculative_guards() {
+    let mut s = generator_fixture();
+    open(&mut s, GENERATOR, "unpublished");
+    assert!(!defined(&mut s, 5));
+    assert!(requests(&mut s).is_empty());
+    change(
+        &mut s,
+        MAIN,
+        2,
+        r#"{% if env("X") %}
+  {{run("./lib/tool")}}
+{% end %}
+{{run("./absent")}}
+{{run("../outside")}}
+{{run("./lib/*")}}
+Box.bad"#,
+    );
+    rpc(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":GENERATOR}}),
+    );
+    assert!(!defined(&mut s, 6));
+    assert!(requests(&mut s).is_empty());
+}
+
+#[test]
+fn only_the_resolved_sdk_processor_can_generate_live_ecr_without_the_host() {
+    let mut s = workspace(
+        "class Box\n  {{run(\"ecr/process\", \"view.ecr\", \"io\")}}\nend\nBox.count\nBox.size",
+    );
+    rpc(
+        &mut s,
+        "microlite/stdlib",
+        json!({"uri":"file:///sdk/ecr/process.cr","text":"# sdk","rootUri":"file:///sdk/"}),
+    );
+    let uri = "file:///app/view.ecr";
+    open(&mut s, uri, "<% def self.count; end %>");
+    assert!(defined(&mut s, 3));
+    assert!(!defined(&mut s, 4));
+    change(&mut s, uri, 2, "<% def self.size; end %>");
+    assert!(!defined(&mut s, 3));
+    assert!(defined(&mut s, 4));
+    assert!(requests(&mut s).is_empty());
+    let shadow = "file:///app/lib/ecr/process.cr";
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":shadow,"text":"# local generator"}),
+    );
+    assert!(!defined(&mut s, 4));
+    let jobs = requests(&mut s);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["uri"], shadow);
+}
+
+#[test]
+fn dirty_generator_and_replacement_reject_old_results_even_without_host_events() {
+    let mut s = generator_fixture();
+    assert!(!defined(&mut s, 5));
+    let jobs = requests(&mut s);
+    reply(&mut s, &jobs[0]["ticket"], "file", Some("size"));
+    assert!(defined(&mut s, 5));
+    open(&mut s, GENERATOR, "puts ARGV.first");
+    change(&mut s, GENERATOR, 2, "puts 123");
+    assert!(!defined(&mut s, 5));
+    assert!(!reply(&mut s, &jobs[1]["ticket"], "file", Some("bad")));
+    assert!(requests(&mut s).is_empty());
+    rpc(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":GENERATOR}}),
+    );
+    assert!(!defined(&mut s, 5));
+    let next = requests(&mut s);
+    assert_eq!(next.len(), 2);
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":GENERATOR,"text":"puts :new"}),
+    );
+    assert!(!reply(&mut s, &next[0]["ticket"], "file", Some("bad")));
+    assert!(!defined(&mut s, 7));
+}

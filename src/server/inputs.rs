@@ -47,11 +47,18 @@ struct Watch {
     consumers: HashSet<String>,
 }
 
+struct Invocation {
+    root: String,
+    ticket: u64,
+    output: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     next: u64,
     requests: Vec<Value>,
     watches: HashMap<String, Watch>,
+    runs: HashMap<(String, Vec<String>), Invocation>,
     // Edits to an indexed file can change its raw contents without changing
     // its declarations. In that case the declaration cache must also expire.
     indexed: HashSet<String>,
@@ -78,11 +85,30 @@ impl Cache {
         }
     }
 
-    pub(super) fn reads(&self, uri: &str) -> bool {
+    pub(super) fn changed(&mut self, uri: &str) -> bool {
+        let before = self.runs.len();
+        self.runs.retain(|(path, _), _| path != uri);
+        if before != self.runs.len() {
+            self.requests
+                .retain(|r| r["kind"] != "run" || r["uri"] != uri);
+            return true;
+        }
         self.indexed.contains(uri) || self.watches.contains_key(uri)
     }
 
+    // Only one entrypoint is active per workspace. A switch retires
+    // every invocation and any in-flight requests for the old target.
+    pub(super) fn invalidate_runs(&mut self, root: Option<&str>) -> bool {
+        let before = self.runs.len();
+        self.runs
+            .retain(|_, run| root.is_some_and(|r| run.root != r));
+        self.requests
+            .retain(|r| r["kind"] != "run" || root.is_some_and(|uri| r["rootUri"] != uri));
+        self.runs.len() != before
+    }
+
     pub(super) fn reset(&mut self, root: Option<&str>) {
+        self.invalidate_runs(root);
         self.indexed
             .retain(|uri| root.is_some_and(|r| !uri.starts_with(r)));
         self.watches.retain(|uri, w| {
@@ -145,6 +171,17 @@ impl Server {
     pub(super) fn macro_input(&mut self, params: &Value) -> Option<Value> {
         let ticket = params["ticket"].as_u64()?;
         let cache = self.inputs.get_mut().unwrap();
+        if let Some(run) = cache.runs.values_mut().find(|run| run.ticket == ticket) {
+            let output = params["text"]
+                .as_str()
+                .filter(|s| params["state"] == "file" && s.len() <= crate::macros::MAX_SOURCE);
+            if output == run.output.as_deref() {
+                return Some(Value::Bool(false));
+            }
+            run.output = output.map(str::to_owned);
+            self.clear_program();
+            return Some(Value::Bool(true));
+        }
         let used: usize = cache.watches.values().map(|w| w.state.bytes()).sum();
         let Some(watch) = cache.watches.values_mut().find(|w| w.ticket == ticket) else {
             return Some(Value::Bool(false));
@@ -178,6 +215,72 @@ impl Server {
 impl<'a> Inputs<'a> {
     pub(crate) fn at(self, origin: &'a str) -> Self {
         Self { origin, ..self }
+    }
+
+    pub(crate) fn generator(self, path: &str) -> Option<String> {
+        if path.is_empty() || path.len() > 4096 || path.contains(['\0', '*']) {
+            return None;
+        }
+        if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
+            let relative = requires::project_path(&self.project.root, path)?;
+            let origin = &self.project.root;
+            return self
+                .server
+                .project_imports(origin, &format!("./{relative}"), Some(self.project))
+                .into_iter()
+                .next();
+        }
+        let mut files = self
+            .server
+            .project_imports(self.origin, path, Some(self.project));
+        (files.len() == 1).then(|| files.remove(0))
+    }
+
+    pub(crate) fn ecr(self, uri: &str) -> bool {
+        self.server
+            .stdlib_root
+            .as_deref()
+            .is_some_and(|sdk| uri.strip_prefix(sdk) == Some("ecr/process.cr"))
+    }
+
+    pub(crate) fn run(self, uri: String, argv: Vec<String>) -> Option<String> {
+        let root = &self.project.root;
+        if Project::find(&self.server.projects, &uri)?.root != *root
+            || !self.server.sources.contains_key(&uri)
+            || self
+                .server
+                .open
+                .get(&uri)
+                .is_some_and(|f| !self.server.matches_disk(&uri, &f.doc))
+            || argv.len() > 128
+            || argv.iter().any(|s| s.contains('\0'))
+            || argv.iter().map(String::len).sum::<usize>() > crate::macros::MAX_SOURCE
+        {
+            return None;
+        }
+        let mut cache = self.server.inputs.lock().unwrap();
+        let key = (uri, argv);
+        if let Some(run) = cache.runs.get(&key) {
+            return run.output.clone();
+        }
+        if cache.runs.len() < 128 {
+            let target = &self.project.program().target;
+            cache.next += 1;
+            let ticket = cache.next;
+            cache.requests.push(
+                json!({"kind":"run","rootUri":root,"uri":key.0,"ticket":ticket,"argv":key.1,
+                "flags":target.flags,"crystalVersion":target.crystal_version}),
+            );
+            cache.runs.insert(
+                key,
+                Invocation {
+                    root: root.clone(),
+                    ticket,
+                    output: None,
+                },
+            );
+        }
+        None
     }
 
     pub(crate) fn read(self, caller: &str, name: &str, path: &str) -> Option<MacroValue> {

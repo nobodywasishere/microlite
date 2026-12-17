@@ -1216,3 +1216,143 @@ end"#;
     );
     assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
 }
+
+fn ecr_processor(s: &mut Server) {
+    s.request(json!({"method":"microlite/stdlib","params":{
+        "rootUri":"file:///sdk","uri":"file:///sdk/ecr/process.cr",
+        "text":"require \"ecr/processor\"\nputs ECR.process_file(ARGV[0], ARGV[1])"
+    }}));
+}
+
+#[test]
+fn inline_sdk_processor_keeps_caller_scope_across_unsaved_and_incomplete_template_edits() {
+    let mut s = project();
+    let host = r#"def show(user : User)
+  {{ run("ecr/process", "views/./show.ecr", "sink") }}
+end"#;
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
+    ecr_processor(&mut s);
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5),
+        json!([{"uri":HOST,"range":range(0,9,13)}])
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : User"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    change(&mut s, VIEW, 2, "\n👋<%= user.");
+    let labels = |s: &mut Server| {
+        at(s, VIEW, "completion", 1, 11)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(labels(&mut s).contains(&json!("name")));
+    open(&mut s, HOST, "crystal", &host.replace("User", "Guest"));
+    assert!(labels(&mut s).contains(&json!("title")));
+    assert!(!labels(&mut s).contains(&json!("name")));
+    change(&mut s, HOST, 2, &host.replace("show.ecr", "other.ecr"));
+    assert_eq!(at(&mut s, VIEW, "definition", 1, 7), json!([]));
+}
+
+#[test]
+fn wrapper_sdk_processor_preserves_local_bindings_and_computes_the_exact_template_path() {
+    let mut s = project();
+    ecr_processor(&mut s);
+    let host = r##"macro card(which)
+  user = Guest.new
+  {{ run("ecr/process", "views/#{which.id}.ecr", "io") }}
+end
+def show(parent : User)
+  card(:show)
+end"##;
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= user.title %>\n<%= parent.name %>");
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5),
+        json!([{"uri":HOST,"range":range(1,2,6)}])
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : Guest"
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 1, 5),
+        json!([{"uri":HOST,"range":range(4,9,15)}])
+    );
+    let other = "file:///app/unrelated/views/show.ecr";
+    open(&mut s, other, "ecr", "<%= user.title %>");
+    assert_eq!(at(&mut s, other, "definition", 0, 5), json!([]));
+    disk(&mut s, HOST, &host.replace("card(:show)", "card(:index)"));
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
+}
+
+#[test]
+fn transformed_and_shadowed_generators_do_not_grant_access_to_the_caller() {
+    let mut s = project();
+    ecr_processor(&mut s);
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    let host = r#"def show(user : User)
+  {{ run("ecr/process", "views/show.ecr", "io") }}
+end"#;
+    for source in [
+        host.replace(") }}", ").stringify }}"),
+        host.replace("ecr/process", "./ecr/process"),
+        host.replace(", \"io\"", ""),
+        host.replace("views/show.ecr", "../views/show.ecr"),
+    ] {
+        disk(&mut s, HOST, &source);
+        assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]), "{source}");
+    }
+    disk(&mut s, HOST, host);
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5)[0]["uri"], HOST);
+    let shadow = "file:///app/lib/ecr/process.cr";
+    disk(&mut s, shadow, "puts ARGV[0]");
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
+    let requests = s
+        .request(json!({"id":1,"method":"microlite/macroRequests","params":{}}))
+        .unwrap();
+    assert_eq!(requests["result"], json!([]));
+    s.request(json!({"method":"microlite/file","params":{"uri":shadow,"text":null}}));
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 5)[0]["uri"], HOST);
+}
+
+#[test]
+fn delayed_processor_splices_capture_block_locals_and_ignore_non_insertions() {
+    let mut s = project();
+    ecr_processor(&mut s);
+    let host = r#"macro paint(path)
+  String.build do |io|
+    \{{ run("ecr/process", {{path}}, "io") }}
+  end
+end
+def page(rows : Rows)
+  rows.each do |user|
+    paint("views/show.ecr")
+  end
+end
+class Rows
+  def each(& : User ->); end
+end"#;
+    disk(&mut s, HOST, host);
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 5),
+        json!([{"uri":HOST,"range":range(6,16,20)}])
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+    for body in [
+        r#"{{ run("ecr/process", path, "io").stringify }}"#,
+        r#"{% ignored = run("ecr/process", path, "io") %}nil"#,
+        r#"{% if false %}{{ run("ecr/process", path, "io") }}{% end %}"#,
+    ] {
+        let source = host.replace(r#"\{{ run("ecr/process", {{path}}, "io") }}"#, body);
+        disk(&mut s, HOST, &source);
+        assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]), "{body}");
+    }
+}

@@ -84,10 +84,9 @@ impl<'a> Query<'a> {
             .flat_map(|(_, index)| &index.declarations)
             .filter_map(|d| {
                 let body = d.macro_scope.as_ref()?.template.as_deref()?;
-                names
-                    .iter()
-                    .any(|name| body.contains(name.as_ref()))
-                    .then_some(d.name.as_str())
+                (Site::possible_generator(body)
+                    || names.iter().any(|name| body.contains(name.as_ref())))
+                .then_some(d.name.as_str())
             })
             .collect();
         Self {
@@ -123,11 +122,14 @@ impl<'a> Query<'a> {
     }
 
     fn candidate(&self, source: &str, site: &Site) -> bool {
+        if site.path.is_empty() {
+            return site.direct || !self.outputs.is_empty();
+        }
         self.priority(source, site).is_some()
-            || self.outputs.iter().any(|name| {
-                site.path.is_empty()
-                    || site.matches(source, &percent_decode_str(name).decode_utf8_lossy())
-            })
+            || self
+                .outputs
+                .iter()
+                .any(|name| site.matches(source, &percent_decode_str(name).decode_utf8_lossy()))
     }
 
     fn wrapper_sites(&self, doc: &Document, sites: &mut Vec<Site>) {
@@ -260,15 +262,26 @@ impl<'a> Query<'a> {
             }) else {
                 continue;
             };
-            let reads: Vec<_> = trace
-                .reads
-                .iter()
-                .filter(|(_, path)| {
-                    self.indexed(path)
-                        .is_some_and(|key| self.outputs.contains(key.as_str()))
-                })
-                .collect();
-            if reads.is_empty()
+            // A prebuilt splice can transform several templates. An SDK
+            // generator identifies the exact template even mid-edit.
+            let mut insertions = Vec::new();
+            for (at, path) in &trace.reads {
+                if self
+                    .indexed(path)
+                    .is_some_and(|key| self.outputs.contains(key.as_str()))
+                {
+                    insertions.push((*at, true));
+                }
+            }
+            for (at, path) in &trace.renders {
+                if self
+                    .indexed(path)
+                    .is_some_and(|key| percent_decode_str(&key).decode_utf8_lossy() == self.path)
+                {
+                    insertions.push((*at, false));
+                }
+            }
+            if insertions.is_empty()
                 && !Site::possible_text(&trace.source)
                 && !self
                     .wrappers
@@ -291,17 +304,17 @@ impl<'a> Query<'a> {
                 fallback: d.selection,
                 literals: &trace.literals,
             });
-            for (at, _) in reads {
+            for (at, partial) in insertions {
                 let Some(marker) = fragment
                     .tree
                     .root_node()
-                    .named_descendant_for_byte_range(*at, *at + 3)
+                    .named_descendant_for_byte_range(at, at + 3)
                     .filter(|node| node.kind() == "nil")
                 else {
                     continue;
                 };
                 let mut host = generated.capture(&self.callers, marker, false, mapped.as_ref());
-                host.partial = true;
+                host.partial |= partial;
                 self.found.push(((true, 0), host));
             }
             let mut nested = Analysis::render_sites(&fragment);

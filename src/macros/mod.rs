@@ -110,6 +110,7 @@ pub(crate) fn expand(
 pub(crate) struct TemplateTrace {
     pub source: String,
     pub reads: Vec<(usize, String)>,
+    pub renders: Vec<(usize, String)>,
     pub literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
 }
 
@@ -136,6 +137,7 @@ pub(crate) fn trace_template(
     Some(TemplateTrace {
         source: eval.output,
         reads: eval.reads,
+        renders: eval.renders,
         literals: eval.literals,
     })
 }
@@ -229,6 +231,7 @@ struct Eval<'a> {
     splices: Splices,
     indexed: Option<&'a dyn Fn(&str) -> bool>,
     reads: Vec<(usize, String)>,
+    renders: Vec<(usize, String)>,
     literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
     steps: usize,
     remaining: usize,
@@ -248,6 +251,7 @@ impl<'a> Eval<'a> {
             splices: Splices::default(),
             indexed: None,
             reads: Vec::new(),
+            renders: Vec::new(),
             literals: Vec::new(),
             steps: 8192,
             remaining: 2 * 1024 * 1024,

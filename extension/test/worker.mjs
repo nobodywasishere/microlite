@@ -292,3 +292,44 @@ end`;
   notify("microlite/file", { uri: generated, text: null });
   assert.deepEqual(await query("textDocument/definition", at(8)), []);
 });
+
+test("run results update the WASM index and expire across saves", async t => {
+  const {query, notify} = await workspace(t);
+  const uri = "file:///workspace/main.cr";
+  const tool = "file:///workspace/gen.cr";
+  const target = line => query("textDocument/definition", {textDocument: {uri}, position: {line, character: 6}});
+  notify("microlite/file", {uri: tool, text: "puts ARGV.first"});
+  notify("textDocument/didOpen", {textDocument: {uri, version: 1,
+    text: 'class Box\n  {{ run("./gen", "a b", "") }}\nend\nBox.count\nBox.size'}});
+  assert.deepEqual(await target(3), []);
+  const [job] = await query("microlite/macroRequests", {});
+  assert.deepEqual(job.argv, ["a b", ""]);
+  assert.equal(job.uri, tool);
+  notify("microlite/macroInput", {ticket: job.ticket, state: "file", text: "def self.count; 42; end\n"});
+  assert.equal((await target(3))[0].uri, uri);
+  assert.deepEqual(await query("microlite/macroRequests", {}), []);
+  notify("microlite/invalidateRuns", {rootUri: "file:///workspace"});
+  notify("microlite/macroInput", {ticket: job.ticket, state: "file", text: "def self.count; 42; end\n"});
+  assert.deepEqual(await target(3), []);
+  const [retry] = await query("microlite/macroRequests", {});
+  assert.notEqual(retry.ticket, job.ticket);
+  notify("microlite/macroInput", {ticket: retry.ticket, state: "file", text: "def self.size; 42; end\n"});
+  assert.equal((await target(4))[0].uri, uri);
+  assert.deepEqual(await target(3), []);
+});
+
+test("the WASM worker expands SDK ECR from live buffers without launching a generator", async t => {
+  const {query, notify} = await workspace(t);
+  const uri = "file:///workspace/main.cr", view = "file:///workspace/view.ecr";
+  const target = line => query("textDocument/definition", {textDocument: {uri}, position: {line, character: 6}});
+  notify("microlite/stdlib", {rootUri: "file:///sdk", uri: "file:///sdk/ecr/process.cr", text: "# SDK"});
+  notify("textDocument/didOpen", {textDocument: {uri, version: 1,
+    text: 'class Box\n  {{ run("ecr/process", "view.ecr", "io") }}\nend\nBox.count\nBox.size'}});
+  notify("textDocument/didOpen", {textDocument: {uri: view, version: 1, text: "<% def self.count; end %>"}});
+  assert.equal((await target(3))[0].uri, uri);
+  notify("textDocument/didChange", {textDocument: {uri: view, version: 2},
+    contentChanges: [{text: "<% def self.size; end %>"}]});
+  assert.deepEqual(await target(3), []);
+  assert.equal((await target(4))[0].uri, uri);
+  assert.deepEqual(await query("microlite/macroRequests", {}), []);
+});
