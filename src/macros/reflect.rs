@@ -226,6 +226,24 @@ impl Context<'_> {
         })
     }
 
+    // For an unqualified constant, Crystal searches included modules and
+    // superclasses before the enclosing namespace. Resolve the hierarchy
+    // edges themselves with lexical lookup to avoid recursive searches.
+    fn lookup_member(&self, mut scope: &str, path: &str) -> Option<String> {
+        if !path.contains("::") {
+            while !scope.is_empty() {
+                for ancestor in self.hierarchy(scope)? {
+                    let member = qualify(base(&ancestor), path);
+                    if self.definitions(base(&member)).next().is_some() {
+                        return Some(member);
+                    }
+                }
+                scope = scope.rsplit_once("::").map_or("", |p| p.0);
+            }
+        }
+        self.lookup(scope, path)
+    }
+
     pub(super) fn resolve(&self, path: &str) -> Option<Value> {
         self.resolve_with(path, false, |_, d| literal(d.value.as_deref()?))
     }
@@ -247,7 +265,7 @@ impl Context<'_> {
         for ty in types {
             // Only a missing source path is nil for resolve?. An unresolved
             // target of an existing alias makes the whole result unknown.
-            let Some(member) = self.lookup(self.owner, ty) else {
+            let Some(member) = self.lookup_member(self.owner, ty) else {
                 return optional.then_some(Value::Nil);
             };
             pending.push((member, 0));
@@ -274,7 +292,7 @@ impl Context<'_> {
                         if pending.len() == MAX_ITEMS {
                             return None;
                         }
-                        pending.push((self.lookup(&d.owner, arm)?, depth + 1));
+                        pending.push((self.lookup_member(&d.owner, arm)?, depth + 1));
                     }
                     continue;
                 }
@@ -993,6 +1011,35 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn included_and_inherited_constants_precede_enclosing_namespaces() {
+        let idx = index(
+            r#"
+NAMES = 1
+module App
+  NAMES = 2
+  module Fields
+    private NAMES = %w[title text]
+  end
+  class Parent
+    include Fields
+    COUNT = 3
+  end
+  class Child < Parent
+  end
+end
+"#,
+        );
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        assert_eq!(
+            ctx.resolve("NAMES"),
+            literal("%w[title text]")
+        );
+        assert_eq!(ctx.resolve("COUNT"), Some(Int(3)));
+        assert_eq!(ctx.resolve("::NAMES"), Some(Int(1)));
     }
 
     #[test]
