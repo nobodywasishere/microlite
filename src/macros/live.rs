@@ -514,12 +514,31 @@ pub(crate) struct Live {
     indexes: BTreeMap<String, Index>,
     incomplete: bool,
     open_owners: HashSet<String>,
+    source_gaps: HashMap<String, HashSet<String>>,
     reflections: Vec<(HashSet<String>, Site)>,
 }
 
 impl Live {
     pub(crate) fn complete_for(&self, owner: &str) -> bool {
-        !self.incomplete && effects::complete(&self.open_owners, owner)
+        !self.incomplete
+            && effects::complete(&self.open_owners, owner)
+            && self
+                .source_gaps
+                .values()
+                .all(|gaps| effects::complete(gaps, owner))
+    }
+
+    // An incomplete call isn't expanded. Track its diagnostic effects by
+    // source so repairing one file cannot close an owner opened elsewhere.
+    fn update_gaps(&mut self, uri: &str, index: &Index) {
+        if index.incomplete_sites.is_empty() {
+            self.source_gaps.remove(uri);
+        } else {
+            self.source_gaps.insert(
+                uri.to_owned(),
+                index.incomplete_sites.iter().cloned().collect(),
+            );
+        }
     }
 
     // Source positions may move without changing what a macro observes.
@@ -546,6 +565,9 @@ impl Live {
                 .get_mut(uri)
                 .is_none_or(|overlay| overlay.refresh_source(next, &anchors).is_some())
             {
+                if old.incomplete_sites != next.incomplete_sites {
+                    self.update_gaps(uri, next);
+                }
                 return None;
             }
             // Rebasing may have consumed part of the overlay.
@@ -589,6 +611,9 @@ impl Live {
             paths: files.iter().map(|f| f.0.to_owned()).collect(),
             ..Self::default()
         };
+        for &i in &order {
+            live.update_gaps(files[i].0, files[i].1);
+        }
         let mut macros = Macros::default();
         let mut hooks = Macros::default();
         let owners = &mut live.owners;
@@ -605,8 +630,6 @@ impl Live {
         for &i in order.iter().rev() {
             sources.push((i, std::mem::take(&mut added[i])));
             let index = files[i].1;
-            live.open_owners
-                .extend(index.incomplete_sites.iter().cloned());
             for site in index.sites.iter().rev().filter(|s| s.finished()) {
                 finished.push(Work::source(i, site));
             }
@@ -1159,6 +1182,31 @@ end"#;
             assert!(live.refresh("source", &next, &Index::collect(&doc)));
             assert!(!live.refresh("source", &old, &index(&editing.replace("mine", "other"))));
         }
+    }
+
+    #[test]
+    fn incomplete_runtime_calls_refresh_coverage_without_replaying_macros() {
+        let before = index("App::Command.run\n");
+        let after = index("App::Command.\n");
+        let mut live = Live::collect(&[("a", &before), ("b", &before)], &DEFAULT_TARGET);
+        assert!(live.complete_for("Other"));
+        for file in ["a", "b"] {
+            assert!(live.refresh(file, &before, &after));
+            assert!(!live.complete_for("Other"));
+        }
+        assert!(live.refresh("a", &after, &before));
+        assert!(!live.complete_for("Other"));
+        assert!(live.refresh("b", &after, &before));
+        assert!(live.complete_for("Other"));
+    }
+
+    #[test]
+    fn losing_an_active_macro_still_invalidates_expansion() {
+        let before = index("macro emit(x)\n  def generated; end\nend\nemit(App.run)\n");
+        let after = index("macro emit(x)\n  def generated; end\nend\nemit(App.)\n");
+        let mut live = collect(&before);
+        assert!(live.get("source").is_some());
+        assert!(!live.refresh("source", &before, &after));
     }
 
     #[test]

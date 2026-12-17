@@ -143,8 +143,7 @@ impl Index {
     }
 
     pub(crate) fn same_macro_declarations(&self, next: &Self) -> bool {
-        self.incomplete_sites == next.incomplete_sites
-            && self.declarations.len() == next.declarations.len()
+        self.declarations.len() == next.declarations.len()
             && self
                 .declarations
                 .iter()
