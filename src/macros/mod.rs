@@ -36,40 +36,55 @@ pub(crate) fn version(raw: &str) -> Option<semver::Version> {
         .then_some(version)
 }
 
-// Require resolution happens before we have a declaration graph. Only allow
-// a literal version comparison here, with no dependency on any project code.
-pub(crate) fn version_guard(
+// Resolve a target guard before the project graph exists. Avoid drawing
+// conclusions about user declarations from the deliberately empty index.
+pub(crate) fn target_guard(
     target: &crate::project::Target,
     doc: &Document,
     node: Node,
 ) -> Option<bool> {
-    let call = node.child_by_field_name("receiver")?;
-    if call.kind() != "call"
-        || call.child_by_field_name("receiver").is_some()
-        || doc.source(call.child_by_field_name("method")?) != "compare_versions"
-        || !matches!(
-            doc.source(node.child_by_field_name("method")?),
-            "<" | ">" | "==" | "!=" | "<=" | ">="
-        )
-        || node
-            .child_by_field_name("arguments")?
-            .named_child(0)?
-            .kind()
-            != "integer"
-        || node.byte_range().len() > MAX_SOURCE
-    {
-        return None;
-    }
-    let args = call.child_by_field_name("arguments")?;
-    if !args
-        .named_children(&mut args.walk())
-        .all(|a| match a.kind() {
-            "constant" => matches!(doc.source(a), "::Crystal::VERSION" | "Crystal::VERSION"),
-            "string" => !doc.source(a).contains("#{"),
-            _ => false,
-        })
-    {
-        return None;
+    let mut pending = vec![node];
+    while let Some(n) = pending.pop() {
+        match n.kind() {
+            "constant" => {
+                let path = doc.source(n).trim_start_matches("::");
+                if path != "Crystal" && !crate::project::compiler::predefined(path) {
+                    return None;
+                }
+                continue;
+            }
+            "instance_var" | "assign" | "op_assign" => return None,
+            "expressions" if n.named_child_count() != 1 => return None,
+            "call" => {
+                let name = doc.source(n.child_by_field_name("method")?);
+                if n.child_by_field_name("receiver").is_none()
+                    && !matches!(name, "flag?" | "host_flag?" | "compare_versions")
+                {
+                    return None;
+                }
+                if matches!(name, "has_constant?" | "constant") {
+                    let arg = n.child_by_field_name("arguments")?.named_child(0)?;
+                    if !crate::project::compiler::CONSTANTS
+                        .contains(&Value::syntax(doc, arg)?.id()?.as_str())
+                    {
+                        return None;
+                    }
+                }
+                if matches!(
+                    name,
+                    "constants"
+                        | "has_method?"
+                        | "methods"
+                        | "all_methods"
+                        | "resolve?"
+                        | "resolve"
+                ) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        pending.extend(n.named_children(&mut n.walk()));
     }
     let ctx = Context {
         inputs: None,
@@ -80,10 +95,7 @@ pub(crate) fn version_guard(
         target,
         before: 0,
     };
-    match Eval::new(&ctx, doc, node).eval(doc, node, DEPTH)? {
-        Value::Bool(b) => Some(b),
-        _ => None,
-    }
+    Some(Eval::new(&ctx, doc, node).eval(doc, node, DEPTH)?.truthy())
 }
 
 // Byte offsets in the emitted source. A literal local in the macro may

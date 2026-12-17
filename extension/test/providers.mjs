@@ -923,7 +923,8 @@ test("a slow scan pauses between batches and does not invalidate interactive que
 
 test("only .microlite.json in each workspace root supplies entrypoint and build flags", async t => {
   const otherRoot = "memfs://editor/alternate";
-  const config = { entrypoints: [{ path: "boot/custom.cr", flags: ["editor"] }] };
+  const compilerConstants = { LLVM_VERSION: "18.1.8", BUILD_COMMIT: null };
+  const config = { entrypoints: [{ path: "boot/custom.cr", flags: ["editor"], compilerConstants }] };
   const files = new Map([
     [workspaceUri + "/.microlite.json", JSON.stringify({ ...config, ignored: true })],
     [workspaceUri + "/microlite.json", '{"entrypoints":[{"path":"wrong.cr"}]}'],
@@ -937,7 +938,7 @@ test("only .microlite.json in each workspace root supplies entrypoint and build 
   });
   assert.deepEqual(host.sent[0].params.workspaceFolders, [
     { name: "files0", uri: workspaceUri, microlite: {
-      entrypoints: [{ name: "boot/custom.cr", path: "boot/custom.cr", flags: ["editor"] }],
+      entrypoints: [{ name: "boot/custom.cr", path: "boot/custom.cr", flags: ["editor"], compilerConstants }],
       activeEntrypoint: "boot/custom.cr"
     } },
     { name: "files1", uri: otherRoot, microlite: {
@@ -1494,6 +1495,8 @@ test("invalid configuration disables discovery and builds and reports the offend
       .map(path => [JSON.stringify({ entrypoints: [{ path }] }), /path/]),
     ...["", "  ", 9, null].map(name => [JSON.stringify({ entrypoints: [{ name, path: "app.cr" }] }), /name/]),
     ...["flag", [1], [""], [" "], null].map(flags => [JSON.stringify({ entrypoints: [{ path: "a.cr", flags }] }), /flags/]),
+    ...[null, [], {VERSION: "1.2.3"}, {LLVM_VERSION: 16}, {PATH: null}, {HOST_TRIPLE: "invalid"}]
+      .map(compilerConstants => [JSON.stringify({ entrypoints: [{ path: "a.cr", compilerConstants }] }), /compilerConstants/]),
     ...["1.2", "1.2.03", "v1.2.3", "1.2.3 ", "1.2.3-01", "1.2.3+build.", "1.2.3-a_b", "2147483648.0.0", null]
       .map(crystalVersion => [JSON.stringify({ entrypoints: [{ path: "a.cr", crystalVersion }] }), /crystalVersion/])
   ];

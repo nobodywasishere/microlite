@@ -466,7 +466,9 @@ impl Eval<'_> {
                 return self.ctx.inputs?.read(self.ctx.uri, name, &path.id()?);
             }
             return match (name, args.as_slice()) {
-                ("flag?", [Str(key) | Symbol(key)]) => self.ctx.target.flag(key).map(Bool),
+                ("flag?" | "host_flag?", [key]) => {
+                    self.ctx.target.flag_value(&key.id()?, name == "host_flag?")
+                }
                 ("compare_versions", [Str(first), Str(second)]) => Some(Int(
                     super::version(first)?.cmp_precedence(&super::version(second)?) as i64,
                 )),

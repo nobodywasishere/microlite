@@ -6,6 +6,7 @@ use crate::{
     analysis::unions,
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
+    project::compiler::CONSTANTS,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -223,7 +224,7 @@ impl Context<'_> {
 
     fn lookup(&self, scope: &str, path: &str) -> Option<String> {
         Self::lookup_with(scope, path, |name| {
-            name == "Crystal::VERSION" || self.definitions(name).next().is_some()
+            self.target.predefined(name) || self.definitions(name).next().is_some()
         })
     }
 
@@ -235,7 +236,9 @@ impl Context<'_> {
             while !scope.is_empty() {
                 for ancestor in self.hierarchy(scope)? {
                     let member = qualify(base(&ancestor), path);
-                    if self.definitions(base(&member)).next().is_some() {
+                    if self.target.predefined(&member)
+                        || self.definitions(base(&member)).next().is_some()
+                    {
                         return Some(member);
                     }
                 }
@@ -297,9 +300,10 @@ impl Context<'_> {
                     }
                     continue;
                 }
-            } else if member == "Crystal::VERSION" {
+            } else if self.target.predefined(&member) {
                 return (pending.is_empty() && names.is_empty())
-                    .then(|| Value::Str(self.target.version().into()));
+                    .then(|| self.target.compiler_constant(&member))
+                    .flatten();
             }
             names.push(member);
             if pending.is_empty() {
@@ -498,8 +502,13 @@ impl Context<'_> {
         let mut seen = BTreeSet::new();
         let mut out = vec![];
         if owner == "Crystal" {
-            seen.insert("VERSION".to_string());
-            out.push(Value::Id("VERSION".into()));
+            for &name in CONSTANTS {
+                if !self.target.predefined(&format!("Crystal::{name}")) {
+                    continue;
+                }
+                seen.insert(name.to_owned());
+                out.push(Value::Id(name.into()));
+            }
         }
         for (_, uri, index) in self.files_for(owner) {
             for d in &index.declarations {
@@ -599,7 +608,7 @@ impl Context<'_> {
             ("constants", []) => return self.constants(path),
             ("has_constant?" | "constant", [key_arg]) => {
                 let full = qualify(path, key(key_arg)?);
-                let exists = full == "Crystal::VERSION"
+                let exists = self.target.predefined(&full)
                     || self.definitions(&full).next().is_some()
                     || builtin(&full).is_some();
                 if name == "has_constant?" {

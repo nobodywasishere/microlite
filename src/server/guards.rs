@@ -26,8 +26,7 @@ impl View {
 
 impl Target {
     pub(crate) fn has_guards(doc: &Document) -> bool {
-        doc.text.contains("{%")
-            && (doc.text.contains("compare_versions") || doc.text.contains("flag?("))
+        doc.text.contains("{%") && (doc.text.contains("if") || doc.text.contains("unless"))
     }
 
     pub(crate) fn view(&self, doc: &Document) -> Option<View> {

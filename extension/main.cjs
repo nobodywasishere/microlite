@@ -32,7 +32,7 @@ function settingsForProject(config) {
   }
   const names = new Set();
   settings.entrypoints = config.entrypoints.map((item, i) => {
-    const { path, name = path, flags, crystalVersion } = item || {};
+    const { path, name = path, flags, crystalVersion, compilerConstants } = item || {};
     const label = "entrypoints[" + i + "]";
     if (!nonempty(path) || /^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes("..")) {
       throw new Error(label + ".path must be a relative file path inside the workspace.");
@@ -47,6 +47,16 @@ function settingsForProject(config) {
     if (crystalVersion !== undefined) {
       if (!validVersion(crystalVersion)) throw new Error(label + ".crystalVersion must be a semantic version such as 1.16.0.");
       entry.crystalVersion = crystalVersion;
+    }
+    if (compilerConstants !== undefined) {
+      const keys = /^(BUILD_COMMIT|BUILD_DATE|CACHE_DIR|DEFAULT_PATH|DESCRIPTION|PATH|LIBRARY_PATH|LIBRARY_RPATH|LLVM_VERSION|HOST_TRIPLE|TARGET_TRIPLE)$/;
+      if (!compilerConstants || typeof compilerConstants !== "object" || Array.isArray(compilerConstants)
+          || Object.entries(compilerConstants).some(([k, v]) => !keys.test(k) ||
+            !(typeof v === "string" || k === "BUILD_COMMIT" && v === null) ||
+            k.endsWith("_TRIPLE") && v.split("-").filter(Boolean).length < 3)) {
+        throw new Error(label + ".compilerConstants must map compiler metadata names to strings.");
+      }
+      entry.compilerConstants = compilerConstants;
     }
     return entry;
   });

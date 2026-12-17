@@ -51,6 +51,9 @@ fn configured_flags_match_literal_names_and_assignments_with_optional_negation()
     for (condition, flags, expected) in [
         ("if flag?(:feature)", &["feature=1"][..], "on.cr"),
         ("if flag?(:feature)", &["feature_set=1"], "off.cr"),
+        ("if flag?(:feature) == true", &["feature"], "on.cr"),
+        ("if flag?(:feature) == true", &["feature=1"], "off.cr"),
+        ("if flag?(:feature) == \"1\"", &["feature=1"], "on.cr"),
         ("if flag?(\"feature\")", &["feature"], "on.cr"),
         ("if flag?(\"my-feature\")", &["my-feature=yes"], "on.cr"),
         ("if !flag?(:feature)", &["feature"], "off.cr"),
@@ -91,7 +94,6 @@ fn dynamic_conditions_and_executable_arms_remain_opaque() {
         "if flag?(:feature) && flag?(name)",
         "if flag?(:missing) || flag?(\"#{name}\")",
         "if (flag?(:feature); flag?(:other))",
-        "if flag?(:feature) == true",
         "if config.flag?(:feature)",
         "if flag?(:feature, :other)",
         "if flag?(:feature) &&",
@@ -298,6 +300,7 @@ fn skip_file_keeps_inactive_providers_and_their_imports_out_of_dispatch() {
         ("# {% skip_file %}", false),
         ("{% skip_file unless dynamic? %}", false),
         ("{% skip_file %}", true),
+        ("{% skip_file if compare_versions(Lib::VERSION, \"1.0.0\") > 0 %}\n{% skip_file if Crystal::EventLoop.has_constant?(:Custom) %}\n{% if flag?(:docs) %}require \"./hidden\"{% else %}{% skip_file %}{% end %}", true),
         ("class Earlier; end\n{% skip_file %}", false),
     ]
     .iter()

@@ -1,3 +1,4 @@
+pub(crate) mod compiler;
 use crate::{document::Document, index::Index};
 use serde_json::Value;
 use tree_sitter::Node;
@@ -31,6 +32,9 @@ pub(crate) struct Target {
     pub flags: Vec<String>,
     pub crystal_version: Option<Box<str>>,
     pub libc_target: Option<String>,
+    pub(super) triple: Option<String>,
+    pub(super) host: Option<String>,
+    pub(super) metadata: std::collections::BTreeMap<String, Option<String>>,
     pub(super) arch: Option<&'static str>,
     pub(super) os: Option<&'static str>,
     pub(super) abi: Option<&'static str>,
@@ -39,6 +43,9 @@ pub(crate) struct Target {
 pub(crate) static DEFAULT_TARGET: Target = Target {
     flags: Vec::new(),
     libc_target: None,
+    triple: None,
+    host: None,
+    metadata: std::collections::BTreeMap::new(),
     arch: None,
     os: None,
     abi: None,
@@ -57,29 +64,9 @@ impl Target {
         self.crystal_version.as_deref().unwrap_or("1.22.3")
     }
 
-    // Unknown platform facts (e.g. a browser without a target) must not
-    // silently select the opposite branch of a guard.
-    pub(crate) fn flag(&self, key: &str) -> Option<bool> {
-        if self.flags.iter().any(|f| f.split('=').next() == Some(key)) {
-            return Some(true);
-        }
-        Some(match key {
-            "aarch64" | "arm" | "i386" | "x86_64" | "wasm32" | "avr" => self.arch? == key,
-            "bits64" => matches!(self.arch?, "x86_64" | "aarch64"),
-            "bits32" => matches!(self.arch?, "arm" | "i386" | "wasm32"),
-            "bits16" => self.arch? == "avr",
-            "wasm" => self.arch? == "wasm32",
-            "unix" => self.os? != "windows",
-            "win32" => self.os? == "windows",
-            "apple" => self.os? == "darwin",
-            "bsd" => matches!(self.os?, "freebsd" | "openbsd" | "netbsd" | "dragonfly"),
-            "linux" => matches!(self.os?, "linux" | "android"),
-            "darwin" | "windows" | "android" | "solaris" | "freebsd" | "openbsd" | "netbsd"
-            | "dragonfly" | "wasi" => self.os? == key,
-            "armhf" => self.abi? == "gnueabihf",
-            "gnu" | "musl" | "msvc" | "wasip1" | "wasip2" => self.abi? == key,
-            _ => false,
-        })
+    #[cfg(test)]
+    fn flag(&self, key: &str) -> Option<bool> {
+        self.flag_value(key, false).map(|v| v.truthy())
     }
 }
 
@@ -131,7 +118,7 @@ impl Program {
             id,
             name: Some(name.into()),
             entries: vec![format!("./{path}")],
-            target: Target::detect(params, flags, crystal_version),
+            target: Target::configured(params, flags, crystal_version, entry)?,
         })
     }
 }
@@ -267,31 +254,44 @@ impl Target {
     // Preserve earlier declarations and files with undecidable guards.
     fn skips_file(&self, doc: &Document) -> Option<bool> {
         let root = doc.tree.root_node();
-        let mut node = root
-            .named_children(&mut root.walk())
-            .find(|n| !n.is_extra())?;
-        if let Some(body) = self.selected_arm(doc, node) {
-            let body = body?;
-            node = body
-                .named_children(&mut body.walk())
-                .find(|n| !doc.source(*n).trim().is_empty())?;
-        }
-        if node.kind() != "macro_statement" || node.has_error() {
-            return None;
-        }
-        let expr = node.named_child(0)?.named_child(0)?;
-        match expr.kind() {
-            "identifier" => Some(doc.source(expr) == "skip_file"),
-            "modifier_if" | "modifier_unless"
-                if doc.source(expr.child_by_field_name("then")?) == "skip_file" =>
-            {
-                Some(
-                    self.condition(doc, expr.child_by_field_name("cond")?, 32)?
-                        == (expr.kind() == "modifier_if"),
-                )
+        let mut pending = root.named_children(&mut root.walk()).collect::<Vec<_>>();
+        pending.reverse();
+        while let Some(node) = pending.pop() {
+            if node.is_extra() || doc.source(node).trim().is_empty() {
+                continue;
             }
-            _ => None,
+            if node.has_error() {
+                return None;
+            }
+            if matches!(node.kind(), "macro_if" | "macro_unless") {
+                if let Some(body) = self.selected_arm(doc, node)? {
+                    let mut parts = body.named_children(&mut body.walk()).collect::<Vec<_>>();
+                    parts.reverse();
+                    pending.extend(parts);
+                }
+                continue;
+            }
+            if node.kind() != "macro_statement" {
+                return None;
+            }
+            let expr = node.named_child(0)?.named_child(0)?;
+            match expr.kind() {
+                "identifier" if doc.source(expr) == "skip_file" => return Some(true),
+                "modifier_if" | "modifier_unless"
+                    if doc.source(expr.child_by_field_name("then")?) == "skip_file" =>
+                {
+                    // Even an unknown earlier skip cannot defeat a subsequent
+                    // unconditional skip. Neither directive emits source.
+                    if self.condition(doc, expr.child_by_field_name("cond")?, 32)
+                        == Some(expr.kind() == "modifier_if")
+                    {
+                        return Some(true);
+                    }
+                }
+                _ => return None,
+            }
         }
+        Some(false)
     }
 
     // Only revisit files with unresolved imports guarded by file access.
@@ -461,39 +461,12 @@ impl Target {
         let depth = depth.checked_sub(1)?;
         let child = |i| self.condition(doc, node.named_child(i)?, depth);
         match (node.kind(), node.named_child_count()) {
-            ("call", _) => self
-                .flag_guard(doc.source(node))
-                .or_else(|| crate::macros::version_guard(self, doc, node)),
             ("expressions", 1) => child(0),
             ("not", 2) => Some(!child(1)?),
             ("and", 3) => Some(child(0)? && child(2)?),
             ("or", 3) => Some(child(0)? || child(2)?),
-            _ => None,
+            _ => crate::macros::target_guard(self, doc, node),
         }
-    }
-
-    fn flag_guard(&self, call: &str) -> Option<bool> {
-        let arg = call.strip_prefix("flag?(")?.strip_suffix(')')?.trim();
-        let flag = if let Some(symbol) = arg.strip_prefix(':') {
-            if !symbol
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                return None;
-            }
-            symbol
-        } else {
-            let text = arg.strip_prefix('"')?.strip_suffix('"')?;
-            if text.contains(['"', '\\']) || text.contains("#{") {
-                return None;
-            }
-            text
-        };
-        if flag.is_empty() {
-            return None;
-        }
-        // Crystal treats a configured name=value flag as truthy for flag?(:name).
-        self.flag(flag)
     }
 }
 
@@ -559,15 +532,20 @@ fn literal_imports(body: &str, paths: &mut Vec<String>) -> Option<()> {
 impl Target {
     // The same platform drives guard evaluation and CrystalPath's lib_c
     // directory. Never mistake the WASM engine's own target for the user's.
-    pub(crate) fn detect(
-        params: &Value,
-        flags: Vec<String>,
-        crystal_version: Option<Box<str>>,
-    ) -> Self {
+    fn platform(params: &Value, flags: &[String], triple: Option<&str>) -> Self {
         let choices = |key: &str, default: &'static str| {
-            flags
-                .iter()
-                .map(String::as_str)
+            triple
+                .into_iter()
+                .flat_map(|s| s.split('-'))
+                .map(|s| match s {
+                    s if s.starts_with("macos") || s.starts_with("darwin") => "darwin",
+                    s if s.starts_with("freebsd") => "freebsd",
+                    s if s.starts_with("openbsd") => "openbsd",
+                    s if s.starts_with("netbsd") => "netbsd",
+                    "linux" if triple.is_some_and(|t| t.contains("-android")) => "android",
+                    _ => s,
+                })
+                .chain(flags.iter().map(String::as_str))
                 .chain(params["microliteHost"][key].as_str())
                 .chain((!cfg!(target_arch = "wasm32")).then_some(default))
         };
@@ -598,7 +576,12 @@ impl Target {
                 })
             }),
         };
-        let has = |key| flags.iter().any(|f| f == key);
+        let has = |key| {
+            triple.map_or_else(
+                || flags.iter().any(|f| f == key),
+                |s| s.split('-').any(|f| f == key),
+            )
+        };
         let abi = os.map(|os| match os {
             "linux" if arch == Some("arm") => "gnueabihf",
             "linux" if has("musl") || (cfg!(target_env = "musl") && !has("gnu")) => "musl",
@@ -619,14 +602,17 @@ impl Target {
                 .map(|(arch, abi)| format!("{arch}-linux-{abi}")),
             _ => arch.zip(os).map(|(arch, os)| format!("{arch}-{os}")),
         };
-        Target {
-            flags,
-            crystal_version,
+        let mut target = Target {
             libc_target,
             os,
             arch,
             abi,
-        }
+            ..Default::default()
+        };
+        target.triple = triple
+            .map(str::to_owned)
+            .or_else(|| target.default_triple());
+        target
     }
 }
 
