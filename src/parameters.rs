@@ -707,7 +707,7 @@ impl<'a> Call<'a> {
         let types = self.evidence(analysis, depth, api.is_some());
         let row: Vec<_> = types
             .iter()
-            .map(|ty| ty.as_deref().filter(|t| !t.contains(['?', '|'])))
+            .map(|ty| ty.as_deref().filter(|t| unions::members(t).len() == 1))
             .collect();
         row.iter().all(Option::is_none) || self.rank(analysis, &row, d, &map, api) > 0
     }

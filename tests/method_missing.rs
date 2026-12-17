@@ -313,3 +313,18 @@ end"#;
         json!([])
     );
 }
+
+#[test]
+fn unions_inside_a_generic_argument_do_not_hide_incompatible_overloads() {
+    let lib = r#"class Proxy
+  def real(value : Int32) : String; ""; end
+  macro method_missing(call)
+    false
+  end
+end
+def names : Array(String?); end
+def items : Array(String | Bool); end"#;
+    assert_type(lib, "Proxy.new.real(1)", "String");
+    assert_type(lib, "Proxy.new.real(names)", "Bool");
+    assert_type(lib, "Proxy.new.real(items)", "Bool");
+}
