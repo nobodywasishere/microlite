@@ -1,5 +1,5 @@
 use super::{
-    Receiver,
+    Limits, Receiver,
     parse::{Kind, List, Syntax},
     unions::{self, UNKNOWN},
 };
@@ -89,7 +89,7 @@ impl Receiver {
             }
         }
         let name = traced_type!(format!("{{{}}}", result.join(", ")));
-        (name.len() <= 4096).then(|| paths.instance(&name))
+        Limits::fits_type(&name).then(|| paths.instance(&name))
     }
 
     pub fn refines(&self, other: &Self) -> bool {

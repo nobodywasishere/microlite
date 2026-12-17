@@ -20,6 +20,8 @@ mod arena;
 mod reference;
 pub use reference::TypeRef;
 pub mod generics;
+pub mod limits;
+pub use limits::Limits;
 pub mod numbers;
 pub mod parse;
 mod paths;
@@ -66,7 +68,12 @@ pub fn collection_literal<'a>(
     expr: Node<'a>,
     mut infer: impl FnMut(Node<'a>) -> Option<Receiver>,
 ) -> Option<String> {
-    if !(1..=32).contains(&expr.named_child_count()) {
+    let count = expr.named_child_count();
+    if count == 0 {
+        return None;
+    }
+    if count > Limits::LITERAL_ITEMS {
+        Limits::hit("LITERAL_ITEMS");
         return None;
     }
     if expr.kind() == "range" {

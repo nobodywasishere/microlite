@@ -1,7 +1,7 @@
 //! Dispatch on union arms in source order. Unions nested in generic
 //! arguments and tuple slots belong to those slots.
 use super::{
-    Interner, Receiver, TypeRef,
+    Interner, Limits, Receiver, TypeRef,
     parse::{self, Kind, List, Syntax},
 };
 
@@ -102,7 +102,7 @@ impl<T: AsRef<str>> Arms<T> {
     }
 
     fn add(&mut self, ty: &str, discard_nil: bool, keep: impl Fn(&str) -> T) -> Option<()> {
-        if ty.len() > 4096 {
+        if !Limits::fits_type(ty) {
             return None;
         }
         for member in members(ty) {
@@ -114,7 +114,8 @@ impl<T: AsRef<str>> Arms<T> {
                 _ => {
                     if let Err(pos) = self.types.binary_search_by(|arm| arm.as_ref().cmp(member)) {
                         self.types.insert(pos, keep(member));
-                        if self.types.len() > 64 {
+                        if self.types.len() > Limits::UNION_ARMS {
+                            Limits::hit("UNION_ARMS");
                             return None;
                         }
                     }
@@ -141,7 +142,7 @@ impl<T: AsRef<str>> Arms<T> {
             names.push(UNKNOWN);
         }
         let name = names.join(" | ");
-        (name.len() <= 4096).then_some(traced_type!(name))
+        Limits::fits_type(&name).then_some(traced_type!(name))
     }
 }
 
@@ -307,12 +308,12 @@ impl Receiver {
 // Format only at the editor boundary. Keep full union members for lookup,
 // overload ranking, narrowing and rename safety.
 pub fn compact(name: String) -> String {
-    fn render(ty: &Syntax<'_>, depth: u8) -> Option<String> {
+    fn render(ty: &Syntax<'_>, depth: usize) -> Option<String> {
         let text = ty.text();
         if !text.contains('_') || !text.contains('|') {
             return Some(text.to_owned());
         }
-        let depth = depth.checked_sub(1)?;
+        let depth = Limits::descend(depth, "COMPACT_DEPTH")?;
         let child = |t: &Syntax<'_>| render(t, depth);
         let slots = |list: &List<'_>| {
             Some(
@@ -371,9 +372,11 @@ pub fn compact(name: String) -> String {
         })
     }
     if name.contains('_') && name.contains('|') {
-        Syntax::parse(&name)
-            .and_then(|ty| render(&ty, 32))
-            .unwrap_or(name)
+        Limits::rendering(|| {
+            Syntax::parse(&name)
+                .and_then(|ty| render(&ty, Limits::COMPACT_DEPTH))
+                .unwrap_or(name)
+        })
     } else {
         name
     }

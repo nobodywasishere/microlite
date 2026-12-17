@@ -1,9 +1,8 @@
 //! Borrowed Crystal type syntax. Keep spelling and order until lowering.
 //! In particular, whether T denotes a parameter depends on the enclosing
 //! declaration, and Union(*T) cannot be flattened before substitution.
+use super::Limits;
 use std::fmt::{self, Display, Formatter};
-
-pub(super) const MAX_NESTING: usize = 128;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Syntax<'a> {
@@ -205,7 +204,7 @@ impl<'a> List<'a> {
     }
 
     pub fn parse_items(text: &'a str) -> Option<Self> {
-        Self::parse(text, MAX_NESTING)
+        Self::parse(text, Limits::TYPE_PARSE_DEPTH)
     }
 
     fn parse(text: &'a str, depth: usize) -> Option<Self> {
@@ -267,11 +266,11 @@ impl<'a> Syntax<'a> {
 
     pub fn parse(text: &'a str) -> Option<Self> {
         // Bound malformed editor input before constructing a recursive tree.
-        Self::parse_at(text, MAX_NESTING, false)
+        Self::parse_at(text, Limits::TYPE_PARSE_DEPTH, false)
     }
 
     fn parse_at(raw: &'a str, depth: usize, field: bool) -> Option<Self> {
-        let next = depth.checked_sub(1)?;
+        let next = Limits::descend(depth, "TYPE_PARSE_DEPTH")?;
         let text = raw.trim();
         if text.is_empty() {
             return None;

@@ -1,7 +1,8 @@
 //! Structural types owned by one server. Syntax retains source spelling.
 //! TyIds are meaningful only in the arena that created them.
 use super::{
-    parse::{Kind, List, MAX_NESTING, Syntax},
+    Limits,
+    parse::{Kind, List, Syntax},
     paths::{Interner, PathId},
 };
 
@@ -82,7 +83,7 @@ impl Interner {
         syntax: &Syntax<'_>,
         binder: &dyn Fn(&str) -> Option<u32>,
     ) -> Option<TyId> {
-        self.lower_at(syntax, binder, MAX_NESTING)
+        self.lower_at(syntax, binder, Limits::TYPE_LOWER_DEPTH)
     }
 
     fn lower_at(
@@ -92,7 +93,7 @@ impl Interner {
         depth: usize,
     ) -> Option<TyId> {
         use Kind::*;
-        let depth = depth.checked_sub(1)?;
+        let depth = Limits::descend(depth, "TYPE_LOWER_DEPTH")?;
         let child = |s: &Syntax<'_>| self.lower_at(s, binder, depth);
         let children = |xs: &[Syntax<'_>]| xs.iter().map(child).collect::<Option<Box<[_]>>>();
         let args = |xs: &Option<List<'_>>| children(xs.as_ref().map_or(&[], |x| &x.items));
@@ -189,12 +190,12 @@ impl Interner {
     }
 
     pub(crate) fn display(&self, id: TyId, compact: bool) -> Option<String> {
-        self.render(id, compact, MAX_NESTING)
+        Limits::rendering(|| self.render(id, compact, Limits::TYPE_RENDER_DEPTH))
     }
 
     fn render(&self, id: TyId, compact: bool, depth: usize) -> Option<String> {
         use Ty::*;
-        let depth = depth.checked_sub(1)?;
+        let depth = Limits::descend(depth, "TYPE_RENDER_DEPTH")?;
         let path = |id| self.try_resolve(id);
         let child = |id| self.render(id, compact, depth);
         let list = |ids: &[TyId]| {
