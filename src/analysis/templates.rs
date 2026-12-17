@@ -214,7 +214,13 @@ impl<'a> Analysis<'a> {
         sites
     }
 
-    fn capture(&self, call: Node<'a>, instance: bool, origin: Option<&trace::Origin>) -> Host {
+    fn capture(
+        &self,
+        callers: &yields::Callers,
+        call: Node<'a>,
+        instance: bool,
+        origin: Option<&trace::Origin>,
+    ) -> Host {
         let mut owner = self.implicit(call);
         let mut locals = BTreeMap::new();
         if instance {
@@ -275,7 +281,7 @@ impl<'a> Analysis<'a> {
             yielded: if instance {
                 Default::default()
             } else {
-                self.layout_yield(call)
+                self.layout_yield(callers, call)
             },
             partial,
         }

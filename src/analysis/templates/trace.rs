@@ -31,6 +31,7 @@ impl Origin<'_> {
 
 struct Query<'a> {
     server: &'a Server,
+    callers: super::yields::Callers<'a>,
     path: &'a str,
     root: &'a str,
     outputs: BTreeSet<&'a str>,
@@ -67,7 +68,7 @@ impl<'a> Query<'a> {
         uri: &str,
         path: &'a str,
         root: &'a str,
-        files: &[(&str, &'a crate::index::Index)],
+        files: &'a crate::server::Scope<'a>,
     ) -> Self {
         let mut outputs = BTreeSet::new();
         let mut parents = vec![];
@@ -115,6 +116,7 @@ impl<'a> Query<'a> {
             .collect();
         Self {
             wrappers,
+            callers: super::yields::Callers::new(server, files),
             server,
             path,
             root,
@@ -239,8 +241,10 @@ impl<'a> Query<'a> {
                     && site.path.ends_with(".ecr");
                 if builtin || fallback {
                     if let Some(priority) = self.priority(caller.uri, site) {
-                        self.found
-                            .push((priority, caller.capture(call, name == "def_to_s", origin)));
+                        self.found.push((
+                            priority,
+                            caller.capture(&self.callers, call, name == "def_to_s", origin),
+                        ));
                     }
                     continue;
                 }
@@ -301,7 +305,9 @@ impl<'a> Query<'a> {
             let mut generated =
                 Analysis::new(caller.uri, &fragment, caller.files.clone(), caller.target);
             generated.names.program = caller.names.program;
-            generated.hosts.push(caller.capture(call, false, origin));
+            generated
+                .hosts
+                .push(caller.capture(&self.callers, call, false, origin));
             let mapped = location.map(|(uri, d)| Origin {
                 uri,
                 source: d.range,
@@ -317,7 +323,7 @@ impl<'a> Query<'a> {
                 else {
                     continue;
                 };
-                let mut host = generated.capture(marker, false, mapped.as_ref());
+                let mut host = generated.capture(&self.callers, marker, false, mapped.as_ref());
                 host.partial = true;
                 self.found.push(((true, 0), host));
             }

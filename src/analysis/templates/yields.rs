@@ -1,19 +1,83 @@
 //! A layout's yield belongs to the enclosing Crystal method. Keep only the
 //! block's result and origin. Its private bindings stay in the calling file.
-use super::{Analysis, Node, Receiver, Span, ancestors};
+use super::{Analysis, Node, Receiver, Server, Span, ancestors};
 use crate::analysis::{blocks, hint_params, unions};
 use crate::parameters::Call;
 use serde_json::{Value, json};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeSet, HashSet},
+};
 
 #[derive(Clone, Default)]
 pub(crate) struct Yield {
     ty: Option<Receiver>,
-    uri: String,
-    blocks: Vec<Span>,
+    blocks: Vec<(String, Span)>,
+}
+
+// Resolve membership once per template query, and only if it has a layout.
+// The spelling index covers closed files. Dirty buffers replace their disk
+// versions, including those that just added a first call.
+pub(super) struct Callers<'a> {
+    server: &'a Server,
+    files: &'a crate::server::Scope<'a>,
+    members: OnceCell<HashSet<&'a str>>,
+}
+
+impl<'a> Callers<'a> {
+    pub fn new(server: &'a Server, files: &'a crate::server::Scope<'a>) -> Self {
+        Self {
+            server,
+            files,
+            members: OnceCell::new(),
+        }
+    }
+
+    fn visit(
+        &self,
+        layout: &Analysis,
+        name: &str,
+        mut inspect: impl FnMut(&Analysis) -> Option<()>,
+    ) -> Option<()> {
+        inspect(layout)?;
+        let members = self
+            .members
+            .get_or_init(|| self.files.iter().map(|f| f.0).collect());
+        let open = &self.server.open;
+        let disk = self
+            .server
+            .spellings
+            .files(name)?
+            .filter(|uri| !open.contains_key(*uri));
+        let dirty = open
+            .iter()
+            .filter(|(_, f)| f.doc.text.contains(name))
+            .map(|(uri, _)| uri.as_str());
+        let candidates: BTreeSet<_> = disk
+            .chain(dirty)
+            .filter(|&uri| {
+                uri != layout.uri && members.contains(uri) && !self.server.is_template(uri)
+            })
+            .take(65)
+            .collect();
+        if candidates.len() > 64 {
+            return None;
+        }
+        for uri in candidates {
+            let mut complete = None;
+            self.server.with_caller(uri, layout.target, |doc| {
+                let mut caller = Analysis::new(uri, doc, layout.files.clone(), layout.target);
+                caller.names.program = layout.names.program;
+                complete = inspect(&caller);
+            });
+            complete?;
+        }
+        Some(())
+    }
 }
 
 impl<'a> Analysis<'a> {
-    pub(super) fn layout_yield(&self, call: Node<'a>) -> Yield {
+    pub(super) fn layout_yield(&self, callers: &Callers, call: Node<'a>) -> Yield {
         let Some(method) = ancestors(call).find(|n| n.kind() == "method_def") else {
             return match self.hosts.as_slice() {
                 [outer] => outer.yielded.clone(),
@@ -34,40 +98,45 @@ impl<'a> Analysis<'a> {
         let Some(id) = method.child_by_field_name("name") else {
             return result;
         };
-        let calls = self.hint_calls.get_or_init(|| hint_params::calls(self.doc));
-        let Some(calls) = calls
-            .get(self.doc.source(id))
-            .filter(|sites| sites.len() <= 64)
-        else {
-            return result;
-        };
-
-        // Compare the resolved declaration, not the spelling or lexical owner.
-        // A subclass can inherit the layout or supply an override of its own.
+        let name = self.doc.source(id);
         let selection = self.doc.span(id);
         let mut values = unions::Results::default();
-        for &site in calls {
-            let Some(call) = Call::from_expr(self.doc, site) else {
-                continue;
-            };
-            let Some(block) = call.block.filter(|n| n.kind() == "block") else {
-                continue;
-            };
-            let targets = self.resolved_targets(call.method, call.method.start_byte(), false);
-            let [(uri, d)] = targets.as_slice() else {
-                continue;
-            };
-            if *uri != self.uri || d.selection != selection || !call.viable(self, d, 0) {
-                continue;
+        let mut remaining = 64usize;
+        let complete = callers.visit(self, name, |caller| {
+            let calls = caller
+                .hint_calls
+                .get_or_init(|| hint_params::calls(caller.doc));
+            for &site in calls.get(name).into_iter().flatten() {
+                let Some(call) = Call::from_expr(caller.doc, site) else {
+                    continue;
+                };
+                let Some(block) = call.block.filter(|n| n.kind() == "block") else {
+                    continue;
+                };
+                remaining = remaining.checked_sub(1)?;
+                // A subclass can inherit the layout or override it. Compare
+                // the exact declaration after overload selection in the caller.
+                let targets = caller.resolved_targets(call.method, call.method.start_byte(), false);
+                let [(uri, d)] = targets.as_slice() else {
+                    continue;
+                };
+                if *uri != self.uri || d.selection != selection || !call.viable(caller, d, 0) {
+                    continue;
+                }
+                result
+                    .blocks
+                    .push((caller.uri.to_owned(), caller.doc.span(block)));
+                if result.ty.is_none() {
+                    values.add_type(caller.layout_block_result(block))?;
+                }
             }
-            result.blocks.push(self.doc.span(block));
-            if result.ty.is_none() && values.add_type(self.layout_block_result(block)).is_none() {
-                return Yield::default();
-            }
-        }
-        if !result.blocks.is_empty() {
-            result.uri = self.uri.to_owned();
-            result.ty = result.ty.or_else(|| values.finish());
+            Some(())
+        });
+        if complete.is_none() {
+            // A partial search cannot establish all possible blocks.
+            result.blocks.clear();
+        } else if result.ty.is_none() {
+            result.ty = values.finish();
         }
         result
     }
@@ -135,8 +204,8 @@ impl<'a> Analysis<'a> {
         let mut targets = vec![];
         if template_yield(node) {
             for host in &self.hosts {
-                for block in &host.yielded.blocks {
-                    targets.push(json!({"uri": host.yielded.uri, "range": block.json()}));
+                for (uri, block) in &host.yielded.blocks {
+                    targets.push(json!({"uri": uri, "range": block.json()}));
                 }
             }
         }
