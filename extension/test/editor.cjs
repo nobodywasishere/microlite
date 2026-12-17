@@ -12,7 +12,7 @@ exports.run = async function () {
   const template = await vscode.workspace.openTextDocument(view);
   assert.equal(template.languageId, "html.ecr");
   await vscode.window.showTextDocument(template, { preview: false });
-  const extension = vscode.extensions.getExtension("nobodywasishere.microlite");
+  const extension = vscode.extensions.getExtension("net-eowyn.microlite");
   for (let i = 0; i < 100 && !extension.isActive; i++) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }

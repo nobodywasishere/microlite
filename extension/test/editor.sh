@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
 mkdir -p "$dir/sample/.vscode"
-printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.microlite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
+printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"net-eowyn.microlite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
 printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 printf '\n' >"$dir/sample/format.cr"
 # Exercise the bundled fallback by default or verify automatic discovery.
