@@ -14,8 +14,8 @@ pub(crate) use record::record_name;
 pub mod returns;
 #[cfg(feature = "trace-types")]
 mod trace;
-use crate::document::{Document, Span};
-use crate::types::{Interner, PathId, unions::UNKNOWN};
+use crate::document::{Document, Span, documentation};
+use crate::types::{Interner, PathId, numbers::integer_type, unions::UNKNOWN};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -287,30 +287,6 @@ pub fn declared_type<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     Some(traced_type!(&doc.text[first.start_byte()..end.end_byte()]))
 }
 
-// A comment on the first member can sit outside its body node. Read the
-// adjacent source lines so the same rule works for first and later members.
-pub(crate) fn documentation(doc: &Document, mut node: Node) -> Option<String> {
-    while let Some(annotation) = node.prev_named_sibling().filter(|n| {
-        n.kind() == "annotation" && n.end_position().row + 1 >= node.start_position().row
-    }) {
-        node = annotation;
-    }
-    let (before, prefix) = doc.text[..node.start_byte()].rsplit_once('\n')?;
-    if !prefix.trim().is_empty() {
-        return None;
-    }
-    let mut comments = Vec::new();
-    for line in before.split('\n').rev() {
-        let Some(content) = line.trim().strip_prefix('#') else {
-            break;
-        };
-        comments.push(content.strip_prefix(' ').unwrap_or(content));
-    }
-    comments.reverse();
-    let text = comments.join("\n");
-    (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
-}
-
 fn mixins(paths: &Interner, doc: &Document, body: Node, kind: &str) -> Vec<PathId> {
     body.named_children(&mut body.walk())
         .filter(|n| n.kind() == kind)
@@ -372,78 +348,6 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
         });
     }
     result
-}
-
-// Inference and diagnostics must agree on signed minima and the unsigned
-// fallback for positive literals larger than Int64::MAX.
-pub(crate) fn integer_type(source: &str) -> Result<&'static str, &'static str> {
-    let (literal, suffix) = source.split_at(source.find(['i', 'u']).unwrap_or(source.len()));
-    let result = checked_integer(literal, suffix);
-    #[cfg(feature = "trace-types")]
-    let result = result.map(crate::type_trace::record);
-    result
-}
-
-// Calls can narrow a literal to a smaller integer, but only if it fits.
-// Use the parser's radix and signed-minimum rules for the destination.
-pub(crate) fn integer_out_of_range(source: &str, expected: &str) -> bool {
-    let suffix = if let Some(bits) = expected.strip_prefix("UInt") {
-        format!("u{bits}")
-    } else if let Some(bits) = expected.strip_prefix("Int") {
-        format!("i{bits}")
-    } else {
-        return false;
-    };
-    let literal = source.split(['i', 'u']).next().unwrap();
-    checked_integer(literal, &suffix).is_err()
-}
-
-fn checked_integer(literal: &str, suffix: &str) -> Result<&'static str, &'static str> {
-    let negative = literal.starts_with('-');
-    let digits = literal.trim_start_matches(['+', '-']);
-    let (digits, radix) = match digits.get(..2) {
-        Some("0x") => (&digits[2..], 16),
-        Some("0o") => (&digits[2..], 8),
-        Some("0b") => (&digits[2..], 2),
-        _ => (digits, 10),
-    };
-    let cleaned;
-    let digits = if digits.contains('_') {
-        cleaned = digits.replace('_', "");
-        &cleaned
-    } else {
-        digits
-    };
-    let n = u128::from_str_radix(digits, radix).map_err(|e| match e.kind() {
-        std::num::IntErrorKind::PosOverflow => "Integer literal exceeds UInt128",
-        _ => "Expected digits in the integer literal",
-    })?;
-    let sign = u128::from(negative);
-    let (ty, max) = match suffix {
-        "" if n <= i32::MAX as u128 + sign => return Ok("Int32"),
-        "" if n <= i64::MAX as u128 + sign => return Ok("Int64"),
-        "" if negative => return Err("Integer literal is below Int64::MIN. Use the i128 suffix"),
-        "" if n > u64::MAX as u128 => {
-            return Err("Integer literal exceeds UInt64. Use the u128 suffix");
-        }
-        "" => return Ok("UInt64"),
-        "i8" => ("Int8", i8::MAX as u128 + sign),
-        "i16" => ("Int16", i16::MAX as u128 + sign),
-        "i32" => ("Int32", i32::MAX as u128 + sign),
-        "i64" => ("Int64", i64::MAX as u128 + sign),
-        "i128" => ("Int128", i128::MAX as u128 + sign),
-        _ if negative => return Err("An unsigned integer literal cannot be negative"),
-        "u8" => ("UInt8", u8::MAX as u128),
-        "u16" => ("UInt16", u16::MAX as u128),
-        "u32" => ("UInt32", u32::MAX as u128),
-        "u64" => ("UInt64", u64::MAX as u128),
-        "u128" => ("UInt128", u128::MAX),
-        _ => return Err("Invalid integer suffix"),
-    };
-    if n > max {
-        return Err("Integer literal is out of range for its suffix");
-    }
-    Ok(ty)
 }
 
 pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {

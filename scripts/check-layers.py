@@ -13,6 +13,7 @@ import re
 # Keep legacy module names here until they move to their target component.
 LAYERS = [
     {"syntax": "document parser", "types": "type_trace", "target": ""},
+    {"macro_values": ""},
     {"index": "requires"},
     {"macros": ""},
     {"world": "project occurrences"},

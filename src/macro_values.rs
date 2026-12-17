@@ -1,22 +1,26 @@
 //! Values in Crystal macros are syntax nodes. A StringLiteral, a SymbolLiteral
 //! and a MacroId can have identical text and still interpolate differently.
 use crate::document::Document;
-pub(super) use crate::index::sites::position;
+pub(crate) use crate::document::crystal_position as position;
 use Value::*;
 use regex::{Captures, Regex, RegexBuilder};
 use tree_sitter::Node;
 
-use super::{DEPTH as MAX_DEPTH, WORK_BYTES as MAX_BYTES};
+// Limit work caused by expansion (including intermediates), independent of
+// the number of source declarations, elements, or files in the program.
+// A suspended/failed invocation never contributes a prefix of its output.
+pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Capture {
     comment: String,
-    pub(super) start: (usize, usize),
-    pub(super) end: (usize, usize),
+    pub(crate) start: (usize, usize),
+    pub(crate) end: (usize, usize),
 }
 
 impl Capture {
-    pub(super) fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.comment
     }
     fn len(&self) -> usize {
@@ -24,7 +28,7 @@ impl Capture {
     }
 }
 
-pub(super) fn observes_location(text: &str) -> bool {
+pub(crate) fn observes_location(text: &str) -> bool {
     text.contains("line_number") || text.contains("column_number") || text.contains("filename")
 }
 
@@ -132,7 +136,7 @@ impl Value {
 
     // Both quoted arguments and evaluated macro literals share the same
     // container syntax. Only their elements are evaluated differently.
-    pub(super) fn literal<'a>(
+    pub(crate) fn literal<'a>(
         doc: &Document,
         node: Node<'a>,
         mut read: impl FnMut(Node<'a>) -> Option<Self>,
@@ -220,7 +224,7 @@ impl Value {
         }
     }
 
-    pub(super) fn argument(
+    pub(crate) fn argument(
         doc: &Document,
         node: Node,
         origin: Option<(usize, usize)>,
@@ -230,7 +234,7 @@ impl Value {
             .parent()
             .filter(|n| n.kind() == "named_expr")
             .unwrap_or(node);
-        let comment = crate::index::documentation(doc, arg);
+        let comment = crate::document::documentation(doc, arg);
         if comment.is_none() && (origin.is_none() || node.kind() == "symbol") {
             return Some(value);
         }
@@ -251,7 +255,7 @@ impl Value {
         ))
     }
 
-    pub(super) fn without_doc(self) -> Self {
+    pub(crate) fn without_doc(self) -> Self {
         match self {
             Documented(value, _) => *value,
             _ => self,
@@ -295,7 +299,7 @@ impl Value {
 
     // The intermediate parents in compiler/crystal/macros/types.cr.
     // The compiler accepts a leading :: but no nested namespaces.
-    pub(super) fn is_a(&self, ty: &str) -> bool {
+    pub(crate) fn is_a(&self, ty: &str) -> bool {
         let ty = ty.strip_prefix("::").unwrap_or(ty);
         let actual = self.class_name();
         ty == actual
@@ -321,7 +325,7 @@ impl Value {
             }
     }
 
-    pub(super) fn id(&self) -> Option<String> {
+    pub(crate) fn id(&self) -> Option<String> {
         match self {
             Documented(value, _) => value.id(),
             Str(s) | Id(s) | Symbol(s) => Some(s.clone()),
@@ -532,7 +536,7 @@ impl Value {
 
     // Count storage as well as emitted bytes. Lists of empty strings, nested
     // collections and opaque reflection handles can grow without emitting text.
-    pub(super) fn charge(&self, remaining: &mut usize, depth: usize) -> Option<()> {
+    pub(crate) fn charge(&self, remaining: &mut usize, depth: usize) -> Option<()> {
         if depth == 0 {
             return None;
         }
@@ -616,7 +620,7 @@ fn integer(s: &str) -> Option<i64> {
     s.parse().ok()
 }
 
-pub(super) fn escape(s: &str) -> Option<char> {
+pub(crate) fn escape(s: &str) -> Option<char> {
     Some(match s.strip_prefix('\\')? {
         "n" => '\n',
         "t" => '\t',
@@ -910,7 +914,7 @@ fn gsub(
     Some(Str(out))
 }
 
-pub(super) fn gsub_block(
+pub(crate) fn gsub_block(
     receiver: &Value,
     pattern: &Value,
     mut block: impl FnMut(Vec<Value>) -> Option<Value>,
@@ -1270,7 +1274,7 @@ impl Value {
     }
 }
 
-pub(super) fn sort_by_key<T>(rows: &mut [(Value, T)]) -> Option<()> {
+pub(crate) fn sort_by_key<T>(rows: &mut [(Value, T)]) -> Option<()> {
     if rows.iter().all(|(v, _)| matches!(v, Int(_))) {
         rows.sort_by_key(|(v, _)| if let Int(n) = v { *n } else { 0 });
     } else if rows.iter().all(|(v, _)| matches!(v, Str(_) | Id(_))) {
@@ -1398,31 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn macro_ids_match_anchored_patterns_inside_the_interpreter() {
-        let ctx = crate::macros::Context {
-            inputs: None,
-            owners: None,
-            files: &[],
-            owner: "Example",
-            target: &crate::target::DEFAULT_TARGET,
-            uri: "main.cr",
-            before: 0,
-        };
-        for (id, expected) in [
-            ("rule_4", "true"),
-            ("_first", "true"),
-            ("2bad", "false"),
-            ("name?", "false"),
-            ("Rule", "false"),
-        ] {
-            let code = r#"{{ "NAME".id =~ /\A[a-z_][a-z0-9_]*\z/ }}"#.replace("NAME", id);
-            let doc = Document::new(&mut crate::parser(), code, 0);
-            let node = doc.tree.root_node().named_child(0).unwrap();
-            assert_eq!(
-                crate::macros::inline(&ctx, &doc, node).as_deref(),
-                Some(expected)
-            );
-        }
+    fn macro_symbols_match_regular_expressions() {
         let sym = Symbol("hello".into());
         assert_eq!(sym.intrinsic("=~", &[parse("/ell/")]), Some(Bool(true)));
         assert_eq!(sym.intrinsic("=~", &[Str("ell".into())]), Some(Bool(false)));

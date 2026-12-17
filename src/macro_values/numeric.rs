@@ -17,7 +17,7 @@ fn parts(raw: &str) -> Option<(&str, &str)> {
             return Some((raw, "f64"));
         }
     }
-    let ty = crate::index::integer_type(raw).ok()?;
+    let ty = crate::types::numbers::integer_type(raw).ok()?;
     let kind = match ty {
         "Int32" => "i32",
         "Int64" => "i64",

@@ -4,15 +4,14 @@
 mod compiler;
 mod ecr;
 mod live;
-pub(crate) use crate::index::sites::{Site, WORK_BYTES};
+pub(crate) use crate::index::sites::Site;
 pub(crate) use live::Live;
 mod reflect;
 pub(crate) use reflect::{Owners, builtin};
-mod value;
 
+use crate::macro_values::{self as value, MAX_BYTES as WORK_BYTES, MAX_DEPTH as DEPTH, Value};
 use crate::{document::Document, index::Index};
 use tree_sitter::Node;
-pub(crate) use value::Value;
 
 pub(crate) struct Context<'a> {
     pub inputs: Option<crate::world::Inputs<'a>>,
@@ -26,7 +25,6 @@ pub(crate) struct Context<'a> {
 use std::collections::BTreeMap;
 
 pub(crate) const GENERATOR_BYTES: usize = 64 * 1024;
-const DEPTH: usize = 32;
 
 // Crystal parses SemanticVersion components as signed 32-bit integers.
 // Build metadata never affects compare_versions.
@@ -623,6 +621,34 @@ mod tests {
         };
         let call = doc.tree.root_node().named_child(0)?;
         trace_template(&ctx, def, 0, &doc, call, indexed).map(|t| (t.source, t.reads))
+    }
+
+    #[test]
+    fn macro_ids_match_anchored_patterns_inside_the_interpreter() {
+        let ctx = crate::macros::Context {
+            inputs: None,
+            owners: None,
+            files: &[],
+            owner: "Example",
+            target: &crate::target::DEFAULT_TARGET,
+            uri: "main.cr",
+            before: 0,
+        };
+        for (id, expected) in [
+            ("rule_4", "true"),
+            ("_first", "true"),
+            ("2bad", "false"),
+            ("name?", "false"),
+            ("Rule", "false"),
+        ] {
+            let code = r#"{{ "NAME".id =~ /\A[a-z_][a-z0-9_]*\z/ }}"#.replace("NAME", id);
+            let doc = Document::new(&mut crate::parser(), code, 0);
+            let node = doc.tree.root_node().named_child(0).unwrap();
+            assert_eq!(
+                crate::macros::inline(&ctx, &doc, node).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

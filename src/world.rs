@@ -1,5 +1,5 @@
 //! Data shared by a request's import graph, macro expansion and analysis.
-use crate::{document::Document, index::Index, macros::Value, project::Project};
+use crate::{document::Document, index::Index, macro_values::Value, project::Project};
 use std::collections::HashMap;
 
 pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;

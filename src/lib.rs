@@ -22,6 +22,7 @@ pub mod index;
 
 mod analysis;
 mod diagnostics;
+mod macro_values;
 mod macros;
 mod occurrences;
 mod parameters;

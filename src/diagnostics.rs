@@ -135,7 +135,7 @@ fn problems(doc: &Document) -> Vec<Problem> {
                     issues.extend(branches::check(doc, node));
                 }
                 "integer" if !node.has_error() => {
-                    if let Err(message) = crate::index::integer_type(doc.source(node)) {
+                    if let Err(message) = crate::types::numbers::integer_type(doc.source(node)) {
                         issues.push(Problem::new(node.byte_range(), "invalid-integer", message));
                     }
                 }

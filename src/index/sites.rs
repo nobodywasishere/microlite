@@ -2,11 +2,6 @@
 //! Expansion runs later, against the declarations from all reachable files.
 use super::{Document, Node, Span};
 
-// Limit work caused by expansion (including intermediates), independent of
-// the number of source declarations, elements, or files in the program.
-// A suspended/failed invocation never contributes a prefix of its output.
-pub(crate) const WORK_BYTES: usize = 8 * 1024 * 1024;
-
 #[derive(Clone)]
 pub(crate) struct Site {
     pub(crate) owner: String,
@@ -108,16 +103,14 @@ impl Site {
             hook,
             start: node.start_byte(),
             anchor: doc.span(anchor),
-            origin: position(doc, node.start_byte(), node.start_position()),
+            origin: crate::document::crystal_position(
+                doc,
+                node.start_byte(),
+                node.start_position(),
+            ),
             code: code.into(),
         })
     }
-}
-
-// Crystal reports one-based character coordinates and an inclusive end.
-// Site fragments begin mid-line, so shift only the first line's column.
-pub(crate) fn position(doc: &Document, at: usize, point: tree_sitter::Point) -> (usize, usize) {
-    (point.row, doc.text[at - point.column..at].chars().count())
 }
 
 // A relative declaration can only reopen its enclosing namespace or

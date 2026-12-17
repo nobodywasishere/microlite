@@ -23,10 +23,10 @@ jobs:
       - uses: tree-sitter/setup-action/cli@v1
         with:
           tree-sitter-ref: v0.27.2
-      - name: Enforce syntax, types, target and world boundaries
+      - name: Enforce the lower layers and world boundary
         run: |
           python3 -B -m doctest scripts/check-layers.py
-          python3 scripts/check-layers.py --enforce syntax types target world
+          python3 scripts/check-layers.py --enforce syntax types target macro_values world
       - name: Run native tests
         run: |
           cargo test --locked

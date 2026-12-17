@@ -51,7 +51,7 @@ impl<'a> Analysis<'a> {
         let name = expected.trim_start_matches("::");
         match value.kind() {
             "integer" if numbers::parent(name) == Some("Int") && self.builtin(owner, expected) => {
-                crate::index::integer_out_of_range(self.doc.source(value), name)
+                numbers::integer_out_of_range(self.doc.source(value), name)
             }
             "symbol"
                 if self

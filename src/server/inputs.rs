@@ -2,7 +2,7 @@
 //! drain requests afterwards and keep sending changes on the same ticket.
 use super::{Project, Server};
 use crate::world::{Inputs, MacroHost};
-use crate::{macros::Value as MacroValue, requires};
+use crate::{macro_values::Value as MacroValue, requires};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 

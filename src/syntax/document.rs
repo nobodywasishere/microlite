@@ -533,6 +533,36 @@ fn normalize_cr(text: &mut String) -> Option<String> {
     Some(std::mem::replace(text, projection))
 }
 
+// A comment on the first member can sit outside its body node. Read the
+// adjacent source lines so the same rule works for first and later members.
+pub(crate) fn documentation(doc: &Document, mut node: Node) -> Option<String> {
+    while let Some(annotation) = node.prev_named_sibling().filter(|n| {
+        n.kind() == "annotation" && n.end_position().row + 1 >= node.start_position().row
+    }) {
+        node = annotation;
+    }
+    let (before, prefix) = doc.text[..node.start_byte()].rsplit_once('\n')?;
+    if !prefix.trim().is_empty() {
+        return None;
+    }
+    let mut comments = Vec::new();
+    for line in before.split('\n').rev() {
+        let Some(content) = line.trim().strip_prefix('#') else {
+            break;
+        };
+        comments.push(content.strip_prefix(' ').unwrap_or(content));
+    }
+    comments.reverse();
+    let text = comments.join("\n");
+    (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
+}
+
+// Crystal reports one-based character coordinates and an inclusive end.
+// Site fragments begin mid-line, so shift only the first line's column.
+pub(crate) fn crystal_position(doc: &Document, at: usize, point: Point) -> (usize, usize) {
+    (point.row, doc.text[at - point.column..at].chars().count())
+}
+
 fn point(text: &str, byte: usize) -> Point {
     let before = &text[..byte];
     Point::new(

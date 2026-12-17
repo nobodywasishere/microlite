@@ -1,5 +1,5 @@
 use super::{Declaration, Document, Index, Node};
-use crate::macros::Value;
+use crate::macro_values::{MAX_BYTES, Value};
 use std::collections::HashMap;
 use tree_sitter::{Parser, Range};
 
@@ -27,8 +27,8 @@ impl Index {
                 root: body,
                 parser: &mut parser,
                 signatures: HashMap::new(),
-                steps: super::sites::WORK_BYTES / 64,
-                bytes: super::sites::WORK_BYTES,
+                steps: MAX_BYTES / 64,
+                bytes: MAX_BYTES,
             }
             .visit(self, body, &mut Vec::new(), 0);
         }
