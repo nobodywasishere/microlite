@@ -8,7 +8,7 @@ After indexing, the first request can still need time to analyze a program. If a
 
 ## Upgrading
 
-Disable the previous extension to avoid duplicate results and build checks. Rename `.uvite.json` to `.microlite.json` in each project. The file contents stay the same.
+Disable the previous extension to avoid duplicate results and build checks. Rename `.uvite.json` to `.microlite.json` in each project. Entry points, versions and flags keep their existing format. Move any `compactUnknowns` preference to `microlite.compactUnknowns` in VS Code settings.
 
 - If you disabled build checks, set `"microlite.checkOnSave": false` before saving. Checks default to enabled in trusted local folders and can execute project macros.
 - For format on save, set the Crystal default formatter to `nobodywasishere.microlite`.
@@ -135,7 +135,18 @@ Press F12 on `name` to jump to its definition. Rename it to `nickname` in the de
 
 Use `::` for names inside a module or type and `.` for methods on a receiver. Suggestions show signatures and available documentation. Microlite switches off VS Code's word suggestions by default for Crystal. Override `editor.wordBasedSuggestions` under `[crystal]` to restore them.
 
-Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see inferred types and argument names. Hints never edit the file.
+Hover over a method declaration to see that overload’s documentation, inferred parameter types and return type. Hover over a call to see the selected signature and its inferred result when available. Type `greet(` for signature help.
+
+Inlay hints are off by default. Enable `microlite.inlayHints.enabled` in VS Code to see inferred types and argument names inline. VS Code’s `editor.inlayHints.enabled` must also allow hints. Hover works with hints off.
+
+Both settings apply immediately. For example, put this in your user or workspace `settings.json` to enable hints and expand partial types in hovers and hints.
+
+```json
+{
+  "microlite.inlayHints.enabled": true,
+  "microlite.compactUnknowns": false
+}
+```
 
 * In the original example, `greet` shows `: String` after the closing parenthesis. Microlite also labels untyped method and block parameters, variables, fields and constants. It skips explicit types and repeated assignments.
 * A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Microlite shows `: ~Int32`, short for `: Int32 | _`. A standalone `: _` means there is no known type. A suffix like `: String?` means `String` or `nil`.
@@ -144,7 +155,7 @@ Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see
 
 A `~` prefix means Microlite knows some possible types and could not infer the rest. Its position shows which part of the type is incomplete.
 
-| Default display | With `"compactUnknowns": false` |
+| Default display | With `"microlite.compactUnknowns": false` |
 | --- | --- |
 | `~Int32` | `Int32 \| _` |
 | `~(Int32 \| String)` | `Int32 \| String \| _` |
@@ -165,8 +176,7 @@ Put `.microlite.json` in each workspace folder. Give each entrypoint a unique na
     { "name": "next", "path": "src/cli.cr", "crystalVersion": "1.23.0-dev", "flags": ["preview"] },
     { "name": "schema", "path": "src/json-schema-builder.cr", "crystalVersion": "1.22.3" }
   ],
-  "activeEntrypoint": "stable",
-  "compactUnknowns": true
+  "activeEntrypoint": "stable"
 }
 ```
 
@@ -175,7 +185,6 @@ Run **Microlite: Select Entrypoint** in VS Code to switch programs without savin
 * `entrypoints` replaces the old top-level `entrypoint`, `flags` and `crystalVersion` settings. Each entry needs a workspace-relative `path`. Its `name` defaults to that path. Without `activeEntrypoint`, the first entry is active. Omit the entire list for automatic discovery.
 * `crystalVersion` sets `Crystal::VERSION` in the live interpreter. Use a full semantic version, including a prerelease suffix if needed. The default is `1.22.3`, matching the bundled SDK. For example, `compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0` selects only the `next` entry’s newer code in this example.
 * `flags` accepts names or `name=value` strings without `-D`. Missing flags are false, including platform flags. Conditions can combine literal version comparisons and `flag?` checks with `!`, `&&`, `||` and parentheses. Microlite follows literal requires in the selected arm and resolves calls inside ordinary guarded Crystal code. Dynamic imports and mixed template splices can remain unresolved.
-* `compactUnknowns` applies to every entrypoint in the folder. By default, `~A` means `A | _`. Set `"compactUnknowns": false` at the top level to show the full union. This changes only how Microlite displays types.
 * `stdlibPath` stays at the top level. It can point to a Crystal source directory containing `string.cr` using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
 A pin controls analysis only. It does not install or switch compilers or change the SDK sources. Save checks use the installed Crystal compiler with the selected path and custom flags. Pinned programs skip compiler reflection so a different installed version cannot add declarations from the wrong branch.
@@ -194,7 +203,7 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Microlite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
 * Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, type and argument hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
-* Microlite follows `ECR.render`, `ECR.embed`, `ECR.def_to_s` and macro wrappers in the selected program. Templates inherit the receiver and variables visible at the insertion point, including block parameters and narrowing. F12 can show several callers. Member completion keeps only names shared by those callers. In layouts, `yield` can use an explicit block return type or jump to matching blocks in the same Crystal file.
+* Microlite follows `ECR.render`, `ECR.embed`, `ECR.def_to_s` and macro wrappers in the selected program. Templates inherit the receiver and variables visible at the insertion point, including block parameters and narrowing. F12 can show several callers. Member completion keeps only names shared by those callers. In layouts, `yield` uses the declared block result or infers it from matching blocks in the active program, including unsaved callers in other files. F12 jumps to those blocks. If the search exceeds 64 candidate files or 64 block calls, only an explicit result type remains available.
 * Paths relative to the project root or `#{__DIR__}` take precedence. When there is no precise match, Microlite can still use an unresolved render helper or a matching path suffix. For other template extensions, set `"files.associations": {"**/views/*.html": "html.ecr"}` in VS Code.
 * If a macro inserts generated Crystal with `{{ read_file(path).id }}`, Microlite can follow balanced Crystal location markers in an already indexed file back to the original template. Hover, completion, hints and navigation use the unsaved template. A leading `~` marks partial type information because a generator may rewrite the code. Microlite never reads a file on a macro’s behalf or runs a generator while editing. Missing markers, dynamic paths and unsupported macro operations can leave the caller unknown.
 

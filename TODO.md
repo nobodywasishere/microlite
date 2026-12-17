@@ -4,9 +4,10 @@
 
 The [native suite](tests/ecr.rs) and [WASM worker](extension/test/worker.mjs) cover unsaved ECR edits, including UTF-16 line shifts with a fixed generated file. The [tracer](src/analysis/templates/trace.rs) follows bounded macro expansions to ECR calls or indexed source markers. It keeps caller scope separate from template text. A marker grants no permission to read a file.
 
+[Layout regressions](tests/layout_yields.rs) cover active callers across files, inheritance, overloads, unsaved changes and entrypoint switches.
+
 ### Remaining work
 
-- [ ] Follow layout blocks across caller files. Preserve the caller’s dispatch identity when a layout is inherited or overridden. Current inference uses the block restriction and same-file calls.
 - [ ] Resolve more computed filenames, including wrappers that synthesize the entire path from a non-path argument. Retire the fallback for unresolved render names and suffixes once the real callers have equivalent coverage.
 - [ ] Keep distinct insertion contexts when several original templates contribute to one generated file. The current marker reader identifies contributors and marks custom results partial. It cannot recover a transformation that changed the original program.
 - [ ] Recheck worst-case latency for shared views with many parents. Keep the bounds on recursion and candidate expansion, and refuse unsafe edits when the context is incomplete.
