@@ -574,12 +574,31 @@ fn large_program_search_uses_visible_owners_in_require_order_and_live_overlays()
 
 #[test]
 fn closed_uses_can_depend_on_other_methods_and_keep_original_utf16_columns() {
-    for usage in [
-        "def visit(item)\n  item.title\nend\ndef invoke\n  visit(Post.new)\nend",
-        "def build\n  pass(Post.new)\nend\ndef pass(arg)\n  arg\nend\ndef visit\n  build.title\nend",
-        "class View\n  private def other; \"💎\"; end; def use(item : Post); item.title; end\nend",
-        "def unused\n  2\nend\nclass View\n  def use(item : Post)\n    item.title\n  end\nend\n",
-        "def unused\n  2\nend\ndef use(item : Post)\n  item.title\n  broken(\nend\n",
+    for (usage, count) in [
+        (
+            "def visit(item)\n  item.title\nend\ndef invoke\n  visit(Post.new)\nend",
+            0,
+        ),
+        (
+            "def visit(item : Post)\n  item.title\nend\ndef invoke\n  visit(Post.new)\nend",
+            1,
+        ),
+        (
+            "def build\n  pass(Post.new)\nend\ndef pass(arg)\n  arg\nend\ndef visit\n  build.title\nend",
+            1,
+        ),
+        (
+            "class View\n  private def other; \"💎\"; end; def use(item : Post); item.title; end\nend",
+            1,
+        ),
+        (
+            "def unused\n  2\nend\nclass View\n  def use(item : Post)\n    item.title\n  end\nend\n",
+            1,
+        ),
+        (
+            "def unused\n  2\nend\ndef use(item : Post)\n  item.title\n  broken(\nend\n",
+            1,
+        ),
     ] {
         // Large unrelated methods make this file eligible for range parsing.
         let others = (0..30)
@@ -597,7 +616,7 @@ fn closed_uses_can_depend_on_other_methods_and_keep_original_utf16_columns() {
             refs(&mut server, MODEL, 1, 7, false)
         };
         let expected = run(false);
-        assert_eq!(expected.len(), 1, "{usage}");
+        assert_eq!(expected.len(), count, "{usage}");
         assert_eq!(run(true), expected, "{usage}");
     }
 }

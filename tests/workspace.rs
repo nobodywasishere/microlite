@@ -163,7 +163,7 @@ fn configured_entrypoints_use_the_same_uri_encoding_as_requires() {
 }
 
 #[test]
-fn editing_a_leaf_uses_the_entrypoint_and_forwarded_argument_types_without_configuration() {
+fn editing_a_leaf_uses_the_entrypoint_and_declared_union_without_configuration() {
     let mut server = Server::default();
     server.request(
         json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}),
@@ -233,6 +233,9 @@ end"#,
   end
 end"#;
     open(&mut server, main, &source.replace("HERE", ""));
+    // Neither forwarded call constrains the untyped helper.
+    assert!(at(&mut server, main, "hover", 2, 10).is_null());
+    let source = source.replace("def check(ctx)", "def check(ctx : First | Second)");
     for (version, (expr, yes, no)) in [
         ("App::", "Context", "Unrelated"),
         ("ctx.", "query", "first_only"),

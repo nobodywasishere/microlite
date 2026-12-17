@@ -61,7 +61,19 @@ fn a_lexical_self_survives_nested_types_and_forwarding_in_an_uncalled_generic() 
     item.la¦bel
   end
 end"#;
-    assert_eq!(ask(code, "definition")[0]["range"]["start"]["line"], 1);
+    assert_eq!(ask(code, "definition"), json!([]));
+    let restricted = code.replace("def visit(item)", "def visit(item : self)");
+    assert_eq!(
+        ask(&restricted, "definition")[0]["range"]["start"]["line"],
+        1
+    );
+    let call = code
+        .replace("visit(other)", "vis¦it(other)")
+        .replace("la¦bel", "label");
+    assert_eq!(
+        ask(&call, "hover")["contents"]["value"],
+        "def visit(item) : String"
+    );
     let code = "class Graph::Node\n def collect(nodes : Array(self?))\n no¦des\n end\nend";
     assert_eq!(
         ask(code, "hover")["contents"]["value"],
