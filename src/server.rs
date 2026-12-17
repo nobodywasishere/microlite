@@ -3,6 +3,7 @@ mod guards;
 mod inputs;
 #[cfg(test)]
 mod project;
+mod references;
 mod requires;
 mod symbols;
 use crate::occurrences::{Source, Spellings};
@@ -44,7 +45,7 @@ pub struct Server {
     paths: crate::types::Interner,
     inputs: Mutex<inputs::Cache>,
     types: Option<crate::analysis::inference::CachedTypes>,
-    pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
+    references: VecDeque<references::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
     expansions: expansions::Expansions,

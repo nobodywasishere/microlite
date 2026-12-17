@@ -1,0 +1,397 @@
+//! Search only workspace sources containing the spelling, one tree at a time.
+mod rename;
+use super::{Analysis, Document, Server};
+use crate::analysis::{
+    Owners,
+    references::{Checked, ReferenceFile, Symbol, offsets},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+// Share answers only for the same spelling, binding and exact target set.
+// A repeated request at the same position skips resolution altogether.
+// Rename always rechecks the program without consulting this cache.
+pub(super) struct CachedReferences {
+    uri: String,
+    byte: usize,
+    include: bool,
+    key: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl CachedReferences {
+    fn size(&self) -> usize {
+        self.uri.len() + self.key.len() + self.data.len()
+    }
+}
+
+impl Server {
+    fn selected_symbol(&self, analysis: &Analysis<'_>, byte: usize) -> Option<Symbol> {
+        let uri = analysis.uri;
+        analysis.symbol(
+            byte,
+            &ReferenceFile {
+                index: self.index(uri),
+                imports: &|path| self.imports(uri, path),
+            },
+            None,
+        )
+    }
+
+    fn source(&self, uri: &str) -> Option<&str> {
+        self.open
+            .get(uri)
+            .map(|f| f.doc.text.as_str())
+            .or_else(|| self.sources.get(uri).map(|s| s.text.as_str()))
+    }
+
+    fn search(
+        &self,
+        symbol: &Symbol,
+        query: &Document,
+        include_declaration: bool,
+        new_name: Option<&str>,
+    ) -> Checked<Vec<Value>> {
+        if symbol.targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The macro SDK is available in every program, outside the runtime
+        // require graph. Its members need macro lookup even on constants.
+        let sdk = !symbol.local
+            && symbol
+                .targets
+                .iter()
+                .any(|t| t["uri"] == self.macro_api.uri);
+        let mut jobs = Vec::new();
+        let mut files: BTreeSet<_> = self.open.keys().map(String::as_str).collect();
+        if new_name.is_none()
+            && let Some(paths) = self.spellings.files(&symbol.name)
+        {
+            files.extend(paths);
+        } else {
+            files.extend(self.sources.keys().map(String::as_str));
+        }
+        for uri in files {
+            if symbol.local && symbol.targets[0]["uri"] != uri && !self.is_template(uri) {
+                continue;
+            }
+            let Some(text) = self.source(uri) else {
+                continue;
+            };
+            if sdk && !text.contains("{{") && !text.contains("{%") {
+                continue;
+            }
+            // Renaming a method can flip a responds_to? test on either spelling.
+            let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
+            // Rename also inspects opaque macro bodies and predicates.
+            // Open buffers already have a tree and can differ from disk.
+            // Raw macro content has no identifier nodes in the disk index.
+            let guarded = self
+                .sources
+                .get(uri)
+                .is_some_and(|s| s.needs_view(self.target(uri), sdk));
+            let candidates = if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
+                self.sources[uri].candidates(&symbol.name)
+            } else {
+                offsets(text, &symbol.name).collect()
+            };
+            if candidates.is_empty() && !predicate.is_some_and(|new| text.contains(new)) {
+                continue;
+            }
+            jobs.push((uri, text, predicate, candidates, guarded));
+        }
+
+        // Each worker has a parser and import traversal. All read the same
+        // immutable overlay snapshot. Keep small queries, rename and WASM serial.
+        let owners = std::sync::OnceLock::new();
+        let owners = || {
+            owners.get_or_init(|| {
+                let uris = self
+                    .disk
+                    .keys()
+                    .filter(|uri| !self.open.contains_key(*uri))
+                    .chain(self.open.keys());
+                Owners::collect(uris.filter_map(|uri| Some((uri.as_str(), self.index(uri)?))))
+            })
+        };
+        let threads = if !cfg!(target_family = "wasm") && new_name.is_none() && jobs.len() >= 24 {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get().saturating_sub(1).clamp(1, 4))
+        } else {
+            1
+        };
+        // Start expensive files first. Workers claim another candidate as
+        // soon as they finish one. A single large file can dominate a batch.
+        if threads > 1 {
+            jobs.sort_unstable_by_key(|(_, text, _, offsets, _)| {
+                std::cmp::Reverse(text.len() + offsets.len() * 1024)
+            });
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let run = || -> Checked<Vec<Value>> {
+            let mut parser = crate::parser();
+            let mut graphs = crate::world::SearchGraphs::default();
+            let mut hits = Vec::new();
+            while let Some(&(uri, text, predicate, ref offsets, guarded)) =
+                jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let mut candidates = offsets.clone();
+                let context = self.reachable_in(uri, &mut graphs);
+                let nested = self.is_template(uri)
+                    && symbol.targets.iter().any(|t| {
+                        t["uri"]
+                            .as_str()
+                            .is_some_and(|target| self.is_template(target))
+                    });
+                if !sdk
+                    && !nested
+                    && !context
+                        .iter()
+                        .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
+                {
+                    continue;
+                }
+                if !sdk
+                    && !guarded
+                    && new_name.is_none()
+                    && !symbol.local
+                    && !self.open.contains_key(uri)
+                {
+                    let source = &self.sources[uri];
+                    if candidates.iter().any(|&b| source.class_call(b).is_some()) {
+                        // No source nodes are read here. Scope and spelling come
+                        // from the disk index and targets from current imports.
+                        let mut env = self.analysis_in(uri, query, context.clone(), false);
+                        env.use_owners(owners);
+                        let mut possible = std::collections::HashMap::new();
+                        candidates.retain(|&b| {
+                            let Some((scope, recv)) = source.class_call(b) else {
+                                return true;
+                            };
+                            *possible
+                                .entry((scope, recv))
+                                .or_insert_with(|| env.class_candidate(symbol, scope, recv))
+                        });
+                        if candidates.is_empty() {
+                            continue;
+                        }
+                    }
+                }
+                let file = ReferenceFile {
+                    index: self.index(uri),
+                    imports: &|path| self.imports(uri, path),
+                };
+                let scan = |doc: &Document,
+                            candidates: &[usize],
+                            hits: &mut Vec<Value>|
+                 -> Checked<bool> {
+                    let mut analysis =
+                        self.analysis_in(uri, doc, context.clone(), new_name.is_some());
+                    if !symbol.local && analysis.files.len() > 32 {
+                        analysis.use_owners(owners);
+                    }
+                    if let Some(new) = predicate {
+                        analysis.check_predicates(&symbol.name, new)?;
+                    }
+                    analysis.scan_references(&file, symbol, candidates, sdk, new_name, hits)
+                };
+                let full;
+                let selected;
+                let (raw, view) = if let Some(file) = self.open.get(uri) {
+                    let view = if new_name.is_none() {
+                        file.view(self.target(uri))
+                    } else {
+                        None
+                    };
+                    (&file.doc, view)
+                } else {
+                    if new_name.is_none()
+                        && !guarded
+                        && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+                    {
+                        let start = hits.len();
+                        if scan(&doc, &candidates, &mut hits)? {
+                            continue;
+                        }
+                        hits.truncate(start);
+                    }
+                    full = if new_name.is_none() && !guarded {
+                        self.sources[uri].document(&mut parser)
+                    } else if self.is_template(uri) {
+                        Document::new_ecr(&mut parser, text.to_owned(), 0)
+                    } else {
+                        Document::new(&mut parser, text.to_owned(), 0)
+                    };
+                    selected = if new_name.is_none() && guarded {
+                        self.target(uri).view(&full)
+                    } else {
+                        None
+                    };
+                    (&full, selected.as_ref())
+                };
+                if sdk && let Some(view) = view {
+                    // A live guard expression is only present in the raw tree.
+                    for byte in &candidates {
+                        if let Some(doc) = view.document_at(raw, *byte) {
+                            scan(doc, std::slice::from_ref(byte), &mut hits)?;
+                        }
+                    }
+                } else {
+                    scan(view.map_or(raw, |v| &v.doc), &candidates, &mut hits)?;
+                }
+            }
+            Ok(hits)
+        };
+        let mut hits = if threads == 1 {
+            run()?
+        } else {
+            std::thread::scope(|scope| -> Checked<Vec<Value>> {
+                let mut work = Vec::new();
+                for _ in 1..threads {
+                    if let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, run) {
+                        work.push(worker);
+                    }
+                }
+                let mut hits = run()?;
+                for worker in work {
+                    hits.extend(worker.join().unwrap()?);
+                }
+                // Every file belongs to only one worker, so a stable sort
+                // restores the original URI and source order.
+                hits.sort_by(|a, b| a["uri"].as_str().cmp(&b["uri"].as_str()));
+                Ok(hits)
+            })?
+        };
+        if include_declaration {
+            for target in &symbol.targets {
+                if !hits.contains(target) {
+                    hits.push(target.clone());
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    // Cursor movement must not start a workspace search. Resolve only matching
+    // tokens in this buffer against the same bindings as find references.
+    pub(crate) fn highlights(&self, uri: &str, byte: usize) -> Value {
+        let file = &self.open[uri];
+        let view = file.view(self.target(uri));
+        let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
+            return json!([]);
+        };
+        self.analysis(uri, doc).reference_highlights(
+            byte,
+            &ReferenceFile {
+                index: self.index(uri),
+                imports: &|path| self.imports(uri, path),
+            },
+        )
+    }
+
+    pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
+        if let Some(hit) = self
+            .references
+            .iter()
+            .find(|r| r.uri == uri && r.byte == byte && r.include == include)
+            && let Ok(value) = serde_json::from_slice(&hit.data)
+        {
+            return value;
+        }
+        let file = &self.open[uri];
+        let doc = match file.view(self.target(uri)) {
+            Some(view) => match view.document_at(&file.doc, byte) {
+                Some(doc) => doc,
+                None => return json!([]),
+            },
+            None => &file.doc,
+        };
+        let analysis = self.analysis(uri, doc);
+        let Some(symbol) = self.selected_symbol(&analysis, byte) else {
+            return json!([]);
+        };
+        if symbol.targets.is_empty() {
+            return json!([]);
+        }
+        let key = serde_json::to_vec(&(&symbol.name, symbol.local, &symbol.targets)).unwrap();
+        if let Some(hit) = self
+            .references
+            .iter()
+            .find(|r| r.include == include && r.key == key)
+            && let Ok(value) = serde_json::from_slice(&hit.data)
+        {
+            return value;
+        }
+        let result = Value::Array(
+            self.search(&symbol, analysis.doc, include, None)
+                .unwrap_or_default(),
+        );
+        // Charge the whole cache, so a large list can use free space while
+        // preserving the original 2 MiB ceiling.
+        const LIMIT: usize = 2 * 1024 * 1024;
+        if let Ok(data) = serde_json::to_vec(&result)
+            && data.len() + key.len() + uri.len() <= LIMIT
+        {
+            let entry = CachedReferences {
+                uri: uri.to_owned(),
+                byte,
+                include,
+                key,
+                data,
+            };
+            let mut used = self
+                .references
+                .iter()
+                .map(CachedReferences::size)
+                .sum::<usize>()
+                + entry.size();
+            while self.references.len() >= 32 || used > LIMIT {
+                used -= self.references.pop_front().unwrap().size();
+            }
+            self.references.push_back(entry);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_large_reference_lists_only_for_the_same_binding_and_mode() {
+        let mut server = Server::default();
+        let text = format!(
+            "def act(n : Int32); end\ndef act(n : String); end\nact(1)\nact(2)\nact(\"s\")\n{}",
+            "act(3)\n".repeat(16)
+        );
+        // Use long paths to exceed 64 KiB without a large syntax tree.
+        let uri = format!("file:///app/{}main.cr", "x".repeat(4096));
+        server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
+        let at = |needle: &str| text.find(needle).unwrap();
+        let first = server.references(&uri, at("act(1)"), false);
+        assert_eq!(first.as_array().unwrap().len(), 18);
+        assert_eq!(server.references(&uri, at("act(2)"), false), first);
+        assert_eq!(server.references.len(), 1);
+        assert!(server.references[0].data.len() > 64 * 1024);
+        assert_eq!(
+            server
+                .references(&uri, at("act(\""), false)
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            server
+                .references(&uri, at("act(2)"), true)
+                .as_array()
+                .unwrap()
+                .len(),
+            19
+        );
+        assert_eq!(server.references.len(), 3);
+        server.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"act(1)"}]}}));
+        assert!(server.references.is_empty());
+    }
+}

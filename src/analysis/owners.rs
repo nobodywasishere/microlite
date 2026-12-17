@@ -2,7 +2,7 @@
 //! cannot contribute a declaration for a particular receiver. Index their
 //! owners once for the search, then intersect with each caller's own imports.
 use super::{Analysis, Receiver};
-use crate::{index::Index, server::Server};
+use crate::index::Index;
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
@@ -37,18 +37,13 @@ fn record<'a, T: Copy + Eq>(owners: &mut HashMap<&'a str, Vec<T>>, index: &'a In
 }
 
 #[derive(Default)]
-pub(super) struct Owners<'a>(HashMap<&'a str, Vec<&'a str>>);
+pub(crate) struct Owners<'a>(HashMap<&'a str, Vec<&'a str>>);
 
 impl<'a> Owners<'a> {
-    pub(super) fn collect(server: &'a Server) -> Self {
+    pub(crate) fn collect(files: impl Iterator<Item = (&'a str, &'a Index)>) -> Self {
         let mut map = Self::default();
-        for uri in server
-            .disk
-            .keys()
-            .filter(|uri| !server.open.contains_key(*uri))
-            .chain(server.open.keys())
-        {
-            record(&mut map.0, server.index(uri).unwrap(), uri);
+        for (uri, index) in files {
+            record(&mut map.0, index, uri);
         }
         map
     }
@@ -66,9 +61,12 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(super) fn use_owners(&mut self, owners: &'a Owners<'a>) {
+    pub(crate) fn use_owners<'b: 'a>(&mut self, owners: impl FnOnce() -> &'b Owners<'b>) {
+        if self.names.program.is_some() {
+            return;
+        }
         self.visible = Some(Visible {
-            owners,
+            owners: owners(),
             order: self
                 .files
                 .iter()
