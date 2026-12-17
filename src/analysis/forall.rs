@@ -1,4 +1,4 @@
-use super::generics::{any_part, applied, named_field};
+use super::generics::{any_part, applied, expanded_arms, named_field};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::types::generics::{application, types};
 use crate::types::parse::{Kind, List, Syntax};
@@ -157,8 +157,9 @@ impl<'d> Bindings<'d> {
         if !has_name(pattern, &|name| self.0.contains_key(name)) {
             return (actual == pattern.text()).then_some(());
         }
-        let alternatives = unions::arms(pattern);
-        if alternatives.len() > 1 {
+        if let Some(alternatives) = expanded_arms(pattern)
+            && alternatives.len() > 1
+        {
             return self.bind_union(analysis, alternatives, actual, depth);
         }
         let members = unions::members(actual);
@@ -609,6 +610,9 @@ mod tests {
         assert!(bindings.mentions("StaticArray(UInt8, T)"));
         assert!(!bindings.mentions("{T: UInt8, other: Foo::T}"));
         assert!(!bindings.mentions("typeof(T.new)"));
+        assert!(bindings.mentions("Array((A -> (B -> C | T)))"));
+        assert!(!bindings.mentions("Array((A -> (B -> C | typeof(f(T, T.new)))))"));
+        assert!(!bindings.mentions(r#"(typeof(f("T | U")), V) -> Foo::T"#));
         assert!(!bindings.mentions("Tuple(T,"));
     }
 

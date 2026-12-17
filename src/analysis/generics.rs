@@ -102,29 +102,19 @@ impl Analysis<'_> {
         if let Some(value) = variable(ty) {
             return Some(value);
         }
+        if let Some(arms) = expanded_arms(syntax) {
+            let mut result = unions::Results::default();
+            for arm in arms {
+                let name = sub(arm);
+                result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
+            }
+            return result.name();
+        }
         match &syntax.kind {
             Kind::Field { name, ty } => return Some(format!("{name}: {}", sub(ty)?)),
             Kind::Metaclass(inner) => {
                 if let Some(value) = variable(inner.text()) {
                     return Some(traced_type!(format!("{value}.class")));
-                }
-            }
-            Kind::Union(_)
-            | Kind::Group(_)
-            | Kind::Nilable(_)
-            | Kind::Partial(_)
-            | Kind::Path {
-                name: "Union",
-                args: Some(_),
-            } => {
-                let arms = unions::arms(syntax);
-                if !matches!(arms.as_slice(), [arm] if arm.text() == ty) {
-                    let mut result = unions::Results::default();
-                    for arm in arms {
-                        let name = sub(arm);
-                        result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
-                    }
-                    return result.name();
                 }
             }
             Kind::Pointer(inner) => return Some(traced_type!(format!("Pointer({})", sub(inner)?))),
@@ -277,6 +267,26 @@ impl Analysis<'_> {
     }
 }
 
+// Most restrictions are single paths. Only collect arms when a node
+// can introduce alternatives or a group can expose its inner type.
+pub(super) fn expanded_arms<'s, 'a>(ty: &'s Syntax<'a>) -> Option<Vec<&'s Syntax<'a>>> {
+    match &ty.kind {
+        Kind::Union(_)
+        | Kind::Group(_)
+        | Kind::Nilable(_)
+        | Kind::Partial(_)
+        | Kind::Path {
+            name: "Union",
+            args: Some(_),
+        } => {
+            let arms = unions::arms(ty);
+            // Union(*T) and parenthesized procs stay intact.
+            (!matches!(arms.as_slice(), [arm] if arm.text() == ty.text())).then_some(arms)
+        }
+        _ => None,
+    }
+}
+
 // A restriction can be less specific than the argument, e.g. Array(Array)
 // for Array(Array(Int32)). A conflicting type argument is never a match.
 pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
@@ -284,42 +294,52 @@ pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
     if actual == wanted {
         return 4;
     }
+    let (Some(actual), Some(wanted)) = (Syntax::parse(actual), Syntax::parse(wanted)) else {
+        return 0;
+    };
+    rank_syntax(&actual, &wanted, depth)
+}
+
+fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
+    let restriction = wanted.text().trim_start_matches("::");
+    if actual.text() == restriction {
+        return 4;
+    }
     if depth >= 8 {
         return 0;
     }
-    let alternatives = unions::members(wanted);
-    if alternatives.len() > 1 {
+    if let Some(arms) = expanded_arms(wanted)
+        && arms.len() > 1
+    {
         // A direct arm beats a superclass restriction, but not a
         // dedicated overload for this one type.
-        if alternatives.contains(&actual) {
+        if arms.iter().any(|arm| arm.text() == actual.text()) {
             return 3;
         }
         return u8::from(
-            alternatives
-                .into_iter()
-                .any(|part| rank(actual, part, depth + 1) > 0),
+            arms.into_iter()
+                .any(|part| rank_syntax(actual, part, depth + 1) > 0),
         );
     }
-    if let Some((base, args)) = applied(actual) {
-        if wanted == base {
+    if let Some((base, args)) = application(actual) {
+        if restriction == base {
             return 1;
         }
-        if let Some((other, params)) = applied(wanted)
-            && base == other
-            && args.len() == params.len()
-            && args
-                .iter()
-                .zip(params)
-                .all(|(arg, param)| param == "_" || rank(arg, param, depth + 1) > 0)
+        if let Some((other, params)) = application(wanted)
+            && base == other.trim_start_matches("::")
+            && args.items.len() == params.items.len()
+            && args.items.iter().zip(&params.items).all(|(arg, param)| {
+                matches!(param.kind, Kind::Unknown) || rank_syntax(arg, param, depth + 1) > 0
+            })
         {
             return 2;
         }
     }
-    let parent = numbers::parent(actual);
-    if parent == Some(wanted) {
+    let parent = numbers::parent(actual.text());
+    if parent == Some(restriction) {
         return 3;
     }
-    u8::from(parent.and_then(numbers::parent) == Some(wanted)) * 2
+    u8::from(parent.and_then(numbers::parent) == Some(restriction)) * 2
 }
 
 impl<'a> Analysis<'a> {
@@ -543,6 +563,24 @@ impl<'a> Analysis<'a> {
 mod tests {
     use super::*;
     use crate::{document::Document, index::Index, project::DEFAULT_TARGET};
+
+    #[test]
+    fn rank_keeps_unions_and_wildcards_in_their_own_slots() {
+        let actual = "Pair(Array(Int32), String)";
+        for (wanted, score) in [
+            (actual, 4),
+            ("Pair", 1),
+            ("::Pair(::Array(Int | Float), _)", 2),
+            ("Pair(Array(Float), _)", 0),
+            ("Pair(Array(Int32), String) | Nil", 3),
+            ("Array(Int32) | String", 0),
+            ("Pair(Array(Int32), String", 0),
+        ] {
+            assert_eq!(rank(actual, wanted, 0), score, "{wanted}");
+        }
+        assert_eq!(rank("String", "Int32 -> Bool | String", 0), 0);
+        assert_eq!(rank("String", "(Int32 -> Bool) | String", 0), 3);
+    }
 
     #[test]
     fn substitutions_follow_type_nodes_and_respect_declaration_scope() {
