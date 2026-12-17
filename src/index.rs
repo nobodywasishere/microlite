@@ -18,6 +18,7 @@ pub struct Index {
     pub(crate) has_method_missing: bool,
     pub(crate) sites: Vec<crate::macros::Site>,
     site_bytes: usize,
+    pub(crate) incomplete_sites: std::collections::BTreeSet<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
     pub(crate) skipped_by: Vec<Option<usize>>,
@@ -1178,9 +1179,13 @@ impl Index {
     }
 
     fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
-        if self.site_bytes < 256 * 1024
-            && let Some(site) = crate::macros::Site::collect(doc, node, owner)
-        {
+        if let Some(site) = crate::macros::Site::collect(
+            doc,
+            node,
+            owner,
+            self.site_bytes,
+            &mut self.incomplete_sites,
+        ) {
             self.site_bytes += site.len();
             self.sites.push(site);
         }

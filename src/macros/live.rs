@@ -28,7 +28,13 @@ impl Site {
         self.code.len()
     }
 
-    pub(crate) fn collect(doc: &Document, node: Node, owner: &str) -> Option<Self> {
+    pub(crate) fn collect(
+        doc: &Document,
+        node: Node,
+        owner: &str,
+        bytes: usize,
+        incomplete: &mut std::collections::BTreeSet<String>,
+    ) -> Option<Self> {
         let mut hook = None;
         let child;
         let mut owner = owner;
@@ -82,7 +88,8 @@ impl Site {
             _ => return None,
         };
         let checked = if hook.is_some() { anchor } else { node };
-        if checked.has_error()
+        if bytes >= 256 * 1024
+            || checked.has_error()
             || checked.is_missing()
             || checked.byte_range().len() > MAX_SOURCE
             || doc.code_end(checked.start_byte())? < checked.end_byte()
@@ -94,6 +101,12 @@ impl Site {
                 .iter()
                 .any(|&pos| (node.start_byte()..=node.end_byte()).contains(&pos))
         {
+            let source = doc.source(checked);
+            incomplete.insert(if escapes_owner(source) || source.contains("{{") {
+                String::new()
+            } else {
+                owner.to_owned()
+            });
             return None;
         }
         let code = if hook.is_some() {
@@ -121,6 +134,7 @@ impl Site {
         parser: &mut tree_sitter::Parser,
         macros: &Macros,
         depth: u8,
+        incomplete: &mut bool,
     ) -> Option<(String, Option<Span>)> {
         let doc = Document::new(parser, self.code.to_string(), 0);
         let root = doc.tree.root_node();
@@ -129,7 +143,18 @@ impl Site {
         }
         let call = root.named_child(0)?;
         let Some(name) = self.name.as_deref() else {
-            let source = super::inline(ctx, &doc, call)?;
+            let Some(source) = super::inline(ctx, &doc, call) else {
+                // The graph handles both arms of literal imports. These
+                // branches contribute no method declarations themselves.
+                if depth == 0
+                    && ctx.owner.is_empty()
+                    && crate::project::import_branches(&doc, call).is_some()
+                {
+                    return Some((String::new(), None));
+                }
+                *incomplete |= opaque_splice(&doc);
+                return None;
+            };
             // Nested expansions have already lost their original offsets.
             // Never project rewritten or interpolated text onto the source.
             let origin = if depth == 0 {
@@ -203,27 +228,36 @@ impl Site {
                     owner: &owner,
                     ..*ctx
                 };
-                let parsed = candidate.parsed(ctx, parser)?;
+                let Some(parsed) = candidate.parsed(ctx, parser) else {
+                    *incomplete = true;
+                    return None;
+                };
                 if let Some(text) = super::expand_parsed(&local, parsed, &doc, call) {
                     if self.hook.is_none() || self.finished() {
                         return Some((text, None));
                     }
                     if hooks.len() + text.len() >= MAX_SOURCE {
+                        *incomplete = true;
                         return None;
                     }
                     hooks.push_str(&text);
                     hooks.push('\n');
-                } else if self.hook.is_none() && crate::parameters::accepts_call(&doc, call, d) {
+                } else if self.hook.is_some() {
+                    // Keep the results of other hooks, but an unresolved
+                    // one could reopen arbitrary owners.
+                    *incomplete = true;
+                } else if crate::parameters::accepts_call(&doc, call, d) {
                     // This macro matched but could not be evaluated. Trying
                     // another scope would invent a different expansion.
                     return None;
                 }
             }
             if self.hook.is_none() && ctx.defines_class_method(&scope, name) {
-                return None;
+                break;
             }
         }
-        (!hooks.is_empty()).then_some((hooks, None))
+        // No applicable hook or macro is a successful no-op.
+        Some((hooks, None))
     }
 }
 
@@ -261,7 +295,7 @@ type Macros = HashMap<String, Vec<Candidate>>;
 fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) -> Vec<Candidate> {
     let mut hooks = Vec::new();
     for (id, d) in index.declarations.iter().enumerate().skip(from) {
-        if d.macro_scope.as_ref().is_some_and(|s| s.template.is_some()) {
+        if d.macro_scope.is_some() {
             let candidate = Candidate {
                 file,
                 index: id,
@@ -318,6 +352,7 @@ struct Budget {
     used: Vec<usize>,
     share: Vec<usize>,
     spare: usize,
+    exhausted: bool,
 }
 
 impl Budget {
@@ -331,17 +366,16 @@ impl Budget {
             used: vec![0; files],
             share,
             spare: FUEL,
+            exhausted: false,
         }
     }
 
     fn take(&mut self, file: usize) -> bool {
-        if self.used[file] == FUEL {
+        if self.used[file] == FUEL || (self.used[file] >= self.share[file] && self.spare == 0) {
+            self.exhausted = true;
             return false;
         }
         if self.used[file] >= self.share[file] {
-            if self.spare == 0 {
-                return false;
-            }
             self.spare -= 1;
         }
         self.used[file] += 1;
@@ -465,6 +499,61 @@ fn anchors(
         .then_some(anchors)
 }
 
+// A relative declaration can only reopen its enclosing namespace or
+// a descendant. A require or an absolute reopening can affect any owner.
+fn escapes_owner(source: &str) -> bool {
+    if source.contains("require") {
+        return true;
+    }
+    if !source.contains("::") {
+        return false;
+    }
+    let mut words = source
+        .split(|c: char| !c.is_alphanumeric() && c != ':' && c != '_')
+        .filter(|s| !s.is_empty());
+    while let Some(word) = words.next() {
+        if matches!(word, "class" | "struct" | "module" | "lib")
+            && words.next().is_some_and(|w| w.starts_with("::"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// Unrenderable interpolations are open-ended unless they can only
+// yield a quoted string or a numeric value.
+fn opaque_splice(doc: &Document) -> bool {
+    let mut cursor = doc.tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "macro_expression" {
+            let Some(expr) = node.named_child(0) else {
+                return true;
+            };
+            if expr.kind() != "integer"
+                && !expr.child_by_field_name("method").is_some_and(|name| {
+                    doc.source(name) == "stringify"
+                        || name.kind() == "operator"
+                            && expr
+                                .child_by_field_name("receiver")
+                                .is_some_and(|r| r.kind() == "integer")
+                })
+            {
+                return true;
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Live {
     // Reflection and runtime lookup share the same require order and
@@ -475,9 +564,26 @@ pub(crate) struct Live {
     paths: Vec<String>,
     target: crate::project::Target,
     indexes: BTreeMap<String, Index>,
+    incomplete: bool,
+    open_owners: HashSet<String>,
 }
 
 impl Live {
+    pub(crate) fn complete_for(&self, mut owner: &str) -> bool {
+        if self.incomplete || self.open_owners.contains("") {
+            return false;
+        }
+        loop {
+            if self.open_owners.contains(owner) {
+                return false;
+            }
+            let Some((parent, _)) = owner.rsplit_once("::") else {
+                return true;
+            };
+            owner = parent;
+        }
+    }
+
     // Source positions may move without changing what a macro observes.
     // Keep the file order and generated declarations only while every
     // invocation still sees the same declarations in the same order.
@@ -557,6 +663,8 @@ impl Live {
                 install(&mut hooks, added);
                 continue;
             }
+            live.open_owners
+                .extend(index.incomplete_sites.iter().cloned());
             sources.push((i, added));
             for site in index.sites.iter().rev().filter(|s| s.finished()) {
                 finished.push(Work::source(i, site));
@@ -632,11 +740,12 @@ impl Live {
             };
             let expansion = match &job {
                 Job::Site(site) => site
-                    .expand(&ctx, &mut parser, &macros, depth)
+                    .expand(&ctx, &mut parser, &macros, depth, &mut live.incomplete)
                     .filter(|(text, _)| text.trim() != site.code.trim()),
                 Job::Added { method, hook } => {
                     let candidate = &hooks[owner][*hook];
                     let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
+                        live.incomplete = true;
                         continue;
                     };
                     super::method_hook(&ctx, parsed, Value::Method(i, *method))
@@ -644,9 +753,23 @@ impl Live {
                 }
             };
             let Some((source, origin)) = expansion else {
+                // A macro can reopen arbitrary types. Only a literal
+                // conditional confined to the current namespace is local.
+                if let Job::Site(site) = &job
+                    && !owner.is_empty()
+                    && (site.hook.is_some() || (site.name.is_none() && !escapes_owner(&site.code)))
+                {
+                    live.open_owners.insert(owner.clone());
+                } else {
+                    live.incomplete = true;
+                }
                 continue;
             };
-            if source.trim().is_empty() || source.len() > bytes {
+            if source.trim().is_empty() {
+                continue;
+            }
+            if source.len() > bytes {
+                live.incomplete = true;
                 continue;
             }
             bytes -= source.len();
@@ -654,9 +777,24 @@ impl Live {
             if source.contains("__microlite_macro_") {
                 live.position_sensitive.insert(uri.into());
             }
+            let local = !owner.is_empty() && !escapes_owner(&source);
             let Some(mut fragment) = Index::fragment(&mut parser, source, owner) else {
+                if local {
+                    live.open_owners.insert(owner.clone());
+                } else {
+                    live.incomplete = true;
+                }
                 continue;
             };
+            live.open_owners
+                .extend(fragment.incomplete_sites.iter().cloned());
+            live.incomplete |= fragment.requires.iter().any(|path| {
+                !original.requires.contains(path)
+                    && !original
+                        .project_requires
+                        .values()
+                        .any(|paths| paths.contains(path))
+            });
             if depth < 8 {
                 for mut nested in std::mem::take(&mut fragment.sites).into_iter().rev() {
                     nested.start = start;
@@ -673,6 +811,8 @@ impl Live {
                         in_hook,
                     });
                 }
+            } else if !fragment.sites.is_empty() {
+                live.incomplete = true;
             }
             if fragment.declarations.is_empty() {
                 continue;
@@ -702,6 +842,7 @@ impl Live {
                 live.indexes.insert((*uri).into(), index);
             }
         }
+        live.incomplete |= fuel.exhausted || hook_pairs.exhausted;
         live.macro_names = macros.into_keys().collect();
         live
     }
@@ -718,6 +859,91 @@ mod tests {
 
     fn collect(index: &Index) -> Live {
         Live::collect(&[("source", index)], &DEFAULT_TARGET, None)
+    }
+
+    #[test]
+    fn no_expansion_and_an_unknown_expansion_have_different_coverage() {
+        let normal = index(
+            r#"module Hook
+  macro included
+    def installed; end
+  end
+end
+module Other
+end
+class Item
+  include Other
+  {% if false %}{{read_file("never")}}{% end %}
+  def existing; end
+end"#,
+        );
+        assert!(collect(&normal).complete_for("Item"));
+        let before = index(
+            r#"class Item
+  macro add
+    def {{read_file("word").strip.id}}; end
+  end
+  add
+end"#,
+        );
+        let mut live = collect(&before);
+        assert!(!live.complete_for("Item"));
+        assert!(!live.refresh("source", &before, &normal));
+
+        let after = index(
+            r#"class Item
+  macro add
+    def {{:valid.id}}; end
+  end
+  add
+end"#,
+        );
+        assert!(collect(&after).complete_for("Item"));
+    }
+
+    #[test]
+    fn incomplete_declarations_propagate_only_as_far_as_their_effects() {
+        let confined = index(
+            r#"class Item
+  {% if env("OPTION") %}def optional; end{% end %}
+end"#,
+        );
+        let live = collect(&confined);
+        assert!(!live.complete_for("Item"));
+        assert!(!live.complete_for("Item::Nested"));
+        assert!(live.complete_for("Other"));
+        for body in [
+            r#"{% if env("OPTION") %}class ::Other; def optional; end; end{% end %}"#,
+            r#"{{ read_file("methods").id }}"#,
+            r#"macro run_it; class ::Other; def {{read_file("word").id}}; end; end; end
+            run_it"#,
+        ] {
+            let live = collect(&index(&format!("class Item\n{body}\nend")));
+            assert!(!live.complete_for("Other"), "{body}");
+        }
+    }
+
+    #[test]
+    fn generated_imports_must_already_be_in_the_program() {
+        let code = r#"macro extra
+  require "./helper"
+end
+extra"#;
+        let mut source = index(code);
+        assert!(!collect(&source).complete_for("String"));
+        source.requires.push("./helper".into());
+        assert!(collect(&source).complete_for("String"));
+    }
+
+    #[test]
+    fn oversized_and_recursive_expansions_cannot_establish_absence() {
+        let long = format!(
+            "macro emit; {{{{read_file(\"file\").id}}}}; end\nemit(\"{}\")",
+            "a".repeat(MAX_SOURCE)
+        );
+        assert!(!collect(&index(&long)).complete_for("Item"));
+        let recursive = index("macro first; second; end\nmacro second; first; end\nfirst");
+        assert!(!collect(&recursive).complete_for("Item"));
     }
 
     #[test]
@@ -749,6 +975,7 @@ end"#,
         );
         let files = [("app", &after), ("dependency", &before)];
         let live = Live::collect(&files, &DEFAULT_TARGET, None);
+        assert!(!live.complete_for("Report"));
         assert!(live.get("app").is_some_and(|(_, i)| {
             i.declarations
                 .iter()

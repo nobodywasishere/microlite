@@ -204,6 +204,12 @@ pub(crate) fn inline(ctx: &Context<'_>, doc: &Document, node: Node) -> Option<St
         return None;
     }
     let mut eval = Eval::new(ctx, doc, node);
+    // An unconditional declaration table can expand to hundreds of
+    // kilobytes of stubs. It still shares the live program's byte budget.
+    if node.kind() == "macro_begin" {
+        eval.steps = 32768;
+        eval.output_limit = 512 * 1024;
+    }
     eval.emit(doc, node, DEPTH)?;
     Some(eval.output)
 }
@@ -215,6 +221,7 @@ struct Eval<'a> {
     vars: BTreeMap<String, Value>,
     temps: BTreeMap<String, usize>,
     output: String,
+    output_limit: usize,
     splices: Splices,
     indexed: Option<&'a dyn Fn(&str) -> bool>,
     reads: Vec<(usize, String)>,
@@ -232,6 +239,7 @@ impl<'a> Eval<'a> {
             vars: BTreeMap::new(),
             temps: BTreeMap::new(),
             output: String::new(),
+            output_limit: MAX_SOURCE,
             splices: Splices::default(),
             indexed: None,
             reads: Vec::new(),
@@ -241,7 +249,7 @@ impl<'a> Eval<'a> {
         }
     }
     fn write(&mut self, text: &str) -> Option<()> {
-        if self.output.len() + text.len() > MAX_SOURCE {
+        if self.output.len() + text.len() > self.output_limit {
             return None;
         }
         self.output.push_str(text);

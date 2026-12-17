@@ -81,8 +81,13 @@ impl Index {
         }
         // Only declarations are lifted out of the template, never imports.
         let requires = self.requires.len();
+        // The live evaluator runs the whole begin with its bindings. Running
+        // its nested loops again in isolation would lose those same bindings.
+        let (sites, bytes) = (self.sites.len(), self.site_bytes);
         self.visit(doc, tree.root_node(), owner);
         self.requires.truncate(requires);
+        self.sites.truncate(sites);
+        self.site_bytes = bytes;
     }
 }
 
