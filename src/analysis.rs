@@ -590,6 +590,8 @@ impl<'a> Analysis<'a> {
             } else {
                 "[]"
             }
+        } else if expr.kind() == "op_assign" {
+            name.strip_suffix('=').unwrap_or(name)
         } else if expr.kind() == "implicit_object_call" {
             name.trim_start_matches('.').trim_start()
         } else {

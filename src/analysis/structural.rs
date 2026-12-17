@@ -2,6 +2,7 @@
 //! method. The visible program supplies possible implementations, never a
 //! closed universe of types. Even a unique witness stays partial.
 mod blocks;
+mod forward;
 mod mixins;
 
 use super::{Analysis, Node, Receiver, unions};
@@ -59,7 +60,9 @@ impl<'a> Analysis<'a> {
             budget = budget.checked_sub(1)?;
             for read in self.structural_reads(id)? {
                 let expr = read.parent()?;
-                if expr.child_by_field_name("receiver") == Some(read) {
+                if expr.child_by_field_name("receiver") == Some(read)
+                    || (expr.kind() == "op_assign" && expr.child_by_field_name("lhs") == Some(read))
+                {
                     uses.push(expr);
                 } else if expr.kind() == "assign"
                     && expr.child_by_field_name("rhs") == Some(read)
@@ -80,6 +83,7 @@ impl<'a> Analysis<'a> {
         let mut remaining = 1024usize;
         let mut seen = BTreeSet::new();
         let mut uses = self.receiver_uses(id)?;
+        self.forward_input_operations(id, &mut uses)?;
         self.forward_yielded_operations(&mut uses)?;
         for expr in uses {
             let Some(call) = Call::from_expr(self.doc, expr) else {
@@ -287,7 +291,11 @@ impl<'a> Analysis<'a> {
             if shared.len() != 1 {
                 return None;
             }
-            shared.pop()?
+            let shared = shared.pop()?;
+            if !self.supports_concrete_operations(&shared, &requirements) {
+                return None;
+            }
+            shared
         };
         Some(Receiver::from_member(&unions::join([
             found.as_str(),

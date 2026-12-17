@@ -117,6 +117,25 @@ impl<'a> Analysis<'a> {
         })
     }
 
+    // A shared interface can omit operations supplied separately by its
+    // implementors. If it declares one abstractly, returning that interface
+    // would point the operation at a requirement instead of an implementation.
+    pub(super) fn supports_concrete_operations(
+        &self,
+        owner: &str,
+        requirements: &[Requirement<'a>],
+    ) -> bool {
+        let receiver = Receiver::from_member(owner);
+        requirements.iter().all(|req| {
+            !self
+                .lookup(&receiver, &req.name, true)
+                .iter()
+                .any(|(_, d)| {
+                    d.signature.starts_with("abstract def ") && self.accepts_operation(&req.call, d)
+                })
+        })
+    }
+
     // A common method is safe for navigation even when the enclosing
     // receiver has no unique nominal type. Overrides must remain ambiguous.
     pub(super) fn shared_operation(
@@ -135,7 +154,9 @@ impl<'a> Analysis<'a> {
             let [(_, method)] = methods.as_slice() else {
                 return None;
             };
-            if origin.is_some_and(|prev| !std::ptr::eq(prev, *method)) {
+            if method.signature.starts_with("abstract def ")
+                || origin.is_some_and(|prev| !std::ptr::eq(prev, *method))
+            {
                 return None;
             }
             origin = Some(*method);

@@ -709,9 +709,22 @@ impl super::Document {
     // enclosing conditions run before it, never a sibling branch.
     pub(crate) fn writes_before<'a>(
         &self,
+        scope: Node<'a>,
+        read: Node<'a>,
+        budget: &mut usize,
+    ) -> Option<Writes<'a>> {
+        self.writes_at_read(scope, read, budget, false)
+    }
+
+    // A send before the first update constrains the incoming value,
+    // even if a later iteration may receive a different type. Continue
+    // to check every intervening assignment in the current iteration.
+    pub(super) fn writes_at_read<'a>(
+        &self,
         mut scope: Node<'a>,
         read: Node<'a>,
         budget: &mut usize,
+        first_iteration: bool,
     ) -> Option<Writes<'a>> {
         let name = self.source(read);
         let mut live = vec![None];
@@ -737,7 +750,7 @@ impl super::Document {
                         return None;
                     }
                     // A previous iteration may have changed this local.
-                    if !resets_in_condition(scope, &live) {
+                    if !first_iteration && !resets_in_condition(scope, &live) {
                         let mut prior = live.clone();
                         let mut exits = LoopExits::default();
                         self.follow(

@@ -202,3 +202,41 @@ end"#
         .is_null()
     );
 }
+
+#[test]
+fn abstract_contracts_are_not_shared_implementations() {
+    let providers = format!(
+        r#"{PROVIDERS}
+module Collection(T)
+  abstract def visit(& : T ->)
+  def check(& : T ->); false; end
+end
+class List
+  include Collection(String)
+  def visit(& : String ->); end
+end
+class Basket
+  include Collection(String)
+  def visit(& : String ->); end
+end"#
+    );
+    for body in [
+        "items = value.items\nitems.check { }\nitems.vis¦it { }",
+        "value.inspect_with &.check { }\nvalue.inspect_with &.vis¦it { }",
+    ] {
+        assert_eq!(query(&providers, body, "definition"), json!([]), "{body}");
+    }
+    let body = "value.inspect_with &.ch¦eck { }\nvalue.inspect_with &.visit { }";
+    let locs = query(&providers, body, "definition");
+    assert_eq!(locs.as_array().unwrap().len(), 1, "{locs}");
+    assert_eq!(locs[0]["range"]["start"]["line"], 15, "{locs}");
+
+    // Distinct implementations with a common inherited abstract contract
+    // must not be forwarded even if the declarations agree by identity.
+    let abstract_only = providers
+        .replace("class List", "abstract class List")
+        .replace("class Basket", "abstract class Basket")
+        .replace("def visit(& : String ->); end", "def reset; end");
+    let body = "value.inspect_with &.reset\nvalue.inspect_with &.vis¦it { }";
+    assert_eq!(query(&abstract_only, body, "definition"), json!([]));
+}

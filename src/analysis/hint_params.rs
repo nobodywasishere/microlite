@@ -71,7 +71,7 @@ impl<'a> Analysis<'a> {
 
     // Follow one binding in the current tree. The spelling search is only a
     // prefilter; every result must be an identifier with this reaching write.
-    fn live_reads(&self, id: Node<'a>, allow_truthy: bool) -> Option<Vec<Node<'a>>> {
+    fn live_reads(&self, id: Node<'a>, structural: bool) -> Option<Vec<Node<'a>>> {
         use crate::index::flow::Guard;
 
         let scope = super::ancestors(id).find(|n| super::is_scope(n.kind()))?;
@@ -104,7 +104,11 @@ impl<'a> Analysis<'a> {
                 || super::ancestors(read)
                     .take_while(|&n| n != scope)
                     .any(|n| n.kind().starts_with("macro_"))
-                || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[write])
+                || self
+                    .doc
+                    .writes_at_read(body, read, &mut 512, structural)
+                    .as_deref()
+                    != Some(&[write])
                 || !self
                     .doc
                     .guards_at(
@@ -116,7 +120,7 @@ impl<'a> Analysis<'a> {
                     )
                     .iter()
                     .all(|guard| {
-                        allow_truthy
+                        structural
                             && match guard {
                                 Guard::Truth(true) => true,
                                 Guard::Is(name, false) => name == "Nil",

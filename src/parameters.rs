@@ -275,11 +275,24 @@ impl<'a> Call<'a> {
         if expr.has_error() {
             return None;
         }
-        if expr.kind() == "assign_call" {
-            let parent = expr.parent().filter(|p| p.kind() == "assign")?;
-            let mut call = Self::new(expr.child_by_field_name("method")?)?;
+        if matches!(expr.kind(), "assign_call" | "op_assign") {
+            let (method, assignment) = if expr.kind() == "op_assign" {
+                // x += y sends +(y) to the old value. The short-circuit
+                // assignments test truthiness and do not send operators.
+                let op = expr
+                    .named_children(&mut expr.walk())
+                    .find(|n| n.kind() == "operator")?;
+                if matches!(doc.source(op), "&&=" | "||=") {
+                    return None;
+                }
+                (op, expr)
+            } else {
+                let parent = expr.parent().filter(|p| p.kind() == "assign")?;
+                (expr.child_by_field_name("method")?, parent)
+            };
+            let mut call = Self::new(method)?;
             call.args.push(Argument {
-                node: parent.child_by_field_name("rhs")?,
+                node: assignment.child_by_field_name("rhs")?,
                 name: None,
             });
             return Some(call);
