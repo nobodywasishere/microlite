@@ -13,6 +13,7 @@ pub(super) enum Goal<'a> {
     Binding,
     UnresolvedYield,
     Result(Node<'a>),
+    Operation(Node<'a>),
 }
 
 struct Requirement<'a> {
@@ -31,6 +32,11 @@ impl<'a> Analysis<'a> {
     // agree on the type of an operation. Project only an actual use of
     // an open input. Missing names and failed explicit types stay unknown.
     pub(super) fn structural_result(&self, expr: Node<'a>) -> Option<Receiver> {
+        let id = self.open_parameter(expr)?;
+        self.solve_receiver(id, Goal::Result(expr))
+    }
+
+    pub(super) fn open_parameter(&self, expr: Node<'a>) -> Option<Node<'a>> {
         let id = self.local(expr.child_by_field_name("receiver")?)?;
         let param = id.parent()?;
         if param.kind() != "param"
@@ -40,7 +46,7 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        self.solve_receiver(id, Goal::Result(expr))
+        Some(id)
     }
 
     // Follow plain value copies in the same scope. A read must still see
@@ -51,7 +57,7 @@ impl<'a> Analysis<'a> {
         let mut budget = 16usize;
         while let Some(id) = pending.pop() {
             budget = budget.checked_sub(1)?;
-            for read in self.input_reads(id)? {
+            for read in self.structural_reads(id)? {
                 let expr = read.parent()?;
                 if expr.child_by_field_name("receiver") == Some(read) {
                     uses.push(expr);
@@ -96,7 +102,10 @@ impl<'a> Analysis<'a> {
             } else {
                 next.unwrap_or(expr)
             };
-            if !seen.insert(self.doc.source(signature)) && goal != Goal::Result(expr) {
+            if !seen.insert(self.doc.source(signature))
+                && goal != Goal::Result(expr)
+                && goal != Goal::Operation(expr)
+            {
                 continue;
             }
             let mut owners = BTreeSet::new();
@@ -200,6 +209,7 @@ impl<'a> Analysis<'a> {
                             self.lookup(&value, &next_name, true)
                                 .iter()
                                 .any(|(_, d)| !d.protected && self.accepts_operation(&next, d))
+                                && self.supports_block_operations(&value, &next, &next_name)
                         })
                     })
                     .collect::<BTreeSet<_>>();
@@ -213,6 +223,10 @@ impl<'a> Analysis<'a> {
             matches = viable;
         }
 
+        if let Goal::Operation(expr) = goal {
+            let req = requirements.iter().find(|req| req.expr == expr)?;
+            return self.shared_operation(req, &matches);
+        }
         if let Goal::Result(expr) = goal {
             if !(2..=64).contains(&matches.len()) {
                 return None;

@@ -112,3 +112,93 @@ fn block_annotations_and_overload_shape_determine_forwarding() {
     let hover = query(&ambiguous, body, "hover");
     assert_ne!(hover["contents"]["value"], "value : ~Record", "{hover}");
 }
+
+#[test]
+fn reader_chains_check_the_operations_required_of_a_yielded_element() {
+    let providers = r#"class Rows(T)
+  def visit(& : T ->); end
+end
+class Message
+  def display(id : Int32); end
+end
+class Picture
+  def display(key : String); end
+end
+class Messages
+  getter rows : Rows(Message)
+end
+class Pictures
+  getter rows : Rows(Picture)
+end"#;
+    for (body, expected) in [
+        (
+            "va¦lue.rows.visit { |row| row.display(1) }",
+            "value : ~Messages",
+        ),
+        ("va¦lue.rows.visit(&.display(4))", "value : ~Messages"),
+        (
+            r#"va¦lue.rows.visit { |row| row.display("x") }"#,
+            "value : ~Pictures",
+        ),
+        (r#"va¦lue.rows.visit &.display("x")"#, "value : ~Pictures"),
+    ] {
+        let hover = query(providers, body, "hover");
+        assert_eq!(hover["contents"]["value"], expected, "{body}: {hover}");
+    }
+    for body in [
+        "va¦lue.rows.visit { |row| row.display(unknown) }",
+        "va¦lue.rows.visit { |row| row.display(true) }",
+        "va¦lue.rows.visit { |row| others.visit { |row| row.display(2) } }",
+        "va¦lue.rows.visit { |row| row = replacement; row.display(2) }",
+        "va¦lue.rows.visit { |row| row.display(2) }; value.rows.visit(&.display(\"x\"))",
+    ] {
+        assert!(query(providers, body, "hover").is_null(), "{body}");
+    }
+}
+
+#[test]
+fn forwarded_shorthand_navigates_to_an_agreed_origin_only() {
+    let providers = format!(
+        r#"{PROVIDERS}
+module Stream
+  def probe(&); yield 1; end
+end
+class Column
+  include Stream
+  def clear; end
+end
+class Drawer
+  include Stream
+  def clear; end
+end
+class Other
+  def probe(&); yield "other"; end
+end"#
+    );
+    let body = "value.inspect_with &.clear\nvalue.inspect_with &.pr¦obe { }";
+    let jump = query(&providers, body, "definition");
+    assert_eq!(jump.as_array().unwrap().len(), 1, "{jump}");
+    assert_eq!(jump[0]["range"]["start"]["line"], 14, "{jump}");
+    let repeated = format!("value.inspect_with &.probe {{ }}\n{body}");
+    assert_eq!(query(&providers, &repeated, "definition"), jump);
+    let changed = format!("{providers}\nclass Drawer; def probe(&); yield 2; end; end");
+    assert_eq!(query(&changed, body, "definition"), json!([]));
+    assert_eq!(
+        query(
+            &providers,
+            &body.replace("pr¦obe", "probe").replace("clear", "cl¦ear"),
+            "definition"
+        ),
+        json!([])
+    );
+    assert!(
+        query(
+            &providers,
+            &body
+                .replace("pr¦obe", "probe")
+                .replacen("value", "va¦lue", 1),
+            "hover"
+        )
+        .is_null()
+    );
+}

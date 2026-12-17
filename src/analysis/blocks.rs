@@ -164,9 +164,17 @@ impl<'a> Analysis<'a> {
             .parent()?
             .parent()
             .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
-        let source = Receiver {
-            name: self.block_input(call, 1, 0, depth + 1)?,
-            class: false,
+        let source = if let Some(name) = self.block_input(call, 1, 0, depth + 1) {
+            Receiver { name, class: false }
+        } else {
+            // A forwarded send can have one declaration even though the
+            // untyped parameter has several possible implementations.
+            let id = self.open_parameter(call)?;
+            let mut first = expr;
+            while let Some(inner) = first.child_by_field_name("receiver") {
+                first = inner;
+            }
+            self.solve_receiver(id, super::structural::Goal::Operation(first))?
         };
         if let Some(inner) = expr.child_by_field_name("receiver") {
             self.project_member(source, inner, depth + 1)

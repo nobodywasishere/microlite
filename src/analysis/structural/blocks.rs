@@ -1,7 +1,7 @@
 //! A block that receives the original object can constrain that same
 //! binding. Require all viable public implementations to agree on the
 //! forwarding, including methods that never invoke their block.
-use super::{Analysis, Call, Node};
+use super::{Analysis, BTreeSet, Call, Node, Receiver, Requirement, unions};
 use crate::index::{BlockInputs, ParameterKind, Summary};
 
 impl<'a> Analysis<'a> {
@@ -58,26 +58,91 @@ impl<'a> Analysis<'a> {
             if !yields_self {
                 continue;
             }
-            if block.kind() == "block_argument" {
-                let Some(mut inner) = block
-                    .named_child(0)
-                    .filter(|n| n.kind() == "implicit_object_call")
-                else {
-                    continue;
-                };
-                // Only the first send of &.a.b is on the yielded object.
+            uses.extend(self.yield_operations(block)?);
+        }
+        Some(())
+    }
+
+    // Only the first send of &.a.b is on the yielded object. Multiple
+    // explicit parameters may destructure a tuple rather than bind it.
+    fn yield_operations(&self, block: Node<'a>) -> Option<Vec<Node<'a>>> {
+        if block.kind() == "block_argument" {
+            if let Some(mut inner) = block
+                .named_child(0)
+                .filter(|n| n.kind() == "implicit_object_call")
+            {
                 while let Some(first) = inner.child_by_field_name("receiver") {
                     inner = first;
                 }
-                uses.push(inner);
-            } else if let Some(params) = block.child_by_field_name("params")
-                && params.named_child_count() == 1
-                && let Some(id) = params.named_child(0)?.child_by_field_name("name")
-                && id.kind() == "identifier"
-            {
-                uses.extend(self.receiver_uses(id)?);
+                return Some(vec![inner]);
             }
+        } else if let Some(params) = block.child_by_field_name("params")
+            && params.named_child_count() == 1
+            && let Some(id) = params.named_child(0)?.child_by_field_name("name")
+            && id.kind() == "identifier"
+        {
+            return self.receiver_uses(id);
         }
-        Some(())
+        Some(vec![])
+    }
+
+    // A typed block exposes its input independently of the enclosing call.
+    // Use only detached signatures, never the active receiver's pending slot.
+    pub(super) fn supports_block_operations(
+        &self,
+        receiver: &Receiver,
+        call: &Call<'a>,
+        name: &str,
+    ) -> bool {
+        let Some(block) = call.block else { return true };
+        let Some(uses) = self.yield_operations(block) else {
+            return false;
+        };
+        if uses.is_empty() {
+            return true;
+        }
+        let mut methods = self.lookup(receiver, name, true);
+        methods.retain(|(_, d)| !d.protected && self.accepts_operation(call, d));
+        let Some(input) = self.block_input_for(None, receiver, methods, 1, 0, 0) else {
+            return false;
+        };
+        uses.into_iter().all(|expr| {
+            let Some(send) = Call::from_expr(self.doc, expr) else {
+                return true;
+            };
+            let method = self.call_name(expr, send.method);
+            self.lookup(&input, &method, true)
+                .iter()
+                .any(|(_, d)| !d.protected && self.accepts_operation(&send, d))
+        })
+    }
+
+    // A common method is safe for navigation even when the enclosing
+    // receiver has no unique nominal type. Overrides must remain ambiguous.
+    pub(super) fn shared_operation(
+        &self,
+        req: &Requirement<'a>,
+        matches: &BTreeSet<String>,
+    ) -> Option<Receiver> {
+        if !(2..=64).contains(&matches.len()) {
+            return None;
+        }
+        let mut origin: Option<&crate::index::Declaration> = None;
+        for owner in matches {
+            let recv = Receiver::from_member(owner);
+            let mut methods = self.lookup(&recv, &req.name, true);
+            methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
+            let [(_, method)] = methods.as_slice() else {
+                return None;
+            };
+            if origin.is_some_and(|prev| !std::ptr::eq(prev, *method)) {
+                return None;
+            }
+            origin = Some(*method);
+        }
+        Some(Receiver::from_member(&unions::join([
+            origin?.owner.as_str(),
+            unions::UNKNOWN,
+        ])?))
     }
 }

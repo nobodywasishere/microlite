@@ -12,6 +12,13 @@ const LIB: &str = r#"class Hash(K, V)
 end
 class Entry
 end
+class Factory
+  def initialize(value : String); end
+  def self.new(value : Bool) : Int32; 0; end
+end
+class Box(T)
+  def initialize(value : T); end
+end
 class Other(K, V)
   def fetch(key, &); end
 end
@@ -94,6 +101,35 @@ fn nested_cache_entry_survives_assignment_and_nonreturning_rescue() {
         query("hover", fetch, "result.source.si¦ze")["contents"]["value"],
         "def size : Int32"
     );
+}
+
+#[test]
+fn open_arguments_do_not_widen_fixed_initializer_results() {
+    let expr = "Entry.new(key)";
+    assert_eq!(
+        query("hover", expr, "ke¦y")["contents"]["value"],
+        "key : ~String"
+    );
+    for (expr, expected) in [
+        (expr, "App::Loader::Entry"),
+        ("Entry.new(source: key)", "App::Loader::Entry"),
+        (r#"Entry.new(flag ? "ok" : unknown)"#, "App::Loader::Entry"),
+        (r#"Entry.new(flag ? "ok" : true)"#, "~App::Loader::Entry"),
+        (
+            r#"Entry.new(flag ? "ok" : flag ? true : unknown)"#,
+            "~App::Loader::Entry",
+        ),
+        (r#"Factory.new(flag ? "ok" : unknown)"#, "~Factory"),
+        (r#"Box.new(flag ? "ok" : unknown)"#, "~Box(String)"),
+        (r#"Box(String).new(flag ? "ok" : unknown)"#, "Box(String)"),
+    ] {
+        assert_eq!(
+            query("hover", expr, "res¦ult")["contents"]["value"],
+            format!("result : {expected}"),
+            "{expr}"
+        );
+    }
+    assert!(query("hover", "Entry.new(false)", "res¦ult").is_null());
 }
 
 #[test]

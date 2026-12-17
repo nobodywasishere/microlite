@@ -59,9 +59,21 @@ impl<'a> Analysis<'a> {
             .or_else(|| self.structural_receiver(id))
     }
 
+    pub(super) fn input_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
+        self.live_reads(id, false)
+    }
+
+    // A non-nil check can expose operations on an optional input. It
+    // doesn't establish that a typed argument accepts the original value.
+    pub(super) fn structural_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
+        self.live_reads(id, true)
+    }
+
     // Follow one binding in the current tree. The spelling search is only a
     // prefilter; every result must be an identifier with this reaching write.
-    pub(super) fn input_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
+    fn live_reads(&self, id: Node<'a>, allow_truthy: bool) -> Option<Vec<Node<'a>>> {
+        use crate::index::flow::Guard;
+
         let scope = super::ancestors(id).find(|n| super::is_scope(n.kind()))?;
         if !matches!(scope.kind(), "method_def" | "block") || id.kind() != "identifier" {
             return None;
@@ -102,7 +114,15 @@ impl<'a> Analysis<'a> {
                         |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
                         |_| false,
                     )
-                    .is_empty()
+                    .iter()
+                    .all(|guard| {
+                        allow_truthy
+                            && match guard {
+                                Guard::Truth(true) => true,
+                                Guard::Is(name, false) => name == "Nil",
+                                _ => false,
+                            }
+                    })
             {
                 continue;
             }
@@ -122,48 +142,80 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut requirement: Option<String> = None;
-        let mut budget = 128usize;
-        for stmt in body
-            .named_children(&mut body.walk())
-            .filter(|n| !n.is_extra())
-        {
-            // A call inside a guard, loop or nested block imposes a
-            // requirement only on the paths that reach it.
-            let expr = match stmt.kind() {
-                "call" | "index_call" => stmt,
-                "assign" => stmt.child_by_field_name("rhs")?,
-                _ => break,
-            };
-            if !self.doc.source(expr).contains(self.doc.source(id)) {
-                continue;
-            }
-            let Some(call) = Call::from_expr(self.doc, expr) else {
-                continue;
-            };
-            for (i, arg) in call.args.iter().enumerate() {
-                let value = if arg.name.is_some() {
-                    arg.node.named_child(1)?
-                } else {
-                    arg.node
-                };
-                if value.kind() != "identifier"
-                    || self.doc.source(value) != self.doc.source(id)
-                    || self.doc.writes_before(body, value, &mut budget)?.as_slice() != [None]
-                {
-                    continue;
+        for read in self.input_reads(id)? {
+            if let Some(ty) = self.input_requirement(method, read) {
+                if requirement.as_ref().is_some_and(|prev| prev != &ty) {
+                    return None;
                 }
-                if let Some(ty) = self.required_argument(expr, &call, i) {
-                    if requirement.as_ref().is_some_and(|prev| prev != &ty) {
-                        return None;
-                    }
-                    requirement = Some(ty);
-                }
+                requirement = Some(ty);
             }
         }
         let mut result = Results::default();
         result.add(&requirement?, false)?;
         result.add(UNKNOWN, false)?;
         result.finish()
+    }
+
+    // Only the expression occupying the typed slot is constrained. For
+    // example, in consume(x.value) the restriction says nothing about x.
+    fn input_requirement(&self, method: Node<'a>, read: Node<'a>) -> Option<String> {
+        let parent = read.parent()?;
+        let (owner, field) = match parent.kind() {
+            "array" => (parent, "of"),
+            "hash_entry" => {
+                let field = if parent.named_child(0)? == read {
+                    "of_key"
+                } else {
+                    "of_value"
+                };
+                (parent.parent()?, field)
+            }
+            "type_declaration" if parent.child_by_field_name("value") == Some(read) => {
+                (parent, "type")
+            }
+            _ => {
+                let arg = if parent.kind() == "named_expr" {
+                    parent
+                } else {
+                    read
+                };
+                let expr = match arg.parent()? {
+                    list if list.kind() == "argument_list" => list.parent()?,
+                    assign
+                        if assign.kind() == "assign"
+                            && assign.child_by_field_name("rhs") == Some(read) =>
+                    {
+                        assign
+                            .child_by_field_name("lhs")
+                            .filter(|n| matches!(n.kind(), "index_call" | "assign_call"))?
+                    }
+                    _ => return None,
+                };
+                let call = Call::from_expr(self.doc, expr)?;
+                let index = call.args.iter().position(|a| a.node == arg)?;
+                return self.required_argument(expr, &call, index);
+            }
+        };
+        if owner.has_error() {
+            return None;
+        }
+        let ty = owner
+            .children_by_field_name(field, &mut owner.walk())
+            .find(Node::is_named)?;
+        let name = self.doc.source(ty);
+        let scope = self.owner(owner);
+        let vars = method.child_by_field_name("forall");
+        if name.split(super::forall::separator).any(|word| {
+            word == UNKNOWN
+                || self.type_parameter(&scope, word).is_some()
+                || vars.is_some_and(|vars| {
+                    vars.named_children(&mut vars.walk())
+                        .any(|v| self.doc.source(v) == word)
+                })
+        }) {
+            return None;
+        }
+        Some(self.resolve_type(owner, name))
     }
 
     // The local input is still symbolic. Only use a restriction shared

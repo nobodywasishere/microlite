@@ -919,6 +919,8 @@ impl<'a> Analysis<'a> {
         if Self::shorthand(node).is_some() {
             candidates.retain(|(_, d)| crate::parameters::accepts_call(self.doc, node, d));
         }
+        let initializers =
+            target.class && name == "new" && candidates.iter().all(|(_, d)| d.name == "initialize");
         let mut dispatch = crate::parameters::Dispatch::default();
         let matches = self.select_overloads(node, candidates, depth, &mut dispatch);
         if !target.class
@@ -935,7 +937,13 @@ impl<'a> Analysis<'a> {
         let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
         let target = scope.as_ref().unwrap_or(target);
         let mut result = unions::Results::default();
-        if dispatch.partial {
+        // An open argument cannot change what a successful initializer
+        // constructs, unless the class still has type parameters to bind.
+        // A factory or an uncovered concrete alternative remains partial.
+        let partial = dispatch.uncovered
+            || dispatch.open_input
+                && (!initializers || self.type_parameters(&target.name).is_some());
+        if partial {
             result.add(UNKNOWN, false)?;
         }
         if dispatch.distributed {
@@ -951,7 +959,7 @@ impl<'a> Analysis<'a> {
             }
         } else {
             let agreed = self.selected_result(node, target, name, &matches, &dispatch, depth);
-            if !dispatch.partial {
+            if !partial {
                 return agreed;
             }
             result.add_type(agreed)?;

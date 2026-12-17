@@ -1,0 +1,166 @@
+//! Constraints from a method's own operations, independent of all incoming calls.
+use microlite::Server;
+use serde_json::{Value, json};
+
+const LIB: &str = "file:///app/lib.cr";
+const API: &str = r#"module Api
+  class Input
+    def label; end
+    def drain; end
+  end
+  class Other
+    def label; end
+  end
+  def self.consume(value : Input); end
+  def self.value=(value : Input); end
+  def self.[](key : Input); end
+  def self.[]=(i : Int32, value : Input); end
+end"#;
+
+fn query(source: &str, feature: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"microlite/file","params":{"uri":LIB, "text":API}}));
+    let uri = "file:///app/main.cr";
+    let (before, after) = source.split_once('¦').unwrap();
+    let position = json!({"line":1 + before.matches('\n').count(),
+        "character":before.rsplit('\n').next().unwrap().encode_utf16().count()});
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"version":1,"text":format!("require \"./lib\"\n{before}{after}\n")
+        }}}),
+    );
+    let reply = server
+        .request(json!({"id":1, "method":format!("textDocument/{feature}"),
+        "params":{"textDocument":{"uri":uri}, "position":position}}))
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].clone()
+}
+
+fn check(body: &str, expected: Option<&str>) {
+    let code = format!("def show(it¦em)\n  {body}\nend");
+    let hover = query(&code, "hover");
+    assert_eq!(
+        hover["contents"]["value"],
+        expected.map_or(Value::Null, |ty| json!(format!("item : ~{ty}"))),
+        "{body}: {hover}"
+    );
+}
+
+#[test]
+fn a_typed_literal_identifies_an_earlier_receiver_even_inside_an_unrelated_branch() {
+    let code = r#"module Api
+  def self.wrap(item)
+    kind = item.la¦bel
+    if kind.is_a?(String)
+      kind
+    else
+      process([item] of Input)
+    end
+  end
+end"#;
+
+    for calls in [
+        "",
+        "Api.wrap(false)",
+        "Api.wrap(Api::Other.new)\nApi.wrap(unknown)",
+    ] {
+        let marked = format!("{code}\n{calls}");
+        let target = query(&marked, "definition");
+        assert_eq!(target.as_array().unwrap().len(), 1, "{target}");
+        assert_eq!(target[0]["uri"], LIB);
+        assert_eq!(target[0]["range"]["start"]["line"], 2);
+        let hint = query(&marked.replace("item.la¦bel", "it¦em.label"), "hover");
+        assert_eq!(hint["contents"]["value"], "item : ~Api::Input", "{hint}");
+    }
+}
+
+#[test]
+fn annotations_constrain_only_the_immediate_slot() {
+    for body in [
+        "[other, item] of Api::Input",
+        "{item => 1} of Api::Input => Int32",
+        "{:key => item} of Symbol => Api::Input",
+        "record : Api::Input = item",
+        "each { process([item] of Api::Input) }",
+    ] {
+        check(body, Some("Api::Input"));
+    }
+    check("[item] of Array(Api::Input)", Some("Array(Api::Input)"));
+    for body in [
+        "[item.label] of Api::Input",
+        "[*item] of Api::Input",
+        "[item]",
+        "{item => item} of Api::Input => Api::Other",
+        "[item] of Api::Other\n  Api.consume(item)",
+        "each { |item| [item] of Api::Input }",
+        "item = other if changed\n  [item] of Api::Input",
+        "[item] of Api::Input if item.is_a?(Api::Input)",
+        "return unless item.is_a?(Api::Input)\n  [item] of Api::Input",
+        "# [item] of Api::Input\n  \"[item] of Api::Input\"",
+        "{% if flag?(:x) %} [item] of Api::Input {% end %}",
+    ] {
+        check(body, None);
+    }
+}
+
+#[test]
+fn nested_calls_reuse_the_actual_slot_and_check_every_live_restriction() {
+    for body in [
+        "return process(Api.consume(item))",
+        "Api.value = item",
+        "Api[item]",
+        "Api[0] = item",
+        "process(Api.consume(value: item))",
+        "if enabled; process(Api.consume(item)); end",
+        "each { process(Api.consume(item)) }",
+        "return if disabled\n  process(Api.consume(item))",
+    ] {
+        check(body, Some("Api::Input"));
+    }
+    for body in [
+        "process(Api.consume(other))",
+        "each { |item| process(Api.consume(item)) }",
+        "item = other\n  process(Api.consume(item))",
+        "process(Api.consume(item.label))",
+        "process(Api.consume(item)) if item.is_a?(Api::Input)",
+        "return unless item.is_a?(Api::Input)\n  process(Api.consume(item))",
+        "Api.consume(item)\n  process([item] of Api::Other)",
+    ] {
+        check(body, None);
+    }
+}
+
+#[test]
+fn free_type_variables_in_the_body_do_not_denote_shadowed_constants() {
+    for source in [
+        "def show(it¦em, arg : T) forall T\n  [item] of T\nend",
+        "class Store(T)\n  def show(it¦em)\n    [item] of Array(T)\n  end\nend",
+    ] {
+        let hint = query(&format!("class T; end\n{source}"), "hover");
+        assert!(hint.is_null(), "{hint}");
+    }
+}
+
+#[test]
+fn non_nil_checks_allow_structural_operations_but_do_not_impose_typed_arguments() {
+    for body in [
+        "if item; item.drain; end",
+        "item.drain unless item.nil?",
+        "return unless item\n  item.drain",
+        "item && item.drain",
+        "if item; copy = item; copy.drain; end",
+    ] {
+        check(body, Some("Api::Input"));
+    }
+    for body in [
+        "if item; Api.consume(item); end",
+        "Api.consume(item) unless item.nil?",
+        "if item.is_a?(Api::Input); item.drain; end",
+        "item.drain if item.responds_to?(:drain)",
+        "return unless item.responds_to?(:drain)\n  item.drain",
+        "if item; item = other if changed; item.drain; end",
+    ] {
+        check(body, None);
+    }
+}

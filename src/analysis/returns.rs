@@ -548,7 +548,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut result = Results::default();
-        if dispatch.partial {
+        if dispatch.uncovered || dispatch.open_input {
             result.add(UNKNOWN, false)?;
         }
         let mut agreed = None;

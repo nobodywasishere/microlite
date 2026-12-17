@@ -11,7 +11,10 @@ use tree_sitter::Node;
 pub(crate) struct Dispatch<'a> {
     bindings: Vec<(&'a Declaration, usize, String)>,
     pub distributed: bool,
-    pub partial: bool,
+    // Unknown inputs can affect selection even if every concrete
+    // alternative was covered. Keep that distinct from a real gap.
+    pub open_input: bool,
+    pub uncovered: bool,
     pub incompatible: bool,
 }
 
@@ -157,7 +160,7 @@ pub(crate) fn select<'d>(
             }
             let arms = unions::members(name);
             dispatch.distributed |= arms.len() > 1;
-            dispatch.partial |= arms.contains(&UNKNOWN);
+            dispatch.open_input |= arms.contains(&UNKNOWN);
             arms.into_iter()
                 .filter(|&t| t != UNKNOWN)
                 .map(Some)
@@ -173,7 +176,7 @@ pub(crate) fn select<'d>(
         .saturating_mul(result.len());
     if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
         analysis.exhausted.set(true);
-        dispatch.partial = true;
+        dispatch.uncovered = true;
         return result;
     }
     let candidates: Vec<_> = result
@@ -214,10 +217,10 @@ pub(crate) fn select<'d>(
     let Some(coverage) = coverage::solve(&candidates, &mut analysis.solver_budget.borrow_mut())
     else {
         analysis.exhausted.set(true);
-        dispatch.partial = true;
+        dispatch.uncovered = true;
         return result;
     };
-    dispatch.partial |= coverage.missing;
+    dispatch.uncovered |= coverage.missing;
     if coverage.missing && !dispatch.distributed {
         // A missing restriction (e.g. an unindexed enum) does not
         // invalidate argument labels or block shape for navigation.
