@@ -8,6 +8,17 @@ pub(crate) fn types(text: &str) -> Option<Vec<&str>> {
     Some(List::parse_items(text)?.texts())
 }
 
+// A declaration header can include visibility, a keyword and a superclass.
+// Only the declared name's own parameter list belongs to the declaration.
+pub(crate) fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
+    let header = signature.split('<').next()?.trim_end();
+    let (head, params) = header.split_once('(')?;
+    if head.split_whitespace().last()? != name {
+        return None;
+    }
+    types(params.strip_suffix(')')?)
+}
+
 pub(crate) fn named_field(slot: &str) -> Option<(&str, &str)> {
     if !slot.contains(':') {
         return None;
@@ -112,6 +123,24 @@ pub(crate) fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declaration_parameters_exclude_keywords_and_superclasses() {
+        assert_eq!(
+            parameters(
+                "private abstract class App::Box(T, *U) < Parent(V)",
+                "App::Box"
+            ),
+            Some(vec!["T", "*U"])
+        );
+        assert_eq!(
+            parameters("module Marker(\n T,\n K)", "Marker"),
+            Some(vec!["T", "K"])
+        );
+        assert_eq!(parameters("class Box < Parent(T)", "Box"), None);
+        assert_eq!(parameters("class Other(T)", "Box"), None);
+        assert_eq!(parameters("class Box(T,", "Box"), None);
+    }
 
     #[test]
     fn arguments_are_borrowed_slots_including_nested_named_fields() {

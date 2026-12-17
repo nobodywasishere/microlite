@@ -6,8 +6,13 @@ use crate::{
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
     target::CONSTANTS,
-    types::unions,
+    types::{
+        generics,
+        parse::{Kind, List, Syntax},
+        unions,
+    },
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 // Narrow lookups to files that can contribute a declaration. Macros may
@@ -127,17 +132,20 @@ fn key(value: &Value) -> Option<&str> {
 }
 
 fn base(name: &str) -> &str {
-    name.trim_end_matches(".class")
-        .split('(')
-        .next()
-        .unwrap_or("")
-        .trim_start_matches("::")
+    generics::base(Syntax::instance(name).unwrap_or(name)).trim_start_matches("::")
 }
 
-fn arguments(name: &str) -> Option<Vec<&str>> {
-    // A declaration signature can include the leading class or module keyword.
-    let params = name.split_once('(')?.1.strip_suffix(')')?;
-    crate::types::generics::types(params)
+fn application<'s, 'a>(ty: &'s Syntax<'a>) -> (&'a str, Option<&'s List<'a>>) {
+    let (path, args) =
+        generics::application(ty).map_or((ty.text(), None), |(name, args)| (name, Some(args)));
+    (path.trim_start_matches("::"), args)
+}
+
+fn field<'a>(item: &Syntax<'a>) -> Option<(&'a str, &'a str)> {
+    let Kind::Field { name, ty } = &item.kind else {
+        return None;
+    };
+    Some((name.trim_matches('"'), ty.text()))
 }
 
 // Root types Crystal::Program installs even before loading the prelude.
@@ -162,34 +170,22 @@ pub(crate) fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
 
 // Normalize type syntax once before looking up the named type. Arrows
 // and tuple braces have no declaration of their own.
-fn nominal(raw: &str) -> Option<String> {
-    if raw.contains("->") || raw.starts_with('{') || raw.ends_with('*') || raw.ends_with(']') {
-        let doc = syntax(&format!("value : {raw}"));
-        let node = expression(&doc)?
-            .children_by_field_name("type", &mut doc.tree.root_node().walk())
-            .find(|n| n.is_named())?;
-        let args = || {
-            node.named_children(&mut node.walk())
-                .filter(|n| !n.is_extra())
-                .map(|n| doc.source(n))
-                .collect::<Vec<_>>()
-        };
-        return Some(match node.kind() {
-            "named_tuple_type" => format!("NamedTuple({})", args().join(", ")),
-            "tuple_type" => format!("Tuple({})", args().join(", ")),
-            "proc_type" => {
-                let mut types = args();
-                if node.child_by_field_name("return").is_none() {
-                    types.push("Nil");
-                }
-                format!("Proc({})", types.join(", "))
-            }
-            "pointer_type" => format!("Pointer({})", args().first()?),
-            "static_array_type" => format!("StaticArray({})", args().join(", ")),
-            _ => raw.into(),
-        });
-    }
-    Some(raw.into())
+fn nominal<'a>(ty: &Syntax<'a>) -> Cow<'a, str> {
+    Cow::Owned(match &ty.kind {
+        Kind::Group(inner) => return nominal(inner),
+        Kind::NamedTuple(fields) => format!("NamedTuple({})", fields.texts().join(", ")),
+        Kind::Tuple(fields) => format!("Tuple({})", fields.texts().join(", ")),
+        Kind::Proc { params, result, .. } => {
+            let mut types = params.texts();
+            types.push(result.as_deref().map_or("Nil", Syntax::text));
+            format!("Proc({})", types.join(", "))
+        }
+        Kind::Pointer(inner) => format!("Pointer({})", inner.text()),
+        Kind::StaticArray { element, size } => {
+            format!("StaticArray({}, {})", element.text(), size.text())
+        }
+        _ => return Cow::Borrowed(ty.text()),
+    })
 }
 
 fn primitive(ty: &str) -> bool {
@@ -212,18 +208,21 @@ fn visibility(d: &Declaration) -> Value {
 
 fn type_expr(ty: Option<&str>) -> Value {
     let Some(ty) = ty else { return Value::Nop };
-    let kind = if ty.ends_with(".class") {
-        "Metaclass"
-    } else if ty.contains("->") {
-        "ProcNotation"
-    } else if ty.starts_with('{') || ty.ends_with('*') || ty.ends_with(']') {
-        "Generic"
-    } else if unions::members(ty).len() > 1 {
-        "Union"
-    } else if ty.contains('(') {
-        "Generic"
-    } else {
-        "Path"
+    let syntax = Syntax::parse(ty);
+    let kind = match syntax.as_ref().map(|ty| &ty.kind) {
+        Some(Kind::Metaclass(_)) => "Metaclass",
+        Some(Kind::Proc { .. }) => "ProcNotation",
+        Some(Kind::TypeOf(_)) => "TypeOf",
+        _ if syntax.as_ref().is_some_and(|ty| unions::arms(ty).len() > 1) => "Union",
+        Some(
+            Kind::Tuple(_)
+            | Kind::NamedTuple(_)
+            | Kind::Pointer(_)
+            | Kind::StaticArray { .. }
+            | Kind::Path { args: Some(_), .. }
+            | Kind::Member { args: Some(_), .. },
+        ) => "Generic",
+        _ => "Path",
     };
     Value::Ast(kind.into(), ty.into())
 }
@@ -274,10 +273,11 @@ impl Context<'_> {
         } else {
             base(scope)
         };
+        let name = base(path);
         loop {
-            let path = qualify(owner, path);
-            if known(base(&path)) || builtin(base(&path)).is_some() {
-                return Some(path);
+            let qualified = qualify(owner, name);
+            if known(&qualified) || builtin(&qualified).is_some() {
+                return Some(qualify(owner, path));
             }
             if owner.is_empty() {
                 break;
@@ -297,14 +297,15 @@ impl Context<'_> {
     // superclasses before the enclosing namespace. Resolve the hierarchy
     // edges themselves with lexical lookup to avoid recursive searches.
     fn lookup_member(&self, mut scope: &str, path: &str) -> Option<String> {
-        if !path.contains("::") {
+        let head = base(path);
+        if !path.starts_with("::") && !head.contains("::") {
             while !scope.is_empty() {
                 for ancestor in self.hierarchy(scope)? {
-                    let member = qualify(base(&ancestor), path);
-                    if self.target.predefined(&member)
-                        || self.definitions(base(&member)).next().is_some()
+                    let owner = base(&ancestor);
+                    let member = qualify(owner, head);
+                    if self.target.predefined(&member) || self.definitions(&member).next().is_some()
                     {
-                        return Some(member);
+                        return Some(qualify(owner, path));
                     }
                 }
                 scope = scope.rsplit_once("::").map_or("", |p| p.0);
@@ -326,8 +327,8 @@ impl Context<'_> {
         // A depth-first traversal with explicit leave events distinguishes
         // a cycle from a diamond and evaluates each shared alias only once.
         let mut pending = Vec::new();
-        for ty in unions::members(&nominal(path)?) {
-            let Some(member) = self.lookup_member(self.owner, &nominal(ty)?) else {
+        for ty in unions::arms(&Syntax::parse(path)?) {
+            let Some(member) = self.lookup_member(self.owner, &nominal(ty)) else {
                 return optional.then_some(Value::Nil);
             };
             pending.push((member, false));
@@ -358,11 +359,11 @@ impl Context<'_> {
                     if !visiting.insert(member.clone()) {
                         return None;
                     }
-                    let class = member.ends_with(".class");
+                    let class = Syntax::instance(&member).is_some();
                     pending.push((member.clone(), true));
-                    for arm in unions::members(&nominal(target)?) {
-                        let mut resolved = self.lookup_member(d.owner(), &nominal(arm)?)?;
-                        if class && !resolved.ends_with(".class") {
+                    for arm in unions::arms(&Syntax::parse(target)?) {
+                        let mut resolved = self.lookup_member(d.owner(), &nominal(arm))?;
+                        if class && Syntax::instance(&resolved).is_none() {
                             resolved.push_str(".class");
                         }
                         pending.push((resolved, false));
@@ -512,9 +513,7 @@ impl Context<'_> {
         })
     }
 
-    fn members(&self, ty: &str, name: &str, args: &[Value]) -> Option<Value> {
-        let class = ty.ends_with(".class");
-        let path = base(ty);
+    fn members(&self, path: &str, class: bool, name: &str, args: &[Value]) -> Option<Value> {
         let fields = name == "instance_vars";
         let mut seen = BTreeSet::new();
         let mut out = vec![];
@@ -641,32 +640,33 @@ impl Context<'_> {
             _ => None,
         };
         let align_up = |n: u32, a: u32| n.checked_next_multiple_of(a);
-        let size = match ty.as_str() {
-            "Nil" => return Some((0, 1)),
-            "Void" | "Bool" | "Int8" | "UInt8" => 1,
-            "Int16" | "UInt16" | "Float16" => 2,
-            "Int32" | "UInt32" | "Float32" | "Char" | "Symbol" => 4,
-            "Int64" | "UInt64" | "Float64" => 8,
-            "Int128" | "UInt128" => 16,
-            _ if ty.ends_with(".class") => 4,
-            _ if ty.starts_with("Pointer(") => pointer()?,
-            _ if ty.starts_with("Proc(") => return Some((2 * pointer()?, pointer()?)),
-            _ if ty.starts_with("StaticArray(") => {
-                let args = arguments(&ty)?;
-                let [item, count] = args.as_slice() else {
+        let ty = Syntax::parse(&ty)?;
+        let (path, args) = application(&ty);
+        let size = match (path, args) {
+            ("Nil", None) => return Some((0, 1)),
+            ("Void" | "Bool" | "Int8" | "UInt8", None) => 1,
+            ("Int16" | "UInt16" | "Float16", None) => 2,
+            ("Int32" | "UInt32" | "Float32" | "Char" | "Symbol", None) => 4,
+            ("Int64" | "UInt64" | "Float64", None) => 8,
+            ("Int128" | "UInt128", None) => 16,
+            _ if matches!(ty.kind, Kind::Metaclass(_)) => 4,
+            ("Pointer", Some(_)) => pointer()?,
+            ("Proc", Some(_)) => return Some((2 * pointer()?, pointer()?)),
+            ("StaticArray", Some(args)) => {
+                let [item, count] = &*args.items else {
                     return None;
                 };
-                let (size, align) = self.layout(item, depth)?;
-                return Some((size.checked_mul(count.parse().ok()?)?, align));
+                let (size, align) = self.layout(item.text(), depth)?;
+                return Some((size.checked_mul(count.text().parse().ok()?)?, align));
             }
-            _ if ty.starts_with("Tuple(") || ty.starts_with("NamedTuple(") => {
+            ("Tuple" | "NamedTuple", Some(args)) => {
                 let mut size = 0;
                 let mut align = 1;
-                for item in arguments(&ty)? {
-                    let item = if ty.starts_with("NamedTuple(") {
-                        item.split_once(':')?.1.trim()
+                for item in &args.items {
+                    let item = if path == "NamedTuple" {
+                        field(item)?.1
                     } else {
-                        item
+                        item.text()
                     };
                     let (n, a) = self.layout(item, depth)?;
                     size = align_up(size, a)?.checked_add(n)?;
@@ -677,7 +677,10 @@ impl Context<'_> {
             // A nilable reference is a nullable pointer. A tagged value
             // union needs the compiler's layout and is left unresolved.
             _ => {
-                let ty = ty.strip_suffix('?').unwrap_or(&ty);
+                let ty = match &ty.kind {
+                    Kind::Nilable(inner) => inner.text(),
+                    _ => ty.text(),
+                };
                 if !matches!(
                     self.reflect(&Value::Type(ty.to_owned()), "class?", &[]),
                     Some(Value::Bool(true))
@@ -707,22 +710,23 @@ impl Context<'_> {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            let parts = unions::members(&name);
+            let syntax = Syntax::parse(&name)?;
+            let parts = unions::arms(&syntax);
             if parts.len() > 1 {
-                pending.extend(parts.into_iter().map(str::to_owned));
+                pending.extend(parts.into_iter().map(|ty| ty.text().to_owned()));
                 continue;
             }
-            let path = base(&name);
-            if name.ends_with(".class") || primitive(path) {
+            let (path, args) = application(&syntax);
+            if matches!(syntax.kind, Kind::Metaclass(_)) || primitive(path) {
                 continue;
             }
             match path {
                 "Void" | "Pointer" | "Proc" => return Some(true),
-                "StaticArray" => pending.push(arguments(&name)?.first()?.to_string()),
-                "Tuple" => pending.extend(arguments(&name)?.into_iter().map(str::to_owned)),
+                "StaticArray" => pending.push(args?.items.first()?.text().to_owned()),
+                "Tuple" => pending.extend(args?.items.iter().map(|ty| ty.text().to_owned())),
                 "NamedTuple" => {
-                    for entry in arguments(&name)? {
-                        pending.push(entry.split_once(':')?.1.trim().into());
+                    for entry in &args?.items {
+                        pending.push(field(entry)?.1.into());
                     }
                 }
                 _ => {
@@ -735,7 +739,8 @@ impl Context<'_> {
                         Some(10) => continue,
                         Some(5) => return Some(true),
                         Some(23) => {
-                            let Value::Array(fields) = self.members(path, "instance_vars", &[])?
+                            let Value::Array(fields) =
+                                self.members(path, false, "instance_vars", &[])?
                             else {
                                 return None;
                             };
@@ -763,9 +768,20 @@ impl Context<'_> {
         resolve: impl FnOnce(&str) -> Option<Value>,
     ) -> Option<Value> {
         use Value::*;
-        let path = base(ty);
-        let class = ty.ends_with(".class");
-        let instance = ty.strip_suffix(".class").unwrap_or(ty);
+        // @top_level is spelled "::". It names a scope without a type expression.
+        let syntax = Syntax::parse(ty);
+        let (instance, class) = match syntax.as_ref().map(|ty| &ty.kind) {
+            Some(Kind::Metaclass(inner)) => (Some(inner.as_ref()), true),
+            _ => (syntax.as_ref(), false),
+        };
+        let (path, slots) = instance.map_or((ty.trim_start_matches("::"), None), application);
+        let instance = instance.map_or(ty, Syntax::text);
+        let arms = || {
+            syntax.as_ref().map_or_else(
+                || vec![ty],
+                |ty| unions::arms(ty).into_iter().map(Syntax::text).collect(),
+            )
+        };
         let decl = || self.definitions(path).find(|d| d.is_type());
         let kind = || {
             decl()
@@ -786,38 +802,43 @@ impl Context<'_> {
             }),
             ("name", [] | [Bool(true)]) => Id(ty.into()),
             ("size", []) if matches!(path, "Tuple" | "NamedTuple") => {
-                Int(arguments(instance)?.len() as i64)
+                Int(slots?.items.len() as i64)
             }
             ("keys", []) if path == "NamedTuple" => Array(
-                arguments(instance)?
-                    .into_iter()
-                    .map(|part| Some(Id(part.split_once(':')?.0.trim().trim_matches('"').into())))
+                slots?
+                    .items
+                    .iter()
+                    .map(|part| Some(Id(field(part)?.0.into())))
                     .collect::<Option<_>>()?,
             ),
             ("[]", [arg]) if path == "Tuple" => {
                 let Int(i) = *arg else { return Some(Nil) };
-                let types = arguments(instance)?;
+                let types = &slots?.items;
                 let pos = if i < 0 { types.len() as i64 + i } else { i };
-                types.get(pos as usize).map_or(Nil, |v| Type((*v).into()))
+                types
+                    .get(pos as usize)
+                    .map_or(Nil, |v| Type(v.text().into()))
             }
             ("[]", [arg]) if path == "NamedTuple" => {
                 let (Symbol(want) | Id(want)) = arg else {
                     return Some(Nil);
                 };
-                arguments(instance)?
-                    .into_iter()
+                slots?
+                    .items
+                    .iter()
                     .find_map(|entry| {
-                        let (k, v) = entry.split_once(':')?;
-                        (k.trim().trim_matches('"') == want).then(|| Type(v.trim().into()))
+                        let (k, v) = field(entry)?;
+                        (k == want).then(|| Type(v.into()))
                     })
                     .unwrap_or(Nil)
             }
             ("type_vars", []) if class => Array(vec![]),
             ("type_vars", []) => {
-                if let Some(args) = arguments(instance) {
+                if let Some(slots) = slots {
                     if path == "NamedTuple" {
                         return Some(Array(vec![Type(instance.into())]));
                     }
+                    let args = slots.texts();
                     if path == "Proc" {
                         let (output, inputs) = args.split_last()?;
                         return Some(Array(vec![
@@ -832,7 +853,7 @@ impl Context<'_> {
                     )
                 } else {
                     let params = decl()
-                        .and_then(|d| arguments(d.signature.split('<').next()?.trim()))
+                        .and_then(|d| generics::parameters(&d.signature, &d.name))
                         .unwrap_or_else(|| match path {
                             "Array" | "Pointer" | "Slice" | "Tuple" | "NamedTuple" => vec!["T"],
                             "StaticArray" => vec!["T", "N"],
@@ -848,14 +869,9 @@ impl Context<'_> {
                     )
                 }
             }
-            ("union?", []) => Bool(unions::members(ty).len() > 1),
-            ("nilable?", []) => Bool(unions::members(ty).contains(&"Nil")),
-            ("union_types", []) => Array(
-                unions::members(ty)
-                    .into_iter()
-                    .map(|a| Type(a.into()))
-                    .collect(),
-            ),
+            ("union?", []) => Bool(arms().len() > 1),
+            ("nilable?", []) => Bool(arms().contains(&"Nil")),
+            ("union_types", []) => Array(arms().into_iter().map(|a| Type(a.into())).collect()),
             ("struct?", []) => {
                 Bool(!class && path != "Class" && !primitive(path) && matches!(kind()?, 23 | 10))
             }
@@ -885,12 +901,8 @@ impl Context<'_> {
                 let mut overrides = false;
                 for owner in self.hierarchy(path)? {
                     if !inherited.contains(&owner) {
-                        let side = if class {
-                            format!("{owner}.class")
-                        } else {
-                            owner
-                        };
-                        let Array(methods) = self.members(&side, "methods", &[])? else {
+                        let Array(methods) = self.members(base(&owner), class, "methods", &[])?
+                        else {
                             return None;
                         };
                         if methods.iter().any(|m| {
@@ -928,7 +940,7 @@ impl Context<'_> {
                 }
             }
             ("methods" | "all_methods" | "instance_vars", []) | ("has_method?", [_]) => {
-                return self.members(ty, name, args);
+                return self.members(path, class, name, args);
             }
             ("class_vars", []) => {
                 let mut vars = vec![];
@@ -1318,6 +1330,87 @@ mod tests {
                     .into()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_qualified_type_argument_does_not_make_the_outer_path_absolute() {
+        let idx =
+            index("module App; class Base; class Box(T); end; end; class Child < Base; end; end");
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        assert_eq!(
+            ctx.resolve("Box(::String)"),
+            Some(Type("App::Base::Box(::String)".into()))
+        );
+        assert_eq!(ctx.resolve("::Box(::String)"), None);
+    }
+
+    #[test]
+    fn macro_receivers_distinguish_the_root_namespace_from_class_arguments() {
+        let idx = index("OUTER = 123");
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        let root = Type("::".into());
+        assert_eq!(
+            ctx.reflect(&root, "constants", &[]),
+            Some(Array(vec![Id("OUTER".into())]))
+        );
+        let ty = ctx.resolve("Array(Int32.class)").unwrap();
+        assert_eq!(
+            ctx.reflect(&ty, "type_vars", &[]),
+            Some(Array(vec![Type("Int32.class".into())]))
+        );
+        let class = ctx.reflect(&ty, "class", &[]).unwrap();
+        assert_eq!(ctx.reflect(&class, "instance", &[]), Some(ty));
+        assert_eq!(ctx.reflect(&class, "type_vars", &[]), Some(Array(vec![])));
+    }
+
+    #[test]
+    fn nominal_forms_and_reflections_use_the_outer_type() {
+        let ctx = context(&[]);
+        for (raw, kind, nominal) in [
+            (
+                "Array(Int32 -> String)",
+                "Generic",
+                "Array(Int32 -> String)",
+            ),
+            (
+                "(Int32, String) -> Bool?",
+                "ProcNotation",
+                "Proc(Int32, String, Bool?)",
+            ),
+            ("Int32 ->", "ProcNotation", "Proc(Int32, Nil)"),
+            ("{Int32, String}", "Generic", "Tuple(Int32, String)"),
+            ("Int32*", "Generic", "Pointer(Int32)"),
+            ("UInt8[4]", "Generic", "StaticArray(UInt8, 4)"),
+            ("String | Int32.class", "Union", "Int32.class | String"),
+        ] {
+            assert_eq!(type_expr(Some(raw)).class_name(), kind, "{raw}");
+            assert_eq!(ctx.resolve(raw), Some(Type(nominal.into())), "{raw}");
+        }
+        assert_eq!(ctx.resolve("Tuple(Int32, Array(String)"), None);
+        assert_eq!(ctx.layout("UInt8[4]", 8), Some((4, 1)));
+        assert_eq!(ctx.layout("{a: UInt8, b: Int32}", 8), Some((8, 4)));
+    }
+
+    #[test]
+    fn named_tuple_reflection_keeps_quoted_labels_and_nested_values_together() {
+        let ctx = context(&[]);
+        let record = ctx
+            .resolve(r#"{"a: b": Hash(String, Int32), count: Int32}"#)
+            .unwrap();
+        assert_eq!(
+            ctx.reflect(&record, "keys", &[]),
+            Some(Array(vec![Id("a: b".into()), Id("count".into())]))
+        );
+        assert_eq!(
+            ctx.reflect(&record, "[]", &[Symbol("a: b".into())]),
+            Some(Type("Hash(String, Int32)".into()))
+        );
+        assert_eq!(
+            ctx.reflect(&record, "has_inner_pointers?", &[]),
+            Some(Bool(true))
+        );
     }
 
     #[test]

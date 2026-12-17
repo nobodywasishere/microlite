@@ -176,7 +176,7 @@ impl Context<'_> {
         let Value::Type(name) = self.resolve(name)? else {
             return None;
         };
-        Some(name.split('(').next()?.to_owned())
+        Some(crate::types::generics::base(&name).to_owned())
     }
 }
 
