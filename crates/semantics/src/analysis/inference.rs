@@ -66,7 +66,7 @@ impl<'a> Analysis<'a> {
         budget: &mut u8,
         mut evaluate: impl FnMut(&mut u8) -> Option<Receiver>,
     ) -> Option<Receiver> {
-        let frames = &self.inference.summaries;
+        let frames = &self.queries.inference.summaries;
         if let Some(frame) = frames
             .borrow_mut()
             .iter_mut()
@@ -89,14 +89,14 @@ impl<'a> Analysis<'a> {
         };
         loop {
             if *budget == 0 {
-                self.exhausted.set(true);
+                self.queries.exhausted.set(true);
                 return None;
             }
             *budget -= 1;
             frames.borrow_mut().push(frame);
             let next = evaluate(budget);
             if *budget == 0 {
-                self.exhausted.set(true);
+                self.queries.exhausted.set(true);
             }
             frame = frames.borrow_mut().pop().unwrap();
             let next = next?;
@@ -123,16 +123,16 @@ impl<'a> Analysis<'a> {
         if let Some(saved) = cache
             && saved.root == self.doc.tree.root_node().id()
         {
-            *self.inference.slots.get_mut() = saved.slots;
+            *self.queries.inference.slots.get_mut() = saved.slots;
             self.paths = saved.paths;
         }
     }
 
     pub fn into_cached_types(self) -> Option<CachedTypes> {
-        if self.exhausted.get() || self.expansion.is_some() || self.doc.template.is_some() {
+        if self.queries.exhausted.get() || self.expansion.is_some() || self.doc.template.is_some() {
             return None;
         }
-        let slots = self.inference.slots.into_inner();
+        let slots = self.queries.inference.slots.into_inner();
         // Drop a large query as a unit. A prefix would depend on traversal
         // order and keep a potentially large backing allocation alive.
         if slots.is_empty() || slots.len() > 4096 || !self.paths.fits(4096, 256 * 1024) {
@@ -150,11 +150,11 @@ impl<'a> Analysis<'a> {
     }
 
     pub fn receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
-        let query = &self.inference;
+        let query = &self.queries.inference;
         let previous = query.depth.get();
         let depth = previous.max(depth);
         if depth >= 24 {
-            self.exhausted.set(true);
+            self.queries.exhausted.set(true);
             return None;
         }
         if expr.is_missing() {
@@ -166,14 +166,14 @@ impl<'a> Analysis<'a> {
             if let Slot::Resolved(ty) = slot {
                 return ty.clone();
             }
-            self.exhausted.set(true);
+            self.queries.exhausted.set(true);
             return None;
         }
         query.slots.borrow_mut().insert(expr.id(), Slot::Pending);
         query.depth.set(depth + 1);
         let ty = self.expression(expr, depth).filter(|ty| {
             if ty.name.len() > 4096 {
-                self.exhausted.set(true);
+                self.queries.exhausted.set(true);
                 return false;
             }
             true
@@ -368,7 +368,7 @@ impl<'a> Analysis<'a> {
                 || crate::index::flow::exit_tuple(expr) =>
             {
                 if expr.named_child_count() > 32 {
-                    self.exhausted.set(true);
+                    self.queries.exhausted.set(true);
                     return None;
                 }
                 let mut parts = Vec::new();
@@ -461,7 +461,7 @@ mod tests {
         let other = Document::new(&mut parser, "1".into(), 1);
         let mut reopened = query(&other);
         reopened.restore_types(Some(saved));
-        assert!(reopened.inference.slots.borrow().is_empty());
+        assert!(reopened.queries.inference.slots.borrow().is_empty());
     }
 
     #[test]
@@ -495,16 +495,18 @@ mod tests {
             a.receiver(literal, 0).unwrap();
             match limit {
                 "depth" => assert!(a.receiver(other, 24).is_none()),
-                "solver" => a.exhausted.set(true),
+                "solver" => a.queries.exhausted.set(true),
                 "recursive" => {
-                    a.inference
+                    a.queries
+                        .inference
                         .slots
                         .borrow_mut()
                         .insert(other.id(), Slot::Pending);
                     assert!(a.receiver(other, 0).is_none());
                 }
                 "slots" => {
-                    a.inference
+                    a.queries
+                        .inference
                         .slots
                         .borrow_mut()
                         .extend((0..4097).map(|k| (k, Slot::Resolved(None))));

@@ -56,7 +56,8 @@ impl Server {
                     })
                 })
                 .ok_or(AMBIGUOUS)?;
-            let mut checked: BTreeSet<_> = analysis.files.iter().map(|(uri, _)| *uri).collect();
+            let mut checked: BTreeSet<_> =
+                analysis.program.files.iter().map(|(uri, _)| *uri).collect();
             let others = self
                 .sources
                 .keys()

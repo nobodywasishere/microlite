@@ -111,6 +111,15 @@ pub struct SearchGraphs<'a> {
     pub incomplete: bool,
 }
 
+// The selection for a single query. Nested template and macro bodies
+// borrow the same imports and target, with their own evidence and caches.
+pub struct Program<'a> {
+    pub files: Scope<'a>,
+    pub target: &'a Target,
+    pub inputs: Option<crate::macros::Inputs<'a>>,
+    pub method_evidence: Option<MethodEvidence<'a>>,
+}
+
 pub struct MethodEvidence<'a> {
     pub live: &'a crate::macros::Live,
     pub sdk: &'a crate::macros::Live,

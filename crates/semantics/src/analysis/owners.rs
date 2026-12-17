@@ -56,18 +56,19 @@ pub(super) struct Visible<'a> {
 
 impl<'a> Analysis<'a> {
     pub fn use_program(&mut self, program: &'a crate::macros::Live) {
-        if program.matches(&self.files, self.target) {
-            self.names.program = Some(&program.owners);
+        if program.matches(&self.program.files, self.program.target) {
+            self.queries.names.program = Some(&program.owners);
         }
     }
 
     pub fn use_owners<'b: 'a>(&mut self, owners: impl FnOnce() -> &'b Owners<'b>) {
-        if self.names.program.is_some() {
+        if self.queries.names.program.is_some() {
             return;
         }
         self.visible = Some(Visible {
             owners: owners(),
             order: self
+                .program
                 .files
                 .iter()
                 .enumerate()
@@ -80,7 +81,7 @@ impl<'a> Analysis<'a> {
         &'b self,
         name: &str,
     ) -> impl Iterator<Item = &'b (&'a str, &'a Index)> + use<'a, 'b> {
-        let subset: Option<Cow<'_, [usize]>> = if let Some(owners) = self.names.program {
+        let subset: Option<Cow<'_, [usize]>> = if let Some(owners) = self.queries.names.program {
             Some(Cow::Borrowed(owners.files_for(name)))
         } else if let Some(visible) = &self.visible {
             let mut indices: Vec<_> = visible
@@ -94,12 +95,12 @@ impl<'a> Analysis<'a> {
             // Reopened classes and overloads must retain require order.
             indices.sort_unstable();
             Some(Cow::Owned(indices))
-        } else if self.files.len() > 32 && self.names.lookups.get() >= 24 {
+        } else if self.program.files.len() > 32 && self.queries.names.lookups.get() >= 24 {
             // Small scopes and simple queries are cheaper to scan. Once
             // inference keeps revisiting a large scope, index it once.
-            let files = self.names.files.get_or_init(|| {
+            let files = self.queries.names.files.get_or_init(|| {
                 let mut owners = HashMap::<&str, Vec<usize>>::new();
-                for (i, (_, index)) in self.files.iter().enumerate() {
+                for (i, (_, index)) in self.program.files.iter().enumerate() {
                     record(&mut owners, index, i);
                 }
                 owners
@@ -108,11 +109,16 @@ impl<'a> Analysis<'a> {
                 files.get(name).map(Vec::as_slice).unwrap_or_default(),
             ))
         } else {
-            self.names.lookups.set(self.names.lookups.get() + 1);
+            self.queries
+                .names
+                .lookups
+                .set(self.queries.names.lookups.get() + 1);
             None
         };
-        (0..subset.as_ref().map_or(self.files.len(), |ids| ids.len()))
-            .map(move |i| &self.files[subset.as_ref().map_or(i, |ids| ids[i])])
+        (0..subset
+            .as_ref()
+            .map_or(self.program.files.len(), |ids| ids.len()))
+            .map(move |i| &self.program.files[subset.as_ref().map_or(i, |ids| ids[i])])
     }
 }
 
@@ -148,8 +154,8 @@ mod tests {
         ] {
             let mut a = Analysis::new("type", &doc, scope, target);
             a.use_program(&program);
-            assert_eq!(a.names.program.is_some(), shared);
-            let expected: Vec<_> = a.files.iter().map(|f| f.0).collect();
+            assert_eq!(a.queries.names.program.is_some(), shared);
+            let expected: Vec<_> = a.program.files.iter().map(|f| f.0).collect();
             let methods = a.lookup(&a.paths.member("Box"), "get", true);
             assert_eq!(methods.len(), usize::from(expected.contains(&"extra")));
             assert_eq!(
@@ -223,7 +229,7 @@ mod tests {
                     "Box"
                 );
             }
-            assert!(a.names.files.get().is_some());
+            assert!(a.queries.names.files.get().is_some());
             assert_eq!(targets(), order.map(|(uri, _)| uri));
             assert_eq!(a.field_type(&recv, "@value").unwrap().name, "Int32");
             assert_eq!(

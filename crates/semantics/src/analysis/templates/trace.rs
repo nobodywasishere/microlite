@@ -249,12 +249,13 @@ impl<'a> Query<'a> {
             let owner = caller.implicit(call);
             let ctx = macros::Context {
                 inputs: caller
+                    .program
                     .inputs
                     .map(|view| view.at(location.map_or(caller.uri, |(uri, _)| uri))),
-                owners: caller.names.program,
-                files: &caller.files,
+                owners: caller.queries.names.program,
+                files: &caller.program.files,
                 owner: &owner.name,
-                target: caller.target,
+                target: caller.program.target,
                 uri: caller.uri,
                 before: call.start_byte(),
             };
@@ -329,15 +330,15 @@ impl<'a> Query<'a> {
 }
 
 impl Analysis<'_> {
-    pub(super) fn load_hosts(&mut self, snapshot: &Snapshot) {
+    pub(in crate::analysis) fn load_hosts(&mut self, snapshot: &Snapshot) {
         if self.doc.template.is_none() || !snapshot.is_template(self.uri) {
             return;
         }
         // Ordinary captures can include structural guesses. Rename must
         // neither reuse those captures nor populate the navigation cache.
-        self.hosts = if !self.renaming
+        self.hosts = if !self.options.renaming
             && let Some(file) = snapshot.open.get(self.uri)
-            && self.names.program.is_some()
+            && self.queries.names.program.is_some()
         {
             file.hosts
                 .get_or_init(|| self.find_hosts(snapshot, &mut vec![], &mut 32))
@@ -363,7 +364,7 @@ impl Analysis<'_> {
         stack.push(self.uri.into());
         let path = percent_decode_str(self.uri).decode_utf8_lossy();
         let root = Project::find(snapshot.projects, self.uri).map_or("", |p| p.root.as_str());
-        let mut query = Query::new(snapshot, self.uri, &path, root, &self.files);
+        let mut query = Query::new(snapshot, self.uri, &path, root, &self.program.files);
         let additional: BTreeSet<_> = query
             .wrappers
             .iter()
@@ -372,6 +373,7 @@ impl Analysis<'_> {
             .collect();
         let parents = std::mem::take(&mut query.parents);
         for (source, index) in self
+            .program
             .files
             .iter()
             .copied()
@@ -389,7 +391,7 @@ impl Analysis<'_> {
             {
                 continue;
             }
-            snapshot.with_caller(source, self.target, |doc| {
+            snapshot.with_caller(source, self.program.target, |doc| {
                 let mut sites = if index.guarded_templates {
                     Site::collect(doc)
                 } else {

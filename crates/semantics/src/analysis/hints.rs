@@ -16,7 +16,7 @@ pub fn parameter(kind: &str) -> bool {
 impl<'a> Analysis<'a> {
     pub fn type_label(&self, ty: Option<Receiver>) -> String {
         let name = display(ty);
-        if self.compact_unknowns {
+        if self.options.compact_unknowns {
             traced_type!(super::unions::compact(name))
         } else {
             name
@@ -175,8 +175,9 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn typed_field(&self, id: Node) -> bool {
-        let fields = self.typed_fields.get_or_init(|| {
-            self.files
+        let fields = self.queries.typed_fields.get_or_init(|| {
+            self.program
+                .files
                 .iter()
                 .flat_map(|(_, index)| &index.declarations)
                 .filter(|d| d.field_restriction || d.kind == 13 && d.ty.is_some())

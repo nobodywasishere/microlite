@@ -184,12 +184,12 @@ impl Analysis<'_> {
             }
         }
         let path = self.resolve_leaf(scope, ty);
-        if let Some(cached) = self.aliases.borrow().get(&path) {
+        if let Some(cached) = self.queries.aliases.borrow().get(&path) {
             return Some(cached.clone().unwrap_or(path));
         }
         // Leave a recursive reference spelled as the alias. Only type
         // inference expands unions and instantiated types. Navigation still targets the alias.
-        self.aliases.borrow_mut().insert(path.clone(), None);
+        self.queries.aliases.borrow_mut().insert(path.clone(), None);
         if let Some((owner, target)) = self.alias_target(&path)
             && let Some(expanded) = self.substitute(None, owner, target, depth + 1)
             && Syntax::parse(&expanded).is_some_and(|value| {
@@ -199,7 +199,8 @@ impl Analysis<'_> {
                     })
             })
         {
-            self.aliases
+            self.queries
+                .aliases
                 .borrow_mut()
                 .insert(path, Some(expanded.clone()));
             return Some(expanded);

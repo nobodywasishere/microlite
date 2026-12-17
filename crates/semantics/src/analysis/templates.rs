@@ -14,66 +14,6 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 impl<'a> Analysis<'a> {
-    pub fn new(
-        uri: &'a str,
-        doc: &'a Document,
-        files: crate::world::Scope<'a>,
-        target: &'a crate::target::Target,
-    ) -> Self {
-        Self {
-            target,
-            compact_unknowns: true,
-            inputs: None,
-            method_evidence: None,
-            expansion: None,
-            macro_api: None,
-            macro_types: Default::default(),
-            renaming: false,
-            local_bodies: Default::default(),
-            missing_hooks: Default::default(),
-            visible: None,
-            names: Default::default(),
-            aliases: Default::default(),
-            hint_calls: Default::default(),
-            typed_fields: Default::default(),
-            paths: Default::default(),
-            inference: Default::default(),
-            exhausted: Default::default(),
-            solver_budget: Default::default(),
-            uri,
-            doc,
-            files,
-            hosts: vec![],
-        }
-    }
-
-    pub fn prepare_request(
-        &mut self,
-        snapshot: &Snapshot,
-        inputs: Option<crate::macros::Inputs<'a>>,
-        macro_api: &'a super::macro_api::MacroApi,
-        renaming: bool,
-    ) {
-        self.inputs = inputs;
-        self.macro_api = Some(macro_api);
-        self.renaming = renaming;
-        self.load_hosts(snapshot);
-    }
-
-    // Captures and layout results must use the same inference rules as
-    // the request, even when following nested templates or macro wrappers.
-    pub(super) fn nested<'b>(&self, uri: &'b str, doc: &'b Document) -> Analysis<'b>
-    where
-        'a: 'b,
-    {
-        let mut child = Analysis::new(uri, doc, self.files.clone(), self.target);
-        child.paths = self.paths.clone();
-        child.inputs = self.inputs;
-        child.names.program = self.names.program;
-        child.renaming = self.renaming;
-        child
-    }
-
     fn capture(
         &self,
         callers: &yields::Callers,
@@ -185,7 +125,7 @@ impl<'a> Analysis<'a> {
         for host in std::mem::take(&mut self.hosts) {
             self.hosts.push(host);
             // A literal may contain a captured variable from this renderer.
-            self.inference = Default::default();
+            self.queries.inference = Default::default();
             let more = visit(self);
             self.hosts.clear();
             if !more {

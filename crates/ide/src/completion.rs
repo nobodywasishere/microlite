@@ -176,6 +176,7 @@ fn completion_at(ctx: &Analysis<'_>, byte: usize) -> Vec<Completion> {
             }
             if !recv.class
                 && ctx
+                    .program
                     .files
                     .iter()
                     .any(|(_, index)| index.constants.contains_key("Object"))

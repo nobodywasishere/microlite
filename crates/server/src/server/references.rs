@@ -179,7 +179,7 @@ impl Server {
                  -> Checked<bool> {
                     let mut analysis =
                         self.analysis_in(uri, doc, context.clone(), new_name.is_some());
-                    if !symbol.local && analysis.files.len() > 32 {
+                    if !symbol.local && analysis.program.files.len() > 32 {
                         analysis.use_owners(owners);
                     }
                     if let Some(new) = predicate {

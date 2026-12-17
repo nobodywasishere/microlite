@@ -150,7 +150,7 @@ pub(crate) fn select<'d>(
         .saturating_mul(result.len())
         .saturating_mul(result.len());
     if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
-        analysis.exhausted.set(true);
+        analysis.queries.exhausted.set(true);
         dispatch.uncovered = true;
         return result;
     }
@@ -189,9 +189,11 @@ pub(crate) fn select<'d>(
             }
         })
         .collect();
-    let Some(coverage) = coverage::solve(&candidates, &mut analysis.solver_budget.borrow_mut())
-    else {
-        analysis.exhausted.set(true);
+    let Some(coverage) = coverage::solve(
+        &candidates,
+        &mut analysis.queries.solver_budget.borrow_mut(),
+    ) else {
+        analysis.queries.exhausted.set(true);
         dispatch.uncovered = true;
         return result;
     };

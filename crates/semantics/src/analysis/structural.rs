@@ -123,7 +123,7 @@ impl<'a> Analysis<'a> {
             }
             let mut owners = BTreeSet::new();
             let mut declared = false;
-            for (_, file) in self.files.iter() {
+            for (_, file) in self.program.files.iter() {
                 for d in file.instance_methods(&name) {
                     remaining = remaining.checked_sub(1)?;
                     declared = true;
@@ -366,7 +366,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn solve_receiver(&self, id: Node<'a>, goal: Goal<'a>) -> Option<Receiver> {
-        if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
+        if self.options.renaming || id.kind() != "identifier" || self.expansion.is_some() {
             return None;
         }
         let requirements = self.requirements(id, goal)?;

@@ -32,14 +32,14 @@ impl<'a> Analysis<'a> {
         let mut remaining = 256;
         'tree: for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
             let mut cursor = start.walk();
-            while issues.len() < limit && !self.exhausted.get() {
+            while issues.len() < limit && !self.queries.exhausted.get() {
                 let n = cursor.node();
                 let ignore = Some(n) == skip || n.is_error() || n.kind().starts_with("macro_");
                 if !ignore && !n.has_error() {
                     match n.kind() {
                         "method_def" | "type_declaration" | "const_assign" => {
                             if let Some(p) = self.check_declared(n)
-                                && !self.exhausted.get()
+                                && !self.queries.exhausted.get()
                             {
                                 issues.push(p);
                             }
@@ -49,7 +49,7 @@ impl<'a> Analysis<'a> {
                         {
                             if let Verdict::Contradiction(p) = self.check_call(n, &mut remaining)
                                 && !self.skipped_expression(n)
-                                && !self.exhausted.get()
+                                && !self.queries.exhausted.get()
                             {
                                 issues.push(p);
                             }
@@ -80,7 +80,7 @@ impl<'a> Analysis<'a> {
             Some(r) => r.kind() == "constant" || literal_spelling(self.doc, r).is_some(),
             None => crate::index::lexical_owner(self.doc, expr).is_empty(),
         };
-        if !check_arguments && (self.method_evidence.is_none() || receiver.is_none()) {
+        if !check_arguments && (self.program.method_evidence.is_none() || receiver.is_none()) {
             return Verdict::Unknown;
         }
         let Some(mut call) = Call::from_expr(self.doc, expr) else {
@@ -130,11 +130,16 @@ impl<'a> Analysis<'a> {
         }
         // A possible reopening may add a compatible overload, even when
         // ordinary lookup already found a method with the right name.
-        if self.method_evidence.as_ref().is_some_and(|evidence| {
-            self.implicit_scopes(&target)
-                .iter()
-                .any(|(scope, _)| !evidence.complete_for(&scope.name))
-        }) {
+        if self
+            .program
+            .method_evidence
+            .as_ref()
+            .is_some_and(|evidence| {
+                self.implicit_scopes(&target)
+                    .iter()
+                    .any(|(scope, _)| !evidence.complete_for(&scope.name))
+            })
+        {
             return Verdict::Unknown;
         }
         if candidates.len() > 64
@@ -188,7 +193,7 @@ impl<'a> Analysis<'a> {
     // Name existence precedes access, overload and block filtering. Each
     // live receiver arm needs a provider, even in an uncalled method body.
     fn check_name(&self, receiver: Node<'a>, method: Node<'a>) -> Verdict<Problem> {
-        if self.method_evidence.is_none() || self.exhausted.get() {
+        if self.program.method_evidence.is_none() || self.queries.exhausted.get() {
             return Verdict::Unknown;
         }
         let name = self.doc.source(method);
@@ -231,7 +236,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn closed_lookup(&self, target: &Receiver) -> bool {
-        let Some(evidence) = &self.method_evidence else {
+        let Some(evidence) = &self.program.method_evidence else {
             return false;
         };
         let scopes = self.implicit_scopes(target);
@@ -480,7 +485,7 @@ impl<'a> Analysis<'a> {
             }
             candidates.push(candidate);
         }
-        let result = coverage::check(&candidates, &mut self.solver_budget.borrow_mut());
+        let result = coverage::check(&candidates, &mut self.queries.solver_budget.borrow_mut());
         let row = match result {
             Verdict::Satisfied if !uncertain => return Verdict::Satisfied,
             Verdict::Contradiction(row) => row,

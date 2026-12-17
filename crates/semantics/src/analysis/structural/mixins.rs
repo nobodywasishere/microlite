@@ -28,7 +28,7 @@ impl Analysis<'_> {
             if !seen.insert(leaf.to_owned()) {
                 continue;
             }
-            for (_, file) in &self.files {
+            for (_, file) in &self.program.files {
                 for decl in file.including(leaf) {
                     remaining = remaining.checked_sub(1)?;
                     let owner = decl.qualified();

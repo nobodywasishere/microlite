@@ -679,6 +679,7 @@ impl<'a> Analysis<'a> {
             Source::Constant(name) => {
                 let key = self.resolve_in(method.owner(), name);
                 let mut constants = self
+                    .program
                     .files
                     .iter()
                     .flat_map(|(_, index)| {

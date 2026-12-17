@@ -330,6 +330,7 @@ impl<'a> Analysis<'a> {
         }
         // Retry only when this query needed a body the projection omitted.
         Ok(self
+            .queries
             .local_bodies
             .borrow()
             .values()

@@ -58,32 +58,50 @@ impl Location {
     }
 }
 
-pub struct Analysis<'a> {
-    inputs: Option<crate::macros::Inputs<'a>>,
+#[derive(Clone, Copy)]
+pub struct Options {
     pub compact_unknowns: bool,
-    pub method_evidence: Option<crate::world::MethodEvidence<'a>>,
-    target: &'a crate::target::Target,
-    expansion: Option<macros::Expansion<'a>>,
-    pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
+    renaming: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            compact_unknowns: true,
+            renaming: false,
+        }
+    }
+}
+
+// Node identities and declaration borrows are valid for one snapshot.
+// Only complete expression slots may escape through CachedTypes.
+#[derive(Default)]
+pub(crate) struct Queries<'a> {
     macro_types: std::cell::RefCell<BTreeMap<(usize, u8), Option<String>>>,
     names: owners::Names<'a>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
-    // Synthesized types live with the query. Never add a speculative
-    // receiver or expansion to the workspace's persistent path table.
-    pub(crate) paths: crate::types::Interner,
     inference: inference::Inference,
     pub(crate) exhausted: std::cell::Cell<bool>,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
-    renaming: bool,
     local_bodies: method_returns::LocalBodies<'a>,
     missing_hooks: std::cell::OnceCell<bool>,
-    visible: Option<owners::Visible<'a>>,
+}
+
+pub struct Analysis<'a> {
     pub doc: &'a Document,
     pub uri: &'a str,
+    pub program: crate::world::Program<'a>,
+    pub options: Options,
+    pub(crate) queries: Queries<'a>,
+    // Synthesized types live with the query. Never add a speculative
+    // receiver or expansion to the workspace's persistent path table.
+    pub(crate) paths: crate::types::Interner,
+    pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
+    expansion: Option<macros::Expansion<'a>>,
     hosts: Vec<templates::Host>,
-    pub files: crate::world::Scope<'a>,
+    visible: Option<owners::Visible<'a>>,
 }
 
 pub fn constant(d: &Declaration) -> bool {
@@ -111,8 +129,60 @@ fn named_key(node: Node) -> bool {
 }
 
 impl<'a> Analysis<'a> {
+    pub fn new(
+        uri: &'a str,
+        doc: &'a Document,
+        files: crate::world::Scope<'a>,
+        target: &'a crate::target::Target,
+    ) -> Self {
+        Self {
+            uri,
+            doc,
+            program: crate::world::Program {
+                files,
+                target,
+                inputs: None,
+                method_evidence: None,
+            },
+            options: Default::default(),
+            queries: Default::default(),
+            paths: Default::default(),
+            expansion: None,
+            macro_api: None,
+            visible: None,
+            hosts: vec![],
+        }
+    }
+
+    pub fn prepare_request(
+        &mut self,
+        snapshot: &crate::world::Snapshot,
+        inputs: Option<crate::macros::Inputs<'a>>,
+        macro_api: &'a macro_api::MacroApi,
+        renaming: bool,
+    ) {
+        self.program.inputs = inputs;
+        self.macro_api = Some(macro_api);
+        self.options.renaming = renaming;
+        self.load_hosts(snapshot);
+    }
+
+    // Captures and layout results must use the same inference rules as
+    // the request, even when following nested templates or macro wrappers.
+    pub(super) fn nested<'b>(&self, uri: &'b str, doc: &'b Document) -> Analysis<'b>
+    where
+        'a: 'b,
+    {
+        let mut child = Analysis::new(uri, doc, self.program.files.clone(), self.program.target);
+        child.paths = self.paths.clone();
+        child.program.inputs = self.program.inputs;
+        child.queries.names.program = self.queries.names.program;
+        child.options.renaming = self.options.renaming;
+        child
+    }
+
     pub fn exhausted(&self) -> bool {
-        self.exhausted.get()
+        self.queries.exhausted.get()
     }
 
     pub fn token(&self, byte: usize) -> Option<Node<'a>> {
@@ -132,7 +202,8 @@ impl<'a> Analysis<'a> {
     }
 
     pub fn declarations(&self) -> impl Iterator<Item = (&str, &Declaration)> {
-        self.files
+        self.program
+            .files
             .iter()
             .flat_map(|(uri, idx)| idx.declarations.iter().map(move |d| (*uri, d)))
     }
@@ -198,11 +269,15 @@ impl<'a> Analysis<'a> {
     // intact for "go to definition" on the alias itself.
     fn resolve_path(&self, owner: &str, name: &str, namespace: bool) -> String {
         let key = (owner.to_owned(), name.to_owned(), namespace);
-        if let Some(value) = self.names.paths.borrow().get(&key) {
+        if let Some(value) = self.queries.names.paths.borrow().get(&key) {
             return value.clone();
         }
         let value = traced_type!(self.uncached_path(owner, name, namespace));
-        self.names.paths.borrow_mut().insert(key, value.clone());
+        self.queries
+            .names
+            .paths
+            .borrow_mut()
+            .insert(key, value.clone());
         value
     }
 
@@ -405,7 +480,7 @@ impl<'a> Analysis<'a> {
             name: self.paths.resolved(&recv.name, generics::base(&recv.name)),
             class: recv.class,
         };
-        if let Some(owners) = self.names.lineages.borrow().get(&key) {
+        if let Some(owners) = self.queries.names.lineages.borrow().get(&key) {
             return owners.clone();
         }
         let mut owners = Vec::new();
@@ -482,7 +557,11 @@ impl<'a> Analysis<'a> {
             }
             pending.extend(includes);
         }
-        self.names.lineages.borrow_mut().insert(key, owners.clone());
+        self.queries
+            .names
+            .lineages
+            .borrow_mut()
+            .insert(key, owners.clone());
         owners
     }
 
@@ -1134,7 +1213,12 @@ impl<'a> Analysis<'a> {
                         .parent()
                         .filter(|n| n.kind() == "visibility_modifier")
                         .unwrap_or(call);
-                    let index = self.files.iter().find(|(uri, _)| *uri == self.uri)?.1;
+                    let index = self
+                        .program
+                        .files
+                        .iter()
+                        .find(|(uri, _)| *uri == self.uri)?
+                        .1;
                     index.methods.get(&name)?.iter().find_map(|&i| {
                         let d = &index.declarations[i];
                         (d.generated

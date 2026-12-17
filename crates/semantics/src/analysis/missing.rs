@@ -57,9 +57,12 @@ fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(String, Bindings<'a>)>
 
 impl<'a> Analysis<'a> {
     pub(super) fn has_missing_hooks(&self) -> bool {
-        *self
-            .missing_hooks
-            .get_or_init(|| self.files.iter().any(|(_, index)| index.has_method_missing))
+        *self.queries.missing_hooks.get_or_init(|| {
+            self.program
+                .files
+                .iter()
+                .any(|(_, index)| index.has_method_missing)
+        })
     }
 
     pub(super) fn missing_hook(&self, owner: &Receiver) -> Option<(&str, &Declaration)> {
@@ -125,11 +128,11 @@ impl<'a> Analysis<'a> {
         self.charge_expansion(depth)?;
         let (invocation, arguments) = invocation(&call, name)?;
         let ctx = macros::Context {
-            inputs: self.inputs.map(|view| view.at(hook.0)),
-            owners: self.names.program,
-            files: &self.files,
+            inputs: self.program.inputs.map(|view| view.at(hook.0)),
+            owners: self.queries.names.program,
+            files: &self.program.files,
             owner: &owner.name,
-            target: self.target,
+            target: self.program.target,
             uri: self.uri,
             before: self.expansion_site(expr),
         };

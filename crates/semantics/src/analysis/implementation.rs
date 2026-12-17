@@ -21,7 +21,7 @@ impl<'a> Analysis<'a> {
     // Reopened types share the same cached lineage.
     pub(super) fn implementation_types(&self) -> BTreeSet<&str> {
         let mut names = BTreeSet::new();
-        for (_, file) in &self.files {
+        for (_, file) in &self.program.files {
             for (name, ids) in file.constants.iter() {
                 if ids.iter().any(|&i| concrete_type(&file.declarations[i])) {
                     names.insert(name);
@@ -143,6 +143,7 @@ impl<'a> Analysis<'a> {
         {
             let selected = self.doc.span(node);
             let Some(base) = self
+                .program
                 .files
                 .iter()
                 .filter(|(uri, _)| *uri == self.uri)

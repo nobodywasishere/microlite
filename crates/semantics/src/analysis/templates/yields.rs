@@ -61,9 +61,10 @@ impl<'a> Callers<'a> {
         }
         for uri in candidates {
             let mut complete = None;
-            self.snapshot.with_caller(uri, layout.target, |doc| {
-                complete = inspect(&layout.nested(uri, doc));
-            });
+            self.snapshot
+                .with_caller(uri, layout.program.target, |doc| {
+                    complete = inspect(&layout.nested(uri, doc));
+                });
             complete?;
         }
         Some(())
@@ -120,7 +121,10 @@ impl<'a> Analysis<'a> {
         let mut values = unions::Results::new(&self.paths);
         let mut remaining = 64usize;
         let complete = callers.visit(self, name, |caller| {
-            let calls = caller.hint_calls.get_or_init(|| layout_calls(caller.doc));
+            let calls = caller
+                .queries
+                .hint_calls
+                .get_or_init(|| layout_calls(caller.doc));
             for &site in calls.get(name).into_iter().flatten() {
                 let Some(call) = Call::from_expr(caller.doc, site) else {
                     continue;

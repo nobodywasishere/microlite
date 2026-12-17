@@ -209,13 +209,16 @@ impl<'a> Analysis<'a> {
         // A mapped receiver or a repeated variable in a literal can be
         // queried many times within one request. Cache only this document.
         let key = (node.id(), depth);
-        if let Some(found) = self.macro_types.borrow().get(&key) {
+        if let Some(found) = self.queries.macro_types.borrow().get(&key) {
             return found.clone();
         }
         let ty = self.infer_macro_type(node, depth);
         #[cfg(feature = "trace-types")]
         let ty = ty.map(crate::type_trace::record);
-        self.macro_types.borrow_mut().insert(key, ty.clone());
+        self.queries
+            .macro_types
+            .borrow_mut()
+            .insert(key, ty.clone());
         ty
     }
 

@@ -340,6 +340,7 @@ impl<'a> Analysis<'a> {
                 // These stdlib overloads all forward an untyped & block to a builder.
                 let builder = format!("{}::Builder", method.owner());
                 if !self
+                    .program
                     .files
                     .iter()
                     .any(|(_, idx)| idx.constants.contains_key(&builder))

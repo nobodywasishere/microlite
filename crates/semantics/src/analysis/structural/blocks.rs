@@ -24,7 +24,7 @@ impl<'a> Analysis<'a> {
             let Some(block) = call.block else { continue };
             let name = self.call_name(expr, call.method);
             let mut yields_self = false;
-            for (_, file) in &self.files {
+            for (_, file) in &self.program.files {
                 for d in file.instance_methods(&name) {
                     remaining = remaining.checked_sub(1)?;
                     if !self.accepts_operation(&call, d) {

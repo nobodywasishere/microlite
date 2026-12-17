@@ -21,7 +21,7 @@ impl Server {
         let files = self.reachable_in(uri, &mut graph);
         let mut analysis = self.analysis_in(uri, doc, files, false);
         if !graph.incomplete && doc.template.is_none() {
-            analysis.method_evidence = self.method_evidence(uri, &analysis.files);
+            analysis.program.method_evidence = self.method_evidence(uri, &analysis.program.files);
         }
         if view.is_none() && doc.template.is_none() {
             analysis.restore_types(saved);
@@ -86,7 +86,7 @@ impl Server {
 
         let saved = self.types.take();
         let mut analysis = self.analysis(uri, doc);
-        analysis.compact_unknowns = compact;
+        analysis.options.compact_unknowns = compact;
         if view.is_none() && doc.template.is_none() {
             analysis.restore_types(saved);
         }

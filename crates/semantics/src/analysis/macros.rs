@@ -192,7 +192,7 @@ impl<'a> Analysis<'a> {
         depth: u8,
         parameter: Option<&str>,
     ) -> Option<Receiver> {
-        let depth = depth.max(self.inference.depth.get());
+        let depth = depth.max(self.queries.inference.depth.get());
         if node.has_error() {
             return None;
         }
@@ -203,10 +203,10 @@ impl<'a> Analysis<'a> {
             .filter(|_| node.child_by_field_name("receiver").is_some())
             .map_or(caller.name.as_str(), |d| d.owner());
         let ctx = crate::macros::Context {
-            inputs: self.inputs.map(|view| {
+            inputs: self.program.inputs.map(|view| {
                 let origin = method
                     .and_then(|d| {
-                        self.files.iter().find(|(_, index)| {
+                        self.program.files.iter().find(|(_, index)| {
                             index
                                 .declarations
                                 .as_ptr_range()
@@ -216,10 +216,10 @@ impl<'a> Analysis<'a> {
                     .map_or(self.uri, |(uri, _)| *uri);
                 view.at(origin)
             }),
-            owners: self.names.program,
-            files: &self.files,
+            owners: self.queries.names.program,
+            files: &self.program.files,
             owner,
-            target: self.target,
+            target: self.program.target,
             uri: self.uri,
             before,
         };
@@ -257,7 +257,7 @@ impl<'a> Analysis<'a> {
 
     // Nested expansions share a limit, including failed and sibling calls.
     pub(super) fn charge_expansion(&self, depth: u8) -> Option<()> {
-        if depth.max(self.inference.depth.get()) >= 24 {
+        if depth.max(self.queries.inference.depth.get()) >= 24 {
             return None;
         }
         if let Some(frame) = &self.expansion {
@@ -281,7 +281,7 @@ impl<'a> Analysis<'a> {
         depth: u8,
         binding: Option<(&str, usize, &[usize])>,
     ) -> Option<Receiver> {
-        let depth = depth.max(self.inference.depth.get());
+        let depth = depth.max(self.queries.inference.depth.get());
         // The first of eight calls produced this fragment.
         let budget = std::cell::Cell::new(7u8);
         let remaining = self
@@ -293,17 +293,22 @@ impl<'a> Analysis<'a> {
         if root.has_error() || !fragment.recovered_dots.is_empty() {
             return None;
         }
-        let mut generated = Analysis::new(self.uri, fragment, self.files.clone(), self.target);
+        let mut generated = Analysis::new(
+            self.uri,
+            fragment,
+            self.program.files.clone(),
+            self.program.target,
+        );
         generated.paths = self.paths.clone();
-        generated.inputs = self.inputs;
-        generated.names.program = self.names.program;
+        generated.program.inputs = self.program.inputs;
+        generated.queries.names.program = self.queries.names.program;
         generated.expansion = Some(Expansion {
             owner,
             lookup,
             before,
             remaining,
         });
-        generated.inference.depth.set(depth + 1);
+        generated.queries.inference.depth.set(depth + 1);
         if let Some((name, at, identifiers)) = binding {
             // Only a binding in the generated code can supply this slot.
             // A caller local of the same name is not evidence.
