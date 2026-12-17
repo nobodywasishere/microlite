@@ -361,7 +361,7 @@ impl Server {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let run = || -> rename::Checked<Vec<Value>> {
             let mut parser = crate::parser();
-            let mut graphs = crate::server::SearchGraphs::default();
+            let mut graphs = crate::world::SearchGraphs::default();
             let mut hits = Vec::new();
             while let Some(&(uri, text, predicate, ref offsets, guarded)) =
                 jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))

@@ -1,6 +1,7 @@
 //! External macro inputs. Queries only inspect the current snapshot. Hosts
 //! drain requests afterwards and keep sending changes on the same ticket.
 use super::{Project, Server};
+use crate::world::Inputs;
 use crate::{macros::Value as MacroValue, requires};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -142,13 +143,6 @@ impl Cache {
         }
         None
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Inputs<'a> {
-    server: &'a Server,
-    project: &'a Project,
-    pub(crate) origin: &'a str,
 }
 
 impl Server {

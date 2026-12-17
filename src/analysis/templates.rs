@@ -99,7 +99,7 @@ impl<'a> Analysis<'a> {
     pub fn new(
         uri: &'a str,
         doc: &'a Document,
-        files: crate::server::Scope<'a>,
+        files: crate::world::Scope<'a>,
         target: &'a crate::project::Target,
     ) -> Self {
         Self {

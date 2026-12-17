@@ -13,7 +13,7 @@ use tree_sitter::Node;
 pub(crate) use value::Value;
 
 pub(crate) struct Context<'a> {
-    pub inputs: Option<crate::server::Inputs<'a>>,
+    pub inputs: Option<crate::world::Inputs<'a>>,
     pub(super) owners: Option<&'a reflect::Owners>,
     pub files: &'a [(&'a str, &'a Index)],
     pub owner: &'a str,

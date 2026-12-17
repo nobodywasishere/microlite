@@ -722,7 +722,7 @@ impl Live {
     pub(crate) fn collect_with(
         files: &[(&str, &Index)],
         target: &crate::project::Target,
-        inputs: Option<crate::server::Inputs<'_>>,
+        inputs: Option<crate::world::Inputs<'_>>,
         order: Vec<usize>,
     ) -> Self {
         let mut live = Self {

@@ -22,12 +22,12 @@ pub(crate) struct Yield {
 // versions, including those that just added a first call.
 pub(super) struct Callers<'a> {
     server: &'a Server,
-    files: &'a crate::server::Scope<'a>,
+    files: &'a crate::world::Scope<'a>,
     members: OnceCell<HashSet<&'a str>>,
 }
 
 impl<'a> Callers<'a> {
-    pub fn new(server: &'a Server, files: &'a crate::server::Scope<'a>) -> Self {
+    pub fn new(server: &'a Server, files: &'a crate::world::Scope<'a>) -> Self {
         Self {
             server,
             files,

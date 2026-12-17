@@ -30,6 +30,7 @@ mod requires;
 mod server;
 mod syntax;
 mod types;
+mod world;
 pub use server::Server;
 pub use syntax::{document, parser};
 

@@ -1,9 +1,11 @@
 mod expansions;
-mod inputs;
-pub(crate) use inputs::Inputs;
 mod guards;
+mod inputs;
+#[cfg(test)]
+mod project;
 mod symbols;
 use crate::occurrences::{Source, Spellings};
+use crate::world::{MethodEvidence, Scope, SearchGraphs};
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -24,34 +26,9 @@ impl OpenFile {
     }
 }
 
-pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
-
-// A reference search visits many callers of the same program. Borrow the
-// current overlays and resolved import edges for just this immutable request.
-#[derive(Default)]
-pub(crate) struct SearchGraphs<'a> {
-    roots: HashMap<(&'a str, String), Scope<'a>>,
-    edges: HashMap<(&'a str, &'a str), (Scope<'a>, bool)>,
-    incomplete: bool,
-}
-
 struct CachedGraph {
     paths: Vec<String>,
     incomplete: bool,
-}
-
-pub(crate) struct MethodEvidence<'a> {
-    live: &'a crate::macros::Live,
-    sdk: &'a crate::macros::Live,
-    possible: Box<crate::macros::Live>,
-}
-
-impl MethodEvidence<'_> {
-    pub(crate) fn complete_for(&self, owner: &str) -> bool {
-        self.live.complete_for(owner)
-            && self.sdk.complete_for(owner)
-            && self.possible.complete_for(owner)
-    }
 }
 
 // Keep at most one displaced SDK, either from a file switch or a single

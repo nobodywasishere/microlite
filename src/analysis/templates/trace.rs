@@ -36,7 +36,7 @@ struct Query<'a> {
     root: &'a str,
     outputs: BTreeSet<&'a str>,
     wrappers: BTreeSet<&'a str>,
-    parents: crate::server::Scope<'a>,
+    parents: crate::world::Scope<'a>,
     found: Vec<((bool, usize), Host)>,
 }
 
@@ -46,7 +46,7 @@ impl<'a> Query<'a> {
         uri: &str,
         path: &'a str,
         root: &'a str,
-        files: &'a crate::server::Scope<'a>,
+        files: &'a crate::world::Scope<'a>,
     ) -> Self {
         let mut outputs = BTreeSet::new();
         let mut parents = vec![];
