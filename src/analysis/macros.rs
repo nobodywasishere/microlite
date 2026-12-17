@@ -174,7 +174,7 @@ impl<'a> Analysis<'a> {
             .filter(|_| node.child_by_field_name("receiver").is_some())
             .map_or(caller.name.as_str(), |d| d.owner.as_str());
         let ctx = crate::macros::Context {
-            owners: None,
+            owners: self.names.program,
             files: &self.files,
             owner,
             target: self.target,
@@ -236,6 +236,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let mut generated = Analysis::new(self.uri, fragment, self.files.clone(), self.target);
+        generated.names.program = self.names.program;
         generated.expansion = Some(Expansion {
             owner,
             lookup,

@@ -13,6 +13,7 @@ use std::{
 // ancestors. These are fixed for the lifetime of the current import graph.
 #[derive(Default)]
 pub(super) struct Names<'a> {
+    pub program: Option<&'a crate::macros::Owners>,
     lookups: Cell<usize>,
     files: OnceCell<HashMap<&'a str, Vec<usize>>>,
     pub paths: RefCell<HashMap<(String, String, bool), String>>,
@@ -59,6 +60,12 @@ pub(super) struct Visible<'a> {
 }
 
 impl<'a> Analysis<'a> {
+    pub(crate) fn use_program(&mut self, program: &'a crate::macros::Live) {
+        if program.matches(&self.files, self.target) {
+            self.names.program = Some(&program.owners);
+        }
+    }
+
     pub(super) fn use_owners(&mut self, owners: &'a Owners<'a>) {
         self.visible = Some(Visible {
             owners,
@@ -75,7 +82,9 @@ impl<'a> Analysis<'a> {
         &'b self,
         name: &str,
     ) -> impl Iterator<Item = &'b (&'a str, &'a Index)> + use<'a, 'b> {
-        let subset: Option<Cow<'_, [usize]>> = if let Some(visible) = &self.visible {
+        let subset: Option<Cow<'_, [usize]>> = if let Some(owners) = self.names.program {
+            Some(Cow::Borrowed(owners.files_for(name)))
+        } else if let Some(visible) = &self.visible {
             let mut indices: Vec<_> = visible
                 .owners
                 .0
@@ -113,6 +122,46 @@ impl<'a> Analysis<'a> {
 mod tests {
     use super::*;
     use crate::{analysis::Receiver, document::Document, project::DEFAULT_TARGET};
+
+    #[test]
+    fn program_positions_require_the_same_import_order_and_target() {
+        let mut parser = crate::parser();
+        let doc = Document::new(&mut parser, String::from("class Box; end"), 0);
+        let ty = Index::collect(&doc);
+        let extra = Index::collect(&Document::new(
+            &mut parser,
+            "class Box\n def get; 1; end\nend\nclass Other; end".into(),
+            0,
+        ));
+        let files = vec![("type", &ty), ("extra", &extra)];
+        let mut other_target = DEFAULT_TARGET.clone();
+        other_target.flags.push("preview".into());
+        let program = crate::macros::Live::collect(&files, &DEFAULT_TARGET, None);
+        for (scope, target, shared) in [
+            (files.clone(), &DEFAULT_TARGET, true),
+            (files.clone(), &other_target, false),
+            (vec![files[1], files[0]], &DEFAULT_TARGET, false),
+            (vec![files[0]], &DEFAULT_TARGET, false),
+        ] {
+            let mut a = Analysis::new("type", &doc, scope, target);
+            a.use_program(&program);
+            assert_eq!(a.names.program.is_some(), shared);
+            let expected: Vec<_> = a.files.iter().map(|f| f.0).collect();
+            let methods = a.lookup(&Receiver::from_member("Box"), "get", true);
+            assert_eq!(methods.len(), usize::from(expected.contains(&"extra")));
+            assert_eq!(
+                a.contributing("Box").map(|f| f.0).collect::<Vec<_>>(),
+                expected
+            );
+            if shared {
+                assert_eq!(
+                    a.contributing("Other").map(|f| f.0).collect::<Vec<_>>(),
+                    ["extra"]
+                );
+                assert_eq!(a.contributing("Absent").count(), 0);
+            }
+        }
+    }
 
     #[test]
     fn repeated_lookups_preserve_order_and_keep_scopes_and_receivers_separate() {

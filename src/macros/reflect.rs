@@ -15,6 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub(crate) struct Owners(HashMap<String, Vec<usize>>);
 
 impl Owners {
+    pub(crate) fn files_for(&self, path: &str) -> &[usize] {
+        self.0.get(path).map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub(super) fn register(&mut self, file: usize, index: &crate::index::Index, from: usize) {
         for d in index.declarations.iter().skip(from) {
             if d.is_type() || matches!(d.kind, 14 | 22) {
@@ -167,9 +171,7 @@ impl Context<'_> {
     }
 
     fn files_for(&self, path: &str) -> impl Iterator<Item = (usize, &str, &crate::index::Index)> {
-        let subset = self
-            .owners
-            .map(|map| map.0.get(path).map(Vec::as_slice).unwrap_or_default());
+        let subset = self.owners.map(|map| map.files_for(path));
         (0..subset.map_or(self.files.len(), <[usize]>::len)).map(move |i| {
             let file = subset.map_or(i, |files| files[i]);
             let (uri, index) = self.files[file];

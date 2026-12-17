@@ -377,6 +377,9 @@ fn schedule(
 
 #[derive(Default)]
 pub(crate) struct Live {
+    // Reflection and runtime lookup share the same require order and
+    // generated declarations. File positions belong to this graph only.
+    pub(crate) owners: super::Owners,
     has_method_hooks: bool,
     paths: Vec<String>,
     target: crate::project::Target,
@@ -440,7 +443,7 @@ impl Live {
         let mut macros = Macros::default();
         let mut hooks = Macros::default();
         let mut remaining = FUEL;
-        let mut owners = super::reflect::Owners::default();
+        let owners = &mut live.owners;
         let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
@@ -515,7 +518,7 @@ impl Live {
                 }
             };
             let ctx = Context {
-                owners: Some(&owners),
+                owners: Some(owners),
                 files: &view,
                 uri,
                 owner,

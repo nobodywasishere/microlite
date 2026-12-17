@@ -131,7 +131,7 @@ impl<'a> Analysis<'a> {
         self.charge_expansion(depth)?;
         let (invocation, arguments) = invocation(&call, name)?;
         let ctx = macros::Context {
-            owners: None,
+            owners: self.names.program,
             files: &self.files,
             owner: &owner.name,
             target: self.target,

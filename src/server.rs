@@ -376,9 +376,7 @@ impl Server {
                     if start > end {
                         return Err(invalid);
                     }
-                    let mut analysis =
-                        Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
-                    analysis.macro_api = Some(&self.macro_api);
+                    let analysis = self.analysis(uri, doc);
                     return Ok(analysis.inlay_hints(start, end));
                 }
                 let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
@@ -394,8 +392,7 @@ impl Server {
                 {
                     return Ok(items);
                 }
-                let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
-                analysis.macro_api = Some(&self.macro_api);
+                let analysis = self.analysis(uri, doc);
                 return Ok(match method {
                     "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),
@@ -472,6 +469,13 @@ impl Server {
             return None;
         }
         Some((p.entries.first()?.strip_prefix("./"), &p.target.flags))
+    }
+
+    pub(crate) fn analysis<'a>(&'a self, uri: &'a str, doc: &'a Document) -> Analysis<'a> {
+        let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+        analysis.macro_api = Some(&self.macro_api);
+        analysis.use_program(&self.live);
+        analysis
     }
 
     fn prepare_live(&mut self, uri: &str) {

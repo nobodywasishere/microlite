@@ -4,6 +4,7 @@
 mod live;
 pub(crate) use live::{Live, Site};
 mod reflect;
+pub(crate) use reflect::Owners;
 mod value;
 
 use crate::{document::Document, index::Index};
