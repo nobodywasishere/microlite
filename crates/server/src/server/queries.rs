@@ -18,7 +18,7 @@ impl Server {
         let f = &self.open[uri];
         let view = f.view(self.target(uri));
         let doc = view.map_or(&f.doc, |v| &v.doc);
-        let saved = self.types.take();
+        let saved = self.types.take().filter(|m| m.key == uri).map(|m| m.value);
         let mut graph = SearchGraphs::default();
         let files = self.reachable_in(uri, &mut graph);
         let mut analysis = self.analysis_in(uri, doc, files, false);
@@ -34,7 +34,9 @@ impl Server {
             let _ = f.report.set(report.value);
         }
         if view.is_none() {
-            self.types = analysis.into_cached_types();
+            self.types = analysis
+                .into_cached_types()
+                .map(|value| self.revisions.memo(uri.to_owned(), value));
         }
         Ok(response)
     }
@@ -86,7 +88,7 @@ impl Server {
             (doc, byte, byte)
         };
 
-        let saved = self.types.take();
+        let saved = self.types.take().filter(|m| m.key == uri).map(|m| m.value);
         let mut analysis = self.analysis(uri, doc);
         analysis.options.compact_unknowns = compact;
         if view.is_none() && doc.template.is_none() {
@@ -116,7 +118,9 @@ impl Server {
             }
         };
         if view.is_none() {
-            self.types = analysis.into_cached_types();
+            self.types = analysis
+                .into_cached_types()
+                .map(|value| self.revisions.memo(uri.to_owned(), value));
         }
         Ok(result)
     }

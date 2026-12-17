@@ -1,6 +1,58 @@
 //! Workspace changes and their effects on derived query data.
 use super::*;
 
+/// Each memo was read against a single immutable snapshot. The newest
+/// revision of its inputs is enough to check the entire read set.
+pub(super) struct Memo<K, V> {
+    pub key: K,
+    pub value: V,
+    pub at: u64,
+}
+
+#[derive(Default)]
+struct File {
+    tree: u64,
+    imports: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Revisions {
+    now: u64,
+    files: HashMap<String, File>,
+    // Negative lookups, globs, target guards and macro inputs can affect
+    // any import, including files absent from an earlier traversal.
+    membership: u64,
+    imports: u64,
+    // Caller searches, macros and ECR captures can read outside a graph.
+    program: u64,
+}
+
+impl Revisions {
+    pub(super) fn memo<K, V>(&self, key: K, value: V) -> Memo<K, V> {
+        Memo {
+            key,
+            value,
+            at: self.now,
+        }
+    }
+
+    fn tree(&mut self, uri: &str, present: bool) {
+        if !present {
+            self.files.remove(uri);
+        } else if let Some(file) = self.files.get_mut(uri) {
+            file.tree = self.now;
+        } else {
+            self.files.insert(
+                uri.to_owned(),
+                File {
+                    tree: self.now,
+                    imports: self.now,
+                },
+            );
+        }
+    }
+}
+
 /// A single writer applies changes between requests. Native reference workers
 /// may share the immutable program, import graphs and host reads during a query.
 pub(super) enum ChangeSet<'a> {
@@ -30,6 +82,7 @@ impl Server {
 
     pub(super) fn invalidate(&mut self, change: ChangeSet<'_>) {
         use ChangeSet::*;
+        self.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {
                 let discarded = !sdk
@@ -37,6 +90,10 @@ impl Server {
                         .map(|p| p.root.clone())
                         .is_some_and(|root| self.discard_expansions(&root));
                 if !current {
+                    self.revisions.tree(
+                        uri,
+                        self.disk.contains_key(uri) || self.open.contains_key(uri),
+                    );
                     let inputs = self.inputs.get_mut().unwrap();
                     inputs.changed(uri);
                     inputs.forget(uri);
@@ -45,13 +102,14 @@ impl Server {
                     }
                 }
                 if !current || discarded {
-                    self.clear_program();
+                    self.reset_program();
                 }
             }
             Overlay { uri, changed } => {
                 // Even a byte-identical reopen creates a different tree.
-                self.types = None;
                 let opening = self.open.contains_key(uri);
+                self.revisions
+                    .tree(uri, opening || self.disk.contains_key(uri));
                 if changed {
                     let inputs = self.inputs.get_mut().unwrap();
                     if opening {
@@ -62,7 +120,7 @@ impl Server {
                     if self.sdk_file(uri) {
                         self.sdk = Default::default();
                     }
-                    self.clear_program();
+                    self.reset_program();
                 }
                 if opening || changed {
                     self.refresh_expansions(uri);
@@ -82,43 +140,55 @@ impl Server {
                     self.expansions = Default::default();
                 }
                 self.sdk = Default::default();
-                self.clear_program();
+                self.reset_program();
             }
             Input(root) => {
                 if let Some(root) = root {
                     self.discard_expansions(root);
                 }
-                self.clear_program();
+                self.reset_program();
             }
             BeginExpansions(root) => {
                 if self.discard_expansions(root) {
-                    self.clear_program();
+                    self.reset_program();
                 }
             }
             InstalledExpansions => {
                 self.clear_reflected_sdk();
-                self.clear_program();
+                self.reset_program();
             }
-            Scope => self.clear_queries(),
+            Scope => self.revisions.program = self.revisions.now,
+        }
+
+        // Evict immediately. A stale entry could otherwise retain the last
+        // program's interner until the editor asks another question.
+        let rev = &self.revisions;
+        self.types.take_if(|m| {
+            m.at < rev.program || rev.files.get(&m.key).is_none_or(|file| m.at < file.tree)
+        });
+        if rev.program == rev.now {
+            self.references.retain(|m| m.at >= rev.program);
+            for file in self.open.values_mut() {
+                file.hosts.take();
+                file.report.take();
+            }
+        }
+        if rev.membership == rev.now || rev.imports == rev.now {
+            self.graphs.get_mut().unwrap().retain(|m| {
+                m.at >= rev.membership
+                    && m.value
+                        .paths
+                        .iter()
+                        .all(|path| rev.files.get(path).is_some_and(|file| m.at >= file.imports))
+            });
         }
     }
 
-    // Captures depend on callers, macros and generated files, including
-    // sources outside the require graph. Cache only while the program is stable.
-    fn clear_queries(&mut self) {
-        self.types = None;
-        self.references.clear();
-        for f in self.open.values_mut() {
-            f.hosts.take();
-            f.report.take();
-        }
-    }
-
-    fn clear_program(&mut self) {
+    fn reset_program(&mut self) {
+        self.revisions.membership = self.revisions.now;
+        self.revisions.program = self.revisions.now;
         self.previous_sdk = None;
-        self.clear_queries();
         self.live = Default::default();
-        self.graphs.get_mut().unwrap().clear();
     }
 
     fn replace_index(&mut self, uri: &str, next: Index) {
@@ -134,8 +204,12 @@ impl Server {
                     && (f.doc.text.contains("read_file") || f.doc.text.contains("file_exists?")))
                 || next.skipped_by != f.index.skipped_by;
         let input_changed = self.inputs.get_mut().unwrap().changed(uri);
-        if imports_changed || input_changed {
-            self.graphs.get_mut().unwrap().clear();
+        self.revisions.tree(uri, true);
+        if input_changed || next.skipped_by != f.index.skipped_by {
+            self.revisions.membership = self.revisions.now;
+        } else if imports_changed {
+            self.revisions.imports = self.revisions.now;
+            self.revisions.files.get_mut(uri).unwrap().imports = self.revisions.now;
         }
         if imports_changed
             || input_changed
@@ -168,7 +242,7 @@ impl Server {
         }
         f.index = next;
         f.view.take();
-        self.clear_queries();
+        self.revisions.program = self.revisions.now;
         self.refresh_expansions(uri);
     }
 }

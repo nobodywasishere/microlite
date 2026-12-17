@@ -1,6 +1,6 @@
 //! Search only workspace sources containing the spelling, one tree at a time.
 mod rename;
-use super::{Ctx, Document, Server, protocol};
+use super::{Ctx, Document, Memo, Server, protocol};
 use crate::analysis::{
     Location, Owners,
     references::{Checked, ReferenceFile, Symbol, offsets},
@@ -11,17 +11,18 @@ use std::collections::BTreeSet;
 // Share answers only for the same spelling, binding and exact target set.
 // A repeated request at the same position skips resolution altogether.
 // Rename always rechecks the program without consulting this cache.
-pub(super) struct CachedReferences {
+pub(super) type CachedReferences = Memo<ReferenceKey, Vec<u8>>;
+
+pub(super) struct ReferenceKey {
     uri: String,
     byte: usize,
     include: bool,
-    key: Vec<u8>,
-    data: Vec<u8>,
+    symbol: Vec<u8>,
 }
 
 impl CachedReferences {
     fn size(&self) -> usize {
-        self.uri.len() + self.key.len() + self.data.len()
+        self.key.uri.len() + self.key.symbol.len() + self.value.len()
     }
 }
 
@@ -288,8 +289,8 @@ impl Server {
         if let Some(hit) = self
             .references
             .iter()
-            .find(|r| r.uri == uri && r.byte == byte && r.include == include)
-            && let Ok(value) = serde_json::from_slice(&hit.data)
+            .find(|r| r.key.uri == uri && r.key.byte == byte && r.key.include == include)
+            && let Ok(value) = serde_json::from_slice(&hit.value)
         {
             return value;
         }
@@ -317,8 +318,8 @@ impl Server {
         if let Some(hit) = self
             .references
             .iter()
-            .find(|r| r.include == include && r.key == key)
-            && let Ok(value) = serde_json::from_slice(&hit.data)
+            .find(|r| r.key.include == include && r.key.symbol == key)
+            && let Ok(value) = serde_json::from_slice(&hit.value)
         {
             return value;
         }
@@ -333,13 +334,15 @@ impl Server {
         if let Ok(data) = serde_json::to_vec(&result)
             && data.len() + key.len() + uri.len() <= LIMIT
         {
-            let entry = CachedReferences {
-                uri: uri.to_owned(),
-                byte,
-                include,
-                key,
+            let entry = self.revisions.memo(
+                ReferenceKey {
+                    uri: uri.to_owned(),
+                    byte,
+                    include,
+                    symbol: key,
+                },
                 data,
-            };
+            );
             let mut used = self
                 .references
                 .iter()
@@ -374,7 +377,7 @@ mod tests {
         assert_eq!(first.as_array().unwrap().len(), 18);
         assert_eq!(server.references(&uri, at("act(2)"), false), first);
         assert_eq!(server.references.len(), 1);
-        assert!(server.references[0].data.len() > 64 * 1024);
+        assert!(server.references[0].value.len() > 64 * 1024);
         assert_eq!(
             server
                 .references(&uri, at("act(\""), false)

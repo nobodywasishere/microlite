@@ -9,7 +9,7 @@ mod queries;
 mod references;
 mod requires;
 mod revisions;
-use revisions::ChangeSet;
+use revisions::{ChangeSet, Memo, Revisions};
 mod symbols;
 mod sync;
 use crate::occurrences::{Source, Spellings};
@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 pub use symbols::IndexExt;
 use tree_sitter::Parser;
+
+type GraphMemo = Memo<(String, String), CachedGraph>;
 
 struct CachedGraph {
     paths: Vec<String>,
@@ -45,7 +47,8 @@ pub struct Server {
     // owns its generation so discarded edits and saves can release their IDs.
     paths: crate::types::Interner,
     inputs: Mutex<inputs::Cache>,
-    types: Option<crate::analysis::inference::CachedTypes>,
+    revisions: Revisions,
+    types: Option<Memo<String, crate::analysis::inference::CachedTypes>>,
     references: VecDeque<references::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
@@ -56,7 +59,7 @@ pub struct Server {
     pub(crate) macro_api: crate::analysis::macro_api::MacroApi,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
-    graphs: Mutex<BTreeMap<(String, String), CachedGraph>>,
+    graphs: Mutex<Vec<GraphMemo>>,
     pub(crate) projects: Vec<Project>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
@@ -73,6 +76,7 @@ impl Default for Server {
         Self {
             paths: Default::default(),
             inputs: Default::default(),
+            revisions: Default::default(),
             types: None,
             references: VecDeque::new(),
             parser: crate::parser(),
@@ -473,27 +477,39 @@ impl Server {
         if let Some(files) = cache.roots.get(&key) {
             return files.clone();
         }
-        let paths = (key.0.to_owned(), key.1.clone());
-        let cached = self.graphs.lock().unwrap().get(&paths).map(|entry| {
-            cache.incomplete |= entry.incomplete;
-            let files: Scope = entry
-                .paths
-                .iter()
-                .filter_map(|name| self.indexed(name))
-                .collect();
-            cache.incomplete |= files.len() != entry.paths.len();
-            files
-        });
+        // One or two roots per project in the common case. Compare borrowed
+        // keys on hits and compute outside the lock for native search workers.
+        let matches = |m: &GraphMemo| m.key.0 == key.0 && m.key.1 == key.1;
+        let cached = self
+            .graphs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| matches(m))
+            .map(|memo| {
+                let entry = &memo.value;
+                cache.incomplete |= entry.incomplete;
+                let files: Scope = entry
+                    .paths
+                    .iter()
+                    .filter_map(|name| self.indexed(name))
+                    .collect();
+                cache.incomplete |= files.len() != entry.paths.len();
+                files
+            });
         let files = cached.unwrap_or_else(|| {
             let prior = std::mem::take(&mut cache.incomplete);
             let files = self.graph(&key.1, project, cache);
-            self.graphs.lock().unwrap().insert(
-                paths,
-                CachedGraph {
-                    paths: files.iter().map(|(path, _)| (*path).to_owned()).collect(),
-                    incomplete: cache.incomplete,
-                },
-            );
+            let mut graphs = self.graphs.lock().unwrap();
+            if !graphs.iter().any(matches) {
+                graphs.push(self.revisions.memo(
+                    (key.0.to_owned(), key.1.clone()),
+                    CachedGraph {
+                        paths: files.iter().map(|(path, _)| (*path).to_owned()).collect(),
+                        incomplete: cache.incomplete,
+                    },
+                ));
+            }
             cache.incomplete |= prior;
             files
         });
@@ -711,7 +727,7 @@ mod expression_cache {
         );
         assert!(server.types.is_none());
         assert_eq!(hover(&mut server), "answer : Int32");
-        let released = server.types.as_ref().unwrap().release_probe();
+        let released = server.types.as_ref().unwrap().value.release_probe();
         assert!(!released());
         rpc(
             &mut server,
