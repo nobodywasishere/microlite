@@ -1,6 +1,6 @@
 use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
 use crate::analysis::unions::UNKNOWN;
-use crate::index::flow::{Flow, assignments, endless};
+use crate::index::flow::{Flow, Guard, assignments, endless};
 
 pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
     let mut cursor = node.walk();
@@ -134,13 +134,13 @@ impl<'a> Analysis<'a> {
         };
         // At a join we are narrowing the incoming binding only. A branch
         // that always replaces it has the same effect as an early exit.
-        if let Some((test, yes)) = self.continuation(use_site, |arm| {
+        if let Some((test, yes)) = self.doc.continuation(use_site, |arm| {
             self.doc
                 .reaching_writes(arm, name)
                 .is_some_and(|writes| !writes.contains(&None))
                 || self.ends_in_no_return(arm)
         }) {
-            self.restrict(test, yes, &same, &mut values, 0);
+            self.restrict(test, yes, &same, &mut values);
             if values.is_empty() {
                 return Some(Receiver::from_member("NoReturn"));
             }
@@ -153,7 +153,7 @@ impl<'a> Analysis<'a> {
             if node != use_site
                 && let Some((test, yes)) = condition(node, byte)
             {
-                self.restrict(test, yes, &same, &mut values, 0);
+                self.restrict(test, yes, &same, &mut values);
             }
             if node.kind() == "case" {
                 match node.child_by_field_name("cond") {
@@ -174,7 +174,7 @@ impl<'a> Analysis<'a> {
                         break;
                     }
                     if self.doc.source(stmt).contains(name)
-                        && let Some((test, yes)) = self.continuation(stmt, |arm| {
+                        && let Some((test, yes)) = self.doc.continuation(stmt, |arm| {
                             Flow::exits(self.doc, arm) || self.ends_in_no_return(arm)
                         })
                     {
@@ -193,7 +193,6 @@ impl<'a> Analysis<'a> {
                                         && self.binding(n, name).is_some()
                             },
                             &mut values,
-                            0,
                         );
                     }
                 }
@@ -221,101 +220,92 @@ impl<'a> Analysis<'a> {
                 .is_some_and(|ty| !ty.class && ty.name == "NoReturn")
     }
 
-    fn continuation(
-        &self,
-        stmt: Node<'a>,
-        exits: impl Fn(Node<'a>) -> bool,
-    ) -> Option<(Node<'a>, bool)> {
-        match stmt.kind() {
-            "while" | "until" if Flow::exits_by_condition(self.doc, stmt) => {
-                Some((stmt.child_by_field_name("cond")?, stmt.kind() == "until"))
-            }
-            "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
-                let yes = stmt.child_by_field_name("then").is_some_and(&exits);
-                let no = stmt.child_by_field_name("else").is_some_and(exits);
-                let unless = matches!(stmt.kind(), "unless" | "modifier_unless");
-                (yes != no).then_some((stmt.child_by_field_name("cond")?, no != unless))
-            }
-            "and" | "or" => {
-                let (left, right) = operands(stmt)?;
-                exits(right).then_some((left, stmt.kind() == "or"))
-            }
-            _ => None,
-        }
-    }
-
     fn restrict(
         &self,
         test: Node<'a>,
         yes: bool,
         same: &impl Fn(Node<'a>) -> bool,
         values: &mut Vec<String>,
-        depth: u8,
     ) {
-        if depth >= 16 || values.is_empty() || test.has_error() {
+        if let Some(guard) = self.doc.guard(test, yes, same, 0) {
+            self.apply_guard(&guard, values, &|name| Some(self.resolve_type(test, name)));
+        }
+    }
+
+    pub(super) fn guarded_type(
+        &self,
+        ty: Option<Receiver>,
+        guards: &[Guard],
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Option<Receiver> {
+        if ty.as_ref().is_some_and(|ty| ty.class) {
+            return ty;
+        }
+        let mut values = unions::members(ty.as_ref().map_or(UNKNOWN, |ty| &ty.name))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        for guard in guards {
+            self.apply_guard(guard, &mut values, &resolve);
+        }
+        if values.is_empty() {
+            return Some(Receiver::from_member("NoReturn"));
+        }
+        Some(Receiver {
+            name: unions::join(values)?,
+            class: false,
+        })
+    }
+
+    fn apply_guard(
+        &self,
+        guard: &Guard,
+        values: &mut Vec<String>,
+        resolve: &impl Fn(&str) -> Option<String>,
+    ) {
+        if values.is_empty() {
             return;
         }
-        match test.kind() {
-            "not" | "expressions" => {
-                if let Some(inner) = test
-                    .named_children(&mut test.walk())
-                    .filter(|c| c.kind() != "operator" && !c.is_extra())
-                    .last()
-                {
-                    self.restrict(
-                        inner,
-                        yes != (test.kind() == "not"),
-                        same,
-                        values,
-                        depth + 1,
-                    );
+        match guard {
+            Guard::Truth(yes) => {
+                values.retain(|ty| matches!(ty.as_str(), "Bool" | UNKNOWN) || (ty != "Nil") == *yes)
+            }
+            Guard::Is(name, yes) => {
+                if let Some(target) = resolve(name) {
+                    self.restrict_type(&target, *yes, values);
                 }
             }
-            "and" | "or" => {
-                let Some((left, right)) = operands(test) else {
-                    return;
-                };
-                // Both tests hold for a true && or a false ||. Otherwise
-                // either outcome suffices and we take their union.
-                let either = yes != (test.kind() == "and");
-                let alternatives = either.then(|| values.clone());
-                self.restrict(left, yes, same, values, depth + 1);
-                if let Some(mut other) = alternatives {
-                    self.restrict(right, yes, same, &mut other, depth + 1);
-                    for ty in other {
-                        if !values.contains(&ty) {
-                            values.push(ty)
-                        }
+            Guard::Responds(name, yes) => values.retain(|ty| {
+                let recv = Receiver::from_member(ty);
+                if !self.lookup(&recv, name, false).is_empty() {
+                    return *yes;
+                }
+                // Absence on a missing declaration is not evidence either way.
+                let base = super::generics::base(&recv.name);
+                !*yes
+                    || !self
+                        .contributing(base)
+                        .any(|(_, idx)| idx.constants.contains_key(base))
+            }),
+            Guard::Both(pair) => {
+                for g in pair.iter() {
+                    self.apply_guard(g, values, resolve);
+                }
+            }
+            Guard::Either(pair) => {
+                let mut other = values.clone();
+                if let Some(left) = &pair[0] {
+                    self.apply_guard(left, values, resolve);
+                }
+                if let Some(right) = &pair[1] {
+                    self.apply_guard(right, &mut other, resolve);
+                }
+                for ty in other {
+                    if !values.contains(&ty) {
+                        values.push(ty)
                     }
-                } else {
-                    self.restrict(right, yes, same, values, depth + 1);
                 }
             }
-            "identifier" | "assign" if same(test) => {
-                values.retain(|ty| matches!(ty.as_str(), "Bool" | UNKNOWN) || (ty != "Nil") == yes);
-            }
-            "call" if test.child_by_field_name("receiver").is_some_and(same) => {
-                let Some(method) = test.child_by_field_name("method") else {
-                    return;
-                };
-                match self.doc.source(method) {
-                    "nil?" => self.restrict_type("Nil", yes, values),
-                    "is_a?" => {
-                        if let Some(arg) = test
-                            .child_by_field_name("arguments")
-                            .and_then(|a| a.named_child(0))
-                        {
-                            self.restrict_type(
-                                &self.resolve_type(arg, self.doc.source(arg)),
-                                yes,
-                                values,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
         }
     }
 
@@ -372,10 +362,10 @@ impl<'a> Analysis<'a> {
                 }
                 if in_body {
                     let mut branch = values.clone();
-                    self.restrict(cond, true, same, &mut branch, 0);
+                    self.restrict(cond, true, same, &mut branch);
                     matched.extend(branch);
                 }
-                self.restrict(cond, false, same, values, 0);
+                self.restrict(cond, false, same, values);
             }
             if in_body {
                 *values = matched;
@@ -577,6 +567,134 @@ impl<'a> Analysis<'a> {
 }
 
 impl super::Document {
+    fn continuation<'a>(
+        &self,
+        stmt: Node<'a>,
+        exits: impl Fn(Node<'a>) -> bool,
+    ) -> Option<(Node<'a>, bool)> {
+        match stmt.kind() {
+            "while" | "until" if Flow::exits_by_condition(self, stmt) => {
+                Some((stmt.child_by_field_name("cond")?, stmt.kind() == "until"))
+            }
+            "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
+                let yes = stmt.child_by_field_name("then").is_some_and(&exits);
+                let no = stmt.child_by_field_name("else").is_some_and(exits);
+                let unless = matches!(stmt.kind(), "unless" | "modifier_unless");
+                (yes != no).then_some((stmt.child_by_field_name("cond")?, no != unless))
+            }
+            "and" | "or" => {
+                let (left, right) = operands(stmt)?;
+                exits(right).then_some((left, stmt.kind() == "or"))
+            }
+            _ => None,
+        }
+    }
+
+    fn guard<'a>(
+        &self,
+        test: Node<'a>,
+        yes: bool,
+        same: &impl Fn(Node<'a>) -> bool,
+        depth: u8,
+    ) -> Option<Guard> {
+        if depth >= 16 || test.has_error() {
+            return None;
+        }
+        match test.kind() {
+            "not" | "expressions" => {
+                let inner = test
+                    .named_children(&mut test.walk())
+                    .filter(|c| c.kind() != "operator" && !c.is_extra())
+                    .last()?;
+                self.guard(inner, yes != (test.kind() == "not"), same, depth + 1)
+            }
+            "and" | "or" => {
+                let (left, right) = operands(test)?;
+                let left = self.guard(left, yes, same, depth + 1);
+                let right = self.guard(right, yes, same, depth + 1);
+                // A conjunction requires every available fact. A disjunction
+                // has a path without any restriction if one side is unrelated.
+                match (left, right) {
+                    (None, None) => None,
+                    (l, r) if yes != (test.kind() == "and") => {
+                        Some(Guard::Either(Box::new([l, r])))
+                    }
+                    (Some(l), Some(r)) => Some(Guard::Both(Box::new([l, r]))),
+                    (l, r) => l.or(r),
+                }
+            }
+            "identifier" | "assign" if same(test) => Some(Guard::Truth(yes)),
+            "call" if same(test.child_by_field_name("receiver")?) => {
+                let method = self.source(test.child_by_field_name("method")?);
+                let arg = || test.child_by_field_name("arguments")?.named_child(0);
+                match method {
+                    "nil?" => Some(Guard::Is("Nil".into(), yes)),
+                    "is_a?" => Some(Guard::Is(self.source(arg()?).into(), yes)),
+                    "responds_to?" => {
+                        let symbol = arg()?;
+                        if symbol.kind() != "symbol" {
+                            return None;
+                        }
+                        let name = self.source(symbol).strip_prefix(':')?;
+                        Some(Guard::Responds(name.trim_matches('"').into(), yes))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    // Capture tests on a parameter before dropping the tree. An argument
+    // at another call can instantiate these predicates without changing them.
+    pub(crate) fn guarded_argument(
+        &self,
+        method: Node,
+        expr: Node,
+        source: super::Summary,
+    ) -> super::Summary {
+        let name = self.source(expr);
+        let same = |n: Node| n.kind() == "identifier" && self.source(n) == name;
+        let mut guards = vec![];
+        for node in ancestors(expr).take_while(|n| *n != method) {
+            if let Some((test, yes)) = condition(node, expr.start_byte())
+                && let Some(guard) = self.guard(test, yes, &same, 0)
+            {
+                guards.push(guard);
+            }
+            if node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "expressions" | "then"))
+            {
+                for stmt in
+                    std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling())
+                        .take(32)
+                {
+                    if self.source(stmt).contains(name)
+                        && let Some((test, yes)) =
+                            self.continuation(stmt, |arm| Flow::exits(self, arm))
+                        && let Some(guard) = self.guard(test, yes, &same, 0)
+                    {
+                        guards.push(guard);
+                    }
+                }
+            }
+        }
+        if guards.is_empty()
+            || method
+                .child_by_field_name("body")
+                .and_then(|body| self.writes_before(body, expr, &mut 64))
+                .as_deref()
+                != Some(&[None])
+        {
+            return source;
+        }
+        super::Summary::Guarded {
+            source: Box::new(source),
+            guards: guards.into_boxed_slice(),
+        }
+    }
+
     // Live queries and closed-file summaries must agree on which
     // assignments can still reach a read after a branch.
     pub(crate) fn reaching_writes<'a>(&self, root: Node<'a>, name: &str) -> Option<Writes<'a>> {

@@ -133,3 +133,116 @@ fn a_loop_without_a_reachable_break_exits_through_the_final_condition() {
         "Nil",
     );
 }
+
+const TYPES: &str = r#"module App
+  module Reader
+    def read(key : String); 1; end
+  end
+  class Data(T)
+    include Reader
+  end
+  class Empty; end
+  alias Input = Data(Int32) | Empty
+end"#;
+
+#[test]
+fn responds_to_filters_receiver_arms_using_the_method_index() {
+    for (body, expected) in [
+        ("if x.responds_to?(:read); ¦x; end", "App::Data(Int32)"),
+        ("x.responds_to?(:read) && ¦x", "App::Data(Int32)"),
+        ("return if x.responds_to?(:read); ¦x", "App::Empty"),
+        ("if !x.responds_to?(:read); ¦x; end", "App::Empty"),
+        (
+            "if x.responds_to?(method); ¦x; end",
+            "App::Data(Int32) | App::Empty",
+        ),
+        ("if x.responds_to?(:read); x = 1; ¦x; end", "Int32"),
+    ] {
+        let source = format!("{TYPES}\ndef read(x : App::Input)\n {body}\nend\n");
+        let hover = query("hover", &source, "");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("x : {expected}"),
+            "{source} {hover}"
+        );
+    }
+    let source = format!(
+        "{TYPES}\ndef show(x : App::Input)\n return unless x.responds_to?(:read)\n x.re¦ad(\"value\")\nend"
+    );
+    assert_eq!(
+        query("definition", &source, "")[0]["range"]["start"]["line"],
+        2
+    );
+    let source = format!(
+        "{TYPES}\ndef show(x : App::Input | _)\n return unless x.responds_to?(:read)\n ¦x\nend"
+    );
+    assert_eq!(
+        query("hover", &source, "")["contents"]["value"],
+        "x : ~App::Data(Int32)"
+    );
+}
+
+#[test]
+fn unopened_method_summaries_keep_the_same_constraints_as_their_bodies() {
+    for (body, expected) in [
+        (
+            "return unless x.responds_to?(:read); x",
+            "App::Data(Int32)?",
+        ),
+        ("raise unless x.responds_to?(:read); x", "App::Data(Int32)"),
+        ("raise if x.responds_to?(:read); x", "App::Empty"),
+        (
+            "return x if x.is_a?(Data); :missing",
+            "App::Data(Int32) | Symbol",
+        ),
+        ("return if x.is_a?(Data); x", "App::Empty?"),
+        (
+            "if x.is_a?(Data); x; else; :fallback; end",
+            "App::Data(Int32) | Symbol",
+        ),
+        ("return if !x || x.is_a?(Empty); x", "App::Data(Int32)?"),
+        (
+            "return x if x.responds_to?(:read) || unknown; nil",
+            "App::Data(Int32) | App::Empty | Nil",
+        ),
+        ("return if x.is_a?(Data); x = \"new\"; x", "String?"),
+    ] {
+        let source = format!(
+            "{TYPES}\nmodule App\n def self.select(x : Input)¦\n  {body}\n end\n def self.value : Input; end\nend\n"
+        );
+        let hints = query("inlayHint", &source, "");
+        assert_eq!(
+            hints[0]["label"],
+            format!(": {expected}"),
+            "{source} {hints}"
+        );
+        let hover = query(
+            "hover",
+            "require \"./lib\"\nresult = App.select(App.value)\n¦result",
+            &source.replace('¦', ""),
+        );
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{source} {hover}"
+        );
+    }
+}
+
+#[test]
+fn each_use_of_a_guarded_parameter_gets_an_independent_substitution() {
+    let lib = "def choose(x)\n raise unless x.is_a?(String)\n x\nend";
+    for (input, expected) in [
+        ("1", "NoReturn"),
+        ("\"yes\"", "String"),
+        ("missing", "String"),
+    ] {
+        let src = format!("require \"./lib\"\nresult = choose({input})\n¦result");
+        let hover = query("hover", &src, lib);
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{src} {hover}"
+        );
+    }
+}

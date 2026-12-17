@@ -40,6 +40,16 @@ pub(crate) fn exit_tuple(node: Node) -> bool {
             .is_some_and(|p| matches!(p.kind(), "return" | "break" | "next"))
 }
 
+// Type tests stay symbolic until the receiver and method scope are known.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum Guard {
+    Truth(bool),
+    Is(String, bool),
+    Responds(String, bool),
+    Both(Box<[Guard; 2]>),
+    Either(Box<[Option<Guard>; 2]>),
+}
+
 #[derive(PartialEq)]
 enum Scope {
     Method,

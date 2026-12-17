@@ -215,6 +215,12 @@ impl<'a> Analysis<'a> {
                 }
                 result.finish()
             }
+            Summary::Guarded { source, guards } => {
+                let value = self.summary_result(target, method, source, call, budget);
+                self.guarded_type(value, guards, |name| {
+                    self.specialize(target, &method.owner, name)
+                })
+            }
             Summary::LogicalAssignment { and, operands } => {
                 let lhs = self.summary_result(target, method, &operands[0], call, budget);
                 unions::logical(lhs, *and, || {
@@ -444,6 +450,9 @@ impl<'a> Analysis<'a> {
                     return Some(value);
                 }
                 let ty = method.parameters.get(*index)?.ty.as_deref()?;
+                if call.is_some() && super::forall::mentions(method, ty) {
+                    return None;
+                }
                 Some(Receiver {
                     name: self.specialize(target, &method.owner, ty)?,
                     class: false,

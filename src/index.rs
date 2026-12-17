@@ -71,6 +71,10 @@ pub enum Summary {
     },
     Paths(Box<[returns::Exit]>),
     Alternatives(Box<[Summary]>),
+    Guarded {
+        source: Box<Summary>,
+        guards: Box<[flow::Guard]>,
+    },
     LogicalAssignment {
         and: bool,
         operands: Box<[Summary; 2]>,
@@ -906,10 +910,11 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
                 }
                 arity += 1;
             }
-            Some(Summary::Argument {
+            let argument = Summary::Argument {
                 index: index?,
                 arity,
-            })
+            };
+            Some(doc.guarded_argument(method, expr, argument))
         }
         _ => literal_summary(doc, expr, 0).map(Summary::Named),
     }
