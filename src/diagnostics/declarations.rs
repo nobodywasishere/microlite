@@ -28,10 +28,15 @@ pub(super) fn check(doc: &Document, node: Node, issues: &mut Vec<Problem>) {
         return;
     }
 
+    if kind == "const_assign" && member(node) {
+        return;
+    }
     let mut inside_type = false;
     for parent in ancestors(node).skip(1) {
         let context = match parent.kind() {
-            "const_assign" if kind == "const_assign" => "another constant's initializer",
+            "const_assign" if kind == "const_assign" && !member(parent) => {
+                "another constant's initializer"
+            }
             "method_def" | "abstract_method_def" if !inside_type => "a method",
             "fun_def"
                 if !inside_type
@@ -72,4 +77,13 @@ pub(super) fn check(doc: &Document, node: Node, issues: &mut Vec<Problem>) {
         issues.push(Problem::new(token.byte_range(), code, message));
         return;
     }
+}
+
+// Crystal parses enum values and lib constants separately. Their initializers
+// do not enter the constant-assignment context of an ordinary assignment.
+fn member(assignment: Node) -> bool {
+    assignment
+        .parent()
+        .and_then(|body| body.parent())
+        .is_some_and(|owner| matches!(owner.kind(), "enum_def" | "lib_def"))
 }
