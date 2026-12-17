@@ -445,7 +445,9 @@ impl Eval<'_> {
                         if node.parent()?.kind() != "macro_expression" {
                             return None;
                         }
-                        self.renders.push((self.output.len(), filename.clone()));
+                        self.effects
+                            .renders
+                            .push((self.output.len(), filename.clone()));
                         return Some(Nil);
                     }
                     let Str(text) = inputs.read(self.ctx.uri, "read_file", filename)? else {

@@ -379,8 +379,9 @@ impl Projection<'_> {
                 let line = self.ctx.files[candidate.file].1.declarations[candidate.index]
                     .range
                     .start_line();
-                let (body, _) =
-                    super::super::expand_parsed(&isolated, def, line, &doc, call, site.origin)?;
+                let body =
+                    super::super::expand_parsed(&isolated, def, line, &doc, call, site.origin)?
+                        .source;
                 if !trace.take_reads().is_empty() {
                     return None;
                 }

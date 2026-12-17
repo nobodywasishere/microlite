@@ -332,7 +332,9 @@ fn declaration_imports(
         uri: inputs.map_or("", |i| i.origin),
         before: 0,
     };
-    let text = crate::macros::inline(&context, doc, node)?;
+    let text = context
+        .expand(doc, node, crate::macros::Invocation::Inline)?
+        .source;
     if text.trim().is_empty() {
         return Some(vec![]);
     }

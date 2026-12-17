@@ -265,17 +265,18 @@ impl<'a> Query<'a> {
                 before: call.start_byte(),
             };
             let definition_line = location.map_or(0, |(_, d)| d.range.start_line());
-            let Some(trace) =
-                macros::trace_template(&ctx, template, definition_line, doc, call, &|path| {
-                    self.indexed(path).is_some()
-                })
-            else {
+            let mode = macros::Invocation::Trace {
+                template,
+                line: definition_line,
+                indexed: &|path| self.indexed(path).is_some(),
+            };
+            let Some(trace) = ctx.expand(doc, call, mode) else {
                 continue;
             };
             // A prebuilt splice can transform several templates. An SDK
             // generator identifies the exact template even mid-edit.
             let mut insertions = Vec::new();
-            for (at, path) in &trace.reads {
+            for (at, path) in &trace.effects.reads {
                 if self
                     .indexed(path)
                     .is_some_and(|key| self.outputs.contains(key.as_str()))
@@ -283,7 +284,7 @@ impl<'a> Query<'a> {
                     insertions.push((*at, true));
                 }
             }
-            for (at, path) in &trace.renders {
+            for (at, path) in &trace.effects.renders {
                 if self
                     .indexed(path)
                     .is_some_and(|key| percent_decode_str(&key).decode_utf8_lossy() == self.path)
@@ -312,7 +313,7 @@ impl<'a> Query<'a> {
                 uri,
                 source: d.range,
                 fallback: d.selection,
-                literals: &trace.literals,
+                literals: &trace.effects.literals,
             });
             for (at, partial) in insertions {
                 let Some(marker) = fragment

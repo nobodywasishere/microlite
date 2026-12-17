@@ -1,5 +1,5 @@
 //! Pure compile-time evaluation over the editor's current declaration index.
-//! No host calls. Missing syntax, unknown operations and exhausted budgets
+//! File and generator requests go through MacroHost. Unknown operations and exhausted budgets
 //! discard the invocation, including any text already produced.
 use microlite_index as index;
 use microlite_macro_values as macro_values;
@@ -105,63 +105,92 @@ pub(crate) fn target_guard(
     Some(Eval::new(&ctx, doc, node).eval(doc, node, DEPTH)?.truthy())
 }
 
-// Byte offsets in the emitted source. A literal local in the macro may
-// have the same spelling as a block argument without binding that slot.
+/// The invocation uses the caller's current tree. Only the indexed macro
+/// definition may need parsing. The live index already holds parsed definitions.
+pub enum Invocation<'a> {
+    Inline,
+    Call {
+        template: &'a str,
+        line: usize,
+    },
+    Missing {
+        template: &'a str,
+        line: usize,
+        invocation: String,
+    },
+    // Place a marker at each insertion so the caller can inspect its scope.
+    Trace {
+        template: &'a str,
+        line: usize,
+        indexed: &'a dyn Fn(&str) -> bool,
+    },
+}
+
+/// Only a complete render produces an expansion. Empty source is valid.
+pub struct Expansion {
+    pub source: String,
+    pub effects: Effects,
+}
+
+/// All offsets refer to the emitted source. Keep literal identifiers distinct
+/// from block splices even if the identifiers have the same spelling.
 #[derive(Default)]
-pub struct Splices {
+pub struct Effects {
     pub bodies: Vec<usize>,
     pub identifiers: Vec<usize>,
-}
-
-pub fn expand(
-    ctx: &Context<'_>,
-    template: &str,
-    definition_line: usize,
-    doc: &Document,
-    call: Node,
-) -> Option<(String, Splices)> {
-    if call.has_error() {
-        return None;
-    }
-    let def = Document::new(&mut crate::parser(), template.into(), 0);
-    expand_parsed(ctx, &def, definition_line, doc, call, (0, 0))
-}
-
-pub struct TemplateTrace {
-    pub source: String,
     pub reads: Vec<(usize, String)>,
     pub renders: Vec<(usize, String)>,
     pub literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
 }
 
-// Leave an expression at each insertion point so the caller can inspect its
-// lexical scope. The only file evidence available here is index membership.
-pub fn trace_template(
-    ctx: &Context<'_>,
-    template: &str,
-    definition_line: usize,
-    doc: &Document,
-    call: Node,
-    indexed: &dyn Fn(&str) -> bool,
-) -> Option<TemplateTrace> {
-    if call.has_error() {
-        return None;
+impl Context<'_> {
+    /// None discards partial output and offsets. The host can still complete
+    /// a requested input and trigger re-evaluation of an unresolved call.
+    pub fn expand(&self, doc: &Document, call: Node, mode: Invocation<'_>) -> Option<Expansion> {
+        if call.has_error() && !matches!(mode, Invocation::Missing { .. }) {
+            return None;
+        }
+        match mode {
+            Invocation::Inline => inline_at(self, doc, call, 0),
+            Invocation::Call { template, line } => {
+                let def = Document::new(&mut crate::parser(), template.into(), 0);
+                expand_parsed(self, &def, line, doc, call, (0, 0))
+            }
+            Invocation::Missing {
+                template,
+                line,
+                invocation,
+            } => {
+                let def = Document::new(&mut crate::parser(), template.into(), 0);
+                let point = call.start_position();
+                let column = doc.text[call.start_byte() - point.column..call.start_byte()]
+                    .chars()
+                    .count();
+                method_hook(
+                    self,
+                    &def,
+                    line,
+                    Value::GeneratedCall(invocation, point.row + 1, column + 1),
+                )
+            }
+            Invocation::Trace {
+                template,
+                line,
+                indexed,
+            } => {
+                let mut eval = Eval::new(self, doc, call);
+                eval.indexed = Some(indexed);
+                eval.definition_line = line;
+                if template.is_empty() {
+                    eval.emit(doc, call, DEPTH)?;
+                } else {
+                    let def = Document::new(&mut crate::parser(), template.into(), 0);
+                    eval.render(&def)?;
+                }
+                Some(eval.finish())
+            }
+        }
     }
-    let mut eval = Eval::new(ctx, doc, call);
-    eval.indexed = Some(indexed);
-    eval.definition_line = definition_line;
-    if template.is_empty() {
-        eval.emit(doc, call, DEPTH)?;
-    } else {
-        let def = Document::new(&mut crate::parser(), template.into(), 0);
-        eval.render(&def)?;
-    }
-    Some(TemplateTrace {
-        source: eval.output,
-        reads: eval.reads,
-        renders: eval.renders,
-        literals: eval.literals,
-    })
 }
 
 fn macro_node(def: &Document) -> Option<Node<'_>> {
@@ -179,33 +208,12 @@ fn expand_parsed(
     doc: &Document,
     call: Node,
     origin: (usize, usize),
-) -> Option<(String, Splices)> {
+) -> Option<Expansion> {
     let mut eval = Eval::new(ctx, doc, call);
     eval.origin = origin;
     eval.definition_line = definition_line;
     eval.render(def)?;
-    Some((eval.output, eval.splices))
-}
-
-pub fn method_missing(
-    ctx: &Context<'_>,
-    template: &str,
-    definition_line: usize,
-    doc: &Document,
-    call: Node,
-    source: String,
-) -> Option<String> {
-    let def = Document::new(&mut crate::parser(), template.into(), 0);
-    let point = call.start_position();
-    let column = doc.text[call.start_byte() - point.column..call.start_byte()]
-        .chars()
-        .count();
-    method_hook(
-        ctx,
-        &def,
-        definition_line,
-        Value::GeneratedCall(source, point.row + 1, column + 1),
-    )
+    Some(eval.finish())
 }
 
 // Crystal gives method_added a Def and method_missing an unqualified Call.
@@ -215,7 +223,7 @@ fn method_hook(
     def: &Document,
     definition_line: usize,
     argument: Value,
-) -> Option<String> {
+) -> Option<Expansion> {
     let node = macro_node(def)?;
     let params = node.child_by_field_name("params")?;
     let param = params.named_child(0)?;
@@ -227,21 +235,17 @@ fn method_hook(
     eval.definition_line = definition_line;
     eval.vars.insert(name.into(), argument);
     eval.emit(def, node.child_by_field_name("body")?, DEPTH)?;
-    Some(eval.output)
+    Some(eval.finish())
 }
 
-pub fn inline(ctx: &Context<'_>, doc: &Document, node: Node) -> Option<String> {
-    inline_at(ctx, doc, node, 0)
-}
-
-fn inline_at(ctx: &Context<'_>, doc: &Document, node: Node, line: usize) -> Option<String> {
+fn inline_at(ctx: &Context<'_>, doc: &Document, node: Node, line: usize) -> Option<Expansion> {
     if node.has_error() {
         return None;
     }
     let mut eval = Eval::new(ctx, doc, node);
     eval.definition_line = line;
     eval.emit(doc, node, DEPTH)?;
-    Some(eval.output)
+    Some(eval.finish())
 }
 
 struct Eval<'a> {
@@ -258,12 +262,8 @@ struct Eval<'a> {
 
     // Only set for a speculative pass collecting possible declaration owners.
     unknown_guard: Option<bool>,
-    splices: Splices,
     indexed: Option<&'a dyn Fn(&str) -> bool>,
-    reads: Vec<(usize, String)>,
-    renders: Vec<(usize, String)>,
-    literals: Vec<(std::ops::Range<usize>, crate::document::Span)>,
-
+    effects: Effects,
     remaining: usize,
 }
 
@@ -280,15 +280,18 @@ impl<'a> Eval<'a> {
             output: String::new(),
 
             unknown_guard: None,
-            splices: Splices::default(),
             indexed: None,
-            reads: Vec::new(),
-            renders: Vec::new(),
-            literals: Vec::new(),
-
+            effects: Effects::default(),
             remaining: WORK_BYTES,
         }
     }
+    fn finish(self) -> Expansion {
+        Expansion {
+            source: self.output,
+            effects: self.effects,
+        }
+    }
+
     fn write(&mut self, text: &str) -> Option<()> {
         self.remaining = self.remaining.checked_sub(text.len())?;
         self.output.push_str(text);
@@ -431,7 +434,8 @@ impl<'a> Eval<'a> {
         } else {
             if self.indexed.is_some() && !text.is_empty() {
                 let offset = self.output.len();
-                self.literals
+                self.effects
+                    .literals
                     .push((offset..offset + text.len(), doc.byte_span(start, start)));
             }
             self.write(text)
@@ -472,13 +476,13 @@ impl<'a> Eval<'a> {
                     let Value::Str(path) = self.eval(doc, path, depth)?.without_doc() else {
                         return None;
                     };
-                    self.reads.push((self.output.len(), path));
+                    self.effects.reads.push((self.output.len(), path));
                     return self.write("nil");
                 }
                 let value = self.eval(doc, expr, depth)?;
                 if matches!(value, Value::Id(_)) && self.call.child_by_field_name("block").is_some()
                 {
-                    self.splices.identifiers.push(self.output.len());
+                    self.effects.identifiers.push(self.output.len());
                 } else if expr
                     .child_by_field_name("method")
                     .is_some_and(|m| doc.source(m) == "body")
@@ -490,7 +494,7 @@ impl<'a> Eval<'a> {
                         .child_by_field_name("block")
                         .is_some_and(|block| self.caller.source(block) == source)
                 {
-                    self.splices.bodies.push(self.output.len());
+                    self.effects.bodies.push(self.output.len());
                 }
                 self.write(&self.ctx.render(&value)?)?;
             }
@@ -610,7 +614,16 @@ mod tests {
             before: 0,
         };
         let call = doc.tree.root_node().named_child(0)?;
-        let (text, _) = expand(&ctx, def, 0, &doc, call)?;
+        let text = ctx
+            .expand(
+                &doc,
+                call,
+                Invocation::Call {
+                    template: def,
+                    line: 0,
+                },
+            )?
+            .source;
         Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
@@ -627,7 +640,16 @@ mod tests {
             before: 0,
         };
         let call = doc.tree.root_node().named_child(0)?;
-        trace_template(&ctx, def, 0, &doc, call, indexed).map(|t| (t.source, t.reads))
+        ctx.expand(
+            &doc,
+            call,
+            Invocation::Trace {
+                template: def,
+                line: 0,
+                indexed,
+            },
+        )
+        .map(|t| (t.source, t.effects.reads))
     }
 
     #[test]
@@ -651,7 +673,12 @@ mod tests {
             let code = r#"{{ "NAME".id =~ /\A[a-z_][a-z0-9_]*\z/ }}"#.replace("NAME", id);
             let doc = Document::new(&mut crate::parser(), code, 0);
             let node = doc.tree.root_node().named_child(0).unwrap();
-            assert_eq!(crate::inline(&ctx, &doc, node).as_deref(), Some(expected));
+            assert_eq!(
+                ctx.expand(&doc, node, Invocation::Inline)
+                    .map(|e| e.source)
+                    .as_deref(),
+                Some(expected)
+            );
         }
     }
 

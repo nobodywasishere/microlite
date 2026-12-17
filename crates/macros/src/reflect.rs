@@ -1714,7 +1714,17 @@ end"#,
             {% end %}
           {% end %}
         end"#;
-        let (code, _) = super::super::expand(&ctx, macro_def, 0, &doc, call).unwrap();
+        let code = ctx
+            .expand(
+                &doc,
+                call,
+                crate::Invocation::Call {
+                    template: macro_def,
+                    line: 0,
+                },
+            )
+            .unwrap()
+            .source;
         assert_eq!(
             code.split_whitespace().collect::<Vec<_>>().join(" "),
             "def read_value(number : Int32) : String fetch(number) end"

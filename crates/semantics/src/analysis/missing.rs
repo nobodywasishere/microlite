@@ -137,14 +137,17 @@ impl<'a> Ctx<'a> {
             uri: self.uri,
             before: self.expansion_site(expr),
         };
-        let source = macros::method_missing(
-            &ctx,
-            hook.1.macro_scope.as_ref()?.template.as_deref()?,
-            hook.1.range.start_line(),
-            self.doc,
-            expr,
-            invocation,
-        )?;
+        let source = ctx
+            .expand(
+                self.doc,
+                expr,
+                macros::Invocation::Missing {
+                    template: hook.1.macro_scope.as_ref()?.template.as_deref()?,
+                    line: hook.1.range.start_line(),
+                    invocation,
+                },
+            )?
+            .source;
         let body = Document::new(&mut crate::parser(), source, 0);
         let root = body.tree.root_node();
         if root.has_error() || !body.recovered_dots.is_empty() {

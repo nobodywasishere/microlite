@@ -232,19 +232,18 @@ impl<'a> Ctx<'a> {
         {
             return Some(self.paths.member(ty));
         }
-        let (source, splices) = match method {
-            Some(d) => crate::macros::expand(
-                &ctx,
-                d.macro_scope.as_ref()?.template.as_deref()?,
-                d.range.start_line(),
-                self.doc,
-                node,
-            )?,
-            None => (
-                crate::macros::inline(&ctx, self.doc, node)?,
-                Default::default(),
-            ),
+        use crate::macros::{Expansion, Invocation};
+        let mode = match method {
+            Some(d) => Invocation::Call {
+                template: d.macro_scope.as_ref()?.template.as_deref()?,
+                line: d.range.start_line(),
+            },
+            None => Invocation::Inline,
         };
+        let Expansion {
+            source,
+            effects: splices,
+        } = ctx.expand(self.doc, node, mode)?;
         // Multiple splices can see different bindings for the same parameter.
         let binding = match (parameter, splices.bodies.as_slice()) {
             (Some(name), [at]) => Some((name, *at, splices.identifiers.as_slice())),

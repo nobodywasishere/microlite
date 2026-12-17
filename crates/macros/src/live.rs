@@ -43,7 +43,9 @@ fn render_site(
     }
     let call = root.named_child(0)?;
     let Some(name) = site.name.as_deref() else {
-        let Some(source) = super::inline_at(ctx, &doc, call, site.origin.0) else {
+        let Some(super::Expansion { source, .. }) =
+            super::inline_at(ctx, &doc, call, site.origin.0)
+        else {
             if effects::bound(
                 ctx,
                 &doc,
@@ -138,7 +140,7 @@ fn render_site(
                 effects.unbounded = true;
                 return None;
             };
-            if let Some((text, _)) = super::expand_parsed(
+            if let Some(super::Expansion { source: text, .. }) = super::expand_parsed(
                 &local,
                 parsed,
                 d.range.start_line(),
@@ -276,6 +278,7 @@ impl Job {
                             .start_line(),
                         Value::Method(file, *method),
                     )
+                    .map(|expansion| expansion.source)
                     .or_else(|| {
                         effects::bound(
                             ctx,
