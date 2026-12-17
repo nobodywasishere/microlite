@@ -247,8 +247,14 @@ impl<'a> Analysis<'a> {
             return resolve(&target);
         };
         let mut results: Vec<(&str, &Declaration)> = vec![];
+        let partial = super::unions::members(&target.name).contains(&UNKNOWN);
         for arm in arms {
-            let methods = resolve(&arm);
+            let mut methods = resolve(&arm);
+            // An inferred interface can mix shared implementations with
+            // abstract requirements. Only the former have concrete targets.
+            if partial {
+                methods.retain(|(_, d)| !d.signature.starts_with("abstract def "));
+            }
             if methods.is_empty() {
                 return vec![];
             }

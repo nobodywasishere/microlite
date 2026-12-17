@@ -226,10 +226,19 @@ end"#
     ] {
         assert_eq!(query(&providers, body, "definition"), json!([]), "{body}");
     }
-    let body = "value.inspect_with &.ch¦eck { }\nvalue.inspect_with &.visit { }";
-    let locs = query(&providers, body, "definition");
-    assert_eq!(locs.as_array().unwrap().len(), 1, "{locs}");
-    assert_eq!(locs[0]["range"]["start"]["line"], 15, "{locs}");
+    for body in [
+        "items = value.items\nitems.ch¦eck { }\nitems.visit { }",
+        "value.inspect_with &.ch¦eck { }\nvalue.inspect_with &.visit { }",
+    ] {
+        let locs = query(&providers, body, "definition");
+        assert_eq!(locs.as_array().unwrap().len(), 1, "{body}: {locs}");
+        assert_eq!(locs[0]["range"]["start"]["line"], 15, "{body}: {locs}");
+    }
+
+    // A known receiver still exposes its declared contract.
+    let explicit = "items = value.as(Collection(String))\nitems.vis¦it { }";
+    let locs = query(&providers, explicit, "definition");
+    assert_eq!(locs[0]["range"]["start"]["line"], 14, "{locs}");
 
     // Distinct implementations with a common inherited abstract contract
     // must not be forwarded even if the declarations agree by identity.

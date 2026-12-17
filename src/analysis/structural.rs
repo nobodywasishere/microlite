@@ -328,11 +328,7 @@ impl<'a> Analysis<'a> {
             if shared.len() != 1 {
                 return None;
             }
-            let shared = shared.pop()?;
-            if !self.supports_concrete_operations(&shared, &requirements) {
-                return None;
-            }
-            shared
+            shared.pop()?
         };
         self.partial_receiver(&found)
     }
