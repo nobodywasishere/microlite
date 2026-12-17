@@ -1,6 +1,9 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::analysis::unions::UNKNOWN;
-use crate::{index::ParameterKind, parameters::argument_for};
+use crate::{
+    index::{ParameterKind, YieldSite},
+    parameters::argument_for,
+};
 use tree_sitter::Node;
 
 // The index keeps restriction text, including commas inside generics and tuples.
@@ -17,17 +20,95 @@ pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String
             result.add(UNKNOWN, false)?;
             continue;
         }
-        let fields = tuple
-            .strip_prefix('{')
-            .and_then(|s| s.strip_suffix('}'))
-            .or_else(|| tuple.strip_prefix("Tuple(")?.strip_suffix(')'))?;
-        let fields = types(fields)?;
-        if fields.len() != count || fields.iter().any(|s| s.contains(": ")) {
+        let fields = tuple_fields(tuple)?;
+        if fields.len() != count {
             return None;
         }
         result.add(fields.get(pos)?, false)?;
     }
     Some(result.finish()?.name)
+}
+
+fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
+    let fields = tuple
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| tuple.strip_prefix("Tuple(")?.strip_suffix(')'))?;
+    let fields = types(fields)?;
+    (!fields.iter().any(|s| s.contains(": "))).then_some(fields)
+}
+
+// A spread expands in place before the compiler binds any block parameters.
+// Keep a tuple yielded without a star intact until the final unpacking step.
+fn spread_input(
+    site: &YieldSite,
+    count: usize,
+    pos: usize,
+    mut infer: impl FnMut(usize) -> Option<Receiver>,
+) -> Option<Receiver> {
+    let mut expanded = Vec::new();
+    for (i, input) in site.values.iter().enumerate() {
+        // A later, possibly unknown spread cannot shift the prefix.
+        if expanded.len() >= count {
+            break;
+        }
+        let value = infer(i);
+        if input.splat {
+            let tuple = value?;
+            if tuple.class || unions::members(&tuple.name).len() != 1 {
+                return None;
+            }
+            let fields = tuple_fields(&tuple.name)?;
+            if expanded.len() + fields.len() > 32 {
+                return None;
+            }
+            expanded.extend(
+                fields
+                    .into_iter()
+                    .map(|field| Some(Receiver::from_member(field))),
+            );
+        } else {
+            expanded.push(value);
+        }
+    }
+    if expanded.len() == 1 && count > 1 {
+        let tuple = expanded.pop()??;
+        return Some(Receiver::from_member(&tuple_field(
+            &tuple.name,
+            pos,
+            count,
+        )?));
+    }
+    if expanded.len() < count {
+        return None;
+    }
+    expanded.get(pos)?.clone()
+}
+
+// Both overloads use the same SDK contract: one collection pack, with
+// either an unrestricted block or a returned array of the yielded tuples.
+pub(super) fn enumerable_zip(method: &Declaration) -> bool {
+    if method.owner != "Enumerable"
+        || !matches!(method.name.as_str(), "zip" | "zip?")
+        || method.class_method
+        || method.generated
+    {
+        return false;
+    }
+    let Some((pack, rest)) = method.parameters.split_first() else {
+        return false;
+    };
+    pack.kind == ParameterKind::Splat
+        && pack.ty.as_deref().is_some_and(|ty| {
+            unions::members(ty)
+                .iter()
+                .all(|name| matches!(*name, "Indexable" | "Iterable" | "Iterator"))
+        })
+        && match rest {
+            [] => !method.yields && !matches!(method.ty, Some(Summary::Named(_))),
+            [block] => block.kind == ParameterKind::Block && block.ty.is_none(),
+            _ => false,
+        }
 }
 
 pub(super) fn inputs(restriction: &str) -> Option<Vec<&str>> {
@@ -325,36 +406,39 @@ impl<'a> Analysis<'a> {
         let mut result = unions::Results::default();
         let mut budget = 23u8.checked_sub(depth)?;
         for site in sites {
+            let mut infer = |slot: usize| {
+                let summary = &site.values.get(slot)?.value;
+                if uri == self.uri
+                    && !method.generated
+                    && self.expansion.is_none()
+                    && matches!(summary, Summary::Unknown)
+                {
+                    // A nested yield can depend on the enclosing block's locals.
+                    self.local_yield_value(site.start, slot)
+                } else {
+                    self.summary_result(
+                        recv,
+                        method,
+                        summary,
+                        Some((call, &Default::default())),
+                        &mut budget,
+                    )
+                }
+            };
+            if site.values.iter().any(|input| input.splat) {
+                result.add_type(spread_input(site, count, pos, infer))?;
+                continue;
+            }
             let unpack = count > 1 && site.values.len() == 1;
             let slot = if unpack { 0 } else { pos };
-            let summary = site.values.get(slot)?;
-            // Enumerable forwards a single tuple from a macro-generated
-            // loop over its variadic collection argument. Each field has
-            // the element type of its own input, not a union of all inputs.
-            let value = if !recv.class
-                && method.owner == "Enumerable"
-                && matches!(method.name.as_str(), "zip" | "zip?")
-                && method.parameters.len() == 2
-                && method.parameters[0].kind == ParameterKind::Splat
-                && method.parameters[1].kind == ParameterKind::Block
-                && matches!(site.values.as_ref(), [Summary::Unknown])
+            // Enumerable forwards one tuple from its macro-generated loop.
+            let value = if enumerable_zip(method)
+                && site.values.len() == 1
+                && matches!(site.values[0].value, Summary::Unknown)
             {
                 self.variadic_tuple(call, method, 0, depth, Some(recv))
-            } else if uri == self.uri
-                && !method.generated
-                && self.expansion.is_none()
-                && matches!(summary, Summary::Unknown)
-            {
-                // A nested yield can depend on the enclosing block's locals.
-                self.local_yield_value(site.start, slot)
             } else {
-                self.summary_result(
-                    recv,
-                    method,
-                    summary,
-                    Some((call, &Default::default())),
-                    &mut budget,
-                )
+                infer(slot)
             };
             if unpack {
                 let field = value.and_then(|ty| tuple_field(&ty.name, pos, count));
@@ -382,7 +466,11 @@ impl<'a> Analysis<'a> {
             .named_children(&mut args.walk())
             .filter(|n| !n.is_extra())
             .nth(slot)?;
-        self.hint_type(expr)
+        self.hint_type(if expr.kind() == "splat" {
+            expr.named_child(0)?
+        } else {
+            expr
+        })
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {

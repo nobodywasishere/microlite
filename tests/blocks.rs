@@ -723,3 +723,109 @@ end"#
     let unknown = query_with(&lib, "hover", "[Person.new].zip(*others) { |p, row| ro¦w }");
     assert!(unknown.is_null(), "{unknown}");
 }
+
+#[test]
+fn splatted_yields_expand_in_place_before_binding_the_block() {
+    let lib = format!(
+        r#"{LIB}
+def forward(*args, &)
+  yield *args
+end
+def wrap(head, *args, &)
+  yield head, *args, true
+end
+def both(a, b, &)
+  yield *a, *b
+end
+def branch(&)
+  tup = {{1, 'a'}}
+  yield *tup
+  yield true, nil
+end"#
+    );
+    for (code, expected) in [
+        (
+            "forward(Person.new, 2) { |p| p.gr¦eet }",
+            "def greet : String",
+        ),
+        ("forward(Person.new, 2) { |p, i| ¦i }", "i : Int32"),
+        ("forward({Person.new, 2}) { |p, i| ¦i }", "i : Int32"),
+        (
+            "wrap('a', Person.new, 2) { |x, p, i, ok| p.gr¦eet }",
+            "def greet : String",
+        ),
+        (
+            "wrap('a', Person.new, 2) { |x, p, i, ok| o¦k }",
+            "ok : Bool",
+        ),
+        ("wrap('a') { |x, ok| o¦k }", "ok : Bool"),
+        ("wrap('a', missing, 2) { |x, p, i, ok| ¦i }", "i : Int32"),
+        (
+            "both({1, 'a'}, {Person.new, true}) { |i, c, p, ok| ¦p }",
+            "p : Person",
+        ),
+        ("both({1, 'a'}, unresolved) { |i, c| ¦c }", "c : Char"),
+        ("branch { |x, y| ¦x }", "x : Bool | Int32"),
+        ("branch { |x, y| ¦y }", "y : Char?"),
+    ] {
+        let hint = query_with(&lib, "hover", code);
+        assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
+    }
+    for code in [
+        "forward(*unknown) { |x| ¦x }",
+        "both([1, 2], {true, false}) { |x, y| ¦x }",
+        "wrap(0) { |x, y, z| ¦z }",
+    ] {
+        let hint = query_with(&lib, "hover", code);
+        assert!(hint.is_null(), "{code}: {hint}");
+    }
+}
+
+#[test]
+fn zip_arrays_use_the_same_tuple_as_the_block_overload() {
+    let lib = format!(
+        r#"{LIB}
+module Indexable(T)
+  include Enumerable(T)
+end
+module Enumerable(T)
+  def zip(*others : Indexable | Iterable | Iterator)
+    pairs = Array(typeof(zip(*others) {{ |e| break e }}.not_nil!)).new(0)
+    zip(*others) {{ |e| pairs << e }}
+    pairs
+  end
+  def zip?(*others : Indexable | Iterable | Iterator)
+    pairs = Array(typeof(zip?(*others) {{ |e| break e }}.not_nil!)).new(0)
+    zip?(*others) {{ |e| pairs << e }}
+    pairs
+  end
+  def zip(*others : Indexable | Iterable | Iterator, &); yield missing; end
+  def zip?(*others : Indexable | Iterable | Iterator, &); yield missing; end
+end"#
+    );
+    for (call, expected) in [
+        ("zip([true], [1])", "rows : Array({Person, Bool, Int32})"),
+        ("zip?([true], [1])", "rows : Array({Person, Bool?, Int32?})"),
+        ("zip(missing, [1])", "rows : Array({Person, _, Int32})"),
+        ("zip", "rows : Array({Person})"),
+    ] {
+        let code = format!("rows = [Person.new].{call}\nro¦ws");
+        let hint = query_with(&lib, "hover", &code);
+        assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
+    }
+    let target = query_with(
+        &lib,
+        "definition",
+        "[Person.new].zip([Source::Row.new]).each { |p, row| row.i¦d }",
+    );
+    assert_eq!(
+        target[0]["range"]["start"],
+        json!({"line":5,"character":8}),
+        "{target}"
+    );
+    let custom = "class UserList\n  def zip(*args) : String; \"\"; end\nend\nrows = UserList.new.zip([true])\nro¦ws";
+    let hint = query_with(&lib, "hover", custom);
+    assert_eq!(hint["contents"]["value"], "rows : String", "{hint}");
+    let unknown = query_with(&lib, "hover", "rows = [Person.new].zip(*others)\nro¦ws");
+    assert!(unknown.is_null(), "{unknown}");
+}

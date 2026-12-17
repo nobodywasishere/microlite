@@ -324,7 +324,13 @@ pub(crate) enum BlockInputs {
 #[derive(Clone)]
 pub(crate) struct YieldSite {
     pub start: usize,
-    pub values: Box<[Summary]>,
+    pub values: Box<[YieldInput]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct YieldInput {
+    pub value: Summary,
+    pub splat: bool,
 }
 
 fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bool, BlockInputs) {
@@ -366,12 +372,15 @@ fn yields(doc: &Document, method: Node, body: Node, params: &[Parameter]) -> (bo
                 .named_children(&mut args.walk())
                 .filter(|n| !n.is_extra())
             {
-                if arg.kind() == "splat" {
-                    return (true, BlockInputs::Unknown);
-                }
-                let summary = summarize_input(doc, method, body, arg, 0, &mut 128)
+                let splat = arg.kind() == "splat";
+                let expr = if splat {
+                    arg.named_child(0).unwrap_or(arg)
+                } else {
+                    arg
+                };
+                let value = summarize_input(doc, method, body, expr, 0, &mut 128)
                     .unwrap_or(Summary::Unknown);
-                values.push(summary);
+                values.push(YieldInput { value, splat });
             }
             sites.push(YieldSite {
                 start: node.start_byte(),
