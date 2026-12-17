@@ -23,10 +23,10 @@ jobs:
       - uses: tree-sitter/setup-action/cli@v1
         with:
           tree-sitter-ref: v0.27.2
-      - name: Report cross-layer imports
+      - name: Enforce syntax, types and world boundaries
         run: |
           python3 -B -m doctest scripts/check-layers.py
-          python3 scripts/check-layers.py
+          python3 scripts/check-layers.py --enforce syntax types world
       - name: Run native tests
         run: |
           cargo test --locked
