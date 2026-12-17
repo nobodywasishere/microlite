@@ -165,7 +165,7 @@ impl<'a> Analysis<'a> {
 
     // A typed operation in this body restricts its input even if no one
     // calls the method. Keep the restriction open to subtypes and overrides.
-    pub(super) fn parameter_requirement(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
+    pub(super) fn input_bounds(&self, method: Node<'a>, id: Node<'a>) -> Option<Vec<String>> {
         let body = method.child_by_field_name("body")?;
         if id.kind() != "identifier" || body.named_child_count() > 128 {
             return None;
@@ -178,6 +178,11 @@ impl<'a> Analysis<'a> {
                 bounds.push(ty);
             }
         }
+        Some(bounds)
+    }
+
+    fn parameter_requirement(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
+        let bounds = self.input_bounds(method, id)?;
         // An input may be passed to both a base and a more specific API.
         // Use a stated bound only if it satisfies every other restriction.
         let mut viable = bounds.iter().filter(|ty| {

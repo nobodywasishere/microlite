@@ -231,12 +231,20 @@ impl<'a> Analysis<'a> {
         if !requirements.iter().any(|req| req.expr == expr) {
             return None;
         }
-        // An outgoing typed slot can restrict this input to one family. A
-        // subclass may satisfy the entire protocol through inherited methods.
+        // Different destinations can supply different generic bindings for
+        // the same class. Keep only candidates accepted by every destination.
         let method = id.parent()?.parent()?.parent()?;
-        let mut matches = if let Some(bound) = self.parameter_requirement(method, id) {
+        let bounds = self.input_bounds(method, id).unwrap_or_default();
+        let mut matches = if bounds.is_empty() {
+            self.implementations(&requirements).unwrap_or_default()
+        } else {
             let mut owners = BTreeSet::new();
-            for base in bound.alternatives().unwrap_or_else(|| vec![bound]) {
+            let families = bounds
+                .iter()
+                .flat_map(|b| unions::members(b))
+                .collect::<BTreeSet<_>>();
+            for part in families {
+                let base = Receiver::from_member(part);
                 owners.extend(
                     self.concrete_implementors(&base)
                         .into_iter()
@@ -244,10 +252,13 @@ impl<'a> Analysis<'a> {
                 );
                 owners.insert(base.name);
             }
-            owners.retain(|name| self.satisfies(name, &requirements));
+            owners.retain(|name| {
+                bounds
+                    .iter()
+                    .all(|bound| self.resolved_rank(name, bound) > 0)
+                    && self.satisfies(name, &requirements)
+            });
             owners
-        } else {
-            self.implementations(&requirements).unwrap_or_default()
         };
         if self
             .refine_chains(&requirements, &mut matches, &mut 128)

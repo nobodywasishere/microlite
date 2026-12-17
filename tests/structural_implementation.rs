@@ -328,3 +328,81 @@ end"#;
     check(lib, r#"def f(x); x.ke¦ys; x << "s"; end"#, &[6]);
     check(lib, r#"def f(x); x[1]; x.ke¦ys; x << "s"; end"#, &[]);
 }
+
+#[test]
+fn every_typed_destination_must_accept_the_same_receiver() {
+    let lib = format!(
+        "{SPEAKERS}
+def needs_dog(x : Dog); end
+def needs_cat(x : Cat); end
+def animal(x : Dog | Cat); end
+def other(x : Cat | Speaker); end"
+    );
+    for (left, right, expected) in [
+        ("needs_dog", "needs_cat", &[][..]),
+        ("animal", "other", &[8]),
+        ("animal", "needs_dog", &[4]),
+        ("other", "needs_dog", &[]),
+    ] {
+        for (first, last) in [(left, right), (right, left)] {
+            check(
+                &lib,
+                &format!("def f(pet); {first}(pet); pet.sp¦eak; {last}(pet); end"),
+                expected,
+            );
+        }
+    }
+}
+
+#[test]
+fn typed_mixin_destinations_intersect_even_if_neither_supplies_the_method() {
+    let lib = r#"module First; end
+module Second; end
+class Left
+  include First
+  def speak; end
+end
+class Right
+  include Second
+  def speak; end
+end
+class Both < Left
+  include Second
+  def speak; end
+end
+class AlsoBoth
+  include First
+  include Second
+  def speak; end
+end
+def one(x : First); end
+def two(x : Second); end"#;
+    for calls in ["one(pet); two(pet)", "two(pet); one(pet)"] {
+        check(
+            lib,
+            &format!("def f(pet); {calls}; pet.sp¦eak; end"),
+            &[12, 17],
+        );
+    }
+}
+
+#[test]
+fn a_generic_bound_specializes_the_shared_implementor_in_either_order() {
+    let lib = r#"module Sink(T); end
+module Buffered; end
+class Queue(T)
+  include Sink(T)
+  include Buffered
+  def push(value : T); end
+end
+def strings(x : Sink(String)); end
+def buffered(x : Buffered); end"#;
+    for calls in ["strings(q); buffered(q)", "buffered(q); strings(q)"] {
+        check(
+            lib,
+            &format!(r#"def f(q); {calls}; q.pu¦sh("a"); end"#),
+            &[5],
+        );
+        check(lib, &format!("def f(q); {calls}; q.pu¦sh(1); end"), &[]);
+    }
+}
