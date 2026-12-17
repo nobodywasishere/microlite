@@ -139,14 +139,27 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    // Macro arguments are syntax. In particular a block with a return
-    // expression may be discarded by its macro without ever being expanded.
-    pub(super) fn inside_macro_argument(&self, node: Node) -> bool {
-        ancestors(node).any(|n| match n.kind() {
-            "argument_list" | "block" => n
-                .parent()
-                .is_some_and(|call| call.kind() == "call" && self.macro_at_call(call).is_some()),
-            kind => kind.starts_with("macro_"),
+    // Check even uncalled bodies, but ignore expressions that cannot
+    // execute inside them and syntax a macro may discard.
+    pub(super) fn skipped_expression(&self, node: Node<'a>) -> bool {
+        ancestors(node).any(|n| {
+            if n.kind().starts_with("macro_") {
+                return true;
+            }
+            let Some(parent) = n.parent() else {
+                return false;
+            };
+            match parent.kind() {
+                "call" if matches!(n.kind(), "argument_list" | "block") => {
+                    self.may_call_macro(parent)
+                }
+                "expressions" | "then" => {
+                    std::iter::successors(n.prev_named_sibling(), |s| s.prev_named_sibling())
+                        .take(64)
+                        .any(|stmt| Flow::exits(self.doc, stmt))
+                }
+                _ => false,
+            }
         })
     }
 
@@ -177,7 +190,7 @@ impl<'a> Analysis<'a> {
             let actual = literal_type(self.doc, value)?;
             if self.doc.text[value.end_byte()..].starts_with('.')
                 || !self.disjoint(&owner, expected, actual, returning)
-                || self.inside_macro_argument(value)
+                || self.skipped_expression(value)
             {
                 return None;
             }

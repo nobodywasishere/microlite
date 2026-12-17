@@ -23,38 +23,52 @@ impl Analysis<'_> {
         self.macro_locals(id).remove(self.doc.source(id))
     }
 
-    fn find_macro(&self, owner: &str, name: &str) -> Option<(&str, &Declaration)> {
+    fn macros_named<'b>(
+        &'b self,
+        owner: &str,
+        name: &'b str,
+    ) -> impl Iterator<Item = (&'b str, &'b Declaration)> {
         let class = Receiver {
             name: owner.into(),
             class: !owner.is_empty(),
         };
-        let mut matches = self
-            .methods(&class)
-            .filter(|(_, d)| d.name == name && d.macro_scope.is_some());
+        self.methods(&class)
+            .filter(move |(_, d)| d.name == name && d.macro_scope.is_some())
+    }
+
+    fn find_macro<'b>(&'b self, owner: &str, name: &'b str) -> Option<(&'b str, &'b Declaration)> {
+        let mut matches = self.macros_named(owner, name);
         let item = matches.next()?;
         matches.next().is_none().then_some(item)
     }
 
-    pub(super) fn macro_at_call(&self, call: Node) -> Option<(&str, &Declaration)> {
+    fn macro_target(&self, call: Node) -> Option<(String, &str)> {
         let name = self.doc.source(call.child_by_field_name("method")?);
-        match call.child_by_field_name("receiver") {
-            Some(n) if n.kind() == "constant" => {
-                self.find_macro(&self.resolve_type(n, self.doc.source(n)), name)
-            }
+        let owner = match call.child_by_field_name("receiver") {
+            Some(n) if n.kind() == "constant" => self.resolve_type(n, self.doc.source(n)),
+            None if call.child(0)?.kind() == "::" => String::new(),
             None => {
-                let scope = if call.child(0)?.kind() == "::" {
-                    String::new()
-                } else {
-                    let recv = self.implicit_target(self.implicit(call), call, name);
-                    if !recv.class && !recv.name.is_empty() {
-                        return None;
-                    }
-                    recv.name
-                };
-                self.find_macro(&scope, name)
+                let recv = self.implicit_target(self.implicit(call), call, name);
+                if !recv.class && !recv.name.is_empty() {
+                    return None;
+                }
+                recv.name
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some((owner, name))
+    }
+
+    pub(super) fn macro_at_call(&self, call: Node) -> Option<(&str, &Declaration)> {
+        let (owner, name) = self.macro_target(call)?;
+        self.find_macro(&owner, name)
+    }
+
+    // Expanding needs one definition. Suppressing diagnostics in syntax
+    // passed to a macro only needs to know that a macro might handle it.
+    pub(super) fn may_call_macro(&self, call: Node) -> bool {
+        self.macro_target(call)
+            .is_some_and(|(owner, name)| self.macros_named(&owner, name).next().is_some())
     }
 
     pub(super) fn macro_locals(&self, node: Node) -> BTreeMap<&str, Binding<'_>> {

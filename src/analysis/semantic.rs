@@ -34,7 +34,7 @@ impl<'a> Analysis<'a> {
         // after hundreds of other calls. Skip it on the full-buffer pass.
         let syntax = issues.len();
         let mut remaining = 256;
-        for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
+        'tree: for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
             let mut cursor = start.walk();
             while issues.len() < limit && !self.exhausted.get() {
                 let n = cursor.node();
@@ -52,7 +52,7 @@ impl<'a> Analysis<'a> {
                             if remaining > 0 && !issues[..syntax].iter().any(|p| p.within(n)) =>
                         {
                             if let Verdict::Contradiction(p) = self.check_call(n, &mut remaining)
-                                && !self.inside_macro_argument(n)
+                                && !self.skipped_expression(n)
                                 && !self.exhausted.get()
                             {
                                 issues.push(p);
@@ -66,11 +66,8 @@ impl<'a> Analysis<'a> {
                 }
                 while !cursor.goto_next_sibling() {
                     if !cursor.goto_parent() {
-                        break;
+                        continue 'tree;
                     }
-                }
-                if cursor.node() == start {
-                    break;
                 }
             }
         }
@@ -192,12 +189,6 @@ impl<'a> Analysis<'a> {
         };
         if !matches!(source.kind(), "if" | "conditional" | "unless")
             && literal_type(self.doc, source).is_none()
-        {
-            return None;
-        }
-        if source
-            .child_by_field_name("cond")
-            .is_some_and(|n| literal_type(self.doc, n).is_some())
         {
             return None;
         }

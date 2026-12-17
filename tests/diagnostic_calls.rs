@@ -302,3 +302,25 @@ fn ecr_uses_the_original_buffer_for_ranges() {
     assert_eq!(items[0]["code"], "argument-type");
     assert_eq!(items[0]["range"]["start"], json!({"line":1,"character":11}));
 }
+
+#[test]
+fn discarded_syntax_and_unreachable_statements_are_not_evaluated() {
+    for extra in [
+        "macro ignore(x); nil; end; macro ignore(x,y); nil; end; ignore(take(1,2))",
+        "def f; return 0; take(\"x\"); end; f",
+        "def f; return 0; x : Bool = 1; end; f",
+        "def f(a); if a; return 0; else; return 1; end; take(); end",
+    ] {
+        let items = report(&mut open(&format!("def take(i : Int32); end\n{extra}")));
+        assert!(items.is_empty(), "{extra}: {items:?}");
+    }
+    for body in [
+        "def f(a); return if a; take(\"x\"); end",
+        "def f; take(false ? \"x\" : 1); end",
+        "def f; take(\"x\"); end",
+    ] {
+        let items = report(&mut open(&format!("def take(i : Int32); end\n{body}")));
+        assert_eq!(items.len(), 1, "{body}: {items:?}");
+        assert_eq!(items[0]["code"], "argument-type");
+    }
+}
