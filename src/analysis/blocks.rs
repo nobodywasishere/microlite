@@ -49,7 +49,10 @@ pub(super) fn inputs(restriction: &str) -> Option<Vec<&str>> {
 impl<'a> Analysis<'a> {
     pub(super) fn block_parameter_type(&self, param: Node<'a>, depth: u8) -> Option<String> {
         let list = param.parent()?;
-        let call = list.parent()?.parent().filter(|n| n.kind() == "call")?;
+        let call = list
+            .parent()?
+            .parent()
+            .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
         if depth >= 24 || self.doc.source(list).contains(['(', '*']) {
             return None;
         }

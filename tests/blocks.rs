@@ -580,3 +580,24 @@ fn closed_file_block_calls_do_not_borrow_other_overloads_or_ignore_break() {
         );
     }
 }
+
+#[test]
+fn blocks_on_shorthand_calls_bind_the_inner_yielded_values() {
+    let defs = "class Object\n  def try(&); yield self; end\nend\nstruct Nil\n  def try(&block); self; end\nend\n";
+    for body in [
+        "items.try &.each do |item|\n  item.gr¦eet\nend",
+        "items.try(&.each { |item| item.gr¦eet })",
+    ] {
+        let source = format!("{defs}def read(items : Array(Person)?)\n{body}\nend");
+        hover(&source, "def greet : String");
+        let target = query("definition", &source);
+        assert_eq!(target[0]["uri"], "file:///lib.cr");
+        assert_eq!(target[0]["range"]["start"]["line"], 1);
+    }
+    let source = format!(
+        "{defs}def read(items : Hash(String, Array(Person))?)\n items.try &.each do |key, list|\n   li¦st\n end\nend"
+    );
+    hover(&source, "list : Array(Person)");
+    let source = format!("{defs}unknown.try &.each do |item|\n item.gr¦eet\nend");
+    assert_eq!(query("definition", &source), json!([]));
+}
