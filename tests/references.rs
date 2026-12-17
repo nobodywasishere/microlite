@@ -948,3 +948,39 @@ fn qualified_declarations_have_one_leaf_range_in_references_and_rename() {
         }
     }
 }
+
+#[test]
+fn word_index_follows_guarded_disk_changes_and_open_buffers_without_disk_hits() {
+    let mut s = Server::default();
+    open(&mut s, MODEL, "class Post\n  def prêt?; true; end\nend");
+    let guarded =
+        "require \"./model\"\n{% unless flag?(:skip_post) %}\nPost.new.prêt?\n{% end %}\n";
+    let ordinary = "require \"./model\"\nPost.new.prêt?\n";
+    let absent = "require \"./model\"\nPost.new\n";
+    disk(&mut s, ENTRY, absent);
+    assert!(refs(&mut s, MODEL, 1, 8, false).is_empty());
+    open(&mut s, ENTRY, ordinary);
+    assert_eq!(
+        refs(&mut s, MODEL, 1, 8, false),
+        [location(ENTRY, 1, 9, 14)]
+    );
+    disk(&mut s, ENTRY, guarded);
+    assert_eq!(
+        refs(&mut s, MODEL, 1, 8, false),
+        [location(ENTRY, 1, 9, 14)]
+    );
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":ENTRY}}}));
+    assert_eq!(
+        refs(&mut s, MODEL, 1, 8, false),
+        [location(ENTRY, 2, 9, 14)]
+    );
+    disk(&mut s, ENTRY, absent);
+    assert!(refs(&mut s, MODEL, 1, 8, false).is_empty());
+    disk(&mut s, ENTRY, ordinary);
+    assert_eq!(
+        refs(&mut s, MODEL, 1, 8, false),
+        [location(ENTRY, 1, 9, 14)]
+    );
+    s.request(json!({"method":"uvite/file","params":{"uri":ENTRY,"text":null}}));
+    assert!(refs(&mut s, MODEL, 1, 8, false).is_empty());
+}

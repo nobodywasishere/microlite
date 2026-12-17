@@ -2,7 +2,11 @@
 //! A hash hit is only a prefilter. Check the spelling and resolve the actual
 //! token in its current project before returning any locations.
 use crate::document::Document;
-use std::hash::{DefaultHasher, Hasher};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hasher},
+    sync::Arc,
+};
 use tree_sitter::{Point, Range};
 
 pub(crate) struct Source {
@@ -22,7 +26,73 @@ fn hash(name: &str) -> u32 {
     h.finish() as u32
 }
 
+pub(crate) fn word(c: char) -> bool {
+    c == '_' || c.is_alphanumeric() || c >= '\u{a0}'
+}
+
+// A file appears at most once per spelling. Unsaved buffers and rename
+// are always searched directly. A hash collision only adds a candidate.
+#[derive(Default)]
+pub(crate) struct Spellings(HashMap<u32, Vec<Arc<str>>>);
+
+impl Spellings {
+    pub fn remove(&mut self, uri: &str, source: &Source) {
+        for key in source.keys() {
+            if let Some(files) = self.0.get_mut(&key) {
+                files.retain(|file| file.as_ref() != uri);
+                if files.is_empty() {
+                    self.0.remove(&key);
+                }
+            }
+        }
+    }
+
+    pub fn insert(&mut self, uri: &str, source: &Source) {
+        let path: Arc<str> = uri.into();
+        for key in source.keys() {
+            self.0.entry(key).or_default().push(path.clone());
+        }
+    }
+
+    pub fn files(&self, name: &str) -> Option<impl Iterator<Item = &str>> {
+        let stem = name.strip_suffix(['?', '!']).unwrap_or(name);
+        if stem.is_empty() || !stem.chars().all(word) {
+            return None;
+        }
+        Some(
+            self.0
+                .get(&hash(name))
+                .into_iter()
+                .flatten()
+                .map(AsRef::as_ref),
+        )
+    }
+}
+
 impl Source {
+    fn keys(&self) -> Vec<u32> {
+        let mut keys = if self.guarded {
+            // Guard bodies can be raw template text. Include both "ready"
+            // and "ready?" just as the raw scan in references does.
+            let mut keys = Vec::new();
+            for part in self.text.split_inclusive(|c| !word(c)) {
+                let stem = part.trim_end_matches(|c| !word(c));
+                if !stem.is_empty() {
+                    keys.push(hash(stem));
+                    if part.ends_with(['?', '!']) {
+                        keys.push(hash(part));
+                    }
+                }
+            }
+            keys.sort_unstable();
+            keys
+        } else {
+            self.words.iter().map(|&(key, _)| key).collect()
+        };
+        keys.dedup();
+        keys
+    }
+
     pub fn collect(doc: Document) -> Self {
         let mut words = Vec::new();
         let mut calls = Vec::new();

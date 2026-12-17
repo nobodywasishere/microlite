@@ -1,6 +1,6 @@
 mod expansions;
 mod guards;
-use crate::occurrences::Source;
+use crate::occurrences::{Source, Spellings};
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project, syntax};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -43,6 +43,7 @@ pub struct Server {
     pub(crate) projects: Vec<Project>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
+    pub(crate) spellings: Spellings,
     pub(crate) indexing: bool,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
@@ -62,6 +63,7 @@ impl Default for Server {
             graphs: Mutex::default(),
             projects: vec![],
             sources: BTreeMap::new(),
+            spellings: Spellings::default(),
             indexing: false,
             disk: BTreeMap::new(),
             stdlib_root: None,
@@ -180,7 +182,12 @@ impl Server {
                         self.disk
                             .insert(uri.into(), Project::collect(&self.projects, &doc));
                         if method == "uvite/file" {
-                            self.sources.insert(uri.to_owned(), Source::collect(doc));
+                            if let Some(old) = self.sources.get(uri) {
+                                self.spellings.remove(uri, old);
+                            }
+                            let source = Source::collect(doc);
+                            self.spellings.insert(uri, &source);
+                            self.sources.insert(uri.to_owned(), source);
                         }
                         if method == "uvite/stdlib" && self.stdlib_root.is_none() {
                             // A nested file can arrive first. Hosts know the root,
@@ -203,7 +210,9 @@ impl Server {
                             self.macro_api = Default::default();
                         }
                         self.disk.remove(uri);
-                        self.sources.remove(uri);
+                        if let Some(old) = self.sources.remove(uri) {
+                            self.spellings.remove(uri, &old);
+                        }
                     }
                     _ => return Err(invalid),
                 }
@@ -472,7 +481,16 @@ impl Server {
     }
 
     pub(crate) fn analysis<'a>(&'a self, uri: &'a str, doc: &'a Document) -> Analysis<'a> {
-        let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+        self.analysis_in(uri, doc, self.reachable(uri))
+    }
+
+    pub(crate) fn analysis_in<'a>(
+        &'a self,
+        uri: &'a str,
+        doc: &'a Document,
+        files: Scope<'a>,
+    ) -> Analysis<'a> {
+        let mut analysis = Analysis::new(uri, doc, files, self.target(uri));
         analysis.macro_api = Some(&self.macro_api);
         analysis.use_program(&self.live);
         analysis

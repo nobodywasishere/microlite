@@ -133,8 +133,7 @@ impl Server {
         if self.indexing {
             return Err("Rename requires a complete workspace index");
         }
-        let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
-        analysis.macro_api = Some(&self.macro_api);
+        let analysis = self.analysis(uri, doc);
         let symbol = analysis.symbol(byte, self, None).ok_or(AMBIGUOUS)?;
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);

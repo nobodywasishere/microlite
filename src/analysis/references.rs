@@ -2,7 +2,7 @@
 //! sources containing the spelling need a tree, and only one tree at a time.
 mod rename;
 use super::{Analysis, Node, ancestors, conditions, in_text, is_scope, named_key};
-use crate::{document::Document, server::Server};
+use crate::{document::Document, occurrences::word, server::Server};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -288,9 +288,16 @@ impl Server {
                 .iter()
                 .any(|t| t["uri"] == self.macro_api.uri);
         let mut jobs = Vec::new();
-        let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
+        let mut files: BTreeSet<_> = self.open.keys().map(String::as_str).collect();
+        if new_name.is_none()
+            && let Some(paths) = self.spellings.files(&symbol.name)
+        {
+            files.extend(paths);
+        } else {
+            files.extend(self.sources.keys().map(String::as_str));
+        }
         for uri in files {
-            if symbol.local && symbol.targets[0]["uri"] != *uri && !self.is_template(uri) {
+            if symbol.local && symbol.targets[0]["uri"] != uri && !self.is_template(uri) {
                 continue;
             }
             let Some(text) = self.source(uri) else {
@@ -308,7 +315,6 @@ impl Server {
             let candidates = if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
                 self.sources[uri].candidates(&symbol.name)
             } else {
-                let word = |c: char| c == '_' || c.is_alphanumeric() || c >= '\u{a0}';
                 text.match_indices(&symbol.name)
                     .filter_map(|(byte, name)| {
                         (!name.starts_with(word)
@@ -354,8 +360,12 @@ impl Server {
                     if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                         // No source nodes are read here. Scope and spelling come
                         // from the disk index and targets from current imports.
-                        let mut env = Analysis::new("", query, context.clone(), self.target(uri));
-                        env.use_owners(owners.get_or_init(|| super::owners::Owners::collect(self)));
+                        let mut env = self.analysis_in(uri, query, context.clone());
+                        if env.names.program.is_none() {
+                            env.use_owners(
+                                owners.get_or_init(|| super::owners::Owners::collect(self)),
+                            );
+                        }
                         let mut possible = std::collections::HashMap::new();
                         candidates.retain(|&b| {
                             let Some((scope, recv)) = source.class_call(b) else {
@@ -374,9 +384,11 @@ impl Server {
                             candidates: &[usize],
                             hits: &mut Vec<Value>|
                  -> rename::Checked<bool> {
-                    let mut analysis = Analysis::new(uri, doc, context.clone(), self.target(uri));
-                    analysis.macro_api = Some(&self.macro_api);
-                    if !symbol.local && analysis.files.len() > 32 {
+                    let mut analysis = self.analysis_in(uri, doc, context.clone());
+                    if analysis.names.program.is_none()
+                        && !symbol.local
+                        && analysis.files.len() > 32
+                    {
                         analysis.use_owners(
                             owners.get_or_init(|| super::owners::Owners::collect(self)),
                         );
@@ -523,8 +535,7 @@ impl Server {
             },
             None => &file.doc,
         };
-        let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
-        analysis.macro_api = Some(&self.macro_api);
+        let analysis = self.analysis(uri, doc);
         let Some(symbol) = analysis.symbol(byte, self, None) else {
             return json!([]);
         };
