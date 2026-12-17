@@ -57,6 +57,7 @@ impl<'a> Analysis<'a> {
         budget: &mut u8,
     ) -> Option<Receiver> {
         let mut result = None;
+        let mut recursive = None;
         for (_, method) in matches {
             if let Some((_, vars)) = method.signature.rsplit_once("forall") {
                 let ty = match method.ty.as_ref()? {
@@ -74,13 +75,45 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
             }
+            // A same-name call can delegate to a sibling overload. First
+            // collect only the exits that do not depend on that call.
+            if matches.len() > 1
+                && let Some(Summary::Alternatives(arms)) = &method.ty
+                && arms.contains(&Summary::Recursion)
+            {
+                *budget = budget.checked_sub(1)?;
+                let exits = recursive.get_or_insert_with(Results::default);
+                for arm in arms.iter().filter(|arm| **arm != Summary::Recursion) {
+                    exits.add_type(Some(
+                        self.summary_result(target, method, arm, None, budget)?,
+                    ))?;
+                }
+                continue;
+            }
             let value = self.method_result(target, method, budget)?;
             if result.as_ref().is_some_and(|old| old != &value) {
                 return None;
             }
             result = Some(value);
         }
-        result
+        let agreed = result?;
+        if let Some(mut exits) = recursive {
+            // The other overloads must supply one complete result. It must
+            // also cover every independent exit. A private or filtered
+            // overload could change the result of the internal call.
+            let name = &matches[0].1.name;
+            if matches.iter().any(|(_, d)| d.name != *name)
+                || self.lookup(target, name, false).len() != matches.len()
+                || unions::members(&agreed.name).contains(&UNKNOWN)
+            {
+                return None;
+            }
+            exits.add_type(Some(agreed.clone()))?;
+            if exits.finish()? != agreed {
+                return None;
+            }
+        }
+        Some(agreed)
     }
 
     pub(super) fn method_result(
