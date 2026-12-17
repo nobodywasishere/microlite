@@ -65,7 +65,7 @@ impl<'a> Analysis<'a> {
         let mut result = None;
         let mut recursive = None;
         for (_, method) in matches {
-            if let Some((_, vars)) = method.signature.rsplit_once("forall") {
+            if method.signature.contains("forall") {
                 let ty = match method.ty.as_ref()? {
                     Summary::Named(ty) => ty.as_str(),
                     Summary::Argument { index, .. } => {
@@ -74,10 +74,7 @@ impl<'a> Analysis<'a> {
                     Summary::Receiver | Summary::Construct(_) => "self",
                     _ => return None,
                 };
-                if vars
-                    .split(',')
-                    .any(|var| super::forall::any_name(ty, |part| part == var.trim()))
-                {
+                if super::forall::mentions(method, ty) {
                     return None;
                 }
             }

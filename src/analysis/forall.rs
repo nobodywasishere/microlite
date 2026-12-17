@@ -25,7 +25,7 @@ pub(super) fn any_name(ty: &str, test: impl Fn(&str) -> bool) -> bool {
     Syntax::parse(ty).is_some_and(|syntax| has_name(&syntax, &test))
 }
 
-fn variables(method: &Declaration) -> Option<Vec<&str>> {
+pub(super) fn variables(method: &Declaration) -> Option<Vec<&str>> {
     let (_, vars) = method.signature.rsplit_once("forall")?;
     types(vars)
 }
@@ -603,6 +603,17 @@ impl<'a> Analysis<'a> {
 mod tests {
     use super::*;
     use crate::{document::Document, target::DEFAULT_TARGET};
+
+    #[test]
+    fn declaration_variables_keep_their_order_after_nested_commas() {
+        let text = "def project(value : Hash(K, V)) : {V, K} forall K, V; end";
+        let doc = Document::new(&mut crate::parser(), text.into(), 0);
+        let index = crate::index::Index::collect(&doc);
+        let method = &index.declarations[0];
+        assert_eq!(variables(method).unwrap(), ["K", "V"]);
+        assert!(mentions(method, "Array(V)"));
+        assert!(!mentions(method, "Other::K"));
+    }
 
     #[test]
     fn mentions_follow_type_positions_only() {

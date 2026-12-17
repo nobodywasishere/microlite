@@ -408,16 +408,16 @@ impl<'a> Analysis<'a> {
         d: &Declaration,
         slots: &[usize],
     ) -> Option<coverage::Bindings> {
-        let (_, vars) = d.signature.rsplit_once("forall")?;
+        let vars = forall::variables(d)?;
         let mut bindings = coverage::Bindings::default();
         for (i, &slot) in slots.iter().enumerate() {
             let Some(expected) = d.parameters[slot].ty.as_deref() else {
                 continue;
             };
-            if !forall::mentions(d, expected) {
+            if !forall::any_name(expected, |part| vars.contains(&part)) {
                 continue;
             }
-            let key = vars.split(',').position(|var| var.trim() == expected)?;
+            let key = vars.iter().position(|&var| var == expected)?;
             let ty = literal_spelling(self.doc, call.args[i].value())
                 .filter(|ty| declared_checks::scalar(ty))?;
             // A fitting literal can be converted to the earlier numeric type.
