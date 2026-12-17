@@ -2,7 +2,7 @@ use super::{Analysis, Declaration, Node, Receiver, ancestors, in_text, named_key
 use crate::{document::Span, index::macros::Source};
 use std::collections::BTreeMap;
 
-pub(super) struct Binding<'a> {
+pub struct Binding<'a> {
     pub uri: &'a str,
     pub span: &'a Span,
     pub ty: Option<Receiver>,
@@ -73,7 +73,7 @@ impl Analysis<'_> {
             .is_some_and(|(owner, name)| self.macros_named(&owner, name).next().is_some())
     }
 
-    pub(super) fn macro_locals(&self, node: Node) -> BTreeMap<&str, Binding<'_>> {
+    pub fn macro_locals(&self, node: Node) -> BTreeMap<&str, Binding<'_>> {
         let blocks: Vec<_> = ancestors(node)
             .take_while(|n| !matches!(n.kind(), "method_def" | "macro_def"))
             .filter(|n| n.kind() == "block")

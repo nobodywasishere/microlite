@@ -13,3 +13,5 @@ mod navigation;
 pub use navigation::{
     Highlight, Location, definition, implementation, reference_highlights, type_definition,
 };
+mod completion;
+pub use completion::{Completion, CompletionKind, completion};

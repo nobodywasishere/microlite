@@ -84,7 +84,7 @@ impl MacroApi {
         Some((&self.uri, self.types.get(short(ty))?))
     }
 
-    pub(crate) fn types(&self) -> Vec<(&str, &Declaration)> {
+    pub fn types(&self) -> Vec<(&str, &Declaration)> {
         self.types
             .values()
             .map(|d| (self.uri.as_str(), d))
@@ -104,7 +104,7 @@ impl MacroApi {
         !wanted.is_empty() && self.ancestors(actual).any(|owner| owner == wanted)
     }
 
-    pub(crate) fn methods(&self, ty: &str) -> Vec<(&str, &Declaration)> {
+    pub fn methods(&self, ty: &str) -> Vec<(&str, &Declaration)> {
         let mut methods = Vec::new();
         let mut hidden = BTreeSet::new();
         for owner in self.ancestors(ty) {

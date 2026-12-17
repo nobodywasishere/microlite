@@ -2,7 +2,7 @@
 //! ordinary Crystal lookup, including when editing an unfinished expression.
 use super::{Analysis, Declaration, Node, Summary, ancestors, in_text, named_key, unions};
 
-pub(super) const VARIABLES: &[(&str, &str)] = &[
+pub const VARIABLES: &[(&str, &str)] = &[
     ("@type", "TypeNode"),
     ("@top_level", "TypeNode"),
     ("@def", "Def | NilLiteral"),
@@ -10,9 +10,13 @@ pub(super) const VARIABLES: &[(&str, &str)] = &[
 ];
 
 impl<'a> Analysis<'a> {
+    pub fn macro_api(&self) -> Option<&super::macro_api::MacroApi> {
+        self.macro_api
+    }
+
     // Crystal resolves the argument of a macro is_a? in its own table of
     // unqualified AST node kinds. Ordinary constants are still project paths.
-    pub(super) fn macro_kind_position(&self, node: Node<'a>) -> bool {
+    pub fn macro_kind_position(&self, node: Node<'a>) -> bool {
         let Some(args) =
             ancestors(node).find(|n| !matches!(n.kind(), "constant" | "union_type" | "proc_type"))
         else {
@@ -34,7 +38,7 @@ impl<'a> Analysis<'a> {
                 .is_some_and(|name| self.doc.source(name) == "is_a?")
     }
 
-    pub(super) fn api_members(&self, ty: &str) -> Vec<(&str, &Declaration)> {
+    pub fn api_members(&self, ty: &str) -> Vec<(&str, &Declaration)> {
         let Some(api) = self.macro_api else {
             return vec![];
         };
@@ -62,7 +66,7 @@ impl<'a> Analysis<'a> {
         methods
     }
 
-    pub(crate) fn macro_members(&self, obj: Node<'a>) -> Vec<(&str, &Declaration)> {
+    pub fn macro_members(&self, obj: Node<'a>) -> Vec<(&str, &Declaration)> {
         self.macro_type(obj, 0)
             .map_or_else(Vec::new, |ty| self.api_members(&ty))
     }
@@ -125,7 +129,7 @@ impl<'a> Analysis<'a> {
 
     // The first call in &.name.id receives a yielded node. With a bare
     // &. the parser only has the outer argument list and an error node.
-    pub(super) fn shorthand_type(&self, node: Node<'a>, byte: usize, depth: u8) -> Option<String> {
+    pub fn shorthand_type(&self, node: Node<'a>, byte: usize, depth: u8) -> Option<String> {
         let call = ancestors(node).find_map(|n| match n.kind() {
             "argument_list" => n.parent(),
             "ERROR"

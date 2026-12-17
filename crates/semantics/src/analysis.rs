@@ -12,7 +12,9 @@ mod implementation;
 pub mod inference;
 pub mod macro_api;
 mod macro_editor;
+pub use macro_editor::VARIABLES as MACRO_VARIABLES;
 mod macros;
+mod members;
 mod method_returns;
 mod missing;
 mod owners;
@@ -26,7 +28,7 @@ mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
 use crate::{
-    document::{Document, Position, Span, TextEdit},
+    document::{Document, Position, Span},
     index::{Declaration, PathMap, Summary, declared_spelling, literal_spelling, qualify},
     syntax::{ancestors, in_text, is_namespace, is_scope},
     types::{
@@ -52,29 +54,6 @@ impl Location {
             range,
         }
     }
-}
-
-pub struct Completion {
-    pub label: String,
-    pub kind: CompletionKind,
-    pub detail: String,
-    pub documentation: Option<String>,
-    pub edit: TextEdit,
-}
-
-#[derive(PartialEq, Eq)]
-pub enum CompletionKind {
-    Method,
-    Constructor,
-    Field,
-    Variable,
-    Class,
-    Module,
-    Literal,
-    Enum,
-    EnumMember,
-    Constant,
-    Struct,
 }
 
 pub struct Analysis<'a> {
@@ -105,7 +84,7 @@ pub struct Analysis<'a> {
     pub files: crate::world::Scope<'a>,
 }
 
-fn constant(d: &Declaration) -> bool {
+pub fn constant(d: &Declaration) -> bool {
     d.is_type() || matches!(d.kind, 14 | 22)
 }
 
@@ -150,7 +129,7 @@ impl<'a> Analysis<'a> {
             .or(at)
     }
 
-    fn declarations(&self) -> impl Iterator<Item = (&str, &Declaration)> {
+    pub fn declarations(&self) -> impl Iterator<Item = (&str, &Declaration)> {
         self.files
             .iter()
             .flat_map(|(uri, idx)| idx.declarations.iter().map(move |d| (*uri, d)))
@@ -274,7 +253,7 @@ impl<'a> Analysis<'a> {
 
     // Tree-sitter can keep the parameters and statements of an unfinished
     // method directly under ERROR. Respect their scope just like a method.
-    fn bindings(&self, node: Node<'a>, byte: usize) -> Vec<Node<'a>> {
+    pub fn bindings(&self, node: Node<'a>, byte: usize) -> Vec<Node<'a>> {
         let mut visible = Vec::new();
         for outer in ancestors(node) {
             self.condition_bindings(outer, byte, &mut visible);
@@ -1126,7 +1105,7 @@ impl<'a> Analysis<'a> {
             .then_some(first)
     }
 
-    pub(crate) fn implicit(&self, node: Node) -> Receiver {
+    pub fn implicit(&self, node: Node) -> Receiver {
         let mut name = self.owner(node);
         let class = match ancestors(node).find(|n| n.kind() == "method_def") {
             Some(method) => match method.child_by_field_name("class") {
@@ -1384,348 +1363,5 @@ impl<'a> Analysis<'a> {
             .into_iter()
             .map(|(uri, d)| Location::new(uri, d.selection))
             .collect()
-    }
-
-    fn completion_at(&self, byte: usize) -> Vec<Completion> {
-        use CompletionKind::*;
-        let before = &self.doc.text[..byte];
-        let root = self.doc.tree.root_node();
-        // Editors disagree on whether @, ? and ! belong to a word. Supply
-        // the full replacement, including any suffix to the right of the caret.
-        // Crystal permits every code point from U+00A0 in an identifier.
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c >= '\u{a0}';
-        let stem = before.strip_suffix(['?', '!']).unwrap_or(before);
-        let mut start = stem.trim_end_matches(word).len();
-        if start == stem.len() {
-            start = byte;
-        }
-        start = before[..start].trim_end_matches('@').len();
-        let rest = self.doc.text[start..]
-            .trim_start_matches('@')
-            .trim_start_matches(word);
-        let mut end = self.doc.text.len() - rest.len();
-        if end > start && rest.starts_with(['?', '!']) && !rest.starts_with("!=") {
-            end += 1;
-        }
-        let range = self.doc.byte_span(start, end.max(byte));
-        let tail = self.doc.text[end..].trim_start_matches([' ', '\t']);
-        let has_operator = tail.starts_with(['=', '<', '>']) || tail.starts_with("!=");
-        let prefix = &before[start..];
-        let mut items: Vec<Completion> = Vec::new();
-        let mut seen = BTreeMap::<String, usize>::new();
-        let mut add = |name: &str, kind: CompletionKind, detail: &str, docs: Option<&str>| {
-            if !name.starts_with(prefix) {
-                return;
-            }
-            if let Some(&i) = seen.get(name) {
-                // Prefer a documented overload when a project reopens a core type.
-                if let Some(text) = docs
-                    && items[i].documentation.is_none()
-                    && kind == Method
-                    && items[i].kind == Method
-                {
-                    items[i].documentation = Some(text.to_owned());
-                    items[i].detail = detail.to_owned();
-                }
-            } else {
-                seen.insert(name.to_owned(), items.len());
-                // A setter must not turn an existing assignment into equality
-                // or change a comparison. Leave the operator and spacing intact.
-                let insert = name
-                    .strip_suffix('=')
-                    .filter(|stem| has_operator && stem.ends_with(word))
-                    .unwrap_or(name);
-                items.push(Completion {
-                    label: name.to_owned(),
-                    kind,
-                    detail: detail.to_owned(),
-                    documentation: docs.map(str::to_owned),
-                    edit: TextEdit {
-                        span: range,
-                        text: insert.to_owned(),
-                    },
-                });
-            }
-        };
-        if let Some(left) = before[..start].strip_suffix('.') {
-            let end = left.trim_end().len();
-            if end == 0 || left.ends_with('.') {
-                return vec![];
-            }
-            if left.ends_with('&')
-                && let Some(node) = root.named_descendant_for_byte_range(end - 1, end)
-                && self.doc.macro_context(node)
-                && !in_text(node)
-            {
-                if let Some(ty) = self.shorthand_type(node, end, 0) {
-                    for (_, d) in self.api_members(&ty) {
-                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                    }
-                }
-                return items;
-            }
-            // A dangling dot can consume the next line as the method name.
-            // Locate the expression immediately to its left even in an ERROR node.
-            let Some(leaf) = self
-                .doc
-                .tree
-                .root_node()
-                .named_descendant_for_byte_range(end - 1, end)
-            else {
-                return vec![];
-            };
-            // Do not absorb the surrounding call in a bare argument (puts user.).
-            let Some(obj) = ancestors(leaf)
-                .take_while(|n| n.kind() != "argument_list" || n.end_byte() != end || self.doc.source(*n).ends_with(')'))
-                .filter(|n| {
-                    n.end_byte() == end
-                        && matches!(
-                            n.kind(),
-                            "call"
-                                | "implicit_object_call"
-                                | "constant"
-                                | "identifier"
-                                | "instance_var"
-                                | "self"
-                                | "string"
-                                | "integer"
-                                | "float"
-                                | "array" | "tuple" | "hash" | "named_tuple" | "regex"
-                                | "index_call"
-                                | "generic_instance_type" | "pointerof"
-                                | "true" | "false" | "char" | "symbol" | "nil"
-                                | "expressions" if n.kind() != "expressions" || self.doc.source(*n).starts_with('(')
-                        )
-                })
-                .last()
-            else {
-                return vec![];
-            };
-            if self.doc.macro_context(obj) {
-                for (_, d) in self.macro_members(obj) {
-                    add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                }
-                return items;
-            }
-            if let Some(recv) = self.receiver(obj, 0) {
-                // A suggestion must be accessible on every known alternative.
-                // Unknown arms retain useful candidates while editing.
-                let public = |r: &Receiver| {
-                    self.methods(r)
-                        .filter(|(_, d)| obj.kind() == "self" || self.accessible(obj, d))
-                };
-                let mut arms = recv
-                    .alternatives(&self.paths)
-                    .unwrap_or_else(|| vec![recv.clone()])
-                    .into_iter();
-                let Some(first) = arms.next() else {
-                    return vec![];
-                };
-                let mut methods: Vec<_> = public(&first).collect();
-                for arm in arms {
-                    let names: std::collections::BTreeSet<_> =
-                        public(&arm).map(|(_, d)| &d.name).collect();
-                    methods.retain(|(_, d)| names.contains(&d.name));
-                }
-                hide_overridden_predicates(&mut methods);
-                for (_, d) in methods {
-                    if d.name != "initialize" {
-                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                    }
-                }
-                if !recv.class
-                    && self
-                        .files
-                        .iter()
-                        .any(|(_, index)| index.constants.contains_key("Object"))
-                {
-                    // These two casts are language operations with method syntax.
-                    add(
-                        "as",
-                        Method,
-                        "as(Type)",
-                        Some("Casts the receiver to the given type. Raises if the cast fails."),
-                    );
-                    add(
-                        "as?",
-                        Method,
-                        "as?(Type)",
-                        Some(
-                            "Casts the receiver to the given type, returning nil if the cast fails.",
-                        ),
-                    );
-                }
-                if recv.class
-                    && !self.methods(&recv).any(|(_, d)| d.name == "new")
-                    && let Some((_, ctor)) = self
-                        .lookup(&recv, "new", true)
-                        .into_iter()
-                        .find(|(_, d)| self.accessible(obj, d))
-                {
-                    add(
-                        "new",
-                        Constructor,
-                        &ctor.signature,
-                        ctor.documentation.as_deref(),
-                    );
-                }
-            }
-        } else {
-            if byte > 0
-                && root
-                    .named_descendant_for_byte_range(byte - 1, byte)
-                    .is_some_and(in_text)
-            {
-                return vec![];
-            }
-            // Trailing whitespace belongs to the outer syntax node. Anchor
-            // completion to the preceding statement list when still inside it.
-            let last = before.trim_end().len();
-            let context = last
-                .checked_sub(1)
-                .filter(|_| last < byte)
-                .and_then(|i| root.named_descendant_for_byte_range(i, last))
-                .and_then(|prev| {
-                    ancestors(prev).find(|n| {
-                        matches!(n.kind(), "expressions" | "then")
-                            && (last..=byte).contains(&n.end_byte())
-                    })
-                })
-                .or_else(|| self.token(byte));
-            let namespace = before[..start].strip_suffix("::").map(|left| {
-                let offset = left.trim_end_matches(|c| word(c) || c == ':').len();
-                let scope = &left[offset..];
-                if scope.is_empty() {
-                    String::new()
-                } else {
-                    context.map_or_else(
-                        || scope.to_string(),
-                        |n| self.resolve_path(&self.owner(n), scope, true),
-                    )
-                }
-            });
-            let macro_node = context.filter(|n| self.doc.macro_context(*n));
-            if let Some(node) = macro_node {
-                if self.macro_kind_position(node) {
-                    if let Some(api) = self.macro_api
-                        && namespace.as_deref().unwrap_or("").is_empty()
-                    {
-                        for (_, d) in api.types() {
-                            add(&d.name, Class, &d.signature, d.documentation.as_deref());
-                        }
-                    }
-                    return items;
-                }
-                if namespace.is_none() {
-                    for (name, ty) in macro_editor::VARIABLES {
-                        add(name, Variable, ty, None);
-                    }
-                    for id in self.bindings(node, byte) {
-                        let ty = self.macro_local_type(id);
-                        add(
-                            self.doc.source(id),
-                            Variable,
-                            ty.as_deref().unwrap_or("macro variable"),
-                            None,
-                        );
-                    }
-                    if let Some(api) = self.macro_api {
-                        for (_, d) in api.methods("Crystal::Macros") {
-                            add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                        }
-                    }
-                }
-            }
-            if namespace.is_none() && !prefix.is_empty() {
-                for (literal, ty) in [("true", "Bool"), ("false", "Bool"), ("nil", "Nil")] {
-                    add(literal, Literal, ty, Some("Crystal literal"));
-                }
-            }
-            let owner = context.map(|node| {
-                if namespace.is_none() && macro_node.is_none() {
-                    for id in self.bindings(node, byte) {
-                        add(self.doc.source(id), Variable, "local", None);
-                    }
-                    for (name, local) in self.macro_locals(node) {
-                        add(
-                            name,
-                            Variable,
-                            local.ty.as_ref().map_or("macro local", |r| r.name.as_str()),
-                            None,
-                        );
-                    }
-                    if let Some(host) = self.hosts.first() {
-                        for name in host.locals.keys() {
-                            if self.hosts.iter().all(|site| site.locals.contains_key(name)) {
-                                add(name, Variable, "template local", None);
-                            }
-                        }
-                    }
-                }
-                self.implicit(node)
-            });
-            if namespace.is_none()
-                && let Some(recv) = &owner
-                && !recv.name.is_empty()
-            {
-                for (scope, macros_only) in self.implicit_scopes(recv) {
-                    let mut items = self
-                        .owner_methods(scope.name, scope.class, !recv.class)
-                        .filter(|(_, d)| {
-                            d.name.starts_with(prefix)
-                                && ((!macros_only && macro_node.is_none())
-                                    || d.macro_scope.is_some())
-                        })
-                        .collect::<Vec<_>>();
-                    items.sort_by_key(|(_, d)| d.macro_scope.is_none());
-                    for (_, d) in items {
-                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                    }
-                }
-            }
-            for (_, d) in self.declarations() {
-                if constant(d) {
-                    let path = d.qualified();
-                    let (parent, leaf) = path.rsplit_once("::").unwrap_or(("", &path));
-                    let visible = if let Some(ref scope) = namespace {
-                        parent == scope
-                    } else {
-                        parent.is_empty()
-                            || owner.as_ref().is_some_and(|o| {
-                                o.name == parent
-                                    || o.name
-                                        .strip_prefix(parent)
-                                        .is_some_and(|tail| tail.starts_with("::"))
-                            })
-                    };
-                    if visible {
-                        let kind = match d.kind {
-                            2 => Module,
-                            10 => Enum,
-                            14 => Constant,
-                            22 => EnumMember,
-                            23 => Struct,
-                            _ => Class,
-                        };
-                        add(leaf, kind, &d.signature, d.documentation.as_deref());
-                    }
-                } else if macro_node.is_some() && d.macro_scope.is_none() {
-                    continue;
-                } else if let Some(scope) = &namespace {
-                    if scope.is_empty() && d.owner().is_empty() && d.callable() {
-                        add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                    }
-                } else if d.kind == 8
-                    && owner
-                        .as_ref()
-                        .is_some_and(|r| !r.class && r.name == d.owner())
-                {
-                    add(&d.name, Field, &d.signature, d.documentation.as_deref());
-                } else if d.callable() && d.owner().is_empty() && owner.is_some() {
-                    add(&d.name, Method, &d.signature, d.documentation.as_deref());
-                }
-            }
-        }
-        items
     }
 }

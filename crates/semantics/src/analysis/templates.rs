@@ -2,7 +2,7 @@
 //! when the template is queried, so edits to a dependency are visible too.
 mod trace;
 mod yields;
-use super::{Analysis, Completion, Location, Receiver, ancestors, in_text, named_key};
+use super::{Analysis, Location, Receiver, ancestors, in_text, named_key};
 use crate::types::unions::UNKNOWN;
 pub(super) use crate::world::templates::Host;
 use crate::{
@@ -164,7 +164,24 @@ impl<'a> Analysis<'a> {
         sites
     }
 
-    fn each_renderer(&mut self, mut visit: impl FnMut(&Self) -> bool) {
+    pub fn multiple_renderers(&self) -> bool {
+        self.hosts.len() > 1
+    }
+
+    pub fn template_locals(&self) -> impl Iterator<Item = &str> {
+        self.hosts
+            .first()
+            .into_iter()
+            .flat_map(|host| host.locals.keys())
+            .filter(|name| {
+                self.hosts
+                    .iter()
+                    .all(|site| site.locals.contains_key(*name))
+            })
+            .map(String::as_str)
+    }
+
+    pub fn each_renderer(&mut self, mut visit: impl FnMut(&Self) -> bool) {
         for host in std::mem::take(&mut self.hosts) {
             self.hosts.push(host);
             // A literal may contain a captured variable from this renderer.
@@ -175,26 +192,6 @@ impl<'a> Analysis<'a> {
                 break;
             }
         }
-    }
-
-    // Suggest only members available at every known render site.
-    pub fn completion(&mut self, byte: usize) -> Vec<Completion> {
-        if self.hosts.len() < 2 {
-            return self.completion_at(byte);
-        }
-        let mut result = Vec::new();
-        self.each_renderer(|analysis| {
-            let items = analysis.completion_at(byte);
-            if result.is_empty() {
-                result = items;
-            } else {
-                let labels: std::collections::BTreeSet<_> =
-                    items.iter().map(|item| &item.label).collect();
-                result.retain(|item| labels.contains(&item.label));
-            }
-            !result.is_empty()
-        });
-        result
     }
 
     // A template may capture a parameter in one class and invoke an

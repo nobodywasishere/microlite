@@ -648,7 +648,7 @@ impl Server {
                         start,
                         |uri, path| self.imports(uri, path),
                     )),
-                    _ => protocol::completion(analysis.completion(start)),
+                    _ => protocol::completion(microlite_ide::completion(&mut analysis, start)),
                 };
                 if view.is_none() {
                     self.types = analysis.into_cached_types();
