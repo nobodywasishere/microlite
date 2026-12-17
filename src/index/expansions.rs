@@ -105,6 +105,7 @@ impl Index {
                         && a.documentation == b.documentation
                         && a.generated == b.generated
                         && a.private == b.private
+                        && a.protected == b.protected
                         && a.accepts_block() == b.accepts_block()
                         && a.includes == b.includes
                         && a.superclass == b.superclass

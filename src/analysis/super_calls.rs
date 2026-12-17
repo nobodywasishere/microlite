@@ -50,7 +50,7 @@ impl Analysis<'_> {
         ))
     }
 
-    pub(super) fn call_targets(
+    pub(crate) fn call_targets(
         &self,
         expr: Node,
         target: &Receiver,
@@ -58,6 +58,9 @@ impl Analysis<'_> {
         external: bool,
     ) -> Vec<(&str, &Declaration)> {
         let mut methods = self.lookup(target, name, external);
+        if external {
+            methods.retain(|(_, d)| self.accessible(expr, d));
+        }
         if is_super(self.doc, expr) {
             let block = takes_block(expr);
             methods.retain(|(_, d)| {

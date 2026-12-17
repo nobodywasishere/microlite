@@ -134,6 +134,7 @@ pub struct Declaration {
     pub kind: u8,
     pub class_method: bool,
     pub private: bool,
+    pub(crate) protected: bool,
     descendants: usize,
     pub(crate) generated: bool,
     pub(crate) field_restriction: bool,
@@ -1363,7 +1364,8 @@ impl Index {
                         && !d.private
                         && !d.owner.is_empty()
                         && d.macro_scope.is_none()
-                        && !d.signature.starts_with("protected ")
+                        && !d.protected
+                        && d.name != "initialize"
                 })
                 .collect();
             ids.sort_unstable_by_key(|&i| &self.declarations[i].name);
@@ -1421,9 +1423,9 @@ impl Index {
             .parent()
             .filter(|n| n.kind() == "visibility_modifier")
             .unwrap_or(node);
-        let private = full
-            .child_by_field_name("visibility")
-            .is_some_and(|n| n.kind() == "private");
+        // Accessors get synthetic signatures. Keep the visibility of the
+        // original declaration independently of its display text.
+        let visibility = full.child_by_field_name("visibility").map(|n| n.kind());
         let body = node.child_by_field_name("body");
         let mut cursor = node.walk();
         // Stop at the declaration's own terminator, never inside a parameter
@@ -1541,7 +1543,8 @@ impl Index {
                 _ => owner.to_string(),
             },
             kind,
-            private,
+            private: visibility == Some("private"),
+            protected: visibility == Some("protected"),
             descendants: 0,
             generated: false,
             field_restriction: kind == 8 && node.kind() == "type_declaration",

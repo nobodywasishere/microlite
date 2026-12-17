@@ -685,6 +685,28 @@ impl<'a> Analysis<'a> {
                 })
     }
 
+    // Crystal compares the enclosing instance type to the method's owner.
+    // Either may inherit the other. An enclosing type or one of its parents
+    // may also share the owner's outermost namespace.
+    fn accessible(&self, site: Node, d: &Declaration) -> bool {
+        if !d.protected {
+            return !d.private;
+        }
+        let mut caller = self.implicit(site);
+        if caller.name.is_empty() {
+            return false;
+        }
+        caller.class = false;
+        let namespace = d.owner.split("::").next();
+        self.lineage(&caller)
+            .iter()
+            .any(|name| name.split("::").next() == namespace)
+            || self
+                .lineage(&Receiver::from_member(&d.owner))
+                .iter()
+                .any(|name| name == generics::base(&caller.name))
+    }
+
     pub(crate) fn lookup(
         &self,
         recv: &Receiver,
@@ -1357,11 +1379,11 @@ impl<'a> Analysis<'a> {
                 return Value::Array(items);
             }
             if let Some(recv) = self.receiver(obj, 0) {
-                // A suggestion must be public on every known alternative.
+                // A suggestion must be accessible on every known alternative.
                 // Unknown arms retain useful candidates while editing.
                 let public = |r: &Receiver| {
                     self.methods(r)
-                        .filter(|(_, d)| !d.private || obj.kind() == "self")
+                        .filter(|(_, d)| obj.kind() == "self" || self.accessible(obj, d))
                 };
                 let mut arms = recv
                     .alternatives()
@@ -1406,7 +1428,10 @@ impl<'a> Analysis<'a> {
                 }
                 if recv.class
                     && !self.methods(&recv).any(|(_, d)| d.name == "new")
-                    && let Some((_, ctor)) = self.lookup(&recv, "new", true).first()
+                    && let Some((_, ctor)) = self
+                        .lookup(&recv, "new", true)
+                        .into_iter()
+                        .find(|(_, d)| self.accessible(obj, d))
                 {
                     add("new", 4, &ctor.signature, ctor.documentation.as_deref());
                 }

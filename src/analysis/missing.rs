@@ -124,7 +124,7 @@ impl<'a> Analysis<'a> {
                 && self
                     .lookup(&owner, name, false)
                     .iter()
-                    .any(|(_, d)| d.private && call.viable(self, d, depth)))
+                    .any(|(_, d)| !self.accessible(expr, d) && call.viable(self, d, depth)))
         {
             return None;
         }

@@ -203,7 +203,7 @@ impl<'a> Analysis<'a> {
         let direct = forwarded.is_none();
         let (recv, name, external) = forwarded.or_else(|| self.dispatch(call, depth))?;
         recv.distribute(|recv| {
-            let mut methods = self.lookup(recv, &name, external);
+            let mut methods = self.call_targets(call, recv, &name, external);
             if direct {
                 methods = self.narrow_overloads(call, methods, depth);
             } else {

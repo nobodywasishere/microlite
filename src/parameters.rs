@@ -760,7 +760,8 @@ impl<'a> Analysis<'a> {
                         methods.retain(|(_, d)| d.name == self.doc.source(method));
                         return Some(methods);
                     }
-                    Some(self.lookup(
+                    Some(self.call_targets(
+                        method,
                         &self.receiver(obj, 0)?,
                         self.doc.source(method),
                         obj.kind() != "self",
