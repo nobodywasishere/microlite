@@ -43,6 +43,7 @@ pub enum Summary {
     Projection {
         source: Box<Summary>,
         name: String,
+        arity: usize,
         block: bool,
     },
     Forward {
@@ -569,7 +570,7 @@ fn projection<'a>(
     expr: Node<'a>,
     source: impl FnOnce(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
-    let block = returns::projection_block(doc, expr)?;
+    let (arity, block) = returns::projection_shape(doc, expr)?;
     let receiver = expr.child_by_field_name("receiver")?;
     let method = expr
         .child_by_field_name("method")
@@ -585,22 +586,32 @@ fn projection<'a>(
     Some(Summary::Projection {
         source: Box::new(source(receiver)?),
         name,
+        arity,
         block,
     })
 }
 
-fn parameter_projection(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
+fn receiver_projection(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
     if depth > 4 {
         return None;
     }
     match expr.kind() {
         "identifier" => {
-            let param = summarize_expr(doc, method, expr)?;
             let writes = doc.writes_before(method.child_by_field_name("body")?, expr, &mut 64)?;
-            (writes.as_slice() == [None]).then_some(param)
+            if writes.as_slice() == [None] {
+                return summarize_expr(doc, method, expr);
+            }
+            // Follow literal initializers without chasing arbitrary local
+            // calls back into this projection.
+            let mut arms = Vec::new();
+            summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
+                literal_summary(doc, rhs, 0).map(Summary::Named)
+            })?;
+            alternatives(arms)
         }
+        "instance_var" => returns::collect(doc, method, expr),
         "call" => projection(doc, expr, |obj| {
-            parameter_projection(doc, method, obj, depth + 1)
+            receiver_projection(doc, method, obj, depth + 1)
         }),
         _ => None,
     }
@@ -650,7 +661,7 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
         "call" => {
             let class = expr.child_by_field_name("receiver")?;
             if class.kind() != "constant" {
-                return parameter_projection(doc, method, expr, 0);
+                return receiver_projection(doc, method, expr, 0);
             }
             let name = doc.source(expr.child_by_field_name("method")?);
             Some(Summary::ClassCall {

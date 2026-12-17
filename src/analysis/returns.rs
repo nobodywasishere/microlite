@@ -11,6 +11,7 @@ impl<'a> Analysis<'a> {
         target: &Receiver,
         name: &str,
         external: bool,
+        arity: usize,
         block: bool,
         budget: &mut u8,
     ) -> Option<Receiver> {
@@ -19,7 +20,14 @@ impl<'a> Analysis<'a> {
         }
         let mut matches = self.lookup(target, name, external);
         matches.retain(|(_, d)| {
-            d.accepts_block() == block && d.parameters.iter().all(|p| !p.required)
+            use crate::index::ParameterKind;
+            d.accepts_block() == block
+                && d.parameters
+                    .iter()
+                    .take_while(|p| p.kind == ParameterKind::Positional)
+                    .count()
+                    >= arity
+                && d.parameters.iter().skip(arity).all(|p| !p.required)
         });
         // A method-level type variable can depend on the block result.
         // Without its body, spelling the variable as a concrete type is unsafe.
@@ -108,7 +116,7 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        let receiver = self.member_type(target, member, false, false, budget)?;
+        let receiver = self.member_type(target, member, false, 0, false, budget)?;
         receiver.distribute(|arm| {
             if arm == target && name == &method.name {
                 return None;
@@ -187,10 +195,11 @@ impl<'a> Analysis<'a> {
             Summary::Projection {
                 source,
                 name,
+                arity,
                 block,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
-                recv.distribute(|arm| self.member_type(arm, name, true, *block, budget))
+                recv.distribute(|arm| self.member_type(arm, name, true, *arity, *block, budget))
             }
             Summary::Forward { .. } => {
                 let (node, _) = call?;
@@ -199,7 +208,7 @@ impl<'a> Analysis<'a> {
                 })
             }
             Summary::NonNilGetter(name) => {
-                let mut result = self.member_type(target, name, false, false, budget)?;
+                let mut result = self.member_type(target, name, false, 0, false, budget)?;
                 result.name = unions::non_nil(&result.name)?;
                 Some(result)
             }
@@ -337,7 +346,10 @@ impl<'a> Analysis<'a> {
     ) -> Option<String> {
         Some(match source {
             Source::Unknown => return None,
-            Source::Member(name) => self.member_type(target, name, false, false, budget)?.name,
+            Source::Member(name) => {
+                self.member_type(target, name, false, 0, false, budget)?
+                    .name
+            }
             Source::Constant(name) => {
                 let key = self.resolve_in(&method.owner, name);
                 let mut constants = self
@@ -364,15 +376,15 @@ impl<'a> Analysis<'a> {
                 guarded,
                 block,
             } => {
-                let mut recv = self.member_type(target, member, false, false, budget)?;
+                let mut recv = self.member_type(target, member, false, 0, false, budget)?;
                 if *guarded {
                     recv.name = unions::non_nil(&recv.name)?;
                 }
-                recv.distribute(|arm| self.member_type(arm, name, true, *block, budget))?
+                recv.distribute(|arm| self.member_type(arm, name, true, 0, *block, budget))?
                     .name
             }
             Source::Index { member, optional } => {
-                let store = self.member_type(target, member, false, false, budget)?;
+                let store = self.member_type(target, member, false, 0, false, budget)?;
                 store
                     .distribute(|arm| {
                         if *optional && arm.name == "Nil" {

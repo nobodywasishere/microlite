@@ -371,6 +371,7 @@ end"#;
     for (call, expected) in [
         ("read(item: Entry.new, other: 0)", "String"),
         ("read(nil, Other.new)", "Int32"),
+        ("with_arg(Entry.new)", "Int32"),
         ("nested(Page.new)", "String"),
         ("read(nil, flag ? Entry.new : Other.new)", "Int32 | String"),
         ("read(nil, flag ? Entry.new : unknown)", "~String"),
@@ -382,8 +383,63 @@ end"#;
             "{call}"
         );
     }
-    for call in ["replaced(Entry.new)", "with_arg(Entry.new)"] {
-        let source = format!("value = {call}\nval¦ue");
-        assert!(query(lib, &source, "hover").is_null(), "{call}");
+    assert!(query(lib, "value = replaced(Entry.new)\nval¦ue", "hover").is_null());
+}
+
+#[test]
+fn closed_methods_keep_typed_collections_through_calls_on_fields_and_locals() {
+    let lib = r#"class Array(T)
+  def ordered : Array(T); self; end
+  def first : T; self[0]; end
+end
+module Catalog
+  class Entry
+    def title : String; ""; end
+  end
+  class Source
+    def list : String; ""; end
+    def list(query, limit = 20)
+      rows = [] of Entry
+      query.each { |key| rows << Entry.new }
+      rows.ordered
+    end
+    def list(query, *, raw) : Bool; false; end
+    def list(query, &) : String; ""; end
+  end
+  class Page
+    def initialize(@source : Source, @keys : Array(String)); end
+    def entries
+      @source.list(@keys)
+    end
+    def bad
+      @source.list(@keys, 1, 2)
+    end
+    def named
+      @source.list(@keys, raw: true)
+    end
+    def splat
+      @source.list(*@keys)
+    end
+    def stale
+      rows = [] of Entry
+      rows = unknown
+      rows.ordered
+    end
+  end
+end"#;
+    let prefix = "def view(page : Catalog::Page)\n";
+    let target = query(
+        lib,
+        &format!("{prefix}page.entries.first.ti¦tle\nend"),
+        "definition",
+    );
+    assert_eq!(
+        target[0]["range"]["start"],
+        json!({"line":6,"character":8}),
+        "{target}"
+    );
+    for name in ["bad", "named", "splat", "stale"] {
+        let source = format!("{prefix}result = page.{name}\nres¦ult\nend");
+        assert!(query(lib, &source, "hover").is_null(), "{name}");
     }
 }

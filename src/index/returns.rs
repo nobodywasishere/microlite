@@ -251,10 +251,9 @@ fn collect_expr(
     Some(())
 }
 
-// Keep the call shape for a projection taking no value arguments. The
-// member's own return summary can resolve a block-independent result even
-// without the caller's tree. A break could instead supply that result.
-pub(super) fn projection_block(doc: &Document, expr: Node) -> Option<bool> {
+// Retain just enough of a call to distinguish positional overloads.
+// A break in the block can supply a different result.
+pub(super) fn projection_shape(doc: &Document, expr: Node) -> Option<(usize, bool)> {
     let block = expr.child_by_field_name("block");
     if let Some(node) = block
         && doc.source(node).contains("break")
@@ -262,15 +261,21 @@ pub(super) fn projection_block(doc: &Document, expr: Node) -> Option<bool> {
     {
         return None;
     }
+    let mut count = 0;
+    let mut has_block = block.is_some();
     if let Some(args) = expr.child_by_field_name("arguments") {
-        let mut cursor = args.walk();
-        let mut values = args.named_children(&mut cursor).filter(|n| !n.is_extra());
-        if let Some(arg) = values.next() {
-            return (block.is_none() && arg.kind() == "block_argument" && values.next().is_none())
-                .then_some(true);
+        for arg in args
+            .named_children(&mut args.walk())
+            .filter(|n| !n.is_extra())
+        {
+            match arg.kind() {
+                "block_argument" if !has_block => has_block = true,
+                "named_expr" | "splat" | "double_splat" | "block_argument" => return None,
+                _ => count += 1,
+            }
         }
     }
-    Some(block.is_some())
+    Some((count, has_block))
 }
 
 fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
@@ -314,7 +319,9 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
             }
         }
         "call" => {
-            let block = projection_block(doc, expr)?;
+            let (0, block) = projection_shape(doc, expr)? else {
+                return None;
+            };
             let accessor = expr
                 .child_by_field_name("method")
                 .filter(|n| n.kind() == "identifier")?;
