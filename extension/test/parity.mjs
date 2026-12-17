@@ -526,6 +526,29 @@ test("bundled standard library imports and navigation agree across WASM and nati
   if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
 });
 
+test("platform guards in the full prelude keep missing-method diagnostics active", async () => {
+  const wasm = await readFile(new URL("../microlite.wasm", import.meta.url));
+  const library = new URL("../stdlib/", import.meta.url);
+  const index = await readFile(new URL("index.txt", library), "utf8");
+  const files = await Promise.all(index.split(/\r?\n/).filter(Boolean).map(async name => ({
+    uri: "file:///sdk/" + name, text: await readFile(new URL(name, library), "utf8")
+  })));
+  for (const platform of ["linux", "win32"]) {
+    const run = await createEngine(wasm);
+    const send = (method, params) => run({ jsonrpc: "2.0", method, params, id: 1 }).result;
+    send("initialize", { ...isolated, microliteHost: { platform, arch: "x64" },
+      workspaceFolders: [{ uri: "memfs:///demo" }] });
+    for (const file of files) send("microlite/stdlib", { rootUri: "file:///sdk", ...file });
+    const textDocument = { uri: "memfs:///demo/main.cr" };
+    send("textDocument/didOpen", { textDocument: { ...textDocument, version: 1,
+      text: 'class Cup; end\nCup.new.pour\n"tea".szie\n"tea".size' } });
+    const { items } = send("textDocument/diagnostic", { textDocument });
+    assert.deepEqual(items.map(d => d.message), [
+      "Undefined method 'pour' for Cup", "Undefined method 'szie' for String"
+    ], platform);
+  }
+});
+
 test("Path.each_parent chooses the non-block String overload and Tuple's Enumerable method", async () => {
   const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
   const root = new URL("../stdlib/", import.meta.url);

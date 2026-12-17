@@ -222,6 +222,8 @@ struct Eval<'a> {
     temps: BTreeMap<String, usize>,
     output: String,
     output_limit: usize,
+    // Only set for a speculative pass collecting possible declaration owners.
+    unknown_guard: Option<bool>,
     splices: Splices,
     indexed: Option<&'a dyn Fn(&str) -> bool>,
     reads: Vec<(usize, String)>,
@@ -240,6 +242,7 @@ impl<'a> Eval<'a> {
             temps: BTreeMap::new(),
             output: String::new(),
             output_limit: MAX_SOURCE,
+            unknown_guard: None,
             splices: Splices::default(),
             indexed: None,
             reads: Vec::new(),
@@ -441,7 +444,9 @@ impl<'a> Eval<'a> {
                 }
             }
             "macro_if" | "macro_unless" | "macro_elsif" => {
-                let yes = self.condition(doc, node.child_by_field_name("cond")?, depth)?;
+                let yes = self
+                    .condition(doc, node.child_by_field_name("cond")?, depth)
+                    .or_else(|| self.unknown_guard.take())?;
                 let arm = if yes != (node.kind() == "macro_unless") {
                     "then"
                 } else {

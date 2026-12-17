@@ -135,6 +135,7 @@ impl Site {
         macros: &Macros,
         depth: u8,
         incomplete: &mut bool,
+        open_owners: &mut HashSet<String>,
     ) -> Option<(String, Option<Span>)> {
         let doc = Document::new(parser, self.code.to_string(), 0);
         let root = doc.tree.root_node();
@@ -144,11 +145,12 @@ impl Site {
         let call = root.named_child(0)?;
         let Some(name) = self.name.as_deref() else {
             let Some(source) = super::inline(ctx, &doc, call) else {
-                // The graph handles both arms of literal imports. These
-                // branches contribute no method declarations themselves.
+                // An unknown guard can still bound the sources of
+                // methods through its imports or possible declarations.
                 if depth == 0
                     && ctx.owner.is_empty()
-                    && crate::project::import_branches(&doc, call).is_some()
+                    && (crate::project::import_branches(&doc, call).is_some()
+                        || possible_owners(ctx, &doc, call, parser, open_owners).is_some())
                 {
                     return Some((String::new(), None));
                 }
@@ -499,6 +501,44 @@ fn anchors(
         .then_some(anchors)
 }
 
+// Bound a single unknown guard by trying both outcomes. Only plain type
+// and method declarations qualify. Neither branch contributes any facts
+// to lookup, and a second unknown or a nested macro leaves the program open.
+fn possible_owners(
+    ctx: &Context,
+    doc: &Document,
+    call: Node,
+    parser: &mut tree_sitter::Parser,
+    owners: &mut HashSet<String>,
+) -> Option<()> {
+    if !matches!(call.kind(), "macro_if" | "macro_unless") {
+        return None;
+    }
+    for choice in [false, true] {
+        let mut eval = super::Eval::new(ctx, doc, call);
+        eval.unknown_guard = Some(choice);
+        eval.emit(doc, call, super::DEPTH)?;
+        let fragment = Index::fragment(parser, eval.output, "")?;
+        if !fragment.sites.is_empty()
+            || !fragment.incomplete_sites.is_empty()
+            || !fragment.requires.is_empty()
+            || fragment.incomplete
+        {
+            return None;
+        }
+        for d in fragment.declarations {
+            if d.is_type() {
+                owners.insert(d.qualified());
+            } else if d.kind == 6 && d.macro_scope.is_none() {
+                owners.insert(d.owner);
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
 // A relative declaration can only reopen its enclosing namespace or
 // a descendant. A require or an absolute reopening can affect any owner.
 fn escapes_owner(source: &str) -> bool {
@@ -770,7 +810,14 @@ impl Live {
             };
             let expansion = match &job {
                 Job::Site(site) => site
-                    .expand(&ctx, &mut parser, &macros, depth, &mut live.incomplete)
+                    .expand(
+                        &ctx,
+                        &mut parser,
+                        &macros,
+                        depth,
+                        &mut live.incomplete,
+                        &mut live.open_owners,
+                    )
                     .filter(|(text, _)| text.trim() != site.code.trim()),
                 Job::Added { method, hook } => {
                     let candidate = &hooks[owner][*hook];
@@ -977,6 +1024,34 @@ end"#,
             let live = collect(&index(&format!("class Item\n{body}\nend")));
             assert!(!live.complete_for("Other"), "{body}");
         }
+    }
+
+    #[test]
+    fn one_unresolved_guard_can_have_a_closed_set_of_owners() {
+        let program = index(
+            r#"{% if true %}
+  struct Always; end
+  {% if env("VERSION") %}
+    {% for t in [Int32, Int64] %}
+      struct {{t.id}}; def added; end; end
+    {% end %}
+  {% else %}
+    class Old; end
+  {% end %}
+{% end %}"#,
+        );
+        let live = collect(&program);
+        for name in ["Always", "Int32", "Int64", "Old"] {
+            assert!(!live.complete_for(name), "{name}");
+        }
+        assert!(live.complete_for("String"));
+        assert!(live.get("source").is_none());
+        let nested = index(
+            r#"{% if env("ONE") %}
+  {% if env("TWO") %}class Other; end{% end %}
+{% end %}"#,
+        );
+        assert!(!collect(&nested).complete_for("String"));
     }
 
     #[test]
