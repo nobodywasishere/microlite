@@ -113,6 +113,16 @@ impl<'a> Analysis<'a> {
         {
             return ty;
         }
+        let guards = self.binding_guards(id, use_site, name);
+        self.guarded_type(ty, &guards, |name| Some(self.resolve_type(use_site, name)))
+    }
+
+    pub(super) fn binding_guards(
+        &self,
+        id: Option<Node<'a>>,
+        use_site: Node<'a>,
+        name: &str,
+    ) -> Vec<Guard> {
         let same = |mut test: Node<'a>, retested: bool| {
             while test.kind() == "expressions" && test.named_child_count() == 1 {
                 test = test.named_child(0).unwrap();
@@ -128,10 +138,8 @@ impl<'a> Analysis<'a> {
                 _ => false,
             }
         };
-        let guards = self
-            .doc
-            .guards_at(id, use_site, name, same, |arm| self.ends_in_no_return(arm));
-        self.guarded_type(ty, &guards, |name| Some(self.resolve_type(use_site, name)))
+        self.doc
+            .guards_at(id, use_site, name, same, |arm| self.ends_in_no_return(arm))
     }
 
     // Qualified error helpers can have an explicit or inferred NoReturn

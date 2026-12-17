@@ -18,23 +18,28 @@ fn concrete_type(d: &Declaration) -> bool {
 }
 
 impl<'a> Analysis<'a> {
-    // Look at types once per query. Only the active require graph and open
-    // overlays participate. Reopened types share the same cached lineage.
-    pub(super) fn concrete_implementors(&self, parent: &Receiver) -> Vec<Receiver> {
-        let root = generics::base(&parent.name);
-        if root.is_empty() || root == unions::UNKNOWN {
-            return vec![];
-        }
+    // Only the active require graph and open overlays participate.
+    // Reopened types share the same cached lineage.
+    pub(super) fn implementation_types(&self) -> BTreeSet<&str> {
         let mut names = BTreeSet::new();
         for (_, file) in &self.files {
             for (name, ids) in &file.constants {
-                if name != root && ids.iter().any(|&i| concrete_type(&file.declarations[i])) {
+                if ids.iter().any(|&i| concrete_type(&file.declarations[i])) {
                     names.insert(name.as_str());
                 }
             }
         }
         names
+    }
+
+    pub(super) fn concrete_implementors(&self, parent: &Receiver) -> Vec<Receiver> {
+        let root = generics::base(&parent.name);
+        if root.is_empty() || root == unions::UNKNOWN {
+            return vec![];
+        }
+        self.implementation_types()
             .into_iter()
+            .filter(|&name| name != root)
             .filter_map(|name| {
                 let recv = Receiver {
                     name: name.to_owned(),

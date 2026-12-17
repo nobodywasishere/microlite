@@ -406,3 +406,30 @@ def buffered(x : Buffered); end"#;
         check(lib, &format!("def f(q); {calls}; q.pu¦sh(1); end"), &[]);
     }
 }
+
+#[test]
+fn branch_requirements_constrain_only_the_selected_send() {
+    for (body, expected) in [
+        (
+            "return unless pet.responds_to?(:speak); pet.sp¦eak",
+            &[4, 8, 11][..],
+        ),
+        ("if pet.responds_to?(:wag); pet.sp¦eak; end", &[4]),
+        ("return if pet.responds_to?(:wag); pet.sp¦eak", &[8, 11]),
+        (
+            "if pet.responds_to?(:wag); pet.speak; end; pet.sp¦eak",
+            &[4, 8, 11],
+        ),
+        ("return if pet.is_a?(Animal); pet.sp¦eak", &[11]),
+        ("pet.wag; if pet.is_a?(Animal); pet.sp¦eak; end", &[4]),
+        ("if pet.responds_to?(:missing); pet.sp¦eak; end", &[]),
+    ] {
+        check(SPEAKERS, &format!("def f(pet); {body}; end"), expected);
+    }
+    let lib = "class Base; def speak; end; end\nclass Dog < Base; def wag; end; end\nclass Other; def speak; end; end";
+    check(
+        lib,
+        "def f(pet); if pet.responds_to?(:wag); pet.sp¦eak; end; end",
+        &[0],
+    );
+}

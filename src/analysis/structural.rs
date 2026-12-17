@@ -224,18 +224,30 @@ impl<'a> Analysis<'a> {
             read = write.child_by_field_name("rhs")?;
         }
         let id = self.open_binding(read)?;
-        let Some(requirements) = self.requirements(id, Goal::Operation(expr)) else {
+        let Some(mut requirements) = self.requirements(id, Goal::Operation(expr)) else {
             return Some(vec![]);
         };
-        // Guarded reads are narrowed by ordinary dispatch instead.
+        // A guarded operation constrains this branch only. Do not add it to
+        // the unconditional facts used by inference or other call sites.
+        let mut guards = Vec::new();
         if !requirements.iter().any(|req| req.expr == expr) {
-            return None;
+            let site = expr.child_by_field_name("receiver")?;
+            let binding = self.local(site)?;
+            guards = self.binding_guards(Some(binding), site, self.doc.source(binding));
+            if guards.is_empty() {
+                return None;
+            }
+            let selected = self.operations(vec![expr], Goal::Operation(expr))?;
+            if selected.is_empty() {
+                return None;
+            }
+            requirements.extend(selected);
         }
         // Different destinations can supply different generic bindings for
         // the same class. Keep only candidates accepted by every destination.
         let method = id.parent()?.parent()?.parent()?;
         let bounds = self.input_bounds(method, id).unwrap_or_default();
-        let mut matches = if bounds.is_empty() {
+        let mut matches = if bounds.is_empty() && guards.is_empty() {
             self.implementations(&requirements).unwrap_or_default()
         } else {
             let mut owners = BTreeSet::new();
@@ -243,6 +255,15 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .flat_map(|b| unions::members(b))
                 .collect::<BTreeSet<_>>();
+            // A descendant may pass a guard and inherit every required method.
+            if families.is_empty() {
+                owners.extend(
+                    self.implementation_types()
+                        .into_iter()
+                        .filter(|name| !self.is_abstract_type(name))
+                        .map(str::to_owned),
+                );
+            }
             for part in families {
                 let base = Receiver::from_member(part);
                 owners.extend(
@@ -257,6 +278,12 @@ impl<'a> Analysis<'a> {
                     .iter()
                     .all(|bound| self.resolved_rank(name, bound) > 0)
                     && self.satisfies(name, &requirements)
+                    && (guards.is_empty()
+                        || self
+                            .guarded_type(Some(Receiver::from_member(name)), &guards, |t| {
+                                Some(self.resolve_type(expr, t))
+                            })
+                            .is_some_and(|ty| ty.name == *name))
             });
             owners
         };
