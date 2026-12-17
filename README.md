@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.15.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.16.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -15,6 +15,7 @@ uvite inspect src/main.cr:12:5
 `inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.uvite.json` or the source file's directory.
 
 ## Live macro expansion
+Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crystal/macros.cr` documentation for member completion, hover and F12. For example, `foo.` on a macro parameter offers common `ASTNode` methods such as `id` and `stringify`. Type `foo.id.` for `MacroId` methods. Uvite follows simple assignments, positive `is_a?` guards and typed loops such as `{% for method in @type.methods %}`. It cannot always infer the concrete node passed by a caller. The SDK documentation file must be indexed for these member lookups.
 
 The [Rust interpreter](src/macros/mod.rs) runs in the native server and the VS Code WASM worker. Edit a macro definition, its arguments or the surrounding code and query the result immediately, including across open files and inside uncalled methods. No compiler, save, entrypoint or feature switch is required. Normal require resolution and configured flags still determine which declarations are visible. See the [editor example](extension/README.md#macros-and-blocks).
 
@@ -111,7 +112,7 @@ For paths such as `c/string`, Uvite uses the project's architecture and platform
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
 * Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, type and argument hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
-* For templates, Uvite uses the selected program and the template's own relative requires. It matches literal render paths by the longest matching suffix. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
+* For templates, Uvite uses the selected program and the template's own relative requires. It resolves a leading `#{__DIR__}/` relative to the calling file and otherwise uses the longest matching literal suffix. `ECR.def_to_s` uses the instance being rendered. To edit templates with other extensions, associate the matching files with `html.ecr` in VS Code, for example `"files.associations": {"**/views/*.html": "html.ecr"}`. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## How it works
 
