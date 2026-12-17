@@ -137,9 +137,9 @@ impl<'a> Formula<'a> {
 
 // Each observed binding is guarded by the argument arm that produced it.
 // Sharing a variable across arguments only constrains this one overload.
-pub(super) type Bindings = BTreeMap<usize, BTreeMap<String, Vec<(usize, usize)>>>;
+pub(crate) type Bindings = BTreeMap<usize, BTreeMap<String, Vec<(usize, usize)>>>;
 
-pub(super) struct Candidate {
+pub(crate) struct Candidate {
     pub bindings: Bindings,
     pub shape: Option<(bool, usize)>,
     // ranks[argument][arm]. Zero means incompatible, one is a literal cast.
@@ -152,16 +152,22 @@ pub(super) struct Coverage {
     pub winners: Vec<Option<Vec<Vec<bool>>>>,
 }
 
-pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Coverage> {
-    let mut formula = Formula::new(budget);
-    let choices: Vec<_> = candidates
-        .first()?
-        .ranks
-        .iter()
-        .map(|axis| formula.choice(axis.len()))
-        .collect();
-    let mut levels = BTreeMap::new();
-    for (id, candidate) in candidates.iter().enumerate() {
+pub(crate) enum Verdict<T> {
+    Satisfied,
+    Contradiction(T),
+    Unknown,
+}
+
+impl Formula<'_> {
+    fn choices(&mut self, candidate: &Candidate) -> Vec<Vec<Lit>> {
+        candidate
+            .ranks
+            .iter()
+            .map(|axis| self.choice(axis.len()))
+            .collect()
+    }
+
+    fn conflicts(&mut self, candidate: &Candidate, choices: &[Vec<Lit>]) -> Vec<Lit> {
         let mut conflicts = vec![];
         for values in candidate.bindings.values().filter(|v| v.len() > 1) {
             let mut seen = -TRUE;
@@ -170,11 +176,76 @@ pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Cov
                     .iter()
                     .map(|&(i, j)| choices[i][j])
                     .collect::<Vec<_>>();
-                let bound = formula.any(&causes);
-                conflicts.push(-formula.any(&[-seen, -bound]));
-                seen = formula.any(&[seen, bound]);
+                let bound = self.any(&causes);
+                conflicts.push(-self.any(&[-seen, -bound]));
+                seen = self.any(&[seen, bound]);
             }
         }
+        conflicts
+    }
+
+    fn eligible(
+        &mut self,
+        candidate: &Candidate,
+        choices: &[Vec<Lit>],
+        conflicts: &[Lit],
+        rank: u8,
+    ) -> Lit {
+        let mut excluded = conflicts.to_vec();
+        for (axis, arms) in candidate.ranks.iter().zip(choices) {
+            for (&score, &arm) in axis.iter().zip(arms) {
+                if score < rank {
+                    excluded.push(arm);
+                }
+            }
+        }
+        -self.any(&excluded)
+    }
+}
+
+// Diagnostics need one uncovered input, never a projection of winners.
+// Ranks here reject only proven mismatches. The same choices and binding
+// constraints apply even if a navigation query would fall back to all defs.
+pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Verdict<Vec<usize>> {
+    let Some(first) = candidates.first() else {
+        return Verdict::Unknown;
+    };
+    let mut formula = Formula::new(budget);
+    let choices = formula.choices(first);
+    let mut valid = Vec::new();
+    for candidate in candidates {
+        let conflicts = formula.conflicts(candidate, &choices);
+        valid.push(formula.eligible(candidate, &choices, &conflicts, 1));
+    }
+    let missing = -formula.any(&valid);
+    match formula.possible(&[missing]) {
+        None => Verdict::Unknown,
+        Some(false) => Verdict::Satisfied,
+        Some(true) => {
+            // A constant contradiction needs no SAT model. An axis absent
+            // from the formula is unconstrained, so any arm will do.
+            let row = choices
+                .iter()
+                .map(|axis| {
+                    axis.iter()
+                        .position(|&arm| {
+                            arm == TRUE
+                                || formula.solver.as_ref().is_some_and(|s| s.val(arm) == arm)
+                        })
+                        .unwrap_or(0)
+                })
+                .collect();
+            Verdict::Contradiction(row)
+        }
+    }
+}
+
+pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Coverage> {
+    let mut formula = Formula::new(budget);
+    let choices = formula.choices(candidates.first()?);
+    let mut levels = BTreeMap::new();
+    for (id, candidate) in candidates.iter().enumerate() {
+        let conflicts = formula.conflicts(candidate, &choices);
         // The score of a call is its weakest restriction. At each threshold
         // forbid every arm that falls below it. No argument products.
         let mut thresholds = candidate
@@ -187,15 +258,7 @@ pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Cov
         thresholds.sort_unstable();
         thresholds.dedup();
         for rank in thresholds {
-            let mut excluded = conflicts.clone();
-            for (axis, arms) in candidate.ranks.iter().zip(&choices) {
-                for (&score, &arm) in axis.iter().zip(arms) {
-                    if score < rank {
-                        excluded.push(arm);
-                    }
-                }
-            }
-            let eligible = -formula.any(&excluded);
+            let eligible = formula.eligible(candidate, &choices, &conflicts, rank);
             let key = (rank > 1, candidate.shape, rank);
             levels
                 .entry(key)
@@ -325,6 +388,19 @@ mod tests {
             }
             let actual = solve(&candidates, &mut Budget::default()).unwrap();
             assert_eq!(actual.missing, missing, "case {case}");
+            match check(&candidates, &mut Budget::default()) {
+                Verdict::Satisfied => assert!(!missing, "case {case}"),
+                Verdict::Contradiction(row) => {
+                    assert!(missing && row.len() == sizes.len(), "case {case}");
+                    assert!(
+                        candidates
+                            .iter()
+                            .all(|c| row.iter().enumerate().any(|(i, &arm)| c.ranks[i][arm] == 0)),
+                        "case {case}: {row:?}"
+                    );
+                }
+                Verdict::Unknown => panic!("unexpected exhaustion in case {case}"),
+            }
             assert_eq!(actual.winners, winners, "case {case}");
         }
     }
@@ -338,5 +414,11 @@ mod tests {
         assert_eq!(formula.possible(&arms[1..2]), Some(true));
         formula.budget.queries = 0;
         assert_eq!(formula.possible(&arms[..1]), None);
+        let candidate = Candidate {
+            ranks: vec![vec![0, 1]],
+            shape: None,
+            bindings: Bindings::default(),
+        };
+        assert!(matches!(check(&[candidate], &mut budget), Verdict::Unknown));
     }
 }

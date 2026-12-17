@@ -11,8 +11,11 @@
   {"id": "unexpected_block", "source": "def probe(n : Int32)\n  n\nend\nprobe(1) { 1 }\n", "code": "block-mismatch"},
   {"id": "splat", "source": "def probe(n : Int32)\n  n\nend\nprobe(*{2})\n", "code": null},
   {"id": "bad_splat", "source": "def probe(n : Int32)\n  n\nend\nprobe(*{1, 2})\n", "code": "argument-count"},
+  {"id": "known_variable", "source": "def probe(n : Int32)\n  n\nend\ns = \"bad\"\nprobe(s)\n", "code": "argument-type"},
   {"id": "runtime", "source": "def probe(n : Int32)\n  n\nend\nprobe(ARGV.size)\n", "code": null},
+  {"id": "union", "source": "def probe(n : Int32)\n  n\nend\nn = ARGV.empty? ? 1 : \"bad\"\nprobe(n)\n", "code": "argument-type"},
   {"id": "guard", "source": "def probe(n : Int32)\n  n\nend\nn = ARGV.empty? ? 1 : \"bad\"\nif n.is_a?(Int32)\n  probe(n)\nend\n", "code": null},
+  {"id": "wrong_union", "source": "def probe(n : Int32)\n  n\nend\nn = ARGV.empty? ? true : \"bad\"\nprobe(n)\n", "code": "argument-type"},
   {"id": "optional", "source": "def probe(key : String, count : Int32 = 1, *, limit : Int32 = 2)\n  count\nend\nprobe(\"abc\")\n", "code": null},
   {"id": "order", "source": "def probe(key : String, count : Int32 = 1, *, limit : Int32 = 2)\n  count\nend\nprobe(count: 3, key: \"X\")\n", "code": null},
   {"id": "bad_name", "source": "def probe(key : String, count : Int32 = 1, *, limit : Int32 = 2)\n  count\nend\nprobe(\"abc\", lmit: 2)\n", "code": "argument-label"},
@@ -29,11 +32,14 @@
   {"id": "bad_number", "source": "def probe(n : Int8)\n n\nend\nprobe(\"hello\")\n", "code": "argument-type"},
   {"id": "symbol", "source": "enum Choice\n Yes\n No\nend\ndef probe(c : Choice)\n c\nend\nprobe(:yes)\n", "code": null},
   {"id": "alias", "source": "alias Label = String\ndef probe(c : Label)\n c\nend\nprobe(\"Yes\")\n", "code": null},
+  {"id": "generic", "source": "def probe(a : T, b : T) forall T\n a\nend\nprobe(1,\"x\")\n", "code": "argument-type"},
   {"id": "method_missing", "source": "class Item\n def probe(n : Int32)\n  n\n end\n macro method_missing(call)\n  :fallback\n end\nend\nItem.new.probe(\"x\")\n", "code": null},
   {"id": "child", "source": "class A\n def probe(n : Int32); n; end\nend\nclass B < A\n def probe; 1; end\nend\ndef check(x : A)\n x.probe\nend\ncheck(B.new)\n", "code": null},
   {"id": "closed_class", "source": "class CrystalProbePayload\n def self.probe(n : Int32); n; end\nend\nCrystalProbePayload.probe(\"bad\")\n", "code": "argument-type"},
   {"id": "unreachable", "source": "def probe(n : Int32)\n  n\nend\ndef unused; probe(\"bad\"); end\n", "code": "argument-type"},
   {"id": "incomplete_context", "source": "def probe(n : Int32)\n  n\nend\ndef test(n); probe(n); end\n", "code": null},
   {"id": "nilable", "source": "def probe(n : Int32?); n; end\nprobe(nil)\n", "code": null},
-  {"id": "tuple", "source": "def probe(pair : Tuple(Int32, String)); pair; end\nprobe({1, \"x\"})\n", "code": null}
+  {"id": "tuple", "source": "def probe(pair : Tuple(Int32, String)); pair; end\nprobe({1, \"x\"})\n", "code": null},
+  {"id": "repetition", "source": "def probe(one : Int32, two : String); end\ndef probe(one : String, two : Int32); end\nx = ARGV.empty? ? 3 : \"a\"\nprobe(x,x)\n", "code": "argument-type"},
+  {"id": "correlated", "source": "def probe(one : Int32, two : Int32); end\ndef probe(one : String, two : String); end\nx = ARGV.empty? ? 3 : \"a\"\nprobe(x,x)\n", "code": "argument-type"}
 ]

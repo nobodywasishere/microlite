@@ -139,3 +139,51 @@ fn macro_arguments_need_not_be_called() {
     let source = "macro ignore(x); nil; end\ndef go(x); end\nignore(go(1,2))";
     assert_eq!(report(&mut open(source)), Vec::<Value>::new());
 }
+
+#[test]
+fn report_an_actual_uncovered_row_not_the_union_of_all_inputs() {
+    let mut server = open(
+        r#"def combine(x : Int32, y : String); end
+def combine(x : String, y : Int32); end
+def combine(x : Int32, y : Int32); end
+a = ARGV.empty? ? "a" : 1
+b = ARGV.empty? ? 2 : "b"
+combine(a, b)"#,
+    );
+    let items = report(&mut server);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(
+        items[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("combine(String, String)"),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn flow_guards_reassignment_partial_types_and_convertible_free_variables() {
+    for (body, errors) in [
+        ("x = ARGV.empty? ? 1 : nil\nif x; take(x); end", 0),
+        ("x = ARGV.empty? ? 1 : nil\ntake(x)", 1),
+        ("x = \"x\"\nx = 1\ntake(x)", 0),
+        ("x = 1\nx = \"x\"\ntake(x)", 1),
+        ("x = ARGV.empty? ? 1 : unknown\ntake(x)", 0),
+        ("x = ARGV.empty? ? \"x\" : unknown\ntake(x)", 1),
+        ("def test(value); take(value); end", 0),
+        (
+            "def triple(a : T,b : T,c : T) forall T; end\nx = ARGV.empty? ? 1 : \"x\"\ntriple(x, 1, \"x\")",
+            0,
+        ),
+        ("def pair(a : T,b : T) forall T; end\npair(1, 1_i64)", 0),
+        ("def pair(a : T,b : T) forall T; end\npair(1, \"x\")", 1),
+        (
+            "def pair(a : T,b : T) forall T; end\ndef pair(a,b); end\npair(1,\"x\")",
+            0,
+        ),
+    ] {
+        let items = report(&mut open(&format!("def take(x : Int32); end\n{body}")));
+        assert_eq!(items.len(), errors, "{body}: {items:?}");
+        assert!(items.iter().all(|p| p["code"] == "argument-type"));
+    }
+}

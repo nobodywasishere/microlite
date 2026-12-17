@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{diagnostics::Problem, index::flow::Flow};
 
-fn scalar(name: &str) -> bool {
+pub(super) fn scalar(name: &str) -> bool {
     matches!(name, "Bool" | "Nil" | "Char" | "String" | "Symbol")
         || matches!(numbers::parent(name), Some("Int" | "Float"))
 }

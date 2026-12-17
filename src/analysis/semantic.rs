@@ -1,16 +1,14 @@
 //! A lookup failure is not a contradiction. Check complete calls against
 //! all available declarations before navigation applies its fallbacks.
-use super::{Analysis, Declaration, Node, literal_type};
+use super::{Analysis, Declaration, Node, declared_checks, forall, literal_type, numbers, unions};
 use crate::{
     diagnostics::Problem,
     parameters::{Call, SlotError, match_slots},
 };
-
-enum Verdict {
-    Satisfied,
-    Contradiction(Problem),
-    Unknown,
-}
+use crate::{
+    index::flow::Flow,
+    parameters::coverage::{self, Candidate, Verdict},
+};
 
 impl<'a> Analysis<'a> {
     pub(crate) fn semantic_problems(&self, issues: &mut Vec<Problem>, limit: usize) {
@@ -48,7 +46,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    fn check_call(&self, expr: Node<'a>, remaining: &mut usize) -> Verdict {
+    fn check_call(&self, expr: Node<'a>, remaining: &mut usize) -> Verdict<Problem> {
         // Restrictions on parameters admit subclasses with more overloads.
         // A structural receiver is even less constrained.
         match expr.child_by_field_name("receiver") {
@@ -92,11 +90,7 @@ impl<'a> Analysis<'a> {
         if candidates.is_empty()
             || candidates.len() > 64
             || candidates.iter().any(|(_, d)| {
-                d.kind != 6
-                    || d.generated
-                    || d.is_abstract()
-                    || d.macro_scope.is_some()
-                    || d.signature.contains("forall")
+                d.kind != 6 || d.generated || d.is_abstract() || d.macro_scope.is_some()
             })
         {
             return Verdict::Unknown;
@@ -126,52 +120,167 @@ impl<'a> Analysis<'a> {
                 format!("{name} {reason}"),
             ));
         }
-        // One unexplained overload is enough to withhold an error. An
-        // unknown argument cannot rescue a different, impossible slot.
-        let mut first = None;
-        let mut uncertain = false;
-        for (d, slots) in &mapped {
-            let mut rejected = false;
-            for (arg, &slot) in call.args.iter().zip(slots) {
-                let p = &d.parameters[slot];
-                let Some(expected) = p.ty.as_deref() else {
-                    continue;
-                };
-                let value = arg.value();
-                let Some(actual) = literal_type(self.doc, value) else {
-                    uncertain = true;
-                    continue;
-                };
-                if self.scalar_mismatch(&d.owner, expected, actual) {
-                    first.get_or_insert((value, expected, actual));
-                    rejected = true;
-                    break;
-                }
-                uncertain |= expected != actual;
+        self.check_arguments(&call, &name, &mapped)
+    }
+
+    // Only trust arms backed by actual literal writes. Use the existing
+    // expression query for flow narrowing at the read, never a caller's
+    // specialization or the set of structurally compatible receivers.
+    fn grounded(&self, value: Node<'a>) -> Option<Vec<&'static str>> {
+        if let Some(ty) = literal_type(self.doc, value) {
+            return Some(vec![ty]);
+        }
+        let source = if value.kind() == "identifier" {
+            let id = self.local(value)?;
+            let assign = id
+                .parent()
+                .filter(|n| n.kind() == "assign" && n.named_child_count() == 2)?;
+            let scope = assign
+                .parent()
+                .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
+            if !scope.byte_range().contains(&value.start_byte())
+                || self.doc.writes_before(scope, value, &mut 128)?.as_slice() != [Some(id)]
+            {
+                return None;
             }
-            if !rejected {
-                return if uncertain {
-                    Verdict::Unknown
-                } else {
-                    Verdict::Satisfied
-                };
+            assign.child_by_field_name("rhs")?
+        } else {
+            value
+        };
+        if !matches!(source.kind(), "if" | "conditional" | "unless")
+            && literal_type(self.doc, source).is_none()
+        {
+            return None;
+        }
+        if source
+            .child_by_field_name("cond")
+            .is_some_and(|n| literal_type(self.doc, n).is_some())
+        {
+            return None;
+        }
+        let flow = Flow::collect(self.doc, source, 64)?;
+        if flow.incomplete {
+            return None;
+        }
+        let ty = self.argument_type(value, 0)?;
+        let live = unions::members(&ty);
+        let mut arms = vec![];
+        for exit in flow.values {
+            let arm = match exit {
+                None => "Nil",
+                Some(n) => literal_type(self.doc, n).unwrap_or(unions::UNKNOWN),
+            };
+            if (arm == unions::UNKNOWN || live.contains(&arm)) && !arms.contains(&arm) {
+                arms.push(arm);
             }
         }
-        let Some((value, expected, actual)) = first else {
-            return Verdict::Unknown;
+        (!arms.is_empty()).then_some(arms)
+    }
+
+    // A first T bound to a union or a superclass can accept different
+    // later values. Only bind bare variables from direct scalar literals.
+    fn literal_bindings(
+        &self,
+        call: &Call<'a>,
+        d: &Declaration,
+        slots: &[usize],
+    ) -> Option<coverage::Bindings> {
+        let (_, vars) = d.signature.rsplit_once("forall")?;
+        let mut bindings = coverage::Bindings::default();
+        for (i, &slot) in slots.iter().enumerate() {
+            let Some(expected) = d.parameters[slot].ty.as_deref() else {
+                continue;
+            };
+            if !forall::mentions(d, expected) {
+                continue;
+            }
+            let key = vars.split(',').position(|var| var.trim() == expected)?;
+            let ty = literal_type(self.doc, call.args[i].value())
+                .filter(|ty| declared_checks::scalar(ty))?;
+            // A fitting literal can be converted to the earlier numeric type.
+            let family = if numbers::parent(ty).is_some() {
+                "Number"
+            } else {
+                ty
+            };
+            bindings
+                .entry(key)
+                .or_default()
+                .entry(family.into())
+                .or_default()
+                .push((i, 0));
+        }
+        Some(bindings)
+    }
+
+    fn check_arguments(
+        &self,
+        call: &Call<'a>,
+        name: &str,
+        mapped: &[(&Declaration, Vec<usize>)],
+    ) -> Verdict<Problem> {
+        if call.args.is_empty() {
+            return Verdict::Satisfied;
+        }
+        let types: Vec<_> = call
+            .args
+            .iter()
+            .map(|a| {
+                self.grounded(a.value())
+                    .unwrap_or_else(|| vec![unions::UNKNOWN])
+            })
+            .collect();
+        let mut uncertain = false;
+        let mut candidates = Vec::new();
+        for (d, slots) in mapped {
+            let mut candidate = Candidate {
+                bindings: self.literal_bindings(call, d, slots).unwrap_or_default(),
+                shape: None,
+                ranks: vec![],
+            };
+            for (i, (&slot, arms)) in slots.iter().zip(&types).enumerate() {
+                let param = &d.parameters[slot];
+                let mut axis = vec![1; arms.len()];
+                if let Some(expected) = param.ty.as_deref() {
+                    for (j, &actual) in arms.iter().enumerate() {
+                        if !forall::mentions(d, expected)
+                            && self.scalar_mismatch(&d.owner, expected, actual)
+                        {
+                            axis[j] = 0;
+                        } else {
+                            uncertain |= actual != expected;
+                        }
+                    }
+                }
+                candidate.ranks.push(axis);
+            }
+            candidates.push(candidate);
+        }
+        let result = coverage::check(&candidates, &mut self.solver_budget.borrow_mut());
+        let row = match result {
+            Verdict::Satisfied if !uncertain => return Verdict::Satisfied,
+            Verdict::Contradiction(row) => row,
+            _ => return Verdict::Unknown,
         };
-        let (span, message) = if mapped.len() == 1 {
-            (
-                value.byte_range(),
-                format!("Expected {expected} for {name}, got {actual}"),
-            )
-        } else {
-            (
-                call.method.byte_range(),
-                format!("No overload of {name} accepts these argument types"),
-            )
-        };
-        Verdict::Contradiction(Problem::new(span, "argument-type", message))
+        let actual: Vec<_> = types.iter().zip(&row).map(|(arms, &j)| arms[j]).collect();
+        if let [(d, slots)] = mapped
+            && let Some(i) = row
+                .iter()
+                .enumerate()
+                .position(|(i, &arm)| candidates[0].ranks[i][arm] == 0)
+        {
+            let expected = d.parameters[slots[i]].ty.as_deref().unwrap();
+            return Verdict::Contradiction(Problem::new(
+                call.args[i].value().byte_range(),
+                "argument-type",
+                format!("Expected {expected} for {name}, got {}", actual[i]),
+            ));
+        }
+        Verdict::Contradiction(Problem::new(
+            call.method.byte_range(),
+            "argument-type",
+            format!("No overload accepts {name}({})", actual.join(", ")),
+        ))
     }
 }
 
