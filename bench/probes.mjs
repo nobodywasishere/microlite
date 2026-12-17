@@ -10,7 +10,8 @@ export function probes(root, path) {
     return files.get(file);
   }
   const seen = new Set();
-  const queries = readFileSync(path, "utf8").trim().split(/\r?\n/).map(row => {
+  const rows = [path].flat().flatMap(file => readFileSync(file, "utf8").trim().split(/\r?\n/));
+  const queries = rows.map(row => {
     const [source, name, expected, kind, extra] = row.split(" ");
     const [file, line, col] = source.split(":");
     const [target, at] = expected.split(":");
@@ -35,5 +36,5 @@ export function probes(root, path) {
     }
     return { uri };
   }
-  return { queries, open };
+  return { queries, open, read };
 }

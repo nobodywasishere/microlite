@@ -43,6 +43,18 @@ node bench/compare.mjs "$stage/probes.txt" "$stage/crystalline-probes.txt.jsonl"
 
 Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
 
+### Diagnose unanswered receiver calls
+
+Replay the saved cross-file misses from one or more disjoint compiler samples in a fresh, untimed server. Pass each probe file followed by its complete definition results. Use the same export and server settings as the original run. Keep the saved inputs fixed to check a newer executable.
+
+```sh
+node bench/receivers.mjs "$project" "$stage/probes.txt" "$stage/uvite-probes.txt.jsonl" \
+  -- target/release/uvite --stdio > "$stage/receivers.jsonl"
+UVITE=target/release/uvite node --test bench/receivers.test.mjs
+```
+
+Each row records the call line and current verdict. When a name immediately precedes the dot, the row also includes its UTF-16 position, first hover line and definition locations. The summary on stderr groups still-unanswered calls by receiver shape, available evidence and frequent targets. Binding labels use the source line at an exact same-file definition. These are diagnostic clues. A method signature can omit the result type and a missing hover alone cannot establish why inference failed. Shorthand, closing delimiters and other receivers without an adjacent name stay in the counts without a hover request.
+
 ## Generated methods
 
 Prepare the export above with the current [visitor](targets.cr). It records three extra fields for the physical location of a virtual method's expansion. The default sampler still scores ordinary declarations. With `--generated` it verifies the caller token and a nonblank invocation anchor in `src/`, merges repeated instantiations and drops ambiguous calls, including mixed physical and generated targets.
