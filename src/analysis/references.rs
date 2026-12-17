@@ -348,12 +348,20 @@ impl Server {
         } else {
             1
         };
-        let run = |worker| -> rename::Checked<Vec<Value>> {
+        // Start expensive files first. Workers claim another candidate as
+        // soon as they finish one. A single large file can dominate a batch.
+        if threads > 1 {
+            jobs.sort_unstable_by_key(|(_, text, _, offsets, _)| {
+                std::cmp::Reverse(text.len() + offsets.len() * 1024)
+            });
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let run = || -> rename::Checked<Vec<Value>> {
             let mut parser = crate::parser();
             let mut graphs = crate::server::SearchGraphs::default();
             let mut hits = Vec::new();
-            for &(uri, text, predicate, ref offsets, guarded) in
-                jobs.iter().skip(worker).step_by(threads)
+            while let Some(&(uri, text, predicate, ref offsets, guarded)) =
+                jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
             {
                 let mut candidates = offsets.clone();
                 let context = self.reachable_in(uri, &mut graphs);
@@ -504,19 +512,18 @@ impl Server {
             Ok(hits)
         };
         let mut hits = if threads == 1 {
-            run(0)?
+            run()?
         } else {
             std::thread::scope(|scope| -> rename::Checked<Vec<Value>> {
                 let mut work = Vec::new();
-                for i in 1..threads {
-                    work.push(std::thread::Builder::new().spawn_scoped(scope, move || run(i)));
+                for _ in 1..threads {
+                    if let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, run) {
+                        work.push(worker);
+                    }
                 }
-                let mut hits = run(0)?;
-                for (i, handle) in work.into_iter().enumerate() {
-                    hits.extend(match handle {
-                        Ok(worker) => worker.join().unwrap()?,
-                        Err(_) => run(i + 1)?,
-                    });
+                let mut hits = run()?;
+                for worker in work {
+                    hits.extend(worker.join().unwrap()?);
                 }
                 // Every file belongs to only one worker, so a stable sort
                 // restores the original URI and source order.
