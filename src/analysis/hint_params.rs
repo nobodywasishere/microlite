@@ -222,7 +222,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let context = self.caller_context(caller);
-            let resolve = |summary| self.indexed_input(&context, caller, summary);
+            let resolve = |summary: &Summary| self.indexed_input(&context, caller, summary);
             if site.receiver == Summary::Receiver {
                 if !local.generated
                     && !*shadowed.get_or_init(|| {
@@ -232,7 +232,7 @@ impl<'a> Analysis<'a> {
                         })
                     })
                 {
-                    types.add_type(resolve(argument))?;
+                    types.add_type(self.self_argument(owner, site, slot, resolve))?;
                 }
                 continue;
             }
@@ -261,6 +261,45 @@ impl<'a> Analysis<'a> {
             }
         }
         types.finish()
+    }
+
+    fn self_argument(
+        &self,
+        owner: &Receiver,
+        site: &call_sites::Site,
+        slot: usize,
+        resolve: impl Fn(&Summary) -> Option<Receiver>,
+    ) -> Option<Receiver> {
+        let argument = site.args.get(slot)?;
+        let Some(block) = &site.block else {
+            return resolve(argument);
+        };
+        let implicit = block.receiver == Summary::Receiver;
+        let target = if implicit {
+            owner.clone()
+        } else {
+            resolve(&block.receiver)?
+        };
+        if implicit
+            && self
+                .owner_methods(target.name.clone(), target.class, true)
+                .any(|(_, d)| d.name == *block.method && d.macro_scope.is_some())
+        {
+            return None;
+        }
+        let mut wrappers = self.lookup(&target, &block.method, !implicit);
+        wrappers.retain(|(_, d)| d.accepts_block() && d.parameters.iter().all(|p| !p.required));
+        let [(_, wrapper)] = wrappers.as_slice() else {
+            return None;
+        };
+        if !wrapper.plain_yield || wrapper.generated {
+            return None;
+        }
+        if let Some((_, pos)) = block.inputs.iter().find(|(i, _)| *i == slot) {
+            self.block_input_for(None, &target, wrappers, block.count, *pos, 1)
+        } else {
+            resolve(argument)
+        }
     }
 
     fn indexed_input(

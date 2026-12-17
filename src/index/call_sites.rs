@@ -9,6 +9,17 @@ pub(crate) struct Site {
     pub caller: usize,
     pub receiver: Summary,
     pub args: Box<[Summary]>,
+    pub block: Option<Box<EnclosingBlock>>,
+}
+
+// A bare call inside a block needs proof that the block keeps self.
+// Record which arguments reference block parameters instead of outer locals.
+#[derive(Clone)]
+pub(crate) struct EnclosingBlock {
+    pub receiver: Summary,
+    pub method: Box<str>,
+    pub count: usize,
+    pub inputs: Vec<(usize, usize)>,
 }
 
 // Keep calls on self separate from other sends with this spelling. A
@@ -25,9 +36,14 @@ impl Index {
             return;
         }
         // Rescue and ensure are siblings of the method's body.
+        let mut plain_yield = decl.yields && !method.has_error();
         let mut cursor = method.walk();
         loop {
             let node = cursor.node();
+            // 'with ... yield' can change the receiver of a bare call.
+            if node.kind() == "yield" && node.child_by_field_name("with").is_some() {
+                plain_yield = false;
+            }
             if node.kind() == "call"
                 && let Some((name, site)) = site(doc, method, node, decl, caller)
             {
@@ -51,6 +67,7 @@ impl Index {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
+                    self.declarations[caller].plain_yield = plain_yield;
                     return;
                 }
             }
@@ -95,6 +112,8 @@ fn site<'a>(
         }
         _ => None,
     };
+    let mut enclosing = None;
+    let mut params = Vec::new();
     let receiver = match call.child_by_field_name("receiver") {
         Some(recv) if recv.kind() != "self" => value(recv)?,
         _ => {
@@ -106,13 +125,52 @@ fn site<'a>(
             {
                 return None;
             }
-            let scope = crate::analysis::ancestors(call).take(64).find(|n| {
+            let mut scopes = crate::analysis::ancestors(call).take(64).filter(|n| {
                 matches!(
                     n.kind(),
                     "block" | "proc" | "param" | "annotation" | "fun_def" | "method_def"
                 )
-            })?;
-            if scope != method {
+            });
+            let scope = scopes.next()?;
+            if scope.kind() == "block" && scopes.next()? == method {
+                let outer = scope.parent()?;
+                let id = outer.child_by_field_name("method")?;
+                if outer.kind() != "call"
+                    || id.kind() != "identifier"
+                    || id.prev_sibling().is_some_and(|n| n.kind() == "::")
+                    || outer
+                        .child_by_field_name("arguments")
+                        .is_some_and(|a| a.named_child_count() > 0)
+                {
+                    return None;
+                }
+                let recv = match outer.child_by_field_name("receiver") {
+                    Some(recv) if recv.kind() != "self" => value(recv)?,
+                    _ => Summary::Receiver,
+                };
+                if let Some(list) = scope.child_by_field_name("params") {
+                    for param in list
+                        .named_children(&mut list.walk())
+                        .filter(|n| !n.is_extra())
+                    {
+                        if params.len() >= 8
+                            || !matches!(param.kind(), "param" | "block_body_param")
+                        {
+                            return None;
+                        }
+                        params.push(doc.source(param.child_by_field_name("name")?));
+                    }
+                }
+                enclosing = Some((
+                    scope,
+                    Box::new(EnclosingBlock {
+                        receiver: recv,
+                        method: doc.source(id).into(),
+                        count: params.len(),
+                        inputs: vec![],
+                    }),
+                ));
+            } else if scope != method {
                 return None;
             }
             Summary::Receiver
@@ -129,6 +187,17 @@ fn site<'a>(
         ) {
             return None;
         }
+        if let Some((scope, block)) = &mut enclosing
+            && arg.kind() == "identifier"
+            && let Some(pos) = params.iter().position(|p| *p == doc.source(arg))
+        {
+            let body = scope.child_by_field_name("body")?;
+            if doc.writes_before(body, arg, &mut 64)?.as_slice() == [None] {
+                block.inputs.push((values.len(), pos));
+            }
+            values.push(Summary::Unknown);
+            continue;
+        }
         values.push(
             value(arg)
                 .or_else(|| literal_summary(doc, arg, 0).map(Summary::Named))
@@ -143,6 +212,7 @@ fn site<'a>(
             caller,
             receiver,
             args: values.into_boxed_slice(),
+            block: enclosing.map(|(_, block)| block),
         },
     ))
 }

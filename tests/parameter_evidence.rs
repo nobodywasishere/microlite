@@ -438,3 +438,71 @@ fn literal_arguments_do_not_require_a_typed_parameter_in_the_caller() {
         "count : ~Int32"
     );
 }
+
+#[test]
+fn an_inherited_call_inside_a_plain_yield_uses_the_callers_typed_parameter() {
+    let lib = r#"class Buffer
+  def frame(&)
+    yield
+  end
+  def text; end
+end
+abstract class Printer
+  def print(buf : Buffer)
+    buf.frame { render(buf) }
+  end
+end"#;
+    let method = "class Pretty < Printer\n def render(io); i¦o; end\nend";
+    let hint = lookup(lib, method, "hover");
+    assert_eq!(hint["contents"]["value"], "io : ~Buffer", "{hint}");
+    let target = lookup(lib, &method.replace("i¦o", "io.te¦xt"), "definition");
+    assert_eq!(target[0]["range"]["start"]["line"], 4, "{target}");
+    for invalid in [
+        lib.replace("yield", "with Other.new yield"),
+        lib.replace(
+            "yield",
+            "if enabled; yield; else; with Other.new yield; end",
+        ),
+        lib.replace("yield", "nil"),
+        lib.replace(
+            "def frame",
+            "def frame(mode = true, &); yield; end\n  def frame",
+        ),
+        lib.replace("buf.frame", "unknown.frame"),
+        lib.replace("buf.frame", "buf.with_missing"),
+        lib.replace("buf.frame {", "buf.frame { |buf|"),
+    ] {
+        let hint = lookup(&invalid, method, "hover");
+        assert!(hint.is_null(), "{invalid}: {hint}");
+    }
+}
+
+#[test]
+fn a_reopened_helper_receives_the_real_block_input_when_it_shadows_an_outer_argument() {
+    let lib = r#"class Builder
+  def start(arg : Bool)
+    configure do |arg|
+      install(arg)
+    end
+  end
+  private def configure(& : String ->)
+    yield "value"
+  end
+end"#;
+    let method = "class Builder\n  private def install(opts); o¦pts; end\nend";
+    let hint = lookup(lib, method, "hover");
+    assert_eq!(hint["contents"]["value"], "opts : ~String", "{hint}");
+    for invalid in [
+        lib.replace("install(arg)", "arg = unknown\ninstall(arg)"),
+        lib.replace("yield", "with another yield"),
+        lib.replace("configure do", "unknown do"),
+        lib.replace("install(arg)", "configure { install(arg) }"),
+        lib.replace(
+            "private def configure",
+            "macro configure; end\n  private def configure",
+        ),
+    ] {
+        let hint = lookup(&invalid, method, "hover");
+        assert!(hint.is_null(), "{invalid}: {hint}");
+    }
+}
