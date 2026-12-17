@@ -88,7 +88,11 @@ fn rpc_error(id: &Value, code: i32, reason: &str) -> Value {
 }
 
 fn file_path(uri: &str) -> Option<PathBuf> {
-    Url::parse(uri).ok()?.to_file_path().ok()
+    let url = Url::parse(uri).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    url.to_file_path().ok()
 }
 
 // Native disk indexing emits file:///C:/... while clients can send
@@ -286,7 +290,10 @@ fn stdlib_root(setting: &Value, workspaces: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.join("string.cr").is_file())
 }
 
-fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item = (Url, PathBuf)> {
+fn stdlib_files(
+    setting: Value,
+    workspaces: Vec<PathBuf>,
+) -> impl Iterator<Item = io::Result<(Url, PathBuf)>> {
     // Defer discovery until after initialize. Yield the prelude and common
     // types first, then walk the rest of this SDK lazily without a file cap.
     std::iter::once_with(move || {
@@ -300,7 +307,7 @@ fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item 
             .lines()
             .map(|name| root.join(name))
             .collect();
-        let rest = walk(vec![root.clone()], true).flatten();
+        let rest = walk(vec![root.clone()], true);
         priority
             .clone()
             .into_iter()
@@ -311,8 +318,9 @@ fn stdlib_files(setting: Value, workspaces: Vec<PathBuf>) -> impl Iterator<Item 
                         .take_while(|p| *p != root)
                         .any(Path::is_symlink)
             })
-            .chain(rest.filter(move |path| !priority.contains(path)))
-            .map(move |path| (uri.clone(), path))
+            .map(Ok)
+            .chain(rest.filter(move |path| !path.as_ref().is_ok_and(|p| priority.contains(p))))
+            .map(move |path| path.map(|p| (uri.clone(), p)))
     })
 }
 
@@ -662,9 +670,12 @@ fn serve(macros: bool) -> io::Result<()> {
     let mut pending = files(Vec::new()).peekable();
     let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
     loop {
-        for (root, path) in stdlib.by_ref().take(2) {
-            index(&mut server, &path, Some(&root));
-            indexed += 1;
+        for entry in stdlib.by_ref().take(2) {
+            if entry.is_ok_and(|(root, path)| index(&mut server, &path, Some(&root))) {
+                indexed += 1;
+            } else {
+                complete_on_finish = false;
+            }
         }
         for file in pending.by_ref().take(8) {
             if file.is_ok_and(|path| index(&mut server, &path, None)) {
@@ -903,7 +914,7 @@ fn inspect(location: &str) -> io::Result<()> {
     let mut params = json!({"rootUri":root_uri.as_str()});
     let (roots, setting) = workspace(&mut params);
     server.request(json!({"id":0,"method":"initialize","params":params}));
-    for (root, file) in stdlib_files(setting, roots.clone()) {
+    for (root, file) in stdlib_files(setting, roots.clone()).flatten() {
         index(&mut server, &file, Some(&root));
     }
     for file in files(roots).flatten() {

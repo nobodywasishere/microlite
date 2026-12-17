@@ -1776,3 +1776,21 @@ test("automatic end ignores stale worker replies and never intercepts other docu
   }
   assert.equal(requests().length, 4);
 });
+
+test("a missing file discovered while walking the SDK keeps diagnostics syntax-only", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sdk = workspaceUri + "/sdk";
+  const host = await activate(t, {
+    trusted: true, documents: [doc(sourceUri, "foo.")], manifest: ["string.cr"],
+    files: new Map([
+      [workspaceUri + "/.microlite.json", '{"stdlibPath":"sdk"}'],
+      [sdk + "/string.cr", "class String; end"]
+    ]),
+    tree: new Map([[sdk, [["string.cr", 1], ["extension.cr", 1]]]])
+  });
+  await host.indexing.closed.promise;
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.sent.findLast(m => m.method === "textDocument/diagnostic").params.syntaxOnly, true);
+  assert.equal(host.diagnostics.get(sourceUri)[0].code, "missing-method");
+});

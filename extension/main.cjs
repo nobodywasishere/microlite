@@ -182,6 +182,7 @@ async function* installedFiles(root, client) {
     try {
       entries = await workspace.fs.readDirectory(uri);
     } catch (error) {
+      client.scanFailed = true;
       if (!client.stopped) console.warn("Microlite:", uri.toString(), error);
       continue;
     }
@@ -253,7 +254,11 @@ async function loadLibrary(context, client) {
       client.notify("microlite/stdlib", { rootUri, uri: uri.toString(), text }, true);
       loaded++;
     } catch (error) {
-      if (!client.stopped && error.code !== "FileNotFound") console.warn("Microlite:", uri.toString(), error);
+      // An installed version need not contain every priority file from
+      // the bundle. A file discovered by the scan should always load.
+      if (root !== bundled && priority.includes(name) && error.code === "FileNotFound") return;
+      client.scanFailed = true;
+      if (!client.stopped) console.warn("Microlite:", uri.toString(), error);
     }
   }
   for (let i = 0; i < priority.length && !client.stopped; i += 8) {

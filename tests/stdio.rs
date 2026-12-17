@@ -1528,3 +1528,34 @@ fn client_reference_progress_is_independent_of_server_index_progress() {
         c.finish();
     }
 }
+
+#[test]
+fn a_failed_sdk_read_cannot_certify_a_wildcard_require() {
+    for partial in [false, true] {
+        let project = Project::new();
+        let sdk = Project::new();
+        sdk.write("prelude.cr", "require \"./parts/*\"");
+        sdk.write(
+            "parts/string.cr",
+            "class Object; end\nclass Reference; end\nclass String; end",
+        );
+        if partial {
+            sdk.write("parts/extension.cr", [0xff]);
+        }
+        let main = project.uri("main.cr");
+        let mut c = Client::init(
+            json!({"rootUri":project.uri(""),"initializationOptions":{"stdlibPath":sdk.0}}),
+        );
+        c.open(&main, "\"tea\".szie");
+        let items = c.at(&main, "diagnostic", 0, 7)["items"].clone();
+        assert_eq!(
+            items.as_array().unwrap().len(),
+            usize::from(!partial),
+            "{items}"
+        );
+        if !partial {
+            assert_eq!(items[0]["code"], "undefined-method");
+        }
+        c.finish();
+    }
+}

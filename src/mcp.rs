@@ -86,6 +86,7 @@ fn tools() -> Value {
 #[derive(Default)]
 struct Project {
     server: Server,
+    incomplete_sdk: bool,
     stamps: HashMap<PathBuf, (SystemTime, u64)>,
 }
 
@@ -113,8 +114,10 @@ impl Project {
             .as_str()
             .and_then(|s| fs::canonicalize(s).ok())
             .filter(|p| p.starts_with(root));
-        for (sdk, file) in stdlib_files(json!(sdk), vec![root.to_owned()]) {
-            index(&mut project.server, &file, Some(&sdk));
+        for entry in stdlib_files(json!(sdk), vec![root.to_owned()]) {
+            if !entry.is_ok_and(|(sdk, file)| index(&mut project.server, &file, Some(&sdk))) {
+                project.incomplete_sdk = true;
+            }
         }
         Ok(project)
     }
@@ -123,7 +126,7 @@ impl Project {
     // Keep the SDK warm and reindex only new or modified workspace files.
     fn refresh(&mut self, root: &Path) -> bool {
         let mut next = HashMap::new();
-        let mut complete = true;
+        let mut complete = !self.incomplete_sdk;
         for entry in files(vec![root.to_owned()]) {
             let Ok(path) = entry else {
                 complete = false;
@@ -149,6 +152,7 @@ impl Project {
             }
         }
         self.stamps = next;
+        super::indexing_state(&mut self.server, !complete);
         complete
     }
 
