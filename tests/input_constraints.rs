@@ -166,6 +166,51 @@ fn non_nil_checks_allow_structural_operations_but_do_not_impose_typed_arguments(
 }
 
 #[test]
+fn an_unguarded_operation_can_require_a_more_specific_input_than_its_destination() {
+    let lib = r#"class Base; end
+class Child < Base
+  def render; end
+end
+def store(value : Base?); end"#;
+    for body in [
+        "store(value: item); item.render",
+        "item.render; store(item)",
+        "item.render; consume([item] of Base)",
+        "slot : Base = item; item.render",
+    ] {
+        for calls in ["", "show(nil)", "show(Base.new)"] {
+            let src = format!("{lib}\ndef show(it¦em); {body}; end\n{calls}");
+            let hint = query(&src, "hover");
+            assert_eq!(hint["contents"]["value"], "item : ~Child", "{body}: {hint}");
+            let jump = query(
+                &src.replace("it¦em", "item").replace(".render", ".ren¦der"),
+                "definition",
+            );
+            assert_eq!(jump.as_array().unwrap().len(), 1, "{body}: {jump}");
+            assert_eq!(jump[0]["range"]["start"]["line"], 3);
+        }
+    }
+    for body in [
+        "store(item); item.render if item",
+        "store(item); item.render unless item.nil?",
+        "store(item); return unless item; item.render",
+        "store(item); item = other; item.render",
+        "store(item); each { |item| item.render }",
+    ] {
+        let src = format!("{lib}\ndef show(it¦em); {body}; end");
+        let hint = query(&src, "hover");
+        assert_eq!(hint["contents"]["value"], "item : ~Base?", "{body}: {hint}");
+    }
+    check("Api.consume(item); item.drain", Some("Api::Input"));
+    check("slot : Api::Input? = item; item.drain", Some("Api::Input"));
+    check(
+        "slot : Api::Input? = item; item.drain if item",
+        Some("Api::Input?"),
+    );
+    check("record : Api::Other = item; item.drain", Some("Api::Other"));
+}
+
+#[test]
 fn independent_input_bounds_select_the_most_specific_known_restriction() {
     for body in [
         "use(item); save(item)",

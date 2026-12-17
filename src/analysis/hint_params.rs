@@ -5,6 +5,12 @@ use crate::{
     parameters::Call,
 };
 
+enum Reads {
+    Inputs,
+    Operations,
+    UnguardedReceivers,
+}
+
 impl<'a> Analysis<'a> {
     pub(super) fn hint_parameter(&self, param: Node<'a>) -> Option<Receiver> {
         let params = param.parent()?;
@@ -60,18 +66,18 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn input_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
-        self.live_reads(id, false)
+        self.live_reads(id, Reads::Inputs)
     }
 
     // A non-nil check can expose operations on an optional input. It
     // doesn't establish that a typed argument accepts the original value.
     pub(super) fn structural_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
-        self.live_reads(id, true)
+        self.live_reads(id, Reads::Operations)
     }
 
     // Follow one binding in the current tree. The spelling search is only a
     // prefilter; every result must be an identifier with this reaching write.
-    fn live_reads(&self, id: Node<'a>, structural: bool) -> Option<Vec<Node<'a>>> {
+    fn live_reads(&self, id: Node<'a>, kind: Reads) -> Option<Vec<Node<'a>>> {
         use crate::index::flow::Guard;
 
         let scope = super::ancestors(id).find(|n| super::is_scope(n.kind()))?;
@@ -104,17 +110,19 @@ impl<'a> Analysis<'a> {
             // Spend the flow budget on the requested kind of evidence.
             // A keyword label is never a read of the same-named binding.
             let parent = read.parent()?;
-            let relevant = if structural {
-                parent.child_by_field_name("receiver") == Some(read)
-                    || matches!(parent.kind(), "assign" | "op_assign")
-            } else {
-                match parent.kind() {
+            let structural = matches!(kind, Reads::Operations);
+            let relevant = match kind {
+                Reads::Operations | Reads::UnguardedReceivers => {
+                    parent.child_by_field_name("receiver") == Some(read)
+                        || structural && matches!(parent.kind(), "assign" | "op_assign")
+                }
+                Reads::Inputs => match parent.kind() {
                     "named_expr" => parent.child_by_field_name("name") != Some(read),
                     "argument_list" | "array" | "hash_entry" | "type_declaration" | "assign" => {
                         true
                     }
                     _ => false,
-                }
+                },
             };
             if !relevant
                 || self.local(read) != Some(id)
@@ -178,13 +186,49 @@ impl<'a> Analysis<'a> {
                     || (unions::members(ty).len() == 1 && self.resolved_rank(ty, other) > 0)
             })
         });
-        let mut result = Results::default();
-        result.add(viable.next()?, false)?;
+        let bound = viable.next()?;
         if viable.next().is_some() {
             return None;
         }
+        if let Some(receiver) = self.refine_bound(id, bound) {
+            return Some(receiver);
+        }
+        let mut result = Results::default();
+        result.add(bound, false)?;
         result.add(UNKNOWN, false)?;
         result.finish()
+    }
+
+    // A destination typed Base? accepts a Child. Narrow it only if a
+    // direct, unguarded send requires more than the destination provides.
+    fn refine_bound(&self, id: Node<'a>, bound: &str) -> Option<Receiver> {
+        let destination = Receiver::from_member(bound);
+        for read in self.live_reads(id, Reads::UnguardedReceivers)? {
+            let expr = read.parent()?;
+            let Some(call) = Call::from_expr(self.doc, expr) else {
+                continue;
+            };
+            let name = self.call_name(expr, call.method);
+            if matches!(
+                name.as_str(),
+                "is_a?" | "responds_to?" | "nil?" | "as" | "as?"
+            ) || !self.lookup(&destination, &name, true).is_empty()
+            {
+                continue;
+            }
+            let inferred = self.structural_receiver(id)?;
+            let arms = inferred.alternatives()?;
+            let [actual] = arms.as_slice() else {
+                return None;
+            };
+            if self.resolved_rank(&actual.name, bound) == 0 {
+                return None;
+            }
+            if !self.lookup(actual, &name, true).is_empty() {
+                return Some(inferred);
+            }
+        }
+        None
     }
 
     // Only the expression occupying the typed slot is constrained. For
