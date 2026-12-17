@@ -10,7 +10,7 @@ VS Code treats Microlite as a separate extension. [Migrate your settings](extens
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.22.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.23.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `microlite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
@@ -126,7 +126,9 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Microlite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
 * Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, type and argument hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
-* For templates, Microlite uses the selected program and the template's own relative requires. It resolves a leading `#{__DIR__}/` relative to the calling file and otherwise uses the longest matching literal suffix. `ECR.def_to_s` uses the instance being rendered. To edit templates with other extensions, associate the matching files with `html.ecr` in VS Code, for example `"files.associations": {"**/views/*.html": "html.ecr"}`. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
+* Microlite follows `ECR.render`, `ECR.embed`, `ECR.def_to_s` and macro wrappers in the selected program. Templates inherit the receiver and variables visible at the insertion point, including block parameters and narrowing. F12 can show several callers. Member completion keeps only names shared by those callers. In layouts, `yield` can use an explicit block return type or jump to matching blocks in the same Crystal file.
+* Paths relative to the project root or `#{__DIR__}` take precedence. When there is no precise match, Microlite can still use an unresolved render helper or a matching path suffix. For other template extensions, set `"files.associations": {"**/views/*.html": "html.ecr"}` in VS Code.
+* If a macro inserts generated Crystal with `{{ read_file(path).id }}`, Microlite can follow balanced Crystal location markers in an already indexed file back to the original template. Hover, completion, hints and navigation use the unsaved template. A leading `~` marks partial type information because a generator may rewrite the code. Microlite never reads a file on a macro’s behalf or runs a generator while editing. Missing markers, dynamic paths and unsupported macro operations can leave the caller unknown.
 
 ## How it works
 
