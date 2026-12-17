@@ -1,4 +1,5 @@
 //! Append-only names shared by indexes in the same generation.
+use super::arena::TyId;
 use std::{
     borrow::Borrow,
     collections::HashMap,
@@ -16,7 +17,7 @@ pub(crate) struct Interner(Arc<Tables>);
 
 #[derive(Default)]
 struct Tables {
-    paths: Table<str>,
+    paths: Table<str, OnceLock<TyId>>,
     // Some files only contribute declarations. Allocate the type table
     // on the first semantic query or typed restriction.
     types: OnceLock<Box<Table<super::arena::Ty>>>,
@@ -30,15 +31,17 @@ impl Interner {
 
 // Page k holds IDs [2^k, 2^(k+1)). Pages never move, so a reader can
 // borrow a value while an expansion interns more entries on another thread.
-type Page<T> = Box<[OnceLock<Arc<T>>]>;
-pub(super) struct Table<T: ?Sized + 'static> {
+// A spelling also caches its unbound type. Structural nodes use () here,
+// so their pages have no metadata overhead.
+type Page<T, M> = Box<[(OnceLock<Arc<T>>, M)]>;
+pub(super) struct Table<T: ?Sized + 'static, M = ()> {
     names: RwLock<HashMap<Arc<T>, u32>>,
-    pages: [OnceLock<Page<T>>; u32::BITS as usize],
+    pages: [OnceLock<Page<T, M>>; u32::BITS as usize],
     limit: u32,
 }
 
 #[cfg(feature = "trace-types")]
-impl<T: ?Sized> Drop for Table<T> {
+impl<T: ?Sized, M> Drop for Table<T, M> {
     fn drop(&mut self) {
         let count = self
             .names
@@ -50,13 +53,13 @@ impl<T: ?Sized> Drop for Table<T> {
     }
 }
 
-impl<T: ?Sized> Default for Table<T> {
+impl<T: ?Sized, M> Default for Table<T, M> {
     fn default() -> Self {
         Self::with_limit(u32::MAX - 1)
     }
 }
 
-impl<T: ?Sized> Table<T> {
+impl<T: ?Sized, M> Table<T, M> {
     pub(super) fn with_limit(limit: u32) -> Self {
         Self {
             names: Default::default(),
@@ -66,15 +69,18 @@ impl<T: ?Sized> Table<T> {
     }
 
     pub(super) fn get(&self, id: u32) -> Option<&T> {
+        self.slot(id)?.0.get().map(Arc::as_ref)
+    }
+
+    fn slot(&self, id: u32) -> Option<&(OnceLock<Arc<T>>, M)> {
         let page = id.checked_ilog2()?;
-        let slot = self.pages[page as usize]
+        self.pages[page as usize]
             .get()?
-            .get((id - (1 << page)) as usize)?;
-        slot.get().map(Arc::as_ref)
+            .get((id - (1 << page)) as usize)
     }
 }
 
-impl<T: ?Sized + Eq + Hash> Table<T> {
+impl<T: ?Sized + Eq + Hash, M: Default> Table<T, M> {
     pub(super) fn insert(&self, key: impl Borrow<T> + Into<Arc<T>>) -> Option<u32> {
         if let Some(&id) = self.names.read().ok()?.get(key.borrow()) {
             return Some(id);
@@ -97,13 +103,14 @@ impl<T: ?Sized + Eq + Hash> Table<T> {
         if slots.get().is_none() {
             let mut fresh = Vec::new();
             fresh.try_reserve_exact(start).ok()?;
-            fresh.resize_with(start, OnceLock::new);
+            fresh.resize_with(start, Default::default);
             slots.set(fresh.into_boxed_slice()).ok()?;
         }
         let value = key.into();
         slots
             .get()?
             .get(id as usize - start)?
+            .0
             .set(value.clone())
             .ok()?;
         names.insert(value, id);
@@ -138,6 +145,17 @@ impl Interner {
             .types
             .get()
             .is_none_or(|types| types.names.read().is_ok_and(|names| names.len() <= count))
+    }
+
+    // A scoped lowering depends on a declaration's binders and cannot
+    // use this slot. Never cache a failed or incomplete lowering.
+    pub(super) fn parsed(&self, spelling: PathId) -> Option<TyId> {
+        let (name, cache) = self.0.paths.slot(spelling.0)?;
+        if let Some(&id) = cache.get() {
+            return Some(id);
+        }
+        let id = self.parse(name.get()?)?;
+        Some(*cache.get_or_init(|| id))
     }
 
     pub(crate) fn lookup(&self, name: &str) -> Option<PathId> {

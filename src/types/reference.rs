@@ -29,10 +29,11 @@ impl Interner {
     }
 
     pub(crate) fn typed(&self, spelling: &str) -> TypeRef {
+        let spelling = self.intern(spelling);
         TypeRef {
             paths: self.clone(),
-            spelling: self.intern(spelling),
-            id: self.parse(spelling),
+            spelling,
+            id: self.parsed(spelling),
         }
     }
 }
@@ -120,6 +121,18 @@ impl Deref for TypeRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reusing_an_unbound_type_does_not_override_a_lexical_parameter() {
+        let paths = Interner::default();
+        let unbound = paths.typed("T");
+        let syntax = crate::types::parse::Syntax::parse("T").unwrap();
+        let bound = paths
+            .lower(&syntax, &|name| (name == "T").then_some(1))
+            .unwrap();
+        assert_ne!(unbound.id, Some(bound));
+        assert_eq!(paths.typed("T").id, unbound.id);
+    }
 
     #[test]
     fn source_spelling_survives_semantic_normalization_and_cross_server_import() {
