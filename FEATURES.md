@@ -4,6 +4,10 @@
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
+## Changes in 0.36.0
+
+- Fixed a false “Too many positional arguments” error on repeated calls through a deep inheritance chain. When Microlite reaches its lookup limit, it now remembers that an inherited overload may still match.
+
 ## Changes in 0.32.0
 
 - Hover keeps a nilable proc grouped. For example, `(Entry -> Int32)?` inside `Data` displays as `(Data::Entry -> Int32)?`. A nilable return still displays as `Data::Entry -> Int32?`.
