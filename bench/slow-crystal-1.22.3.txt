@@ -1,0 +1,24 @@
+src/compiler/crystal/macros/interpreter.cr:111:12 accept src/compiler/crystal/syntax/visitor.cr:25 receiver
+src/compiler/crystal/semantic/type_guess_visitor.cr:171:25 defs src/compiler/crystal/types.cr:910 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:565:32 tuple_types src/compiler/crystal/types.cr:2468 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:567:45 tuple_types src/compiler/crystal/types.cr:2468 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:719:23 defs src/compiler/crystal/types.cr:910 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:769:28 devirtualize src/compiler/crystal/types.cr:270 receiver
+src/compiler/crystal/semantic/type_guess_visitor.cr:772:19 select src/enumerable.cr:1662 receiver
+src/compiler/crystal/semantic/type_guess_visitor.cr:777:36 min_max_args_sizes src/compiler/crystal/semantic/ast.cr:205 receiver
+src/compiler/crystal/semantic/type_guess_visitor.cr:782:22 empty? src/indexable.cr:713 receiver
+src/compiler/crystal/semantic/type_guess_visitor.cr:791:15 all? src/enumerable.cr:52 receiver
+src/compiler/crystal/semantic/type_guess_visitor.cr:864:52 matches src/compiler/crystal/semantic/match.cr:135 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:868:29 def src/compiler/crystal/semantic/match.cr:108 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:868:33 return_type src/compiler/crystal/syntax/ast.cr:1458 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:871:41 context src/compiler/crystal/semantic/match.cr:121 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:871:49 defining_type src/compiler/crystal/semantic/match.cr:44 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:871:70 context src/compiler/crystal/semantic/match.cr:121 receiver macro:5
+src/compiler/crystal/semantic/type_guess_visitor.cr:871:78 instantiated_type src/compiler/crystal/semantic/match.cr:41 receiver macro:5
+src/compiler/crystal/semantic/type_intersect.cr:159:45 union_types src/compiler/crystal/types.cr:3167 receiver macro:5
+src/compiler/crystal/tools/print_hierarchy.cr:179:26 all? src/enumerable.cr:52 receiver
+src/crystal/digest/md5.cr:109:11 f src/crystal/digest/md5.cr:92 implicit
+src/crystal/event_loop/file_descriptor.cr:72:5 backend_class src/crystal/event_loop.cr:2 implicit
+src/crystal/event_loop/kqueue.cr:123:28 to_slice src/static_array.cr:369 receiver
+src/crystal/fd_lock.cr:156:28 value src/primitives.cr:296 receiver
+src/crystal/syntax_highlighter.cr:126:9 highlight_token src/crystal/syntax_highlighter.cr:160 implicit
