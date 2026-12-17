@@ -58,13 +58,14 @@ for (const [root, entry, anchor, target, signature] of [
       const lines = text.split(/\r?\n/);
       run({ method: "microlite/file", params: { uri, text } });
       open(uri, text);
+      assert.deepEqual(query(uri, "diagnostic").items, [], uri);
       symbols += checkOutline(uri, lines, query(uri, "documentSymbol"), {
         start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: lines.at(-1).length }
       });
       close(uri);
       files++;
     }
-    t.diagnostic(files + " files, " + symbols + " symbols checked");
+    t.diagnostic(files + " files checked for diagnostics, " + symbols + " symbols checked");
 
     const caller = readFileSync(file(entry), "utf8");
     const lines = caller.split(/\r?\n/);

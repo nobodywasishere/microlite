@@ -87,6 +87,8 @@ nvim --clean --headless -l tests/neovim.lua
 
 ## Measure
 
+[Replay the Crystal parser examples](../bench/README.md#live-diagnostics) to track missed errors and false alarms in the WASM build.
+
 See the [0.22.0 checks](../bench/0.22.0.md) and the [0.21.1 goals and comparison](../bench/0.21.1.md) for definition coverage, unsaved edits and remaining gaps. The [comparison guide](../bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
 
 `bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.

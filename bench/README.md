@@ -2,6 +2,23 @@
 
 See the [structural inference and latency comparison](structural.md), [caller-independent inference replay](inference.md), [0.22.0 checks](0.22.0.md), [0.21.1 goals and comparison](0.21.1.md), [0.21.0 editor and navigation results](0.21.0.md), [0.14.0 version guard and navigation results](0.14.0.md), [0.13.0 live macro results](0.13.0.md), [0.12.0 semantic baseline](0.12.0.md) and [reference coverage guide](references.md). Run these commands from Microlite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
 
+## Live diagnostics
+
+After [building the WASM module](../docs/development.md#build), run the parser sample from the repository root.
+
+```sh
+git -C ../crystal show 1.22.3:spec/compiler/parser/parser_spec.cr | node bench/diagnostics.mjs
+```
+
+The script opens each distinct, non-interpolated, JSON-compatible double-quoted first argument to `it_parses` and `assert_syntax_error` in an independent buffer. It prints disagreements by source line and counts any diagnostic as detection. To compare another build, pass its `microlite.wasm` path as the script's first argument.
+
+| WASM version | Invalid examples detected | Valid examples flagged |
+| --- | ---: | ---: |
+| 0.28.0 | 256 / 388 | 71 / 1,266 |
+| 0.28.1 | 349 / 388 | 12 / 1,266 |
+
+This sample measures parser acceptance only. It excludes computed fixtures and does not score messages, ranges, edits or project-wide type checking. Remaining misses include unterminated heredocs and invalid indexed assignments. Valid examples that still trigger errors include `a = 1; a /b` and some nested block calls. For a separate check on full source files, run `node tests/projects.mjs ../crystal ../ameba`.
+
 ## Prepare one shared corpus
 
 Use Crystal 1.22.3, a matching LLVM development installation, Node 22+ and a local Crystal repository with the 1.22.3 commit and its locked shards installed. Set `LLVM_CONFIG` to the path to `llvm-config` if needed.
