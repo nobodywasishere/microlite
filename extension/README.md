@@ -20,6 +20,15 @@ Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `
 
 Microlite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Microlite supplies the ECR, Slang and Markdown wrappers.
 
+## Navigation and editing
+
+- Run **Go to Symbol in Workspace** to search up to 256 matching declarations. Try `User`, `API::User`, `User#save` or `User.find`. Search includes unsaved buffers and excludes the bundled standard library.
+- Run **Go to Type Definition** on a variable or call to open its inferred type. A union can lead to several declarations. Unknown alternatives contribute no target.
+- Place the caret on a name to highlight reads and writes of the same binding in this file. Use **Expand Selection** to grow from a name to a call or enclosing block. Folding uses Crystal syntax and groups adjacent imports and comment lines.
+- Follow a resolved `require` path with Ctrl+click or Cmd+click. Use F12 for a wildcard that matches several files.
+
+To insert `end` on Enter, enable `microlite.autoEnd` in Settings. It defaults to off. After a complete header such as `def total`, `class Invoice`, `if ready?` or `items.each do |item|`, the caret goes on the indented body line. Undo removes the newline and closer together. The command skips existing closers, uncertain matches, paste, multiple cursors and ECR. The manual quick fix is still available.
+
 ## Macros and blocks
 Inside `{{ ... }}` and `{% ... %}`, Microlite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.
 
@@ -213,6 +222,6 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 ## Scope
 
-This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
+This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document and workspace symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
 Type inference and overload selection are partial. Compiler-assisted macro analysis requires trusted local save checks and a working Crystal installation. Other installed Crystal language servers can supply additional or duplicate results.

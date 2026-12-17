@@ -2,7 +2,7 @@
 
 A small Crystal language server in Rust. The native executable and the VS Code extension use the same parser, declaration index and type queries. Both run without an installed Crystal compiler.
 
-See the [feature inventory](FEATURES.md) for a comparison with other Crystal language servers and proposed editor improvements.
+See the [feature inventory](FEATURES.md) to compare Microlite with other Crystal language servers.
 
 ## Upgrading to Microlite
 
@@ -12,7 +12,7 @@ VS Code treats Microlite as a separate extension. [Migrate your settings](extens
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.26.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.27.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In VS Code, hovering a method declaration shows that overload’s documentation and inferred types. Inline type and argument hints are off by default. Set `"microlite.inlayHints.enabled": true` in VS Code settings to enable them. Set `"microlite.compactUnknowns": false` there to expand `~String` to `String | _` in hints and hovers. The old `compactUnknowns` field in `.microlite.json` is ignored. Native clients can set `initializationOptions.compactUnknowns` or pass `compactUnknowns` on individual hover and inlay hint requests.
 
@@ -23,6 +23,12 @@ microlite inspect src/main.cr:12:5
 ```
 
 `inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.microlite.json` or the source file's directory.
+
+## Navigation and editing
+
+Search project symbols by name or by owner, such as `HTTP::Client#get`. Use **Go to Type Definition** to jump from a value to its inferred type. The server also highlights reads and writes in the current buffer, links resolved imports and supplies folding and selection ranges for Crystal and ECR.
+
+Set `"microlite.autoEnd": true` in VS Code to close unfinished Crystal blocks on Enter. This is off by default. See the [editor guide](extension/README.md#navigation-and-editing) for behavior and limits.
 
 ## Live macro expansion
 Inside `{{ ... }}` and `{% ... %}`, Microlite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.
@@ -201,7 +207,7 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Cursor queries](tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
 | [Workspace](tests/workspace.rs) and [navigation](tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
 | [Edit replay](tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
-| [Requires](tests/requires.rs) | A suggested path fails to resolve, uses the wrong shard name, shadows another import or overwrites the surrounding quotes. |
+| [Requires](tests/requires.rs) | A suggested path fails to resolve, a link targets the wrong shard or branch, or its range includes the quotes. |
 | [ECR](tests/ecr.rs) | Coordinate drift, treating markup as code, stale renderer bindings and ambiguous template callers. |
 | [Call sites](tests/parameters.rs) | Wrong overload, parameter label, active argument, documentation, or placement around nested calls and incomplete argument lists. |
 | [Bindings](tests/type_hints.rs), [parameters](tests/param_types.rs) and [returns](tests/return_hints.rs) | Missing or duplicate labels, an inferred annotation over an explicit one, wrong UTF-16 offsets, or an unresolved path shown as a certain type. |
@@ -213,6 +219,10 @@ vsce package --no-dependencies --allow-missing-repository --skip-license
 | [Union returns](tests/union_returns.rs), [guards](tests/union_guards.rs) and [collections](tests/union_collections.rs) | Lost alternatives, accidental widening after a guard, or discarded generic arguments and unknowns. |
 | [Conditions](tests/conditions.rs), [collections](tests/collections.rs) and [returns](tests/returns.rs) | Short-circuit visibility, nullable locals, hash defaults, indexed reads, inherited return types and ambiguous branches. |
 | [Project configuration](tests/project.rs) and [entrypoints](tests/entrypoints.rs) | Wrong version or flag guard, stale results after switching targets or treating dynamic macro bodies as literal imports. |
+| [Workspace search](tests/workspace_symbols.rs) | Missing overloads, stale disk results, incorrect spelling or an exact match lost to the result limit. |
+| [Type definition](tests/type_definition.rs) | Jumping to the binding instead of its type, losing known union members or selecting an unrelated overload. |
+| [Folding and selection](tests/ranges.rs) | Crossing folds, broken parent chains, invalid UTF-16 positions or exposed ECR separators. |
+| [Automatic end](tests/auto_end.rs) | Closing an incomplete header, moving a sibling into the block or duplicating a closer. |
 | [Document symbols](tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
 | [Live declarations](tests/live_macros.rs), [expression macros](tests/macro_expressions.rs) and [WASM edits](extension/test/worker.mjs) | Unsaved cross-file edits, block syntax, reflective hooks, stale generated names, unsupported operations and target isolation. |
 | [Method hooks](tests/macro_hooks.rs), [dynamic calls](tests/method_missing.rs) and [forwarders](tests/forwarding.rs) | Wrong trigger order, recursion, leaked caller bindings, overload selection, unsaved edits and block forwarding. |
