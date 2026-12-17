@@ -1003,7 +1003,7 @@ impl<'a> Analysis<'a> {
         }
         let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
         let target = scope.as_ref().unwrap_or(target);
-        let mut result = unions::Results::default();
+        let mut result = unions::Results::new(&self.paths);
         // An open argument cannot change what a successful initializer
         // constructs, unless the class still has type parameters to bind.
         // A factory or an uncovered concrete alternative remains partial.
@@ -1031,7 +1031,7 @@ impl<'a> Analysis<'a> {
             }
             result.add_type(agreed)?;
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 
     fn selected_result(

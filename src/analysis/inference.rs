@@ -109,10 +109,10 @@ impl<'a> Analysis<'a> {
                 return Some(next);
             }
             if *budget == 0 {
-                let mut partial = unions::Results::default();
+                let mut partial = unions::Results::new(&self.paths);
                 partial.add_type(Some(next))?;
                 partial.add(UNKNOWN, false)?;
-                return partial.finish(&self.paths);
+                return partial.finish();
             }
             frame.value = next;
             frame.recursive = false;

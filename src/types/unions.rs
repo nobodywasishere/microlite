@@ -1,10 +1,9 @@
 //! Dispatch on union arms in source order. Unions nested in generic
 //! arguments and tuple slots belong to those slots.
 use super::{
-    Interner, Receiver,
+    Interner, Receiver, TypeRef,
     parse::{self, Kind, List, Syntax},
 };
-use std::collections::BTreeSet;
 
 // A missing type has no dispatch target. Preserve it in partial unions
 // and generic slots. A trailing '?' still means the type includes Nil.
@@ -83,16 +82,26 @@ pub(crate) fn members(name: &str) -> Vec<&str> {
 
 // A missing result is unknown. NoReturn is known to contribute no values.
 // Keep a stable order across indexing, control flow, and call site order.
-#[derive(Default)]
-pub(crate) struct Results {
-    types: BTreeSet<String>,
+// Spelling-only joins (e.g. for macro text) use Strings. Query joins
+// keep the handles themselves, sorted by the same stable spelling order.
+struct Arms<T> {
+    types: Vec<T>,
     nil: bool,
     bottom: bool,
     unknown: bool,
 }
 
-impl Results {
-    pub(crate) fn add(&mut self, ty: &str, discard_nil: bool) -> Option<()> {
+impl<T: AsRef<str>> Arms<T> {
+    fn new() -> Self {
+        Self {
+            types: Vec::new(),
+            nil: false,
+            bottom: false,
+            unknown: false,
+        }
+    }
+
+    fn add(&mut self, ty: &str, discard_nil: bool, keep: impl Fn(&str) -> T) -> Option<()> {
         if ty.len() > 4096 {
             return None;
         }
@@ -103,9 +112,11 @@ impl Results {
                 "NoReturn" => self.bottom = true,
                 "Nil" => self.nil |= !discard_nil,
                 _ => {
-                    self.types.insert(member.to_owned());
-                    if self.types.len() > 64 {
-                        return None;
+                    if let Err(pos) = self.types.binary_search_by(|arm| arm.as_ref().cmp(member)) {
+                        self.types.insert(pos, keep(member));
+                        if self.types.len() > 64 {
+                            return None;
+                        }
                     }
                 }
             }
@@ -113,36 +124,67 @@ impl Results {
         Some(())
     }
 
-    pub(crate) fn name(self) -> Option<String> {
-        let mut names = self.types.into_iter().collect::<Vec<_>>();
+    fn name(self) -> Option<String> {
+        let mut names: Vec<&str> = self.types.iter().map(AsRef::as_ref).collect();
         if self.nil {
             if !self.unknown
                 && let [one] = names.as_slice()
             {
                 return Some(traced_type!(format!("{one}?")));
             }
-            names.push("Nil".into());
+            names.push("Nil");
         }
         if names.is_empty() {
             return (self.bottom && !self.unknown).then(|| "NoReturn".into());
         }
         if self.unknown {
-            names.push(UNKNOWN.into());
+            names.push(UNKNOWN);
         }
         let name = names.join(" | ");
         (name.len() <= 4096).then_some(traced_type!(name))
+    }
+}
+
+pub(crate) struct Results<'a> {
+    paths: &'a Interner,
+    arms: Arms<TypeRef>,
+}
+
+impl<'a> Results<'a> {
+    pub(crate) fn new(paths: &'a Interner) -> Self {
+        Self {
+            paths,
+            arms: Arms::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, ty: &str, discard_nil: bool) -> Option<()> {
+        self.arms
+            .add(ty, discard_nil, |name| self.paths.typed(name))
+    }
+
+    pub(crate) fn name(self) -> Option<String> {
+        self.arms.name()
     }
 
     pub(crate) fn add_type(&mut self, ty: Option<Receiver>) -> Option<()> {
         match ty {
             None => self.add(UNKNOWN, false),
             Some(ty) if ty.class => self.add(&format!("{}.class", ty.name), false),
-            Some(ty) => self.add(&ty.name, false),
+            Some(ty) => self
+                .arms
+                .add(&ty.name, false, |name| self.paths.resolved(&ty.name, name)),
         }
     }
 
-    pub(crate) fn finish(self, paths: &Interner) -> Option<Receiver> {
-        Some(paths.instance(&self.name()?))
+    pub(crate) fn finish(mut self) -> Option<Receiver> {
+        if !self.arms.nil && !self.arms.unknown && self.arms.types.len() == 1 {
+            return Some(Receiver {
+                name: self.arms.types.pop()?,
+                class: false,
+            });
+        }
+        Some(self.paths.instance(&self.arms.name()?))
     }
 }
 
@@ -157,7 +199,7 @@ pub(crate) fn logical(
     if lhs.as_ref().is_some_and(|ty| ty.class) {
         return if and { right() } else { lhs };
     }
-    let mut result = Results::default();
+    let mut result = Results::new(paths);
     let mut rhs = false;
     for arm in members(lhs.as_ref().map_or(UNKNOWN, |t| &t.name)) {
         if arm == "NoReturn" {
@@ -173,13 +215,13 @@ pub(crate) fn logical(
     if rhs {
         result.add_type(right())?;
     }
-    result.finish(paths)
+    result.finish()
 }
 
 pub(crate) fn join(types: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
-    let mut result = Results::default();
+    let mut result = Arms::new();
     for name in types {
-        result.add(name.as_ref(), false)?;
+        result.add(name.as_ref(), false, str::to_owned)?;
     }
     result.name()
 }
@@ -189,8 +231,8 @@ pub(crate) fn optional(ty: &str) -> Option<String> {
 }
 
 pub(crate) fn non_nil(ty: &str) -> Option<String> {
-    let mut result = Results::default();
-    result.add(ty, true)?;
+    let mut result = Arms::new();
+    result.add(ty, true, str::to_owned)?;
     result.name()
 }
 
@@ -250,7 +292,7 @@ impl Receiver {
         if arms.len() == 1 {
             return infer(self);
         }
-        let mut result = Results::default();
+        let mut result = Results::new(paths);
         for arm in arms {
             result.add_type(if arm == UNKNOWN {
                 None
@@ -258,7 +300,7 @@ impl Receiver {
                 infer(&paths.member(arm))
             })?;
         }
-        result.finish(paths)
+        result.finish()
     }
 }
 
@@ -360,6 +402,33 @@ mod tests {
             choices.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             ["A", "B"]
         );
+    }
+
+    #[test]
+    fn identical_exits_share_a_handle_and_foreign_tables_preserve_arm_identity() {
+        let query = Interner::default();
+        let first = Interner::default();
+        let other = Interner::default();
+        let x = first.instance("Z");
+        let y = other.instance("A");
+        let mut exits = Results::new(&query);
+        exits.add_type(Some(x.clone())).unwrap();
+        exits.add_type(Some(x.clone())).unwrap();
+        exits.add("NoReturn", false).unwrap();
+        let result = exits.finish().unwrap();
+        assert!(std::ptr::eq(result.name.as_str(), x.name.as_str()));
+
+        let mut exits = Results::new(&query);
+        exits.add_type(Some(x)).unwrap();
+        exits.add_type(Some(y)).unwrap();
+        exits.add("A | Nil", false).unwrap();
+        exits.add_type(None).unwrap();
+        let ty = exits.finish().unwrap().name;
+        assert_eq!(ty, "A | Z | Nil | _");
+        assert_eq!(ty.canonical(true).as_deref(), Some("~(A | Z | Nil)"));
+        assert!(first.lookup(&ty).is_none());
+        assert!(other.lookup(&ty).is_none());
+        assert!(query.lookup(&ty).is_some());
     }
 
     #[test]

@@ -78,7 +78,7 @@ impl<'a> Analysis<'a> {
 
     pub(super) fn block_result(&self, node: Node<'a>) -> Option<Receiver> {
         let flow = Flow::collect(self.doc, node, 256)?;
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         if flow.incomplete {
             result.add(UNKNOWN, false)?;
         } else if flow.values.is_empty() {
@@ -122,7 +122,7 @@ impl<'a> Analysis<'a> {
         if flow.breaks.is_empty() {
             return normal;
         }
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         result.add_type(normal)?;
         for exit in flow.breaks {
             match exit {
@@ -130,6 +130,6 @@ impl<'a> Analysis<'a> {
                 None => result.add("Nil", false)?,
             }
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 }

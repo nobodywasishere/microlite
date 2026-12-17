@@ -44,6 +44,7 @@ pub(crate) fn display(ty: Option<Receiver>) -> String {
 
 // Share the same joins between live hints and closed-file summaries.
 pub(crate) fn collection_literal<'a>(
+    paths: &Interner,
     expr: Node<'a>,
     mut infer: impl FnMut(Node<'a>) -> Option<Receiver>,
 ) -> Option<String> {
@@ -58,8 +59,8 @@ pub(crate) fn collection_literal<'a>(
         };
         return Some(format!("Range({}, {})", endpoint("begin"), endpoint("end")));
     }
-    let mut keys = unions::Results::default();
-    let mut values = unions::Results::default();
+    let mut keys = unions::Results::new(paths);
+    let mut values = unions::Results::new(paths);
     for child in expr
         .named_children(&mut expr.walk())
         .filter(|n| !n.is_extra())

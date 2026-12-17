@@ -17,7 +17,7 @@ impl<'a> Analysis<'a> {
         if let Some(k) = annotation("of_key") {
             return Some(format!("Hash({k}, {})", annotation("of_value")?));
         }
-        collection_literal(expr, |child| self.hint_type(child))
+        collection_literal(&self.paths, expr, |child| self.hint_type(child))
     }
 
     pub(crate) fn range_or_integer(&self, node: Node<'a>, depth: u8) -> Option<bool> {
@@ -84,10 +84,10 @@ impl<'a> Analysis<'a> {
                     Some(block) => self.block_result(block),
                     None => self.hint_type(argument_for(self.doc, node, method, 1)??),
                 };
-                let mut result = unions::Results::default();
+                let mut result = unions::Results::new(&self.paths);
                 result.add(&element, false)?;
                 result.add_type(fallback)?;
-                return result.finish(&self.paths);
+                return result.finish();
             }
             _ => return None,
         };

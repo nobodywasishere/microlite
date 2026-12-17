@@ -318,7 +318,7 @@ impl<'a> Analysis<'a> {
         }
         let name = self.doc.source(id);
         let writes = reaching_writes(self.doc, root, name)?;
-        let mut result = unions::Results::default();
+        let mut result = unions::Results::new(&self.paths);
         for write in writes {
             let (binding, ty) = match write {
                 Some(binding) => (binding, self.hint_type(binding)),
@@ -341,6 +341,6 @@ impl<'a> Analysis<'a> {
             };
             result.add_type(ty)?;
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 }

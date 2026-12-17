@@ -245,7 +245,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn capture_type(&self, name: &str) -> Option<String> {
-        let mut types = super::unions::Results::default();
+        let mut types = super::unions::Results::new(&self.paths);
         for site in &self.hosts {
             let ty = site.locals.get(name)?.ty.as_deref().unwrap_or(UNKNOWN);
             types.add(&self.resolve_in(&site.owner.name, ty), false)?;

@@ -398,12 +398,12 @@ impl<'a> Analysis<'a> {
             let req = requirements.iter().find(|req| req.expr == expr)?;
             // Different instantiations of the same generic still share
             // methods. Keep each application intact for union dispatch.
-            let mut result = unions::Results::default();
+            let mut result = unions::Results::new(&self.paths);
             for owner in &matches {
                 result.add_type(Some(self.project(owner, req, &mut fuel)?))?;
             }
             result.add(unions::UNKNOWN, false)?;
-            let result = result.finish(&self.paths)?;
+            let result = result.finish()?;
             let mut families = unions::members(&result.name)
                 .into_iter()
                 .filter(|ty| !matches!(*ty, unions::UNKNOWN | "Nil"))
@@ -545,14 +545,14 @@ impl<'a> Analysis<'a> {
         }
         // Keep independent known exits even if an overloaded reader
         // also delegates through a method we cannot yet summarize.
-        let mut result = unions::Results::default();
+        let mut result = unions::Results::new(&self.paths);
         for method in methods {
             result.add_type(self.detached_result(&recv, &[method], fuel))?;
             if *fuel == 0 {
                 return None;
             }
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 
     // Only use independent argument evidence. Asking for the type of

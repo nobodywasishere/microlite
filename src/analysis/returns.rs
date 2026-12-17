@@ -85,7 +85,7 @@ impl<'a> Analysis<'a> {
                 && arms.contains(&Summary::Recursion)
             {
                 *budget = budget.checked_sub(1)?;
-                let exits = recursive.get_or_insert_with(Results::default);
+                let exits = recursive.get_or_insert_with(|| Results::new(&self.paths));
                 for arm in arms.iter().filter(|arm| **arm != Summary::Recursion) {
                     exits.add_type(Some(
                         self.summary_result(target, method, arm, None, budget)?,
@@ -112,7 +112,7 @@ impl<'a> Analysis<'a> {
                 return None;
             }
             exits.add_type(Some(agreed.clone()))?;
-            if exits.finish(&self.paths)? != agreed {
+            if exits.finish()? != agreed {
                 return None;
             }
         }
@@ -223,11 +223,11 @@ impl<'a> Analysis<'a> {
     ) -> Option<Receiver> {
         match summary {
             Summary::Alternatives(arms) => {
-                let mut result = Results::default();
+                let mut result = Results::new(&self.paths);
                 for arm in arms {
                     result.add_type(self.summary_result(target, method, arm, call, budget))?;
                 }
-                result.finish(&self.paths)
+                result.finish()
             }
             Summary::Guarded { source, guards } => {
                 let value = self.summary_result(target, method, source, call, budget);
@@ -296,7 +296,7 @@ impl<'a> Analysis<'a> {
                 if !arms.contains(&Summary::BlockResult) {
                     return None;
                 }
-                let mut types = Results::default();
+                let mut types = Results::new(&self.paths);
                 for arm in arms {
                     if arm == &Summary::BlockResult {
                         types.add(&self.specialize(target, method.owner(), result)?, false)?;
@@ -304,7 +304,7 @@ impl<'a> Analysis<'a> {
                         types.add_type(self.summary_result(target, callee, arm, None, budget))?;
                     }
                 }
-                types.finish(&self.paths)
+                types.finish()
             }
             Summary::BlockResult => {
                 let node = call?.node?;
@@ -550,7 +550,7 @@ impl<'a> Analysis<'a> {
         if dispatch.incompatible || matches.is_empty() {
             return None;
         }
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         if dispatch.uncovered || dispatch.open_input {
             result.add(UNKNOWN, false)?;
         }
@@ -590,7 +590,7 @@ impl<'a> Analysis<'a> {
             }
             result.add_type(value)?;
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 
     pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
@@ -654,12 +654,12 @@ impl<'a> Analysis<'a> {
         paths: &[Exit],
         budget: &mut u8,
     ) -> Option<Receiver> {
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         for path in paths {
             let ty = self.source_result(target, method, &path.source, budget);
             result.add(ty.as_deref().unwrap_or(UNKNOWN), path.discard_nil)?;
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 
     fn source_result(

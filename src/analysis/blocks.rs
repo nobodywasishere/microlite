@@ -7,19 +7,19 @@ use tree_sitter::Node;
 // Destructure after substitution: a single yielded T may itself be a
 // tuple or a union of tuples. Each surviving slot keeps all of its types.
 pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
-    let mut result = unions::Results::default();
+    let mut result = Vec::new();
     for tuple in unions::members(name) {
         if tuple == UNKNOWN {
-            result.add(UNKNOWN, false)?;
+            result.push(UNKNOWN);
             continue;
         }
         let fields = tuple_fields(tuple)?;
         if fields.len() != count {
             return None;
         }
-        result.add(fields.get(pos)?, false)?;
+        result.push(*fields.get(pos)?);
     }
-    result.name()
+    unions::join(result)
 }
 
 fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
@@ -443,7 +443,7 @@ impl<'a> Analysis<'a> {
             BlockInputs::Unused => return Some("NoReturn".into()),
             BlockInputs::Sites(sites) => sites,
         };
-        let mut result = unions::Results::default();
+        let mut result = unions::Results::new(&self.paths);
         let mut budget = 23u8.checked_sub(depth)?;
         for site in sites {
             let mut infer = |slot: usize| {

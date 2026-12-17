@@ -197,10 +197,10 @@ impl<'a> Analysis<'a> {
         if let Some(receiver) = self.refine_bound(id, bound) {
             return Some(receiver);
         }
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         result.add(bound, false)?;
         result.add(UNKNOWN, false)?;
-        result.finish(&self.paths)
+        result.finish()
     }
 
     // A destination typed Base? accepts a Child. Narrow it only if a
@@ -417,9 +417,9 @@ impl<'a> Analysis<'a> {
         if !covered {
             return None;
         }
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         result.add(&evidence?, false)?;
         result.add(UNKNOWN, false)?;
-        result.finish(&self.paths)
+        result.finish()
     }
 }

@@ -282,7 +282,7 @@ impl<'a> Analysis<'a> {
                         .into_iter()
                         .filter(|(_, d)| d.name == method)
                         .collect();
-                    let mut results = unions::Results::default();
+                    let mut results = unions::Results::new(&self.paths);
                     for (_, d) in self.narrow_overloads(node, methods, depth + 1) {
                         let Summary::Named(ty) = d.ty.as_ref()? else {
                             return None;
@@ -390,8 +390,8 @@ impl<'a> Analysis<'a> {
         if node.named_child_count() > 32 || node.child_by_field_name("of").is_some() {
             return None;
         }
-        let mut keys = unions::Results::default();
-        let mut values = unions::Results::default();
+        let mut keys = unions::Results::new(&self.paths);
+        let mut values = unions::Results::new(&self.paths);
         for entry in node
             .named_children(&mut node.walk())
             .filter(|n| !n.is_extra())

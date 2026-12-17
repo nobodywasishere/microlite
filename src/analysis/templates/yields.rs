@@ -117,7 +117,7 @@ impl<'a> Analysis<'a> {
         };
         let name = self.doc.source(id);
         let selection = self.doc.span(id);
-        let mut values = unions::Results::default();
+        let mut values = unions::Results::new(&self.paths);
         let mut remaining = 64usize;
         let complete = callers.visit(self, name, |caller| {
             let calls = caller.hint_calls.get_or_init(|| layout_calls(caller.doc));
@@ -151,7 +151,7 @@ impl<'a> Analysis<'a> {
             // A partial search cannot establish all possible blocks.
             result.blocks.clear();
         } else if result.ty.is_none() {
-            result.ty = values.finish(&self.paths);
+            result.ty = values.finish();
         }
         result
     }
@@ -202,14 +202,14 @@ impl<'a> Analysis<'a> {
         if !template_yield(node) {
             return None;
         }
-        let mut values = unions::Results::default();
+        let mut values = unions::Results::new(&self.paths);
         for host in &self.hosts {
             values.add_type(host.yielded.ty.clone())?;
             if host.partial {
                 values.add(unions::UNKNOWN, false)?;
             }
         }
-        values.finish(&self.paths)
+        values.finish()
     }
 
     pub(in crate::analysis) fn template_yield_targets(&self, node: Node<'a>) -> Vec<Location> {

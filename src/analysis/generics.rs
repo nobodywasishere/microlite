@@ -103,7 +103,7 @@ impl Analysis<'_> {
             return Some(value);
         }
         if let Some(arms) = expanded_arms(syntax) {
-            let mut result = unions::Results::default();
+            let mut result = unions::Results::new(&self.paths);
             for arm in arms {
                 let name = sub(arm);
                 result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
@@ -515,7 +515,7 @@ impl<'a> Analysis<'a> {
         if abstract_types.is_empty() {
             return None;
         }
-        let mut types = unions::Results::default();
+        let mut types = unions::Results::new(&self.paths);
         types.add(actual, false)?;
         for (owner, wanted) in restrictions {
             let restriction = self.restriction_type(method, owner, wanted);
@@ -530,7 +530,7 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
-        types.finish(&self.paths).map(|ty| ty.name)
+        types.finish().map(|ty| ty.name)
     }
 
     pub(crate) fn restriction_rank(

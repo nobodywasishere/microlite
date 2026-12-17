@@ -1143,7 +1143,7 @@ fn literal_at_depth(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> 
             if let Some(k) = annotation("of_key") {
                 return Some(paths.typed(&format!("Hash({k}, {})", annotation("of_value")?)));
             }
-            let name = crate::types::collection_literal(expr, |child| {
+            let name = crate::types::collection_literal(paths, expr, |child| {
                 literal_at_depth(paths, doc, child, depth + 1)
                     .map(|name| crate::types::Receiver { name, class: false })
             })?;

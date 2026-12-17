@@ -47,7 +47,7 @@ impl Analysis<'_> {
                 _ => None,
             }
         };
-        let mut result = Results::default();
+        let mut result = Results::new(&self.paths);
         let has_lazy = fields.iter().any(|(_, d)| d.lazy_field.is_some());
         let mut nilable = false;
         let mut boolean = false;
@@ -77,6 +77,6 @@ impl Analysis<'_> {
                 }
             }
         }
-        result.finish(&self.paths)
+        result.finish()
     }
 }

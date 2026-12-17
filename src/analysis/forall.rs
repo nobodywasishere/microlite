@@ -172,7 +172,9 @@ impl<'d> Bindings<'d> {
                 for (var, value) in arm.0 {
                     if has_name(pattern, &|p| p == var) {
                         let ty = value.as_deref().filter(|_| success).unwrap_or(UNKNOWN);
-                        arms.entry(var).or_default().add(ty, false)?;
+                        arms.entry(var)
+                            .or_insert_with(|| unions::Results::new(&analysis.paths))
+                            .add(ty, false)?;
                     }
                 }
             }
