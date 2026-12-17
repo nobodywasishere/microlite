@@ -136,7 +136,9 @@ Microlite infers each method from its declaration and body. Adding or deleting c
 
 Microlite also collects the operations required by an untyped receiver. For example, `json.object { json.field("id", 1) }` requires the same value to support a block-taking `object` and a two-argument `field`. When `JSON::Builder` is the only visible match, Microlite suggests `~JSON::Builder`. The `~` leaves room for implementations outside the indexed program.
 
-The search uses public instance methods, inherited methods and mixins from the current imports. A direct copy keeps the requirements of the original value until reassignment. Conflicting uses, unrelated matches and large searches can leave the receiver unknown. If multiple readers return the same type, navigation can still continue through their result. Rename always rechecks the code without these guesses.
+The search uses public instance methods, inherited methods and mixins from the current imports. A direct copy keeps the requirements of the original value until reassignment. Conflicting uses, unrelated matches and large searches can leave the receiver unknown. If several receivers share the same method, navigation can still reach its declaration. Readers that return different applications of the same generic can preserve those alternatives, including uncertainty about the element type. Rename always rechecks the code without these guesses.
+
+The solver follows one unambiguous call to a helper in the same file. It checks operations on individual block parameters, including destructured pairs and nested blocks. For example, `table.each { |key, value| value.changed? }` constrains the second input. An unrelated implementation of `each` can still make the table type ambiguous. See the [navigation and latency measurements](bench/structural.md) for real examples and remaining limits.
 
 Hover, navigation and hints request expression types on demand. Microlite keeps a bounded cache for the active Crystal tree and clears it when documents or project inputs change. Indexed method summaries live with their source files. Recursive summaries use reachable exits to refine the result within a work limit.
 
