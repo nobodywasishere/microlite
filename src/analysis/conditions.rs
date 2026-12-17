@@ -1,6 +1,6 @@
 use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
 use crate::analysis::unions::UNKNOWN;
-use crate::index::flow::{Flow, assignments};
+use crate::index::flow::{Flow, assignments, endless};
 
 pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
     let mut cursor = node.walk();
@@ -134,7 +134,7 @@ impl<'a> Analysis<'a> {
         };
         // At a join we are narrowing the incoming binding only. A branch
         // that always replaces it has the same effect as an early exit.
-        if let Some((test, yes)) = Self::continuation(use_site, |arm| {
+        if let Some((test, yes)) = self.continuation(use_site, |arm| {
             self.doc
                 .reaching_writes(arm, name)
                 .is_some_and(|writes| !writes.contains(&None))
@@ -174,11 +174,27 @@ impl<'a> Analysis<'a> {
                         break;
                     }
                     if self.doc.source(stmt).contains(name)
-                        && let Some((test, yes)) = Self::continuation(stmt, |arm| {
+                        && let Some((test, yes)) = self.continuation(stmt, |arm| {
                             Flow::exits(self.doc, arm) || self.ends_in_no_return(arm)
                         })
                     {
-                        self.restrict(test, yes, &same, &mut values, 0);
+                        // After a loop the last test sees writes from the
+                        // body even though they follow the test in source.
+                        let retested = matches!(stmt.kind(), "while" | "until")
+                            && id.is_some_and(|id| stmt.byte_range().contains(&id.start_byte()));
+                        self.restrict(
+                            test,
+                            yes,
+                            &|n| {
+                                same(n)
+                                    || retested
+                                        && n.kind() == "identifier"
+                                        && self.doc.source(n) == name
+                                        && self.binding(n, name).is_some()
+                            },
+                            &mut values,
+                            0,
+                        );
                     }
                 }
             }
@@ -205,8 +221,15 @@ impl<'a> Analysis<'a> {
                 .is_some_and(|ty| !ty.class && ty.name == "NoReturn")
     }
 
-    fn continuation(stmt: Node<'a>, exits: impl Fn(Node<'a>) -> bool) -> Option<(Node<'a>, bool)> {
+    fn continuation(
+        &self,
+        stmt: Node<'a>,
+        exits: impl Fn(Node<'a>) -> bool,
+    ) -> Option<(Node<'a>, bool)> {
         match stmt.kind() {
+            "while" | "until" if Flow::exits_by_condition(self.doc, stmt) => {
+                Some((stmt.child_by_field_name("cond")?, stmt.kind() == "until"))
+            }
             "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
                 let yes = stmt.child_by_field_name("then").is_some_and(&exits);
                 let no = stmt.child_by_field_name("else").is_some_and(exits);
@@ -700,27 +723,14 @@ impl super::Document {
                 merge(live, other);
             }
             "while" | "until" => {
-                let mut cond = node.child_by_field_name("cond")?;
-                run(cond, live)?;
-                while cond.kind() == "expressions" && cond.named_child_count() == 1 {
-                    cond = cond.named_child(0)?;
-                }
-                let endless = match cond.kind() {
-                    "true" => node.kind() == "while",
-                    "false" | "nil" => node.kind() == "until",
-                    _ => false,
-                };
+                run(node.child_by_field_name("cond")?, live)?;
                 let mut exits = LoopExits::default();
                 let mut body = live.clone();
-                self.follow(
-                    node.child_by_field_name("body")?,
-                    name,
-                    &mut body,
-                    &mut exits,
-                    budget,
-                )?;
+                if let Some(stmts) = node.child_by_field_name("body") {
+                    self.follow(stmts, name, &mut body, &mut exits, budget)?;
+                }
                 merge(&mut body, exits.nexts);
-                if endless {
+                if endless(node) {
                     // A break before a write can also see the last iteration's value.
                     if exits.breaks.iter().any(|v| live.contains(v)) {
                         merge(&mut exits.breaks, body);

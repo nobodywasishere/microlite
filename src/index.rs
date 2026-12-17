@@ -880,7 +880,9 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
                 ]),
             })
         }
-        "tuple" => summarize_tuple(expr, |field| summarize_value(doc, method, field, depth + 1)),
+        kind if kind == "tuple" || flow::exit_tuple(expr) => {
+            summarize_tuple(expr, |field| summarize_value(doc, method, field, depth + 1))
+        }
         "identifier" => {
             let params = method.child_by_field_name("params")?;
             let mut index = None;

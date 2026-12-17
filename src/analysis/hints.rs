@@ -337,9 +337,13 @@ impl<'a> Analysis<'a> {
                 super::unions::logical(lhs, and, || infer(right))
             }
             "if" | "unless" | "elsif" | "conditional" | "case" | "begin" | "modifier_rescue"
-            | "modifier_ensure" | "modifier_if" | "modifier_unless" => self.block_result(expr),
+            | "modifier_ensure" | "modifier_if" | "modifier_unless" | "while" | "until" => {
+                self.block_result(expr)
+            }
             "array" | "hash" | "range" => value(self.collection_literal(expr)?),
-            "tuple" | "named_tuple" => {
+            kind if matches!(kind, "tuple" | "named_tuple")
+                || crate::index::flow::exit_tuple(expr) =>
+            {
                 if expr.named_child_count() > 32 {
                     return None;
                 }

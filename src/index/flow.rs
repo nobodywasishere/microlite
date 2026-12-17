@@ -19,6 +19,27 @@ pub(crate) fn assignments(node: Node) -> impl Iterator<Item = Node> {
     })
 }
 
+pub(crate) fn endless(node: Node) -> bool {
+    let Some(mut cond) = node.child_by_field_name("cond") else {
+        return false;
+    };
+    while cond.kind() == "expressions" && cond.named_child_count() == 1 {
+        cond = cond.named_child(0).unwrap();
+    }
+    matches!(
+        (node.kind(), cond.kind()),
+        ("while", "true") | ("until", "false" | "nil")
+    )
+}
+
+// Crystal packs multiple control arguments into a tuple.
+pub(crate) fn exit_tuple(node: Node) -> bool {
+    node.kind() == "argument_list"
+        && node
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), "return" | "break" | "next"))
+}
+
 #[derive(PartialEq)]
 enum Scope {
     Method,
@@ -34,6 +55,7 @@ pub(crate) struct Flow<'a> {
     pub incomplete: bool,
     pub values: Vec<Option<Node<'a>>>,
     pub breaks: Vec<Option<Node<'a>>>,
+    loop_breaks: Option<Vec<Option<Node<'a>>>>,
     pub writes: Vec<Node<'a>>,
 }
 
@@ -46,6 +68,7 @@ impl<'a> Flow<'a> {
             incomplete: false,
             values: vec![],
             breaks: vec![],
+            loop_breaks: None,
             writes: vec![],
         }
     }
@@ -87,6 +110,23 @@ impl<'a> Flow<'a> {
         Some(paths)
     }
 
+    // Break and next belong to the nearest loop or block. A return
+    // still belongs to the outer method, even inside a nested loop.
+    fn loop_body(&mut self, node: Node<'a>) -> Option<Vec<Option<Node<'a>>>> {
+        let outer = self.loop_breaks.replace(vec![]);
+        self.return_paths(node.child_by_field_name("body"), false)?;
+        std::mem::replace(&mut self.loop_breaks, outer)
+    }
+
+    pub(crate) fn exits_by_condition(doc: &'a Document, node: Node<'a>) -> bool {
+        !node.has_error()
+            && !endless(node)
+            && (!doc.source(node).contains("break")
+                || Self::new(doc, Scope::Method, 64)
+                    .loop_body(node)
+                    .is_some_and(|b| b.is_empty()))
+    }
+
     // An else replaces the success value; every rescue contributes its own
     // exit (including Nil for an empty arm).
     fn protected_paths(&mut self, node: Node<'a>, tail: bool) -> Option<bool> {
@@ -94,7 +134,9 @@ impl<'a> Flow<'a> {
         // raise suppresses even explicit returns from the protected body.
         if let Some(cleanup) = node.child_by_field_name("ensure") {
             let scope = std::mem::replace(&mut self.scope, Scope::Ensure);
+            let outer = self.loop_breaks.take();
             let continues = self.return_paths(Some(cleanup), false)?;
+            self.loop_breaks = outer;
             self.scope = scope;
             if !continues {
                 return Some(false);
@@ -147,23 +189,32 @@ impl<'a> Flow<'a> {
             // Crystal rejects control transfers out of an ensure. A loop
             // or block nested inside cleanup can still break or skip locally.
             "return" if self.scope == Scope::Ensure => None,
-            "next" | "break" if self.scope == Scope::Ensure => crate::analysis::ancestors(node)
-                .take_while(|n| !matches!(n.kind(), "ensure" | "modifier_ensure"))
-                .any(|n| matches!(n.kind(), "block" | "while" | "until"))
-                .then_some(false),
+            "next" if self.loop_breaks.is_some() => Some(false),
+            "next" | "break" if self.scope == Scope::Ensure && self.loop_breaks.is_none() => {
+                crate::analysis::ancestors(node)
+                    .take_while(|n| !matches!(n.kind(), "ensure" | "modifier_ensure"))
+                    .any(|n| matches!(n.kind(), "block" | "while" | "until"))
+                    .then_some(false)
+            }
             // A return inside an iterator belongs to the method. Only next
             // and a reachable tail contribute to the value of the block.
             "return" if self.scope != Scope::Method => Some(false),
-            "next" | "break" if self.scope != Scope::Block => Some(false),
+            "next" | "break" if self.scope != Scope::Block && self.loop_breaks.is_none() => {
+                Some(false)
+            }
             "return" | "next" | "break" => {
                 let args = node.named_child(0);
                 let expr = match args {
                     None => None,
                     Some(args) if args.named_child_count() == 1 => args.named_child(0),
+                    Some(args) if exit_tuple(args) => Some(args),
                     _ => return None,
                 };
                 if node.kind() == "break" {
-                    self.breaks.push(expr);
+                    self.loop_breaks
+                        .as_mut()
+                        .unwrap_or(&mut self.breaks)
+                        .push(expr);
                 } else {
                     self.return_paths(expr, true)?;
                 }
@@ -224,17 +275,37 @@ impl<'a> Flow<'a> {
                 Some(false)
             }
             "proc" | "method_def" | "macro_def" if !tail => Some(true),
-            "block" | "while" | "until"
-                if matches!(self.scope, Scope::Block | Scope::Expression) && !tail =>
-            {
+            "while" | "until" => {
+                if !self.return_paths(node.child_by_field_name("cond"), false)? {
+                    return Some(false);
+                }
+                let breaks = self.loop_body(node)?;
+                let conditional = !endless(node);
+                let continues = conditional || !breaks.is_empty();
+                if tail {
+                    if conditional {
+                        self.values.push(None);
+                    }
+                    for expr in breaks {
+                        self.return_paths(expr, true)?;
+                    }
+                }
+                Some(continues)
+            }
+            "block" if !tail => {
+                if matches!(self.scope, Scope::Method | Scope::Ensure) {
+                    let outer = self.loop_breaks.take();
+                    self.protected_paths(node, false)?;
+                    self.loop_breaks = outer;
+                }
                 Some(true)
             }
-            "block" if !tail => self.protected_paths(node, false),
             _ => {
                 // Blocks can return from the enclosing method. A proc has its own scope.
                 let descend = node.kind() != "proc"
                     && (self.doc.source(node).contains("return")
-                        || (matches!(self.scope, Scope::Block | Scope::Ensure)
+                        || ((self.loop_breaks.is_some()
+                            || matches!(self.scope, Scope::Block | Scope::Ensure))
                             && (self.doc.source(node).contains("next")
                                 || self.doc.source(node).contains("break")))
                         || (node.child_by_field_name("block").is_some()
