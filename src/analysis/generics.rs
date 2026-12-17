@@ -1,75 +1,10 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
-use super::{Analysis, Receiver, blocks::types, numbers, unions};
-use crate::analysis::unions::UNKNOWN;
+use super::{Analysis, Receiver, numbers, unions};
+use crate::types::generics::types;
+pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
+use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
-
-pub(super) fn named_field(slot: &str) -> Option<(&str, &str)> {
-    let (label, value) = slot.split_once(": ")?;
-    label
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_')
-        .then_some((label, value))
-}
-
-// Crystal displays tuples with braces but resolves their methods through
-// Tuple or NamedTuple, including when each union member has a different shape.
-pub(super) fn base(name: &str) -> &str {
-    if let Some(body) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-        if named_field(body.trim()).is_some() {
-            "NamedTuple"
-        } else {
-            "Tuple"
-        }
-    } else {
-        name.split('(').next().unwrap()
-    }
-}
-
-impl Receiver {
-    // The local body can fill missing fields while the application keeps
-    // its own concrete argument types.
-    pub(super) fn fill_tuple(&self, local: &Self) -> Option<Self> {
-        fn fields(s: &str) -> Option<Vec<&str>> {
-            types(s.strip_prefix('{')?.strip_suffix('}')?)
-        }
-        let mut result = fields(&self.name)?;
-        let inferred = fields(&local.name)?;
-        if result.len() != inferred.len() || !result.contains(&UNKNOWN) {
-            return None;
-        }
-        for (slot, value) in result.iter_mut().zip(inferred) {
-            if *slot == UNKNOWN {
-                *slot = value;
-            }
-        }
-        let name = traced_type!(format!("{{{}}}", result.join(", ")));
-        (name.len() <= 4096).then_some(Self { name, class: false })
-    }
-
-    pub(super) fn refines(&self, other: &Self) -> bool {
-        let known = unions::members(&other.name);
-        known.contains(&UNKNOWN)
-            || unions::members(&self.name)
-                .into_iter()
-                .all(|ty| known.contains(&ty) || known.contains(&base(ty)))
-    }
-}
-
-// Literal tuples and Tuple(...) share the same generic declaration.
-pub(super) fn applied_name(name: String) -> String {
-    if let Some(parts) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-        && unions::members(&name).len() == 1
-    {
-        return traced_type!(format!("{}({parts})", base(&name)));
-    }
-    name
-}
-
-pub(super) fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
-    let (base, params) = name.split_once('(')?;
-    Some((base, types(params.strip_suffix(')')?)?))
-}
 
 impl Analysis<'_> {
     pub(super) fn collection_element(&self, target: &Receiver) -> Option<String> {

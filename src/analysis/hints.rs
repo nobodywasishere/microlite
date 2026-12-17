@@ -2,18 +2,8 @@
 //! Keep inference local to the visible request and share results between
 //! labels (a method's tail often points back to a parameter or assignment).
 use super::{Analysis, Node, Receiver, ancestors, in_text};
-use crate::analysis::unions::UNKNOWN;
+use crate::types::display;
 use serde_json::{Value, json};
-
-pub(super) fn display(ty: Option<Receiver>) -> String {
-    traced_type!(match ty {
-        Some(Receiver { name, class }) if !name.is_empty() && name != UNKNOWN => {
-            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-            if class { format!("{name}.class") } else { name }
-        }
-        _ => UNKNOWN.into(),
-    })
-}
 
 pub(super) fn parameter(kind: &str) -> bool {
     matches!(

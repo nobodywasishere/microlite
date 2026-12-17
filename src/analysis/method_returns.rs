@@ -1,6 +1,6 @@
 use super::{Analysis, Receiver, Summary, returns::Results};
-use crate::analysis::unions::UNKNOWN;
 use crate::index::flow::Flow;
+use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
 
 impl<'a> Analysis<'a> {

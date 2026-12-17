@@ -1,48 +1,7 @@
 use super::{Analysis, Receiver, unions};
-use crate::analysis::unions::UNKNOWN;
+use crate::types::collection_literal;
 use crate::{index::Declaration, parameters::argument_for};
 use tree_sitter::Node;
-
-// Share the same joins between live hints and closed-file summaries.
-pub(crate) fn collection_literal<'a>(
-    expr: Node<'a>,
-    mut infer: impl FnMut(Node<'a>) -> Option<Receiver>,
-) -> Option<String> {
-    if !(1..=32).contains(&expr.named_child_count()) {
-        return None;
-    }
-    if expr.kind() == "range" {
-        // Omitted endpoints are Nil. An endpoint with no inferred type is unknown.
-        let mut endpoint = |field| match expr.child_by_field_name(field) {
-            Some(node) => super::hints::display(infer(node)),
-            None => "Nil".to_owned(),
-        };
-        return Some(format!("Range({}, {})", endpoint("begin"), endpoint("end")));
-    }
-    let mut keys = unions::Results::default();
-    let mut values = unions::Results::default();
-    for child in expr
-        .named_children(&mut expr.walk())
-        .filter(|n| !n.is_extra())
-    {
-        if expr.kind() == "hash" {
-            if child.kind() != "hash_entry" {
-                return None;
-            }
-            keys.add_type(infer(child.named_child(0)?))?;
-            values.add_type(infer(child.named_child(1)?))?;
-        } else {
-            values.add_type(infer(child))?;
-        }
-    }
-    let values = values.name().unwrap_or_else(|| UNKNOWN.into());
-    if expr.kind() == "hash" {
-        let keys = keys.name().unwrap_or_else(|| UNKNOWN.into());
-        Some(format!("Hash({keys}, {values})"))
-    } else {
-        Some(format!("Array({values})"))
-    }
-}
 
 impl<'a> Analysis<'a> {
     pub(super) fn collection_literal(&self, expr: Node<'a>) -> Option<String> {

@@ -1,6 +1,6 @@
 use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
-use crate::analysis::unions::UNKNOWN;
 use crate::index::flow::{Flow, Guard, assignments, endless};
+use crate::types::unions::UNKNOWN;
 
 pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
     let mut cursor = node.walk();

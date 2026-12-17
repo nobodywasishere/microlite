@@ -3,10 +3,11 @@
 //! Indexed method summaries survive independently with their source files.
 use super::{
     Analysis, Node, Receiver, conditions, declared_type,
-    hints::{display, parameter},
+    hints::parameter,
     literal_type,
     unions::{self, UNKNOWN},
 };
+use crate::types::display;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},

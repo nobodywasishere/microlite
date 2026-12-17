@@ -70,7 +70,7 @@ pub(crate) struct Results {
 }
 
 impl Results {
-    pub(super) fn add(&mut self, ty: &str, discard_nil: bool) -> Option<()> {
+    pub(crate) fn add(&mut self, ty: &str, discard_nil: bool) -> Option<()> {
         if ty.len() > 4096 {
             return None;
         }
@@ -91,7 +91,7 @@ impl Results {
         Some(())
     }
 
-    pub(super) fn name(self) -> Option<String> {
+    pub(crate) fn name(self) -> Option<String> {
         let mut names = self.types.into_iter().collect::<Vec<_>>();
         if self.nil {
             if !self.unknown
@@ -111,7 +111,7 @@ impl Results {
         (name.len() <= 4096).then_some(traced_type!(name))
     }
 
-    pub(super) fn add_type(&mut self, ty: Option<Receiver>) -> Option<()> {
+    pub(crate) fn add_type(&mut self, ty: Option<Receiver>) -> Option<()> {
         match ty {
             None => self.add(UNKNOWN, false),
             Some(ty) if ty.class => self.add(&format!("{}.class", ty.name), false),
@@ -119,7 +119,7 @@ impl Results {
         }
     }
 
-    pub(super) fn finish(self) -> Option<Receiver> {
+    pub(crate) fn finish(self) -> Option<Receiver> {
         Some(Receiver {
             name: self.name()?,
             class: false,
@@ -129,7 +129,7 @@ impl Results {
 
 // Both ordinary and assigning short-circuit operators keep the left
 // value on one path and evaluate the right only on the other path.
-pub(super) fn logical(
+pub(crate) fn logical(
     lhs: Option<Receiver>,
     and: bool,
     right: impl FnOnce() -> Option<Receiver>,
@@ -164,11 +164,11 @@ pub(crate) fn join(types: impl IntoIterator<Item = impl AsRef<str>>) -> Option<S
     result.name()
 }
 
-pub(super) fn optional(ty: &str) -> Option<String> {
+pub(crate) fn optional(ty: &str) -> Option<String> {
     join([ty, "Nil"])
 }
 
-pub(super) fn non_nil(ty: &str) -> Option<String> {
+pub(crate) fn non_nil(ty: &str) -> Option<String> {
     let mut result = Results::default();
     result.add(ty, true)?;
     result.name()
@@ -188,7 +188,7 @@ impl Receiver {
         }
     }
 
-    pub(super) fn alternatives(&self) -> Option<Vec<Self>> {
+    pub(crate) fn alternatives(&self) -> Option<Vec<Self>> {
         if self.class || !self.name.contains(['|', '?']) {
             return None;
         }
@@ -203,7 +203,7 @@ impl Receiver {
 
     // A nil assertion removes a path before per-arm method lookup. Apply
     // the same rule to live code and indexed projections.
-    pub(super) fn distribute_call(
+    pub(crate) fn distribute_call(
         &self,
         name: &str,
         block: bool,
@@ -217,7 +217,7 @@ impl Receiver {
 
     // Retain the uncertainty of a call whose result is known for only
     // some possible receivers. Never dispatch on the placeholder itself.
-    pub(super) fn distribute(
+    pub(crate) fn distribute(
         &self,
         mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
@@ -245,7 +245,7 @@ impl Receiver {
 
 // Format only at the editor boundary. Keep full union members for lookup,
 // overload ranking, narrowing and rename safety.
-pub(super) fn compact(name: String) -> String {
+pub(crate) fn compact(name: String) -> String {
     fn render(ty: &str, depth: u8) -> Option<String> {
         if !ty.contains('_') || !ty.contains('|') {
             return Some(ty.to_owned());

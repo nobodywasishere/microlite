@@ -1,5 +1,5 @@
 mod blocks;
-pub(crate) mod collections;
+mod collections;
 mod conditions;
 mod declared_checks;
 mod fields;
@@ -14,7 +14,6 @@ mod macro_editor;
 mod macros;
 mod method_returns;
 mod missing;
-pub(crate) mod numbers;
 mod owners;
 mod references;
 pub(crate) use references::CachedReferences;
@@ -23,12 +22,14 @@ mod semantic;
 mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
-pub(crate) mod unions;
-use crate::analysis::unions::UNKNOWN;
 use crate::{
     document::Document,
     index::{Declaration, Summary, declared_type, literal_type, qualify},
     server::Server,
+    types::{
+        Receiver, numbers,
+        unions::{self, UNKNOWN},
+    },
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -57,12 +58,6 @@ pub struct Analysis<'a> {
     pub uri: &'a str,
     hosts: Vec<templates::Host>,
     pub files: crate::server::Scope<'a>,
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Receiver {
-    name: String,
-    class: bool,
 }
 
 pub(crate) fn ancestors(node: Node) -> impl Iterator<Item = Node> {

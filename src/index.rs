@@ -9,8 +9,8 @@ pub(crate) use record::record_name;
 pub mod returns;
 #[cfg(feature = "trace-types")]
 mod trace;
-use crate::analysis::unions::UNKNOWN;
 use crate::document::{Document, Span};
+use crate::types::unions::UNKNOWN;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -1069,9 +1069,9 @@ fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {
             if let Some(k) = annotation("of_key") {
                 return Some(format!("Hash({k}, {})", annotation("of_value")?));
             }
-            crate::analysis::collections::collection_literal(expr, |child| {
+            crate::types::collection_literal(expr, |child| {
                 literal_summary(doc, child, depth + 1)
-                    .map(|name| crate::analysis::Receiver::from_member(&name))
+                    .map(|name| crate::types::Receiver::from_member(&name))
             })
         }
         _ => Some(literal_type(doc, expr)?.to_owned()),
@@ -1365,7 +1365,7 @@ impl Index {
             if !class && let Some(ty) = ty.as_ref().or(lazy) {
                 let storage = if name.ends_with('!') || call.child_by_field_name("block").is_some()
                 {
-                    crate::analysis::unions::join([ty.as_str(), "Nil"])
+                    crate::types::unions::join([ty.as_str(), "Nil"])
                 } else {
                     Some(ty.clone())
                 };

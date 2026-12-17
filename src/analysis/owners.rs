@@ -121,7 +121,7 @@ impl<'a> Analysis<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{analysis::Receiver, document::Document, project::DEFAULT_TARGET};
+    use crate::{document::Document, project::DEFAULT_TARGET};
 
     #[test]
     fn program_positions_require_the_same_import_order_and_target() {

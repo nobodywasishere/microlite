@@ -1,8 +1,11 @@
-use crate::analysis::unions::UNKNOWN;
 use crate::{
-    analysis::{Analysis, Receiver, ancestors, macro_api::MacroApi, unions},
+    analysis::{Analysis, ancestors, macro_api::MacroApi},
     document::Document,
     index::{Declaration, Parameter, ParameterKind},
+    types::{
+        Receiver,
+        unions::{self, UNKNOWN},
+    },
 };
 use serde_json::{Value, json};
 use tree_sitter::Node;

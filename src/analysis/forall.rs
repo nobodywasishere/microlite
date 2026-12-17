@@ -1,6 +1,6 @@
 use super::generics::{applied, applied_name, named_field};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
-use crate::analysis::unions::UNKNOWN;
+use crate::types::unions::UNKNOWN;
 use crate::{
     index::ParameterKind,
     parameters::{Call, Dispatch},

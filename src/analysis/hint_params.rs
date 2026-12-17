@@ -1,8 +1,8 @@
 use super::{Analysis, Node, Receiver, returns::Results, unions};
 use crate::{
-    analysis::unions::UNKNOWN,
     index::{ParameterKind, declared_type},
     parameters::Call,
+    types::unions::UNKNOWN,
 };
 
 enum Reads {

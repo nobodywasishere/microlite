@@ -1,9 +1,10 @@
 //! A layout's yield belongs to the enclosing Crystal method. Keep only the
 //! block's result and origin. Its private bindings stay in the calling file.
 use super::{Analysis, Node, Receiver, Server, Span, ancestors};
-use crate::analysis::{blocks, unions};
+use crate::analysis::blocks;
 use crate::document::Document;
 use crate::parameters::Call;
+use crate::types::unions;
 use serde_json::{Value, json};
 use std::{
     cell::OnceCell,

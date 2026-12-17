@@ -3,10 +3,10 @@
 //! than evaluating Crystal code to fill in the gaps.
 use super::{Context, Eval, Value};
 use crate::{
-    analysis::unions,
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
     project::compiler::CONSTANTS,
+    types::unions,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -154,7 +154,7 @@ pub(crate) fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
         }
         "Enumerable" | "Indexable" | "Crystal" | "GC" => (2, None),
         "Void" | "NoReturn" | "Union" => (0, None),
-        _ => (23, Some(crate::analysis::numbers::parent(name)?)),
+        _ => (23, Some(crate::types::numbers::parent(name)?)),
     })
 }
 
@@ -192,7 +192,7 @@ fn nominal(raw: &str) -> Option<String> {
 
 fn primitive(ty: &str) -> bool {
     matches!(ty, "Bool" | "Char" | "Symbol" | "Nil")
-        || matches!(crate::analysis::numbers::parent(ty), Some("Int" | "Float"))
+        || matches!(crate::types::numbers::parent(ty), Some("Int" | "Float"))
 }
 
 fn visibility(d: &Declaration) -> Value {

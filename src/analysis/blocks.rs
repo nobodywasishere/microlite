@@ -1,12 +1,8 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
-use crate::analysis::unions::UNKNOWN;
 use crate::index::{ParameterKind, YieldSite};
+pub(super) use crate::types::generics::types;
+use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
-
-// The index keeps restriction text, including commas inside generics and tuples.
-pub(super) fn types(text: &str) -> Option<Vec<&str>> {
-    unions::split(text, ',')
-}
 
 // Destructure after substitution: a single yielded T may itself be a
 // tuple or a union of tuples. Each surviving slot keeps all of its types.
@@ -422,7 +418,7 @@ impl<'a> Analysis<'a> {
                         Some(Receiver::from_member(&ty))
                     })
                 });
-                let name = super::hints::display(element);
+                let name = crate::types::display(element);
                 fields.push(if method.name == "zip?" {
                     unions::optional(&name)?
                 } else {
@@ -430,7 +426,7 @@ impl<'a> Analysis<'a> {
                 });
             }
         } else {
-            fields.extend(values.map(super::hints::display));
+            fields.extend(values.map(crate::types::display));
         }
         let name = traced_type!(format!("{{{}}}", fields.join(", ")));
         (name.len() <= 4096).then_some(Receiver { name, class: false })

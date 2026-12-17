@@ -4,7 +4,7 @@ pub(crate) mod origins;
 mod trace;
 mod yields;
 use super::{Analysis, Receiver, ancestors, in_text, named_key};
-use crate::analysis::unions::UNKNOWN;
+use crate::types::unions::UNKNOWN;
 use crate::{
     document::{Document, Span},
     project::Target,

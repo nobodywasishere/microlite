@@ -12,7 +12,7 @@ pub(crate) fn parent(name: &str) -> Option<&'static str> {
 
 // Primitive arithmetic is emitted by macro loops in primitives.cr. Require
 // two concrete operands before propagating a result.
-pub(super) fn arithmetic<'a>(lhs: &'a str, op: &str, rhs: &'a str) -> Option<&'a str> {
+pub(crate) fn arithmetic<'a>(lhs: &'a str, op: &str, rhs: &'a str) -> Option<&'a str> {
     let (left, right) = (parent(lhs)?, parent(rhs)?);
     if left == "Number" || right == "Number" {
         return None;

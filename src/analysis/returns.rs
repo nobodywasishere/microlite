@@ -1,6 +1,6 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
-use crate::analysis::unions::UNKNOWN;
 use crate::index::returns::{Constructor, Exit, Source};
+use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
 
 pub(super) use super::unions::Results;

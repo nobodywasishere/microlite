@@ -2,8 +2,8 @@
 //! A field restriction constrains every constructor. Without one, compatible
 //! constructor paths contribute their evidence independently.
 use super::{Analysis, Declaration, Receiver, Summary, unions::Results};
-use crate::analysis::unions::UNKNOWN;
 use crate::index::LazyField;
+use crate::types::unions::UNKNOWN;
 
 impl Analysis<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {

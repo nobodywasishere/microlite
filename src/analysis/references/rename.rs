@@ -1,12 +1,15 @@
 //! Guarded rename. A reference result may be partial. An edit must have
 //! one editable declaration and one unambiguous answer at every affected use.
 use super::{Analysis, Server, Symbol, in_text, named_key, selection};
-use crate::analysis::unions::UNKNOWN;
 use crate::{
-    analysis::{Receiver, ancestors, constant, unions},
+    analysis::{ancestors, constant},
     document::Document,
     index::Declaration,
     project::Project,
+    types::{
+        Receiver,
+        unions::{self, UNKNOWN},
+    },
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
