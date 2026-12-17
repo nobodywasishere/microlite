@@ -136,6 +136,30 @@ fn identifier(name: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
+// A quoted tuple key may itself contain colons, delimiters or escapes.
+fn field_parts(text: &str) -> Option<(&str, &str)> {
+    let (label, rhs) = if let Some(tail) = text.strip_prefix('"') {
+        let mut chars = tail.char_indices();
+        let end = loop {
+            match chars.next()? {
+                (i, '"') => break i + 2,
+                (_, '\\') => {
+                    chars.next()?;
+                }
+                _ => {}
+            }
+        };
+        (&text[..end], text[end..].strip_prefix(':')?)
+    } else {
+        let (label, rhs) = text.split_once(':')?;
+        if !identifier(label) {
+            return None;
+        }
+        (label, rhs)
+    };
+    (!rhs.starts_with(':')).then_some((label, rhs))
+}
+
 fn path(name: &str) -> bool {
     name.strip_prefix("::")
         .unwrap_or(name)
@@ -233,11 +257,7 @@ impl<'a> Syntax<'a> {
         let child = |s| Self::parse_at(s, next, false);
         let boxed = |s| child(s).map(Box::new);
         use Kind::*;
-        if field
-            && let Some((name, rhs)) = text.split_once(':')
-            && !rhs.starts_with(':')
-            && identifier(name)
-        {
+        if field && let Some((name, rhs)) = field_parts(text) {
             return ty(Field {
                 name,
                 ty: boxed(rhs)?,
@@ -441,6 +461,14 @@ mod tests {
         let ty = Syntax::parse(s).unwrap_or_else(|| panic!("invalid type: {s:?}"));
         assert_eq!(ty.to_string(), s);
         ty
+    }
+
+    #[test]
+    fn quoted_tuple_labels_can_contain_punctuation() {
+        let s = checked(r#"{"name: 1": String, "a,\"b": Array(K::V?) }"#);
+        assert!(matches!(s.kind, super::Kind::NamedTuple(_)));
+        assert!(Syntax::parse(r#"{"a"b": B}"#).is_none());
+        assert!(Syntax::parse(r#"{"missing: String}"#).is_none());
     }
 
     #[test]
