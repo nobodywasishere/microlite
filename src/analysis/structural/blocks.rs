@@ -88,33 +88,66 @@ impl<'a> Analysis<'a> {
 
     // A typed block exposes its input independently of the enclosing call.
     // Use only detached signatures, never the active receiver's pending slot.
-    pub(super) fn supports_block_operations(
+    pub(super) fn supports_send(
         &self,
         receiver: &Receiver,
         call: &Call<'a>,
         name: &str,
+        depth: u8,
     ) -> bool {
-        let Some(block) = call.block else { return true };
-        let Some(uses) = self.yield_operations(block) else {
+        if depth == 0 {
             return false;
-        };
-        if uses.is_empty() {
-            return true;
+        }
+        if let Some(arms) = receiver.alternatives() {
+            return arms
+                .iter()
+                .all(|arm| self.supports_send(arm, call, name, depth));
         }
         let mut methods = self.lookup(receiver, name, true);
         methods.retain(|(_, d)| !d.protected && self.accepts_operation(call, d));
-        let Some(input) = self.block_input_for(None, receiver, methods, 1, 0, 0) else {
+        if methods.is_empty() {
             return false;
-        };
-        uses.into_iter().all(|expr| {
-            let Some(send) = Call::from_expr(self.doc, expr) else {
-                return true;
-            };
-            let method = self.call_name(expr, send.method);
-            self.lookup(&input, &method, true)
-                .iter()
-                .any(|(_, d)| !d.protected && self.accepts_operation(&send, d))
-        })
+        }
+        let Some(block) = call.block else { return true };
+        // An overload which never invokes its block imposes no requirements
+        // on a yielded value. An explicit block signature still applies.
+        if methods.iter().all(|(_, d)| {
+            matches!(d.block_inputs, BlockInputs::Unused)
+                && !d
+                    .parameters
+                    .iter()
+                    .any(|p| p.kind == ParameterKind::Block && p.ty.is_some())
+        }) {
+            return true;
+        }
+        let params = block.child_by_field_name("params");
+        let count = params.map_or(1, |p| p.named_child_count());
+        count <= 16
+            && (0..count).all(|pos| {
+                let uses = match params {
+                    Some(params) => params
+                        .named_child(pos)
+                        .and_then(|param| param.child_by_field_name("name"))
+                        .and_then(|id| self.receiver_uses(id)),
+                    None => self.yield_operations(block),
+                };
+                let Some(uses) = uses else { return false };
+                if uses.is_empty() {
+                    return true;
+                }
+                let Some(input) =
+                    self.block_input_for(None, receiver, methods.clone(), count, pos, 0)
+                else {
+                    return false;
+                };
+                uses.into_iter().all(|expr| {
+                    let Some(send) = Call::from_expr(self.doc, expr) else {
+                        return true;
+                    };
+                    let method = self.call_name(expr, send.method);
+                    self.supports_send(&input, &send, &method, depth - 1)
+                })
+            })
     }
 
     // A shared interface can omit operations supplied separately by its

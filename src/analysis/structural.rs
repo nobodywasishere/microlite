@@ -249,12 +249,7 @@ impl<'a> Analysis<'a> {
                             .any(|method| {
                                 self.detached_result(&receiver, &[method], &mut fuel)
                                     .is_some_and(|value| {
-                                        self.lookup(&value, &next_name, true).iter().any(
-                                            |(_, d)| {
-                                                !d.protected && self.accepts_operation(&next, d)
-                                            },
-                                        ) && self
-                                            .supports_block_operations(&value, &next, &next_name)
+                                        self.supports_send(&value, &next, &next_name, 4)
                                     })
                             })
                     })

@@ -240,3 +240,44 @@ end"#
     let body = "value.inspect_with &.reset\nvalue.inspect_with &.vis¦it { }";
     assert_eq!(query(&abstract_only, body, "definition"), json!([]));
 }
+
+#[test]
+fn nested_yields_constrain_the_right_field_of_a_pair() {
+    let lib = r#"class Object
+  def inspect_with(&); yield self; end
+end
+struct Nil
+  def inspect_with(&); self; end
+end
+class Table(K, V)
+  def visit(& : {K, V} ->); end
+end
+class Entry
+  def changed?; end
+end
+class Other; end
+class ByKey
+  getter rows : Table(Entry, Other)
+end
+class ByValue
+  getter rows : Table(Other, Entry)
+end"#;
+    for (args, expected) in [("key.changed?", "ByKey"), ("row.changed?", "ByValue")] {
+        for head in ["visit", "inspect_with &.visit"] {
+            let body = format!("va¦lue.rows.{head} do |key, row|\n{args}\nend");
+            let hover = query(lib, &body, "hover");
+            assert_eq!(
+                hover["contents"]["value"],
+                format!("value : ~{expected}"),
+                "{body}: {hover}"
+            );
+        }
+    }
+    for body in [
+        "va¦lue.rows.visit { |key, row| row = other; row.changed? }",
+        "va¦lue.rows.visit { |key, row| key.changed?; row.changed? }",
+        "va¦lue.rows.visit { |key, row| list.visit { |row| row.changed? } }",
+    ] {
+        assert!(query(lib, body, "hover").is_null(), "{body}");
+    }
+}
