@@ -112,6 +112,8 @@ nvim --clean --headless -l tests/neovim.lua
 
 ## Measure
 
+Run `python3 bench/snapshot.py --trace-types` to compare the pinned responses and record [work limits](../bench/limits.md). The per-project counters are in `target/snapshot/limits.json`.
+
 The [call fixtures](../tests/fixtures/semantic_calls.json) contain isolated programs checked with Crystal 1.22.3. Run `cargo test --locked --test diagnostic_calls` to exercise them through the server without a compiler. A null code expects silence, including the missing-method case. The compiler can skip uncalled bodies, so test those separately from instantiated calls. When adding a diagnostic, include a valid near miss and check that correcting the error clears it without a save.
 
 [Replay the Crystal parser examples](../bench/README.md#live-diagnostics) to track missed errors and false alarms in the WASM build.

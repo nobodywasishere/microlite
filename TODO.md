@@ -3,9 +3,7 @@
 ## Native host and responsiveness
 
 - [ ] Resolve the native and WASM handling of HTML macro data. Opening `_macros_inherited.html` over stdio returns `-32602`. Verify all 28 excluded definition sites before comparing the two hosts on the full corpus.
-- [ ] Profile completion on an incomplete line. The [Phase 2 comparison](bench/phase-baseline.md#phase-2-edit-measurements) found two half-second sites in the compiler probes. Recheck both when instrumenting Phase 6.
-  - [Probe 1](bench/crystal-1.22.3.txt#L1) at `src/compiler/crystal.cr:15:18` leaves `Crystal::Command.` incomplete. Check that edits still reuse unrelated expansions after `684154d`.
-  - [Probe 5](bench/crystal-1.22.3.txt#L5) at `src/compiler/crystal/command.cr:380:16` truncates `compiler.compile`. Parser recovery loses a live `record` invocation. Measure the cost of refreshing macro expansions.
+- [ ] Reuse independent macro expansions when editing a block. The [two compiler probes](bench/limits.md#two-compiler-edits) show that an edit inside `record CompilerConfig` rebuilds the SDK even when the source parses cleanly.
 
 - [ ] Preserve structural evidence when a trailing dot ends an incomplete `if` condition. In [probes 22 and 23](bench/phase-baseline.md#completion-correctness-on-the-24-compiler-edit-sites), untyped `host.` loses all members. Typing a letter, adding parentheses or supplying a type restores the expected methods.
 
