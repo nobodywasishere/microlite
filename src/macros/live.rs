@@ -491,9 +491,11 @@ impl Live {
         if !self.paths.iter().any(|path| path == uri) {
             return None;
         }
-        if !self.position_sensitive.contains(uri)
-            && old.same_macro_declarations(next)
+        if old.same_macro_declarations(next)
             && let Some(anchors) = anchors(old, next, &self.macro_names)
+            // Hygienic names embed invocation offsets. Body edits can
+            // reuse them when every expansion starts at the same byte.
+            && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
         {
             if self
                 .indexes
@@ -888,6 +890,18 @@ end"#;
         );
         assert!(!live.refresh("source", &before, &after));
         assert!(!collect(&after).refresh("source", &after, &before));
+    }
+
+    #[test]
+    fn body_edits_beyond_hygienic_invocations_can_reuse_the_overlay() {
+        let source = "macro emit\n def self.show(%name); end\nend\nemit\ndef test; take(1); end";
+        let old = index(source);
+        let mut live = collect(&old);
+        assert!(live.position_sensitive.contains("source"));
+        let next = index(&source.replace("take(1)", "take(\"bad\")"));
+        assert!(live.refresh("source", &old, &next));
+        let moved = index(&format!("\n{source}"));
+        assert!(!live.refresh("source", &next, &moved));
     }
 
     #[test]
