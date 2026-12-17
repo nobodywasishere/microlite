@@ -1009,7 +1009,14 @@ fn slice(range: &Value, len: usize) -> Option<std::ops::Range<usize>> {
     let end = if matches!(end, "" | "nil") {
         len
     } else {
-        offset(integer(end)?, len)?.checked_add(usize::from(!exclusive))?
+        // An upper bound before the first element produces an empty
+        // slice, even for an inclusive range. The start still must fit.
+        let bound = integer(end)?;
+        if bound < -(len as i64) {
+            0
+        } else {
+            offset(bound.min(len as i64), len)?.saturating_add(usize::from(!exclusive))
+        }
     };
     Some(start..start.max(end.min(len)))
 }
@@ -1652,6 +1659,22 @@ mod tests {
         assert_eq!(list("0..9223372036854775807"), None);
         assert_eq!(list("1.."), None);
         assert_eq!(list("0..'a'"), None);
+    }
+
+    #[test]
+    fn negative_range_ends_can_precede_the_entire_input() {
+        for range in ["0..-5", "0...-5", "1..-9"] {
+            let args = [parse(range)];
+            assert_eq!(
+                Id("def".into()).intrinsic("[]", &args),
+                Some(Id(String::new()))
+            );
+            assert_eq!(parse("[1,2,3]").intrinsic("[]", &args), Some(Array(vec![])));
+        }
+        assert_eq!(
+            Id("type_def".into()).intrinsic("[]", &[parse("0..-5")]),
+            Some(Id("type".into()))
+        );
     }
 
     #[test]
