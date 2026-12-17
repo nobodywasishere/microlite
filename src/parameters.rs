@@ -345,7 +345,8 @@ impl<'a> Call<'a> {
             .zip(&self.args)
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
-                let (rank, bindings) = self.argument_rank(analysis, d, slot, arg.node, ty, api);
+                let (rank, bindings) =
+                    self.argument_rank(analysis, d, slot, arg.node, (ty, None), api);
                 for (var, value) in bindings {
                     if bound.get(var).is_some_and(|prior| prior != &value) {
                         return Some(0);
@@ -364,7 +365,7 @@ impl<'a> Call<'a> {
         d: &'d Declaration,
         slot: usize,
         arg: Node<'a>,
-        ty: &str,
+        (ty, whole): (&str, Option<&str>),
         api: Option<&MacroApi>,
     ) -> (u8, Vec<(&'d str, String)>) {
         // Direct matches (including unrestricted arguments) precede
@@ -386,7 +387,7 @@ impl<'a> Call<'a> {
                 }
             }
             (Some(restriction), None) => {
-                if let Some(rank) = analysis.forall_match(self.method, d, ty, restriction) {
+                if let Some(rank) = analysis.forall_match(self.method, d, ty, restriction, whole) {
                     return rank;
                 }
                 match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
@@ -535,7 +536,7 @@ impl<'a> Call<'a> {
                                         d,
                                         map[i],
                                         self.args[i].node,
-                                        ty,
+                                        (ty, types[i].as_deref()),
                                         api,
                                     );
                                     for (var, value) in vars {

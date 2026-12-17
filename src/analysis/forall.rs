@@ -248,6 +248,7 @@ impl<'a> Analysis<'a> {
         decl: &'d Declaration,
         actual: &str,
         wanted: &str,
+        whole: Option<&str>,
     ) -> Option<(u8, Vec<(&'d str, String)>)> {
         let mut vars = Bindings::new(decl)?;
         if !vars.mentions(wanted) {
@@ -263,6 +264,14 @@ impl<'a> Analysis<'a> {
                 .and_then(|node| self.hint_type(node))
                 .unwrap_or_else(|| self.implicit(method));
             let pattern = vars.resolve(self, &recv, decl, wanted, true)?;
+            let alternatives = unions::members(&pattern);
+            // A top-level free variable captures all residual types together,
+            // even while dispatch ranks a single arm of the input union.
+            let actual = whole
+                .filter(|_| {
+                    alternatives.len() > 1 && alternatives.iter().any(|t| vars.0.contains_key(t))
+                })
+                .unwrap_or(actual);
             if vars.bind(self, &pattern, actual, 0).is_none() {
                 return Some((0, vec![]));
             }
