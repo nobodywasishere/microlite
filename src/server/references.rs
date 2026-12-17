@@ -215,7 +215,7 @@ impl Server {
                         Document::new(&mut parser, text.to_owned(), 0)
                     };
                     selected = if new_name.is_none() && guarded {
-                        self.target(uri).view(&full)
+                        crate::world::View::select(self.target(uri), &full)
                     } else {
                         None
                     };

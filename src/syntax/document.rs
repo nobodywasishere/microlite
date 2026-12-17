@@ -84,6 +84,35 @@ pub struct Document {
 }
 
 impl Document {
+    pub(crate) fn project_guards(
+        parser: &mut Parser,
+        original: &str,
+        version: i64,
+        template: bool,
+        hidden: &[std::ops::Range<usize>],
+    ) -> Self {
+        // Leave line breaks and every byte offset in place. Restore the
+        // original text after parsing so UTF-16 columns count the real input.
+        let mut bytes = original.as_bytes().to_vec();
+        for range in hidden {
+            for ch in &mut bytes[range.clone()] {
+                if !matches!(ch, b'\r' | b'\n') {
+                    *ch = b' ';
+                }
+            }
+        }
+        let text = String::from_utf8(bytes).expect("validated guard boundaries");
+        let mut selected = if template {
+            Self::new_ecr(parser, text, version)
+        } else {
+            Self::new(parser, text, version)
+        };
+        if !hidden.is_empty() {
+            original.clone_into(&mut selected.text);
+        }
+        selected
+    }
+
     pub(crate) fn has_guards(&self) -> bool {
         self.text.contains("{%") && (self.text.contains("if") || self.text.contains("unless"))
     }

@@ -22,10 +22,8 @@ impl View {
             .any(|range| range.contains(&byte))
             .then_some(raw)
     }
-}
 
-impl Target {
-    pub(crate) fn view(&self, doc: &Document) -> Option<View> {
+    pub(crate) fn select(target: &Target, doc: &Document) -> Option<Self> {
         if !doc.has_guards() {
             return None;
         }
@@ -35,7 +33,7 @@ impl Target {
         let mut pending = vec![doc.tree.root_node()];
         while let Some(node) = pending.pop() {
             if matches!(node.kind(), "macro_if" | "macro_unless") {
-                let Some(arm) = self.selected_arm(doc, node) else {
+                let Some(arm) = target.selected_arm(doc, node) else {
                     continue;
                 };
                 // Follow elsif headers directly, but descend into nested
@@ -91,41 +89,10 @@ impl Target {
             doc.template.is_some(),
             &hidden,
         );
-        Some(View {
+        Some(Self {
             doc: selected,
             hidden,
             conditions,
         })
-    }
-}
-
-impl Document {
-    pub(crate) fn project_guards(
-        parser: &mut tree_sitter::Parser,
-        original: &str,
-        version: i64,
-        template: bool,
-        hidden: &[Range<usize>],
-    ) -> Self {
-        // Leave line breaks and every byte offset in place. Restore the
-        // original text after parsing so UTF-16 columns count the real input.
-        let mut bytes = original.as_bytes().to_vec();
-        for range in hidden {
-            for ch in &mut bytes[range.clone()] {
-                if !matches!(ch, b'\r' | b'\n') {
-                    *ch = b' ';
-                }
-            }
-        }
-        let text = String::from_utf8(bytes).expect("validated guard boundaries");
-        let mut selected = if template {
-            Self::new_ecr(parser, text, version)
-        } else {
-            Self::new(parser, text, version)
-        };
-        if !hidden.is_empty() {
-            original.clone_into(&mut selected.text);
-        }
-        selected
     }
 }

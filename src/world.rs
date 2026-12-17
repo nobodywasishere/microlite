@@ -1,5 +1,6 @@
 //! Data shared by a request's import graph, macro expansion and analysis.
 mod guards;
+pub(crate) use guards::View;
 pub(crate) mod templates;
 use crate::{
     document::{Document, Span},
@@ -23,13 +24,15 @@ pub(crate) struct OpenFile {
     pub(crate) doc: Document,
     pub(crate) index: Index,
     pub(crate) hosts: OnceLock<Vec<templates::Host>>,
-    pub(crate) view: OnceLock<Option<guards::View>>,
+    pub(crate) view: OnceLock<Option<View>>,
     pub(crate) report: OnceLock<Vec<Diagnostic>>,
 }
 
 impl OpenFile {
-    pub(crate) fn view(&self, target: &Target) -> Option<&guards::View> {
-        self.view.get_or_init(|| target.view(&self.doc)).as_ref()
+    pub(crate) fn view(&self, target: &Target) -> Option<&View> {
+        self.view
+            .get_or_init(|| View::select(target, &self.doc))
+            .as_ref()
     }
 }
 
@@ -77,7 +80,11 @@ impl Snapshot<'_> {
             if source.needs_view(target, false) {
                 let raw =
                     Document::project_guards(&mut parser, &source.text, 0, source.template, &[]);
-                visit(target.view(&raw).as_ref().map_or(&raw, |view| &view.doc));
+                visit(
+                    View::select(target, &raw)
+                        .as_ref()
+                        .map_or(&raw, |view| &view.doc),
+                );
             } else {
                 visit(&source.document(&mut parser));
             }

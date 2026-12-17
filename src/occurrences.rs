@@ -1,7 +1,7 @@
 //! Closed workspace files retain compact candidate offsets, never trees.
 //! A hash hit is only a prefilter. Check the spelling and resolve the actual
 //! token in its current project before returning any locations.
-use crate::{document::Document, syntax::word, target::Target};
+use crate::{document::Document, syntax::word, target::Target, world::View};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hasher},
@@ -112,7 +112,7 @@ impl Source {
 
     pub fn collect(mut doc: Document, target: &Target) -> Self {
         let selection = doc.has_guards().then(|| {
-            let hidden = if let Some(view) = target.view(&doc) {
+            let hidden = if let Some(view) = View::select(target, &doc) {
                 doc = view.doc;
                 view.hidden
             } else {
