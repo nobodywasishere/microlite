@@ -1,19 +1,7 @@
 //! Crystal looks up the enclosing method on an ancestor. Only lookup moves
 //! up the hierarchy. An inherited body still runs with the original self.
-use super::{Analysis, Declaration, Document, Node, Receiver, ancestors};
-
-pub(crate) fn is_super(doc: &Document, expr: Node) -> bool {
-    if !doc.source(expr).starts_with("super") {
-        return false;
-    }
-    let method = expr.child_by_field_name("method").unwrap_or(expr);
-    doc.source(method) == "super"
-        && expr.child_by_field_name("receiver").is_none()
-        && method.prev_sibling().is_none_or(|n| n.kind() != "::")
-        && !method
-            .parent()
-            .is_some_and(|n| n.child_by_field_name("name") == Some(method))
-}
+use super::{Analysis, Declaration, Node, Receiver, ancestors};
+pub(crate) use crate::index::calls::is_super;
 
 fn takes_block(expr: Node) -> bool {
     expr.child_by_field_name("block").is_some()

@@ -150,7 +150,7 @@ impl Site {
                     }
                     hooks.push_str(&text);
                     hooks.push('\n');
-                } else if self.hook.is_some() || crate::parameters::accepts_call(&doc, call, d) {
+                } else if self.hook.is_some() || crate::index::calls::accepts_call(&doc, call, d) {
                     let bounded = super::macro_node(parsed).and_then(|node| {
                         effects::bound(ctx, parsed, node, parser, tables, open_owners, false)
                     });
