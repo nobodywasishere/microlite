@@ -222,6 +222,70 @@ impl<'a> Analysis<'a> {
                 })
             }
             Summary::Receiver => Some(target.clone()),
+            Summary::Operator { name, operand } => {
+                // An operator wrapper can convert its argument and dispatch
+                // to a different overload. Require one exact restriction.
+                let rhs = self.summary_result(target, method, operand, call, budget)?;
+                rhs.distribute(|arg| {
+                    if arg.class || arg.name == UNKNOWN {
+                        return None;
+                    }
+                    let mut candidates = self.lookup(target, name, true);
+                    candidates.retain(|(_, d)| {
+                        let [param] = d.parameters.as_slice() else {
+                            return false;
+                        };
+                        !d.accepts_block()
+                            && param.kind == crate::index::ParameterKind::Positional
+                            && param
+                                .ty
+                                .as_deref()
+                                .and_then(|ty| self.specialize(target, &d.owner, ty))
+                                .as_ref()
+                                == Some(&arg.name)
+                    });
+                    let [(_, selected)] = candidates.as_slice() else {
+                        return None;
+                    };
+                    if std::ptr::eq(method, *selected) {
+                        return None;
+                    }
+                    self.detached_result(target, &candidates, budget)
+                })
+            }
+            Summary::LiteralBlock { name, result } => {
+                // For f { nil } the yield exits of f supply Nil; the other
+                // exits still come from f's own body and receiver.
+                let mut candidates = self.lookup(target, name, false);
+                candidates
+                    .retain(|(_, d)| d.accepts_block() && d.parameters.iter().all(|p| !p.required));
+                let [(_, callee)] = candidates.as_slice() else {
+                    return None;
+                };
+                if callee.macro_scope.is_some()
+                    || std::ptr::eq(*callee, method)
+                    || callee.signature.contains("forall")
+                {
+                    return None;
+                }
+                *budget = budget.checked_sub(1)?;
+                let arms = match callee.ty.as_ref()? {
+                    Summary::Alternatives(arms) => arms.as_ref(),
+                    arm => std::slice::from_ref(arm),
+                };
+                if !arms.contains(&Summary::BlockResult) {
+                    return None;
+                }
+                let mut types = Results::default();
+                for arm in arms {
+                    if arm == &Summary::BlockResult {
+                        types.add(&self.specialize(target, &method.owner, result)?, false)?;
+                    } else {
+                        types.add_type(self.summary_result(target, callee, arm, None, budget))?;
+                    }
+                }
+                types.finish()
+            }
             Summary::BlockResult => {
                 let (node, _) = call?;
                 if let Some(block) = node.child_by_field_name("block") {

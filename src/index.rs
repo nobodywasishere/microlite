@@ -39,6 +39,14 @@ pub enum Summary {
     Named(String),
     Receiver,
     BlockResult,
+    LiteralBlock {
+        name: String,
+        result: String,
+    },
+    Operator {
+        name: String,
+        operand: Box<Summary>,
+    },
     Pack(usize),
     Tuple(Box<[Summary]>),
     NonNilGetter(String),
@@ -713,7 +721,7 @@ fn projection<'a>(
     let receiver = expr.child_by_field_name("receiver")?;
     let method = expr
         .child_by_field_name("method")
-        .filter(|n| n.kind() == "identifier")?;
+        .filter(|n| n.kind() == "identifier" || (n.kind() == "operator" && arity == 0 && !block))?;
     let name = doc.source(method).to_owned();
     if matches!(receiver.kind(), "constant" | "generic_instance_type") {
         return Some(Summary::ClassCall {
@@ -797,8 +805,36 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
         {
             Some(Summary::Receiver)
         }
+        "call"
+            if expr.child_by_field_name("receiver").is_none()
+                && expr.child_by_field_name("arguments").is_none()
+                && expr.child(0)?.kind() != "::" =>
+        {
+            let block = single_block_value(expr)?;
+            Some(Summary::LiteralBlock {
+                name: doc.source(expr.child_by_field_name("method")?).into(),
+                result: literal_summary(doc, block, 0)?,
+            })
+        }
         "call" => {
             let class = expr.child_by_field_name("receiver")?;
+            let operator = expr.child_by_field_name("method")?;
+            if class.kind() == "self" && operator.kind() == "operator" && !passes_block(expr) {
+                let args = expr.child_by_field_name("arguments")?;
+                if args.named_child_count() != 1 {
+                    return None;
+                }
+                let mut arg = args.named_child(0)?;
+                if arg.kind() == "expressions" && arg.named_child_count() == 1 {
+                    arg = arg.named_child(0)?;
+                }
+                let operand = receiver_projection(doc, method, arg, 0)
+                    .or_else(|| literal_summary(doc, arg, 0).map(Summary::Named))?;
+                return Some(Summary::Operator {
+                    name: doc.source(operator).into(),
+                    operand: Box::new(operand),
+                });
+            }
             if class.kind() != "constant" {
                 return receiver_projection(doc, method, expr, 0);
             }
@@ -921,10 +957,9 @@ fn initializer_type(doc: &Document, expr: Node) -> Option<String> {
     literal_summary(doc, expr, 0)
 }
 
-// The block of an untyped getter supplies an initial value. Keep only a
-// single expression, so params, rescue clauses or early exits cannot hide
-// a second result. A property setter is still unrestricted.
-fn accessor_default(doc: &Document, call: Node) -> Option<String> {
+// Keep only a single expression so params, rescue clauses or early exits
+// cannot hide a second result.
+fn single_block_value(call: Node) -> Option<Node> {
     let block = call.child_by_field_name("block")?;
     let body = block.child_by_field_name("body")?;
     if block.has_error() || block.named_child_count() != 1 {
@@ -936,7 +971,13 @@ fn accessor_default(doc: &Document, call: Node) -> Option<String> {
     if values.next().is_some() || value.child_by_field_name("block").is_some() {
         return None;
     }
-    initializer_type(doc, value)
+    Some(value)
+}
+
+// The block of an untyped getter supplies an initial value. A property
+// setter is still unrestricted.
+fn accessor_default(doc: &Document, call: Node) -> Option<String> {
+    initializer_type(doc, single_block_value(call)?)
 }
 
 // Only retain evidence that survives closing the document. A parameter's

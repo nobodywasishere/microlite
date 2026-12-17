@@ -459,6 +459,22 @@ pub(super) fn joined_at<'a>(id: Node<'a>, use_site: Node<'a>) -> Option<Node<'a>
 // means no path continues, for example immediately after a return or break.
 type Writes<'a> = Vec<Option<Node<'a>>>;
 
+#[derive(Default)]
+struct LoopExits<'a> {
+    breaks: Writes<'a>,
+    nexts: Writes<'a>,
+}
+
+// A condition that always reassigns the local replaces any value carried
+// from the previous iteration. A break skips this reassignment.
+fn resets_in_condition(node: Node, writes: &[Option<Node>]) -> bool {
+    node.child_by_field_name("cond").is_some_and(|cond| {
+        writes
+            .iter()
+            .all(|id| id.is_some_and(|n| cond.byte_range().contains(&n.start_byte())))
+    })
+}
+
 fn merge<'a>(into: &mut Writes<'a>, from: Writes<'a>) {
     for id in from {
         if !into.contains(&id) {
@@ -532,7 +548,7 @@ impl super::Document {
     // assignments can still reach a read after a branch.
     pub(crate) fn reaching_writes<'a>(&self, root: Node<'a>, name: &str) -> Option<Writes<'a>> {
         let mut writes = vec![None];
-        self.follow(root, name, &mut writes, &mut vec![], &mut 128)?;
+        self.follow(root, name, &mut writes, &mut LoopExits::default(), &mut 128)?;
         Some(writes)
     }
 
@@ -551,7 +567,7 @@ impl super::Document {
             // Tree-sitter returns None for an immediate child.
             let next = scope.child_containing_descendant(read).unwrap_or(read);
             if let Some(cond) = scope.child_by_field_name("cond").filter(|n| *n != next) {
-                self.follow(cond, name, &mut live, &mut vec![], budget)?;
+                self.follow(cond, name, &mut live, &mut LoopExits::default(), budget)?;
             }
             match scope.kind() {
                 "expressions" | "then" | "else" => {
@@ -560,7 +576,7 @@ impl super::Document {
                         .take_while(|n| *n != next)
                         .filter(|n| !n.is_extra())
                     {
-                        self.follow(stmt, name, &mut live, &mut vec![], budget)?;
+                        self.follow(stmt, name, &mut live, &mut LoopExits::default(), budget)?;
                     }
                 }
                 "block" | "while" | "until" => {
@@ -568,15 +584,19 @@ impl super::Document {
                         return None;
                     }
                     // A previous iteration may have changed this local.
-                    let mut prior = live.clone();
-                    self.follow(
-                        scope.child_by_field_name("body")?,
-                        name,
-                        &mut prior,
-                        &mut vec![],
-                        budget,
-                    )?;
-                    merge(&mut live, prior);
+                    if !resets_in_condition(scope, &live) {
+                        let mut prior = live.clone();
+                        let mut exits = LoopExits::default();
+                        self.follow(
+                            scope.child_by_field_name("body")?,
+                            name,
+                            &mut prior,
+                            &mut exits,
+                            budget,
+                        )?;
+                        merge(&mut live, prior);
+                        merge(&mut live, exits.nexts);
+                    }
                 }
                 "proc" | "rescue" | "ensure" => return None,
                 _ => {}
@@ -602,14 +622,14 @@ impl super::Document {
         node: Node<'a>,
         name: &str,
         live: &mut Writes<'a>,
-        breaks: &mut Writes<'a>,
+        exits: &mut LoopExits<'a>,
         budget: &mut usize,
     ) -> Option<()> {
         if live.is_empty() {
             return Some(());
         }
         *budget = budget.checked_sub(1)?;
-        let mut run = |n, current: &mut Writes<'a>| self.follow(n, name, current, breaks, budget);
+        let mut run = |n, current: &mut Writes<'a>| self.follow(n, name, current, exits, budget);
         match node.kind() {
             "expressions" | "then" | "else" => {
                 for stmt in node
@@ -680,7 +700,7 @@ impl super::Document {
                     "false" | "nil" => node.kind() == "until",
                     _ => false,
                 };
-                let mut exits = vec![];
+                let mut exits = LoopExits::default();
                 let mut body = live.clone();
                 self.follow(
                     node.child_by_field_name("body")?,
@@ -689,15 +709,18 @@ impl super::Document {
                     &mut exits,
                     budget,
                 )?;
+                merge(&mut body, exits.nexts);
                 if endless {
                     // A break before a write can also see the last iteration's value.
-                    if exits.iter().any(|v| live.contains(v)) {
-                        merge(&mut exits, body);
+                    if exits.breaks.iter().any(|v| live.contains(v)) {
+                        merge(&mut exits.breaks, body);
                     }
-                    *live = exits;
+                    *live = exits.breaks;
                 } else {
-                    merge(live, body);
-                    merge(live, exits);
+                    if !resets_in_condition(node, live) {
+                        merge(live, body);
+                    }
+                    merge(live, exits.breaks);
                 }
             }
             "call"
@@ -716,7 +739,7 @@ impl super::Document {
                     && !self.shadows(block, name)
                 {
                     let mut body = live.clone();
-                    let mut exits = Vec::new();
+                    let mut exits = LoopExits::default();
                     self.follow(
                         block.child_by_field_name("body")?,
                         name,
@@ -725,7 +748,8 @@ impl super::Document {
                         budget,
                     )?;
                     merge(live, body);
-                    merge(live, exits);
+                    merge(live, exits.breaks);
+                    merge(live, exits.nexts);
                 }
             }
             "op_assign"
@@ -736,8 +760,8 @@ impl super::Document {
                 return None;
             }
             "return" => live.clear(),
-            "break" => merge(breaks, std::mem::take(live)),
-            "next" => return None,
+            "break" => merge(&mut exits.breaks, std::mem::take(live)),
+            "next" => merge(&mut exits.nexts, std::mem::take(live)),
             _ => {}
         }
         Some(())
