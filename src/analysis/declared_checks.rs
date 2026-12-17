@@ -1,6 +1,8 @@
 //! Compare actual literals with explicitly declared scalar types. A missing
 //! lookup or one open union member leaves the declaration undecided.
-use super::{Analysis, Node, ancestors, declared_type, generics, literal_type, numbers, unions};
+use super::{
+    Analysis, Node, ancestors, declared_spelling, generics, literal_spelling, numbers, unions,
+};
 use crate::{analysis::Problem, index::flow::Flow};
 
 pub(super) fn scalar(name: &str) -> bool {
@@ -77,7 +79,7 @@ impl<'a> Analysis<'a> {
                         .named_children(&mut value.walk())
                         .filter(|n| !n.is_extra())
                         .all(|n| {
-                            literal_type(self.doc, n)
+                            literal_spelling(self.doc, n)
                                 .is_some_and(|ty| self.disjoint(owner, element, ty, false))
                         })
                     && value.named_child_count() > 0
@@ -106,7 +108,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let value = values.pop()?;
-        let actual = literal_type(self.doc, value)?;
+        let actual = literal_spelling(self.doc, value)?;
         self.disjoint(owner, expected, actual, true).then(|| {
             Problem::new(
                 value.byte_range(),
@@ -162,7 +164,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(crate) fn check_declared(&self, node: Node<'a>) -> Option<Problem> {
-        let expected = declared_type(self.doc, node)?;
+        let expected = declared_spelling(self.doc, node)?;
         if ancestors(node).any(|n| {
             n.kind() == "argument_list"
                 || (n.kind() == "method_def" && n.child_by_field_name("forall").is_some())
@@ -185,7 +187,7 @@ impl<'a> Analysis<'a> {
             self.implicit(node).name.to_string()
         };
         let check = |value: Node<'a>| {
-            let actual = literal_type(self.doc, value)?;
+            let actual = literal_spelling(self.doc, value)?;
             if self.doc.text[value.end_byte()..].starts_with('.')
                 || !self.disjoint(&owner, expected, actual, returning)
                 || self.skipped_expression(value)

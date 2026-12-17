@@ -1,6 +1,6 @@
 use super::{Analysis, Node, Receiver, returns::Results, unions};
 use crate::{
-    index::{ParameterKind, declared_type},
+    index::{ParameterKind, declared_spelling},
     parameters::Call,
     types::unions::UNKNOWN,
 };
@@ -378,7 +378,7 @@ impl<'a> Analysis<'a> {
             let mut complete = true;
             for (&node, parent) in params.iter().zip(&d.parameters[..fixed]) {
                 let Some((actual, wanted)) =
-                    declared_type(self.doc, node).zip(parent.ty.as_deref())
+                    declared_spelling(self.doc, node).zip(parent.ty.as_deref())
                 else {
                     continue;
                 };

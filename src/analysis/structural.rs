@@ -47,7 +47,7 @@ impl<'a> Analysis<'a> {
         if param.kind() != "param"
             || param.parent()?.parent()?.kind() != "method_def"
             || param.child_by_field_name("default").is_some()
-            || super::declared_type(self.doc, param).is_some_and(|t| t != unions::UNKNOWN)
+            || super::declared_spelling(self.doc, param).is_some_and(|t| t != unions::UNKNOWN)
         {
             return None;
         }
@@ -572,13 +572,13 @@ impl<'a> Analysis<'a> {
                 arg.node
             };
             let typed;
-            let actual = if let Some(ty) = super::literal_type(self.doc, value) {
+            let actual = if let Some(ty) = super::literal_spelling(self.doc, value) {
                 ty
             } else if let Some(param) = self
                 .local(value)
                 .and_then(|n| n.parent())
                 .filter(|n| n.kind() == "param")
-                && let Some(ty) = super::declared_type(self.doc, param)
+                && let Some(ty) = super::declared_spelling(self.doc, param)
                 && ty != unions::UNKNOWN
                 && unions::members(ty).len() == 1
             {

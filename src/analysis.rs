@@ -26,7 +26,7 @@ pub(crate) mod super_calls;
 pub(crate) mod templates;
 use crate::{
     document::Document,
-    index::{Declaration, PathMap, Summary, declared_type, literal_type, qualify},
+    index::{Declaration, PathMap, Summary, declared_spelling, literal_spelling, qualify},
     syntax::{ancestors, in_text},
     types::{
         Receiver, TypeRef, numbers,
@@ -1282,7 +1282,7 @@ impl<'a> Analysis<'a> {
             matches!(p.kind(), "method_def" | "abstract_method_def" | "fun_def")
                 && p.child_by_field_name("name") == Some(node)
         }) {
-            let ty = match declared_type(self.doc, def) {
+            let ty = match declared_spelling(self.doc, def) {
                 Some(ty) => self.resolve_type(def, ty),
                 None => self.hint_type(def)?.name.to_string(),
             };
@@ -1298,7 +1298,7 @@ impl<'a> Analysis<'a> {
                 | "self"
                 | "yield"
                 | "index_call"
-        ) && literal_type(self.doc, node).is_none()
+        ) && literal_spelling(self.doc, node).is_none()
         {
             return None;
         }

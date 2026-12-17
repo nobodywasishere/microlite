@@ -350,7 +350,12 @@ pub(crate) fn return_anchor<'a>(method: Node<'a>, name: Node<'a>) -> Option<Node
     }
 }
 
-pub fn declared_type<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
+// Syntax-only checks and reflection can borrow the original annotation.
+pub(crate) fn declared_type(paths: &Interner, doc: &Document, node: Node) -> Option<TypeRef> {
+    Some(paths.typed(declared_spelling(doc, node)?))
+}
+
+pub fn declared_spelling<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     let mut cursor = node.walk();
     let mut types = node
         .children_by_field_name("type", &mut cursor)
@@ -414,7 +419,7 @@ fn parameters(paths: &Interner, doc: &Document, method: Node) -> Vec<Parameter> 
         result.push(Parameter {
             name: name.into(),
             label: doc.source(param).into(),
-            ty: declared_type(doc, param).map(|ty| paths.typed(ty)),
+            ty: declared_type(paths, doc, param),
             required: matches!(kind, Positional | Named)
                 && param.child_by_field_name("default").is_none(),
             kind,
@@ -423,7 +428,11 @@ fn parameters(paths: &Interner, doc: &Document, method: Node) -> Vec<Parameter> 
     result
 }
 
-pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
+pub(crate) fn literal_type(paths: &Interner, doc: &Document, node: Node) -> Option<TypeRef> {
+    Some(paths.typed(literal_spelling(doc, node)?))
+}
+
+pub fn literal_spelling(doc: &Document, node: Node) -> Option<&'static str> {
     Some(traced_type!(match node.kind() {
         "integer" => return integer_type(doc.source(node)).ok(),
         "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
@@ -1098,10 +1107,10 @@ fn summarize_tuple<'a>(
 }
 
 fn literal_summary(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
-    Some(paths.typed(&literal_name(paths, doc, expr, 0)?))
+    literal_at_depth(paths, doc, expr, 0)
 }
 
-fn literal_name(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> Option<String> {
+fn literal_at_depth(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> Option<TypeRef> {
     if depth > 8 {
         return None;
     }
@@ -1114,27 +1123,29 @@ fn literal_name(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> Opti
     match expr.kind() {
         "array" | "hash" | "range" => {
             if let Some(ty) = annotation("of") {
-                return Some(format!("Array({ty})"));
+                return Some(paths.typed(&format!("Array({ty})")));
             }
             if let Some(k) = annotation("of_key") {
-                return Some(format!("Hash({k}, {})", annotation("of_value")?));
+                return Some(paths.typed(&format!("Hash({k}, {})", annotation("of_value")?)));
             }
-            crate::types::collection_literal(expr, |child| {
-                literal_name(paths, doc, child, depth + 1).map(|name| paths.member(&name))
-            })
+            let name = crate::types::collection_literal(expr, |child| {
+                literal_at_depth(paths, doc, child, depth + 1)
+                    .map(|name| crate::types::Receiver { name, class: false })
+            })?;
+            Some(paths.typed(&name))
         }
-        _ => Some(literal_type(doc, expr)?.to_owned()),
+        _ => literal_type(paths, doc, expr),
     }
 }
 
-fn initializer_type(paths: &Interner, doc: &Document, expr: Node) -> Option<String> {
+fn initializer_type(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
     if expr.kind() == "call" && doc.source(expr.child_by_field_name("method")?) == "new" {
         let receiver = expr.child_by_field_name("receiver")?;
         if matches!(receiver.kind(), "constant" | "generic_instance_type") {
-            return Some(doc.source(receiver).to_owned());
+            return Some(paths.typed(doc.source(receiver)));
         }
     }
-    literal_name(paths, doc, expr, 0)
+    literal_at_depth(paths, doc, expr, 0)
 }
 
 // Keep only a single expression so params, rescue clauses or early exits
@@ -1156,13 +1167,13 @@ fn single_block_value(call: Node) -> Option<Node> {
 
 // The block of an untyped getter supplies an initial value. A property
 // setter is still unrestricted.
-fn accessor_default(paths: &Interner, doc: &Document, call: Node) -> Option<String> {
+fn accessor_default(paths: &Interner, doc: &Document, call: Node) -> Option<TypeRef> {
     initializer_type(paths, doc, single_block_value(call)?)
 }
 
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
-fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<String> {
+fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<TypeRef> {
     let rhs = match node.kind() {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
@@ -1192,7 +1203,7 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Str
                     .is_some_and(|id| doc.source(id) == name)
         })?;
         if matches!(doc.reaching_writes(body, name)?.as_slice(), [None]) {
-            return declared_type(doc, param).map(str::to_owned);
+            return declared_type(paths, doc, param);
         }
         return None;
     }
@@ -1382,8 +1393,7 @@ impl Index {
             }) else {
                 continue;
             };
-            let ty = declared_type(doc, arg)
-                .map(str::to_owned)
+            let ty = declared_type(&self.paths, doc, arg)
                 .or_else(|| initializer_type(&self.paths, doc, arg.child_by_field_name("rhs")?));
             let lazy = default
                 .as_ref()
@@ -1395,7 +1405,7 @@ impl Index {
             if !class && let Some(ty) = ty.as_ref().or(lazy) {
                 let storage = if name.ends_with('!') || call.child_by_field_name("block").is_some()
                 {
-                    crate::types::unions::optional(ty)
+                    crate::types::unions::optional(ty).map(|s| self.paths.typed(&s))
                 } else {
                     Some(ty.clone())
                 };
@@ -1406,7 +1416,7 @@ impl Index {
                 field.lazy_field = lazy.map(|_| LazyField::Getter);
                 field.name = format!("@{base}");
                 field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or(UNKNOWN));
-                field.ty = storage.map(|ty| Summary::Named(self.paths.typed(&ty)));
+                field.ty = storage.map(Summary::Named);
             }
             for suffix in suffixes {
                 self.declare(doc, call, id, owner, 6);
@@ -1416,7 +1426,9 @@ impl Index {
                 d.name = format!("{base}{suffix}");
                 let receiver = if class { "self." } else { "" };
                 let ty = if *suffix == "?" && name.ends_with('!') {
-                    ty.as_deref().and_then(crate::types::unions::optional)
+                    ty.as_deref()
+                        .and_then(crate::types::unions::optional)
+                        .map(|s| self.paths.typed(&s))
                 } else {
                     ty.clone()
                 };
@@ -1428,7 +1440,7 @@ impl Index {
                     d.parameters.push(Parameter {
                         name: "value".into(),
                         label,
-                        ty: ty.as_deref().map(|ty| self.paths.typed(ty)),
+                        ty: ty.clone(),
                         kind: ParameterKind::Positional,
                         required: true,
                     });
@@ -1437,12 +1449,12 @@ impl Index {
                 }
                 d.ty = match lazy {
                     Some(default) if class && *suffix != "=" => {
-                        Some(Summary::Named(self.paths.typed(default)))
+                        Some(Summary::Named(default.clone()))
                     }
-                    Some(default) if *suffix != "=" && default != "Nil" => {
+                    Some(default) if *suffix != "=" && default.as_str() != "Nil" => {
                         Some(Summary::NonNilGetter(format!("@{base}")))
                     }
-                    _ => ty.map(|ty| Summary::Named(self.paths.typed(&ty))),
+                    _ => ty.map(Summary::Named),
                 };
             }
         }
@@ -1563,17 +1575,16 @@ impl Index {
         {
             signature = &doc.text[full.start_byte()..id.end_byte()];
         }
-        let ty = declared_type(doc, node)
-            .filter(|&name| name != UNKNOWN)
-            .map(|name| Summary::Named(self.paths.typed(name)))
+        let ty = declared_type(&self.paths, doc, node)
+            .filter(|name| name.as_str() != UNKNOWN)
+            .map(Summary::Named)
             .or_else(|| {
                 if kind == 6 {
                     summarize(&self.paths, doc, node)
                 } else if node.kind() == "macro_def" {
                     macros::expression(&self.paths, doc, body?)
                 } else if kind == 8 {
-                    field_initializer(&self.paths, doc, node)
-                        .map(|ty| Summary::Named(self.paths.typed(&ty)))
+                    field_initializer(&self.paths, doc, node).map(Summary::Named)
                 } else if node.kind() == "const_assign" {
                     returns::constant(&self.paths, doc, node, owner)
                 } else {

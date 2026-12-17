@@ -428,7 +428,7 @@ fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<
                 block,
             }
         }
-        _ => Source::Literal(types.typed(literal_type(doc, expr)?)),
+        _ => Source::Literal(literal_type(types, doc, expr)?),
     })
 }
 

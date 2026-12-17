@@ -484,7 +484,11 @@ fn integer_diagnostics_and_inference_share_the_same_signed_and_radix_boundaries(
     ] {
         let doc = Document::new(&mut microlite::parser(), literal.to_owned(), 1);
         let node = doc.tree.root_node().named_child(0).unwrap();
-        assert_eq!(microlite::index::literal_type(&doc, node), ty, "{literal}");
+        assert_eq!(
+            microlite::index::literal_spelling(&doc, node),
+            ty,
+            "{literal}"
+        );
         let items = report(&mut open(CR, literal), CR);
         assert_eq!(
             items.len(),

@@ -73,9 +73,11 @@ impl Index {
         {
             let id = field_name(arg).unwrap(); // validated by record_name
             let key = doc.source(id);
-            let restriction = declared_type(doc, arg);
-            let ty = restriction.or_else(|| literal_type(doc, arg.child_by_field_name("rhs")?));
-            let suffix = ty.map_or(String::new(), |ty| format!(" : {ty}"));
+            let restriction = declared_type(&self.paths, doc, arg);
+            let ty = restriction
+                .clone()
+                .or_else(|| literal_type(&self.paths, doc, arg.child_by_field_name("rhs")?));
+            let suffix = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
             for (kind, prefix) in [(6, "def "), (8, "@")] {
                 self.declare(doc, arg, id, &scope, kind);
                 let d = self.declarations.last_mut().unwrap();
@@ -84,12 +86,12 @@ impl Index {
                     d.name = format!("@{key}");
                 }
                 d.signature = format!("{prefix}{key}{suffix}");
-                d.ty = ty.map(|ty| Summary::Named(self.paths.typed(ty)));
+                d.ty = ty.clone().map(Summary::Named);
             }
             params.push(Parameter {
                 name: key.into(),
                 label: format!("@{}", doc.source(arg)),
-                ty: restriction.map(|ty| self.paths.typed(ty)),
+                ty: restriction,
                 kind: ParameterKind::Positional,
                 required: arg.kind() != "assign" && arg.child_by_field_name("value").is_none(),
             });

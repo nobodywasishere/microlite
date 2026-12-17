@@ -1,5 +1,5 @@
 //! Static evidence from macro expressions and block splices. No user code runs.
-use super::{Document, Interner, Node, Span, Summary, declared_type};
+use super::{Document, Interner, Node, Span, Summary, declared_spelling};
 use crate::syntax::ancestors;
 use std::collections::BTreeMap;
 
@@ -184,7 +184,7 @@ impl MacroScope {
                         for param in params.named_children(&mut params.walk()) {
                             if let (Some(id), Some(ty)) = (
                                 param.child_by_field_name("name"),
-                                declared_type(&fragment, param),
+                                declared_spelling(&fragment, param),
                             ) {
                                 add(id, Source::Typed(ty.into()));
                             }
@@ -261,7 +261,7 @@ pub(super) fn expression(paths: &Interner, doc: &Document, body: Node) -> Option
             "yield" if expr.named_child_count() == 0 => Summary::BlockResult,
             "call" if is_block_body(doc, def, expr) => Summary::BlockResult,
             "integer" | "float" | "boolean" | "true" | "false" | "nil" | "char" | "string"
-            | "symbol" => Summary::Named(paths.typed(super::literal_type(doc, expr)?)),
+            | "symbol" => Summary::Named(super::literal_type(paths, doc, expr)?),
             _ => return None,
         };
         text.push_str(&doc.text[start..part.start_byte()]);

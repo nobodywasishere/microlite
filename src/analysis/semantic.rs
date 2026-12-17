@@ -1,7 +1,7 @@
 //! A lookup failure is not a contradiction. Check complete calls against
 //! all available declarations before navigation applies its fallbacks.
 use super::{
-    Analysis, Declaration, Node, Receiver, ancestors, declared_checks, forall, literal_type,
+    Analysis, Declaration, Node, Receiver, ancestors, declared_checks, forall, literal_spelling,
     numbers, unions,
 };
 use crate::{
@@ -82,7 +82,7 @@ impl<'a> Analysis<'a> {
             return Verdict::Unknown;
         }
         let check_arguments = match receiver {
-            Some(r) => r.kind() == "constant" || literal_type(self.doc, r).is_some(),
+            Some(r) => r.kind() == "constant" || literal_spelling(self.doc, r).is_some(),
             None => self.doc.lexical_owner(expr).is_empty(),
         };
         if !check_arguments && (self.method_evidence.is_none() || receiver.is_none()) {
@@ -335,7 +335,7 @@ impl<'a> Analysis<'a> {
                     slots.iter().zip(&call.args).all(|(&i, arg)| {
                         d.parameters[i].ty.as_deref().is_none_or(|ty| {
                             declared_checks::scalar(ty)
-                                && literal_type(self.doc, arg.value()) == Some(ty)
+                                && literal_spelling(self.doc, arg.value()) == Some(ty)
                         })
                     })
                 })
@@ -373,11 +373,11 @@ impl<'a> Analysis<'a> {
     }
 
     fn grounded_source(&self, value: Node<'a>, source: Node<'a>) -> Option<Vec<&'static str>> {
-        if let Some(ty) = literal_type(self.doc, value) {
+        if let Some(ty) = literal_spelling(self.doc, value) {
             return Some(vec![ty]);
         }
         if !matches!(source.kind(), "if" | "conditional" | "unless")
-            && literal_type(self.doc, source).is_none()
+            && literal_spelling(self.doc, source).is_none()
         {
             return None;
         }
@@ -391,7 +391,7 @@ impl<'a> Analysis<'a> {
         for exit in flow.values {
             let arm = match exit {
                 None => "Nil",
-                Some(n) => literal_type(self.doc, n).unwrap_or(unions::UNKNOWN),
+                Some(n) => literal_spelling(self.doc, n).unwrap_or(unions::UNKNOWN),
             };
             if (arm == unions::UNKNOWN || live.contains(&arm)) && !arms.contains(&arm) {
                 arms.push(arm);
@@ -418,7 +418,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let key = vars.split(',').position(|var| var.trim() == expected)?;
-            let ty = literal_type(self.doc, call.args[i].value())
+            let ty = literal_spelling(self.doc, call.args[i].value())
                 .filter(|ty| declared_checks::scalar(ty))?;
             // A fitting literal can be converted to the earlier numeric type.
             let family = if numbers::parent(ty).is_some() {

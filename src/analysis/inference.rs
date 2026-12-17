@@ -2,9 +2,8 @@
 //! A change of tree, imports, macro expansion or target starts a fresh query.
 //! Indexed method summaries survive independently with their source files.
 use super::{
-    Analysis, Node, Receiver, conditions, declared_type,
+    Analysis, Node, Receiver, conditions, declared_spelling,
     hints::parameter,
-    literal_type,
     unions::{self, UNKNOWN},
 };
 use crate::types::{Interner, display};
@@ -272,7 +271,7 @@ impl<'a> Analysis<'a> {
                     return narrow(self.joined_type(root, id, depth));
                 }
                 let def = id.parent()?;
-                if let Some(ty) = declared_type(self.doc, def).filter(|&ty| ty != UNKNOWN) {
+                if let Some(ty) = declared_spelling(self.doc, def).filter(|&ty| ty != UNKNOWN) {
                     return narrow(value(&self.resolve_type(expr, ty)));
                 }
                 if parameter(def.kind()) {
@@ -317,7 +316,7 @@ impl<'a> Analysis<'a> {
             }
             "method_def" => self.inferred_return(expr),
             kind if parameter(kind) => {
-                if let Some(ty) = declared_type(self.doc, expr).filter(|&ty| ty != UNKNOWN) {
+                if let Some(ty) = declared_spelling(self.doc, expr).filter(|&ty| ty != UNKNOWN) {
                     return value(&self.resolve_type(expr, ty));
                 }
                 self.hint_parameter(expr)
@@ -424,7 +423,10 @@ impl<'a> Analysis<'a> {
                 value(super::numbers::arithmetic(&lhs, method, &rhs)?)
             }
             "index_call" | "assign_call" | "implicit_object_call" => self.call_result(expr, depth),
-            _ => value(literal_type(self.doc, expr)?),
+            _ => Some(Receiver {
+                name: crate::index::literal_type(&self.paths, self.doc, expr)?,
+                class: false,
+            }),
         }
     }
 }

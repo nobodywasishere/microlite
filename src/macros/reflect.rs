@@ -4,7 +4,7 @@
 use super::{Context, Eval, Value};
 use crate::{
     document::Document,
-    index::{Declaration, ParameterKind, Summary, declared_type, qualify},
+    index::{Declaration, ParameterKind, Summary, declared_spelling, qualify},
     target::CONSTANTS,
     types::{
         generics,
@@ -1205,7 +1205,7 @@ impl Context<'_> {
                             .collect(),
                     )
                 } else {
-                    type_expr(declared_type(&doc, node))
+                    type_expr(declared_spelling(&doc, node))
                 }
             }
             _ => return None,
