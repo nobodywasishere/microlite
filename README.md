@@ -12,7 +12,7 @@ VS Code treats Microlite as a separate extension. [Migrate your settings](extens
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.27.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/microlite-0.28.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In VS Code, hovering a method declaration shows that overload’s documentation and inferred types. Inline type and argument hints are off by default. Set `"microlite.inlayHints.enabled": true` in VS Code settings to enable them. Set `"microlite.compactUnknowns": false` there to expand `~String` to `String | _` in hints and hovers. The old `compactUnknowns` field in `.microlite.json` is ignored. Native clients can set `initializationOptions.compactUnknowns` or pass `compactUnknowns` on individual hover and inlay hint requests.
 
@@ -25,6 +25,8 @@ microlite inspect src/main.cr:12:5
 `inspect` returns definition and hover as JSON. It scans the nearest directory containing `shard.yml` and falls back to a parent with `.microlite.json` or the source file's directory.
 
 ## Navigation and editing
+
+Run **Go to Implementation** on a class or module to find concrete descendants and includers in the active program. On a method declaration it finds overrides. On a call it finds applicable bodies, including an inherited body when several types share it. The native server and the VS Code worker both handle `textDocument/implementation`.
 
 Search project symbols by name or by owner, such as `HTTP::Client#get`. Use **Go to Type Definition** to jump from a value to its inferred type. The server also highlights reads and writes in the current buffer, links resolved imports and supplies folding and selection ranges for Crystal and ECR.
 
@@ -145,6 +147,8 @@ Microlite infers each method from its declaration and body. Adding or deleting c
 Microlite also collects the operations required by an untyped receiver. For example, `json.object { json.field("id", 1) }` requires the same value to support a block-taking `object` and a two-argument `field`. When `JSON::Builder` is the only visible match, Microlite suggests `~JSON::Builder`. The `~` leaves room for implementations outside the indexed program.
 
 The search uses public instance methods, inherited methods and mixins from the current imports. A direct copy keeps the requirements of the original value until reassignment. Conflicting uses, unrelated matches and large searches can leave the receiver unknown. If several receivers share the same method, navigation can still reach its declaration. Readers that return different applications of the same generic can preserve those alternatives, including uncertainty about the element type. Rename always rechecks the code without these guesses.
+
+Go to Implementation can return several [structural matches](tests/structural_implementation.rs) even when Go to Definition has no unique answer. The search uses operations on the same binding, typed arguments it flows into and branch guards. It works in uncalled methods and never samples callers. Results are limited to visible declarations and can be incomplete when an operation exceeds the analysis budget or a macro cannot be expanded.
 
 The solver follows one unambiguous call to a helper in the same file. It checks operations on individual block parameters, including destructured pairs and nested blocks. For example, `table.each { |key, value| value.changed? }` constrains the second input. An unrelated implementation of `each` can still make the table type ambiguous. See the [navigation and latency measurements](bench/structural.md) for real examples and remaining limits.
 

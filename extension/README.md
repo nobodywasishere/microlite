@@ -24,8 +24,20 @@ Microlite ships the [Crystal extension’s TextMate grammar](https://github.com/
 
 - Run **Go to Symbol in Workspace** to search up to 256 matching declarations. Try `User`, `API::User`, `User#save` or `User.find`. Search includes unsaved buffers and excludes the bundled standard library.
 - Run **Go to Type Definition** on a variable or call to open its inferred type. A union can lead to several declarations. Unknown alternatives contribute no target.
+- Run **Go to Implementation** on a class or module for concrete descendants and includers, on a method declaration for overrides, or on a call for matching method bodies.
 - Place the caret on a name to highlight reads and writes of the same binding in this file. Use **Expand Selection** to grow from a name to a call or enclosing block. Folding uses Crystal syntax and groups adjacent imports and comment lines.
 - Follow a resolved `require` path with Ctrl+click or Cmd+click. Use F12 for a wildcard that matches several files.
+
+For example, run **Go to Implementation** on `speak` in this uncalled method.
+
+```crystal
+def greet(pet)
+  pet.wag
+  pet.speak
+end
+```
+
+Microlite looks for types in the active program that support both calls. A type with only `speak` drops out. Remove `pet.wag` and the list can grow. Adding calls to `greet` does not change the list. An inherited method shared by several matches appears once. Incomplete indexing and unresolved macros can leave gaps.
 
 To insert `end` on Enter, enable `microlite.autoEnd` in Settings. It defaults to off. After a complete header such as `def total`, `class Invoice`, `if ready?` or `items.each do |item|`, the caret goes on the indented body line. Undo removes the newline and closer together. The command skips existing closers, uncertain matches, paste, multiple cursors and ECR. The manual quick fix is still available.
 

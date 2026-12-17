@@ -1,8 +1,8 @@
 # Microlite feature inventory
 
-**Microlite 0.27.0 · December 17, 2026**
+**Microlite 0.28.0 · December 17, 2026**
 
-Microlite advertises 16 standard LSP providers. Version 0.27.0 adds workspace search, document highlights, folding, selection expansion, type definitions and document links. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
+Microlite advertises 17 standard LSP providers. Version 0.28.0 adds Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
 ## What the servers advertise
 
@@ -17,7 +17,7 @@ The survey queried six local servers over stdio in empty workspaces with the sam
 | Go to definition | Yes | Yes | Yes | Yes | Yes | — |
 | Go to declaration | — | — | Yes | — | — | — |
 | Go to type definition | Yes | — | Yes | Yes | — | — |
-| Go to implementation | — | — | Yes | — | — | — |
+| Go to implementation | Yes | — | Yes | — | — | — |
 | Find references | Yes | — | Yes | Yes | Yes | — |
 | Highlight uses in the file | Yes | Yes | Yes | — | — | — |
 | File outline | Yes | Yes | Yes | Yes | Yes | — |
@@ -40,9 +40,9 @@ The survey queried six local servers over stdio in empty workspaces with the sam
 | Color picker and presentations | — | — | Yes | — | — | — |
 | Inline debugger values | — | — | — | — | — | — |
 | Cross-project symbol identities | — | — | — | — | — | — |
-| **Advertised providers** | **16** | **12** | **28** | **16** | **8** | **1** |
+| **Advertised providers** | **17** | **12** | **28** | **16** | **8** | **1** |
 
-Versions were Microlite 0.27.0, [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/v0.20.0), [Lattice 0.8.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/1a3eb105e1b59f0c7c6227737b4a9dcfea489b47), the local [Crystal V2](https://github.com/skuznetsov/crystal_lsp/tree/5bc7b0c8a1028a568592f36aed07385dd0e48e93) binary, [Liger 0.1.2](https://github.com/nobodywasishere/liger/tree/60aecaa60d00b59dc8809d1bf5f006f9fd56fa8f) and [Ameba-LS 0.2.1-dev](https://github.com/crystal-lang-tools/ameba-ls/tree/ab815324490a8f002a42b5af6cb27c4663e28365). Crystal V2 supplied no version in its reply. Ameba-LS is a companion linter.
+Versions were Microlite 0.28.0, [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/v0.20.0), [Lattice 0.8.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/1a3eb105e1b59f0c7c6227737b4a9dcfea489b47), the local [Crystal V2](https://github.com/skuznetsov/crystal_lsp/tree/5bc7b0c8a1028a568592f36aed07385dd0e48e93) binary, [Liger 0.1.2](https://github.com/nobodywasishere/liger/tree/60aecaa60d00b59dc8809d1bf5f006f9fd56fa8f) and [Ameba-LS 0.2.1-dev](https://github.com/crystal-lang-tools/ameba-ls/tree/ab815324490a8f002a42b5af6cb27c4663e28365). Crystal V2 supplied no version in its reply. Ameba-LS is a companion linter.
 
 To reproduce this comparison, use `connect(root, program, args, {waitMs: 0})` from [bench/lsp.mjs](bench/lsp.mjs) with a fresh directory for each binary. Pass `["--stdio"]` for Microlite and `[]` for the others. Read `client.info.capabilities` before calling `await client.close()`. This captures the initial response. Clients with different capabilities or dynamic registrations may see a different set.
 
@@ -66,7 +66,7 @@ To reproduce this comparison, use `connect(root, program, args, {waitMs: 0})` fr
 
 ## How well do results hold up?
 
-The [saved comparison](bench/structural.md#definition-accuracy) used 1,024 calls traced by Crystal 1.22.3. These are historical results for Microlite revision `fd222c3`. The 0.27.0 survey above covers capabilities only.
+The [saved comparison](bench/structural.md#definition-accuracy) used 1,024 calls traced by Crystal 1.22.3. These are historical results for Microlite revision `fd222c3`. The provider table above covers capabilities only.
 
 | Definition result | Microlite | Crystalline | Lattice |
 | --- | ---: | ---: | ---: |
@@ -82,9 +82,10 @@ Microlite more often jumped straight to the traced method. Crystalline more ofte
 - [Occurrence highlights](src/analysis/references.rs) use the same binding identity as references and inspect only the current buffer. Unresolved names have no highlights.
 - [Folding and selection](src/ranges.rs) use the open syntax tree even while indexing. Selection expands from the smallest useful node to its parents, with a line fallback in markup.
 - [Go to Type Definition](tests/type_definition.rs) follows inferred and declared types, including known members of partial unions. Ordinary definition still goes to the binding or method.
+- [Go to Implementation](tests/implementation.rs) finds concrete descendants, types that include a module, overrides and applicable method bodies. For an [untyped receiver](tests/structural_implementation.rs), it checks operations on the same value, typed destinations and guards at the cursor. Several types can lead to one inherited body.
 - [Import links](src/requires.rs) share the project resolver with completion and definition. A link needs a single destination. F12 offers all matches for wildcard imports.
 - [Automatic block closing](src/auto_end.rs) tries a temporary closing token against the current syntax tree. VS Code applies the edit only if the document and caret still match. Other editors can send `microlite/autoEnd` after Enter with `textDocument`, `position` and `options` containing `tabSize` and `insertSpaces`. The response is a single text edit or `null`.
 
 ## What to add next
 
-Go to implementation could start with overrides and included modules. Measure ambiguous dispatch and cold reference latency before adding call and type hierarchies.
+Measure ambiguous dispatch and cold navigation latency on large projects before adding call and type hierarchies.
