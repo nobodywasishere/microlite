@@ -109,7 +109,7 @@ impl Index {
             d.generated = true;
             d.enum_predicate = true;
             d.signature = format!("def {name} : Bool");
-            d.ty = Some(Summary::Named("Bool".into()));
+            d.ty = Some(Summary::Named(self.paths.typed("Bool")));
         }
         self.last_doc = previous_doc;
     }

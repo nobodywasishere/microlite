@@ -163,7 +163,10 @@ fn constant_annotations_override_the_initializer_and_skip_type_hints() {
         let index = Index::collect(&doc);
         let constant = &index.declarations[0];
         assert_eq!(constant.name, name, "{source}");
-        assert_eq!(constant.ty, Some(Summary::Named(ty.into())), "{source}");
+        assert!(
+            matches!(&constant.ty, Some(Summary::Named(name)) if name.as_str() == ty),
+            "{source}"
+        );
         assert_eq!(request(&source, "inlayHint"), json!([]), "{source}");
     }
 

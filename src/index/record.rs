@@ -84,7 +84,7 @@ impl Index {
                     d.name = format!("@{key}");
                 }
                 d.signature = format!("{prefix}{key}{suffix}");
-                d.ty = ty.map(|ty| Summary::Named(ty.into()));
+                d.ty = ty.map(|ty| Summary::Named(self.paths.typed(ty)));
             }
             params.push(Parameter {
                 name: key.into(),

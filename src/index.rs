@@ -15,7 +15,7 @@ pub mod returns;
 #[cfg(feature = "trace-types")]
 mod trace;
 use crate::document::{Document, Span, documentation};
-use crate::types::{Interner, PathId, numbers::integer_type, unions::UNKNOWN};
+use crate::types::{Interner, PathId, TypeRef, numbers::integer_type, unions::UNKNOWN};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -48,12 +48,12 @@ pub struct Index {
 // Closed files retain only the evidence needed to answer a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Summary {
-    Named(String),
+    Named(TypeRef),
     Receiver,
     BlockResult,
     LiteralBlock {
         name: String,
-        result: String,
+        result: TypeRef,
     },
     Operator {
         name: String,
@@ -102,7 +102,7 @@ pub enum Summary {
     Construct(returns::Constructor),
     Unknown,
     ClassCall {
-        owner: String,
+        owner: TypeRef,
         name: String,
         block: bool,
     },
@@ -110,6 +110,46 @@ pub enum Summary {
         index: usize,
         arity: usize,
     },
+}
+
+impl Summary {
+    fn rebind(&mut self, paths: &Interner) {
+        use Summary::*;
+        match self {
+            Named(ty) | LiteralBlock { result: ty, .. } | ClassCall { owner: ty, .. } => {
+                ty.rebind(paths)
+            }
+            Operator { operand, .. } => operand.rebind(paths),
+            Yielded { source, .. } | Projection { source, .. } | Guarded { source, .. } => {
+                source.rebind(paths)
+            }
+            Send { args, .. } => {
+                for (_, arg) in args {
+                    arg.rebind(paths);
+                }
+            }
+            Tuple(fields) | Alternatives(fields) => {
+                for field in fields {
+                    field.rebind(paths);
+                }
+            }
+            Indexed { operands, .. } | LogicalAssignment { operands, .. } => {
+                for operand in operands.iter_mut() {
+                    operand.rebind(paths);
+                }
+            }
+            Receiver
+            | BlockResult
+            | Pack(_)
+            | NonNilGetter(_)
+            | Forward { .. }
+            | Paths(_)
+            | Recursion
+            | Construct(_)
+            | Unknown
+            | Argument { .. } => {}
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -194,6 +234,14 @@ impl Declaration {
                 .chain(&mut self.extends)
             {
                 *id = paths.intern(self.paths.resolve(*id));
+            }
+            if let Some(summary) = &mut self.ty {
+                summary.rebind(paths);
+            }
+            if let BlockInputs::Sites(sites) = &mut self.block_inputs {
+                for input in sites.iter_mut().flat_map(|site| &mut site.values) {
+                    input.value.rebind(paths);
+                }
             }
             self.paths = paths.clone();
         }
@@ -394,7 +442,12 @@ pub(crate) struct YieldInput {
     pub splat: bool,
 }
 
-fn yields(doc: &Document, method: Node, params: &[Parameter]) -> (bool, BlockInputs) {
+fn yields(
+    paths: &Interner,
+    doc: &Document,
+    method: Node,
+    params: &[Parameter],
+) -> (bool, BlockInputs) {
     let block = params.iter().find(|p| p.kind == ParameterKind::Block);
     // Rescue, else and ensure are siblings of the main body. A method can
     // even consist solely of an exception handler.
@@ -445,7 +498,7 @@ fn yields(doc: &Document, method: Node, params: &[Parameter]) -> (bool, BlockInp
                 } else {
                     arg
                 };
-                let value = summarize_input(doc, method, body, expr, 0, &mut 128)
+                let value = summarize_input(paths, doc, method, body, expr, 0, &mut 128)
                     .unwrap_or(Summary::Unknown);
                 values.push(YieldInput { value, splat });
             }
@@ -474,6 +527,7 @@ fn yields(doc: &Document, method: Node, params: &[Parameter]) -> (bool, BlockInp
 // Resolve local copies at their reads while the syntax tree is available.
 // Alias chains and branches share a statement budget per input.
 fn summarize_input<'a>(
+    paths: &Interner,
     doc: &'a Document,
     method: Node<'a>,
     body: Node<'a>,
@@ -522,7 +576,7 @@ fn summarize_input<'a>(
                     return None;
                 }
                 let recv = call.child_by_field_name("receiver")?;
-                let source = summarize_input(doc, method, body, recv, depth + 1, budget)?;
+                let source = summarize_input(paths, doc, method, body, recv, depth + 1, budget)?;
                 return Some(Summary::Yielded {
                     source: Box::new(source),
                     name: doc.source(call.child_by_field_name("method")?).into(),
@@ -531,19 +585,19 @@ fn summarize_input<'a>(
                 });
             };
             if writes.is_empty() {
-                return Some(Summary::Named("NoReturn".into()));
+                return Some(Summary::Named(paths.typed("NoReturn")));
             }
             if writes.as_slice() == [None] {
-                return summarize_expr(doc, method, expr);
+                return summarize_expr(paths, doc, method, expr);
             }
             let mut arms = Vec::new();
-            summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
-                summarize_input(doc, method, body, rhs, depth + 1, budget)
+            summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
+                summarize_input(paths, doc, method, body, rhs, depth + 1, budget)
             })?;
             alternatives(arms)
         }
         "tuple" => summarize_tuple(expr, |field| {
-            summarize_input(doc, method, body, field, depth + 1, budget)
+            summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
         "instance_var" => returns::collect(doc, method, expr),
         "index_call" => {
@@ -552,7 +606,7 @@ fn summarize_input<'a>(
             if args.named_child_count() != 1 || expr.has_error() {
                 return None;
             }
-            let mut input = |n| summarize_input(doc, method, body, n, depth + 1, budget);
+            let mut input = |n| summarize_input(paths, doc, method, body, n, depth + 1, budget);
             Some(Summary::Indexed {
                 operands: Box::new([input(receiver)?, input(args.named_child(0)?)?]),
                 optional: doc.source(expr).ends_with('?'),
@@ -573,9 +627,9 @@ fn summarize_input<'a>(
             let ty = doc.source(args.named_child(0)?);
             Some(Summary::Named(
                 if doc.source(expr.child_by_field_name("method")?) == "as?" {
-                    format!("{ty}?")
+                    paths.typed(&format!("{ty}?"))
                 } else {
-                    ty.into()
+                    paths.typed(ty)
                 },
             ))
         }
@@ -587,28 +641,28 @@ fn summarize_input<'a>(
                 !matches!(n.kind(), "constant" | "generic_instance_type" | "self")
             }) =>
         {
-            projection(doc, expr, |receiver| {
-                summarize_input(doc, method, body, receiver, depth + 1, budget)
+            projection(paths, doc, expr, |receiver| {
+                summarize_input(paths, doc, method, body, receiver, depth + 1, budget)
             })
         }
         // The same block's result cannot establish its input.
         "yield" => None,
-        "op_assign" => summarize_value(doc, method, expr, depth),
-        _ => summarize_expr(doc, method, expr),
+        "op_assign" => summarize_value(paths, doc, method, expr, depth),
+        _ => summarize_expr(paths, doc, method, expr),
     }
 }
 
-fn summarize(doc: &Document, method: Node) -> Option<Summary> {
+fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> {
     let body = method.child_by_field_name("body")?;
     if body.byte_range().len() > 8192 {
         return None;
     }
-    let paths = flow::Flow::collect(doc, method, 64)?;
-    if paths.values.len() > 8 {
+    let flow = flow::Flow::collect(doc, method, 64)?;
+    if flow.values.len() > 8 {
         return None;
     }
-    if paths.values.is_empty() {
-        return (!paths.incomplete).then(|| Summary::Named("NoReturn".into()));
+    if flow.values.is_empty() {
+        return (!flow.incomplete).then(|| Summary::Named(paths.typed("NoReturn")));
     }
     if body.named_child_count() == 1
         && method.child_by_field_name("rescue").is_none()
@@ -619,17 +673,17 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
         return Some(summary);
     }
     let mut arms = Vec::new();
-    if paths.incomplete {
+    if flow.incomplete {
         arms.push(Summary::Unknown);
     }
-    for exit in paths.values {
+    for exit in flow.values {
         let Some(expr) = exit else {
-            arms.push(Summary::Named("Nil".into()));
+            arms.push(Summary::Named(paths.typed("Nil")));
             continue;
         };
         // Resolve assignments to a local before discarding the tree.
         let local = expr.kind() == "identifier"
-            && paths.writes.iter().any(|n| {
+            && flow.writes.iter().any(|n| {
                 n.start_byte() < expr.start_byte()
                     && n.child_by_field_name("lhs")
                         .is_some_and(|lhs| doc.source(lhs) == doc.source(expr))
@@ -639,14 +693,15 @@ fn summarize(doc: &Document, method: Node) -> Option<Summary> {
             if writes.iter().all(Option::is_none) {
                 return None;
             }
-            summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
-                summarize_expr(doc, method, rhs).or_else(|| returns::collect(doc, method, rhs))
+            summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
+                summarize_expr(paths, doc, method, rhs)
+                    .or_else(|| returns::collect(doc, method, rhs))
             })?;
         } else if local {
             arms.push(returns::guarded_local(doc, method, expr).unwrap_or(Summary::Unknown));
         } else {
-            let summary =
-                summarize_expr(doc, method, expr).or_else(|| returns::collect(doc, method, expr));
+            let summary = summarize_expr(paths, doc, method, expr)
+                .or_else(|| returns::collect(doc, method, expr));
             arms.push(summary.unwrap_or(Summary::Unknown));
         }
     }
@@ -665,6 +720,7 @@ fn alternatives(mut arms: Vec<Summary>) -> Option<Summary> {
 }
 
 fn summarize_writes<'a>(
+    paths: &Interner,
     doc: &'a Document,
     method: Node<'a>,
     expr: Node<'a>,
@@ -680,7 +736,8 @@ fn summarize_writes<'a>(
             // A conditional write may leave an incoming argument unchanged,
             // or leave a newly introduced variable nil.
             arms.push(
-                summarize_expr(doc, method, expr).unwrap_or_else(|| Summary::Named("Nil".into())),
+                summarize_expr(paths, doc, method, expr)
+                    .unwrap_or_else(|| Summary::Named(paths.typed("Nil"))),
             );
             continue;
         };
@@ -704,7 +761,7 @@ fn summarize_writes<'a>(
         for rhs in flow.values {
             arms.push(match rhs {
                 Some(n) => summarize_rhs(n).unwrap_or(Summary::Unknown),
-                None => Summary::Named("Nil".into()),
+                None => Summary::Named(paths.typed("Nil")),
             });
         }
     }
@@ -759,6 +816,7 @@ pub(crate) fn logical_assignment(doc: &Document, expr: Node) -> Option<bool> {
 // An argument can carry a different concrete receiver on every call.
 // Keep the chain and use ordinary method lookup when that receiver is known.
 fn projection<'a>(
+    paths: &Interner,
     doc: &Document,
     expr: Node<'a>,
     source: impl FnOnce(Node<'a>) -> Option<Summary>,
@@ -771,7 +829,7 @@ fn projection<'a>(
     let name = doc.source(method).to_owned();
     if matches!(receiver.kind(), "constant" | "generic_instance_type") {
         return Some(Summary::ClassCall {
-            owner: doc.source(receiver).into(),
+            owner: paths.typed(doc.source(receiver)),
             name,
             block,
         });
@@ -784,7 +842,13 @@ fn projection<'a>(
     })
 }
 
-fn receiver_projection(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
+fn receiver_projection(
+    paths: &Interner,
+    doc: &Document,
+    method: Node,
+    expr: Node,
+    depth: u8,
+) -> Option<Summary> {
     if depth > 4 {
         return None;
     }
@@ -792,32 +856,38 @@ fn receiver_projection(doc: &Document, method: Node, expr: Node, depth: u8) -> O
         "identifier" => {
             let writes = doc.writes_before(method.child_by_field_name("body")?, expr, &mut 64)?;
             if writes.as_slice() == [None] {
-                return summarize_expr(doc, method, expr);
+                return summarize_expr(paths, doc, method, expr);
             }
             // Follow literal initializers without chasing arbitrary local
             // calls back into this projection.
             let mut arms = Vec::new();
-            summarize_writes(doc, method, expr, writes, &mut arms, |rhs| {
-                literal_summary(doc, rhs, 0).map(Summary::Named)
+            summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
+                literal_summary(paths, doc, rhs).map(Summary::Named)
             })?;
             alternatives(arms)
         }
         "instance_var" => returns::collect(doc, method, expr),
         "call" if expr.child_by_field_name("receiver").is_none() => {
-            summarize_value(doc, method, expr, depth + 1)
+            summarize_value(paths, doc, method, expr, depth + 1)
         }
-        "call" => projection(doc, expr, |obj| {
-            receiver_projection(doc, method, obj, depth + 1)
+        "call" => projection(paths, doc, expr, |obj| {
+            receiver_projection(paths, doc, method, obj, depth + 1)
         }),
         _ => None,
     }
 }
 
-fn summarize_expr(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
-    summarize_value(doc, method, expr, 0)
+fn summarize_expr(paths: &Interner, doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+    summarize_value(paths, doc, method, expr, 0)
 }
 
-fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Option<Summary> {
+fn summarize_value(
+    paths: &Interner,
+    doc: &Document,
+    method: Node,
+    expr: Node,
+    depth: u8,
+) -> Option<Summary> {
     if depth > 4 {
         return None;
     }
@@ -862,7 +932,7 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             let block = single_block_value(expr)?;
             Some(Summary::LiteralBlock {
                 name: doc.source(expr.child_by_field_name("method")?).into(),
-                result: literal_summary(doc, block, 0)?,
+                result: literal_summary(paths, doc, block)?,
             })
         }
         "call"
@@ -888,8 +958,8 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
                     ),
                     _ => (None, arg),
                 };
-                let value = receiver_projection(doc, method, value, depth + 1)
-                    .or_else(|| literal_summary(doc, value, 0).map(Summary::Named))
+                let value = receiver_projection(paths, doc, method, value, depth + 1)
+                    .or_else(|| literal_summary(paths, doc, value).map(Summary::Named))
                     .unwrap_or(Summary::Unknown);
                 inputs.push((label, value));
             }
@@ -910,19 +980,19 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
                 if arg.kind() == "expressions" && arg.named_child_count() == 1 {
                     arg = arg.named_child(0)?;
                 }
-                let operand = receiver_projection(doc, method, arg, 0)
-                    .or_else(|| literal_summary(doc, arg, 0).map(Summary::Named))?;
+                let operand = receiver_projection(paths, doc, method, arg, 0)
+                    .or_else(|| literal_summary(paths, doc, arg).map(Summary::Named))?;
                 return Some(Summary::Operator {
                     name: doc.source(operator).into(),
                     operand: Box::new(operand),
                 });
             }
             if class.kind() != "constant" {
-                return receiver_projection(doc, method, expr, 0);
+                return receiver_projection(paths, doc, method, expr, 0);
             }
             let name = doc.source(expr.child_by_field_name("method")?);
             Some(Summary::ClassCall {
-                owner: doc.source(class).to_owned(),
+                owner: paths.typed(doc.source(class)),
                 name: name.to_owned(),
                 block: passes_block(expr),
             })
@@ -935,9 +1005,9 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             let operand = |node: Node| {
                 let value = match node.kind() {
                     "identifier" | "instance_var" => {
-                        summarize_input(doc, method, body, node, depth + 1, &mut 64)
+                        summarize_input(paths, doc, method, body, node, depth + 1, &mut 64)
                     }
-                    _ => summarize_value(doc, method, node, depth + 1),
+                    _ => summarize_value(paths, doc, method, node, depth + 1),
                 };
                 value.unwrap_or(Summary::Unknown)
             };
@@ -949,9 +1019,9 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
                 ]),
             })
         }
-        kind if kind == "tuple" || flow::exit_tuple(expr) => {
-            summarize_tuple(expr, |field| summarize_value(doc, method, field, depth + 1))
-        }
+        kind if kind == "tuple" || flow::exit_tuple(expr) => summarize_tuple(expr, |field| {
+            summarize_value(paths, doc, method, field, depth + 1)
+        }),
         "identifier" => {
             let params = method.child_by_field_name("params")?;
             let mut index = None;
@@ -981,7 +1051,7 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             };
             Some(doc.guarded_argument(method, expr, argument))
         }
-        _ => literal_summary(doc, expr, 0).map(Summary::Named),
+        _ => literal_summary(paths, doc, expr).map(Summary::Named),
     }
 }
 
@@ -1005,7 +1075,11 @@ fn summarize_tuple<'a>(
     Some(Summary::Tuple(fields.into_boxed_slice()))
 }
 
-fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {
+fn literal_summary(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
+    Some(paths.typed(&literal_name(doc, expr, 0)?))
+}
+
+fn literal_name(doc: &Document, expr: Node, depth: u8) -> Option<String> {
     if depth > 8 {
         return None;
     }
@@ -1024,7 +1098,7 @@ fn literal_summary(doc: &Document, expr: Node, depth: u8) -> Option<String> {
                 return Some(format!("Hash({k}, {})", annotation("of_value")?));
             }
             crate::types::collection_literal(expr, |child| {
-                literal_summary(doc, child, depth + 1)
+                literal_name(doc, child, depth + 1)
                     .map(|name| crate::types::Receiver::from_member(&name))
             })
         }
@@ -1039,7 +1113,7 @@ fn initializer_type(doc: &Document, expr: Node) -> Option<String> {
             return Some(doc.source(receiver).to_owned());
         }
     }
-    literal_summary(doc, expr, 0)
+    literal_name(doc, expr, 0)
 }
 
 // Keep only a single expression so params, rescue clauses or early exits
@@ -1332,7 +1406,7 @@ impl Index {
                 field.lazy_field = lazy.map(|_| LazyField::Getter);
                 field.name = format!("@{base}");
                 field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or(UNKNOWN));
-                field.ty = storage.map(Summary::Named);
+                field.ty = storage.map(|ty| Summary::Named(self.paths.typed(&ty)));
             }
             for suffix in suffixes {
                 self.declare(doc, call, id, owner, 6);
@@ -1363,12 +1437,12 @@ impl Index {
                 }
                 d.ty = match lazy {
                     Some(default) if class && *suffix != "=" => {
-                        Some(Summary::Named(default.clone()))
+                        Some(Summary::Named(self.paths.typed(default)))
                     }
                     Some(default) if *suffix != "=" && default != "Nil" => {
                         Some(Summary::NonNilGetter(format!("@{base}")))
                     }
-                    _ => ty.map(Summary::Named),
+                    _ => ty.map(|ty| Summary::Named(self.paths.typed(&ty))),
                 };
             }
         }
@@ -1491,16 +1565,16 @@ impl Index {
         }
         let ty = declared_type(doc, node)
             .filter(|&name| name != UNKNOWN)
-            .map(|name| Summary::Named(name.to_owned()))
+            .map(|name| Summary::Named(self.paths.typed(name)))
             .or_else(|| {
                 if kind == 6 {
-                    summarize(doc, node)
+                    summarize(&self.paths, doc, node)
                 } else if node.kind() == "macro_def" {
-                    macros::expression(doc, body?)
+                    macros::expression(&self.paths, doc, body?)
                 } else if kind == 8 {
-                    field_initializer(doc, node).map(Summary::Named)
+                    field_initializer(doc, node).map(|ty| Summary::Named(self.paths.typed(&ty)))
                 } else if node.kind() == "const_assign" {
-                    returns::constant(doc, node, owner)
+                    returns::constant(&self.paths, doc, node, owner)
                 } else {
                     None
                 }
@@ -1555,7 +1629,7 @@ impl Index {
             vec![]
         };
         let (yields, block_inputs) = match node.kind() {
-            "method_def" => yields(doc, node, &parameters),
+            "method_def" => yields(&self.paths, doc, node, &parameters),
             _ => (
                 scope.as_ref().is_some_and(|s| s.yields),
                 BlockInputs::Unknown,
@@ -1714,13 +1788,51 @@ fn index_uses_owners_and_real_source_spans() {
     );
     let name = &index.declarations[2];
     assert_eq!(name.owner(), "App::User");
-    assert_eq!(name.ty, Some(Summary::Named("String".into())));
+    assert_eq!(name.ty, Some(Summary::Named(index.paths.typed("String"))));
     assert_eq!(name.selection.json()["start"]["character"], 5);
 }
 
 #[cfg(test)]
 mod member_tests {
     use super::*;
+
+    #[test]
+    fn importing_a_declaration_rebinds_nested_returns_and_yield_inputs() {
+        let text = r#"def build
+  yield [1]
+  {Widget.new, compute { 1 }, "done"}
+end"#;
+        let generated = Index::fragment(&mut crate::parser(), text.into(), "Factory").unwrap();
+        let mut dest = Index::default();
+        dest.push(generated.declarations[0].clone());
+        let d = &dest.declarations[0];
+        let Some(Summary::Tuple(parts)) = &d.ty else {
+            panic!("{:?}", d.ty)
+        };
+        let [
+            Summary::ClassCall { owner, .. },
+            Summary::LiteralBlock { result, .. },
+            Summary::Named(value),
+        ] = &**parts
+        else {
+            panic!("{parts:?}")
+        };
+        let BlockInputs::Sites(sites) = &d.block_inputs else {
+            panic!()
+        };
+        let Summary::Named(input) = &sites[0].values[0].value else {
+            panic!()
+        };
+        for (ty, text) in [
+            (owner, "Widget"),
+            (result, "Int32"),
+            (value, "String"),
+            (input, "Array(Int32)"),
+        ] {
+            assert_eq!(ty.as_str(), text);
+            assert!(std::ptr::eq(ty.as_str(), dest.paths.typed(text).as_str()));
+        }
+    }
 
     #[test]
     fn reverse_lookup_keeps_overloads_and_rebuilds_after_an_overlay() {

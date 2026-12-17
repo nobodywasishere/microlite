@@ -593,7 +593,7 @@ impl<'a> Analysis<'a> {
     pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
         d.name != "new"
             || match &d.ty {
-                Some(Summary::Named(ty)) => ty == "self",
+                Some(Summary::Named(ty)) => ty.as_str() == "self",
                 Some(Summary::Construct(shape)) => self.delegated_type(target, *shape).is_some(),
                 _ => false,
             }
@@ -624,7 +624,9 @@ impl<'a> Analysis<'a> {
                     continue;
                 }
                 matched = true;
-                if d.name != "new" || matches!(&d.ty, Some(Summary::Named(ty)) if ty == "self") {
+                if d.name != "new"
+                    || matches!(&d.ty, Some(Summary::Named(ty)) if ty.as_str() == "self")
+                {
                     anchored = true;
                 } else if let Some(Summary::Construct(next)) = d.ty {
                     pending.push(next);

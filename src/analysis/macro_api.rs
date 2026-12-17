@@ -346,7 +346,10 @@ end"#;
             ["id", "id", "exp", "stringify", "is_a?"]
         );
         assert_eq!(items[3].1.documentation.as_deref(), Some("Keep my text."));
-        assert_eq!(items[3].1.ty, Some(Summary::Named("StringLiteral".into())));
+        assert_eq!(
+            items[3].1.ty,
+            Some(Summary::Named(items[3].1.paths.typed("StringLiteral")))
+        );
         assert_eq!(selected(&doc, items[4].1), "__crystal_pseudo_is_a?");
         assert_eq!(
             items[4].1.signature,
@@ -381,13 +384,15 @@ end"#;
             let find = |name| items.iter().find(|(_, d)| d.name == name).unwrap().1;
             let d = find("normalize");
             assert_eq!(d.owner(), format!("Crystal::Macros::{node}"));
-            assert_eq!(d.ty, Some(Summary::Named(node.into())));
+            assert_eq!(d.ty, Some(Summary::Named(d.paths.typed(node))));
             assert_eq!(d.documentation.as_deref(), Some("Normalize this node."));
             assert_eq!(selected(&doc, d), "normalize");
             assert_eq!(d.parameters[0].name, "lower");
             assert_eq!(
                 find("parts").ty,
-                Some(Summary::Named(format!("ArrayLiteral({node})")))
+                Some(Summary::Named(
+                    d.paths.typed(&format!("ArrayLiteral({node})"))
+                ))
             );
             assert_eq!(selected(&doc, find("parts")), "parts");
             let label = find("label");

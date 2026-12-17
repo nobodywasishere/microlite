@@ -426,7 +426,7 @@ end"#;
         assert!(create.class_method);
         assert_eq!(create.name, "create");
         assert_eq!(create.parameters[0].ty.as_deref(), Some("Int32"));
-        assert_eq!(create.ty, Some(Summary::Named("Item".into())));
+        assert_eq!(create.ty, Some(Summary::Named(index.paths.typed("Item"))));
         assert_eq!(index.constants["Shop::Item"].len(), 1);
         assert_eq!(index.constants["Shop::Item::CODE"].len(), 1);
         let field = &index.declarations[index.fields["Shop::Item"][0]];
@@ -505,7 +505,7 @@ end"#
         assert_eq!(fragment.sites.len(), 1);
         let send = &fragment.declarations[fragment.methods["Feed"][0]];
         assert_eq!(send.name, "send");
-        assert_eq!(send.ty, Some(Summary::Named("Bool".into())));
+        assert_eq!(send.ty, Some(Summary::Named(fragment.paths.typed("Bool"))));
     }
 
     #[test]

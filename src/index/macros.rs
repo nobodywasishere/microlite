@@ -1,5 +1,5 @@
 //! Static evidence from macro expressions and block splices. No user code runs.
-use super::{Document, Node, Span, Summary, declared_type};
+use super::{Document, Interner, Node, Span, Summary, declared_type};
 use crate::syntax::ancestors;
 use std::collections::BTreeMap;
 
@@ -240,7 +240,7 @@ impl MacroScope {
 // A macro body is template text. Replace only understood splices with
 // expression slots, then parse a single runtime expression. Matching the
 // byte positions prevents treating a generated method name as an argument.
-pub(super) fn expression(doc: &Document, body: Node) -> Option<Summary> {
+pub(super) fn expression(paths: &Interner, doc: &Document, body: Node) -> Option<Summary> {
     let def = body.parent()?;
     if def.has_error() {
         return None;
@@ -257,11 +257,11 @@ pub(super) fn expression(doc: &Document, body: Node) -> Option<Summary> {
         }
         let expr = part.named_child(0)?;
         let value = match expr.kind() {
-            "identifier" => super::summarize_expr(doc, def, expr)?,
+            "identifier" => super::summarize_expr(paths, doc, def, expr)?,
             "yield" if expr.named_child_count() == 0 => Summary::BlockResult,
             "call" if is_block_body(doc, def, expr) => Summary::BlockResult,
             "integer" | "float" | "boolean" | "true" | "false" | "nil" | "char" | "string"
-            | "symbol" => Summary::Named(super::literal_type(doc, expr)?.to_owned()),
+            | "symbol" => Summary::Named(paths.typed(super::literal_type(doc, expr)?)),
             _ => return None,
         };
         text.push_str(&doc.text[start..part.start_byte()]);
@@ -275,7 +275,7 @@ pub(super) fn expression(doc: &Document, body: Node) -> Option<Summary> {
     if root.has_error() || !fragment.recovered_dots.is_empty() {
         return None;
     }
-    let result = value(&fragment, root, &mut slots, 0)?;
+    let result = value(paths, &fragment, root, &mut slots, 0)?;
     slots.is_empty().then_some(result)
 }
 
@@ -292,6 +292,7 @@ fn is_block_body(doc: &Document, def: Node, expr: Node) -> bool {
 }
 
 fn value(
+    paths: &Interner,
     doc: &Document,
     expr: Node,
     slots: &mut BTreeMap<usize, Summary>,
@@ -300,7 +301,7 @@ fn value(
     if depth > 8 {
         return None;
     }
-    let mut inner = |child| value(doc, child, slots, depth + 1);
+    let mut inner = |child| value(paths, doc, child, slots, depth + 1);
     match expr.kind() {
         "expressions" if expr.named_child_count() == 1 => inner(expr.named_child(0)?),
         "identifier" if doc.source(expr) == "arg" => slots.remove(&expr.start_byte()),
@@ -315,7 +316,7 @@ fn value(
                 operands: Box::new([inner(parts.next()?)?, inner(parts.next()?)?]),
             })
         }
-        "call" => super::projection(doc, expr, inner),
-        _ => super::literal_summary(doc, expr, 0).map(Summary::Named),
+        "call" => super::projection(paths, doc, expr, inner),
+        _ => super::literal_summary(paths, doc, expr).map(Summary::Named),
     }
 }

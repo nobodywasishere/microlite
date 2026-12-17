@@ -1,6 +1,6 @@
 //! Keep only simple return paths. Resolve their members on the actual
 //! receiver at query time, including overrides from other files.
-use super::{Declaration, Document, Node, ParameterKind, Summary, literal_type};
+use super::{Declaration, Document, Interner, Node, ParameterKind, Summary, literal_type};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -401,15 +401,26 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
     })
 }
 
-pub(super) fn constant(doc: &Document, node: Node, owner: &str) -> Option<Summary> {
-    constant_value(doc, node.child_by_field_name("rhs")?, owner, 0)
+pub(super) fn constant(
+    paths: &Interner,
+    doc: &Document,
+    node: Node,
+    owner: &str,
+) -> Option<Summary> {
+    constant_value(paths, doc, node.child_by_field_name("rhs")?, owner, 0)
 }
 
-fn constant_value(doc: &Document, rhs: Node, owner: &str, depth: u8) -> Option<Summary> {
+fn constant_value(
+    paths: &Interner,
+    doc: &Document,
+    rhs: Node,
+    owner: &str,
+    depth: u8,
+) -> Option<Summary> {
     if depth > 4 {
         return None;
     }
-    if let Some(ty) = super::literal_summary(doc, rhs, 0) {
+    if let Some(ty) = super::literal_summary(paths, doc, rhs) {
         return Some(Summary::Named(ty));
     }
     if !matches!(rhs.kind(), "call" | "identifier") {
@@ -418,13 +429,15 @@ fn constant_value(doc: &Document, rhs: Node, owner: &str, depth: u8) -> Option<S
     // Reuse method return summaries so a closed file keeps the chain of
     // factory calls, while actual lookup still sees the current declarations.
     if doc.source(rhs.child_by_field_name("method").unwrap_or(rhs)) != "new" {
-        return super::projection(doc, rhs, |obj| constant_value(doc, obj, owner, depth + 1));
+        return super::projection(paths, doc, rhs, |obj| {
+            constant_value(paths, doc, obj, owner, depth + 1)
+        });
     }
     let class = match rhs.child_by_field_name("receiver") {
         Some(n) if matches!(n.kind(), "constant" | "generic_instance_type") => {
-            doc.source(n).to_owned()
+            paths.typed(doc.source(n))
         }
-        None if !owner.is_empty() => format!("::{owner}"),
+        None if !owner.is_empty() => paths.typed(&format!("::{owner}")),
         _ => return None,
     };
     Some(Summary::ClassCall {

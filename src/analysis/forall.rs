@@ -53,7 +53,7 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
             owner,
             name,
             block: true,
-        }) => name == "new" && applied(result).is_some_and(|(base, _)| base == owner),
+        }) => name == "new" && applied(result).is_some_and(|(base, _)| base == owner.as_str()),
         _ => false,
     };
     (implementation.owner() != parent.owner()

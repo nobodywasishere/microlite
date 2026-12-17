@@ -1149,7 +1149,7 @@ impl Context<'_> {
                     let Summary::Named(ty) = d.ty.as_ref()? else {
                         return None;
                     };
-                    Type(self.lookup(d.owner(), ty).unwrap_or_else(|| ty.clone()))
+                    Type(self.lookup(d.owner(), ty).unwrap_or_else(|| ty.to_string()))
                 }
                 "has_default_value?" => Bool(d.value.is_some()),
                 "default_value" => {
