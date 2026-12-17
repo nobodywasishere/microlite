@@ -1,5 +1,10 @@
 # Microlite TODO
 
+## Native host and responsiveness
+
+- [ ] Resolve the native and WASM handling of HTML macro data. Opening `_macros_inherited.html` over stdio returns `-32602`. Verify all 28 excluded definition sites before comparing the two hosts on the full corpus.
+- [ ] Profile completion on an incomplete line. The [two baseline runs](bench/phase-baseline.md) put p95 at 485–754 ms. Measure inference limits and repeated work for that operation separately when instrumenting Phase 6.
+
 ## Live ECR in the caller’s scope
 
 The [native suite](tests/ecr.rs) and [WASM worker](extension/test/worker.mjs) cover unsaved ECR edits, including UTF-16 line shifts with a fixed generated file. The [tracer](src/analysis/templates/trace.rs) follows bounded macro expansions to ECR calls or indexed source markers. It keeps caller scope separate from template text. A marker grants no permission to read a file.
