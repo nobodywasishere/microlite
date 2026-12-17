@@ -110,7 +110,7 @@ impl<'a> Analysis<'a> {
             let name = &matches[0].1.name;
             if matches.iter().any(|(_, d)| d.name != *name)
                 || self.lookup(target, name, false).len() != matches.len()
-                || unions::members(&agreed.name).contains(&UNKNOWN)
+                || agreed.name.has_unknown_arm()
             {
                 return None;
             }

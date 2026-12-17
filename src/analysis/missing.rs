@@ -243,7 +243,7 @@ impl<'a> Analysis<'a> {
             return resolve(&target);
         };
         let mut results: Vec<(&str, &Declaration)> = vec![];
-        let partial = super::unions::members(&target.name).contains(&UNKNOWN);
+        let partial = target.name.has_unknown_arm();
         for arm in arms {
             let mut methods = resolve(&arm);
             // An inferred interface can mix shared implementations with

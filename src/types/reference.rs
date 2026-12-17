@@ -1,5 +1,5 @@
 //! A restriction retains its source spelling for signatures and reflection.
-//! Resolve the semantic identity only within the originating server.
+//! Semantic identity is scoped to the originating table.
 use super::{
     Interner, PathId,
     arena::{Ty, TyId},
@@ -51,6 +51,19 @@ impl TypeRef {
 
     pub(crate) fn is_unknown(&self) -> bool {
         matches!(self.id.and_then(|id| self.paths.get(id)), Some(Ty::Unknown))
+    }
+
+    // Unknown elements inside a collection or proc do not make the outer
+    // receiver partial. The arena has already flattened top-level unions.
+    pub(crate) fn has_unknown_arm(&self) -> bool {
+        match self.id.and_then(|id| self.paths.get(id)) {
+            Some(Ty::Unknown) => true,
+            Some(Ty::Union(arms)) => arms
+                .iter()
+                .any(|&id| matches!(self.paths.get(id), Some(Ty::Unknown))),
+            Some(_) => false,
+            None => super::unions::members(self).contains(&super::unions::UNKNOWN),
+        }
     }
 
     pub(crate) fn rebind(&mut self, paths: &Interner) {
@@ -121,6 +134,24 @@ impl Deref for TypeRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partiality_only_includes_unknowns_at_the_dispatch_level() {
+        let types = Interner::default();
+        for name in [
+            "_",
+            "?",
+            "A | _",
+            "~(A | B)",
+            "Union(A, Union(B, _))",
+            "NoReturn | _",
+        ] {
+            assert!(types.typed(name).has_unknown_arm(), "{name}");
+        }
+        for name in ["A?", "Array(_)", "{key: _}", "(A -> _)?", "A | Box(B | _)"] {
+            assert!(!types.typed(name).has_unknown_arm(), "{name}");
+        }
+    }
 
     #[test]
     fn reusing_an_unbound_type_does_not_override_a_lexical_parameter() {

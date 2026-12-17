@@ -5,10 +5,7 @@ use crate::{
     analysis::constant,
     index::{Declaration, Index},
     syntax::ancestors,
-    types::{
-        Receiver,
-        unions::{self, UNKNOWN},
-    },
+    types::Receiver,
 };
 
 pub(crate) type Checked<T> = Result<T, &'static str>;
@@ -200,7 +197,7 @@ impl Analysis<'_> {
                 .filter(|p| p.child_by_field_name("method") == Some(node))
                 .unwrap_or(node);
             if let Some((recv, _, external)) = self.dispatch(call, 0) {
-                if unions::members(&recv.name).contains(&UNKNOWN) {
+                if recv.name.has_unknown_arm() {
                     return Err(INCOMPLETE);
                 }
                 if !self.lookup(&recv, new, external).is_empty() {
