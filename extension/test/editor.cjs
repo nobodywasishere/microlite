@@ -58,6 +58,9 @@ exports.run = async function () {
   const header = draft.lineAt(1).range.end;
   draftEditor.selection = new vscode.Selection(header, header);
   await config.update("autoEnd", true, vscode.ConfigurationTarget.Workspace);
+  // VS Code's type command ignores input in a background window.
+  await waitFor(() => vscode.window.state.focused && vscode.window.activeTextEditor === draftEditor,
+    "Enter requires the VS Code test window to have focus");
   await run("microlite.enter");
   assert.equal(draft.getText(), "class Item\n  def total\n    \n  end\nend");
   await waitFor(() => draftEditor.selection.active.isEqual(new vscode.Position(2, 4)), "Wrong body position");
@@ -345,6 +348,8 @@ exports.run = async function () {
   assert.equal(helper.getText(error.range), "missing_for_check");
   assert.deepEqual(await fromDisk(), original);
   await edit(saved, error.range, "size");
+  await waitFor(() => !errors(saved).length, "Saved Crystal error survived an unsaved edit");
+  assert.ok(helper.isDirty);
   assert.ok(await helper.save());
   const boot = vscode.Uri.joinPath(root, "boot.cr");
   await waitFor(() => !errors(saved).length && !errors(boot).length, "Compiler errors survived a fix");
@@ -403,6 +408,8 @@ exports.run = async function () {
     "No compiler error on saved.ecr");
   assert.equal(rendered.getText(templateError.range), "missing_in_ecr");
   await edit(ecr, templateError.range, "size");
+  await waitFor(() => !errors(ecr).length, "Saved ECR error survived an unsaved edit");
+  assert.ok(rendered.isDirty);
   assert.ok(await rendered.save());
   await waitFor(() => !errors(ecr).length && !errors(boot).length, "ECR errors survived a fix");
   assert.ok(doc.isDirty && other.isDirty && template.isDirty);
@@ -481,5 +488,6 @@ exports.run = async function () {
   }, "The packaged SDK did not resolve YAML.parse");
   const yamlSource = await vscode.workspace.openTextDocument(expected);
   assert.equal(yamlSource.getText(yamlDefinition.range), "parse");
+
   require("node:fs").writeFileSync(vscode.Uri.joinPath(root, "passed").fsPath, "Editor checks passed\n");
 };
