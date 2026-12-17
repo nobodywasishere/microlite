@@ -7,12 +7,19 @@ use crate::{
 use serde_json::Value;
 use tree_sitter::Node;
 
-impl Index {
-    pub(crate) fn skipped(&self, project: Option<&Project>) -> bool {
+// Interpret the index's per-program entries with the currently selected project.
+pub(crate) trait ProjectImports {
+    fn skipped(&self, project: Option<&Project>) -> bool;
+    fn possible_imports(&self, project: Option<&Project>) -> Option<&[String]>;
+    fn imports_for(&self, project: Option<&Project>) -> &[String];
+}
+
+impl ProjectImports for Index {
+    fn skipped(&self, project: Option<&Project>) -> bool {
         self.skipped_by.contains(&project.map(|p| p.program().id))
     }
 
-    pub(crate) fn possible_imports(&self, project: Option<&Project>) -> Option<&[String]> {
+    fn possible_imports(&self, project: Option<&Project>) -> Option<&[String]> {
         match self
             .uncertain_requires
             .get(&project.map(|p| p.program().id))
@@ -22,7 +29,7 @@ impl Index {
         }
     }
 
-    pub(crate) fn imports_for(&self, project: Option<&Project>) -> &[String] {
+    fn imports_for(&self, project: Option<&Project>) -> &[String] {
         project
             .and_then(|p| self.project_requires.get(&p.program().id))
             .unwrap_or(&self.requires)
@@ -181,11 +188,11 @@ impl Project {
         let mut index = Index::collect_in(doc, paths);
         if doc.text.contains("skip_file") {
             for program in projects.iter().flat_map(|p| &p.programs) {
-                if program.target.skips_file(doc) == Some(true) {
+                if skips_file(&program.target, doc) == Some(true) {
                     index.skipped_by.push(Some(program.id));
                 }
             }
-            if fallback.skips_file(doc) == Some(true) {
+            if skips_file(fallback, doc) == Some(true) {
                 index.skipped_by.push(None);
             }
         }
@@ -196,13 +203,13 @@ impl Project {
         // vary by program, including in a shared SDK that has no retained AST.
         for program in projects.iter().flat_map(|p| &p.programs) {
             let mut paths = index.requires.clone();
-            let other = program.target.add_imports(doc, &mut paths, None);
+            let other = add_imports(&program.target, doc, &mut paths, None);
             if !matches!(&other, Some(v) if v.is_empty()) {
                 index.uncertain_requires.insert(Some(program.id), other);
             }
             index.project_requires.insert(program.id, paths);
         }
-        let other = fallback.add_imports(doc, &mut index.requires, None);
+        let other = add_imports(fallback, doc, &mut index.requires, None);
         if !matches!(&other, Some(v) if v.is_empty()) {
             index.uncertain_requires.insert(None, other);
         }
@@ -213,197 +220,194 @@ impl Project {
     }
 }
 
-impl Target {
-    // Only a leading, definitely executed skip can discard the entire file.
-    // Preserve earlier declarations and files with undecidable guards.
-    fn skips_file(&self, doc: &Document) -> Option<bool> {
-        let root = doc.tree.root_node();
-        let mut pending = root.named_children(&mut root.walk()).collect::<Vec<_>>();
-        pending.reverse();
-        while let Some(node) = pending.pop() {
-            if node.is_extra() || doc.source(node).trim().is_empty() {
-                continue;
-            }
-            if node.has_error() {
-                return None;
-            }
-            if matches!(node.kind(), "macro_if" | "macro_unless") {
-                if let Some(body) = self.selected_arm(doc, node)? {
-                    let mut parts = body.named_children(&mut body.walk()).collect::<Vec<_>>();
-                    parts.reverse();
-                    pending.extend(parts);
-                }
-                continue;
-            }
-            if node.kind() != "macro_statement" {
-                return None;
-            }
-            let expr = node.named_child(0)?.named_child(0)?;
-            match expr.kind() {
-                "identifier" if doc.source(expr) == "skip_file" => return Some(true),
-                "modifier_if" | "modifier_unless"
-                    if doc.source(expr.child_by_field_name("then")?) == "skip_file" =>
-                {
-                    // Even an unknown earlier skip cannot defeat a subsequent
-                    // unconditional skip. Neither directive emits source.
-                    if self.condition(doc, expr.child_by_field_name("cond")?)
-                        == Some(expr.kind() == "modifier_if")
-                    {
-                        return Some(true);
-                    }
-                }
-                _ => return None,
-            }
+// Only a leading, definitely executed skip can discard the entire file.
+// Preserve earlier declarations and files with undecidable guards.
+fn skips_file(target: &Target, doc: &Document) -> Option<bool> {
+    let root = doc.tree.root_node();
+    let mut pending = root.named_children(&mut root.walk()).collect::<Vec<_>>();
+    pending.reverse();
+    while let Some(node) = pending.pop() {
+        if node.is_extra() || doc.source(node).trim().is_empty() {
+            continue;
         }
-        Some(false)
-    }
-
-    // Only revisit files with unresolved imports guarded by file access.
-    // Start with unconditional edges so selected arms retain source order.
-    pub(crate) fn input_imports(
-        &self,
-        doc: &Document,
-        inputs: crate::macros::Inputs<'_>,
-    ) -> Vec<String> {
-        let mut paths = Index::collect(doc).requires;
-        self.add_imports(doc, &mut paths, Some(inputs));
-        paths
-    }
-
-    fn add_imports(
-        &self,
-        doc: &Document,
-        requires: &mut Vec<String>,
-        inputs: Option<crate::macros::Inputs<'_>>,
-    ) -> Option<Vec<String>> {
-        let mut uncertain = Some(Vec::new());
-        let root = doc.tree.root_node();
-        let mut cursor = root.walk();
-        // Index::collect already has the unconditional requires. Insert each
-        // selected arm where it appears so definition results stay in order.
-        let mut offset = 0;
-        for node in root.named_children(&mut cursor) {
-            if node.kind() == "require" {
-                offset += 1;
-            } else if matches!(node.kind(), "macro_if" | "macro_unless") {
-                if let Some(paths) = self
-                    .branch_imports(doc, node)
-                    .or_else(|| self.declaration_imports(doc, node, inputs))
-                {
-                    let at = offset.min(requires.len());
-                    offset = at + paths.len();
-                    requires.splice(at..at, paths);
-                } else if doc.source(node).contains("require") {
-                    match (&mut uncertain, import_branches(doc, node)) {
-                        (Some(all), Some(paths)) => all.extend(paths),
-                        _ => uncertain = None,
-                    }
-                }
-            }
-        }
-        uncertain
-    }
-
-    // A selected branch may declare a type or foreign function beside its
-    // imports. Evaluate with no program symbols and validate the whole output
-    // before taking any paths. Never execute a project call to discover files.
-    fn declaration_imports(
-        &self,
-        doc: &Document,
-        node: Node,
-        inputs: Option<crate::macros::Inputs<'_>>,
-    ) -> Option<Vec<String>> {
-        if !doc.source(node).contains("require") {
+        if node.has_error() {
             return None;
         }
-        // File contents can select a literal import, never supply its path.
-        let inputs = inputs.filter(|_| import_branches(doc, node).is_some());
-        let context = crate::macros::Context {
-            inputs,
-            owners: None,
-            files: &[],
-            owner: "",
-            target: self,
-            uri: inputs.map_or("", |i| i.origin),
-            before: 0,
+        if matches!(node.kind(), "macro_if" | "macro_unless") {
+            if let Some(body) = target.selected_arm(doc, node)? {
+                let mut parts = body.named_children(&mut body.walk()).collect::<Vec<_>>();
+                parts.reverse();
+                pending.extend(parts);
+            }
+            continue;
+        }
+        if node.kind() != "macro_statement" {
+            return None;
+        }
+        let expr = node.named_child(0)?.named_child(0)?;
+        match expr.kind() {
+            "identifier" if doc.source(expr) == "skip_file" => return Some(true),
+            "modifier_if" | "modifier_unless"
+                if doc.source(expr.child_by_field_name("then")?) == "skip_file" =>
+            {
+                // Even an unknown earlier skip cannot defeat a subsequent
+                // unconditional skip. Neither directive emits source.
+                if target.condition(doc, expr.child_by_field_name("cond")?)
+                    == Some(expr.kind() == "modifier_if")
+                {
+                    return Some(true);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(false)
+}
+
+// Only revisit files with unresolved imports guarded by file access.
+// Start with unconditional edges so selected arms retain source order.
+pub(crate) fn input_imports(
+    target: &Target,
+    doc: &Document,
+    inputs: crate::macros::Inputs<'_>,
+) -> Vec<String> {
+    let mut paths = Index::collect(doc).requires;
+    add_imports(target, doc, &mut paths, Some(inputs));
+    paths
+}
+
+fn add_imports(
+    target: &Target,
+    doc: &Document,
+    requires: &mut Vec<String>,
+    inputs: Option<crate::macros::Inputs<'_>>,
+) -> Option<Vec<String>> {
+    let mut uncertain = Some(Vec::new());
+    let root = doc.tree.root_node();
+    let mut cursor = root.walk();
+    // Index::collect already has the unconditional requires. Insert each
+    // selected arm where it appears so definition results stay in order.
+    let mut offset = 0;
+    for node in root.named_children(&mut cursor) {
+        if node.kind() == "require" {
+            offset += 1;
+        } else if matches!(node.kind(), "macro_if" | "macro_unless") {
+            if let Some(paths) = branch_imports(target, doc, node)
+                .or_else(|| declaration_imports(target, doc, node, inputs))
+            {
+                let at = offset.min(requires.len());
+                offset = at + paths.len();
+                requires.splice(at..at, paths);
+            } else if doc.source(node).contains("require") {
+                match (&mut uncertain, import_branches(doc, node)) {
+                    (Some(all), Some(paths)) => all.extend(paths),
+                    _ => uncertain = None,
+                }
+            }
+        }
+    }
+    uncertain
+}
+
+// A selected branch may declare a type or foreign function beside its
+// imports. Evaluate with no program symbols and validate the whole output
+// before taking any paths. Never execute a project call to discover files.
+fn declaration_imports(
+    target: &Target,
+    doc: &Document,
+    node: Node,
+    inputs: Option<crate::macros::Inputs<'_>>,
+) -> Option<Vec<String>> {
+    if !doc.source(node).contains("require") {
+        return None;
+    }
+    // File contents can select a literal import, never supply its path.
+    let inputs = inputs.filter(|_| import_branches(doc, node).is_some());
+    let context = crate::macros::Context {
+        inputs,
+        owners: None,
+        files: &[],
+        owner: "",
+        target,
+        uri: inputs.map_or("", |i| i.origin),
+        before: 0,
+    };
+    let text = crate::macros::inline(&context, doc, node)?;
+    if text.trim().is_empty() {
+        return Some(vec![]);
+    }
+    let body = Document::new(&mut crate::parser(), text, 0);
+    let root = body.tree.root_node();
+    if root.has_error() || !body.recovered_dots.is_empty() {
+        return None;
+    }
+    let mut paths = vec![];
+    let mut declaration = false;
+    for stmt in root.named_children(&mut root.walk()) {
+        let decl = if stmt.kind() == "visibility_modifier" {
+            stmt.named_child(1)?
+        } else {
+            stmt
         };
-        let text = crate::macros::inline(&context, doc, node)?;
-        if text.trim().is_empty() {
-            return Some(vec![]);
+        match decl.kind() {
+            "comment" | "annotation" => {}
+            "require" => literal_imports(body.source(decl), &mut paths)?,
+            "class_def" | "struct_def" | "module_def" | "lib_def" | "fun_def" | "alias"
+            | "const_assign" | "method_def" => declaration = true,
+            _ => return None,
         }
-        let body = Document::new(&mut crate::parser(), text, 0);
-        let root = body.tree.root_node();
-        if root.has_error() || !body.recovered_dots.is_empty() {
-            return None;
-        }
-        let mut paths = vec![];
-        let mut declaration = false;
-        for stmt in root.named_children(&mut root.walk()) {
-            let decl = if stmt.kind() == "visibility_modifier" {
-                stmt.named_child(1)?
-            } else {
-                stmt
-            };
-            match decl.kind() {
-                "comment" | "annotation" => {}
-                "require" => literal_imports(body.source(decl), &mut paths)?,
-                "class_def" | "struct_def" | "module_def" | "lib_def" | "fun_def" | "alias"
-                | "const_assign" | "method_def" => declaration = true,
+    }
+    (declaration || inputs.is_some()).then_some(paths)
+}
+
+// Follow only selected arms, in source order, without borrowing Rust's
+// call stack for deeply nested conditions in generated files.
+fn branch_imports(target: &Target, doc: &Document, n: Node<'_>) -> Option<Vec<String>> {
+    enum Part<'a> {
+        Guard(Node<'a>),
+        Text(&'a str),
+    }
+    let mut paths = Vec::new();
+    let mut pending = vec![Part::Guard(n)];
+    while let Some(part) = pending.pop() {
+        let guard = match part {
+            Part::Guard(guard) => guard,
+            Part::Text(text) => {
+                literal_imports(text, &mut paths)?;
+                continue;
+            }
+        };
+        let Some(body) = target.selected_arm(doc, guard)? else {
+            continue;
+        };
+        // Quoted paths can span several macro_content nodes. Parse
+        // contiguous literal text together, splitting at nested guards.
+        let at = pending.len();
+        let mut start = body.start_byte();
+        for child in body.named_children(&mut body.walk()) {
+            match child.kind() {
+                "macro_content" => continue,
+                "macro_if" | "macro_unless" => {}
                 _ => return None,
             }
-        }
-        (declaration || inputs.is_some()).then_some(paths)
-    }
-
-    // Follow only selected arms, in source order, without borrowing Rust's
-    // call stack for deeply nested conditions in generated files.
-    fn branch_imports(&self, doc: &Document, n: Node<'_>) -> Option<Vec<String>> {
-        enum Part<'a> {
-            Guard(Node<'a>),
-            Text(&'a str),
-        }
-        let mut paths = Vec::new();
-        let mut pending = vec![Part::Guard(n)];
-        while let Some(part) = pending.pop() {
-            let guard = match part {
-                Part::Guard(guard) => guard,
-                Part::Text(text) => {
-                    literal_imports(text, &mut paths)?;
-                    continue;
-                }
-            };
-            let Some(body) = self.selected_arm(doc, guard)? else {
-                continue;
-            };
-            // Quoted paths can span several macro_content nodes. Parse
-            // contiguous literal text together, splitting at nested guards.
-            let at = pending.len();
-            let mut start = body.start_byte();
-            for child in body.named_children(&mut body.walk()) {
-                match child.kind() {
-                    "macro_content" => continue,
-                    "macro_if" | "macro_unless" => {}
-                    _ => return None,
-                }
-                let prefix = &doc.text[start..child.start_byte()];
-                // Keep controls on statement boundaries, otherwise a comment
-                // or a partial statement could join the adjacent text.
-                let suffix = &doc.text[child.end_byte()..body.end_byte()];
-                let tail = suffix.split(['\r', '\n']).next()?.trim_start();
-                if !prefix.rsplit(['\r', '\n']).next()?.trim().is_empty()
-                    || (!tail.is_empty() && !tail.starts_with('#'))
-                {
-                    return None;
-                }
-                pending.push(Part::Text(prefix));
-                pending.push(Part::Guard(child));
-                start = child.end_byte();
+            let prefix = &doc.text[start..child.start_byte()];
+            // Keep controls on statement boundaries, otherwise a comment
+            // or a partial statement could join the adjacent text.
+            let suffix = &doc.text[child.end_byte()..body.end_byte()];
+            let tail = suffix.split(['\r', '\n']).next()?.trim_start();
+            if !prefix.rsplit(['\r', '\n']).next()?.trim().is_empty()
+                || (!tail.is_empty() && !tail.starts_with('#'))
+            {
+                return None;
             }
-            pending.push(Part::Text(&doc.text[start..body.end_byte()]));
-            pending[at..].reverse();
+            pending.push(Part::Text(prefix));
+            pending.push(Part::Guard(child));
+            start = child.end_byte();
         }
-        Some(paths)
+        pending.push(Part::Text(&doc.text[start..body.end_byte()]));
+        pending[at..].reverse();
     }
+    Some(paths)
 }
 
 // Keep an entire arm opaque if it contains more than literal requires and

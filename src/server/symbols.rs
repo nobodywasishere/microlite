@@ -3,7 +3,7 @@ use super::SpanExt;
 use crate::{
     Server,
     index::{Declaration, Index, outline},
-    project::Project,
+    project::{Project, ProjectImports},
 };
 use serde_json::{Value, json};
 

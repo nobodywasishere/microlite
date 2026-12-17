@@ -8,7 +8,12 @@ mod requires;
 mod symbols;
 use crate::occurrences::{Source, Spellings};
 use crate::world::{MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
-use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
+use crate::{
+    analysis::Analysis,
+    document::Document,
+    index::Index,
+    project::{Project, ProjectImports},
+};
 pub use protocol::{DocumentExt, SpanExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -927,7 +932,7 @@ impl Server {
             closed = Document::new(&mut crate::parser(), text.clone(), 0);
             &closed
         };
-        Some(self.target(uri).input_imports(doc, inputs))
+        Some(crate::project::input_imports(self.target(uri), doc, inputs))
     }
 
     fn graph<'a>(
