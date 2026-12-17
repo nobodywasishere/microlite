@@ -29,7 +29,7 @@ impl<'a> Analysis<'a> {
             macro_api: None,
             macro_types: Default::default(),
             renaming: false,
-            missing_body: Default::default(),
+            local_bodies: Default::default(),
             missing_hooks: Default::default(),
             visible: None,
             names: Default::default(),

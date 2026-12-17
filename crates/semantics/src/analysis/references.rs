@@ -1,7 +1,8 @@
 //! Resolve occurrences against the same declarations as F12.
 mod rename;
 use super::{
-    Analysis, Location, Node, Position, Span, ancestors, conditions, in_text, is_scope, named_key,
+    Analysis, Location, Node, Outcome, Position, Span, ancestors, conditions, in_text, is_scope,
+    named_key,
 };
 use crate::{index::Index, syntax::word};
 pub use rename::{AMBIGUOUS, Checked, valid};
@@ -327,7 +328,11 @@ impl<'a> Analysis<'a> {
                 hits.push(hit);
             }
         }
-        // A local result may need a skipped definition.
-        Ok(!self.missing_body.get())
+        // Retry only when this query needed a body the projection omitted.
+        Ok(self
+            .local_bodies
+            .borrow()
+            .values()
+            .all(Outcome::is_complete))
     }
 }

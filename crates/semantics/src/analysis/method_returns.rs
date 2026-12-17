@@ -1,29 +1,50 @@
-use super::{Analysis, Receiver, Summary, returns::Results};
+use super::{Analysis, Outcome, Reason, Receiver, Summary, returns::Results};
 use crate::index::flow::Flow;
 use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
 
+// Memoize only definitions this query actually needs. A projected source
+// retains their original offsets even when a whole declaration was omitted.
+pub(super) type LocalBodies<'a> =
+    std::cell::RefCell<std::collections::HashMap<usize, Outcome<Option<Node<'a>>>>>;
+
 impl<'a> Analysis<'a> {
-    pub(super) fn local_return_hint(&self, method: &super::Declaration) -> Option<Receiver> {
-        let start = self.doc.byte_offset(method.selection.start)?;
-        let def = self
-            .doc
-            .tree
-            .root_node()
-            .named_descendant_for_byte_range(start, start)
-            .and_then(|name| {
-                name.parent().filter(|def| {
-                    def.kind() == "method_def" && def.child_by_field_name("name") == Some(name)
-                })
-            });
-        let Some(def) = def else {
-            self.missing_body.set(true);
-            return None;
+    pub(super) fn local_return_hint(
+        &self,
+        method: &super::Declaration,
+    ) -> Outcome<Option<Receiver>> {
+        let Some(start) = self.doc.byte_offset(method.selection.start) else {
+            return Outcome::complete(None);
         };
-        if def.child_by_field_name("type").is_some() {
-            return None;
-        }
-        self.hint_type(def)
+        let body = *self
+            .local_bodies
+            .borrow_mut()
+            .entry(start)
+            .or_insert_with(|| {
+                let def = self
+                    .doc
+                    .tree
+                    .root_node()
+                    .named_descendant_for_byte_range(start, start)
+                    .and_then(|name| {
+                        name.parent().filter(|def| {
+                            def.kind() == "method_def"
+                                && def.child_by_field_name("name") == Some(name)
+                        })
+                    });
+                match def {
+                    Some(node) => Outcome::complete(Some(node)),
+                    None => Outcome::partial(None, Reason::MissingBody),
+                }
+            });
+        // Release the map borrow before recursively inferring this body.
+        body.map(|method| {
+            let def = method?;
+            if def.child_by_field_name("type").is_some() {
+                return None;
+            }
+            self.hint_type(def)
+        })
     }
 
     // A declaration has an exact source identity. Looking its name up
@@ -131,5 +152,89 @@ impl<'a> Analysis<'a> {
             }
         }
         result.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        analysis::{
+            Location,
+            references::{ReferenceFile, Symbol},
+        },
+        document::Document,
+        index::Index,
+        target::DEFAULT_TARGET,
+        world::occurrences::Source,
+    };
+
+    #[test]
+    fn projected_references_retry_only_for_demanded_bodies() {
+        let text = r#"class String
+  def marker : Int32
+    1
+  end
+  def factory
+    "value"
+  end
+  def run
+    self.marker
+    factory.marker
+  end
+  def unused
+    "Long unrelated method omitted from a partial parse"
+    "Long unrelated method omitted from a partial parse"
+    "Long unrelated method omitted from a partial parse"
+  end
+end"#;
+        let mut parser = crate::parser();
+        let full = Document::new(&mut parser, text.into(), 0);
+        let index = Index::collect(&full);
+        let source = Source::collect(full, &DEFAULT_TARGET);
+        let sites = source.candidates("marker");
+        let partial = source.project(&mut parser, &sites).unwrap();
+        let full = source.document(&mut parser);
+        let method = |name: &str| index.declarations.iter().find(|d| d.name == name).unwrap();
+        let marker = method("marker").selection;
+        let symbol = Symbol {
+            name: "marker".into(),
+            range: marker,
+            targets: vec![Location::new("file", marker)],
+            local: false,
+        };
+        let file = ReferenceFile {
+            index: Some(&index),
+            imports: &|_| vec![],
+        };
+        let scan = |doc: &Document, site: usize, complete: bool| {
+            let query = Analysis::new("file", doc, vec![("file", &index)], &DEFAULT_TARGET);
+            let mut hits = vec![];
+            assert_eq!(
+                query
+                    .scan_references(&file, &symbol, &[site], false, None, &mut hits)
+                    .unwrap(),
+                complete,
+            );
+            assert_eq!(hits.len(), 1);
+        };
+        scan(&partial, sites[1], true);
+        scan(&partial, sites[2], false);
+        scan(&full, sites[2], true);
+
+        let query = Analysis::new("file", &partial, vec![("file", &index)], &DEFAULT_TARGET);
+        // An explicit return type needs no inferred hint. Only a missing
+        // declaration warrants a retry, and only within this snapshot.
+        let annotated = query.local_return_hint(method("marker"));
+        assert!(annotated.value.is_none() && annotated.is_complete());
+        for _ in 0..2 {
+            let missing = query.local_return_hint(method("factory"));
+            assert_eq!(missing.reason, Some(Reason::MissingBody));
+            assert!(missing.value.is_none());
+        }
+        let nested = query.nested("file", &full);
+        let resolved = nested.local_return_hint(method("factory"));
+        assert!(resolved.is_complete());
+        assert_eq!(resolved.value.unwrap().name, "String");
     }
 }

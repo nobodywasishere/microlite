@@ -17,6 +17,8 @@ mod macros;
 mod members;
 mod method_returns;
 mod missing;
+mod outcome;
+pub(crate) use outcome::{Outcome, Reason};
 mod owners;
 mod problem;
 pub use owners::Owners;
@@ -75,7 +77,7 @@ pub struct Analysis<'a> {
     pub(crate) exhausted: std::cell::Cell<bool>,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
     renaming: bool,
-    missing_body: std::cell::Cell<bool>,
+    local_bodies: method_returns::LocalBodies<'a>,
     missing_hooks: std::cell::OnceCell<bool>,
     visible: Option<owners::Visible<'a>>,
     pub doc: &'a Document,
@@ -1083,7 +1085,7 @@ impl<'a> Analysis<'a> {
                     method.ty,
                     Some(Summary::Alternatives(_) | Summary::Named(_) | Summary::Tuple(_))
                 ))
-            && let Some(local) = self.local_return_hint(method)
+            && let Some(local) = self.local_return_hint(method).value
         {
             if let Some(specific) = &indexed
                 && let Some(refined) = specific.fill_tuple(&self.paths, &local)
