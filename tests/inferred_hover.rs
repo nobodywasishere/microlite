@@ -1,0 +1,147 @@
+use microlite::Server;
+use serde_json::{Value, json};
+
+fn hover(source: &str, lib: &str, compact: bool) -> Value {
+    let mut server = Server::default();
+    let (left, right) = source.split_once('¦').unwrap();
+    let uri = "file:///main.cr";
+    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":lib}}));
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"version":1,"text":format!("require \"./lib\"\n{left}{right}\n")
+        }}}),
+    );
+    let pos = json!({"line":1+left.matches('\n').count(),
+                     "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
+    let reply = server
+        .request(json!({"method":"textDocument/hover","id":1,
+            "params":{"textDocument":{"uri":uri},"position":pos,"compactUnknowns":compact}
+        }))
+        .unwrap();
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn hovering_an_overload_uses_only_its_own_signature_docs_and_return_paths() {
+    let source = r#"module Syntax
+  class Empty; end
+  class Group
+    # No input.
+    def self.wrap(obj : Nil)
+      Empty.new
+    end
+    # Several inputs.
+    def self.wr¦ap(obj : Array)
+      case obj.size
+      when 0
+        Empty.new
+      when 1
+        obj.first
+      else
+        new obj
+      end
+    end
+    def self.wrap(obj : String)
+      obj
+    end
+  end
+end"#;
+    let lib = "class Syntax::Group\n  def self.wrap(obj : Int32); false; end\nend";
+    for (compact, result) in [
+        (true, "~(Syntax::Empty | Syntax::Group)"),
+        (false, "Syntax::Empty | Syntax::Group | _"),
+    ] {
+        let h = hover(source, lib, compact);
+        assert_eq!(
+            h["contents"]["value"],
+            format!("```crystal\ndef self.wrap(obj : Array) : {result}\n```\n\nSeveral inputs."),
+            "{h}"
+        );
+        assert_eq!(
+            h["range"],
+            json!({"start":{"line":9,"character":13},"end":{"line":9,"character":17}})
+        );
+    }
+    let first = source
+        .replace('¦', "")
+        .replace("wrap(obj : Nil)", "w¦rap(obj : Nil)");
+    assert_eq!(
+        hover(&first, lib, true)["contents"]["value"],
+        "```crystal\ndef self.wrap(obj : Nil) : Syntax::Empty\n```\n\nNo input."
+    );
+    let last = source
+        .replace('¦', "")
+        .replace("wrap(obj : String)", "w¦rap(obj : String)");
+    assert_eq!(
+        hover(&last, lib, true)["contents"]["value"],
+        "def self.wrap(obj : String) : String"
+    );
+}
+
+#[test]
+fn declaration_hover_shares_parameter_and_result_types_with_inlay_inference() {
+    for (source, expected) in [
+        (
+            "def ec¦ho(value); value; end\necho(42)",
+            "def echo(value : Int32) : Int32",
+        ),
+        (
+            "private def te¦xt(\n  str = \"hi\",\n  times : Int32 = 2\n); str; end",
+            "private def text(\n  str : String = \"hi\",\n  times : Int32 = 2\n) : String",
+        ),
+        ("def al¦ways(); true; end", "def always() : Bool"),
+        ("def ye¦s; true; end", "def yes : Bool"),
+        (
+            "def sa¦me(item : T) : T forall T; item; end",
+            "def same(item : T) : T forall T",
+        ),
+        (
+            "def te¦st(item : T) forall T; false; end",
+            "def test(item : T) : Bool forall T",
+        ),
+        (
+            "def wh¦ich(flag : Bool); return 1 if flag; \"\"; end",
+            "def which(flag : Bool) : Int32 | String",
+        ),
+    ] {
+        let h = hover(source, "", true);
+        assert_eq!(h["contents"]["value"], expected, "{source}: {h}");
+    }
+}
+
+#[test]
+fn call_hover_uses_the_selected_result_across_files_and_preserves_restrictions() {
+    let lib = "class Paint\n  def mix(n : Int32); true; end\n  def mix(n : String); 2; end\n  def give(item); item; end\n  def label : String; \"\"; end\nend";
+    for (expr, expected) in [
+        ("mi¦x(1)", "def mix(n : Int32) : Bool"),
+        ("mi¦x(\"a\")", "def mix(n : String) : Int32"),
+        ("gi¦ve(42)", "def give(item) : Int32"),
+        ("la¦bel", "def label : String"),
+    ] {
+        let h = hover(&format!("Paint.new.{expr}"), lib, true);
+        assert_eq!(h["contents"]["value"], expected, "{expr}: {h}");
+    }
+}
+
+#[test]
+fn closed_callers_see_partial_results_and_hover_reads_inferred_local_bindings() {
+    let lib = "def choose(ok : Bool); ok ? 42 : unfinished; end";
+    for (compact, ty) in [(true, "~Int32"), (false, "Int32 | _")] {
+        let h = hover("ch¦oose(true)", lib, compact);
+        assert_eq!(
+            h["contents"]["value"],
+            format!("def choose(ok : Bool) : {ty}")
+        );
+    }
+    let source = "def rescue_me; work; rescue failure; fa¦ilure; end";
+    assert_eq!(
+        hover(source, "", true)["contents"]["value"],
+        "failure : Exception"
+    );
+    let source = "class Box\n  def save\n    @@co¦unt = 5\n  end\nend";
+    assert_eq!(
+        hover(source, "", true)["contents"]["value"],
+        "@@count : Int32"
+    );
+}

@@ -26,6 +26,20 @@ impl<'a> Analysis<'a> {
         self.hint_type(def)
     }
 
+    // A declaration has an exact source identity. Looking its name up
+    // as a call would rank overloads with no actual arguments.
+    pub(super) fn declared_method(&self, name: Node<'a>) -> Option<&'a super::Declaration> {
+        let index = self.files.iter().find(|(uri, _)| *uri == self.uri)?.1;
+        let owner = self.implicit(name);
+        let selection = self.doc.span(name);
+        index
+            .methods
+            .get(&owner.name)?
+            .iter()
+            .map(|&i| &index.declarations[i])
+            .find(|d| d.kind == 6 && !d.generated && d.selection == selection)
+    }
+
     pub(super) fn inferred_return(&self, method: Node<'a>) -> Option<Receiver> {
         if method.has_error() {
             return None;
@@ -52,25 +66,14 @@ impl<'a> Analysis<'a> {
 
         // A summary can also establish an unannotated getter, or a recursive
         // call with a concrete base case. Match this exact declaration.
-        let recv = self.implicit(method);
-        let index = self.files.iter().find(|(uri, _)| *uri == self.uri)?.1;
-        let id = method.child_by_field_name("name")?;
-        let declaration = index
-            .methods
-            .get(&recv.name)?
-            .iter()
-            .map(|i| &index.declarations[*i])
-            .find(|d| {
-                d.name == self.doc.source(id)
-                    && matches!(
-                        &d.ty,
-                        Some(
-                            Summary::Paths(_) | Summary::Alternatives(_) | Summary::NonNilGetter(_)
-                        )
-                    )
-                    && d.selection.json() == self.doc.range(id)
-            })?;
-        self.method_result(&recv, declaration, &mut 24)
+        let declaration = self.declared_method(method.child_by_field_name("name")?)?;
+        if !matches!(
+            &declaration.ty,
+            Some(Summary::Paths(_) | Summary::Alternatives(_) | Summary::NonNilGetter(_))
+        ) {
+            return None;
+        }
+        self.method_result(&self.implicit(method), declaration, &mut 24)
     }
 
     pub(super) fn block_result(&self, node: Node<'a>) -> Option<Receiver> {

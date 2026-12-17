@@ -116,6 +116,6 @@ fn incomplete_syntax_does_not_poison_neighbors_or_disappear_from_the_outline() {
                 .any(|i| i["label"] == "foo")
         );
         assert_eq!(at("definition", 8, 10)[0]["range"]["start"]["line"], 1);
-        assert_eq!(at("hover", 8, 10)["contents"]["value"], "def foo");
+        assert_eq!(at("hover", 8, 10)["contents"]["value"], "def foo : Int32");
     }
 }

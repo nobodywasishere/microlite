@@ -55,7 +55,7 @@ fn bare_zero_argument_methods_use_their_own_arity_and_block() {
     }
     assert_eq!(
         ask(&format!("{defs}re¦ad"), "hover")["contents"]["value"],
-        "def read"
+        "def read : Nil"
     );
 }
 

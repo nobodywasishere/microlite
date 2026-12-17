@@ -441,7 +441,7 @@ fn setter_index_and_operator_calls_resolve_the_actual_method() {
         let args = if method == "[]=" { "i, value" } else { "v" };
         let source =
             format!("class Box\n  def «{method}»({args})\n  end\nend\nx = Box.new\n{call}");
-        resolves(&source, &format!("def {method}({args})"));
+        resolves(&source, &format!("def {method}({args}) : Nil"));
     }
 }
 
@@ -459,7 +459,7 @@ fn inferred_members_work_for_literals_and_generic_instances() {
         ("Box(T)", "Box(User).new"),
     ] {
         let marked = format!("class {ty}\n  def «example»\n  end\nend\n");
-        resolves(&format!("{marked}{expr}.exa¦mple"), "def example");
+        resolves(&format!("{marked}{expr}.exa¦mple"), "def example : Nil");
         query(&format!("{marked}{expr}.¦")).completion("example");
     }
 }
@@ -857,7 +857,7 @@ fn explicit_factory_keeps_other_initializer_arities_and_block_shapes() {
                 .replace("«initialize»", "initialize")
                 .replace("self.new", "self.«new»")
         ),
-        "def self.new(size, &)",
+        "def self.new(size, &) : Nil",
     );
     query(&format!("{source}Reader.new(3).re¦")).completion("read");
 }

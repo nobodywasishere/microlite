@@ -83,7 +83,7 @@ for (const [root, entry, anchor, target, signature] of [
     const hover = ask("hover");
     if (root === ameba) {
       assert.equal(hover.contents.kind, "markdown");
-      assert.ok(hover.contents.value.startsWith("```crystal\n" + signature + "\n```\n\nPerforms the inspection."));
+      assert.ok(hover.contents.value.startsWith("```crystal\n" + signature + " : Ameba::Runner\n```\n\nPerforms the inspection."));
     } else {
       assert.equal(hover.contents.value, signature);
     }

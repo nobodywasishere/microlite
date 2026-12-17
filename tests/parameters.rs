@@ -491,8 +491,12 @@ fn char_at_uses_the_overload_that_matches_the_presence_of_a_block() {
 end\n";
     for (args, line, signature_text) in [
         ("(0)", 1, "def char_at(index : Int) : Char"),
-        ("(0) { 'x' }", 2, "def char_at(index : Int, &)"),
-        ("(0) do\n  'x'\nend", 2, "def char_at(index : Int, &)"),
+        ("(0) { 'x' }", 2, "def char_at(index : Int, &) : Char"),
+        (
+            "(0) do\n  'x'\nend",
+            2,
+            "def char_at(index : Int, &) : Char",
+        ),
         ("(0, &fallback)", 2, "def char_at(index : Int, &)"),
     ] {
         let source = format!("{defs}\"abc\".cha¦r_at{args}");

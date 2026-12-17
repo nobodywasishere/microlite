@@ -104,7 +104,7 @@ fn overloads_like_round_prefer_the_closest_matching_numeric_restriction() {
     target("def run(n : Int32)\n 3.14.rou¦nd(n)\nend", 1);
     assert_eq!(
         query("hover", "3.14.ro¦und(1)")["contents"]["value"],
-        "def round(digits : Number, base = 10, *, mode : RoundingMode = :ties_even)"
+        "def round(digits : Number, base = 10, *, mode : RoundingMode = :ties_even) : Float64"
     );
     let unknown = query("definition", "3.14.ro¦und(unknown)");
     assert_eq!(unknown.as_array().unwrap().len(), 2);

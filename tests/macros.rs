@@ -261,11 +261,11 @@ end"#
     for (expr, expected) in [
         ("wrap(1) do\n in¦put\nend", "input : Render::Input"),
         ("lo¦cal(1)", "macro local(x)"),
-        ("lo¦cal(1, 2)", "def local(x)"),
+        ("lo¦cal(1, 2)", "def local(x) : String"),
         ("from_mi¦xin(1)", "macro from_mixin(x)"),
         ("inheri¦ted_value(1)", "macro inherited_value(x)"),
-        ("shad¦owed(1)", "def shadowed(x)"),
-        ("self.lo¦cal(1)", "def local(x)"),
+        ("shad¦owed(1)", "def shadowed(x) : String"),
+        ("self.lo¦cal(1)", "def local(x) : String"),
     ] {
         assert_eq!(
             query("hover", &test(expr))["contents"]["value"],

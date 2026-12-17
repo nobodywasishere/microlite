@@ -32,6 +32,53 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    pub(super) fn hover_signature(
+        &self,
+        method: &super::Declaration,
+        name: Node<'a>,
+        definition: Option<Node<'a>>,
+    ) -> String {
+        let mut signature = method.signature.clone();
+        if let Some(slot) = method.return_slot {
+            let ty = if let Some(def) = definition {
+                self.hint_type(def)
+            } else if method.name == "initialize" && self.doc.source(name) == "new" {
+                // .new can navigate to initialize, whose return is ignored.
+                None
+            } else {
+                let call = name
+                    .parent()
+                    .filter(|p| p.child_by_field_name("method") == Some(name))
+                    .unwrap_or(name);
+                self.call_result(call, 0)
+            };
+            if let Some(ty) = ty {
+                signature.insert_str(slot as usize, &format!(" : {}", self.type_label(Some(ty))));
+            }
+        }
+        // Only a declaration has the original parameter syntax. Insert
+        // right to left so defaults, labels and UTF-8 offsets stay intact.
+        if let Some(params) = definition.and_then(|def| def.child_by_field_name("params")) {
+            let mut labels = Vec::new();
+            for param in params.named_children(&mut params.walk()) {
+                if parameter(param.kind())
+                    && param.child_by_field_name("type").is_none()
+                    && let Some(id) = param.child_by_field_name("name")
+                    && self.doc.source(id) != "_"
+                    && let Some(offset) = id.end_byte().checked_sub(method.start)
+                    && method.signature.is_char_boundary(offset)
+                    && let Some(ty) = self.hint_type(param)
+                {
+                    labels.push((offset, self.type_label(Some(ty))));
+                }
+            }
+            for (offset, label) in labels.into_iter().rev() {
+                signature.insert_str(offset, &format!(" : {label}"));
+            }
+        }
+        signature
+    }
+
     pub(crate) fn type_hints_for(
         &self,
         node: Node<'a>,
@@ -70,8 +117,6 @@ impl<'a> Analysis<'a> {
                 if node.child_by_field_name("type").is_none()
                     && (!node.is_error() || node.child(0).is_some_and(|n| n.kind() == "def")) =>
             {
-                // Empty () has no param_list. Inspect only direct children
-                // so parentheses in a default or in the body cannot win.
                 // ERROR nodes can retain field labels on the child cursor
                 // even when child_by_field_name is unavailable.
                 let field = |key| {
@@ -86,14 +131,9 @@ impl<'a> Analysis<'a> {
                 let Some(name) = node.child_by_field_name("name").or_else(|| field("name")) else {
                     return;
                 };
-                let mut anchor = name;
-                if name.next_sibling().is_some_and(|next| next.kind() == "(") {
-                    let Some(close) = node.children(&mut node.walk()).find(|n| n.kind() == ")")
-                    else {
-                        return;
-                    };
-                    anchor = close;
-                }
+                let Some(anchor) = crate::index::return_anchor(node, name) else {
+                    return;
+                };
                 if visible(anchor) && !name.is_missing() {
                     let ty = match node.kind() {
                         "method_def" => self.hint_type(node),

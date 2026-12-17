@@ -1299,13 +1299,13 @@ impl<'a> Analysis<'a> {
         let mut docs = None;
         let content = if let Some(ty) = self.macro_local_type(node) {
             format!("{} : {ty}", self.doc.source(node))
-        } else if matches!(node.kind(), "instance_var" | "yield")
-            && let Some(ty) = self.receiver(node, 0)
+        } else if matches!(node.kind(), "instance_var" | "class_var" | "yield")
+            && let Some(ty) = self.receiver(node, 0).or_else(|| self.hint_type(node))
         {
             format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))
         } else if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
         {
-            let Some(recv) = self.receiver(node, 0) else {
+            let Some(recv) = self.receiver(node, 0).or_else(|| self.hint_type(node)) else {
                 return Value::Null;
             };
             format!(
@@ -1313,14 +1313,25 @@ impl<'a> Analysis<'a> {
                 self.doc.source(node),
                 self.type_label(Some(recv))
             )
+        } else if let Some(def) = node.parent().filter(|n| {
+            matches!(n.kind(), "method_def" | "abstract_method_def")
+                && n.child_by_field_name("name") == Some(node)
+        }) && let Some(method) = self.declared_method(node)
+        {
+            docs = method.documentation.as_deref();
+            self.hover_signature(method, node, Some(def))
         } else {
             let targets = self.navigation_targets(node, byte);
             docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
-            targets
-                .iter()
-                .map(|(_, d)| d.signature.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
+            if let [(_, method)] = targets.as_slice() {
+                self.hover_signature(method, node, None)
+            } else {
+                targets
+                    .iter()
+                    .map(|(_, d)| d.signature.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
         };
         if content.is_empty() {
             return Value::Null;

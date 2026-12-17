@@ -133,6 +133,9 @@ pub struct Declaration {
     pub(crate) enum_predicate: bool,
     pub(crate) extends_self: bool,
     pub signature: String,
+    // Relative to the signature, before any forall clause. Only real
+    // method headers without an explicit result have an insertion point.
+    pub(crate) return_slot: Option<u32>,
     pub documentation: Option<String>,
     pub yields: bool,
     pub(crate) plain_yield: bool,
@@ -183,6 +186,18 @@ pub fn qualify(owner: &str, name: &str) -> String {
         name.trim_start_matches("::").to_owned()
     } else {
         format!("{owner}::{name}")
+    }
+}
+
+// Empty parentheses have no param_list. Only a direct child can close
+// the signature, regardless of parentheses in a default or the body.
+pub(crate) fn return_anchor<'a>(method: Node<'a>, name: Node<'a>) -> Option<Node<'a>> {
+    if name.next_sibling().is_some_and(|n| n.kind() == "(") {
+        method
+            .children(&mut method.walk())
+            .find(|n| n.kind() == ")" && !n.is_missing())
+    } else {
+        Some(name)
     }
 }
 
@@ -1464,6 +1479,16 @@ impl Index {
                 }),
             class_method: class.is_some() || (kind == 12 && !owner.is_empty()),
             signature: signature.to_string(),
+            return_slot: if node.kind() == "method_def"
+                && node.child_by_field_name("type").is_none()
+            {
+                return_anchor(node, id)
+                    .and_then(|n| n.end_byte().checked_sub(full.start_byte()))
+                    .filter(|&end| signature.is_char_boundary(end))
+                    .map(|end| end as u32)
+            } else {
+                None
+            },
             documentation: docs,
             yields,
             plain_yield: false,
