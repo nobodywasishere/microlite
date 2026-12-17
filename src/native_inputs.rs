@@ -288,7 +288,7 @@ impl Inputs {
         server: &mut Server,
         method: &str,
         params: &Value,
-        diagnostics: &mut super::Diagnostics,
+        diagnostics: &mut super::scheduler::Diagnostics,
     ) -> bool {
         if method == "workspace/didChangeWatchedFiles" {
             for change in params["changes"].as_array().into_iter().flatten() {
