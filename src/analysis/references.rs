@@ -249,11 +249,9 @@ impl<'a> Analysis<'a> {
                 }
             };
             let result = if self.hosts.len() > 1 {
-                let mut analysis =
-                    Analysis::new(self.uri, self.doc, self.files.clone(), self.target);
+                let mut analysis = self.nested(self.uri, self.doc);
                 analysis.macro_api = self.macro_api;
                 analysis.hosts.clone_from(&self.hosts);
-                analysis.names.program = self.names.program;
                 analysis.per_renderer(true, resolve)
             } else {
                 resolve(self)
@@ -393,7 +391,7 @@ impl Server {
                     if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                         // No source nodes are read here. Scope and spelling come
                         // from the disk index and targets from current imports.
-                        let mut env = self.analysis_in(uri, query, context.clone());
+                        let mut env = self.analysis_in(uri, query, context.clone(), false);
                         if env.names.program.is_none() {
                             env.use_owners(
                                 owners.get_or_init(|| super::owners::Owners::collect(self)),
@@ -417,8 +415,8 @@ impl Server {
                             candidates: &[usize],
                             hits: &mut Vec<Value>|
                  -> rename::Checked<bool> {
-                    let mut analysis = self.analysis_in(uri, doc, context.clone());
-                    analysis.renaming = new_name.is_some();
+                    let mut analysis =
+                        self.analysis_in(uri, doc, context.clone(), new_name.is_some());
                     if analysis.names.program.is_none()
                         && !symbol.local
                         && analysis.files.len() > 32

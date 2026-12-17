@@ -573,7 +573,7 @@ impl Server {
     }
 
     pub(crate) fn analysis<'a>(&'a self, uri: &'a str, doc: &'a Document) -> Analysis<'a> {
-        self.analysis_in(uri, doc, self.reachable(uri))
+        self.analysis_in(uri, doc, self.reachable(uri), false)
     }
 
     pub(crate) fn analysis_in<'a>(
@@ -581,11 +581,11 @@ impl Server {
         uri: &'a str,
         doc: &'a Document,
         files: Scope<'a>,
+        renaming: bool,
     ) -> Analysis<'a> {
         let mut analysis = Analysis::new(uri, doc, files, self.target(uri));
-        analysis.macro_api = Some(&self.macro_api);
         analysis.use_program(&self.live);
-        analysis.load_hosts(self);
+        analysis.prepare_request(self, renaming);
         analysis
     }
 

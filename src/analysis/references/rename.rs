@@ -135,8 +135,7 @@ impl Server {
         }
         // A plausible provider is useful for navigation but cannot prove
         // which occurrences are safe to edit. Search with the same rule.
-        let mut analysis = self.analysis(uri, doc);
-        analysis.renaming = true;
+        let analysis = self.analysis_in(uri, doc, self.reachable(uri), true);
         let symbol = analysis.symbol(byte, self, None).ok_or(AMBIGUOUS)?;
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);

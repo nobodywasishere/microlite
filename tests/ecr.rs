@@ -215,6 +215,60 @@ fn rendered_template_tracks_the_live_parameter_type_and_restores_it_on_close() {
 }
 
 #[test]
+fn structural_captures_allow_navigation_without_authorizing_rename() {
+    for warm in [false, true] {
+        let mut s = project();
+        disk(
+            &mut s,
+            MODEL,
+            "class Writer\n  def visible; end\n  def touch; end\nend",
+        );
+        let host = "def show(w)\n  w.visible\n  ECR.render(\"views/show.ecr\")\nend";
+        disk(&mut s, HOST, host);
+        open(&mut s, VIEW, "ecr", "<%= w.touch %>");
+        let target = json!([{"uri": MODEL, "range": range(2, 6, 11)}]);
+        if warm {
+            assert_eq!(at(&mut s, VIEW, "definition", 0, 8), target);
+        }
+        for method in ["prepareRename", "rename"] {
+            let reply = s
+                .request(json!({"id":1,"method":format!("textDocument/{method}"),
+                "params":{"textDocument":{"uri":VIEW},"position":{"line":0,"character":8},
+                "newName":"update"}}))
+                .unwrap();
+            assert_eq!(
+                reply["error"]["code"], -32803,
+                "{method} warm={warm}: {reply}"
+            );
+        }
+        assert_eq!(at(&mut s, VIEW, "definition", 0, 8), target);
+
+        open(
+            &mut s,
+            HOST,
+            "crystal",
+            &host.replace("show(w)", "show(w : Writer)"),
+        );
+        let prepared = at(&mut s, VIEW, "prepareRename", 0, 8);
+        assert_eq!(
+            prepared,
+            json!({"range":range(0,6,11),"placeholder":"touch"})
+        );
+        let renamed = query(
+            &mut s,
+            VIEW,
+            "rename",
+            json!({"position":{"line":0,"character":8},"newName":"update"}),
+        );
+        let changes = renamed["documentChanges"].as_array().unwrap();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[0]["textDocument"]["uri"], MODEL);
+        assert_eq!(changes[1]["textDocument"]["uri"], VIEW);
+        assert_eq!(changes[1]["edits"][0]["range"], range(0, 6, 11));
+    }
+}
+
+#[test]
 fn a_template_shared_by_two_renderers_can_navigate_both_parameter_and_getter_receivers() {
     let mut s = project();
     let host = r#"module Views

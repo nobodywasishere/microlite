@@ -67,9 +67,7 @@ impl<'a> Callers<'a> {
         for uri in candidates {
             let mut complete = None;
             self.server.with_caller(uri, layout.target, |doc| {
-                let mut caller = Analysis::new(uri, doc, layout.files.clone(), layout.target);
-                caller.names.program = layout.names.program;
-                complete = inspect(&caller);
+                complete = inspect(&layout.nested(uri, doc));
             });
             complete?;
         }

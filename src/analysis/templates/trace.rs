@@ -302,9 +302,7 @@ impl<'a> Query<'a> {
             if fragment.tree.root_node().has_error() {
                 continue;
             }
-            let mut generated =
-                Analysis::new(caller.uri, &fragment, caller.files.clone(), caller.target);
-            generated.names.program = caller.names.program;
+            let mut generated = caller.nested(caller.uri, &fragment);
             generated
                 .hosts
                 .push(caller.capture(&self.callers, call, false, origin));
@@ -335,11 +333,14 @@ impl<'a> Query<'a> {
 }
 
 impl Analysis<'_> {
-    pub(crate) fn load_hosts(&mut self, server: &Server) {
+    pub(super) fn load_hosts(&mut self, server: &Server) {
         if self.doc.template.is_none() || !server.is_template(self.uri) {
             return;
         }
-        self.hosts = if let Some(file) = server.open.get(self.uri)
+        // Ordinary captures can include structural guesses. Rename must
+        // neither reuse those captures nor populate the navigation cache.
+        self.hosts = if !self.renaming
+            && let Some(file) = server.open.get(self.uri)
             && self.names.program.is_some()
         {
             file.hosts
@@ -401,15 +402,12 @@ impl Analysis<'_> {
                 if wrapped {
                     query.wrapper_sites(doc, &mut sites);
                 }
-                let mut caller = Analysis::new(source, doc, self.files.clone(), self.target);
-                caller.names.program = self.names.program;
+                let caller = self.nested(source, doc);
                 if doc.template.is_none() {
                     query.visit(&caller, &sites, None, 0, &mut 64);
                 } else if wrapped || sites.iter().any(|s| query.candidate(source, s)) {
                     for host in caller.find_hosts(server, stack, remaining) {
-                        let mut parent =
-                            Analysis::new(source, doc, self.files.clone(), self.target);
-                        parent.names.program = self.names.program;
+                        let mut parent = self.nested(source, doc);
                         parent.hosts.push(host);
                         query.visit(&parent, &sites, None, 0, &mut 64);
                     }

@@ -121,6 +121,24 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    pub(crate) fn prepare_request(&mut self, server: &'a Server, renaming: bool) {
+        self.macro_api = Some(&server.macro_api);
+        self.renaming = renaming;
+        self.load_hosts(server);
+    }
+
+    // Captures and layout results must use the same inference rules as
+    // the request, even when following nested templates or macro wrappers.
+    pub(super) fn nested<'b>(&self, uri: &'b str, doc: &'b Document) -> Analysis<'b>
+    where
+        'a: 'b,
+    {
+        let mut child = Analysis::new(uri, doc, self.files.clone(), self.target);
+        child.names.program = self.names.program;
+        child.renaming = self.renaming;
+        child
+    }
+
     pub(crate) fn render_sites(doc: &Document) -> Vec<Site> {
         let mut sites = vec![];
         if !Site::possible_text(&doc.text) {
