@@ -355,6 +355,31 @@ The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for a
 - 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
 - 0.37.0 used native SHA-256 `dfcde5ff3532a0851f9e1ee5daf674ff2f885549a376f6f501062067feb33e42` and WASM SHA-256 `7103d426ec6e296e039b429bb2046fb406b746f4197989c9b2afd085f76504f9`.
 
+### Isolating the 0.37.0 edit timings
+
+We replayed the edit workload alone on three native release binaries for 240 cycles per session in the orders ABC, BCA and CAB, one server at a time. A was 0.36.0 (`8d6790c`), B was a release build of `62bb82f` and C was the first 0.37.0 candidate with the runtime code at `bc9df54`. The second runtime change was the macro rendering refactor in `6a7b27b`. All nine sessions matched 24/24 initial definitions and passed the stale-result checks.
+
+Values show the median of three per-run p50s and the median of three per-run p95s in milliseconds. Each session had 20 reference requests and 240 requests for each other operation.
+
+| Workload | A | B | C |
+| --- | ---: | ---: | ---: |
+| Open to definition | 3.221 / 8.926 | 3.193 / 8.884 | 3.217 / 9.044 |
+| References | 19.372 / 53.988 | 19.219 / 56.092 | 19.970 / 53.702 |
+| Incomplete completion | 2.118 / 29.274 | 2.126 / 29.397 | 2.130 / 29.874 |
+| Save to definition | 4.451 / 30.213 | 4.366 / 30.176 | 4.467 / 31.431 |
+| Reopen to hover | 2.678 / 13.187 | 2.644 / 12.540 | 2.625 / 12.763 |
+| Revert to definition | 3.856 / 14.578 | 3.773 / 14.283 | 3.819 / 14.837 |
+
+| Comparison | Within 15% | Largest increase |
+| --- | ---: | ---: |
+| A to B | 12/12 | References p95, +3.9% |
+| B to C | 12/12 | Save to definition p95, +4.2% |
+| A to C | 12/12 | Save to definition p95, +4.0% |
+
+Median sampled peak RSS was 211.59 MiB for A, 211.64 MiB for B and 210.91 MiB for C.
+
+The five failed edit checks from the first comparison did not recur, even with the original candidate binary. Revert p95 rose 1.8% from A to C here, compared with 30.0% in the first run. The balanced comparison does not isolate a regression to either runtime commit. All three builds used the original save path, so these results cannot establish a benefit from later save reuse.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
