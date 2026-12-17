@@ -2,6 +2,23 @@
 //! and closed-file summaries. None is a real Nil path, e.g. a missing else.
 use super::{Document, Node};
 
+// In a = cache[key] = b = value every write receives the same value.
+// Follow only a single RHS, never calls, block bodies or conditional writes.
+pub(crate) fn assignments(node: Node) -> impl Iterator<Item = Node> {
+    std::iter::successors(Some(node), |n| {
+        let mut value = n.child_by_field_name("rhs")?;
+        while value.kind() == "expressions" && value.named_child_count() == 1 {
+            value = value.named_child(0)?;
+        }
+        (value.kind() == "assign"
+            && n.kind() == "assign"
+            && n.children_by_field_name("rhs", &mut n.walk())
+                .nth(1)
+                .is_none())
+        .then_some(value)
+    })
+}
+
 #[derive(PartialEq)]
 enum Scope {
     Method,
@@ -192,17 +209,21 @@ impl<'a> Flow<'a> {
             "block" if !tail => self.return_paths(node.child_by_field_name("body"), false),
             _ => {
                 // Blocks can return from the enclosing method. A proc has its own scope.
-                if matches!(node.kind(), "assign" | "op_assign") {
-                    self.writes.push(node);
-                }
-                if node.kind() != "proc"
+                let descend = node.kind() != "proc"
                     && (self.doc.source(node).contains("return")
                         || (self.scope == Scope::Block
                             && (self.doc.source(node).contains("next")
                                 || self.doc.source(node).contains("break")))
                         || (node.child_by_field_name("block").is_some()
-                            && self.doc.source(node).contains('=')))
-                {
+                            && self.doc.source(node).contains('=')));
+                if matches!(node.kind(), "assign" | "op_assign") {
+                    if descend {
+                        self.writes.push(node);
+                    } else {
+                        self.writes.extend(assignments(node));
+                    }
+                }
+                if descend {
                     for child in node.named_children(&mut node.walk()) {
                         self.return_paths(Some(child), false)?;
                     }

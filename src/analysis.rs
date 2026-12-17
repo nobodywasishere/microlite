@@ -314,10 +314,15 @@ impl<'a> Analysis<'a> {
                             continue;
                         }
                     };
-                    let mut walk = statement.walk();
-                    visible.extend(statement.children_by_field_name(field, &mut walk).filter(
-                        |t| matches!(t.kind(), "identifier" | "instance_var" | "class_var"),
-                    ));
+                    for write in crate::index::flow::assignments(statement) {
+                        visible.extend(
+                            write
+                                .children_by_field_name(field, &mut write.walk())
+                                .filter(|t| {
+                                    matches!(t.kind(), "identifier" | "instance_var" | "class_var")
+                                }),
+                        );
+                    }
                 }
                 // The most recent assignment in this scope shadows earlier ones.
                 visible[start..].reverse();
@@ -922,8 +927,10 @@ impl<'a> Analysis<'a> {
                 }
                 narrow(self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1)))
             }
-            "or" | "and" | "op_assign" | "conditional" | "if" | "unless" | "case" | "begin"
-            | "modifier_if" | "modifier_unless" | "modifier_rescue" => self.hint_type(node),
+            "assign" | "or" | "and" | "op_assign" | "conditional" | "if" | "unless" | "case"
+            | "begin" | "modifier_if" | "modifier_unless" | "modifier_rescue" => {
+                self.hint_type(node)
+            }
             // Reuse the same bounded element inference as the type label.
             // A mixed literal still has a base class for method completion.
             "array" | "hash" | "tuple" | "named_tuple" | "range" => self

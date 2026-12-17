@@ -1,6 +1,6 @@
 use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
 use crate::analysis::unions::UNKNOWN;
-use crate::index::flow::Flow;
+use crate::index::flow::{Flow, assignments};
 
 pub(super) fn operands(node: Node) -> Option<(Node, Node)> {
     let mut cursor = node.walk();
@@ -80,11 +80,10 @@ impl<'a> Analysis<'a> {
                     }
                 }
                 "assign" => {
-                    if let Some(lhs) = n.child_by_field_name("lhs")
-                        && lhs.kind() == "identifier"
-                    {
-                        visible.push(lhs);
-                    }
+                    visible.extend(assignments(n).filter_map(|a| {
+                        a.child_by_field_name("lhs")
+                            .filter(|id| id.kind() == "identifier")
+                    }));
                 }
                 _ => {}
             }
@@ -117,7 +116,9 @@ impl<'a> Analysis<'a> {
                 test = test.named_child(0).unwrap();
             }
             match test.kind() {
-                "assign" => id.is_some() && test.child_by_field_name("lhs") == id,
+                "assign" => {
+                    id.is_some() && assignments(test).any(|a| a.child_by_field_name("lhs") == id)
+                }
                 "identifier" => self.doc.source(test) == name && self.binding(test, name) == id,
                 _ => false,
             }
@@ -400,10 +401,15 @@ pub(super) fn branch_bindings<'a>(
     let mut stack = vec![statement];
     while let Some(node) = stack.pop() {
         match node.kind() {
-            "assign" => visible.extend(
-                node.children_by_field_name("lhs", &mut node.walk())
-                    .filter(|id| id.kind() == "identifier"),
-            ),
+            "assign" => {
+                for write in assignments(node) {
+                    visible.extend(
+                        write
+                            .children_by_field_name("lhs", &mut write.walk())
+                            .filter(|id| id.kind() == "identifier"),
+                    );
+                }
+            }
             k if branch(k)
                 || matches!(k, "expressions" | "then" | "elsif" | "else" | "when" | "in") =>
             {
@@ -565,10 +571,11 @@ impl super::Document {
                 }
             }
             "assign" => {
-                if let Some(id) = node
-                    .children_by_field_name("lhs", &mut node.walk())
-                    .find(|id| id.kind() == "identifier" && self.source(*id) == name)
-                {
+                if let Some(id) = assignments(node).find_map(|write| {
+                    write
+                        .children_by_field_name("lhs", &mut write.walk())
+                        .find(|id| id.kind() == "identifier" && self.source(*id) == name)
+                }) {
                     live.clear();
                     live.push(Some(id));
                 }

@@ -368,3 +368,19 @@ fn explicit_underscores_do_not_erase_other_type_arguments_or_nil() {
     returned("def pick : {String?, _}; end", "pick", "{String?, _}");
     returned("def pick(value : _); value; end", "pick(1)", "Int32");
 }
+
+#[test]
+fn closed_methods_retain_each_binding_in_an_assignment_chain() {
+    for name in ["first", "second", "third"] {
+        returned(
+            &format!("def build\n first = second = third = 42\n {name}\nend"),
+            "build",
+            "Int32",
+        );
+    }
+    returned(
+        "def choose(flag, table)\n item = false\n if flag\n table[0] = item = 1\n end\n item\nend",
+        "choose(unknown, unknown)",
+        "Bool | Int32",
+    );
+}

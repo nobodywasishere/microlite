@@ -319,3 +319,62 @@ fn case_value_constants_are_not_types() {
         assert!(query("hover", &text).is_null(), "{text}");
     }
 }
+
+#[test]
+fn a_chained_write_initializes_the_local_on_the_branch_that_was_missing_it() {
+    let source = r#"class Item
+  def use; end
+end
+def build : Item
+  Item.new
+end
+def get(item : Item?, cache)
+  if item
+    log(item)
+  else
+    cache[0] = item = build
+  end
+  it¦em
+end"#;
+    for branch in [
+        "cache[0] = item = build",
+        "cache.value = item = build",
+        "copy = other = item = build",
+        "cache[0] = (item = build)",
+    ] {
+        let source = source.replace("cache[0] = item = build", branch);
+        let hint = query("hover", &source);
+        assert_eq!(hint["contents"]["value"], "item : Item", "{branch}: {hint}");
+        let result = query("definition", &source.replace("it¦em", "item.u¦se"));
+        assert_eq!(result[0]["range"]["start"]["line"], 1, "{branch}: {result}");
+        let guarded = source.replace(branch, &format!("{branch} if enabled"));
+        assert_eq!(
+            query("hover", &guarded)["contents"]["value"],
+            "item : Item?",
+            "{guarded}"
+        );
+    }
+}
+
+#[test]
+fn chained_locals_flow_into_return_values_and_respect_shadowing() {
+    for name in ["first", "second", "third"] {
+        let source =
+            format!("def value\n first = second = third = 42\n {name}\nend\nx = value\n¦x");
+        let hint = query("hover", &source);
+        assert_eq!(hint["contents"]["value"], "x : Int32", "{name}: {hint}");
+    }
+    check("String?", "cache[1] = x = 42; ¦x", "Int32");
+    check("String?", "if cache[1] = x = 42; ¦x; end", "Int32");
+    check(
+        "String?",
+        "if ready; cache[1] = x = 42; end; ¦x",
+        "Int32 | String | Nil",
+    );
+    check("String?", "x = old = x || 42; ¦x", "Int32 | String");
+    check(
+        "String?",
+        "cache[0] = x = 1; values.each { |x| y = x = true }; ¦x",
+        "Int32",
+    );
+}
