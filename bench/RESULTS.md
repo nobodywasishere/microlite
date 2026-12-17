@@ -65,6 +65,35 @@ Server RSS across 147 samples after indexing started at 112.44 MiB, peaked at 11
 
 The extracted VSIX ran in a separate VS Code profile against a disposable compiler project. The two save promises resolved in 25.7 ms and 21.9 ms. The real error appeared after 11.26 s and cleared after 6.99 s. All 414 Go to Definition calls issued while waiting returned the correct file and line, with a 1.78 ms median, 6.65 ms p95 and 37.45 ms maximum. These waits include the debounce. This measures one repeated editor command and leaves UI frame time unmeasured.
 
+### 0.34.0 to 0.35.0 over 2,000 cycles
+
+On December 17, 2026, each native release ran `bench/stress.mjs` once, in sequence, against a fresh copy of the same 4,034-file compiler project. Each completed 2,000 cycles, 4,000 disk writes and 10,160 timed requests. Both found all 24 initial definitions and passed the checks for stale definitions and references.
+
+| Latency in ms, p50 / p95 | Requests per build | 0.34.0 | 0.35.0 |
+| --- | ---: | ---: | ---: |
+| Open to definition | 2,000 | 3.21 / 9.03 | 3.23 / 9.56 |
+| References | 160 | 28.65 / 55.00 | 28.48 / 54.43 |
+| Incomplete line completion | 2,000 | 2.14 / 29.55 | 2.16 / 29.92 |
+| Save to definition | 2,000 | 4.57 / 30.60 | 4.54 / 31.06 |
+| Reopen to hover | 2,000 | 2.69 / 12.90 | 2.70 / 13.08 |
+| Revert to definition | 2,000 | 3.88 / 14.64 | 3.93 / 15.41 |
+
+| Session measurement | 0.34.0 | 0.35.0 |
+| --- | ---: | ---: |
+| Elapsed seconds including startup | 122.70 | 123.78 |
+| Server RSS samples | 258 | 260 |
+| RSS after indexing (MiB) | 155.02 | 155.75 |
+| RSS at cycle 100 (MiB) | 206.25 | 207.52 |
+| RSS at cycle 500 (MiB) | 207.06 | 211.27 |
+| RSS at cycle 1,000 (MiB) | 208.00 | 212.28 |
+| RSS at cycle 1,500 (MiB) | 208.11 | 212.34 |
+| RSS at cycle 2,000 (MiB) | 208.17 | 212.59 |
+| Peak sampled RSS (MiB) | 208.30 | 212.77 |
+
+The 0.35.0 run took 0.9% longer and peaked 4.47 MiB higher. In the last 1,000 cycles the sampled RSS rose by 0.17 MiB on 0.34.0 and 0.31 MiB on 0.35.0.
+
+The timings include native stdio and queued notifications. The compiler and editor were outside the replay. This run checks repeated edits and memory over time. The [three-round comparison](phase-baseline.md) measures latency across repeated runs. The [unique-name replay](#typing-new-names) checks retained entries as names change.
+
 ## Typing new names
 
 Run `cargo run --locked --release --features trace-types --example churn -- 10000`.
