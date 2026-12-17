@@ -87,7 +87,9 @@ impl Ctx<'_> {
             // outer wrappers in return order so assignments see that scope.
             let mut chain: Vec<(_, &Declaration, _)> = vec![];
             while let Some((uri, d)) = current {
-                if chain.len() == 8 || chain.iter().any(|(_, item, _)| std::ptr::eq(*item, d)) {
+                if Limits::reached("MACRO_CHAIN", chain.len() == Limits::MACRO_CHAIN)
+                    || chain.iter().any(|(_, item, _)| std::ptr::eq(*item, d))
+                {
                     chain.clear();
                     break;
                 }
@@ -263,7 +265,12 @@ impl<'a> Ctx<'a> {
             return None;
         }
         if let Some(frame) = &self.expansion {
-            frame.remaining.set(frame.remaining.get().checked_sub(1)?);
+            frame
+                .remaining
+                .set(frame.remaining.get().checked_sub(1).or_else(|| {
+                    Limits::hit("MACRO_FRAGMENTS");
+                    None
+                })?);
         }
         Some(())
     }
@@ -284,8 +291,8 @@ impl<'a> Ctx<'a> {
         binding: Option<(&str, usize, &[usize])>,
     ) -> Option<Receiver> {
         let depth = depth.max(self.queries.inference.depth.get());
-        // The first of eight calls produced this fragment.
-        let budget = std::cell::Cell::new(7u8);
+        // The first call produced this fragment.
+        let budget = std::cell::Cell::new(Limits::MACRO_FRAGMENTS - 1);
         let remaining = self
             .expansion
             .as_ref()

@@ -83,12 +83,20 @@ fn tuple_size(tuple: Node) -> Result<usize, Problem> {
 // Repeated calls and interpolations can produce different values. Compare
 // only identical spellings of constant patterns, without evaluating code.
 fn constant(doc: &Document, pattern: Node, depth: u8) -> bool {
+    use microlite_types::Limits;
     match pattern.kind() {
         "nil" | "true" | "false" | "integer" | "float" | "char" | "constant" => true,
         "string" | "symbol" | "regex" => !doc.source(pattern).contains("#{"),
-        "array" | "tuple" | "range" if depth < 8 => pattern
-            .named_children(&mut pattern.walk())
-            .all(|item| item.is_extra() || constant(doc, item, depth + 1)),
+        "array" | "tuple" | "range"
+            if !Limits::reached(
+                "CONSTANT_PATTERN_DEPTH",
+                depth >= Limits::CONSTANT_PATTERN_DEPTH,
+            ) =>
+        {
+            pattern
+                .named_children(&mut pattern.walk())
+                .all(|item| item.is_extra() || constant(doc, item, depth + 1))
+        }
         _ => false,
     }
 }

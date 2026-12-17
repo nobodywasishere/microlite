@@ -2,6 +2,7 @@
 //! lookup or one open union member leaves the declaration undecided.
 use super::{Ctx, Node, ancestors, declared_spelling, generics, literal_spelling, numbers, unions};
 use crate::{analysis::Problem, index::flow::Flow};
+use microlite_types::Limits;
 
 pub(super) fn scalar(name: &str) -> bool {
     matches!(name, "Bool" | "Nil" | "Char" | "String" | "Symbol")
@@ -153,7 +154,7 @@ impl<'a> Ctx<'a> {
                 }
                 "expressions" | "then" => {
                     std::iter::successors(n.prev_named_sibling(), |s| s.prev_named_sibling())
-                        .take(64)
+                        .take(Limits::EXIT_LOOKBACK)
                         .any(|stmt| Flow::exits(self.doc, stmt))
                 }
                 _ => false,
@@ -213,7 +214,7 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let flow = Flow::collect(self.doc, node, microlite_types::Limits::DECLARED_FLOW)?;
+        let flow = Flow::collect(self.doc, node, Limits::DECLARED_FLOW)?;
         if flow.incomplete {
             return None;
         }

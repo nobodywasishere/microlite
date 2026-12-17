@@ -3,6 +3,7 @@
 //! substituted for the live editor buffer.
 use super::{Ctx, Document, Host, Node, Site, Snapshot, Span};
 use crate::{macros, project::Project, requires};
+use microlite_types::Limits;
 use percent_encoding::percent_decode_str;
 use std::collections::BTreeSet;
 
@@ -164,14 +165,18 @@ impl<'a> Query<'a> {
         depth: usize,
         remaining: &mut usize,
     ) {
-        if depth >= 8 || *remaining == 0 {
+        if Limits::reached("TEMPLATE_DEPTH", depth >= Limits::TEMPLATE_DEPTH)
+            || Limits::reached("TEMPLATE_SITES", *remaining == 0)
+        {
             return;
         }
         let doc = caller.doc;
         let root = doc.tree.root_node();
         let mut visited = BTreeSet::new();
         for site in sites {
-            if self.found.len() > 64 || *remaining == 0 {
+            if self.found.len() > Limits::TEMPLATE_HOSTS
+                || Limits::reached("TEMPLATE_SITES", *remaining == 0)
+            {
                 return;
             }
             if depth == 0 && !site.path.is_empty() && !self.candidate(caller.uri, site) {
@@ -336,16 +341,25 @@ impl Ctx<'_> {
         }
         // Ordinary captures can include structural guesses. Rename must
         // neither reuse those captures nor populate the navigation cache.
-        self.hosts = if !self.options.renaming
-            && let Some(file) = snapshot.open.get(self.uri)
-            && self.queries.names.program.is_some()
+        let cache = snapshot
+            .open
+            .get(self.uri)
+            .filter(|_| !self.options.renaming && self.queries.names.program.is_some())
+            .map(|file| &file.hosts);
+        if let Some(hosts) = cache.and_then(|c| c.get()) {
+            self.hosts.clone_from(hosts);
+            return;
+        }
+        let outcome = self
+            .queries
+            .dependencies
+            .capture(|| self.find_hosts(snapshot, &mut vec![], &mut { Limits::TEMPLATE_PARENTS }));
+        if outcome.is_complete()
+            && let Some(cache) = cache
         {
-            file.hosts
-                .get_or_init(|| self.find_hosts(snapshot, &mut vec![], &mut 32))
-                .clone()
-        } else {
-            self.find_hosts(snapshot, &mut vec![], &mut 32)
-        };
+            let _ = cache.set(outcome.value.clone());
+        }
+        self.hosts = self.queries.dependencies.read(outcome);
     }
 
     // A nested view borrows only from parents that can themselves be
@@ -357,7 +371,10 @@ impl Ctx<'_> {
         stack: &mut Vec<String>,
         remaining: &mut usize,
     ) -> Vec<Host> {
-        if stack.len() >= 8 || *remaining == 0 || stack.iter().any(|uri| uri == self.uri) {
+        if Limits::reached("TEMPLATE_DEPTH", stack.len() >= Limits::TEMPLATE_DEPTH)
+            || Limits::reached("TEMPLATE_PARENTS", *remaining == 0)
+            || stack.iter().any(|uri| uri == self.uri)
+        {
             return vec![];
         }
         *remaining -= 1;
@@ -402,19 +419,19 @@ impl Ctx<'_> {
                 }
                 let caller = self.nested(source, doc);
                 if doc.template.is_none() {
-                    query.visit(&caller, &sites, None, 0, &mut 64);
+                    query.visit(&caller, &sites, None, 0, &mut { Limits::TEMPLATE_SITES });
                 } else if wrapped || sites.iter().any(|s| query.candidate(source, s)) {
                     for host in caller.find_hosts(snapshot, stack, remaining) {
                         let mut parent = self.nested(source, doc);
                         parent.hosts.push(host);
-                        query.visit(&parent, &sites, None, 0, &mut 64);
+                        query.visit(&parent, &sites, None, 0, &mut { Limits::TEMPLATE_SITES });
                     }
                 }
             });
         }
         stack.pop();
         // Never present a truncated list as if it covered every renderer.
-        if query.found.len() > 64 {
+        if Limits::reached("TEMPLATE_HOSTS", query.found.len() > Limits::TEMPLATE_HOSTS) {
             return vec![];
         }
         let best = query.found.iter().map(|(priority, _)| *priority).max();

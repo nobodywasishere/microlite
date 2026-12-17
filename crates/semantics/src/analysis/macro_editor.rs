@@ -1,6 +1,7 @@
 //! Macro expressions manipulate syntax nodes. Keep their SDK methods out of
 //! ordinary Crystal lookup, including when editing an unfinished expression.
 use super::{Ctx, Declaration, Node, Summary, ancestors, in_text, named_key, unions};
+use microlite_types::Limits;
 
 pub const VARIABLES: &[(&str, &str)] = &[
     ("@type", "TypeNode"),
@@ -115,7 +116,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn macro_owner(&self, call: Node<'a>, depth: u8) -> Option<String> {
-        if depth >= 16 {
+        if Limits::reached("MACRO_EDITOR_DEPTH", depth >= Limits::MACRO_EDITOR_DEPTH) {
             return None;
         }
         if let Some(recv) = call.child_by_field_name("receiver") {
@@ -203,7 +204,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub(crate) fn macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
-        if depth >= 16 {
+        if Limits::reached("MACRO_EDITOR_DEPTH", depth >= Limits::MACRO_EDITOR_DEPTH) {
             return None;
         }
         // A mapped receiver or a repeated variable in a literal can be
@@ -394,7 +395,11 @@ impl<'a> Ctx<'a> {
 
     // Keep literal collection inspection small, even for generated tables.
     fn literal_collection(&self, node: Node<'a>, kind: &str, depth: u8) -> Option<String> {
-        if node.named_child_count() > 32 || node.child_by_field_name("of").is_some() {
+        if Limits::reached(
+            "LITERAL_ITEMS",
+            node.named_child_count() > Limits::LITERAL_ITEMS,
+        ) || node.child_by_field_name("of").is_some()
+        {
             return None;
         }
         let mut keys = unions::Results::new(&self.paths);

@@ -6,6 +6,7 @@ use crate::document::Document;
 use crate::parameters::Call;
 use crate::types::unions;
 use crate::world::templates::Yield;
+use microlite_types::Limits;
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -54,9 +55,12 @@ impl<'a> Callers<'a> {
             .filter(|&uri| {
                 uri != layout.uri && members.contains(uri) && !self.snapshot.is_template(uri)
             })
-            .take(65)
+            .take(Limits::TEMPLATE_YIELDS + 1)
             .collect();
-        if candidates.len() > 64 {
+        if Limits::reached(
+            "TEMPLATE_YIELDS",
+            candidates.len() > Limits::TEMPLATE_YIELDS,
+        ) {
             return None;
         }
         for uri in candidates {
@@ -119,7 +123,7 @@ impl<'a> Ctx<'a> {
         let name = self.doc.source(id);
         let selection = self.doc.span(id);
         let mut values = unions::Results::new(&self.paths);
-        let mut remaining = 64usize;
+        let mut remaining = Limits::TEMPLATE_FLOW;
         let complete = callers.visit(self, name, |caller| {
             let calls = caller
                 .queries
@@ -132,7 +136,10 @@ impl<'a> Ctx<'a> {
                 let Some(block) = call.block.filter(|n| n.kind() == "block") else {
                     continue;
                 };
-                remaining = remaining.checked_sub(1)?;
+                remaining = remaining.checked_sub(1).or_else(|| {
+                    Limits::hit("TEMPLATE_FLOW");
+                    None
+                })?;
                 // A subclass can inherit the layout or override it. Compare
                 // the exact declaration after overload selection in the caller.
                 let targets = caller.resolved_targets(call.method, call.method.start_byte(), false);

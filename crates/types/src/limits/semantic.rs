@@ -101,4 +101,28 @@ impl Limits {
     pub fn refine_structural(count: usize) -> bool {
         count >= 2 && !Self::reached("STRUCTURAL_MATCHES", count > Self::STRUCTURAL_MATCHES)
     }
+    /// Nested templates or generated fragments traced from one renderer.
+    pub const TEMPLATE_DEPTH: usize = 8;
+    /// Parent template visits per host search.
+    pub const TEMPLATE_PARENTS: usize = 32;
+    /// Distinct insertion sites traced per renderer.
+    pub const TEMPLATE_SITES: usize = 64;
+    /// Host captures kept before a search is treated as ambiguous.
+    pub const TEMPLATE_HOSTS: usize = 64;
+    /// Candidates inspected to resolve a layout yield.
+    pub const TEMPLATE_YIELDS: usize = 64;
+    /// Steps for a single layout flow walk.
+    pub const TEMPLATE_FLOW: usize = 64;
+    /// Macro definitions followed through forwarding calls.
+    pub const MACRO_CHAIN: usize = 8;
+    /// Generated expressions analyzed across nested macro invocations.
+    pub const MACRO_FRAGMENTS: u8 = 8;
+    /// Nested receivers and variables in macro editor queries.
+    pub const MACRO_EDITOR_DEPTH: u8 = 16;
+    /// Source bytes copied when instantiating shared macro methods.
+    pub const MACRO_API_BYTES: usize = 256 * 1024;
+    /// Nesting inspected when comparing constant branch patterns.
+    pub const CONSTANT_PATTERN_DEPTH: u8 = 8;
+    /// Previous siblings checked for dominating exits in a diagnostic.
+    pub const EXIT_LOOKBACK: usize = 64;
 }

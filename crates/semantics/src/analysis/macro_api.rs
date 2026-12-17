@@ -4,6 +4,7 @@ use crate::{
     document::Document,
     index::{Declaration, Index},
 };
+use microlite_types::Limits;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
@@ -131,7 +132,7 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>, paths: &crate::typ
     let mut helpers = BTreeMap::new();
     let mut pending = vec![doc.tree.root_node()];
     let mut parser = crate::parser();
-    let mut budget = 256 * 1024;
+    let mut budget = Limits::MACRO_API_BYTES;
     while let Some(node) = pending.pop() {
         match node.kind() {
             "expressions" | "visibility_modifier" | "class_def" | "module_def" | "struct_def" => {
@@ -216,7 +217,10 @@ fn instantiate(
     let param = doc.source(params.named_child(0)?.child_by_field_name("name")?);
     let ty = doc.source(args.named_child(0).filter(|arg| arg.kind() == "constant")?);
     let body = def.child_by_field_name("body")?;
-    *budget = budget.checked_sub(body.byte_range().len())?;
+    *budget = budget.checked_sub(body.byte_range().len()).or_else(|| {
+        Limits::hit("MACRO_API_BYTES");
+        None
+    })?;
     let mut text = String::new();
     let mut offset = body.start_byte();
     let mut offsets = vec![(0, offset)];
@@ -237,7 +241,10 @@ fn instantiate(
         {
             return None;
         }
-        *budget = budget.checked_sub(ty.len())?;
+        *budget = budget.checked_sub(ty.len()).or_else(|| {
+            Limits::hit("MACRO_API_BYTES");
+            None
+        })?;
         text.push_str(&doc.text[offset..item.start_byte()]);
         text.push_str(ty);
         offset = item.end_byte();

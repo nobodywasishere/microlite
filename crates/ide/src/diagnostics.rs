@@ -26,13 +26,17 @@ fn diagnostic(issue: Problem, doc: &Document) -> Diagnostic {
 }
 
 pub fn report(doc: &Document, analysis: Option<&crate::analysis::Ctx>) -> Outcome<Vec<Diagnostic>> {
-    let mut issues = problems(doc);
+    let (mut issues, syntax_limit) = microlite_types::Limits::capture(|| problems(doc));
     let status = if let Some(analysis) = analysis {
         let status = analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
         issues.sort_by_key(|p| p.span.start);
         status
     } else {
         Outcome::complete(())
+    };
+    let status = match syntax_limit {
+        Some(name) => Outcome::partial((), crate::analysis::Reason::Limit(name)),
+        None => status,
     };
     status.map(|()| {
         issues
