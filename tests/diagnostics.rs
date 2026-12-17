@@ -403,3 +403,54 @@ fn argument_checks_preserve_valid_splats_blocks_comments_and_type_lists() {
     change(&mut s, ECR, 2, "🍋<%= f(99, a: 1) %>");
     assert!(report(&mut s, ECR).is_empty());
 }
+
+#[test]
+fn assignment_arity_requires_explicit_values_and_accounts_for_splats() {
+    for text in [
+        "a, b = 1, 2, 3",
+        "a, b, c = 1, 2",
+        "*a, b, c, d = 1, 2",
+        "a, *b, c, *d = values",
+    ] {
+        let items = report(&mut open(CR, text), CR);
+        assert_eq!(items.len(), 1, "{text}");
+        assert_eq!(items[0]["code"], "invalid-assignment", "{text}");
+    }
+    for text in [
+        "a, b = values",
+        "a, b = {1, 2}",
+        "a, *b, c = 1, 2",
+        "a, *b = 1, 2, 3",
+        "a, b = 1, 2",
+        "a = b = 1",
+    ] {
+        assert!(report(&mut open(CR, text), CR).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn line_leading_commas_distinguish_continuations_and_block_parameters() {
+    for text in [
+        "[1\n,2]",
+        "{1, 2\n,3}",
+        "{1 => 2\n,3 => 4}",
+        "f(1\r\n,2)",
+        "f(x: 1\n,y: 2)",
+        "def f(a\n,b); end",
+        "class C(T\n,U); end",
+        "Foo(X\n,Y)",
+    ] {
+        let items = report(&mut open(CR, text), CR);
+        assert_eq!(items.len(), 1, "{text}");
+        assert_eq!(items[0]["code"], "misplaced-comma", "{text}");
+        assert_eq!(items[0]["range"], range(1, 0, 1));
+    }
+    for text in [
+        "[1,\n2]",
+        "f(x: 1,\n y: 2)",
+        "[1\\\n,2]",
+        "items.each { |a\n,b| a }",
+    ] {
+        assert!(report(&mut open(CR, text), CR).is_empty(), "{text}");
+    }
+}

@@ -121,6 +121,14 @@ fn problems(doc: &Document) -> Vec<Problem> {
                 {
                     check_list(doc, node, &mut issues);
                 }
+                "assign" if !node.has_error() && node.named_child_count() > 2 => {
+                    issues.extend(assignment_error(node));
+                }
+                "," if misplaced_comma(doc, node) => issues.push(Problem::new(
+                    node.byte_range(),
+                    "misplaced-comma",
+                    "Place the comma before the line break",
+                )),
                 "identifier"
                     if doc.source(node) == "end"
                         && node.parent().is_some_and(|n| n.kind() == "expressions") =>
@@ -245,6 +253,62 @@ fn check_list(doc: &Document, list: Node, issues: &mut Vec<Problem>) {
             }
         }
     }
+}
+
+fn misplaced_comma(doc: &Document, comma: Node) -> bool {
+    let before = doc.text[..comma.start_byte()].trim_end_matches([' ', '\t']);
+    if !before.ends_with(['\r', '\n']) || before.trim_end_matches(['\r', '\n']).ends_with('\\') {
+        return false;
+    }
+    let Some(list) = comma.parent() else {
+        return false;
+    };
+    if list.has_error() {
+        return false;
+    }
+    match list.kind() {
+        "argument_list" | "array" | "hash" | "tuple" | "named_tuple" => true,
+        "param_list" => list.parent().is_some_and(|p| {
+            matches!(
+                p.kind(),
+                "method_def"
+                    | "abstract_method_def"
+                    | "macro_def"
+                    | "generic_type"
+                    | "generic_instance_type"
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn assignment_error(node: Node) -> Option<Problem> {
+    let mut splat = false;
+    let mut targets = 0;
+    for lhs in node.children_by_field_name("lhs", &mut node.walk()) {
+        if lhs.kind() == "splat" {
+            if splat {
+                return Some(Problem::new(
+                    lhs.byte_range(),
+                    "invalid-assignment",
+                    "Only one splat target is allowed in an assignment",
+                ));
+            }
+            splat = true;
+        }
+        targets += 1;
+    }
+    // A single expression may be destructured. Its arity is unknown here.
+    let values = node.children_by_field_name("rhs", &mut node.walk()).count();
+    if values > 1 && (values < targets - usize::from(splat) || (!splat && values > targets)) {
+        let op = node.children(&mut node.walk()).find(|n| n.kind() == "=")?;
+        return Some(Problem::new(
+            op.byte_range(),
+            "invalid-assignment",
+            format!("Assignment has {targets} targets and {values} values"),
+        ));
+    }
+    None
 }
 
 fn missing_method(dot: usize) -> Problem {
