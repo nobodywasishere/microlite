@@ -154,6 +154,22 @@ Incomplete completion p95 fell 93.6%. Each round had 20 responses above 400 ms o
 - 0.31.0 used native SHA-256 `2f1339bd25db0329153425f89b3b1b808b3d132627ffde4fcddff9070cd41b75` and WASM SHA-256 `8be546f15bd99119b8b97c5192a2dda4e1efbbb5c37805a1d9744f530eebaa04`.
 - 0.32.0 used native SHA-256 `216f16d5d8e9b88dbb692b97a45389a3486c68f9d711c13960f30dc18db6528f` and WASM SHA-256 `a0ad810950d522ef8c9594ae6c709e1cb7fef2f30ece2a44689b3e21d159cca6`.
 
+### Completion correctness on the 24 compiler edit sites
+
+A separate 24-cycle replay of the same native builds recorded every completion response. All 24 arrays matched, including the order, documentation, signatures and edits of 3,798 items. At 22 sites both versions offered the original method with the correct insertion range. On `Crystal::Command.` the server returned `run` first of 62. On `compiler.` it returned `compile` at position 62 of 96.
+
+Both versions returned empty arrays on the two trailing-dot edits to `src/uri.cr:208`, inside `def self.unwrap_ipv6(host)`. Here is what happened when we changed only the in-memory document.
+
+| Request context | Probe 22, `starts_with?` | Probe 23, `ends_with?` |
+| --- | ---: | ---: |
+| Cursor after the dot in the intact line | 165 items | 165 items |
+| Line truncated after the dot | 0 | 0 |
+| First letter typed after truncation | 12 items | 12 items |
+| Condition parenthesized, cursor between the dot and closing parenthesis | 165 items | 165 items |
+| Line truncated after the dot with `host : String` | 165 items | 165 items |
+
+Every nonempty list in this table contained the original method. Both intact calls jumped to the expected definitions in `string.cr` (lines 5352 and 5392). Receiver hover showed `host : ~String` for the intact calls, disappeared after truncation and returned as soon as we typed `s` or `e`. This isolates an existing incomplete-code issue with the untyped receiver.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.

@@ -7,6 +7,8 @@
   - [Probe 1](bench/crystal-1.22.3.txt#L1) at `src/compiler/crystal.cr:15:18` leaves `Crystal::Command.` incomplete. Check that edits still reuse unrelated expansions after `684154d`.
   - [Probe 5](bench/crystal-1.22.3.txt#L5) at `src/compiler/crystal/command.cr:380:16` truncates `compiler.compile`. Parser recovery loses a live `record` invocation. Measure the cost of refreshing macro expansions.
 
+- [ ] Preserve structural evidence when a trailing dot ends an incomplete `if` condition. In [probes 22 and 23](bench/phase-baseline.md#completion-correctness-on-the-24-compiler-edit-sites), untyped `host.` loses all members. Typing a letter, adding parentheses or supplying a type restores the expected methods.
+
 ## Live ECR in the caller’s scope
 
 The [native suite](tests/ecr.rs) and [WASM worker](extension/test/worker.mjs) cover unsaved ECR edits, including UTF-16 line shifts with a fixed generated file. The [tracer](crates/semantics/src/analysis/templates/trace.rs) follows bounded macro expansions to ECR calls or indexed source markers. It keeps caller scope separate from template text. A marker grants no permission to read a file.
