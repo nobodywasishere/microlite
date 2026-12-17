@@ -628,6 +628,24 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_keeps_only_order_independent_answers() {
+        let def = r#"macro m
+          {% xs = [3, 1, 2].shuffle %}
+          {{ xs.size }} {{ xs.includes?(2) }} {{ xs.sort }}
+          {{ {3, 2}.shuffle.sort }} {{ [4, 4].shuffle.first }}
+          {{ (1..1000000000).to_a.shuffle.size }}
+        end"#;
+        assert_eq!(
+            render(def, "m").as_deref(),
+            Some("3 true [1, 2, 3] {2, 3} 4 1000000000")
+        );
+        for expr in ["xs", "xs.first", "xs[0]", "xs == [1, 2]", "[1, 2] == xs"] {
+            let def = "macro m; {% xs = [1, 2].shuffle %} {{ VALUE }}; end".replace("VALUE", expr);
+            assert_eq!(render(&def, "m"), None, "{expr}");
+        }
+    }
+
+    #[test]
     fn range_queries_only_consume_demanded_rows() {
         let def = r###"macro m
           {% numbers = (1..1000000000).to_a %}

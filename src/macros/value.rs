@@ -51,6 +51,9 @@ pub(crate) enum Value {
     // An integer range viewed as an ArrayLiteral. No elements are allocated
     // until an operation needs to materialize them.
     Interval(i64, i64),
+    // Preserve permutation-invariant facts without choosing random
+    // declarations on each edit.
+    Shuffled(Box<Value>),
     Tuple(Vec<Value>),
     Pairs(Vec<(Value, Value)>, bool),
     // A literal's "of" clause belongs to the container, not its elements.
@@ -280,9 +283,10 @@ impl Value {
             Ast(class, _) => class,
             GeneratedCall(..) => "Call",
             GeneratedNamed(_) => "NamedArgument",
-            Typed(items, _) | NamedCollection(items, _) | Documented(items, _) => {
-                items.class_name()
-            }
+            Typed(items, _)
+            | NamedCollection(items, _)
+            | Shuffled(items)
+            | Documented(items, _) => items.class_name(),
             Array(_) | Interval(..) => "ArrayLiteral",
             Tuple(_) => "TupleLiteral",
             Pairs(_, true) => "NamedTupleLiteral",
@@ -347,6 +351,7 @@ impl Value {
             return None;
         }
         match self {
+            Shuffled(_) => return None,
             Interval(a, b) => return materialize(*a, *b)?.write(out, depth),
             Nop => (),
             Nil => out.push_str("nil"),
@@ -453,6 +458,17 @@ impl Value {
         if let Documented(value, _) = self {
             return value.intrinsic(name, args);
         }
+        if let Shuffled(items) = self {
+            return match name {
+                "shuffle" if args.is_empty() => Some(self.clone()),
+                "size" | "empty?" | "includes?" | "sort" | "class_name" | "of" | "type"
+                | "clear" | "truthy?" | "nil?" | "!" => items.intrinsic(name, args),
+                _ => None,
+            };
+        }
+        if matches!(args, [Shuffled(_)]) {
+            return None;
+        }
         if let Interval(a, b) = self {
             return interval(*a, *b, name, args);
         }
@@ -533,6 +549,7 @@ impl Value {
             | GeneratedCall(s, ..)
             | GeneratedNamed(s)
             | Type(s) => s.len(),
+            Shuffled(items) => return items.charge(remaining, depth - 1),
             Documented(value, doc) => {
                 value.charge(remaining, depth - 1)?;
                 doc.len()
@@ -1135,6 +1152,8 @@ fn interval(a: i64, b: i64, name: &str, args: &[Value]) -> Option<Value> {
             portion(span.start, span.end)?
         }
         ("sort" | "uniq", []) => Interval(a, b),
+        ("shuffle", []) if a == b => Interval(a, b),
+        ("shuffle", []) => Shuffled(Box::new(Interval(a, b))),
         ("class_name", []) => Str("ArrayLiteral".into()),
         ("of" | "type", []) => Nop,
         ("clear", []) => Array(vec![]),
@@ -1247,6 +1266,7 @@ impl Value {
             }
             // No ordering evidence unless all permutations are equivalent.
             ("shuffle", []) if xs.windows(2).all(|p| p[0] == p[1]) => self.clone(),
+            ("shuffle", []) => Shuffled(Box::new(self.clone())),
             ("push" | "<<", [_]) => list([xs, args].concat()),
             ("unshift", [_]) => list([args, xs].concat()),
             ("clear", []) if matches!(self, Array(_)) => Array(vec![]),
