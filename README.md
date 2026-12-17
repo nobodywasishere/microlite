@@ -4,7 +4,7 @@ A small Crystal language server in Rust. The native executable and the VS Code e
 
 ## Use it
 
-In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.19.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
+In VS Code, choose **Extensions → Install from VSIX…** and select `extension/uvite-0.20.0.vsix`. Open a folder with Crystal files. Try the [two-file example](extension/README.md) to see unsaved changes and completion in an uncalled method.
 
 In another editor, configure `uvite --stdio` as the language server for Crystal. The server accepts full document synchronization and UTF-16 positions. For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 

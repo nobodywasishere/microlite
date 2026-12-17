@@ -25,6 +25,8 @@ Hover, Go to Definition and completion follow namespace aliases, typed block par
 
 For an unambiguous private helper, Uvite can use callers in another file that reopens the same class. It also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.
 
+Uvite follows chained assignments such as `cache[key] = item = build` and nested shorthand calls such as `items.try &.[0]?.try &.name`. If a wrapper yields an inner block parameter to its caller, Uvite can trace it through one call with an explicit receiver and no arguments, such as `value.tap { |instance| yield instance }`.
+
 Even in an uncalled method, Uvite follows a single expression through forwarded positional or named arguments, a yielded block result, literals, tuples, zero-argument calls and simple fallbacks. For example, `{{ item }}.title` calls `title` on the argument at runtime. The compile-time operation `{{ item.title }}` can remain unknown. Bare calls inside instance methods also find macros on the surrounding class, included modules and parent classes.
 
 The WASM worker evaluates user-defined macros as you type, including in other open files. It uses the current declaration index for type, method and annotation reflection. There’s no need to install Crystal, save the file or configure a target to try the following example.
