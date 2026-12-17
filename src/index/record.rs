@@ -1,7 +1,7 @@
 //! Static expansion of the standard record macro. Keep every selection on
 //! its actual identifier and leave computed names and splats opaque.
 use super::{
-    Document, Index, Node, Parameter, ParameterKind, Summary, declared_type, includes, literal_type,
+    Document, Index, Node, Parameter, ParameterKind, Summary, declared_type, literal_type, mixins,
 };
 
 fn field_name(field: Node) -> Option<Node> {
@@ -106,7 +106,8 @@ impl Index {
             .child_by_field_name("block")
             .and_then(|b| b.child_by_field_name("body"))
         {
-            self.declarations[pos].includes = includes(doc, body);
+            self.declarations[pos].includes = mixins(doc, body, "include");
+            self.declarations[pos].extends = mixins(doc, body, "extend").into();
             self.visit(doc, body, &scope);
         }
         self.declarations[pos].descendants = self.declarations.len() - pos - 1;

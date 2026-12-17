@@ -227,24 +227,28 @@ impl Analysis<'_> {
                 Some(recv.name.clone())
             };
         }
-        let concrete = self.as_ancestor(&recv.name, owner)?;
+        let concrete = self.ancestor(&recv.name, recv.class, owner)?;
         self.substitute(Some(&concrete), owner, ty, 0)
     }
 
     // Keep generic arguments along each superclass or include edge. Both
     // result substitution and overload restrictions need the same binding.
     pub(super) fn as_ancestor(&self, actual: &str, owner: &str) -> Option<String> {
-        let mut pending = vec![applied_name(actual.to_owned())];
+        self.ancestor(actual, false, owner)
+    }
+
+    pub(super) fn ancestor(&self, actual: &str, class: bool, owner: &str) -> Option<String> {
+        let mut pending = vec![(applied_name(actual.to_owned()), class)];
         let mut seen = Vec::new();
-        while let Some(concrete) = pending.pop() {
+        while let Some((concrete, class)) = pending.pop() {
             let base = concrete.split('(').next()?;
             if base == owner {
                 return Some(concrete);
             }
-            if seen.len() >= 24 || seen.iter().any(|s| s == base) {
+            if seen.len() >= 24 || seen.iter().any(|(s, c)| s == base && *c == class) {
                 continue;
             }
-            seen.push(base.to_string());
+            seen.push((base.to_string(), class));
             for (_, index) in self.contributing(base) {
                 let Some(ids) = index.constants.get(base) else {
                     continue;
@@ -252,10 +256,13 @@ impl Analysis<'_> {
                 for &i in ids {
                     let d = &index.declarations[i];
                     if let Some(parent) = &d.superclass {
-                        pending.push(self.substitute(Some(&concrete), &d.owner, parent, 0)?);
+                        pending.push((
+                            self.substitute(Some(&concrete), &d.owner, parent, 0)?,
+                            class,
+                        ));
                     }
-                    for mixin in &d.includes {
-                        pending.push(self.substitute(Some(&concrete), base, mixin, 0)?);
+                    for mixin in d.mixins(class) {
+                        pending.push((self.substitute(Some(&concrete), base, mixin, 0)?, false));
                     }
                 }
             }

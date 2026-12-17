@@ -34,20 +34,13 @@ impl Analysis<'_> {
         let block = takes_block(expr);
         // Includes are visited last-in first-out, before the superclass.
         // A mixin without this method must not mask the next ancestor.
-        let owner = self.lineage(recv).into_iter().skip(1).find(|owner| {
-            self.owner_methods(owner.clone(), recv.class, false)
+        let owner = self.method_scopes(recv).into_iter().skip(1).find(|owner| {
+            self.owner_methods(owner.name.clone(), owner.class, false)
                 .any(|(_, d)| {
                     d.name == name && d.macro_scope.is_none() && d.accepts_block() == block
                 })
         })?;
-        Some((
-            Receiver {
-                name: owner,
-                class: recv.class,
-            },
-            name.to_owned(),
-            false,
-        ))
+        Some((owner, name.to_owned(), false))
     }
 
     pub(crate) fn call_targets(

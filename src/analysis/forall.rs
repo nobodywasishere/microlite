@@ -248,7 +248,7 @@ impl<'d> Bindings<'d> {
         let concrete = if method.owner.is_empty() {
             None
         } else {
-            analysis.as_ancestor(&recv.name, &method.owner)
+            analysis.ancestor(&recv.name, recv.class, &method.owner)
         };
         let name = analysis.substitute_in(concrete.as_deref(), &method.owner, ty, 0, &|var| {
             let slot = self.0.get(var)?;

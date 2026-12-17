@@ -1,7 +1,7 @@
 //! When resolving calls across many documents, most files in the program
 //! cannot contribute a declaration for a particular receiver. Index their
 //! owners once for the search, then intersect with each caller's own imports.
-use super::Analysis;
+use super::{Analysis, Receiver};
 use crate::{index::Index, server::Server};
 use std::{
     borrow::Cow,
@@ -17,7 +17,7 @@ pub(super) struct Names<'a> {
     lookups: Cell<usize>,
     files: OnceCell<HashMap<&'a str, Vec<usize>>>,
     pub paths: RefCell<HashMap<(String, String, bool), String>>,
-    pub lineages: RefCell<HashMap<(String, bool), Vec<String>>>,
+    pub lineages: RefCell<HashMap<Receiver, Vec<Receiver>>>,
 }
 
 // A file that both declares and reopens a type contributes only once.

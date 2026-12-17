@@ -143,7 +143,7 @@ pub struct Declaration {
     pub(crate) lazy_field: Option<LazyField>,
     pub(crate) enum_predicate: bool,
     pub(crate) literal_enum: bool,
-    pub(crate) extends_self: bool,
+    pub(crate) extends: Box<[String]>,
     pub signature: String,
     // Relative to the signature, before any forall clause. Only real
     // method headers without an explicit result have an insertion point.
@@ -161,6 +161,10 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    pub(crate) fn mixins(&self, class: bool) -> &[String] {
+        if class { &self.extends } else { &self.includes }
+    }
+
     pub(crate) fn is_abstract(&self) -> bool {
         self.signature
             .split_whitespace()
@@ -256,11 +260,14 @@ pub(crate) fn documentation(doc: &Document, mut node: Node) -> Option<String> {
     (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
 }
 
-fn includes(doc: &Document, body: Node) -> Vec<String> {
+fn mixins(doc: &Document, body: Node, kind: &str) -> Vec<String> {
     body.named_children(&mut body.walk())
-        .filter(|n| n.kind() == "include")
+        .filter(|n| n.kind() == kind)
         .filter_map(|n| n.named_child(0))
-        .filter(|n| matches!(n.kind(), "constant" | "generic_instance_type"))
+        .filter(|n| {
+            matches!(n.kind(), "constant" | "generic_instance_type")
+                || kind == "extend" && n.kind() == "self"
+        })
         .map(|ty| doc.source(ty).to_owned())
         .collect()
 }
@@ -1550,10 +1557,16 @@ impl Index {
         };
         let name = alias.unwrap_or(name);
         let type_name = |ty: Node| doc.source(ty).to_owned();
-        let includes = body
-            .filter(|_| matches!(node.kind(), "class_def" | "struct_def" | "module_def"))
-            .map(|body| includes(doc, body))
-            .unwrap_or_default();
+        let mixins = |kind| {
+            body.filter(|_| {
+                matches!(
+                    node.kind(),
+                    "class_def" | "struct_def" | "module_def" | "enum_def"
+                )
+            })
+            .map(|body| mixins(doc, body, kind))
+            .unwrap_or_default()
+        };
         // Crystal's :ditto: copies the preceding documentation, optionally
         // appending a paragraph. A copied comment does not replace the original.
         let mut docs = documentation(doc, full);
@@ -1611,7 +1624,8 @@ impl Index {
             annotations,
             value,
             superclass: node.child_by_field_name("superclass").map(type_name),
-            includes,
+            includes: mixins("include"),
+            extends: mixins("extend").into(),
             name: name.to_string(),
             owner: match class.map(|n| doc.source(n)) {
                 Some(target) if target != "self" => qualify(owner, target),
@@ -1630,13 +1644,6 @@ impl Index {
                 && body.is_some_and(|b| {
                     b.named_children(&mut b.walk()).all(|child| {
                         child.is_extra() || matches!(child.kind(), "constant" | "const_assign")
-                    })
-                }),
-            extends_self: node.kind() == "module_def"
-                && body.is_some_and(|b| {
-                    b.named_children(&mut b.walk()).any(|child| {
-                        child.kind() == "extend"
-                            && child.named_child(0).is_some_and(|t| t.kind() == "self")
                     })
                 }),
             class_method: class.is_some() || (kind == 12 && !owner.is_empty()),

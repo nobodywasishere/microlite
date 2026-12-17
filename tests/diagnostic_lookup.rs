@@ -131,3 +131,108 @@ fn no_argument_yields_and_quoted_keywords_are_distinct() {
     check_target(lib, "han¦dle()", Some(0));
     check_target(lib, "han¦dle { 1 }", Some(1));
 }
+
+#[test]
+fn extend_uses_module_instance_methods_across_reopenings_and_subclasses() {
+    let lib = r#"module Engine
+  module Common
+    def inspect_path : Path; end
+  end
+  module Loader
+    include Common
+    def load_file(path : String); end
+    def self.singleton; end
+  end
+  class Base; end
+  class Base; extend Loader; end
+  class Child < Base; end
+end
+class Path; def parent; end; end"#;
+    for (call, line) in [
+        ("Engine::Base.load_¦file(\"data\")", Some(6)),
+        ("Engine::Child.load_¦file(\"data\")", Some(6)),
+        ("Engine::Child.inspec¦t_path", Some(2)),
+        ("Engine::Child.inspect_path.par¦ent", Some(13)),
+        (
+            "class Engine::Child; def self.test; inspec¦t_path; end; end",
+            Some(2),
+        ),
+        ("Engine::Child.sing¦leton", None),
+        ("Engine::Child.new.inspec¦t_path", None),
+        ("Engine::Loader.load_¦file", None),
+    ] {
+        check_target(lib, call, line);
+    }
+    let items = query(lib, "Engine::Child.inspe¦", "completion");
+    assert_eq!(items[0]["label"], "inspect_path", "{items}");
+}
+
+#[test]
+fn extension_precedence_uses_the_latest_module_before_the_parent() {
+    let lib = "module A; def mark; end; end
+module B; def mark; end; end
+class Parent; def self.mark; end; end
+class Child < Parent; extend A; extend B; end
+class Leaf < Child; def self.mark; end; end
+module Factory; include B; extend self; end";
+    check_target(lib, "Child.ma¦rk", Some(1));
+    check_target(lib, "Leaf.ma¦rk", Some(4));
+    check_target(lib, "Factory.ma¦rk", Some(1));
+    check_target(lib, "class Child; def self.mark; su¦per; end; end", Some(1));
+}
+
+#[test]
+fn metaclasses_fall_back_to_the_instance_side_of_class() {
+    let lib = "class Class
+  def name : String; end
+  def cast(other) : self; end
+  def self.unrelated; end
+end
+class Box; def open; end; end
+class Child < Box; def self.name; end; end
+module Group; end
+lib External; end
+class Value; def value_method; end; end
+class String; def size; end; end";
+    for (call, line) in [
+        ("Box.na¦me", Some(1)),
+        ("Box.name.si¦ze", Some(10)),
+        ("Box.ca¦st(Box.new)", Some(2)),
+        ("Box.cast(Box.new).op¦en", Some(5)),
+        ("Child.na¦me", Some(6)),
+        ("Group.na¦me", Some(1)),
+        ("Box.value_me¦thod", Some(9)),
+        ("Box.unrel¦ated", None),
+        ("Box.new.na¦me", None),
+        ("External.na¦me", None),
+        ("Unknown.na¦me", None),
+    ] {
+        check_target(lib, call, line);
+    }
+    assert_eq!(query(lib, "Box.na¦", "completion")[0]["label"], "name");
+}
+
+#[test]
+fn generic_extensions_bind_independently_of_instance_includes() {
+    let lib = "module Build(T); def sample : T; end; end
+class Maker; extend Build(String); include Build(Int32); end
+class Child < Maker; end
+class String; def size; end; end
+struct Int32; def abs; end; end";
+    check_target(lib, "Child.sample.si¦ze", Some(3));
+    check_target(lib, "Child.new.sample.ab¦s", Some(4));
+}
+
+#[test]
+fn explicit_root_extension_wins_over_shadowed_namespace() {
+    let lib = "abstract class Base
+  module Tools; def build(data : String); end; end
+end
+module Host
+  module Base::Tools; def build(other); end; end
+end
+class Host::Base::Child < ::Base
+  extend ::Base::Tools
+end";
+    check_target(lib, "::Host::Base::Child.bu¦ild(\"data\")", Some(1));
+}

@@ -108,6 +108,7 @@ impl Index {
                         && a.protected == b.protected
                         && a.accepts_block() == b.accepts_block()
                         && a.includes == b.includes
+                        && a.extends == b.extends
                         && a.superclass == b.superclass
                         && a.annotations == b.annotations
                         && a.value == b.value

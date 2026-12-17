@@ -407,28 +407,42 @@ impl<'a> Analysis<'a> {
             .find(|id| self.doc.source(*id) == name)
     }
 
-    // Direct definitions precede includes and superclasses. Reopened types
-    // may contribute methods even when only one declaration names the parent.
     fn lineage(&self, recv: &Receiver) -> Vec<String> {
+        self.method_scopes(recv)
+            .into_iter()
+            .filter(|scope| scope.class == recv.class)
+            .map(|scope| scope.name)
+            .collect()
+    }
+
+    // A metaclass inherits class methods from its superclass, but instance
+    // methods from extended modules and ultimately Class. Track the side of
+    // each edge so those modules can themselves include other modules.
+    fn method_scopes(&self, recv: &Receiver) -> Vec<Receiver> {
         if recv.name.is_empty() {
-            return vec![String::new()];
+            return vec![recv.clone()];
         }
-        let key = (generics::base(&recv.name).to_owned(), recv.class);
+        let key = Receiver {
+            name: generics::base(&recv.name).to_owned(),
+            class: recv.class,
+        };
         if let Some(owners) = self.names.lineages.borrow().get(&key) {
             return owners.clone();
         }
         let mut owners = Vec::new();
-        let mut pending = vec![key.0.clone()];
-        while let Some(name) = pending.pop() {
-            if owners.len() >= 64 || owners.contains(&name) {
+        let mut pending = vec![key.clone()];
+        while let Some(scope) = pending.pop() {
+            if owners.len() >= 64 || owners.contains(&scope) {
                 continue;
             }
+            let Receiver { name, class } = scope;
             let mut parent = None;
-            // A metaclass inherits its superclass's metaclass, including
-            // Crystal's implicit Reference and Value parents. Instance
-            // includes still belong only to the instance lookup chain.
-            let mut fallback =
-                matches!(name.as_str(), "Reference" | "Value" | "Nil").then_some("Object");
+            let mut fallback = match name.as_str() {
+                "Reference" | "Value" | "Nil" => Some("Object"),
+                "Class" => Some("Value"),
+                _ => None,
+            };
+            let mut metaclass = false;
             let mut includes = vec![];
             for (_, index) in self.contributing(&name) {
                 let Some(ids) = index.constants.get(&name) else {
@@ -449,14 +463,21 @@ impl<'a> Analysis<'a> {
                     {
                         parent = Some(self.resolve_in(&d.owner, ty.split('(').next().unwrap()));
                     }
-                    if !recv.class {
-                        for mixin in &d.includes {
-                            includes.push(self.resolve_in(&name, mixin.split('(').next().unwrap()));
-                        }
+                    metaclass |= class && d.is_type() && !d.signature.starts_with("lib ");
+                    for mixin in d.mixins(class) {
+                        let module = if mixin == "self" {
+                            name.clone()
+                        } else {
+                            self.resolve_in(&name, generics::base(mixin))
+                        };
+                        includes.push(Receiver {
+                            name: module,
+                            class: false,
+                        });
                     }
                     fallback = match (name.as_str(), d.kind) {
                         ("Object", _) => None,
-                        ("Value" | "Reference", _) => fallback,
+                        ("Value" | "Reference" | "Class", _) => fallback,
                         (_, 23) => Some("Value"),
                         (_, 5) if d.signature.contains("class ") => Some("Reference"),
                         _ => fallback,
@@ -464,9 +485,20 @@ impl<'a> Analysis<'a> {
                 }
             }
             let builtin = numbers::parent(&name).or(fallback);
-            owners.push(name);
+            if owners.is_empty()
+                && metaclass
+                && self
+                    .contributing("Class")
+                    .any(|(_, idx)| idx.constants.contains_key("Class"))
+            {
+                pending.push(Receiver::from_member("Class"));
+            }
+            owners.push(Receiver { name, class });
             if let Some(parent) = parent.or_else(|| builtin.map(str::to_owned)) {
-                pending.push(parent);
+                pending.push(Receiver {
+                    name: parent,
+                    class,
+                });
             }
             pending.extend(includes);
         }
@@ -478,10 +510,9 @@ impl<'a> Analysis<'a> {
         &'b self,
         recv: &Receiver,
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
-        let class = recv.class;
-        self.lineage(recv)
+        self.method_scopes(recv)
             .into_iter()
-            .flat_map(move |name| self.owner_methods(name, class, false))
+            .flat_map(move |scope| self.owner_methods(scope.name, scope.class, false))
     }
 
     fn owner_methods<'b>(
@@ -490,13 +521,6 @@ impl<'a> Analysis<'a> {
         class: bool,
         implicit: bool,
     ) -> impl Iterator<Item = (&'b str, &'b Declaration)> + use<'a, 'b> {
-        let extended = class
-            && self.contributing(&name).any(|(_, index)| {
-                index
-                    .constants
-                    .get(&name)
-                    .is_some_and(|ids| ids.iter().any(|&i| index.declarations[i].extends_self))
-            });
         self.contributing(&name).flat_map(move |(uri, index)| {
             index
                 .methods
@@ -505,27 +529,38 @@ impl<'a> Analysis<'a> {
                 .flatten()
                 .map(move |i| (*uri, &index.declarations[*i]))
                 .filter(move |(_, d)| {
-                    d.class_method == class || extended || (implicit && d.macro_scope.is_some())
+                    d.class_method == class || (implicit && d.macro_scope.is_some())
                 })
         })
     }
 
     // Even a class-level call can use macros from included modules and
     // instance ancestors. Those extra scopes contribute only macros.
-    fn implicit_scopes(&self, recv: &Receiver) -> Vec<(String, bool)> {
-        let classes = recv.class.then(|| self.lineage(recv));
-        let mut instance = recv.clone();
-        instance.class = false;
-        let mut scopes = self
-            .lineage(&instance)
+    fn implicit_scopes(&self, recv: &Receiver) -> Vec<(Receiver, bool)> {
+        let mut scopes: Vec<_> = self
+            .method_scopes(recv)
             .into_iter()
-            .map(|owner| {
-                let macros_only = classes.as_ref().is_some_and(|c| !c.contains(&owner));
-                (owner, macros_only)
-            })
-            .collect::<Vec<_>>();
+            .map(|owner| (owner, false))
+            .collect();
+        if recv.class {
+            let mut at = 0;
+            for mut owner in self.method_scopes(&Receiver {
+                name: recv.name.clone(),
+                class: false,
+            }) {
+                owner.class = true;
+                if let Some(pos) = scopes.iter().position(|(s, _)| s == &owner) {
+                    at = pos + 1;
+                } else {
+                    scopes.insert(at, (owner, true));
+                    at += 1;
+                }
+            }
+        }
         let name = generics::base(&recv.name);
-        if !scopes.iter().any(|(owner, _)| owner == "Object")
+        if !scopes
+            .iter()
+            .any(|(owner, _)| owner.name == "Object" && owner.class == recv.class)
             && self.contributing(name).any(|(_, index)| {
                 index.constants.get(name).is_some_and(|ids| {
                     ids.iter().any(|&id| {
@@ -535,7 +570,7 @@ impl<'a> Analysis<'a> {
                 })
             })
         {
-            scopes.push(("Object".into(), true));
+            scopes.push((Receiver::from_member("Object.class"), true));
         }
         scopes
     }
@@ -545,10 +580,11 @@ impl<'a> Analysis<'a> {
     // there stops the search before any macro on a parent or at top level.
     fn implicit_target(&self, recv: Receiver, expr: Node, name: &str) -> Receiver {
         let mut fallback = None;
-        for (owner, macros_only) in self.implicit_scopes(&recv) {
+        for (scope, macros_only) in self.implicit_scopes(&recv) {
             let mut has_method = false;
+            let owner = scope.name;
             for (_, d) in self
-                .owner_methods(owner.clone(), recv.class, true)
+                .owner_methods(owner.clone(), scope.class, !recv.class)
                 .filter(|(_, d)| d.name == name && (!macros_only || d.macro_scope.is_some()))
             {
                 if d.macro_scope.is_none() {
@@ -650,7 +686,9 @@ impl<'a> Analysis<'a> {
 
     fn overrides(&self, recv: &Receiver, local: &Declaration, inherited: &Declaration) -> bool {
         use crate::index::ParameterKind::Block;
-        if local.owner == inherited.owner || local.accepts_block() != inherited.accepts_block() {
+        if (local.owner == inherited.owner && local.class_method == inherited.class_method)
+            || local.accepts_block() != inherited.accepts_block()
+        {
             return false;
         }
         // An included abstract requirement can be fulfilled by an unrelated
@@ -1687,7 +1725,7 @@ impl<'a> Analysis<'a> {
             {
                 for (scope, macros_only) in self.implicit_scopes(recv) {
                     let mut items = self
-                        .owner_methods(scope, recv.class, true)
+                        .owner_methods(scope.name, scope.class, !recv.class)
                         .filter(|(_, d)| {
                             d.name.starts_with(prefix)
                                 && ((!macros_only && macro_node.is_none())
