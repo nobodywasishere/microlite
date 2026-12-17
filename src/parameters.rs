@@ -12,6 +12,7 @@ pub(crate) struct Dispatch<'a> {
     bindings: Vec<(&'a Declaration, usize, String)>,
     pub distributed: bool,
     pub partial: bool,
+    pub incompatible: bool,
 }
 
 impl Dispatch<'_> {
@@ -429,7 +430,13 @@ impl<'a> Call<'a> {
         let mut result: Vec<_> = candidates
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
             .collect();
-        if result.len() > 1 {
+        if !self.args.is_empty()
+            && (result.len() > 1
+                || result.first().is_some_and(|(_, d, map)| {
+                    map.iter()
+                        .any(|&slot| restriction(&d.parameters[slot]).is_some())
+                }))
+        {
             let api = self.macro_api(analysis);
             let mut types = self.evidence(analysis, depth, api.is_some());
             for (i, ty) in types.iter_mut().enumerate() {
@@ -456,27 +463,24 @@ impl<'a> Call<'a> {
                                 == restriction(&d.parameters[map[i]])
                     })
             });
-            // An unrestricted argument shared by every candidate cannot
-            // lower a stronger match on another parameter.
-            let mut ignore: Vec<_> = (0..types.len())
-                .map(|i| {
-                    compare_shapes
-                        && result
-                            .iter()
-                            .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
-                })
-                .collect();
-            if !types
-                .iter()
-                .zip(&ignore)
-                .any(|(ty, skip)| ty.is_some() && !skip)
-            {
-                ignore.fill(false);
-            }
+            // An argument with no restrictions never affects selection.
+            // Keep its whole type for substitution without splitting it.
             let axes: Vec<Vec<_>> = types
                 .iter()
-                .map(|ty| {
+                .enumerate()
+                .map(|(i, ty)| {
                     let Some(name) = ty else { return vec![None] };
+                    if result
+                        .iter()
+                        .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
+                    {
+                        return vec![None];
+                    }
+                    // A free variable on a single declaration binds the
+                    // entire argument. Keep unknowns inside that slot.
+                    if result.len() == 1 && first.free_parameter(slots[i]) {
+                        return vec![Some(name.as_str())];
+                    }
                     let arms = unions::members(name);
                     dispatch.distributed |= arms.len() > 1;
                     dispatch.partial |= arms.contains(&UNKNOWN);
@@ -486,34 +490,14 @@ impl<'a> Call<'a> {
                         .collect()
                 })
                 .collect();
-            if !dispatch.distributed {
-                let row: Vec<_> = types
-                    .iter()
-                    .zip(ignore)
-                    .map(|(t, skip)| t.as_deref().filter(|_| !skip))
-                    .collect();
-                let scores = result
-                    .iter()
-                    .map(|(_, d, map)| {
-                        let rank = self.rank(analysis, &row, d, map, api);
-                        (
-                            rank > 0,
-                            rank > 1,
-                            compare_shapes.then(|| specificity(d)),
-                            rank,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let best = scores.iter().max();
-                let mut scores = scores.iter();
-                result.retain(|_| scores.next() == best);
-                return result;
-            }
 
-            // Bound the size of the formula, independent of the number of
-            // combinations. Exhaustion means partial evidence, never UNSAT.
+            // Pairwise precedence depends on the sum of the arm counts,
+            // never their product. Limit work on very large overload sets.
             let cells = axes.iter().map(Vec::len).sum::<usize>();
-            if cells.saturating_mul(result.len()) > 8192 || axes.iter().any(Vec::is_empty) {
+            let comparisons = cells
+                .saturating_mul(result.len())
+                .saturating_mul(result.len());
+            if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
                 analysis.exhausted.set(true);
                 dispatch.partial = true;
                 return result;
@@ -529,7 +513,7 @@ impl<'a> Call<'a> {
                             arms.iter()
                                 .enumerate()
                                 .map(|(j, &arm)| {
-                                    let Some(ty) = arm.filter(|_| !ignore[i]) else {
+                                    let Some(ty) = arm else {
                                         return 6;
                                     };
                                     let (rank, vars) = self.argument_rank(
@@ -568,11 +552,20 @@ impl<'a> Call<'a> {
                 return result;
             };
             dispatch.partial |= coverage.missing;
+            if coverage.missing && !dispatch.distributed {
+                // A missing restriction (e.g. an unindexed enum) does not
+                // invalidate argument labels or block shape for navigation.
+                dispatch.incompatible = true;
+                return result;
+            }
             let mut winners = coverage.winners.into_iter();
             result.retain(|(_, method, map)| {
                 let Some(projected) = winners.next().flatten() else {
                     return false;
                 };
+                if !dispatch.distributed {
+                    return true;
+                }
                 for ((arms, selected), &slot) in axes.iter().zip(projected).zip(map) {
                     for (ty, keep) in arms.iter().zip(selected) {
                         if keep && let Some(ty) = ty {
@@ -582,6 +575,10 @@ impl<'a> Call<'a> {
                 }
                 true
             });
+            dispatch.incompatible = result.is_empty();
+        } else if result.len() > 1 {
+            let best = result.iter().map(|(_, d, _)| specificity(d)).max();
+            result.retain(|(_, d, _)| Some(specificity(d)) == best);
         }
         result
     }
@@ -649,7 +646,7 @@ impl<'a> Analysis<'a> {
         depth: u8,
         dispatch: &mut Dispatch<'b>,
     ) -> Vec<(&'b str, &'b Declaration)> {
-        if targets.len() < 2 || targets.iter().any(|(_, d)| !d.callable()) {
+        if targets.is_empty() || targets.iter().any(|(_, d)| !d.callable()) {
             return targets;
         }
         let expr = expr

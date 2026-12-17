@@ -277,6 +277,16 @@ impl<'d> Bindings<'d> {
     }
 }
 
+impl Declaration {
+    pub(crate) fn free_parameter(&self, slot: usize) -> bool {
+        self.parameters[slot].ty.as_deref().is_some_and(|ty| {
+            self.signature
+                .rsplit_once("forall")
+                .is_some_and(|(_, vars)| vars.split(',').any(|v| v.trim() == ty))
+        })
+    }
+}
+
 impl<'a> Analysis<'a> {
     // Dispatch can require that different argument positions agree on
     // shared variables. Partial bindings cannot disprove a candidate.

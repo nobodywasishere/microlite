@@ -209,8 +209,32 @@ pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Cov
     let mut selected = vec![vec![]; candidates.len()];
     for group in levels.into_values().rev() {
         let mut covered = vec![better];
-        for (id, eligible) in group {
-            selected[id].push(-formula.any(&[-eligible, better]));
+        for &(id, eligible) in &group {
+            let mut excluded = vec![-eligible, better];
+            // A common weak argument can tie the minimum scores even
+            // when another parameter is strictly more specific.
+            for &(other, applies) in &group {
+                if other == id || applies == -TRUE {
+                    continue;
+                }
+                let mut stronger = vec![];
+                let mut weaker = vec![];
+                for (i, arms) in choices.iter().enumerate() {
+                    for (j, &arm) in arms.iter().enumerate() {
+                        match candidates[other].ranks[i][j].cmp(&candidates[id].ranks[i][j]) {
+                            std::cmp::Ordering::Greater => stronger.push(arm),
+                            std::cmp::Ordering::Less => weaker.push(arm),
+                            _ => {}
+                        }
+                    }
+                }
+                if !stronger.is_empty() {
+                    let improves = formula.any(&stronger);
+                    let loses = formula.any(&weaker);
+                    excluded.push(-formula.any(&[-applies, -improves, loses]));
+                }
+            }
+            selected[id].push(-formula.any(&excluded));
             covered.push(eligible);
         }
         better = formula.any(&covered);
@@ -280,8 +304,15 @@ mod tests {
                             missing = true;
                             continue;
                         }
-                        for (score, winner) in scores.into_iter().zip(&mut winners) {
-                            if score == best {
+                        for (id, winner) in winners.iter_mut().enumerate() {
+                            let ranks =
+                                |n: usize| [0, 1, 2].map(|i| candidates[n].ranks[i][row[i]]);
+                            let dominated = scores.iter().enumerate().any(|(j, &score)| {
+                                score == best
+                                    && ranks(j) != ranks(id)
+                                    && ranks(j).iter().zip(ranks(id)).all(|(&a, b)| a >= b)
+                            });
+                            if scores[id] == best && !dominated {
                                 let axes = winner
                                     .get_or_insert_with(|| sizes.map(|n| vec![false; n]).to_vec());
                                 for (axis, index) in axes.iter_mut().zip(row) {

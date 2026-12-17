@@ -133,3 +133,76 @@ end"
         );
     }
 }
+
+#[test]
+fn weak_common_restrictions_do_not_resurrect_an_overridden_candidate() {
+    let overloads = "def pick(x : Int32, y : Int); 1; end
+def pick(x : Int, y : Int); :other; end
+def pick(x, y); false; end";
+    for (ty, expected) in [("Int32", "Int32"), ("Int32 | String", "Bool | Int32")] {
+        let mut server = Server::default();
+        open(
+            &mut server,
+            &format!("{overloads}\ndef unused(x : {ty})\n  result = pick(x, 1)\n  result\nend"),
+        );
+        assert_eq!(
+            query(&mut server, "hover", 5, 4)["contents"]["value"],
+            format!("result : {expected}")
+        );
+    }
+}
+
+#[test]
+fn even_a_single_restriction_must_cover_the_actual_input() {
+    for overload in ["", "def pick(x : Bool); :ok; end"] {
+        let mut server = Server::default();
+        open(
+            &mut server,
+            &format!(
+                "def pick(x : Int32); :ok; end\n{overload}
+def unused(x : Int32 | String)
+  partial = pick(x)
+  partial
+  bad = pick(\"wrong\")
+  bad
+end"
+            ),
+        );
+        assert_eq!(
+            query(&mut server, "hover", 4, 3)["contents"]["value"],
+            "partial : ~Symbol"
+        );
+        assert!(query(&mut server, "hover", 6, 3).is_null());
+    }
+}
+
+#[test]
+fn covering_a_large_product_does_not_materialize_every_row() {
+    let names = (0..24).map(|i| format!("x{i}")).collect::<Vec<_>>();
+    let params = |ty: &str| {
+        names
+            .iter()
+            .map(|n| format!("{n} : {ty}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut server = Server::default();
+    open(
+        &mut server,
+        &format!(
+            "def choose({}); :specific; end
+def choose(*args); true; end
+def unused({})
+  result = choose({})
+  result
+end",
+            params("Int32"),
+            params("Int32 | String"),
+            names.join(", ")
+        ),
+    );
+    assert_eq!(
+        query(&mut server, "hover", 4, 3)["contents"]["value"],
+        "result : Bool | Symbol"
+    );
+}

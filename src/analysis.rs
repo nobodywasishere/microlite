@@ -900,6 +900,11 @@ impl<'a> Analysis<'a> {
         {
             return self.missing_result(node, expansion, depth);
         }
+        // Keep useful editor candidates for a bad call, but never infer
+        // a value from a declaration rejected by all known arguments.
+        if dispatch.incompatible {
+            return None;
+        }
         let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
         let target = scope.as_ref().unwrap_or(target);
         if dispatch.distributed {
