@@ -365,15 +365,11 @@ impl<'a> Analysis<'a> {
             } else {
                 return true;
             };
-            if wanted == unions::UNKNOWN
-                || wanted
-                    .split(super::forall::separator)
-                    .any(|v| self.type_parameter(&method.owner, v).is_some())
-            {
+            if wanted == unions::UNKNOWN {
                 return true;
             }
             if let Some((rank, vars)) = self.forall_match(
-                || Receiver::from_member(&method.owner),
+                || self.open_receiver(&method.owner),
                 method,
                 actual,
                 wanted,
@@ -386,8 +382,14 @@ impl<'a> Analysis<'a> {
                             .is_none_or(|prior| prior == ty)
                     });
             }
-            let restriction = self.resolve_in(&method.owner, wanted);
-            self.resolved_rank(actual, &restriction) > 0
+            // T may be anything, but Container(T) still requires a Container.
+            let Some(restriction) =
+                self.specialize(&self.open_receiver(&method.owner), &method.owner, wanted)
+            else {
+                return true;
+            };
+            unions::members(&restriction).contains(&unions::UNKNOWN)
+                || self.resolved_rank(actual, &restriction) > 0
                 || actual == "Symbol" && self.enum_cast(value, &method.owner, wanted)
         })
     }

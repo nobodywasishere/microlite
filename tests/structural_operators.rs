@@ -15,6 +15,10 @@ class Text
   def +(text : String); self; end
   def <<(text : String); self; end
 end
+class Group(T)
+  include Traversal
+  def +(other : Group(T)); self; end
+end
 class Counter
   def +(offset : Int32); self; end
   def <<(offset : Int32); self; end
@@ -97,6 +101,17 @@ fn shadowing_replacement_and_logical_assignments_supply_no_operator_evidence() {
         "while item.peek?\nitem += 1 if item.is_a?(Cursor)\nend",
     ] {
         check(LIB, body, None);
+    }
+}
+
+#[test]
+fn an_open_slot_does_not_erase_its_enclosing_restriction() {
+    let source = "def walk(it¦em, other : Group(String))\n item.peek?\n item += other\nend";
+    let result = query(LIB, source, "hover");
+    assert_eq!(result["contents"]["value"], "item : ~Group(_)", "{result}");
+    for ty in ["T", "T | String", "Int32 | Group(T)"] {
+        let lib = LIB.replace("other : Group(T)", &format!("other : {ty}"));
+        check(&lib, "item.peek?\nitem += 1", None);
     }
 }
 
