@@ -553,3 +553,96 @@ end"#;
         assert!(result.is_null(), "{bad}: {result}");
     }
 }
+
+#[test]
+fn inherited_getter_alias_dispatches_on_self_but_keeps_lexical_constants() {
+    let lib = r#"module Parent
+  class Token; end
+  abstract class Base
+    def item; 1; end
+    def run
+      value = item
+      emit(value, Token.new)
+    end
+    abstract def emit(x, token)
+  end
+end"#;
+    let method = r#"class Child < Parent::Base
+  class Token; end
+  def item; "yes"; end
+  def emit(x, token); ¦x; end
+end
+Child.new.run"#;
+    let hint = lookup(lib, method, "hover");
+    assert_eq!(hint["contents"]["value"], "x : ~String", "{hint}");
+    let hint = lookup(lib, &method.replace("¦x", "to¦ken"), "hover");
+    assert_eq!(
+        hint["contents"]["value"], "token : ~Parent::Token",
+        "{hint}"
+    );
+
+    // An inherited generic getter must specialize on Child, not a
+    // same-named constant in the caller's lexical scope.
+    let generic = lib
+        .replace(
+            "abstract class Base",
+            "class T; end\n  abstract class Base(T)",
+        )
+        .replace("def item; 1; end", "def item : T; true; end");
+    let child = method
+        .replace("Parent::Base", "Parent::Base(Bool)")
+        .replace("def item; \"yes\"; end", "");
+    let hint = lookup(&generic, &child, "hover");
+    assert_eq!(hint["contents"]["value"], "x : ~Bool", "{hint}");
+}
+
+#[test]
+fn a_getter_alias_in_a_rebound_block_cannot_supply_the_lexical_getters_type() {
+    let lib = r#"class Ctx
+  def item; "yes"; end
+end
+class Job
+  def item; 1; end
+  def scope; with Ctx.new yield; end
+  def run
+    scope { value = item; Sink.new.emit(value) }
+  end
+end"#;
+    let method = "class Sink\n def item; false; end\n def emit(x); ¦x; end\nend\nJob.new.run";
+    assert!(lookup(lib, method, "hover").is_null());
+    // The explicit receiver must not supply its own getter for an
+    // initializer that ran in the lexical caller before entering the block.
+    let outer = lib.replace("scope { value = item;", "value = item; scope {");
+    let hint = lookup(&outer, method, "hover");
+    assert_eq!(hint["contents"]["value"], "x : ~Int32", "{hint}");
+
+    let plain = lib
+        .replace("with Ctx.new yield", "yield")
+        .replace("Sink.new.emit", "emit");
+    let helper = "class Job\n def emit(x); ¦x; end\nend\nJob.new.run";
+    let hint = lookup(&plain, helper, "hover");
+    assert_eq!(hint["contents"]["value"], "x : ~Int32", "{hint}");
+}
+
+#[test]
+fn a_reassigned_receiver_uses_the_getter_instead_of_the_original_parameter() {
+    let lib = r#"class Feed
+  def run(sink : Sink)
+    sink.write(1)
+    sink = next_sink
+    sink.write("yes")
+  end
+  def next_sink; Other.new; end
+end"#;
+    for (owner, other, expected) in [("Sink", "Other", "~Int32"), ("Other", "Sink", "~String")] {
+        let lib = format!("{lib}\nclass {other}\n def write(value); end\nend");
+        let method =
+            format!("class {owner}\n def write(value); va¦lue; end\nend\nFeed.new.run(Sink.new)");
+        let hint = lookup(&lib, &method, "hover");
+        assert_eq!(
+            hint["contents"]["value"],
+            format!("value : {expected}"),
+            "{hint}"
+        );
+    }
+}

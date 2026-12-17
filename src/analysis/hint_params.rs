@@ -221,9 +221,12 @@ impl<'a> Analysis<'a> {
             if uri != self.uri || local.owner != owner.name || local.selection != selection {
                 continue;
             }
-            let context = self.caller_context(caller);
+            // A call on self proves which receiver runs the inherited
+            // caller. Keep the original declaration for lexical constants.
+            let on_self = site.receiver == Summary::Receiver;
+            let context = self.caller_context(if on_self { local } else { caller });
             let resolve = |summary: &Summary| self.indexed_input(&context, caller, summary);
-            if site.receiver == Summary::Receiver {
+            if on_self {
                 if !local.generated
                     && !*shadowed.get_or_init(|| {
                         lineage.iter().any(|scope| {

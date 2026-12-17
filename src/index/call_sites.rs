@@ -75,7 +75,22 @@ impl Index {
     }
 }
 
-fn value(doc: &Document, method: Node, decl: &Declaration, expr: Node) -> Option<Summary> {
+fn scopes(node: Node) -> impl Iterator<Item = Node> {
+    crate::analysis::ancestors(node).take(64).filter(|n| {
+        matches!(
+            n.kind(),
+            "block" | "proc" | "param" | "annotation" | "fun_def" | "method_def"
+        )
+    })
+}
+
+fn value(
+    doc: &Document,
+    method: Node,
+    decl: &Declaration,
+    expr: Node,
+    block: Option<Node>,
+) -> Option<Summary> {
     match expr.kind() {
         "instance_var" if !decl.class_method => returns::collect(doc, method, expr),
         "identifier" if !decl.signature.contains("forall") => {
@@ -99,6 +114,13 @@ fn value(doc: &Document, method: Node, decl: &Declaration, expr: Node) -> Option
                     let rhs = write.child_by_field_name("rhs")?;
                     match rhs.kind() {
                         "identifier" if doc.source(rhs) != doc.source(*id) => {
+                            // Even an explicit send can take an argument
+                            // computed under `with ... yield`. Only a block
+                            // checked by self_argument may preserve self.
+                            let scope = scopes(rhs).next()?;
+                            if scope != method && Some(scope) != block {
+                                return None;
+                            }
                             returns::collect(doc, method, rhs)
                         }
                         "instance_var" if !decl.class_method => returns::collect(doc, method, rhs),
@@ -140,7 +162,7 @@ fn enclosing_block<'a>(
         return None;
     }
     let recv = match outer.child_by_field_name("receiver") {
-        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv)?,
+        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv, None)?,
         _ => Summary::Receiver,
     };
     if let Some(list) = scope.child_by_field_name("params") {
@@ -188,7 +210,7 @@ fn site<'a>(
     let mut enclosing = None;
     let mut params = Vec::new();
     let receiver = match call.child_by_field_name("receiver") {
-        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv)?,
+        Some(recv) if recv.kind() != "self" => value(doc, method, decl, recv, None)?,
         _ => {
             // A block may be invoked with a different implicit receiver.
             // Also exclude ::calls and calls in defaults.
@@ -198,12 +220,7 @@ fn site<'a>(
             {
                 return None;
             }
-            let mut scopes = crate::analysis::ancestors(call).take(64).filter(|n| {
-                matches!(
-                    n.kind(),
-                    "block" | "proc" | "param" | "annotation" | "fun_def" | "method_def"
-                )
-            });
+            let mut scopes = scopes(call);
             let scope = scopes.next()?;
             if scope.kind() == "block" && scopes.next()? == method {
                 let (block, names) = enclosing_block(doc, method, decl, scope)?;
@@ -237,8 +254,9 @@ fn site<'a>(
             values.push(Summary::Unknown);
             continue;
         }
+        let block = enclosing.as_ref().map(|(scope, _)| *scope);
         values.push(
-            value(doc, method, decl, arg)
+            value(doc, method, decl, arg, block)
                 .or_else(|| literal_summary(doc, arg, 0).map(Summary::Named))
                 .unwrap_or(Summary::Unknown),
         );
@@ -280,7 +298,7 @@ end"#
     );
     let index = Index::collect(&doc);
     let calls = &index.call_sites["write"];
-    assert_eq!(calls.len(), 3, "{}", doc.tree.root_node().to_sexp());
+    assert_eq!(calls.len(), 4, "{}", doc.tree.root_node().to_sexp());
     assert_eq!(index.declarations[calls[0].caller].owner, "Feed");
     assert!(matches!(
         calls[0].receiver,
@@ -290,8 +308,17 @@ end"#
         calls[0].args[0],
         Summary::Argument { index: 1, .. }
     ));
-    assert!(
-        matches!(calls[1].receiver, Summary::ClassCall{ref owner, ..} if owner == "Other::Sink")
+    // The second send targets the getter's result, no longer parameter 0.
+    assert_eq!(
+        calls[1].receiver,
+        Summary::Paths(Box::new([returns::Exit {
+            source: returns::Source::Member("next_sink".into()),
+            discard_nil: false,
+        }]))
     );
-    assert!(matches!(calls[2].receiver, Summary::Paths(_)));
+    assert_eq!(calls[1].args, calls[0].args);
+    assert!(
+        matches!(calls[2].receiver, Summary::ClassCall{ref owner, ..} if owner == "Other::Sink")
+    );
+    assert!(matches!(calls[3].receiver, Summary::Paths(_)));
 }
