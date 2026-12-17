@@ -218,3 +218,76 @@ fn selected_arms_are_atomic_across_unknown_or_executable_nested_macros() {
     );
     assert!(selected(&deep, &["a"]).is_empty());
 }
+
+#[test]
+fn skip_file_keeps_inactive_providers_and_their_imports_out_of_dispatch() {
+    let mut server = Server::default();
+    server.request(json!({"method":"initialize","params":{"workspaceFolders":[{
+        "uri":"file:///app","microlite":{"entrypoints":[
+            {"name":"normal","path":"main.cr"},
+            {"name":"docs","path":"main.cr","flags":["docs"]}
+        ]}
+    }]}}));
+    let main = "file:///app/main.cr";
+    let lib = "file:///app/library.cr";
+    for (file, text) in [
+        (
+            "library",
+            "# API\n{% skip_file unless flag?(:docs) %}\nrequire \"./hidden\"\nclass Stub; def emit; end; end",
+        ),
+        ("hidden", "class Extra; def emit; end; end"),
+        ("model", "class Model; def emit; end; end"),
+    ] {
+        server.request(json!({"method":"microlite/file","params":{
+            "uri":format!("file:///app/{file}.cr"), "text":text
+        }}));
+    }
+    let source = "require \"./library\"\nrequire \"./model\"\ndef f(x); x.emit; end";
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":main, "version":1, "text":source
+        }}}),
+    );
+    let check = |s: &mut Server, unique: bool| {
+        let ans = s
+            .request(json!({"id":1,"method":"textDocument/definition","params":{
+                "textDocument":{"uri":main},"position":{"line":2,"character":13}
+            }}))
+            .unwrap();
+        let targets = ans["result"].as_array().unwrap();
+        assert_eq!(targets.len(), usize::from(unique), "{ans}");
+        if unique {
+            assert_eq!(targets[0]["uri"], "file:///app/model.cr");
+        }
+    };
+    check(&mut server, true);
+    for name in ["docs", "normal"] {
+        server.request(json!({"method":"microlite/selectEntrypoint","params":{"rootUri":"file:///app", "name":name}}));
+        check(&mut server, name == "normal");
+    }
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":lib, "version":1, "text":"{% skip_file %}\nclass Stub; def emit; end; end"
+        }}}),
+    );
+    for (i, (prefix, unique)) in [
+        ("{% skip_file if flag?(:docs) %}", false),
+        (
+            "{% unless flag?(:docs) %}\n  {% skip_file %}\n{% end %}",
+            true,
+        ),
+        ("# {% skip_file %}", false),
+        ("{% skip_file unless dynamic? %}", false),
+        ("{% skip_file %}", true),
+        ("class Earlier; end\n{% skip_file %}", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let text = format!("{prefix}\nclass Stub; def emit; end; end");
+        server.request(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":lib,"version":i+2},"contentChanges":[{"text":text}]
+        }}));
+        check(&mut server, *unique);
+    }
+}

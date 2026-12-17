@@ -331,7 +331,8 @@ impl Server {
                     let next = Project::collect(&self.projects, &f.doc);
                     let previous = self.previous_sdk.take();
                     let imports_changed = next.requires != f.index.requires
-                        || next.project_requires != f.index.project_requires;
+                        || next.project_requires != f.index.project_requires
+                        || next.skipped_by != f.index.skipped_by;
                     if imports_changed {
                         self.graphs.get_mut().unwrap().clear();
                     }
@@ -659,7 +660,7 @@ impl Server {
         let mut seen = HashSet::new();
         let mut pending: Vec<_> = self.indexed(root).into_iter().collect();
         while let Some((uri, index)) = pending.pop() {
-            if !seen.insert(uri) {
+            if !seen.insert(uri) || (uri != root && index.skipped(project)) {
                 continue;
             }
             let key = (project.map_or("", |p| p.root.as_str()), uri);
@@ -782,7 +783,11 @@ impl Server {
                     .collect()
             });
             let mut seen: HashSet<_> = files.iter().map(|(uri, _)| *uri).collect();
-            files.extend(implicit.into_iter().filter(|(uri, _)| seen.insert(*uri)));
+            files.extend(
+                implicit
+                    .into_iter()
+                    .filter(|(uri, index)| !index.skipped(project) && seen.insert(*uri)),
+            );
         }
         files
     }

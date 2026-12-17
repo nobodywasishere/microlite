@@ -3,6 +3,10 @@ use serde_json::Value;
 use tree_sitter::Node;
 
 impl Index {
+    pub(crate) fn skipped(&self, project: Option<&Project>) -> bool {
+        self.skipped_by.contains(&project.map(|p| p.program().id))
+    }
+
     pub(crate) fn imports_for(&self, project: Option<&Project>) -> &[String] {
         project
             .and_then(|p| self.project_requires.get(&p.program().id))
@@ -192,6 +196,16 @@ impl Project {
 
     pub fn collect(projects: &[Self], doc: &Document) -> Index {
         let mut index = Index::collect(doc);
+        if doc.text.contains("skip_file") {
+            for program in projects.iter().flat_map(|p| &p.programs) {
+                if program.target.skips_file(doc) == Some(true) {
+                    index.skipped_by.push(Some(program.id));
+                }
+            }
+            if DEFAULT_TARGET.skips_file(doc) == Some(true) {
+                index.skipped_by.push(None);
+            }
+        }
         if !doc.text.contains("require") || !Target::has_guards(doc) {
             return index;
         }
@@ -215,6 +229,37 @@ impl Project {
 }
 
 impl Target {
+    // Only a leading, definitely executed skip can discard the entire file.
+    // Preserve earlier declarations and files with undecidable guards.
+    fn skips_file(&self, doc: &Document) -> Option<bool> {
+        let root = doc.tree.root_node();
+        let mut node = root
+            .named_children(&mut root.walk())
+            .find(|n| !n.is_extra())?;
+        if let Some(body) = self.selected_arm(doc, node) {
+            let body = body?;
+            node = body
+                .named_children(&mut body.walk())
+                .find(|n| !doc.source(*n).trim().is_empty())?;
+        }
+        if node.kind() != "macro_statement" || node.has_error() {
+            return None;
+        }
+        let expr = node.named_child(0)?.named_child(0)?;
+        match expr.kind() {
+            "identifier" => Some(doc.source(expr) == "skip_file"),
+            "modifier_if" | "modifier_unless"
+                if doc.source(expr.child_by_field_name("then")?) == "skip_file" =>
+            {
+                Some(
+                    self.condition(doc, expr.child_by_field_name("cond")?, 32)?
+                        == (expr.kind() == "modifier_if"),
+                )
+            }
+            _ => None,
+        }
+    }
+
     fn add_imports(&self, doc: &Document, requires: &mut Vec<String>) {
         let root = doc.tree.root_node();
         let mut cursor = root.walk();

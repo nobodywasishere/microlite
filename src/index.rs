@@ -20,6 +20,7 @@ pub struct Index {
     site_bytes: usize,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
+    pub(crate) skipped_by: Vec<Option<usize>>,
     pub(crate) project_requires: BTreeMap<usize, Vec<String>>,
     pub(crate) template_origins: Vec<String>,
     pub(crate) guarded_templates: bool,
