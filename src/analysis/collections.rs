@@ -30,7 +30,7 @@ impl<'a> Analysis<'a> {
         }
         let mut kind = None;
         for arm in unions::members(&ty.name) {
-            let range = match arm.split('(').next()? {
+            let range = match super::generics::base(arm) {
                 "Range" => true,
                 "Int" => false,
                 name if super::numbers::parent(name) == Some("Int") => false,

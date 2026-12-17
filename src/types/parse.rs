@@ -189,6 +189,35 @@ impl<'a> Syntax<'a> {
         self.raw.trim()
     }
 
+    /// Return the instance only for a metaclass at the root of the type.
+    pub(crate) fn instance(text: &'a str) -> Option<&'a str> {
+        if text.ends_with(".class")
+            && let Kind::Metaclass(inner) = Self::parse(text)?.kind
+        {
+            Some(inner.text())
+        } else {
+            None
+        }
+    }
+
+    /// Path segment for namespace and alias lookups. The result always
+    /// points into the original spelling so it can be used to slice it.
+    pub(crate) fn path_head(text: &'a str) -> &'a str {
+        if !text.contains(['(', '?']) {
+            return text;
+        }
+        let Some(mut node) = Self::parse(text) else {
+            return text;
+        };
+        while let Kind::Nilable(inner) | Kind::Metaclass(inner) = node.kind {
+            node = *inner;
+        }
+        match node.kind {
+            Kind::Path { name, .. } if text.starts_with(name) => name,
+            _ => text,
+        }
+    }
+
     pub fn parse(text: &'a str) -> Option<Self> {
         // Bound malformed editor input before constructing a recursive tree.
         Self::parse_at(text, MAX_NESTING, false)

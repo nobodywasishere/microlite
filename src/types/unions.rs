@@ -199,14 +199,9 @@ pub(crate) fn non_nil(ty: &str) -> Option<String> {
 impl Receiver {
     pub(crate) fn from_member(name: &str) -> Self {
         let name = traced_type!(name);
-        if name.ends_with(".class")
-            && let Some(Syntax {
-                kind: Kind::Metaclass(instance),
-                ..
-            }) = Syntax::parse(name)
-        {
+        if let Some(instance) = Syntax::instance(name) {
             return Self {
-                name: instance.text().into(),
+                name: instance.into(),
                 class: true,
             };
         }

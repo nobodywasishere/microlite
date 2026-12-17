@@ -107,9 +107,7 @@ impl<'a> Analysis<'a> {
             }
         }
         let mut ty = result.finish()?;
-        if !ty.name.contains('|')
-            && let Some(name) = ty.name.strip_suffix(".class")
-        {
+        if let Some(name) = super::Syntax::instance(&ty.name) {
             ty = Receiver {
                 name: name.into(),
                 class: true,

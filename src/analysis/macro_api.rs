@@ -17,10 +17,7 @@ pub(crate) struct MacroApi {
 }
 
 fn short(ty: &str) -> &str {
-    let ty = ty
-        .split('(')
-        .next()
-        .unwrap_or_default()
+    let ty = crate::types::generics::base(ty)
         .trim()
         .trim_start_matches("::");
     match ty {

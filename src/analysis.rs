@@ -29,6 +29,7 @@ use crate::{
     syntax::{ancestors, in_text},
     types::{
         Receiver, numbers,
+        parse::Syntax,
         unions::{self, UNKNOWN},
     },
 };
@@ -76,7 +77,7 @@ impl Document {
                 kind if is_namespace(kind) => n.child_by_field_name("name"),
                 _ => None,
             })
-            .map(|n| self.source(n).split('(').next().unwrap())
+            .map(|n| Syntax::path_head(self.source(n)))
             .collect();
         names.reverse();
         names.join("::")
@@ -222,7 +223,7 @@ impl<'a> Analysis<'a> {
                 scope = "";
                 path = path.trim_start_matches("::").to_owned();
             }
-            let base = path.split(['(', '?']).next().unwrap();
+            let base = Syntax::path_head(&path);
             let first = base.split("::").next().unwrap();
             while !scope.is_empty() {
                 let head = qualify(scope, first);
@@ -233,7 +234,7 @@ impl<'a> Analysis<'a> {
                 scope = scope.rsplit_once("::").map_or("", |s| s.0);
             }
             let qualified = qualify(scope, &path);
-            let base = qualified.split(['(', '?']).next().unwrap();
+            let base = Syntax::path_head(&qualified);
             let mut ends = base
                 .match_indices("::")
                 .map(|(i, _)| i)
@@ -435,13 +436,13 @@ impl<'a> Analysis<'a> {
                         // integer restriction only determines its storage.
                         parent = Some("Enum".into());
                     } else if let Some(base) = d.superclass() {
-                        parent = Some(self.resolve_in(d.owner(), base.split('(').next().unwrap()));
+                        parent = Some(self.resolve_in(d.owner(), generics::base(base)));
                     }
                     if d.signature.starts_with("alias ")
                         && let Some(Summary::Named(ty)) = &d.ty
                         && !ty.contains(['|', '?'])
                     {
-                        parent = Some(self.resolve_in(d.owner(), ty.split('(').next().unwrap()));
+                        parent = Some(self.resolve_in(d.owner(), generics::base(ty)));
                     }
                     metaclass |= class && d.is_type() && !d.signature.starts_with("lib ");
                     for mixin in d.mixins(class) {
@@ -803,7 +804,7 @@ impl<'a> Analysis<'a> {
             }
             if ctors.is_empty() && methods.is_empty() {
                 // A class without an initializer gets an implicit default constructor.
-                let base = recv.name.split('(').next().unwrap();
+                let base = generics::base(&recv.name);
                 return self
                     .contributing(base)
                     .flat_map(|(uri, index)| {
@@ -1309,7 +1310,7 @@ impl<'a> Analysis<'a> {
             if arm == UNKNOWN {
                 continue;
             }
-            let base = generics::base(arm.strip_suffix(".class").unwrap_or(arm));
+            let base = generics::base(Syntax::instance(arm).unwrap_or(arm));
             let targets = if in_macro {
                 self.macro_api
                     .and_then(|api| api.type_decl(base))

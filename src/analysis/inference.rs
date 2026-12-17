@@ -200,8 +200,11 @@ impl<'a> Analysis<'a> {
         let value = |name: String| {
             // A metaclass restriction has the same receiver as a class
             // literal. Mixed unions split into individual receivers later.
-            if name.ends_with(".class") && unions::members(&name).len() == 1 {
-                Some(Receiver::from_member(&name))
+            if let Some(instance) = super::Syntax::instance(&name) {
+                Some(Receiver {
+                    name: instance.into(),
+                    class: true,
+                })
             } else {
                 Some(Receiver { name, class: false })
             }

@@ -252,7 +252,7 @@ impl<'a> Analysis<'a> {
         let targets = unions::members(wanted);
         let covered = |name: &str, types: &[&str]| {
             types.contains(&name)
-                || !name.ends_with(".class")
+                || super::Syntax::instance(name).is_none()
                     && self
                         .lineage(&Receiver::from_member(name))
                         .iter()

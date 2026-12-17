@@ -409,7 +409,7 @@ impl<'a> Analysis<'a> {
                 .filter(|ty| !matches!(*ty, unions::UNKNOWN | "Nil"))
                 .map(|ty| {
                     let (base, class) =
-                        ty.strip_suffix(".class").map_or((ty, false), |t| (t, true));
+                        super::Syntax::instance(ty).map_or((ty, false), |t| (t, true));
                     (super::generics::base(base), class)
                 });
             if let Some(first) = families.next()
