@@ -611,7 +611,7 @@ impl Server {
     fn program_files<'a>(
         &'a self,
         uri: &str,
-        template: bool,
+        implicit_member: bool,
         cache: &mut SearchGraphs<'a>,
     ) -> Scope<'a> {
         // A leaf file such as a view can use siblings imported by its program.
@@ -634,15 +634,29 @@ impl Server {
                         }
                     })
                     .map(|entry| self.shared_graph(entry, Some(project), cache))
-                    .find(|files| template || files.iter().any(|(path, _)| *path == uri))
+                    .find(|files| implicit_member || files.iter().any(|(path, _)| *path == uri))
             })
             .unwrap_or_else(|| self.graph(uri, project, cache))
     }
 
     pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
         let template = self.is_template(uri);
-        let mut files = self.program_files(uri, template, cache);
         let project = Project::find(&self.projects, uri);
+        let prelude = self.stdlib_root.as_ref().and_then(|root| {
+            let path = format!("{root}prelude.cr");
+            self.index(&path)?;
+            Some(self.shared_graph(path, project, cache))
+        });
+        // A project can provide its own SDK. Files imported only by its
+        // prelude belong to the same program as explicit imports. Starting
+        // at each such leaf would reorder the graph and invalidate macros.
+        let in_prelude = project
+            .zip(self.stdlib_root.as_ref())
+            .is_some_and(|(p, root)| root.starts_with(&p.root) && uri.starts_with(root))
+            && prelude
+                .as_ref()
+                .is_some_and(|files| files.iter().any(|(path, _)| *path == uri));
+        let mut files = self.program_files(uri, template || in_prelude, cache);
         // ECR templates are embedded by macros, outside the require graph.
         // Include their own declarations and explicit relative imports too.
         if template && !files.iter().any(|(path, _)| *path == uri) {
@@ -655,10 +669,7 @@ impl Server {
         // The SDK is a search path, not an implicit require of every
         // optional library, compiler tool and platform implementation.
         if let Some(root) = &self.stdlib_root {
-            let prelude = format!("{root}prelude.cr");
-            let implicit = if self.index(&prelude).is_some() {
-                self.shared_graph(prelude, project, cache)
-            } else {
+            let implicit = prelude.unwrap_or_else(|| {
                 // Small SDK fixtures and incomplete installations can lack a prelude.
                 include_str!("../stdlib.txt")
                     .lines()
@@ -667,7 +678,7 @@ impl Server {
                         self.indexed(&uri)
                     })
                     .collect()
-            };
+            });
             let mut seen: HashSet<_> = files.iter().map(|(uri, _)| *uri).collect();
             files.extend(implicit.into_iter().filter(|(uri, _)| seen.insert(*uri)));
         }

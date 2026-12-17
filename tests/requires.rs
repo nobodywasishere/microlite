@@ -489,3 +489,74 @@ fn c_imports_use_one_target_per_project_including_in_the_prelude() {
     add(&mut s, local);
     resolves(&mut s, "c/string", local);
 }
+
+#[test]
+fn workspace_prelude_members_keep_the_active_programs_order_across_file_switches() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[
+        {"uri":"file:///app","uvite":{"entrypoints":[
+            {"path":"src/main.cr","flags":["preview"]}, {"path":"src/other.cr"}
+        ]}}, {"uri":"file:///second"}
+    ]}}));
+    let sdk = "file:///app/src";
+    let uri = |name: &str| format!("{sdk}/{name}.cr");
+    let body = "class Marker; end\nMarker.new";
+    for (name, source) in [
+        ("main", "require \"./explicit\""),
+        ("other", "require \"./explicit\""),
+        ("explicit", ""),
+        (
+            "prelude",
+            "require \"./base\"\n{% if flag?(:preview) %}\nrequire \"./preview\"\n{% end %}",
+        ),
+        ("base", "require \"./shared\""),
+        ("shared", ""),
+        ("preview", ""),
+        ("optional", ""),
+    ] {
+        let text = format!("{body}\n{source}");
+        s.request(
+            json!({"method":"uvite/stdlib","params":{"uri":uri(name),"rootUri":sdk,"text":text}}),
+        );
+        s.request(json!({"method":"uvite/file","params":{"uri":uri(name),"text":text}}));
+    }
+    let locations = |s: &mut Server, path: &str| {
+        let result = query(s, path, "class Marker; end\nMa¦rker.new\n", "definition");
+        s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":path}}}));
+        result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["uri"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let active = ["main", "explicit", "prelude", "base", "shared", "preview"].map(uri);
+    for leaf in ["explicit", "shared", "preview", "explicit"] {
+        assert_eq!(locations(&mut s, &uri(leaf)), active, "{leaf}");
+    }
+    // Another project consumes this SDK with its own flags and entrypoint.
+    let second = "file:///second/main.cr";
+    assert_eq!(
+        locations(&mut s, second),
+        [
+            second.to_owned(),
+            uri("prelude"),
+            uri("base"),
+            uri("shared")
+        ]
+    );
+    assert_eq!(locations(&mut s, &uri("shared")), active);
+    assert_eq!(
+        locations(&mut s, &uri("optional")),
+        ["optional", "prelude", "base", "shared", "preview"].map(uri)
+    );
+    s.request(json!({"method":"uvite/selectEntrypoint","params":{"rootUri":"file:///app","name":"src/other.cr"}}));
+    assert_eq!(
+        locations(&mut s, &uri("shared")),
+        ["other", "explicit", "prelude", "base", "shared"].map(uri)
+    );
+    assert_eq!(
+        locations(&mut s, &uri("preview")),
+        ["preview", "prelude", "base", "shared"].map(uri)
+    );
+}
