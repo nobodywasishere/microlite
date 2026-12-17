@@ -750,10 +750,21 @@ impl<'a> Analysis<'a> {
                 name: recv.name.clone(),
                 class: false,
             };
-            let ctors: Vec<_> = self
-                .methods(&instance)
-                .filter(|(_, d)| d.name == "initialize")
-                .collect();
+            // Crystal generates .new overloads from the first owner with
+            // initializers. A subclass may add factories without declaring
+            // initialize, but a new initializer cuts off older constructors.
+            let owners = self.lineage(&instance);
+            let mut ctors = Vec::new();
+            for (i, owner) in owners.iter().enumerate() {
+                ctors.extend(
+                    self.owner_methods(owner.clone(), false, false)
+                        .filter(|(_, d)| d.name == "initialize"),
+                );
+                if !ctors.is_empty() {
+                    methods.retain(|(_, d)| owners[..=i].contains(&d.owner));
+                    break;
+                }
+            }
             if ctors.is_empty() && methods.is_empty() {
                 // A class without an initializer gets an implicit default constructor.
                 let base = recv.name.split('(').next().unwrap();

@@ -172,6 +172,62 @@ client = Client.new(\"localhost\")
 }
 
 #[test]
+fn constructor_lookup_stops_at_the_first_initializer_owner() {
+    let declarations = r#"class Base
+  def initialize(message : String, cause : Base? = nil); end
+  def self.new(message : String, code : Int32); end
+end
+class Intermediate < Base; end
+class Report < Intermediate
+  def initialize(line : Int32, column : Int32, size : Int32); end
+  def self.new(message : String, location : Position); end
+end
+class Diagnostic < Report; end
+"#;
+    for owner in ["Report", "Diagnostic"] {
+        let source = format!("{declarations}{owner}.n¦ew(\"message\", info.location)");
+        let def = run(&mut Server::default(), "definition", &source);
+        assert_eq!(def.as_array().unwrap().len(), 1, "{owner}: {def}");
+        assert_eq!(def[0]["range"]["start"]["line"], 7);
+        let call = format!("{declarations}{owner}.new(\"message\", info.origin)");
+        assert_eq!(labels(&hints(&call)), ["message:", "location:"]);
+        let sig = signature(&format!("{declarations}{owner}.new(¦)"));
+        assert_eq!(
+            labels(&sig["signatures"]),
+            [
+                "def self.new(message : String, location : Position)",
+                "def initialize(line : Int32, column : Int32, size : Int32)"
+            ],
+            "{owner}: {sig}"
+        );
+    }
+}
+
+#[test]
+fn constructor_lookup_preserves_local_factories_and_all_nearest_initializers() {
+    let declarations = r#"class Parent(T)
+  def initialize(item : T); end
+  def initialize(item : T, weight : Int32); end
+end
+class Child < Parent(String)
+  def self.new(enabled : Bool); end
+end
+"#;
+    for (args, line) in [("true", 5), ("\"x\"", 1), ("\"x\", 2", 2)] {
+        let source = format!("{declarations}Child.ne¦w({args})");
+        let def = run(&mut Server::default(), "definition", &source);
+        assert_eq!(def.as_array().unwrap().len(), 1, "{source}: {def}");
+        assert_eq!(def[0]["range"]["start"]["line"], line, "{source}: {def}");
+    }
+    let same = "class Token\n def initialize(value : String); end\n def self.new(value : String); end\nend";
+    let result = signature(&format!("{same}\nToken.new(¦)"));
+    assert_eq!(
+        labels(&result["signatures"]),
+        ["def self.new(value : String)"]
+    );
+}
+
+#[test]
 fn overloads_are_shown_and_arity_selects_the_active_signature() {
     let defs = "def read(path : String); end\ndef read(offset : Int32, count : Int32); end\n";
     let result = signature(&format!("{defs}read(1, ¦)"));
