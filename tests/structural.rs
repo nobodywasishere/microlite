@@ -564,3 +564,61 @@ end"#;
     let jump = query(&closed, src, "definition");
     assert_eq!(jump[0]["range"]["start"]["line"], 5, "{jump}");
 }
+
+#[test]
+fn different_implementations_of_the_same_protocol_stay_open_when_callers_change() {
+    let lib = r#"class Item
+  def title; end
+  def advance; end
+end
+class Page(T)
+  def front : T; end
+  def visit(& : T ->); end
+  def current : T; end
+  def length; end
+end
+class Stack(T)
+  def front : T; end
+  def visit(& : T ->); end
+  def current : T; end
+  def length; end
+end
+class Span
+  def start; end
+  def width; end
+end
+class Match
+  def start(group = 0); end
+  def width; end
+end
+class Bag(T)
+  def [](i : Int32) : T; end
+end
+class Pool(T)
+  def [](i : Int32) : T; end
+end"#;
+    for (body, left, right) in [
+        ("x.fr¦ont.title", "Page(Item)", "Stack(Item)"),
+        (
+            "x.vi¦sit { |entry| entry.title }",
+            "Page(Item)",
+            "Stack(Item)",
+        ),
+        (
+            "x.cu¦rrent.title; x.current.advance",
+            "Page(Item)",
+            "Stack(Item)",
+        ),
+        ("x.len¦gth + x.length", "Page(Item)", "Stack(Item)"),
+        ("x[0].start; x[1].wi¦dth", "Bag(Span)", "Pool(Match)"),
+    ] {
+        for call in [
+            String::new(),
+            format!("f({left}.new)"),
+            format!("f({right}.new)"),
+        ] {
+            let source = format!("def f(x); {body}; end\n{call}");
+            assert_eq!(query(lib, &source, "definition"), json!([]), "{source}");
+        }
+    }
+}
