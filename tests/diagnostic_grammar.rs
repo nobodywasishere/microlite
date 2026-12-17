@@ -1,4 +1,4 @@
-//! Inline Crystal blocks must retain their boundaries and parse without recovery.
+//! Crystal expressions must retain their boundaries and parse without recovery.
 use microlite::{Server, document::Document, parser};
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ fn diagnostics(source: &str) -> Value {
     reply["result"]["items"].clone()
 }
 
-fn check_inline(source: &str, kind: &str) {
+fn check_inline(source: &str, kind: &str) -> Document {
     let text = format!("{source}\ndef after; 1; end");
     let doc = Document::new(&mut parser(), text.clone(), 1);
     let root = doc.tree.root_node();
@@ -30,6 +30,7 @@ fn check_inline(source: &str, kind: &str) {
         "{source}"
     );
     assert_eq!(diagnostics(&text), json!([]), "{source}");
+    doc
 }
 
 #[test]
@@ -68,6 +69,60 @@ fn semicolons_separate_branch_headers_and_clauses() {
 #[test]
 fn missing_outer_end_still_reports_a_diagnostic() {
     for source in ["macro foo;def bar;1;end", "case 1;when 1;2"] {
+        assert!(
+            !diagnostics(source).as_array().unwrap().is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn percent_arrays_keep_delimiter_escapes_and_word_boundaries() {
+    for (source, count) in [
+        ("%W{\n}", 0),
+        (r"%W{one\ two}", 1),
+        (r"%W{one{} two}", 2),
+        (r"%W{\{one two\}}", 2),
+        (r"%W[a\nb a\tb a\rb a\u{61}b]", 4),
+        ("%W[a\\\n  b]", 1),
+        (r"%w{\{one two\}}", 2),
+        (r"%i(\(one two\) three\ four)", 3),
+        ("%w[a\\\n  b]", 2),
+    ] {
+        let doc = check_inline(source, "array");
+        let array = doc.tree.root_node().named_child(0).unwrap();
+        let kind = if source.starts_with("%i") {
+            "symbol"
+        } else {
+            "string"
+        };
+        assert_eq!(array.named_child_count(), count, "{source}");
+        for word in array.named_children(&mut array.walk()) {
+            assert_eq!(word.kind(), kind, "{source}");
+        }
+    }
+}
+
+#[test]
+fn only_uppercase_word_arrays_interpolate() {
+    for source in [
+        "%w[one #{two} three]",
+        "%i[one #{two} three]",
+        "%W[one #{two} three]",
+        "%W[one a#{%w(two three)}b four]",
+    ] {
+        let doc = check_inline(source, "array");
+        let array = doc.tree.root_node().named_child(0).unwrap();
+        assert_eq!(array.named_child_count(), 3, "{source}");
+        let word = array.named_child(1).unwrap();
+        assert_eq!(
+            word.named_children(&mut word.walk())
+                .any(|n| n.kind() == "interpolation"),
+            source.starts_with("%W"),
+            "{source}"
+        );
+    }
+    for source in [r"%W{one\}", r"%w[one\]", "%W[#{name]"] {
         assert!(
             !diagnostics(source).as_array().unwrap().is_empty(),
             "{source}"
