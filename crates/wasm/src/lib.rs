@@ -1,5 +1,7 @@
 //! One reusable UTF-8 JSON buffer per worker, shared across the WASM boundary.
-use crate::Server;
+#![cfg(target_arch = "wasm32")]
+
+use microlite::Server;
 use std::cell::RefCell;
 
 thread_local! {

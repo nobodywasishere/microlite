@@ -254,6 +254,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "microlite-wasm"
+version = "0.32.0"
+dependencies = [
+ "microlite",
+ "serde_json",
+]
+
+[[package]]
 name = "microlite-world"
 version = "0.32.0"
 dependencies = [

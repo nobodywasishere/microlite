@@ -18,6 +18,3 @@ mod diagnostics;
 mod parameters;
 mod server;
 pub use server::{DocumentExt, IndexExt, Server, SpanExt};
-
-#[cfg(target_arch = "wasm32")]
-mod wasm;

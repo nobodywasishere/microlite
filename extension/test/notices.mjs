@@ -18,7 +18,7 @@ test("third-party notices list each locked WASM runtime crate and version", () =
   ], { cwd: root, encoding: "utf8" }));
   const local = new Set(workspace.packages.map(pkg => pkg.name));
   const tree = execFileSync("cargo", [
-    "tree", "-p", "microlite", "--locked", "--offline", "--target", "wasm32-wasip1",
+    "tree", "-p", "microlite-wasm", "--locked", "--offline", "--target", "wasm32-wasip1",
     "--edges", "normal", "--prefix", "none", "--format", "{p}"
   ], { cwd: root, encoding: "utf8" });
   for (const row of tree.trim().split("\n")) {
