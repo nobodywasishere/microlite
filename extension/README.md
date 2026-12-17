@@ -91,7 +91,15 @@ Go to Definition on `super` opens the ancestor method. Microlite follows implici
 
 A `method_added` hook can inspect the signature, annotations and visibility of a newly added instance method. It can emit more definitions as you type. Microlite suppresses recursive notifications and leaves unsupported reflection unresolved.
 
-Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved. It never runs external commands or reads project files from inside a macro.
+Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved.
+
+### Macro files and generators
+
+In trusted folders, `read_file`, `read_file?` and `file_exists?` follow workspace files as you edit them. A macro can depend on a text or data file even when it is missing. Creating it, editing it without saving or discarding your edits updates the expansion. The standard ECR processor runs in Rust, including in the web extension.
+
+For other `run` generators, use **Microlite: Allow Macro Generators for This Session** in the Command Palette. Choose a trusted local folder and confirm. This grants permission to **compile and execute project code with your account’s permissions** during analysis. It lasts for this window session. Generators require Crystal on PATH, an unpinned entrypoint and saved files. A generator may also run during a compiler check on save.
+
+**Microlite · Partial** explains when a generator or compiler check is unavailable. The remaining editor features stay active. Generated declarations may disappear while you edit because external generators only see saved files.
 
 For unpinned entrypoints in trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"microlite.checkOnSave": false` to disable it. The live interpreter keeps working.
 
@@ -240,10 +248,10 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 * Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, type and argument hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
 * Microlite follows `ECR.render`, `ECR.embed`, `ECR.def_to_s` and macro wrappers in the selected program. Templates inherit the receiver and variables visible at the insertion point, including block parameters and narrowing. F12 can show several callers. Member completion keeps only names shared by those callers. In layouts, `yield` uses the declared block result or infers it from matching blocks in the active program, including unsaved callers in other files. F12 jumps to those blocks. If the search exceeds 64 candidate files or 64 block calls, only an explicit result type remains available.
 * Paths relative to the project root or `#{__DIR__}` take precedence. When there is no precise match, Microlite can still use an unresolved render helper or a matching path suffix. For other template extensions, set `"files.associations": {"**/views/*.html": "html.ecr"}` in VS Code.
-* If a macro inserts generated Crystal with `{{ read_file(path).id }}`, Microlite can follow balanced Crystal location markers in an already indexed file back to the original template. Hover, completion, hints and navigation use the unsaved template. A leading `~` marks partial type information because a generator may rewrite the code. Microlite never reads a file on a macro’s behalf or runs a generator while editing. Missing markers, dynamic paths and unsupported macro operations can leave the caller unknown.
+* If a macro inserts generated Crystal with `{{ read_file(path).id }}`, Microlite can follow balanced Crystal location markers in an already indexed file back to the original template. Hover, completion, hints and navigation use the unsaved template. A leading `~` marks partial type information because a generator may rewrite the code. Microlite does not rerun an external preprocessor that produced the file. Missing markers, dynamic paths and unsupported macro operations can leave the caller unknown.
 
 ## Scope
 
 This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document and workspace symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
 
-Type inference and overload selection are partial. Compiler-assisted macro analysis requires trusted local save checks and a working Crystal installation. Other installed Crystal language servers can supply additional or duplicate results.
+Type inference and overload selection are partial. Compiler reflection needs trusted local save checks. Running other generators during analysis requires separate session permission. Other installed Crystal language servers can supply additional or duplicate results.
