@@ -178,9 +178,7 @@ impl<'a> Analysis<'a> {
         if output == unions::UNKNOWN
             || method.child_by_field_name("forall").is_some_and(|vars| {
                 vars.named_children(&mut vars.walk()).any(|var| {
-                    output
-                        .split(crate::analysis::forall::separator)
-                        .any(|word| word == self.doc.source(var))
+                    crate::analysis::forall::any_name(output, |word| word == self.doc.source(var))
                 })
             })
         {

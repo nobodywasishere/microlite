@@ -1,5 +1,7 @@
-use super::generics::{applied, applied_name, named_field};
+use super::generics::{any_part, applied, named_field};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
+use crate::types::generics::{application, types};
+use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
 use crate::{
     index::ParameterKind,
@@ -8,9 +10,24 @@ use crate::{
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
-// Keep a qualified name together: neither Unit nor Other::U refers to U.
-pub(super) fn separator(c: char) -> bool {
-    !c.is_alphanumeric() && !matches!(c, '_' | ':')
+// Visit complete type names. A tuple label, a typeof operand or the last
+// segment of Other::T cannot bind the method variable T.
+fn has_name(syntax: &Syntax<'_>, test: &dyn Fn(&str) -> bool) -> bool {
+    any_part(syntax, &|kind| match kind {
+        Kind::Path { name, .. } => test(name),
+        Kind::SelfTy => test("self"),
+        Kind::Unknown | Kind::Partial(_) => test(UNKNOWN),
+        _ => false,
+    })
+}
+
+pub(super) fn any_name(ty: &str, test: impl Fn(&str) -> bool) -> bool {
+    Syntax::parse(ty).is_some_and(|syntax| has_name(&syntax, &test))
+}
+
+fn variables(method: &Declaration) -> Option<Vec<&str>> {
+    let (_, vars) = method.signature.rsplit_once("forall")?;
+    types(vars)
 }
 
 // Some optimized implementations (e.g. Array#map_with_index) leave the
@@ -24,7 +41,7 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
     let (expected, params) = parent.parameters.split_last()?;
     let (input, output) = super::blocks::signature(block.ty.as_deref()?)?;
     let (other, var) = super::blocks::signature(expected.ty.as_deref()?)?;
-    let (_, vars) = parent.signature.rsplit_once("forall")?;
+    let vars = variables(parent)?;
     let Summary::Named(result) = parent.ty.as_ref()? else {
         return None;
     };
@@ -36,12 +53,7 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
             owner,
             name,
             block: true,
-        }) => {
-            name == "new"
-                && result
-                    .split_once('(')
-                    .is_some_and(|(base, _)| base == owner)
-        }
+        }) => name == "new" && applied(result).is_some_and(|(base, _)| base == owner),
         _ => false,
     };
     (implementation.owner() != parent.owner()
@@ -51,8 +63,8 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
         && expected.kind == ParameterKind::Block
         && input == other
         && output == UNKNOWN
-        && vars.split(',').any(|s| s.trim() == var)
-        && result.split(separator).any(|s| s == var)
+        && vars.contains(&var)
+        && any_name(result, |s| s == var)
         && args.len() == params.len()
         && args.iter().zip(params).all(|(a, b)| {
             a.kind == b.kind && a.ty == b.ty && a.required == b.required && a.name == b.name
@@ -61,13 +73,7 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
 }
 
 pub(super) fn mentions(method: &Declaration, ty: &str) -> bool {
-    method
-        .signature
-        .rsplit_once("forall")
-        .is_some_and(|(_, vars)| {
-            vars.split(',')
-                .any(|v| ty.split(separator).any(|word| word == v.trim()))
-        })
+    variables(method).is_some_and(|vars| any_name(ty, |name| vars.contains(&name)))
 }
 
 // Each application of a method gets its own set of type variables. A
@@ -77,13 +83,23 @@ struct Bindings<'d>(BTreeMap<&'d str, Option<String>>);
 
 impl<'d> Bindings<'d> {
     fn new(method: &'d Declaration) -> Option<Self> {
-        let (_, vars) = method.signature.rsplit_once("forall")?;
-        let names = vars.split(',').map(str::trim);
-        Some(Self(names.map(|v| (v, None)).collect()))
+        Some(Self::empty(&variables(method)?))
+    }
+
+    fn empty(names: &[&'d str]) -> Self {
+        Self(names.iter().map(|&name| (name, None)).collect())
+    }
+
+    fn arguments(&self, params: &[&str]) -> Option<String> {
+        let args = params
+            .iter()
+            .map(|&name| Some(self.0.get(name)?.as_deref().unwrap_or(UNKNOWN)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(args.join(", "))
     }
 
     fn mentions(&self, ty: &str) -> bool {
-        ty.split(separator).any(|name| self.0.contains_key(name))
+        any_name(ty, |name| self.0.contains_key(name))
     }
 
     fn assign(slot: &mut Option<String>, actual: &str) -> Option<()> {
@@ -111,27 +127,37 @@ impl<'d> Bindings<'d> {
     // Walk a constructor once for all variables, so repeated and fixed
     // slots constrain the very same argument (e.g. Pair(T, Pair(T, U))).
     fn bind(&mut self, analysis: &Analysis, pattern: &str, actual: &str, depth: u8) -> Option<()> {
+        self.bind_syntax(analysis, &Syntax::parse(pattern)?, actual, depth)
+    }
+
+    fn bind_syntax(
+        &mut self,
+        analysis: &Analysis,
+        pattern: &Syntax<'_>,
+        actual: &str,
+        depth: u8,
+    ) -> Option<()> {
         if depth >= 8 || actual.len() > 4096 {
             return None;
         }
-        if pattern == UNKNOWN {
+        if matches!(pattern.kind, Kind::Unknown) {
             return Some(());
         }
-        if let Some(slot) = self.0.get_mut(pattern) {
+        if let Some(slot) = self.0.get_mut(pattern.text()) {
             return Self::assign(slot, actual);
         }
         if actual == UNKNOWN {
-            for name in pattern.split(separator) {
-                if let Some(slot) = self.0.get_mut(name) {
+            for (&name, slot) in &mut self.0 {
+                if has_name(pattern, &|part| part == name) {
                     Self::assign(slot, UNKNOWN)?;
                 }
             }
             return Some(());
         }
-        if !self.mentions(pattern) {
-            return (actual == pattern).then_some(());
+        if !has_name(pattern, &|name| self.0.contains_key(name)) {
+            return (actual == pattern.text()).then_some(());
         }
-        let alternatives = unions::members(pattern);
+        let alternatives = unions::arms(pattern);
         if alternatives.len() > 1 {
             return self.bind_union(analysis, alternatives, actual, depth);
         }
@@ -140,9 +166,11 @@ impl<'d> Bindings<'d> {
             let mut arms = BTreeMap::<_, unions::Results>::new();
             for member in members {
                 let mut arm = Self(self.0.keys().map(|&var| (var, None)).collect());
-                let success = arm.bind(analysis, pattern, member, depth + 1).is_some();
+                let success = arm
+                    .bind_syntax(analysis, pattern, member, depth + 1)
+                    .is_some();
                 for (var, value) in arm.0 {
-                    if pattern.split(separator).any(|p| p == var) {
+                    if has_name(pattern, &|p| p == var) {
                         let ty = value.as_deref().filter(|_| success).unwrap_or(UNKNOWN);
                         arms.entry(var).or_default().add(ty, false)?;
                     }
@@ -156,16 +184,23 @@ impl<'d> Bindings<'d> {
             }
             return Some(());
         }
-        if let Some(inner) = pattern.strip_suffix(".class") {
-            return self.bind(analysis, inner, actual.strip_suffix(".class")?, depth + 1);
-        }
-        let restriction = applied_name(pattern.to_owned());
-        let (owner, slots) = applied(&restriction)?;
+        let (owner, fields) = match &pattern.kind {
+            Kind::Metaclass(inner) => {
+                let Kind::Metaclass(instance) = Syntax::parse(actual)?.kind else {
+                    return None;
+                };
+                return self.bind_syntax(analysis, inner, instance.text(), depth + 1);
+            }
+            Kind::Tuple(fields) => ("Tuple", fields),
+            Kind::NamedTuple(fields) => ("NamedTuple", fields),
+            _ => application(pattern)?,
+        };
+        let slots = &*fields.items;
         let concrete = analysis.as_ancestor(actual, owner)?;
         // A bare generic proves the outer constructor, leaving its
         // arguments open. It cannot disprove a matching restriction.
         if concrete == owner {
-            return self.bind(analysis, pattern, UNKNOWN, depth + 1);
+            return self.bind_syntax(analysis, pattern, UNKNOWN, depth + 1);
         }
         let (_, args) = applied(&concrete)?;
         if args.len() != slots.len() {
@@ -178,12 +213,14 @@ impl<'d> Bindings<'d> {
                 .map(named_field)
                 .collect::<Option<BTreeMap<_, _>>>()?;
             for slot in slots {
-                let (label, ty) = named_field(slot)?;
-                self.bind(analysis, ty, fields.remove(label)?, depth + 1)?;
+                let Kind::Field { name, ty } = &slot.kind else {
+                    return None;
+                };
+                self.bind_syntax(analysis, ty, fields.remove(*name)?, depth + 1)?;
             }
         } else {
-            for (slot, arg) in slots.into_iter().zip(args) {
-                self.bind(analysis, slot, arg, depth + 1)?;
+            for (slot, arg) in slots.iter().zip(args) {
+                self.bind_syntax(analysis, slot, arg, depth + 1)?;
             }
         }
         Some(())
@@ -195,23 +232,23 @@ impl<'d> Bindings<'d> {
     fn bind_union(
         &mut self,
         analysis: &Analysis,
-        alternatives: Vec<&str>,
+        alternatives: Vec<&Syntax<'_>>,
         actual: &str,
         depth: u8,
     ) -> Option<()> {
         let mut fixed = Vec::new();
         let mut free = None;
         for part in alternatives {
-            if let Some(Some(known)) = self.0.get(part) {
+            if let Some(Some(known)) = self.0.get(part.text()) {
                 fixed.extend(unions::members(known));
-            } else if !self.mentions(part) {
-                fixed.push(part);
+            } else if !has_name(part, &|name| self.0.contains_key(name)) {
+                fixed.push(part.text());
             } else if free.replace(part).is_some() {
                 return None;
             }
         }
         let mut arms = unions::members(actual);
-        let direct = free.is_some_and(|name| self.0.contains_key(name));
+        let direct = free.is_some_and(|part| self.0.contains_key(part.text()));
         // A non-union argument can itself bind T, even if it also
         // satisfies another alternative. Only unions have a residual.
         if arms.len() > 1 || !direct {
@@ -224,7 +261,7 @@ impl<'d> Bindings<'d> {
             return arms.iter().all(|&t| t == UNKNOWN).then_some(());
         };
         let value = unions::join(arms);
-        self.bind(
+        self.bind_syntax(
             analysis,
             free,
             value.as_deref().unwrap_or(UNKNOWN),
@@ -284,11 +321,10 @@ impl<'d> Bindings<'d> {
 
 impl Declaration {
     pub(crate) fn free_parameter(&self, slot: usize) -> bool {
-        self.parameters[slot].ty.as_deref().is_some_and(|ty| {
-            self.signature
-                .rsplit_once("forall")
-                .is_some_and(|(_, vars)| vars.split(',').any(|v| v.trim() == ty))
-        })
+        self.parameters[slot]
+            .ty
+            .as_deref()
+            .is_some_and(|ty| variables(self).is_some_and(|vars| vars.contains(&ty)))
     }
 }
 
@@ -304,18 +340,18 @@ impl<'a> Analysis<'a> {
             return (self.resolved_rank(child, parent) > 0).then(|| child.to_owned());
         };
         let pattern = self.as_ancestor(&traced_type!(format!("{child}({params})")), base)?;
-        let mut vars = Bindings(params.split(',').map(|p| (p.trim(), None)).collect());
+        let params = types(params)?;
+        let mut vars = Bindings::empty(&params);
         vars.bind(self, &pattern, parent, 0)?;
-        let args = params
-            .split(',')
-            .map(|p| vars.0[p.trim()].as_deref().unwrap_or(UNKNOWN))
-            .collect::<Vec<_>>();
-        Some(traced_type!(format!("{child}({})", args.join(", "))))
+        Some(traced_type!(format!(
+            "{child}({})",
+            vars.arguments(&params)?
+        )))
     }
 
     // Calling new on a bare generic gives the initializer its owner's
     // free variables. An explicit instantiation already has concrete ones.
-    fn constructor_parameters(&self, recv: &Receiver, d: &Declaration) -> Option<&'a str> {
+    fn constructor_parameters(&self, recv: &Receiver, d: &Declaration) -> Option<Vec<&'a str>> {
         if !recv.class
             || recv.name != d.owner()
             || !(d.name == "initialize" || d.class_method && d.name == "new")
@@ -323,8 +359,12 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        self.type_parameters(d.owner())
-            .filter(|params| !params.contains('*'))
+        let params = List::parse_items(self.type_parameters(d.owner())?)?;
+        params
+            .items
+            .iter()
+            .map(|param| matches!(param.kind, Kind::Path { args: None, .. }).then(|| param.text()))
+            .collect()
     }
 
     fn input_variables<'d>(&self, recv: &Receiver, d: &'d Declaration) -> Option<Bindings<'d>>
@@ -333,9 +373,7 @@ impl<'a> Analysis<'a> {
     {
         Bindings::new(d).or_else(|| {
             let names = self.constructor_parameters(recv, d)?;
-            Some(Bindings(
-                names.split(',').map(|v| (v.trim(), None)).collect(),
-            ))
+            Some(Bindings::empty(&names))
         })
     }
 
@@ -352,14 +390,10 @@ impl<'a> Analysis<'a> {
         if vars.0.values().all(Option::is_none) {
             return None;
         }
-        let args = params
-            .split(',')
-            .map(|name| vars.0[name.trim()].as_deref().unwrap_or(UNKNOWN))
-            .collect::<Vec<_>>();
         Some(traced_type!(format!(
             "{}({})",
             target.name,
-            args.join(", ")
+            vars.arguments(&params)?
         )))
     }
 
@@ -407,7 +441,7 @@ impl<'a> Analysis<'a> {
             .enumerate()
             .filter_map(|(var, ty)| {
                 let ty = ty?;
-                (!ty.split(separator).any(|s| s == UNKNOWN)).then_some((var, ty))
+                (!any_name(&ty, |s| s == UNKNOWN)).then_some((var, ty))
             })
             .collect();
         Some((score, known))
@@ -559,5 +593,39 @@ impl<'a> Analysis<'a> {
             .unwrap_or(call);
         let name = self.read_name(call, call.child_by_field_name("method")?);
         recv.distribute(|arm| self.call_on(call, arm, name, true, depth))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{document::Document, project::DEFAULT_TARGET};
+
+    #[test]
+    fn mentions_follow_type_positions_only() {
+        let bindings = Bindings::empty(&["T"]);
+        assert!(bindings.mentions("Array({value: T.class | Nil})"));
+        assert!(bindings.mentions("(Int32, U) -> T?"));
+        assert!(bindings.mentions("StaticArray(UInt8, T)"));
+        assert!(!bindings.mentions("{T: UInt8, other: Foo::T}"));
+        assert!(!bindings.mentions("typeof(T.new)"));
+        assert!(!bindings.mentions("Tuple(T,"));
+    }
+
+    #[test]
+    fn named_fields_match_by_label_and_bind_nested_types() {
+        let doc = Document::new(&mut crate::parser(), String::new(), 0);
+        let analysis = Analysis::new("main", &doc, vec![], &DEFAULT_TARGET);
+        let params = ["T", "U"];
+        let mut vars = Bindings::empty(&params);
+        vars.bind(
+            &analysis,
+            "{item: Array(T?), klass: U.class}",
+            "{klass: String.class, item: Array(Int32?)}",
+            0,
+        )
+        .unwrap();
+        assert_eq!(vars.arguments(&params).as_deref(), Some("Int32, String"));
+        assert_eq!(vars.bind(&analysis, "{item: T}", "{other: Int32}", 0), None);
     }
 }

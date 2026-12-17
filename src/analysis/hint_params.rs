@@ -285,7 +285,7 @@ impl<'a> Analysis<'a> {
         let name = self.doc.source(ty);
         let scope = self.owner(owner);
         let vars = method.child_by_field_name("forall");
-        if name.split(super::forall::separator).any(|word| {
+        if super::forall::any_name(name, |word| {
             word == UNKNOWN
                 || self.type_parameter(&scope, word).is_some()
                 || vars.is_some_and(|vars| {

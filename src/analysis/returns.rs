@@ -74,10 +74,10 @@ impl<'a> Analysis<'a> {
                     Summary::Receiver | Summary::Construct(_) => "self",
                     _ => return None,
                 };
-                if vars.split(',').any(|var| {
-                    ty.split(super::forall::separator)
-                        .any(|part| part == var.trim())
-                }) {
+                if vars
+                    .split(',')
+                    .any(|var| super::forall::any_name(ty, |part| part == var.trim()))
+                {
                     return None;
                 }
             }

@@ -152,7 +152,8 @@ impl<'a> Analysis<'a> {
         let owner = self.owner(node);
         // In a restriction, self names the receiver's instance type even
         // inside a class method. Keep other names in their lexical scope.
-        if name.split(forall::separator).any(|part| part == "self")
+        if name.contains("self")
+            && forall::any_name(name, |part| part == "self")
             && let recv = self.implicit(node)
             && !recv.name.is_empty()
             && let Some(ty) = self.substitute(Some(&recv.name), &owner, name, 0)

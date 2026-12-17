@@ -1,10 +1,39 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
 use super::{Analysis, Receiver, numbers, unions};
-use crate::types::generics::types;
+use crate::types::generics::{application, types};
 pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
+use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
+
+pub(super) fn any_part(syntax: &Syntax<'_>, test: &dyn Fn(&Kind<'_>) -> bool) -> bool {
+    let child = |ty: &Syntax<'_>| any_part(ty, test);
+    test(&syntax.kind)
+        || match &syntax.kind {
+            Kind::Path {
+                args: Some(list), ..
+            }
+            | Kind::Member {
+                args: Some(list), ..
+            }
+            | Kind::Tuple(list)
+            | Kind::NamedTuple(list) => list.items.iter().any(child),
+            Kind::Union(arms) => arms.iter().any(child),
+            Kind::Group(inner)
+            | Kind::Partial(inner)
+            | Kind::Pointer(inner)
+            | Kind::Metaclass(inner)
+            | Kind::Nilable(inner)
+            | Kind::Splat(inner)
+            | Kind::Field { ty: inner, .. } => child(inner),
+            Kind::StaticArray { element, size } => child(element) || child(size),
+            Kind::Proc { params, result, .. } => {
+                params.items.iter().any(child) || result.as_deref().is_some_and(child)
+            }
+            _ => false,
+        }
+}
 
 impl Analysis<'_> {
     pub(super) fn collection_element(&self, target: &Receiver) -> Option<String> {
@@ -38,65 +67,90 @@ impl Analysis<'_> {
         depth: u8,
         variable: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
-        if depth >= 8 || ty.len() > 4096 {
+        if ty.len() > 4096 || depth >= 8 {
             return None;
         }
-        let ty = ty.trim();
-        if let Some((label, value)) = named_field(ty) {
-            let value = self.substitute_in(concrete, scope, value, depth + 1, variable)?;
-            return Some(format!("{label}: {value}"));
+        self.substitute_syntax(concrete, scope, &Syntax::parse(ty)?, depth, variable)
+    }
+
+    fn substitute_syntax(
+        &self,
+        concrete: Option<&str>,
+        scope: &str,
+        syntax: &Syntax<'_>,
+        depth: u8,
+        variable: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        if depth >= 8 {
+            return None;
         }
-        // Resolve method variables before same-named class parameters and
-        // constants. Their values already belong to the calling namespace.
+        let ty = syntax.text();
+        let sub =
+            |node: &Syntax<'_>| self.substitute_syntax(concrete, scope, node, depth + 1, variable);
+        let slots = |args: &List<'_>| {
+            Some(
+                args.items
+                    .iter()
+                    .map(sub)
+                    .collect::<Option<Vec<_>>>()?
+                    .join(", "),
+            )
+        };
+
+        // Method variables shadow same-named class parameters and constants.
+        // Their values already belong to the calling namespace.
         if let Some(value) = variable(ty) {
             return Some(value);
         }
-        if let Some(base) = ty.strip_suffix(".class")
-            && let Some(value) = variable(base)
-        {
-            return Some(traced_type!(format!("{value}.class")));
-        }
-        if ty.contains('|') || ty.ends_with('?') || ty.starts_with('(') || ty.starts_with("Union(")
-        {
-            let arms = unions::members(ty);
-            if arms.as_slice() != [ty] {
-                let mut result = unions::Results::default();
-                for arm in arms {
-                    let name = self.substitute_in(concrete, scope, arm, depth + 1, variable);
-                    result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
+        match &syntax.kind {
+            Kind::Field { name, ty } => return Some(format!("{name}: {}", sub(ty)?)),
+            Kind::Metaclass(inner) => {
+                if let Some(value) = variable(inner.text()) {
+                    return Some(traced_type!(format!("{value}.class")));
                 }
-                return result.name();
             }
+            Kind::Union(_)
+            | Kind::Group(_)
+            | Kind::Nilable(_)
+            | Kind::Partial(_)
+            | Kind::Path {
+                name: "Union",
+                args: Some(_),
+            } => {
+                let arms = unions::arms(syntax);
+                if !matches!(arms.as_slice(), [arm] if arm.text() == ty) {
+                    let mut result = unions::Results::default();
+                    for arm in arms {
+                        let name = sub(arm);
+                        result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
+                    }
+                    return result.name();
+                }
+            }
+            Kind::Pointer(inner) => return Some(traced_type!(format!("Pointer({})", sub(inner)?))),
+            Kind::StaticArray { element, size } => {
+                return Some(traced_type!(format!(
+                    "StaticArray({}, {})",
+                    sub(element)?,
+                    sub(size)?
+                )));
+            }
+            Kind::Tuple(fields) | Kind::NamedTuple(fields) => {
+                return Some(traced_type!(format!("{{{}}}", slots(fields)?)));
+            }
+            _ => {}
         }
-        // Postfix types bind tighter than a union. Peel one suffix at a
-        // time so T*[N] and T[N]* retain their distinct element types.
-        if let Some(inner) = ty.strip_suffix('*') {
-            let inner = self.substitute_in(concrete, scope, inner, depth + 1, variable)?;
-            return Some(traced_type!(format!("Pointer({inner})")));
-        }
-        if let Some((inner, size)) = ty.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
-            let inner = self.substitute_in(concrete, scope, inner, depth + 1, variable)?;
-            let size = self.substitute_in(concrete, scope, size, depth + 1, variable)?;
-            return Some(traced_type!(format!("StaticArray({inner}, {size})")));
-        }
-        if let Some(members) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            let parts = types(members)?
-                .into_iter()
-                .map(|arg| self.substitute_in(concrete, scope, arg, depth + 1, variable))
-                .collect::<Option<Vec<_>>>()?;
-            return Some(traced_type!(format!("{{{}}}", parts.join(", "))));
-        }
-        if let Some((base, args)) = applied(ty) {
+        if let Some((head, args)) = application(syntax) {
             // Union(*Types) folds only the variadic part of an instantiation.
             // Crystal predeclares Tuple(*T) before loading the SDK source.
-            if base == "Union"
-                && let [pack] = args.as_slice()
-                && pack.starts_with('*')
+            if head == "Union"
+                && let [pack] = &*args.items
+                && matches!(pack.kind, Kind::Splat(_))
             {
                 let (owner, values) = applied(concrete?)?;
-                let start = match (owner, *pack) {
+                let start = match (owner, pack.text()) {
                     ("Tuple", "*T") => 0,
-                    _ => self.type_parameter(owner, pack)?,
+                    _ => self.type_parameter(owner, pack.text())?,
                 };
                 let arms = values.get(start..)?;
                 if arms.is_empty() {
@@ -104,21 +158,17 @@ impl Analysis<'_> {
                 }
                 return Some(unions::join(arms).unwrap_or_else(|| UNKNOWN.into()));
             }
-            let args = args
-                .into_iter()
-                .map(|arg| self.substitute_in(concrete, scope, arg, depth + 1, variable))
-                .collect::<Option<Vec<_>>>()?;
             return Some(traced_type!(format!(
                 "{}({})",
-                self.resolve_leaf(scope, base),
-                args.join(", ")
+                self.resolve_leaf(scope, head),
+                slots(args)?
             )));
         }
         if let Some(concrete) = concrete {
-            if ty == "self" {
+            if matches!(syntax.kind, Kind::SelfTy) {
                 return Some(concrete.to_owned());
             }
-            if let Some(i) = self.type_parameter(concrete.split('(').next()?, ty) {
+            if let Some(i) = self.type_parameter(base(concrete), ty) {
                 // A bare generic supplies no evidence for its parameters.
                 let (_, args) = applied(concrete)?;
                 return Some(args.get(i)?.to_string());
@@ -133,9 +183,12 @@ impl Analysis<'_> {
         self.aliases.borrow_mut().insert(path.clone(), None);
         if let Some((owner, target)) = self.alias_target(&path)
             && let Some(expanded) = self.substitute(None, owner, target, depth + 1)
-            && (expanded.contains(['|', '?'])
-                || applied(&expanded).is_some()
-                || target.contains(['*', '[']))
+            && Syntax::parse(&expanded).is_some_and(|value| {
+                application(&value).is_some()
+                    || any_part(&value, &|k| {
+                        matches!(k, Kind::Union(_) | Kind::Nilable(_) | Kind::Partial(_))
+                    })
+            })
         {
             self.aliases
                 .borrow_mut()
@@ -146,24 +199,42 @@ impl Analysis<'_> {
     }
 
     pub(crate) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
-        if owner.is_empty()
-            || (!ty.contains(['(', '{', '|', '*', '['])
-                && !ty.starts_with("self")
-                && self
-                    .type_parameter(owner, ty.trim_end_matches('?'))
-                    .is_none())
-        {
+        if owner.is_empty() || ty.len() > 4096 {
             return Some(self.resolve_in(owner, ty));
         }
-        if matches!(ty, "self" | "self?") {
-            return if ty == "self?" {
+        let Some(syntax) = Syntax::parse(ty) else {
+            return Some(self.resolve_leaf(owner, ty));
+        };
+        let leaf = match &syntax.kind {
+            Kind::Nilable(inner) => &**inner,
+            _ => &syntax,
+        };
+        if matches!(leaf.kind, Kind::SelfTy) {
+            return if matches!(syntax.kind, Kind::Nilable(_)) {
                 unions::optional(&recv.name)
             } else {
                 Some(recv.name.clone())
             };
         }
+        if !self.needs_receiver(owner, leaf) {
+            return Some(
+                self.substitute_syntax(None, owner, &syntax, 0, &|_| None)
+                    .unwrap_or_else(|| self.resolve_leaf(owner, ty)),
+            );
+        }
         let concrete = self.ancestor(&recv.name, recv.class, owner)?;
-        self.substitute(Some(&concrete), owner, ty, 0)
+        self.substitute_syntax(Some(&concrete), owner, &syntax, 0, &|_| None)
+    }
+
+    fn needs_receiver(&self, owner: &str, syntax: &Syntax<'_>) -> bool {
+        match &syntax.kind {
+            Kind::Path { name, args: None } => self.type_parameter(owner, name).is_some(),
+            Kind::Number(_)
+            | Kind::Unknown
+            | Kind::Member { args: None, .. }
+            | Kind::Metaclass(_) => false,
+            _ => true,
+        }
     }
 
     // Keep generic arguments along each superclass or include edge. Both
@@ -176,7 +247,7 @@ impl Analysis<'_> {
         let mut pending = vec![(applied_name(actual.to_owned()), class)];
         let mut seen = Vec::new();
         while let Some((concrete, class)) = pending.pop() {
-            let base = concrete.split('(').next()?;
+            let base = base(&concrete);
             if base == owner {
                 return Some(concrete);
             }
@@ -264,9 +335,9 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
-        self.type_parameters(owner)?
-            .split(',')
-            .position(|p| p.trim() == name)
+        types(self.type_parameters(owner)?)?
+            .into_iter()
+            .position(|p| p == name)
     }
 
     pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
@@ -355,9 +426,7 @@ impl<'a> Analysis<'a> {
     fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
         // Use the cached receiver only when a restriction needs substitution.
         if !owner.is_empty()
-            && (wanted.contains(['(', '|', '?', '*', '['])
-                || wanted == "self"
-                || self.type_parameter(owner, wanted).is_some())
+            && Syntax::parse(wanted).is_some_and(|ty| self.needs_receiver(owner, &ty))
             && let Some(node) = method
                 .parent()
                 .and_then(|call| call.child_by_field_name("receiver"))
@@ -467,5 +536,50 @@ impl<'a> Analysis<'a> {
             }
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{document::Document, index::Index, project::DEFAULT_TARGET};
+
+    #[test]
+    fn substitutions_follow_type_nodes_and_respect_declaration_scope() {
+        let mut parser = crate::parser();
+        let doc = Document::new(&mut parser, "class Box(T); end".into(), 0);
+        let index = Index::collect(&doc);
+        let analysis = Analysis::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
+        let substitute = |ty| analysis.substitute(Some("Box(Int32)"), "Box", ty, 0);
+        assert_eq!(
+            substitute("{item: Hash(String, T?), other: {T*[4], T[4]*}}").as_deref(),
+            Some(
+                "{item: Hash(String, Int32?), other: {StaticArray(Pointer(Int32), 4), Pointer(StaticArray(Int32, 4))}}"
+            )
+        );
+        assert_eq!(
+            analysis
+                .substitute_in(
+                    Some("Box(Int32)"),
+                    "Box",
+                    "{value: T.class, other: X::T}",
+                    0,
+                    &|name| (name == "T").then(|| "String".into())
+                )
+                .as_deref(),
+            Some("{value: String.class, other: X::T}")
+        );
+        assert_eq!(
+            analysis
+                .substitute(
+                    Some("Tuple(Int32, String, String)"),
+                    "Tuple",
+                    "Union(*T)",
+                    0
+                )
+                .as_deref(),
+            Some("Int32 | String")
+        );
+        assert_eq!(substitute("Box(T[)"), None);
     }
 }
