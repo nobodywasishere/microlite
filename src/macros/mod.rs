@@ -578,7 +578,7 @@ impl<'a> Eval<'a> {
 fn rows(value: Value) -> Option<Box<dyn Iterator<Item = Vec<Value>>>> {
     use Value::*;
     match value {
-        Typed(items, _) | Documented(items, _) => rows(*items),
+        Typed(items, _) | NamedCollection(items, _) | Documented(items, _) => rows(*items),
         Ast(ref class, _) if class == "RangeLiteral" => rows(value.intrinsic("to_a", &[])?),
         Interval(a, b) => Some(Box::new((a..=b).map(|n| vec![Int(n)]))),
         Tuple(items) | Array(items) => Some(Box::new(items.into_iter().map(|v| vec![v]))),

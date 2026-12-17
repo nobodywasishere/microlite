@@ -159,7 +159,7 @@ impl Eval<'_> {
                     let key = self.eval(doc, args.named_child(0)?, depth)?;
                     let value = self.eval(doc, node.child_by_field_name("rhs")?, depth)?;
                     let mut target = self.vars.get_mut(doc.source(target))?;
-                    if let Typed(items, _) = target {
+                    if let Typed(items, _) | NamedCollection(items, _) = target {
                         target = items;
                     }
                     match target {
@@ -249,9 +249,8 @@ impl Eval<'_> {
                 }
             }
             "call" | "index_call" | "implicit_object_call" => self.call_value(doc, node, depth)?,
-            "array" | "tuple" | "hash" | "named_tuple" | "chained_string" => {
-                Value::literal(doc, node, |part| self.eval(doc, part, depth))?
-            }
+            "array" | "tuple" | "hash" | "named_tuple" | "chained_string" | "array_like"
+            | "hash_like" => Value::literal(doc, node, |part| self.eval(doc, part, depth))?,
             "range" => {
                 // A range is also valid as a slice or an interpolated AST node.
                 // Only iteration and to_a should enumerate its elements.

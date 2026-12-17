@@ -7,7 +7,7 @@ use tree_sitter::Node;
 
 use super::{DEPTH as MAX_DEPTH, WORK_BYTES as MAX_BYTES};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Capture {
     comment: String,
     pub(super) start: (usize, usize),
@@ -33,7 +33,7 @@ pub(super) fn observes_location(text: &str) -> bool {
     text.contains("line_number") || text.contains("column_number") || text.contains("filename")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Value {
     Nil,
     Nop,
@@ -55,6 +55,7 @@ pub(crate) enum Value {
     Pairs(Vec<(Value, Value)>, bool),
     // A literal's "of" clause belongs to the container, not its elements.
     Typed(Box<Value>, Vec<Value>),
+    NamedCollection(Box<Value>, Box<Value>),
     // Keep a comment with its captured syntax, even when identical arguments
     // are passed through a splat, a loop or an intermediate binding.
     Documented(Box<Value>, Box<Capture>),
@@ -100,9 +101,8 @@ impl Value {
                     Str(s)
                 }
             }
-            "chained_string" | "array" | "tuple" | "named_tuple" | "hash" => {
-                Self::literal(doc, node, read)?
-            }
+            "chained_string" | "array" | "tuple" | "named_tuple" | "hash" | "array_like"
+            | "hash_like" => Self::literal(doc, node, read)?,
             "expressions" | "then" => {
                 let mut parts = children;
                 let Some(first) = parts.next() else {
@@ -163,6 +163,15 @@ impl Value {
                     }
                 }
                 Some(Str(joined))
+            }
+            "array_like" | "hash_like" => {
+                let name = Self::syntax(doc, field("name")?)?;
+                let items = match read(field("values")?)? {
+                    Tuple(items) => Array(items),
+                    pairs @ Pairs(_, false) => pairs,
+                    _ => return None,
+                };
+                Some(NamedCollection(Box::new(items), Box::new(name)))
             }
             "array" | "tuple" => {
                 let of = field("of");
@@ -271,7 +280,9 @@ impl Value {
             Ast(class, _) => class,
             GeneratedCall(..) => "Call",
             GeneratedNamed(_) => "NamedArgument",
-            Typed(items, _) | Documented(items, _) => items.class_name(),
+            Typed(items, _) | NamedCollection(items, _) | Documented(items, _) => {
+                items.class_name()
+            }
             Array(_) | Interval(..) => "ArrayLiteral",
             Tuple(_) => "TupleLiteral",
             Pairs(_, true) => "NamedTupleLiteral",
@@ -359,6 +370,12 @@ impl Value {
                 }
             }
             Documented(value, _) => value.write(out, depth - 1)?,
+            NamedCollection(items, name) => {
+                name.write(out, depth - 1)?;
+                out.push('{');
+                out.push_str(&items.members(depth - 1)?);
+                out.push('}');
+            }
             Typed(items, types) => {
                 items.write(out, depth - 1)?;
                 for (i, ty) in types.iter().enumerate() {
@@ -467,6 +484,13 @@ impl Value {
                     Str(result) if matches!(self, Id(_)) => Id(result),
                     result => result,
                 },
+                NamedCollection(items, ty) => match (name, args) {
+                    ("type", []) => ty.as_ref().clone(),
+                    ("push" | "<<" | "unshift" | "clear", _) => {
+                        NamedCollection(Box::new(items.intrinsic(name, args)?), ty.clone())
+                    }
+                    _ => items.intrinsic(name, args)?,
+                },
                 Typed(items, types) => match (name, args, types.as_slice()) {
                     ("of", [], [element])
                     | ("of_key", [], [element, _])
@@ -512,6 +536,11 @@ impl Value {
             Documented(value, doc) => {
                 value.charge(remaining, depth - 1)?;
                 doc.len()
+            }
+            NamedCollection(items, ty) => {
+                items.charge(remaining, depth - 1)?;
+                ty.charge(remaining, depth - 1)?;
+                0
             }
             Typed(items, types) => {
                 items.charge(remaining, depth - 1)?;
@@ -1185,14 +1214,20 @@ impl Value {
                 }
                 Str(out)
             }
-            ("+" | "-", [Typed(other, _)]) => {
+            ("+" | "-", [Typed(other, _) | NamedCollection(other, _)]) => {
                 self.sequence(xs, name, std::slice::from_ref(other.as_ref()))?
             }
             ("+" | "-", [Array(rhs) | Tuple(rhs)]) => {
                 if name == "+" {
                     list([xs, rhs].concat())
                 } else {
-                    list(xs.iter().filter(|x| !rhs.contains(x)).cloned().collect())
+                    let excluded: std::collections::HashSet<_> = rhs.iter().collect();
+                    list(
+                        xs.iter()
+                            .filter(|x| !excluded.contains(*x))
+                            .cloned()
+                            .collect(),
+                    )
                 }
             }
             ("*", [Int(n)]) => {
@@ -1202,13 +1237,8 @@ impl Value {
                 list(xs.iter().cycle().take(times * xs.len()).cloned().collect())
             }
             ("uniq", []) => {
-                let mut unique = Vec::new();
-                for x in xs {
-                    if !unique.contains(x) {
-                        unique.push(x.clone());
-                    }
-                }
-                list(unique)
+                let mut seen = std::collections::HashSet::new();
+                list(xs.iter().filter(|x| seen.insert(*x)).cloned().collect())
             }
             ("sort", []) => {
                 let mut keyed: Vec<_> = xs.iter().cloned().map(|v| (v, ())).collect();
@@ -1491,6 +1521,27 @@ mod tests {
         let value = parse(dynamic);
         assert_eq!(value.class_name(), "StringInterpolation");
         assert_eq!(value.render().as_deref(), Some(dynamic));
+    }
+
+    #[test]
+    fn collection_constructors_are_distinct_from_of_restrictions() {
+        for (source, ty, class, count) in [
+            ("Set{1, 2}", "Set", "ArrayLiteral", 2),
+            (r#"Hash{"a" => 1}"#, "Hash", "HashLiteral", 1),
+        ] {
+            let collection = parse(source);
+            assert_eq!(collection.class_name(), class);
+            assert_eq!(collection.render().as_deref(), Some(source));
+            assert_eq!(prop(&collection, "type"), parse(ty));
+            assert_eq!(prop(&collection, "size"), Int(count));
+        }
+        assert_eq!(prop(&parse("Set{1, 2}"), "of"), Nop);
+        assert_eq!(prop(&parse("[] of Int32"), "type"), Nop);
+        assert_eq!(prop(&parse("[3, 2, 3, 1, 2]"), "uniq"), parse("[3, 2, 1]"));
+        assert_eq!(
+            parse("[1, 2, 1, 3]").intrinsic("-", &[parse("Set{2, 3}")]),
+            Some(parse("[1, 1]"))
+        );
     }
 
     #[test]
