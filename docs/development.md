@@ -1,0 +1,99 @@
+# Developing Microlite
+
+Run these commands from the repository root. See the [editor guide](editors.md) to install the native server.
+
+## Build
+
+Use Rust with edition 2024 support, a C compiler, Node.js and tree-sitter CLI 0.27.2. The Rust dependencies are locked in `Cargo.lock`.
+
+```sh
+cargo build --locked --release --bin microlite
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+For the extension, use LLVM with WebAssembly support (`clang` and `llvm-ar`) and a [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35) sysroot. Set `WASI_SYSROOT` to the directory containing `include` and `lib`. The build script accepts `CC_wasm32_wasip1` and `AR_wasm32_wasip1` for toolchain overrides.
+
+```sh
+rustup target add wasm32-wasip1
+WASI_SYSROOT=/path/to/wasi-sdk/share/wasi-sysroot ./wasm.sh
+node bundle-stdlib.mjs /path/to/crystal-1.22.3
+MICROLITE="$PWD/target/release/microlite" node --test extension/test/*.mjs
+sh extension/test/editor.sh
+```
+
+The bundle script copies regular `.cr` files and notices from a Crystal distribution or source checkout. The paths in `stdlib.txt` set the initial load order. Regenerate the bundle after changing SDK versions.
+
+The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test uses `crystal tool format` and `crystal build` from PATH and runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
+
+Package locally with `@vscode/vsce` on a compatible Node LTS release. The extension has no npm runtime dependencies. See [third-party notices](../extension/THIRD_PARTY_NOTICES.md).
+
+```sh
+cd extension
+vsce package --no-dependencies --allow-missing-repository --skip-license
+```
+
+Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `extension/microlite-*.vsix`.
+
+## Feature specs
+
+| Check | What fails the test |
+|---|---|
+| [Cursor queries](../tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
+| [Workspace](../tests/workspace.rs) and [navigation](../tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
+| [Edit replay](../tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
+| [Requires](../tests/requires.rs) | A suggested path fails to resolve, a link targets the wrong shard or branch, or its range includes the quotes. |
+| [ECR](../tests/ecr.rs) | Coordinate drift, treating markup as code, stale renderer bindings and ambiguous template callers. |
+| [Call sites](../tests/parameters.rs) | Wrong overload, parameter label, active argument, documentation, or placement around nested calls and incomplete argument lists. |
+| [Bindings](../tests/type_hints.rs), [parameters](../tests/param_types.rs) and [returns](../tests/return_hints.rs) | Missing or duplicate labels, an inferred annotation over an explicit one, wrong UTF-16 offsets, or an unresolved path shown as a certain type. |
+| [Generic methods](../tests/forall.rs) and [records](../tests/records.rs) | Lost or unbound type parameters, wrong generated member signatures or navigation away from the original field. |
+| [Enum predicates](../tests/enum_predicates.rs), [numbers](../tests/numbers.rs) and [conversions](../tests/conversions.rs) | Incorrect predicate spellings or locations, inherited overload selection, missing numeric types after arithmetic, or invented conversion targets. |
+| [Blocks](../tests/blocks.rs), [macros](../tests/macros.rs), [unconditional declarations](../tests/macro_begin.rs) and [literal loops](../tests/macro_loops.rs) | Wrong block parameter type, leaked locals, cycles in macro forwarding, generated type names and incorrect source positions. |
+| [Method contracts](../tests/contracts.rs), [generic bindings](../tests/forall_contracts.rs) and [flow constraints](../tests/flow_constraints.rs) | Caller-dependent declarations, stale types after edits, leaking free variables and lost guard information. |
+| [Union dispatch](../tests/sat_dispatch.rs) and [solver checks](../src/parameters/coverage.rs) | Impossible winners, missing combinations, lost fallback bindings and disagreement with exhaustive selection on small inputs. |
+| [Union returns](../tests/union_returns.rs), [guards](../tests/union_guards.rs) and [collections](../tests/union_collections.rs) | Lost alternatives, accidental widening after a guard, or discarded generic arguments and unknowns. |
+| [Conditions](../tests/conditions.rs), [collections](../tests/collections.rs) and [returns](../tests/returns.rs) | Short-circuit visibility, nullable locals, hash defaults, indexed reads, inherited return types and ambiguous branches. |
+| [Project configuration](../tests/project.rs) and [entrypoints](../tests/entrypoints.rs) | Wrong version or flag guard, stale results after switching targets or treating dynamic macro bodies as literal imports. |
+| [Workspace search](../tests/workspace_symbols.rs) | Missing overloads, stale disk results, incorrect spelling or an exact match lost to the result limit. |
+| [Type definition](../tests/type_definition.rs) | Jumping to the binding instead of its type, losing known union members or selecting an unrelated overload. |
+| [Go to Implementation](../tests/implementation.rs) and [structural constraints](../tests/structural_implementation.rs) | Missing inherited methods, wrong generic bindings, caller-dependent answers, stale target switches and incorrect locations in ECR or generated code. |
+| [Folding and selection](../tests/ranges.rs) | Crossing folds, broken parent chains, invalid UTF-16 positions or exposed ECR separators. |
+| [Automatic end](../tests/auto_end.rs) | Closing an incomplete header, moving a sibling into the block or duplicating a closer. |
+| [Document symbols](../tests/symbols.rs) | Wrong owner, kind, signature, ordering, name selection or enclosing range. Includes FFI, macros, generics and broken declarations. |
+| [Live declarations](../tests/live_macros.rs), [expression macros](../tests/macro_expressions.rs) and [WASM edits](../extension/test/worker.mjs) | Unsaved cross-file edits, block syntax, reflective hooks, stale generated names, unsupported operations and target isolation. |
+| [Method hooks](../tests/macro_hooks.rs), [dynamic calls](../tests/method_missing.rs) and [forwarders](../tests/forwarding.rs) | Wrong trigger order, recursion, leaked caller bindings, overload selection, unsaved edits and block forwarding. |
+| [Ancestor lookup](../tests/super_calls.rs) and [parameter evidence](../tests/parameter_evidence.rs) | Implicit or explicit arguments to `super`, inherited union restrictions and distinct overloads in uncalled code. |
+| [Compiler expansions](../tests/expansions.rs) | Wrong source or owner, stale compiler output, duplicate types, unsafe generated rename and losing completion while typing after a macro call. |
+| [References](../tests/references.rs) and [rename](../tests/rename_safety.rs) | Shadowing, cross-file edits, changed overlays, conflicting declarations and unsafe overrides. |
+| [Live analysis](../tests/diagnostics.rs) and [MCP](../tests/mcp.rs) | Invalid edit ranges, incomplete documents, read-only tools and workspace boundaries. |
+| [Native process](../tests/stdio.rs) | Divergence between inspect and stdio, stale files or overlays, workspace leakage, protocol and lifecycle errors. |
+| [Host parity](../extension/test/parity.mjs) and [worker](../extension/test/worker.mjs) | Disagreement across native stdio and WASM, including a real worker, Unicode, unsaved edits and full standard library navigation. Set `MICROLITE` as above to enable the native comparisons. |
+| [TextMate highlighting](../extension/test/syntax.mjs) | Tests check the upstream file digest, representative scopes and embedded languages, then scan every bundled Crystal file for changes in end-of-file scopes. Install the optional test dependencies described in the test file. |
+| [Provider bridge](../extension/test/providers.mjs) | Late, cancelled or misrouted responses, out-of-order disk reads, save and close races, worker failure, or broken browser messaging under a Node shim. |
+| [Save checks](../extension/test/checks.mjs) and [compiler process](../extension/test/build-process.mjs) | Wrong target or flags, stale diagnostics, misplaced errors in ECR or Unicode text, or runaway child processes. |
+| [VS Code](../extension/test/editor.cjs) | Wrong results in an isolated desktop extension host, including completion ranges, unsaved edits and compiler errors that should appear and clear on save. Set `MICROLITE_EXTENSION` to the extracted VSIX's `extension` directory to test the packaged files. |
+
+For a read-only check against local Crystal and Ameba checkouts, build the WASM module and run the command below. The two paths are repository roots. The test verifies the names and ranges of every emitted symbol and follows a known call in each repository through an in-memory rename and discard. It also compares the results of Go to Implementation in an uncalled method against the compiler’s `clone_without_location` definitions. If an upstream anchor moves, check the new declaration before changing the expectation.
+
+```sh
+node tests/projects.mjs ../crystal ../ameba
+```
+
+To exercise the native server in a real editor, put `microlite` on `PATH` and run the [Neovim test](../tests/neovim.lua) from the repository root. It creates a temporary Crystal project, checks definition and implementation, edits a method without saving and follows an ECR capture.
+
+```sh
+nvim --clean --headless -l tests/neovim.lua
+```
+
+## Measure
+
+See the [0.22.0 checks](../bench/0.22.0.md) and the [0.21.1 goals and comparison](../bench/0.21.1.md) for definition coverage, unsaved edits and remaining gaps. The [comparison guide](../bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
+
+`bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.
+
+```sh
+node bench.mjs ../ameba src/ameba.cr:36:24
+node bench.mjs ../crystal/src compiler/crystal.cr:15:18
+```
+
+Each figure covers 100 warm calls after 10 warmups, including JSON transport into WASM. Inspect the printed sample answers alongside timings. These measurements exclude worker scheduling and editor overhead. The indexed file count includes files outside the require graph.

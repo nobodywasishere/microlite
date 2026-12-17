@@ -1,0 +1,173 @@
+# Microlite in other editors
+
+Use the native `microlite --stdio` server for [Neovim](#neovim), [Helix](#helix), [Vim](#vim) and [other LSP clients](#other-clients). The [VS Code extension](../extension/README.md) runs its own WebAssembly copy.
+
+## Install the server
+
+From a Microlite checkout, with stable Rust, a C compiler, Node.js and the [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.27.2) 0.27.2 on `PATH`, run
+
+```sh
+cargo install --path . --bin microlite --locked
+microlite --help
+```
+
+Cargo normally installs to `~/.cargo/bin`. If the editor cannot find `microlite`, use the full executable path in the configuration below. On Windows the executable is `microlite.exe`.
+
+Open the project folder containing `shard.yml` or [`.microlite.json`](reference.md#project-settings). Start with the defaults. Microlite follows `require` paths and uses the selected entrypoint when it reaches your file. Restart the server after changing project settings.
+
+## Neovim
+
+Add this to `init.lua`. It uses Neovim’s built-in LSP client and the configuration API introduced in 0.11.
+
+```lua
+vim.filetype.add({ extension = { ecr = 'ecr' } })
+vim.lsp.config('microlite', {
+  cmd = { 'microlite', '--stdio' },
+  filetypes = { 'crystal', 'ecr' },
+  root_markers = { '.microlite.json', 'shard.yml', '.git' },
+})
+vim.lsp.enable('microlite')
+```
+
+Open a `.cr` file, check `:checkhealth vim.lsp` and press `gri` on a method name for implementations. Use `K` for hover. If you already have an ECR filetype, keep it and use its name in `filetypes`.
+
+The [headless test](../tests/neovim.lua) ran on Neovim 0.13.0. It checks cross-file definition and implementation, an unsaved edit and an ECR template.
+
+## Helix
+
+Merge this into `~/.config/helix/languages.toml` or the project’s `.helix/languages.toml`. Update any existing Crystal entry in place. The explicit server list replaces the default Crystal language servers.
+
+```toml
+[language-server.microlite]
+command = "microlite"
+args = ["--stdio"]
+
+[[language]]
+name = "crystal"
+language-servers = ["microlite"]
+```
+
+For ECR navigation, add a second language entry.
+
+```toml
+[[language]]
+name = "ecr"
+scope = "text.html.ecr"
+file-types = ["ecr"]
+roots = ["shard.yml", ".microlite.json"]
+grammar = "embedded-template"
+language-servers = ["microlite"]
+```
+
+Run `hx --health crystal` from the project root. After the server starts, use `gd` for definition and `gi` for implementation. Both worked in Crystal and ECR on Helix 25.07.1. The ECR entry enables navigation. Highlighting and indentation depend on Helix’s grammar queries.
+
+## Vim
+
+Install [yegappan/lsp](https://github.com/yegappan/lsp) and add the following to `.vimrc` after the plugin configuration.
+
+```vim
+filetype plugin on
+autocmd BufRead,BufNewFile *.cr setfiletype crystal
+autocmd BufRead,BufNewFile *.ecr setfiletype ecr
+autocmd User LspSetup call LspAddServer([#{
+      \ name: 'microlite',
+      \ filetype: ['crystal', 'ecr'],
+      \ path: exepath('microlite'),
+      \ args: ['--stdio'],
+      \ rootSearch: ['.microlite.json', 'shard.yml']
+      \ }])
+```
+
+Use `:LspGotoDefinition` and `:LspGotoImpl`. Vim 9.1.1752 with [plugin revision c6bf81c9](https://github.com/yegappan/lsp/tree/c6bf81c9e28c47fd8b16a358376db447ed4577ae) passed definition checks in Crystal and ECR and implementation lookup on an untyped Crystal parameter.
+
+## Try it
+
+In a Crystal project, save these two files.
+
+**`src/animals.cr`**
+
+```crystal
+abstract class Animal
+  abstract def speak : String
+end
+
+class Dog < Animal
+  def wag; end
+  def speak; "woof"; end
+end
+
+class Cat < Animal
+  def speak; "meow"; end
+end
+```
+
+**`src/main.cr`**
+
+```crystal
+require "./animals"
+
+def greet(pet)
+  pet.wag
+  pet.speak
+end
+
+def show(pet : Animal)
+  pet.speak
+end
+```
+
+1. On `speak` in `show`, Go to Definition opens the abstract method. Go to Implementation finds both `Dog#speak` and `Cat#speak`.
+2. On `speak` in `greet`, Go to Implementation finds only `Dog#speak`. Only `Dog` also has `wag`.
+3. Delete `pet.wag` without saving and try again. Both methods now match. Neither method needs a caller.
+
+## Other clients
+
+Launch `microlite` with the argument `--stdio` for `.cr` and optionally `.ecr` files. The server uses full-document synchronization and UTF-16 positions. Send the project folder in `workspaceFolders` or `rootUri` during initialization. Disable any competing Crystal server if results appear twice.
+
+The examples below were checked against the editors’ configuration files. They have not been tested in a running editor.
+
+### Sublime Text
+
+Install [LSP](https://github.com/sublimelsp/LSP) and the [Crystal syntax](https://github.com/crystal-lang-tools/sublime-crystal). Run **Preferences: LSP Server Configurations** and merge this entry into [LanguageServers.sublime-settings](https://github.com/sublimelsp/LSP/blob/main/LanguageServers.sublime-settings).
+
+```json
+{
+  "microlite": {
+    "enabled": true,
+    "command": ["microlite", "--stdio"],
+    "selector": "source.crystal"
+  }
+}
+```
+
+### Kate
+
+Enable **LSP Client** in **Settings → Configure Kate → Plugins**. Under **LSP Client → User Server Settings**, merge this into the existing configuration for [Kate 26.12](https://github.com/KDE/kate/blob/v26.12.0/addons/lspclient/settings.json).
+
+```json
+{
+  "servers": {
+    "crystal": {
+      "highlightingModeRegex": "^Crystal$",
+      "servers": {
+        "microlite": {
+          "command": ["microlite", "--stdio"],
+          "rootIndicationFileNames": [".microlite.json", "shard.yml", ".git"]
+        }
+      }
+    }
+  }
+}
+```
+
+For [Kate 26.08 and earlier](https://github.com/KDE/kate/blob/v26.08.0/addons/lspclient/settings.json), move `command` and `rootIndicationFileNames` alongside `highlightingModeRegex` and remove the inner `servers` object.
+
+### Zed
+
+The [Crystal extension](https://github.com/crystal-lang-tools/zed-crystal/blob/main/src/crystal.rs) needs a Microlite adapter. Adding `"microlite"` to `language_servers` alone does not register one.
+
+## Troubleshooting
+
+- **No standard library results** — Native Microlite looks for Crystal sources using `CRYSTAL_PATH`, `crystal env CRYSTAL_PATH` and common install directories. Set `MICROLITE_STDLIB_PATH` to the absolute directory containing `string.cr` if discovery fails. A Crystal executable is optional.
+- **Missing project methods** — Check the project root, active entrypoint, flags and required files. See [project settings](reference.md#project-settings). If the editor does not send file watcher events, restart after changing files outside it.
+- **No build or formatting on save** — These are VS Code extension features. Native Microlite provides live analysis on unsaved buffers. The optional [`--macros` mode](reference.md#optional-compiler-reflection) executes project macros and should only be enabled in trusted workspaces.
