@@ -129,6 +129,7 @@ impl<'a> Analysis<'a> {
             self.doc
                 .reaching_writes(arm, name)
                 .is_some_and(|writes| !writes.contains(&None))
+                || self.ends_in_no_return(arm)
         }) {
             self.restrict(test, yes, &same, &mut values, 0);
             if values.is_empty() {
@@ -164,8 +165,9 @@ impl<'a> Analysis<'a> {
                         break;
                     }
                     if self.doc.source(stmt).contains(name)
-                        && let Some((test, yes)) =
-                            Self::continuation(stmt, |arm| Flow::exits(self.doc, arm))
+                        && let Some((test, yes)) = Self::continuation(stmt, |arm| {
+                            Flow::exits(self.doc, arm) || self.ends_in_no_return(arm)
+                        })
                     {
                         self.restrict(test, yes, &same, &mut values, 0);
                     }
@@ -176,6 +178,22 @@ impl<'a> Analysis<'a> {
             name: unions::join(values)?,
             class: false,
         })
+    }
+
+    // Qualified error helpers can have an explicit or inferred NoReturn
+    // result. Only the final unconditional call establishes an exit.
+    fn ends_in_no_return(&self, mut arm: Node<'a>) -> bool {
+        while matches!(arm.kind(), "then" | "else" | "expressions") {
+            let Some(last) = arm.named_child(arm.named_child_count().saturating_sub(1)) else {
+                return false;
+            };
+            arm = last;
+        }
+        arm.kind() == "call"
+            && !arm.has_error()
+            && self
+                .hint_type(arm)
+                .is_some_and(|ty| !ty.class && ty.name == "NoReturn")
     }
 
     fn continuation(stmt: Node<'a>, exits: impl Fn(Node<'a>) -> bool) -> Option<(Node<'a>, bool)> {
@@ -450,6 +468,33 @@ fn merge<'a>(into: &mut Writes<'a>, from: Writes<'a>) {
 }
 
 impl<'a> Analysis<'a> {
+    // A guard in a branch can narrow a value without writing it. Read
+    // at that branch's exit only when the binding has one path out.
+    fn branch_tail(&self, root: Node<'a>, binding: Node<'a>) -> Option<Node<'a>> {
+        if !matches!(root.kind(), "if" | "unless") {
+            return None;
+        }
+        let left = root.child_by_field_name("then")?;
+        let right = root.child_by_field_name("else")?;
+        let reaches = |arm: Node| {
+            if binding.start_byte() >= root.start_byte() {
+                return Some(arm.byte_range().contains(&binding.start_byte()));
+            }
+            Some(
+                self.doc
+                    .reaching_writes(arm, self.doc.source(binding))?
+                    .contains(&None),
+            )
+        };
+        let arm = match (reaches(left)?, reaches(right)?) {
+            (true, false) => left,
+            (false, true) => right.child_by_field_name("body")?,
+            _ => return None,
+        };
+        let last = arm.named_child(arm.named_child_count().checked_sub(1)?)?;
+        (binding.end_byte() <= last.start_byte()).then_some(last)
+    }
+
     pub(super) fn joined_type(&self, root: Node<'a>, id: Node<'a>, depth: u8) -> Option<Receiver> {
         if depth >= 24 {
             return None;
@@ -458,8 +503,8 @@ impl<'a> Analysis<'a> {
         let writes = self.doc.reaching_writes(root, name)?;
         let mut result = unions::Results::default();
         for write in writes {
-            let ty = match write {
-                Some(binding) => self.hint_type(binding),
+            let (binding, ty) = match write {
+                Some(binding) => (binding, self.hint_type(binding)),
                 None => {
                     let Some(prev) = self.binding(root, name) else {
                         result.add("Nil", false)?;
@@ -469,8 +514,12 @@ impl<'a> Analysis<'a> {
                         Some(earlier) => self.joined_type(earlier, prev, depth + 1),
                         None => self.hint_type(prev),
                     };
-                    self.narrow(Some(prev), root, incoming)
+                    (prev, self.narrow(Some(prev), root, incoming))
                 }
+            };
+            let ty = match self.branch_tail(root, binding) {
+                Some(last) => self.narrow(Some(binding), last, ty),
+                None => ty,
             };
             result.add_type(ty)?;
         }

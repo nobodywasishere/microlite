@@ -378,3 +378,83 @@ fn chained_locals_flow_into_return_values_and_respect_shadowing() {
         "Int32",
     );
 }
+
+#[test]
+fn guards_on_an_incoming_or_reassigned_value_survive_a_branch_join() {
+    let template = r#"class Base
+  def reset : Base; self; end
+end
+class Library < Base
+  def flags; end
+end
+class Diagnostic
+  def fail(message)
+    ::raise message
+  end
+end
+def prepare(entry : Base?, diag : Diagnostic)
+  if entry
+    CHECK
+  else
+    entry = Library.new
+  end
+  en¦try
+end"#;
+    for guard in [
+        "return unless entry.is_a?(Library)",
+        "unless entry.is_a?(Library); diag.fail(\"wrong\"); end",
+        "diag.fail(\"wrong\") unless entry.is_a?(Library)",
+    ] {
+        for prefix in ["", "entry = entry.reset\n    "] {
+            for suffix in ["", "\n    record(entry)"] {
+                let source = template.replace("CHECK", &format!("{prefix}{guard}{suffix}"));
+                let hover = query("hover", &source);
+                assert_eq!(
+                    hover["contents"]["value"], "entry : Library",
+                    "{source}: {hover}"
+                );
+                let result = query("definition", &source.replace("en¦try", "entry.fl¦ags"));
+                assert_eq!(result[0]["range"]["start"]["line"], 4, "{source}: {result}");
+                let maybe = source.replace("::raise message", "message");
+                if guard.contains("diag") {
+                    let explicit =
+                        source.replace("def fail(message)", "def fail(message) : NoReturn");
+                    assert_eq!(
+                        query("hover", &explicit)["contents"]["value"],
+                        "entry : Library"
+                    );
+                    assert!(
+                        query("definition", &maybe.replace("en¦try", "entry.fl¦ags"))
+                            .as_array()
+                            .is_none_or(Vec::is_empty),
+                        "{maybe}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_guard_only_refines_the_branch_and_write_that_it_dominates() {
+    check(
+        "String | Int32",
+        "if flag; return unless x.is_a?(String); end; ¦x",
+        "Int32 | String",
+    );
+    check(
+        "String | Int32",
+        "if flag; return unless x.is_a?(String); x = 1; else; x = false; end; ¦x",
+        "Bool | Int32",
+    );
+    check(
+        "String | Int32",
+        "if flag; if other; return unless x.is_a?(String); end; else; x = false; end; ¦x",
+        "Bool | Int32 | String",
+    );
+    check(
+        "String | Int32",
+        "if flag; x = false; else; return unless x.is_a?(String); end; ¦x",
+        "Bool | String",
+    );
+}
