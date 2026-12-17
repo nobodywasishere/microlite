@@ -450,6 +450,26 @@ exports.run = async function () {
   assert.match(macroSignature.signatures[0].label, /lower : BoolLiteral/);
   assert.ok(macroDoc.isDirty);
 
+  const contracts = await vscode.workspace.openTextDocument({
+    language: "crystal", content: [
+      "abstract class Transport", "  abstract def collect_ticket", "end",
+      "class Bus < Transport", "  def collect_ticket; end", "end",
+      "class Kiosk", "  def collect_ticket; end", "end",
+      "def board(target)", "  target.collect_ticket", "end"
+    ].join("\n")
+  });
+  const implementations = async line => {
+    const hits = await run("vscode.executeImplementationProvider", contracts.uri,
+      new vscode.Position(line, contracts.lineAt(line).text.indexOf("collect_ticket") + 1));
+    for (const hit of hits) {
+      assert.equal(hit.uri.toString(), contracts.uri.toString());
+      assert.equal(contracts.getText(hit.range), "collect_ticket");
+    }
+    return hits.map(hit => hit.range.start.line).sort((x, y) => x - y);
+  };
+  assert.deepEqual(await implementations(1), [4]);
+  assert.deepEqual(await implementations(10), [4, 7]);
+
   // YAML is outside the activation set and near the end of the portable SDK.
   const yaml = await vscode.workspace.openTextDocument({
     language: "crystal", content: 'require "yaml"\nYAML.parse("[]")\n'

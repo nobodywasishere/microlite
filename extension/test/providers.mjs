@@ -188,6 +188,7 @@ async function activate(t, {
       registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
       registerTypeDefinitionProvider: register("typeDefinition"),
+      registerImplementationProvider: register("implementation"),
       registerHoverProvider: register("hover"),
       registerDocumentLinkProvider: register("links"),
       registerFoldingRangeProvider: register("folding"),
@@ -311,13 +312,43 @@ async function activate(t, {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
   assert.deepEqual([...providers.keys()].sort(), [
-    "actions", "completion", "definition", "folding", "highlights", "hints", "hover", "links", "references", "rename",
-    "selection", "signature", "symbols", "typeDefinition", "workspace"
+    "actions", "completion", "definition", "folding", "highlights", "hints", "hover", "implementation", "links",
+    "references", "rename", "selection", "signature", "symbols", "typeDefinition", "workspace"
   ]);
   return host;
 }
 
 for (const browser of [true, false]) {
+  test(`${browser ? "web" : "desktop"} follows nominal and structural implementations across unsaved imports`, async t => {
+    const lines = [
+      'require "./user"', "def greet(p : Animal)", "  p.speak", "end",
+      "def free(p)", "  p.walk", '  "🌒"; p.speak', "end"
+    ];
+    const library = [
+      "abstract class Animal", "  abstract def speak : String", "end",
+      "class Dog < Animal", '  def speak; "woof"; end', "  def walk; end", "end",
+      "class Cat < Animal", '  def speak; "meow"; end', "end",
+      "class Robot", '  def speak; "beep"; end', "  def walk; end", "end"
+    ].join("\r\n");
+    const a = doc(sourceUri, lines.join("\r\n")), b = doc(userUri, library);
+    const host = await activate(t, { browser, documents: [a, b] });
+    const implementations = async line => {
+      const items = await host.providers.get("implementation")(a, pos(line, lines[line].indexOf("speak") + 1), {});
+      for (const item of items) {
+        assert.equal(String(item.uri), userUri);
+        assert.deepEqual(structuredClone(item.range), span(item.range.start.line, 6, 11));
+      }
+      return items.map(i => i.range.start.line).sort((x, y) => x - y);
+    };
+    assert.deepEqual(await implementations(2), [4, 8]);
+    assert.deepEqual(await implementations(6), [4, 11]);
+    host.edit(b, library.replace("def walk", "def sit"));
+    assert.deepEqual(await implementations(6), [11]);
+    assert.deepEqual(await implementations(2), [4, 8]);
+    host.edit(b, library);
+    assert.deepEqual(await implementations(6), [4, 11]);
+  });
+
   test(`${browser ? "web" : "desktop"} binds navigation and completion to already-open unsaved virtual files`, async t => {
     const a = doc(sourceUri, caller), b = doc(userUri, user);
     const host = await activate(t, { browser, documents: [a, b] });
@@ -644,6 +675,7 @@ test("discard results invalidated by edits, dependency changes or a closed docum
   for (const [name, invalidate] of [
     ["hover", () => host.edit(a, caller + "\n")],
     ["definition", () => host.edit(b, other)],
+    ["implementation", () => host.edit(b, user)],
     ["completion", () => { a.isClosed = true; host.events.get("close")(a); }]
   ]) {
     const pending = host.providers.get(name)(a, pos(2, 7), {});
@@ -759,6 +791,25 @@ test("fast queries stay quiet and slow reference searches clear on completion or
   assert.equal(host.activity.length, 0);
   host.replies[1]();
   t.mock.timers.tick(1000);
+  assert.equal(host.activity.length, 0);
+});
+
+test("cancelling a slow implementation lookup dismisses progress and discards its late reply", async t => {
+  const a = doc(sourceUri, caller);
+  const host = await activate(t, { documents: [a] });
+  await host.indexing.closed.promise;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  host.delay = true;
+  let cancel;
+  const jump = host.providers.get("implementation")(a, pos(2, 9), {
+    onCancellationRequested(fn) { cancel = fn; }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(200);
+  assert.match(host.activity.at(-1).message, /Finding implementations/);
+  cancel();
+  assert.equal(await jump, undefined);
+  host.replies.shift()();
   assert.equal(host.activity.length, 0);
 });
 

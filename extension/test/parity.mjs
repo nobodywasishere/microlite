@@ -162,7 +162,7 @@ test("type and argument hints agree on UTF-16 positions and unsaved changes acro
   }
 });
 
-test("all seven providers agree across native stdio and the WASM worker as the cursor moves", {
+test("navigation and editing agree across native stdio and the WASM worker as the cursor moves", {
   skip: !process.env.MICROLITE, timeout: 15000,
 }, async t => {
   const worker = new Worker(new URL("../worker.js", import.meta.url));
@@ -196,7 +196,8 @@ test("all seven providers agree across native stdio and the WASM worker as the c
   const init = await send("initialize", isolated, true);
   assert.equal(init.capabilities.semanticTokensProvider, undefined);
   for (const provider of ["definition", "hover", "completion", "documentSymbol", "signatureHelp", "inlayHint",
-    "workspaceSymbol", "documentHighlight", "selectionRange", "foldingRange", "typeDefinition", "documentLink"]) {
+    "workspaceSymbol", "documentHighlight", "selectionRange", "foldingRange", "typeDefinition", "documentLink",
+    "implementation"]) {
     assert.ok(init.capabilities[provider + "Provider"]);
   }
   await send("initialized", {});
@@ -253,6 +254,31 @@ test("all seven providers agree across native stdio and the WASM worker as the c
     range: { start: { line: 2, character: 0 }, end: { line: 2, character: call.length } }
   }, true);
   assert.deepEqual(hints.map(h => [h.label, h.position.character]), [["id:", call.indexOf("42")]]);
+
+  // The abstract contract constrains a typed call. An open parameter can
+  // also accept unrelated implementers, independent of incoming calls.
+  await send("textDocument/didChange", {
+    textDocument: { uri: model, version: 3 }, contentChanges: [{ text: [
+      "abstract class Report", "  abstract def render", "end",
+      "class Header < Report", "  def render; end", "end",
+      "class Row", "  def render; end", "end",
+      "class Column", "  def render(id); end", "end"
+    ].join("\n") }]
+  });
+  const implementations = async line => {
+    const hits = await at("implementation", line, 10);
+    for (const hit of hits) assert.equal(hit.uri, model);
+    return hits.map(hit => hit.range.start.line).sort((a, b) => a - b);
+  };
+  for (const invocation of ["", "draft(Header.new)", "draft(Row.new)", ""]) {
+    const text = ['require "./records 💎"', "def show(item : Report)", "  item.render", "end",
+      "def draft(item)", "  item.render", "end", invocation].join("\n");
+    await send("textDocument/didChange", {
+      textDocument: { uri: main, version: ++version }, contentChanges: [{ text }]
+    });
+    assert.deepEqual(await implementations(2), [4], invocation);
+    assert.deepEqual(await implementations(5), [4, 7], invocation);
+  }
   await send("shutdown", null, true);
   await send("exit");
   assert.deepEqual(native(messages), replies);

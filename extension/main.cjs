@@ -297,6 +297,7 @@ async function loadLibrary(context, client) {
 const activity = {
   "textDocument/references": "Finding references",
   "textDocument/definition": "Finding definition",
+  "textDocument/implementation": "Finding implementations",
   "textDocument/prepareRename": "Checking rename",
   "textDocument/rename": "Preparing rename",
   "textDocument/completion": "Finding completions",
@@ -481,6 +482,7 @@ function syncFiles(context, client, library) {
 const point = p => ({ line: p.line, character: p.character });
 const position = p => new vscode.Position(p.line, p.character);
 const range = r => new vscode.Range(position(r.start), position(r.end));
+const location = item => new vscode.Location(Uri.parse(item.uri), range(item.range));
 
 function documentation(doc) {
   if (typeof doc === "string") return doc;
@@ -691,6 +693,11 @@ exports.activate = async context => {
     }
   };
 
+  const goTo = method => async (doc, pos, token) => {
+    const items = await request(method, doc, token, { position: point(pos) });
+    return items?.map(location);
+  };
+
   const typeRequest = async (method, doc, token, params) => {
     const preference = () => {
       const config = workspace.getConfiguration("microlite", doc.uri);
@@ -763,21 +770,12 @@ exports.activate = async context => {
         const items = await request("references", doc, token, {
           position: point(pos), context: { includeDeclaration: context.includeDeclaration }
         });
-        return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
+        return items?.map(location);
       }
     }),
-    languages.registerDefinitionProvider(selector, {
-      async provideDefinition(doc, pos, token) {
-        const items = await request("definition", doc, token, { position: point(pos) });
-        return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
-      }
-    }),
-    languages.registerTypeDefinitionProvider(selector, {
-      async provideTypeDefinition(doc, pos, token) {
-        const items = await request("typeDefinition", doc, token, { position: point(pos) });
-        return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
-      }
-    }),
+    languages.registerDefinitionProvider(selector, { provideDefinition: goTo("definition") }),
+    languages.registerTypeDefinitionProvider(selector, { provideTypeDefinition: goTo("typeDefinition") }),
+    languages.registerImplementationProvider(selector, { provideImplementation: goTo("implementation") }),
     languages.registerHoverProvider(selector, {
       async provideHover(doc, pos, token) {
         const hover = await typeRequest("hover", doc, token, { position: point(pos) });
@@ -867,8 +865,7 @@ exports.activate = async context => {
         const items = await client.request("workspace/symbol", { query }, token);
         if (token.isCancellationRequested || revision !== client.revision) return;
         return items?.map(item => new vscode.SymbolInformation(
-          item.name, item.kind - 1, item.containerName,
-          new vscode.Location(Uri.parse(item.location.uri), range(item.location.range))
+          item.name, item.kind - 1, item.containerName, location(item.location)
         ));
       }
     }),
