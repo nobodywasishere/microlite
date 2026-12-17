@@ -243,48 +243,49 @@ impl Context<'_> {
         if types.len() > MAX_ITEMS {
             return None;
         }
-        if types.len() > 1 {
-            let mut names = Vec::new();
-            for ty in types {
-                let Some(member) = self.lookup(self.owner, ty) else {
-                    return optional.then_some(Value::Nil);
-                };
-                if self
-                    .definitions(base(&member))
-                    .next()
-                    .is_some_and(|d| !d.is_type())
-                {
-                    return None;
-                }
-                names.push(member);
-            }
-            return Some(Value::Type(unions::join(names.iter().map(String::as_str))?));
+        let mut pending = Vec::new();
+        for ty in types {
+            // Only a missing source path is nil for resolve?. An unresolved
+            // target of an existing alias makes the whole result unknown.
+            let Some(member) = self.lookup(self.owner, ty) else {
+                return optional.then_some(Value::Nil);
+            };
+            pending.push((member, 0));
         }
-        // resolve? yields nil for an absent path. A known constant whose
-        // expansion failed must still stop evaluation.
-        let Some(mut path) = self.lookup(self.owner, path) else {
-            return optional.then_some(Value::Nil);
-        };
-        for _ in 0..16 {
-            let next = {
-                let Some((uri, d)) = self.located_definitions(base(&path)).next() else {
-                    if path == "Crystal::VERSION" {
-                        return Some(Value::Str(self.target.version().into()));
-                    }
-                    return Some(Value::Type(path.clone()));
-                };
+        let mut names = Vec::new();
+        for _ in 0..MAX_ITEMS {
+            let (member, depth) = pending.pop()?;
+            if let Some((uri, d)) = self.located_definitions(base(&member)).next() {
                 if !d.is_type() {
+                    if depth > 0 || !pending.is_empty() || !names.is_empty() {
+                        return None;
+                    }
                     return read(uri, d);
                 }
-                if !d.signature.starts_with("alias ") {
-                    return Some(Value::Type(path.clone()));
+                if d.signature.starts_with("alias ") {
+                    let Summary::Named(target) = d.ty.as_ref()? else {
+                        return None;
+                    };
+                    if depth >= 16 || target.len() > 4096 {
+                        return None;
+                    }
+                    // Each arm is relative to the alias's lexical owner.
+                    for arm in unions::members(target) {
+                        if pending.len() == MAX_ITEMS {
+                            return None;
+                        }
+                        pending.push((self.lookup(&d.owner, arm)?, depth + 1));
+                    }
+                    continue;
                 }
-                let Summary::Named(target) = d.ty.as_ref()? else {
-                    return None;
-                };
-                self.lookup(&d.owner, target)?
-            };
-            path = next;
+            } else if member == "Crystal::VERSION" {
+                return (pending.is_empty() && names.is_empty())
+                    .then(|| Value::Str(self.target.version().into()));
+            }
+            names.push(member);
+            if pending.is_empty() {
+                return Some(Value::Type(unions::join(names.iter().map(String::as_str))?));
+            }
         }
         None
     }
@@ -1198,6 +1199,33 @@ end"#,
             code.split_whitespace().collect::<Vec<_>>().join(" "),
             "def read_value(number : Int32) : String fetch(number) end"
         );
+    }
+
+    #[test]
+    fn macro_union_members_follow_nested_aliases_in_their_own_scope() {
+        let idx = index(
+            r#"module App
+  class Entry; end
+  alias Pair = Entry | Int32
+  alias Input = Pair | String
+  alias Recursive = Input | Recursive
+  alias Broken = Pair | Unavailable
+  class Child
+    class Entry; end
+  end
+end"#,
+        );
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        for path in ["App::Input", "Input", "App::Pair | String"] {
+            let ty = ctx.resolve(path).unwrap();
+            assert_eq!(
+                names(&ctx, &ty, "union_types"),
+                ["App::Entry", "Int32", "String"]
+            );
+        }
+        assert_eq!(ctx.resolve("Recursive"), None);
+        assert_eq!(ctx.resolve("Broken"), None);
     }
 
     #[test]
