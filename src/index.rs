@@ -125,7 +125,7 @@ pub enum ParameterKind {
 pub struct Parameter {
     pub name: String,
     pub label: String,
-    pub ty: Option<String>,
+    pub ty: Option<crate::types::TypeRef>,
     pub kind: ParameterKind,
     pub required: bool,
 }
@@ -184,6 +184,9 @@ impl Declaration {
     fn rebind(&mut self, paths: &Interner) {
         if !self.paths.shared_with(paths) {
             self.owner = paths.intern(self.owner());
+            for ty in self.parameters.iter_mut().filter_map(|p| p.ty.as_mut()) {
+                ty.rebind(paths);
+            }
             for id in self
                 .superclass
                 .iter_mut()
@@ -299,7 +302,7 @@ fn mixins(paths: &Interner, doc: &Document, body: Node, kind: &str) -> Vec<PathI
         .collect()
 }
 
-fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
+fn parameters(paths: &Interner, doc: &Document, method: Node) -> Vec<Parameter> {
     use ParameterKind::*;
     let Some(params) = method.child_by_field_name("params") else {
         return vec![];
@@ -326,7 +329,7 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
                 result.push(Parameter {
                     name: String::new(),
                     label: doc.source(param).into(),
-                    ty: Some(doc.source(param).into()),
+                    ty: Some(paths.typed(doc.source(param))),
                     required: true,
                     kind: Positional,
                 });
@@ -341,7 +344,7 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
         result.push(Parameter {
             name: name.into(),
             label: doc.source(param).into(),
-            ty: declared_type(doc, param).map(str::to_owned),
+            ty: declared_type(doc, param).map(|ty| paths.typed(ty)),
             required: matches!(kind, Positional | Named)
                 && param.child_by_field_name("default").is_none(),
             kind,
@@ -1351,7 +1354,7 @@ impl Index {
                     d.parameters.push(Parameter {
                         name: "value".into(),
                         label,
-                        ty: ty.clone(),
+                        ty: ty.as_deref().map(|ty| self.paths.typed(ty)),
                         kind: ParameterKind::Positional,
                         required: true,
                     });
@@ -1547,7 +1550,7 @@ impl Index {
             None
         };
         let parameters = if matches!(kind, 6 | 12) {
-            parameters(doc, node)
+            parameters(&self.paths, doc, node)
         } else {
             vec![]
         };

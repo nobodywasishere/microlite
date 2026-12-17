@@ -1,0 +1,120 @@
+//! A restriction retains its source spelling for signatures and reflection.
+//! Resolve the semantic identity only within the originating server.
+use super::{
+    Interner, PathId,
+    arena::{Ty, TyId},
+};
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+    ops::Deref,
+};
+
+#[derive(Clone)]
+pub struct TypeRef {
+    paths: Interner,
+    spelling: PathId,
+    id: Option<TyId>,
+}
+
+impl Interner {
+    pub(crate) fn typed(&self, spelling: &str) -> TypeRef {
+        TypeRef {
+            paths: self.clone(),
+            spelling: self.intern(spelling),
+            id: self.parse(spelling),
+        }
+    }
+}
+
+impl TypeRef {
+    pub fn as_str(&self) -> &str {
+        self.paths.resolve(self.spelling)
+    }
+
+    /// Malformed annotations remain available for navigation without
+    /// acquiring a semantic identity.
+    pub fn canonical(&self, compact: bool) -> Option<String> {
+        self.paths.display(self.id?, compact)
+    }
+
+    pub(crate) fn is_unknown(&self) -> bool {
+        matches!(self.id.and_then(|id| self.paths.get(id)), Some(Ty::Unknown))
+    }
+
+    pub(crate) fn rebind(&mut self, paths: &Interner) {
+        if !self.paths.shared_with(paths) {
+            *self = paths.typed(self.as_str());
+        }
+    }
+}
+
+// Declaration and overload equality compares written restrictions. An alias,
+// a type parameter and a constant can have the same spelling at this stage.
+impl PartialEq for TypeRef {
+    fn eq(&self, other: &Self) -> bool {
+        if self.paths.shared_with(&other.paths) {
+            self.spelling == other.spelling
+        } else {
+            self.as_str() == other.as_str()
+        }
+    }
+}
+
+impl Eq for TypeRef {}
+
+impl Hash for TypeRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl fmt::Debug for TypeRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for TypeRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl AsRef<str> for TypeRef {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Deref for TypeRef {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_spelling_survives_semantic_normalization_and_cross_server_import() {
+        let a = Interner::default();
+        let b = Interner::default();
+        let mut original = a.typed("Array(Union(B, A, _))");
+        let equivalent = a.typed("Array(~(A | B))");
+        assert_eq!(original.id.unwrap(), equivalent.id.unwrap());
+        assert_ne!(original, equivalent);
+        assert_eq!(original.canonical(true).as_deref(), Some("Array(~(A | B))"));
+        let unrelated = b.typed("Other");
+        assert_ne!(unrelated, original);
+        original.rebind(&b);
+        assert_eq!(original.as_str(), "Array(Union(B, A, _))");
+        assert_eq!(original.id, b.typed(equivalent.as_str()).id);
+        let incomplete = b.typed("Array(");
+        assert_eq!(incomplete.as_str(), "Array(");
+        assert_eq!(incomplete.canonical(false), None);
+    }
+}

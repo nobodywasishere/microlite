@@ -43,7 +43,8 @@ pub(crate) mod coverage;
 // Crystal's standalone underscore imposes no type restriction. Retain
 // the written type in the index for signatures and macro reflection.
 fn restriction(param: &Parameter) -> Option<&str> {
-    param.ty.as_deref().filter(|&ty| ty != UNKNOWN)
+    let ty = param.ty.as_ref()?;
+    (!ty.is_unknown()).then(|| ty.as_str())
 }
 
 pub(crate) struct Argument<'a> {

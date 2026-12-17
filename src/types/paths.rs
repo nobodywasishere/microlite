@@ -1,6 +1,8 @@
 //! Append-only names shared by the indexes of one server.
 use std::{
+    borrow::Borrow,
     collections::HashMap,
+    hash::Hash,
     sync::{Arc, OnceLock, RwLock},
 };
 
@@ -10,15 +12,90 @@ use std::{
 pub(crate) struct PathId(u32);
 
 #[derive(Clone, Default)]
-pub(crate) struct Interner(Arc<Paths>);
+pub(crate) struct Interner(Arc<Tables>);
+
+#[derive(Default)]
+struct Tables {
+    paths: Table<str>,
+    // Some files only contribute declarations. Allocate the type table
+    // on the first semantic query or typed restriction.
+    types: OnceLock<Box<Table<super::arena::Ty>>>,
+}
+
+impl Interner {
+    pub(super) fn nodes(&self) -> &Table<super::arena::Ty> {
+        self.0.types.get_or_init(Default::default)
+    }
+}
 
 // Page k holds IDs [2^k, 2^(k+1)). Pages never move, so a reader can
-// borrow a spelling while an expansion interns more paths on another thread.
-type Page = Box<[OnceLock<Arc<str>>]>;
-#[derive(Default)]
-struct Paths {
-    names: RwLock<HashMap<Arc<str>, PathId>>,
-    pages: [OnceLock<Page>; u32::BITS as usize],
+// borrow a value while an expansion interns more entries on another thread.
+type Page<T> = Box<[OnceLock<Arc<T>>]>;
+pub(super) struct Table<T: ?Sized> {
+    names: RwLock<HashMap<Arc<T>, u32>>,
+    pages: [OnceLock<Page<T>>; u32::BITS as usize],
+    limit: u32,
+}
+
+impl<T: ?Sized> Default for Table<T> {
+    fn default() -> Self {
+        Self::with_limit(u32::MAX - 1)
+    }
+}
+
+impl<T: ?Sized> Table<T> {
+    pub(super) fn with_limit(limit: u32) -> Self {
+        Self {
+            names: Default::default(),
+            pages: Default::default(),
+            limit,
+        }
+    }
+
+    pub(super) fn get(&self, id: u32) -> Option<&T> {
+        let page = id.checked_ilog2()?;
+        let slot = self.pages[page as usize]
+            .get()?
+            .get((id - (1 << page)) as usize)?;
+        slot.get().map(Arc::as_ref)
+    }
+}
+
+impl<T: ?Sized + Eq + Hash> Table<T> {
+    pub(super) fn insert(&self, key: impl Borrow<T> + Into<Arc<T>>) -> Option<u32> {
+        if let Some(&id) = self.names.read().ok()?.get(key.borrow()) {
+            return Some(id);
+        }
+        // Recheck after dropping the read guard. A concurrent writer can win.
+        let mut names = self.names.write().ok()?;
+        if let Some(&id) = names.get(key.borrow()) {
+            return Some(id);
+        }
+        if names.len() >= self.limit as usize {
+            return None;
+        }
+        let id = u32::try_from(names.len()).ok()?.checked_add(1)?;
+        let page = id.checked_ilog2()?;
+        let start = 1usize << page;
+        let slots = &self.pages[page as usize];
+        // The writer lock serializes initialization. Failed reservations
+        // leave all previously published references and IDs intact.
+        names.try_reserve(1).ok()?;
+        if slots.get().is_none() {
+            let mut fresh = Vec::new();
+            fresh.try_reserve_exact(start).ok()?;
+            fresh.resize_with(start, OnceLock::new);
+            slots.set(fresh.into_boxed_slice()).ok()?;
+        }
+        let value = key.into();
+        slots
+            .get()?
+            .get(id as usize - start)?
+            .set(value.clone())
+            .ok()?;
+        names.insert(value, id);
+        Some(id)
+    }
 }
 
 impl Interner {
@@ -30,43 +107,69 @@ impl Interner {
         if name.is_empty() {
             return Some(PathId(0));
         }
-        self.0.names.read().unwrap().get(name).copied()
+        self.0
+            .paths
+            .names
+            .read()
+            .ok()?
+            .get(name)
+            .copied()
+            .map(PathId)
+    }
+
+    pub(super) fn try_intern(&self, name: &str) -> Option<PathId> {
+        if name.is_empty() {
+            return Some(PathId(0));
+        }
+        self.0.paths.insert(name).map(PathId)
     }
 
     pub(crate) fn intern(&self, name: &str) -> PathId {
-        if let Some(id) = self.lookup(name) {
-            return id;
-        }
-        // Another index may have inserted the name since the read.
-        let mut names = self.0.names.write().unwrap();
-        if let Some(&id) = names.get(name) {
-            return id;
-        }
-        let id = PathId(u32::try_from(names.len() + 1).expect("path table exhausted"));
-        let text = Arc::<str>::from(name);
-        self.slot(id).set(text.clone()).unwrap();
-        names.insert(text, id);
-        id
+        // Do not give two unrelated declarations a shared fallback identity.
+        self.try_intern(name).expect("path table exhausted")
     }
 
-    fn slot(&self, id: PathId) -> &OnceLock<Arc<str>> {
-        let page = id.0.ilog2() as usize;
-        let start = 1 << page;
-        &self.0.pages[page].get_or_init(|| (0..start).map(|_| OnceLock::new()).collect())
-            [id.0 as usize - start]
+    pub(super) fn try_resolve(&self, id: PathId) -> Option<&str> {
+        if id.0 == 0 {
+            return Some("");
+        }
+        self.0.paths.get(id.0)
     }
 
     pub(crate) fn resolve(&self, id: PathId) -> &str {
-        if id.0 == 0 {
-            return "";
-        }
-        self.slot(id).get().unwrap()
+        self.try_resolve(id)
+            .expect("path belongs to a different table")
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(in crate::types) fn limited(limit: u32) -> Interner {
+        let paths = Interner::default();
+        paths
+            .0
+            .types
+            .get_or_init(|| Box::new(Table::with_limit(limit)));
+        paths
+    }
+
+    #[test]
+    fn exhausted_tables_preserve_existing_ids_and_do_not_publish_new_ones() {
+        let paths = Interner(Arc::new(Tables {
+            paths: Table::with_limit(1),
+            ..Default::default()
+        }));
+        let first = paths.intern("First");
+        assert_eq!(paths.try_intern("Second"), None);
+        assert_eq!(paths.lookup("Second"), None);
+        assert_eq!(paths.lookup("First"), Some(first));
+        assert_eq!(paths.try_intern("First"), Some(first));
+        assert!(paths.shared_with(&paths.clone()));
+        assert_eq!(paths.try_resolve(PathId(2)), None);
+        assert_eq!(paths.resolve(first), "First");
+    }
 
     #[test]
     fn interned_hits_do_not_require_an_exclusive_lock() {
@@ -75,7 +178,7 @@ mod tests {
         let absolute = paths.intern("::Item");
         assert_ne!(local, absolute);
         std::thread::scope(|scope| {
-            let read = paths.0.names.read().unwrap();
+            let read = paths.0.paths.names.read().unwrap();
             let (send, recv) = std::sync::mpsc::channel();
             let table = &paths;
             scope.spawn(move || {
@@ -107,7 +210,7 @@ mod tests {
             }
         });
         assert!(std::ptr::eq(paths.resolve(id), before));
-        assert_eq!(paths.0.names.read().unwrap().len(), 1025);
+        assert_eq!(paths.0.paths.names.read().unwrap().len(), 1025);
         assert_ne!(paths.intern("::A::Café"), id);
     }
 }

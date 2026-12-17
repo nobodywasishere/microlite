@@ -89,7 +89,7 @@ impl Index {
             params.push(Parameter {
                 name: key.into(),
                 label: format!("@{}", doc.source(arg)),
-                ty: restriction.map(str::to_owned),
+                ty: restriction.map(|ty| self.paths.typed(ty)),
                 kind: ParameterKind::Positional,
                 required: arg.kind() != "assign" && arg.child_by_field_name("value").is_none(),
             });
