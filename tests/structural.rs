@@ -503,3 +503,16 @@ end"#;
     let jump = query(lib, src, "definition");
     assert_eq!(jump[0]["range"]["start"]["line"], 9, "{jump}");
 }
+
+#[test]
+fn unrelated_reads_and_named_labels_do_not_exhaust_receiver_evidence() {
+    let lib = "class Reader; def stream; end; end\ndef trace(item); end";
+    for line in ["trace(item: item)", "if item; true; end", "other(item: 1)"] {
+        let noise = format!("  {line}\n").repeat(145);
+        let source = format!("def render(item)\n  item.st¦ream\n{noise}end");
+        let result = query(lib, &source, "definition");
+        assert_eq!(result[0]["uri"], LIB, "{line} {result}");
+    }
+    let source = "def save(item : String); end\ndef render(it¦em); save(item: other); end";
+    assert!(query("", source, "hover").is_null());
+}

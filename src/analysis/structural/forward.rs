@@ -10,7 +10,12 @@ impl<'a> Analysis<'a> {
         uses: &mut Vec<Node<'a>>,
     ) -> Option<()> {
         let mut seen = BTreeSet::new();
-        for read in self.input_reads(id)? {
+        // A large number of unrelated arguments must not erase the
+        // direct operations already collected for this receiver.
+        let Some(reads) = self.input_reads(id) else {
+            return Some(());
+        };
+        for read in reads {
             let Some(input) = self.forwarded_parameter(read) else {
                 continue;
             };

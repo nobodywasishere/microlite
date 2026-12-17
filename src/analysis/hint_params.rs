@@ -98,8 +98,25 @@ impl<'a> Analysis<'a> {
             let Some(read) = body.named_descendant_for_byte_range(start, end) else {
                 continue;
             };
-            if read.kind() != "identifier"
-                || read.byte_range() != (start..end)
+            if read.kind() != "identifier" || read.byte_range() != (start..end) {
+                continue;
+            }
+            // Spend the flow budget on the requested kind of evidence.
+            // A keyword label is never a read of the same-named binding.
+            let parent = read.parent()?;
+            let relevant = if structural {
+                parent.child_by_field_name("receiver") == Some(read)
+                    || matches!(parent.kind(), "assign" | "op_assign")
+            } else {
+                match parent.kind() {
+                    "named_expr" => parent.child_by_field_name("name") != Some(read),
+                    "argument_list" | "array" | "hash_entry" | "type_declaration" | "assign" => {
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if !relevant
                 || self.local(read) != Some(id)
                 || super::ancestors(read)
                     .take_while(|&n| n != scope)
