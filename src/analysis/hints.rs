@@ -25,7 +25,7 @@ fn parameter(kind: &str) -> bool {
 impl<'a> Analysis<'a> {
     pub(super) fn type_label(&self, ty: Option<Receiver>) -> String {
         let name = display(ty);
-        if self.target.compact_unknowns {
+        if self.compact_unknowns {
             super::unions::compact(name)
         } else {
             name

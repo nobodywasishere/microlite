@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Analysis<'a> {
+    pub(crate) compact_unknowns: bool,
     target: &'a crate::project::Target,
     expansion: Option<macros::Expansion<'a>>,
     pub(crate) macro_api: Option<&'a macro_api::MacroApi>,

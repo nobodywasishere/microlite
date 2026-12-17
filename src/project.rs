@@ -16,13 +16,11 @@ impl Index {
 pub(crate) struct Target {
     pub flags: Vec<String>,
     pub crystal_version: Option<Box<str>>,
-    pub compact_unknowns: bool,
 }
 
 pub(crate) static DEFAULT_TARGET: Target = Target {
     flags: Vec::new(),
     crystal_version: None,
-    compact_unknowns: true,
 };
 
 impl Default for Target {
@@ -95,7 +93,6 @@ impl Program {
             target: Target {
                 flags,
                 crystal_version,
-                ..Target::default()
             },
         })
     }
@@ -136,12 +133,6 @@ impl Project {
                 libc_target: libc_target(params, &[]),
                 target: Target::default(),
             });
-        }
-        if let Some(value) = option("compactUnknowns") {
-            let compact = value.as_bool()?;
-            for program in &mut programs {
-                program.target.compact_unknowns = compact;
-            }
         }
         let mut project = Self {
             root: root.into(),
@@ -424,44 +415,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn compact_unknowns_applies_to_every_entrypoint_in_its_workspace() {
+    fn obsolete_display_options_do_not_break_entrypoint_selection() {
         let mut server = Server::default();
         server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-            {"uri":"file:///app", "microlite":{"compactUnknowns":false,
-                "entrypoints":[{"path":"one.cr"},{"path":"two.cr","flags":["preview"]}]}},
-            {"uri":"file:///app/tools"},
-            {"uri":"file:///lib", "microlite":{"compactUnknowns":false}}
+            {"uri":"file:///app", "microlite":{"compactUnknowns":"invalid",
+                "entrypoints":[{"path":"one.cr"},{"path":"two.cr","flags":["preview"]}]}}
         ]}}));
-        let doc = "file:///app/view.cr";
-        assert!(!server.target(doc).compact_unknowns);
-        assert!(!server.target("file:///lib/main.cr").compact_unknowns);
-        assert!(server.target("file:///app/tools/tool.cr").compact_unknowns);
-        assert!(server.target("untitled:example").compact_unknowns);
         server.request(json!({"method":"microlite/selectEntrypoint","params":{
             "rootUri":"file:///app", "name":"two.cr"
         }}));
-        assert!(server.target(doc).flag("preview"));
-        assert!(!server.target(doc).compact_unknowns);
-    }
-
-    #[test]
-    fn compact_unknowns_honors_initialization_options_and_requires_a_boolean() {
-        let mut server = Server::default();
-        let init = |value| {
-            json!({"method":"initialize","params":{
-                "initializationOptions":{"compactUnknowns":value},
-                "workspaceFolders":[{"uri":"file:///app","microlite":{
-                    "compactUnknowns":false,"entrypoints":[{"path":"main.cr"}]
-                }}]
-            }})
-        };
-        server.request(init(json!(true)));
-        assert!(server.target("file:///app/main.cr").compact_unknowns);
-        assert_eq!(
-            server.reflection_inputs("file:///app").unwrap().0,
-            Some("main.cr")
-        );
-        server.request(init(json!("false")));
-        assert!(server.reflection_inputs("file:///app").is_none());
+        assert!(server.target("file:///app/view.cr").flag("preview"));
     }
 }

@@ -746,17 +746,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_workspace_forwards_compact_unknowns_without_requiring_entrypoints() {
+    fn native_workspace_resolves_stdlib_without_requiring_entrypoints() {
         let root = env::temp_dir().join(format!("microlite config {}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        fs::write(root.join(".microlite.json"), r#"{"compactUnknowns":false}"#).unwrap();
+        fs::write(root.join(".microlite.json"), r#"{"stdlibPath":"sdk"}"#).unwrap();
         let uri = Url::from_file_path(&root).unwrap();
         let mut params = json!({"rootUri":uri.as_str()});
         workspace(&mut params);
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
         assert_eq!(
             params["workspaceFolders"][0]["microlite"],
-            json!({"compactUnknowns":false})
+            json!({"stdlibPath":root.join("sdk")})
         );
     }
 

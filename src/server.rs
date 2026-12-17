@@ -42,6 +42,7 @@ struct PreviousSdk {
 pub struct Server {
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
+    compact_unknowns: bool,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
     sdk: crate::macros::Live,
@@ -66,6 +67,7 @@ impl Default for Server {
         Self {
             references: VecDeque::new(),
             parser: crate::parser(),
+            compact_unknowns: true,
             expansions: expansions::Expansions::default(),
             live: Default::default(),
             sdk: Default::default(),
@@ -122,6 +124,9 @@ impl Server {
                 self.expansions = expansions::Expansions::default();
                 self.sdk = Default::default();
                 self.projects = Project::folders(params);
+                self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
+                    .as_bool()
+                    .unwrap_or(true);
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"referencesProvider":true,
@@ -427,6 +432,11 @@ impl Server {
             | "textDocument/inlayHint" => {
                 let f = self.open.get(uri).ok_or(invalid)?;
                 let view = f.view(self.target(uri));
+                // Display preferences are per request. They never change
+                // the selected program or invalidate live macro expansion.
+                let compact = params["compactUnknowns"]
+                    .as_bool()
+                    .unwrap_or(self.compact_unknowns);
                 if method == "textDocument/inlayHint" {
                     let doc = view.map_or(&f.doc, |v| &v.doc);
                     let start = doc.offset(&params["range"]["start"]).ok_or(invalid)?;
@@ -434,7 +444,8 @@ impl Server {
                     if start > end {
                         return Err(invalid);
                     }
-                    let analysis = self.analysis(uri, doc);
+                    let mut analysis = self.analysis(uri, doc);
+                    analysis.compact_unknowns = compact;
                     return Ok(analysis.inlay_hints(start, end));
                 }
                 let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
@@ -450,7 +461,8 @@ impl Server {
                 {
                     return Ok(items);
                 }
-                let analysis = self.analysis(uri, doc);
+                let mut analysis = self.analysis(uri, doc);
+                analysis.compact_unknowns = compact;
                 return Ok(match method {
                     "textDocument/signatureHelp" => analysis.signature_help(byte),
                     "textDocument/hover" => analysis.hover(byte),
