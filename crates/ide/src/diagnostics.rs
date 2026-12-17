@@ -11,7 +11,7 @@ use tree_sitter::Node;
 
 const LIMIT: usize = 64;
 
-pub(crate) struct QuickFix {
+pub struct QuickFix {
     pub title: String,
     pub diagnostic: Diagnostic,
     pub edit: TextEdit,
@@ -25,10 +25,7 @@ fn diagnostic(issue: Problem, doc: &Document) -> Diagnostic {
     }
 }
 
-pub(crate) fn report(
-    doc: &Document,
-    analysis: Option<&crate::analysis::Analysis>,
-) -> Vec<Diagnostic> {
+pub fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis>) -> Vec<Diagnostic> {
     let mut issues = problems(doc);
     if let Some(analysis) = analysis {
         analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
@@ -40,7 +37,7 @@ pub(crate) fn report(
         .collect()
 }
 
-pub(crate) fn actions(doc: &Document, start: usize, end: usize) -> Vec<QuickFix> {
+pub fn actions(doc: &Document, start: usize, end: usize) -> Vec<QuickFix> {
     let issues = problems(doc);
     let original_count = issues.len();
     let mut actions = Vec::new();

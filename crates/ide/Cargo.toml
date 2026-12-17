@@ -1,0 +1,13 @@
+[package]
+name = "microlite-ide"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+microlite-semantics.workspace = true
+microlite-syntax.workspace = true
+microlite-types.workspace = true
+microlite-world.workspace = true
+tree-sitter.workspace = true
