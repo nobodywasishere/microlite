@@ -143,3 +143,37 @@ fn address_of_flows_through_bindings_completions_and_inlay_hints() {
         );
     }
 }
+
+#[test]
+fn an_open_argument_does_not_exclude_a_nested_bottom_specialization() {
+    let api = r#"struct Pointer(T)
+  def transfer(other : Pointer(T), size : Int); end
+  def transfer(other : Pointer(NoReturn), size : Int); end
+end"#;
+    let send = |ty: &str, calls: &str| {
+        let source = format!(
+            "{api}
+def transfer_bytes(source{ty})
+  raw = uninitialized UInt32
+  pointerof(raw).as(UInt8*).tra¦nsfer(source, 4)
+end
+{calls}"
+        );
+        query(&source, "definition")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    // Bottom as an element type does not make the enclosing value unreachable.
+    assert_eq!(send(" : UInt8*", ""), [2]);
+    assert_eq!(send(" : Pointer(NoReturn)", ""), [3]);
+    for calls in [
+        "",
+        "transfer_bytes(Pointer(UInt8).null)",
+        "transfer_bytes(Pointer(NoReturn).null)",
+    ] {
+        assert_eq!(send("", calls), [2, 3], "{calls}");
+    }
+}
