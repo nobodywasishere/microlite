@@ -517,3 +517,38 @@ test("early return unions keep known paths through edits and undo", async () => 
       [[0, "def unused(a : Bool)".length, ": " + expected]], last);
   }
 });
+
+test("union coverage above 64 combinations follows overload edits and undo in WASM", async () => {
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
+  const uri = "file:///workspace/coverage.cr";
+  const messages = [];
+  const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
+  send("initialize", isolated, 0);
+  send("initialized", {});
+  const args = Array.from({length: 12}, (_, i) => "x" + i);
+  const rest = args.slice(1).join(", ");
+  const main = [
+    "def choose(x0 : Int32, " + rest + "); 1; end",
+    "def choose(x0 : Bool, " + rest + "); true; end",
+    "def unused(" + args.map(x => x + " : Int32 | String").join(", ") + ")",
+    "  result = choose(" + args.join(", ") + ")",
+    "  result",
+    "end",
+    ""
+  ].join("\n");
+  const fallback = "def choose(x0, " + rest + "); x0; end";
+  const edits = [fallback, "", fallback];
+  for (const [i, suffix] of edits.entries()) {
+    const textDocument = { uri, version: i + 1 };
+    const text = main + suffix;
+    if (i === 0) send("textDocument/didOpen", { textDocument: { ...textDocument, text, languageId: "crystal" } });
+    else send("textDocument/didChange", { textDocument, contentChanges: [{ text }] });
+    send("textDocument/hover", { textDocument: { uri }, position: { line: 4, character: 3 } }, i + 1);
+  }
+  send("shutdown", null, 4);
+  send("exit", {});
+  const replies = messages.map(run).filter(Boolean);
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  assert.deepEqual(replies.slice(1, 4).map(r => r.result.contents.value),
+    ["result : Int32 | String", "result : ~Int32", "result : Int32 | String"]);
+});
