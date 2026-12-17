@@ -32,7 +32,10 @@ fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
         .and_then(|s| s.strip_suffix('}'))
         .or_else(|| tuple.strip_prefix("Tuple(")?.strip_suffix(')'))?;
     let fields = types(fields)?;
-    (!fields.iter().any(|s| s.contains(": "))).then_some(fields)
+    (!fields
+        .iter()
+        .any(|s| super::generics::named_field(s).is_some()))
+    .then_some(fields)
 }
 
 // A spread expands in place before the compiler binds any block parameters.
@@ -108,20 +111,21 @@ pub(super) fn enumerable_zip(method: &Declaration) -> bool {
         }
 }
 
-pub(super) fn inputs(restriction: &str) -> Option<Vec<&str>> {
-    let inputs = if let Some(proc) = restriction.strip_prefix("Proc(") {
+// Crystal accepts both `& : T, U -> V` and `& : Proc(T, U, V)`.
+pub(super) fn signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
+    if let Some(proc) = restriction.strip_prefix("Proc(") {
         let mut args = types(proc.strip_suffix(')')?)?;
-        args.pop()?; // Return type
-        args
-    } else {
-        let args = restriction.split_once("->")?.0.trim();
-        types(
-            args.strip_prefix('(')
-                .and_then(|s| s.strip_suffix(')'))
-                .unwrap_or(args),
-        )?
-    };
-    Some(inputs)
+        let output = args.pop()?;
+        return Some((args, output));
+    }
+    let (args, output) = restriction.split_once("->")?;
+    let args = args.trim();
+    let inputs = types(
+        args.strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(args),
+    )?;
+    Some((inputs, output.trim()))
 }
 
 impl<'a> Analysis<'a> {
@@ -286,7 +290,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let ty = if let Some(restriction) = block.and_then(|p| p.ty.as_deref()) {
-                let inputs = inputs(restriction)?;
+                let (inputs, _) = signature(restriction)?;
                 let unpack = count > 1 && inputs.len() == 1;
                 let input = *inputs.get(if unpack { 0 } else { pos })?;
                 let ty = match call {

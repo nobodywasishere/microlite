@@ -4,11 +4,19 @@ use super::{Analysis, Receiver, blocks::types, numbers, unions};
 use crate::analysis::unions::UNKNOWN;
 use tree_sitter::Node;
 
+pub(super) fn named_field(slot: &str) -> Option<(&str, &str)> {
+    let (label, value) = slot.split_once(": ")?;
+    label
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_')
+        .then_some((label, value))
+}
+
 // Crystal displays tuples with braces but resolves their methods through
 // Tuple or NamedTuple, including when each union member has a different shape.
 pub(super) fn base(name: &str) -> &str {
     if let Some(body) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-        if body.contains(": ") {
+        if named_field(body.trim()).is_some() {
             "NamedTuple"
         } else {
             "Tuple"
@@ -99,6 +107,10 @@ impl Analysis<'_> {
             return None;
         }
         let ty = ty.trim();
+        if let Some((label, value)) = named_field(ty) {
+            let value = self.substitute_in(concrete, scope, value, depth + 1, variable)?;
+            return Some(format!("{label}: {value}"));
+        }
         // Resolve method variables before same-named class parameters and
         // constants. Their values already belong to the calling namespace.
         if let Some(value) = variable(ty) {

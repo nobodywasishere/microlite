@@ -1,4 +1,4 @@
-use super::generics::{applied, applied_name};
+use super::generics::{applied, applied_name, named_field};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::analysis::unions::UNKNOWN;
 use crate::{
@@ -22,8 +22,8 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
     };
     let (block, args) = implementation.parameters.split_last()?;
     let (expected, params) = parent.parameters.split_last()?;
-    let (input, output) = block.ty.as_deref()?.split_once("->")?;
-    let (other, var) = expected.ty.as_deref()?.split_once("->")?;
+    let (input, output) = super::blocks::signature(block.ty.as_deref()?)?;
+    let (other, var) = super::blocks::signature(expected.ty.as_deref()?)?;
     let (_, vars) = parent.signature.rsplit_once("forall")?;
     let Summary::Named(result) = parent.ty.as_ref()? else {
         return None;
@@ -49,10 +49,10 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
         && implementation.yields
         && block.kind == ParameterKind::Block
         && expected.kind == ParameterKind::Block
-        && input.trim() == other.trim()
-        && output.trim() == "_"
-        && var.trim() == vars.trim()
-        && result.split(separator).any(|s| s == var.trim())
+        && input == other
+        && output == UNKNOWN
+        && vars.split(',').any(|s| s.trim() == var)
+        && result.split(separator).any(|s| s == var)
         && args.len() == params.len()
         && args.iter().zip(params).all(|(a, b)| {
             a.kind == b.kind && a.ty == b.ty && a.required == b.required && a.name == b.name
@@ -171,8 +171,20 @@ impl<'d> Bindings<'d> {
         if args.len() != slots.len() {
             return None;
         }
-        for (slot, arg) in slots.into_iter().zip(args) {
-            self.bind(analysis, slot, arg, depth + 1)?;
+        if owner == "NamedTuple" {
+            // The compiler checks the set of labels, independent of order.
+            let mut fields = args
+                .into_iter()
+                .map(named_field)
+                .collect::<Option<BTreeMap<_, _>>>()?;
+            for slot in slots {
+                let (label, ty) = named_field(slot)?;
+                self.bind(analysis, ty, fields.remove(label)?, depth + 1)?;
+            }
+        } else {
+            for (slot, arg) in slots.into_iter().zip(args) {
+                self.bind(analysis, slot, arg, depth + 1)?;
+            }
         }
         Some(())
     }
@@ -343,7 +355,7 @@ impl<'a> Analysis<'a> {
             .iter()
             .find(|p| p.kind == ParameterKind::Block)
             .and_then(|p| p.ty.as_deref())
-            && let Some((_, output)) = ty.split_once("->")
+            && let Some((inputs, output)) = super::blocks::signature(ty)
             && vars.mentions(output)
         {
             let actual = if let Some(block) = node.child_by_field_name("block") {
@@ -353,11 +365,11 @@ impl<'a> Analysis<'a> {
                 let block = args
                     .named_children(&mut args.walk())
                     .find(|n| n.kind() == "block_argument")?;
-                let input = *super::blocks::inputs(ty)?.first()?;
+                let input = *inputs.first()?;
                 let source = vars.resolve(self, target, method, input, false)?;
                 self.project_member(Receiver::from_member(&source), block.named_child(0)?, depth)
             };
-            vars.constrain(self, target, method, output.trim(), actual)?;
+            vars.constrain(self, target, method, output, actual)?;
         }
         let name = vars.resolve(self, target, method, result, false)?;
         (name != UNKNOWN).then(|| Receiver::from_member(&name))

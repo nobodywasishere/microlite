@@ -22,7 +22,15 @@ def each(x : Entries(K, V), & : {K, V} -> U) : U forall K, V, U; end
 def enclose(x : A, & : A -> Array(B)) : {A, B} forall A, B; end
 def source(x : A, y : B) forall A, B; x; end
 def item_code(x : A, y : B) forall A, B; x.code; end
+def constrained(x : Entries(K, V)) : {K, V} forall K, V; end
+def constrained(x) : Bool; end
+def repeated(x : Pair(A, A)) : A forall A; end
+def repeated(x) : String; end
+def specific(x : Array(T)) : T forall T; end
+def specific(x : Array(Int32)) : Bool; end
 def lift(x : Array(T?), y : U) : {T, U} forall T, U; end
+def named(x : {left: T, right: U}) : {first: U, second: T} forall T, U; end
+def transform(x : T, & : Proc(T, U)) : {T, U} forall T, U; end
 def create(kind : T.class, value : U) : {T, U} forall T, U; end
 "#;
 
@@ -113,6 +121,7 @@ fn blocks_share_method_bindings_and_supply_new_variables() {
 fn contradictory_bindings_and_bad_call_shapes_are_rejected() {
     for expr in [
         "twice(mixed, 42)",
+        "source(unknown, 42)",
         "zip(1, :key, false)",
         "wrap(:key, false)",
         "project(records)",
@@ -120,4 +129,39 @@ fn contradictory_bindings_and_bad_call_shapes_are_rejected() {
     ] {
         check(expr, None);
     }
+}
+
+#[test]
+fn overloads_use_the_same_structural_matching_as_return_types() {
+    for (expr, ty) in [
+        ("constrained(records)", "{String, Item}"),
+        ("constrained(42)", "Bool"),
+        ("repeated(mixed)", "String"),
+        ("specific([1])", "Bool"),
+        ("specific([:key])", "Symbol"),
+    ] {
+        check(expr, Some(ty));
+    }
+}
+
+#[test]
+fn named_tuple_slots_are_matched_by_label() {
+    check(
+        "named({right: :right, left: 42})",
+        Some("{first: Symbol, second: Int32}"),
+    );
+    check(
+        "named({left: true, right: missing})",
+        Some("{first: _, second: Bool}"),
+    );
+    check("named({left: 42, other: true})", None);
+}
+
+#[test]
+fn proc_block_restrictions_bind_inputs_and_outputs() {
+    check(
+        "transform(Item.new) { |item| item.code }",
+        Some("{Item, Symbol}"),
+    );
+    check("transform(Item.new, &.code)", Some("{Item, Symbol}"));
 }
