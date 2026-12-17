@@ -1,18 +1,34 @@
 //! Crystal expressions must retain their boundaries and parse without recovery.
-use microlite::{Server, document::Document, parser};
+use microlite::{
+    Server,
+    document::Document,
+    index::{Index, Summary},
+    parser,
+};
 use serde_json::{Value, json};
 
-fn diagnostics(source: &str) -> Value {
+fn request(source: &str, method: &str) -> Value {
     let mut server = Server::default();
     let uri = "file:///app/inline.cr";
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"version":1,"text":source}
     }}));
+    let mut params = json!({"textDocument":{"uri":uri}});
+    if method == "inlayHint" {
+        params["range"] = json!({
+            "start":{"line":0,"character":0},
+            "end":{"line":source.matches('\n').count(),"character":source.rsplit('\n').next().unwrap().encode_utf16().count()}
+        });
+    }
     let reply = server
-        .request(json!({"id":1,"method":"textDocument/diagnostic",
-        "params":{"textDocument":{"uri":uri}}}))
+        .request(json!({"id":1,"method":format!("textDocument/{method}"),
+        "params":params}))
         .unwrap();
-    reply["result"]["items"].clone()
+    reply["result"].clone()
+}
+
+fn diagnostics(source: &str) -> Value {
+    request(source, "diagnostic")["items"].clone()
 }
 
 fn check_inline(source: &str, kind: &str) -> Document {
@@ -123,6 +139,46 @@ fn only_uppercase_word_arrays_interpolate() {
         );
     }
     for source in [r"%W{one\}", r"%w[one\]", "%W[#{name]"] {
+        assert!(
+            !diagnostics(source).as_array().unwrap().is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn constant_annotations_override_the_initializer_and_skip_type_hints() {
+    for (name, ty, value) in [
+        ("FOO", "Int64", "1"),
+        ("FOO", "Foo::Bar", "1"),
+        ("Foo::BAR", "Int64", "1"),
+        ("::FOO", "Int64", "1"),
+        ("::Foo::BAR", "Int64", "1"),
+        ("VALUES", "Array(String?)", "[nil]"),
+        ("CHOICE", "String | Nil", "nil"),
+        ("ITEM", "{Key: Int32}", "{Key: 1}"),
+    ] {
+        let source = format!("{name} : {ty} = {value}");
+        let doc = check_inline(&source, "const_assign");
+        let index = Index::collect(&doc);
+        let constant = &index.declarations[0];
+        assert_eq!(constant.name, name, "{source}");
+        assert_eq!(constant.ty, Some(Summary::Named(ty.into())), "{source}");
+        assert_eq!(request(&source, "inlayHint"), json!([]), "{source}");
+    }
+
+    let hints = request("FOO : Int64 = 1\nBAR = 1", "inlayHint");
+    assert_eq!(hints.as_array().unwrap().len(), 1, "{hints}");
+    assert_eq!(hints[0]["position"], json!({"line":1,"character":3}));
+    assert_eq!(hints[0]["label"], ": Int32");
+}
+
+#[test]
+fn typed_constants_require_an_initializer_and_preserve_other_colon_contexts() {
+    check_inline("{Key: v}", "named_tuple");
+    check_inline("invoke(Key: v)", "call");
+    check_inline("{Key => v}", "hash");
+    for source in ["FOO : Int64", "::FOO : Int64", "Foo::BAR : Int64 ="] {
         assert!(
             !diagnostics(source).as_array().unwrap().is_empty(),
             "{source}"

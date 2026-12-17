@@ -171,7 +171,9 @@ impl<'a> Analysis<'a> {
                     add(id, None);
                 }
             }
-            "assign" | "const_assign" | "op_assign" => {
+            "assign" | "const_assign" | "op_assign"
+                if node.child_by_field_name("type").is_none() =>
+            {
                 for lhs in node
                     .children_by_field_name("lhs", &mut node.walk())
                     .filter(Node::is_named)
