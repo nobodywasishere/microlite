@@ -357,6 +357,26 @@ exports.run = async function () {
   assert.ok(doc.isDirty && other.isDirty && template.isDirty);
   assert.deepEqual(await fromDisk(), original);
 
+  const macroDoc = await vscode.workspace.openTextDocument({
+    language: "crystal", content: "macro name(foo)\n  {{ foo. }}\nend\n"
+  });
+  await checkEdit(macroDoc, 1, 9, "id", "");
+  await checkEdit(macroDoc, 1, 9, "stringify", "");
+  await edit(macroDoc.uri, new vscode.Range(1, 9, 1, 9), "id");
+  const member = new vscode.Position(1, 10);
+  const [macroHelp] = await run("vscode.executeHoverProvider", macroDoc.uri, member);
+  assert.match(macroHelp.contents[0].value, /def id : MacroId/);
+  const [apiTarget] = await run("vscode.executeDefinitionProvider", macroDoc.uri, member);
+  assert.equal(apiTarget.uri.toString(), vscode.Uri.joinPath(sdk, "compiler/crystal/macros.cr").toString());
+  const apiDoc = await vscode.workspace.openTextDocument(apiTarget.uri);
+  assert.equal(apiDoc.getText(apiTarget.range), "id");
+  const [param] = await run("vscode.executeDefinitionProvider", macroDoc.uri, new vscode.Position(1, 6));
+  assert.equal(param.uri.toString(), macroDoc.uri.toString());
+  assert.equal(macroDoc.getText(param.range), "foo");
+  assert.equal(param.range.start.line, 0);
+  await edit(macroDoc.uri, new vscode.Range(1, 11, 1, 11), ".");
+  await checkEdit(macroDoc, 1, 12, "camelcase", "");
+
   // YAML is outside the activation set and near the end of the portable SDK.
   const yaml = await vscode.workspace.openTextDocument({
     language: "crystal", content: 'require "yaml"\nYAML.parse("[]")\n'
