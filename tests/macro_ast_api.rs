@@ -35,19 +35,7 @@ fn generated(server: &mut Server, version: i32, source: &str) -> Vec<String> {
 
 #[test]
 fn parts_of_a_continued_pattern_remain_syntax_at_the_call_site() {
-    let source = r##"macro expose(pattern)
-  {% for part, i in pattern.expressions %}
-    {% if part.is_a?(Call) %}
-      def self.generated_{{i}}_{{part.name}}; end
-    {% else %}
-      def self.generated_{{i}}_{{part.class_name.id}}; end
-    {% end %}
-  {% end %}
-end
-class Example
-  expose "#{timestamp} - #{source(after: ": ")}#{message}" \
-         "#{data(before: ", ")}#{exception}"
-end"##;
+    let source = include_str!("fixtures/macros/continued.cr").trim_end();
     assert_eq!(
         generated(&mut Server::default(), 1, source),
         [

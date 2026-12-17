@@ -855,6 +855,22 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_output_discards_earlier_effects_but_empty_expansions_succeed() {
+        assert_eq!(render("macro omit; end", "omit"), Some(String::new()));
+        let incomplete = r#"macro emit
+          {{ read_file("partial.cr").id }}
+          {{ unknown_operation() }}
+        end"#;
+        assert!(trace(incomplete, "emit", &|_| true).is_none());
+        let recovered = incomplete.replace("{{ unknown_operation() }}", "");
+        let (source, reads) = trace(&recovered, "emit", &|_| true).unwrap();
+        assert_eq!(
+            reads,
+            [(source.find("nil").unwrap(), "partial.cr".to_string())]
+        );
+    }
+
+    #[test]
     fn template_trace_only_substitutes_exact_file_splices_and_guards() {
         assert_eq!(
             trace("", r#"{{read_file("generated.cr").id}}"#, &|_| false),
