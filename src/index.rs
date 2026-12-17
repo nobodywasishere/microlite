@@ -119,6 +119,15 @@ impl Summary {
             Named(ty) | LiteralBlock { result: ty, .. } | ClassCall { owner: ty, .. } => {
                 ty.rebind(paths)
             }
+            Paths(exits) => {
+                for exit in exits {
+                    if let returns::Source::Constant(ty) | returns::Source::Literal(ty) =
+                        &mut exit.source
+                    {
+                        ty.rebind(paths);
+                    }
+                }
+            }
             Operator { operand, .. } => operand.rebind(paths),
             Yielded { source, .. } | Projection { source, .. } | Guarded { source, .. } => {
                 source.rebind(paths)
@@ -143,7 +152,6 @@ impl Summary {
             | Pack(_)
             | NonNilGetter(_)
             | Forward { .. }
-            | Paths(_)
             | Recursion
             | Construct(_)
             | Unknown
@@ -613,7 +621,7 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
-        "instance_var" => returns::collect(doc, method, expr),
+        "instance_var" => returns::collect(paths, doc, method, expr),
         "index_call" => {
             let receiver = expr.child_by_field_name("receiver")?;
             let args = expr.child_by_field_name("arguments")?;
@@ -709,13 +717,13 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
             }
             summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
                 summarize_expr(paths, doc, method, rhs)
-                    .or_else(|| returns::collect(doc, method, rhs))
+                    .or_else(|| returns::collect(paths, doc, method, rhs))
             })?;
         } else if local {
-            arms.push(returns::guarded_local(doc, method, expr).unwrap_or(Summary::Unknown));
+            arms.push(returns::guarded_local(paths, doc, method, expr).unwrap_or(Summary::Unknown));
         } else {
             let summary = summarize_expr(paths, doc, method, expr)
-                .or_else(|| returns::collect(doc, method, expr));
+                .or_else(|| returns::collect(paths, doc, method, expr));
             arms.push(summary.unwrap_or(Summary::Unknown));
         }
     }
@@ -880,7 +888,7 @@ fn receiver_projection(
             })?;
             alternatives(arms)
         }
-        "instance_var" => returns::collect(doc, method, expr),
+        "instance_var" => returns::collect(paths, doc, method, expr),
         "call" if expr.child_by_field_name("receiver").is_none() => {
             summarize_value(paths, doc, method, expr, depth + 1)
         }
@@ -1822,6 +1830,29 @@ end"#;
         ] {
             assert_eq!(ty.as_str(), text);
             assert!(std::ptr::eq(ty.as_str(), dest.paths.typed(text).as_str()));
+        }
+    }
+
+    #[test]
+    fn importing_an_alternative_rebinds_both_literal_and_constant_exits() {
+        let src = "def result; @value || FALLBACK || 0; end";
+        let mut fragment = Index::fragment(&mut crate::parser(), src.into(), "Factory").unwrap();
+        let mut dest = Index::default();
+        dest.push(fragment.declarations.pop().unwrap());
+        let Some(Summary::Paths(exits)) = &dest.declarations[0].ty else {
+            panic!("{:?}", dest.declarations[0].ty)
+        };
+        let returns::Source::Constant(name) = &exits[1].source else {
+            panic!()
+        };
+        let returns::Source::Literal(literal) = &exits[2].source else {
+            panic!()
+        };
+        for (ty, expected) in [(name, "FALLBACK"), (literal, "Int32")] {
+            assert!(std::ptr::eq(
+                ty.as_str(),
+                dest.paths.typed(expected).as_str()
+            ));
         }
     }
 

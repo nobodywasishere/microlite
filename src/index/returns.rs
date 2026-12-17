@@ -1,6 +1,6 @@
 //! Keep only simple return paths. Resolve their members on the actual
 //! receiver at query time, including overrides from other files.
-use super::{Declaration, Document, Interner, Node, ParameterKind, Summary, literal_type};
+use super::{Declaration, Document, Interner, Node, ParameterKind, Summary, TypeRef, literal_type};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -25,8 +25,8 @@ pub enum Source {
         guarded: bool,
         optional: bool,
     },
-    Constant(String),
-    Literal(&'static str),
+    Constant(TypeRef),
+    Literal(TypeRef),
 }
 
 // A bare new in a class method constructs the dynamic receiver. Keep
@@ -182,19 +182,35 @@ fn single(node: Node) -> Option<Node> {
     (node.named_child_count() == 1).then(|| node.named_child(0))?
 }
 
-pub(super) fn collect(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
-    paths(doc, method, expr, false)
+pub(super) fn collect(
+    types: &Interner,
+    doc: &Document,
+    method: Node,
+    expr: Node,
+) -> Option<Summary> {
+    paths(types, doc, method, expr, false)
 }
 
-fn paths(doc: &Document, method: Node, expr: Node, discard_nil: bool) -> Option<Summary> {
+fn paths(
+    types: &Interner,
+    doc: &Document,
+    method: Node,
+    expr: Node,
+    discard_nil: bool,
+) -> Option<Summary> {
     let mut exits = Vec::new();
-    collect_expr(doc, method, expr, discard_nil, &mut exits, 0)?;
+    collect_expr(types, doc, method, expr, discard_nil, &mut exits, 0)?;
     Some(Summary::Paths(exits.into_boxed_slice()))
 }
 
 // A guarded early return reads the local at the guard, not at the end
 // of the method. Only a single, unambiguous write can stand in for it.
-pub(super) fn guarded_local(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
+pub(super) fn guarded_local(
+    types: &Interner,
+    doc: &Document,
+    method: Node,
+    expr: Node,
+) -> Option<Summary> {
     let ret = expr.parent()?.parent()?;
     let guard = ret.parent()?;
     if ret.kind() != "return"
@@ -212,7 +228,13 @@ pub(super) fn guarded_local(doc: &Document, method: Node, expr: Node) -> Option<
     if assignment.kind() != "assign" || assignment.named_child_count() != 2 {
         return None;
     }
-    paths(doc, method, assignment.child_by_field_name("rhs")?, true)
+    paths(
+        types,
+        doc,
+        method,
+        assignment.child_by_field_name("rhs")?,
+        true,
+    )
 }
 
 // Follow one local alias of a field. A parameter, shadowing block or
@@ -249,6 +271,7 @@ fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option
 }
 
 fn collect_expr(
+    types: &Interner,
     doc: &Document,
     method: Node,
     expr: Node,
@@ -264,12 +287,20 @@ fn collect_expr(
         let mut terms = expr
             .named_children(&mut cursor)
             .filter(|n| !n.is_extra() && n.kind() != "operator");
-        collect_expr(doc, method, terms.next()?, true, out, depth + 1)?;
-        return collect_expr(doc, method, terms.next()?, discard_nil, out, depth + 1);
+        collect_expr(types, doc, method, terms.next()?, true, out, depth + 1)?;
+        return collect_expr(
+            types,
+            doc,
+            method,
+            terms.next()?,
+            discard_nil,
+            out,
+            depth + 1,
+        );
     }
     // A fallback we cannot summarize still leaves the other operands
     // available for dispatch. Keep its uncertainty in the result.
-    let source = match source(doc, method, expr) {
+    let source = match source(types, doc, method, expr) {
         Some(source) => source,
         None if depth > 0 => Source::Unknown,
         None => return None,
@@ -332,7 +363,7 @@ pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<Stri
     Some(name.to_owned())
 }
 
-fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
+fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<Source> {
     let member = |id| member_name(doc, method, id);
     let indexed = |index: Node, guarded| {
         let (arity, false) = projection_shape(doc, index)? else {
@@ -346,7 +377,7 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
         })
     };
     Some(match expr.kind() {
-        "constant" => Source::Constant(doc.source(expr).into()),
+        "constant" => Source::Constant(types.typed(doc.source(expr))),
         "identifier" | "instance_var" => Source::Member(member(expr)?),
         "index_call" => indexed(expr, false)?,
         "call" if doc.source(expr.child_by_field_name("method")?) == "try" => {
@@ -397,7 +428,7 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
                 block,
             }
         }
-        _ => Source::Literal(literal_type(doc, expr)?),
+        _ => Source::Literal(types.typed(literal_type(doc, expr)?)),
     })
 }
 
