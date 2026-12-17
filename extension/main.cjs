@@ -345,21 +345,22 @@ async function connect(context) {
     worker.on("error", fail);
     worker.on("exit", code => fail(new Error("Microlite worker exited with code " + code)));
   }
-  const hints = new vscode.EventEmitter();
-  context.subscriptions.push(hints, { dispose: () => fail(new Error("Microlite stopped")) });
+  const hints = new vscode.EventEmitter(), changed = new vscode.EventEmitter();
+  context.subscriptions.push(hints, changed, { dispose: () => fail(new Error("Microlite stopped")) });
 
   // A reply may refer to a different document than the one under the cursor.
   // Background indexing and disk updates hidden by open buffers don't
   // invalidate an in-flight response.
-  function refresh() {
+  function refresh(uri) {
     revision++;
     hints.fire();
+    changed.fire(uri);
   }
 
   function notify(method, params, background = false) {
     if (failure) return;
     worker.postMessage({ jsonrpc: "2.0", method, params });
-    if (!background) refresh();
+    if (!background) refresh(params.textDocument?.uri ?? params.uri ?? params.rootUri);
   }
 
   function request(method, params, token) {
@@ -370,6 +371,9 @@ async function connect(context) {
       if (method === "initialize") worker.postMessage({ request: message, bytes, url });
       else worker.postMessage(message);
     });
+    // Starting reflection removes the previous compiler snapshot, even if
+    // the new build is later cancelled or cannot produce any records.
+    if (method === "microlite/beginExpansions") refresh(params.rootUri);
     const cancellation = token?.onCancellationRequested?.(() => {
       pending.get(message.id)?.resolve(undefined);
       pending.delete(message.id);
@@ -397,7 +401,7 @@ async function connect(context) {
     if (browser) URL.revokeObjectURL(url);
   }
   return {
-    notify, request, refresh, hints, workspaceFolders, indexing,
+    notify, request, refresh, hints, changed, workspaceFolders, indexing, stale: new Set(),
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
@@ -418,11 +422,14 @@ function syncFiles(context, client, library) {
   const reading = new Map();
   client.reading = reading;
   let stopped = false;
+  const overlaid = key => workspace.textDocuments.some(doc =>
+    !doc.isClosed && languageId(doc) && doc.uri.toString() === key);
 
   async function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
     const ticket = {};
     reading.set(key, ticket);
+    if (!indexing && !overlaid(key)) client.changed.fire(key);
     let text = null;
     if (!deleted) {
       try {
@@ -438,9 +445,7 @@ function syncFiles(context, client, library) {
     reading.delete(key);
     // An open buffer wins until didClose. Its watcher event can arrive
     // in the middle of a request for another file, long after the save.
-    const shadowed = indexing || workspace.textDocuments.some(doc =>
-      !doc.isClosed && languageId(doc) && doc.uri.toString() === key);
-    client.notify("microlite/file", { uri: key, text }, shadowed);
+    client.notify("microlite/file", { uri: key, text }, indexing || overlaid(key));
   }
 
   context.subscriptions.push(watcher,
@@ -501,39 +506,73 @@ function symbol(item) {
   return result;
 }
 
-// Live parser diagnostics own a separate collection from Crystal's save checks.
-// A reply is valid only for this particular open buffer and edit.
+// Keep parser errors live during indexing. Semantic answers also depend on
+// the selected program, other buffers, disk reads and compiler snapshots.
 function liveDiagnostics(context, client) {
   const collection = languages.createDiagnosticCollection("microlite");
-  const pending = new Map();
+  const pending = new Map(), open = new Map();
+  let background = Promise.resolve();
+  const roots = client.workspaceFolders.map(f => f.uri).sort((a, b) => b.length - a.length);
+  const root = uri => roots.find(r => uri === r || uri.startsWith(r + "/"));
+  function syntaxOnly(uri) {
+    if (!client.indexed || client.scanFailed || client.stale.has(root(uri))) return true;
+    for (const key of client.reading.keys()) {
+      if (!open.has(key) && root(key) === root(uri)) return true;
+    }
+    return false;
+  }
   function clear(doc) {
     const key = doc.uri.toString();
     clearTimeout(pending.get(key));
     pending.delete(key);
+    open.delete(key);
     collection.delete(doc.uri);
   }
-  function schedule(doc) {
+  function schedule(doc, dependent = false) {
     clear(doc);
     const uri = doc.uri.toString();
-    const timer = setTimeout(async () => {
+    open.set(uri, doc);
+    const check = async () => {
+      if (pending.get(uri) !== timer || doc.isClosed) return;
+      const revision = client.revision, version = doc.version, local = syntaxOnly(uri);
       try {
-        const { items } = await client.request("textDocument/diagnostic", { textDocument: { uri } });
-        if (pending.get(uri) === timer && !doc.isClosed) {
-          collection.set(doc.uri, items.map(diagnostic));
-        }
+        const { items } = await client.request("textDocument/diagnostic", {
+          textDocument: { uri }, syntaxOnly: local
+        });
+        if (pending.get(uri) !== timer || doc.isClosed || doc.version !== version) return;
+        if (local !== syntaxOnly(uri) || (!local && revision !== client.revision)) return schedule(doc);
+        collection.set(doc.uri, items.map(diagnostic));
       } catch (error) {
         if (!client.stopped) console.warn("Microlite:", error);
       } finally {
         if (pending.get(uri) === timer) pending.delete(uri);
       }
-    }, 150);
+    };
+    const timer = setTimeout(() => {
+      // Keep at most one background check queued in the worker. Edits
+      // can supersede unstarted checks and interactive requests go first.
+      if (dependent) background = background.then(check);
+      else void check();
+    }, dependent ? 250 : 150);
     pending.set(uri, timer);
   }
-  context.subscriptions.push(collection, { dispose() {
+  function refresh(changed) {
+    if (!client.indexed) return;
+    // A buffer edit already schedules its own check. Debounce its siblings
+    // separately so the worker can check the active document first.
+    const folder = changed && root(changed);
+    for (const [uri, doc] of [...open]) {
+      if (uri === changed || (folder && root(uri) !== folder)) continue;
+      if (!changed && pending.has(uri)) continue;
+      schedule(doc, true);
+    }
+  }
+  context.subscriptions.push(collection, client.changed.event(refresh), { dispose() {
     for (const timer of pending.values()) clearTimeout(timer);
     pending.clear();
+    open.clear();
   } });
-  return { schedule, clear };
+  return { schedule, clear, refresh };
 }
 
 function diagnostic(item) {
@@ -557,8 +596,8 @@ function workspaceEdit(edit) {
 // Keep the initialized settings immutable. An entrypoint selection lasts only
 // for this window, and each workspace folder has its own active program.
 function configureProjects(context, client) {
-  const selected = new Map(), stale = new Set();
-  const folders = client.workspaceFolders;
+  const { stale, workspaceFolders: folders } = client;
+  const selected = new Map();
   let checks;
 
   function changed(uri) {
@@ -568,7 +607,7 @@ function configureProjects(context, client) {
     if (checks) {
       checks.clear(folder.uri);
       client.notify("microlite/beginExpansions", { rootUri: folder.uri });
-    }
+    } else client.refresh(folder.uri);
     vscode.window.showWarningMessage(
       "Microlite: .microlite.json changed in " + folder.name + ". Reload the window to update analysis and resume build checks.",
       "Reload Window"
@@ -618,7 +657,7 @@ function configureProjects(context, client) {
     }
     selected.set(rootUri, name);
     checks?.clear(rootUri);
-    client.refresh();
+    client.refresh(rootUri);
   }
 
   const watcher = workspace.createFileSystemWatcher("**/.microlite.json");
@@ -881,6 +920,7 @@ exports.activate = async context => {
   client.ready = Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
     client.indexing.dispose();
+    live.refresh();
     for (const result of results) {
       if (result.status === "rejected" && !client.stopped) console.error(result.reason);
     }

@@ -270,6 +270,139 @@ fn push_only_clients_receive_the_current_report_and_clear_on_edit_or_close() {
 }
 
 #[test]
+fn push_rechecks_open_dependents_after_indexing_overlay_changes_and_close() {
+    let project = Project::new();
+    let main = project.uri("main.cr");
+    let source = "require \"./user\"\nprobe()";
+    let required = "def probe(x : Int32); end";
+    let fixed = "def probe; end";
+    let user = project.write("user.cr", required);
+    // Keep the lazy scan in flight when the document opens.
+    for i in 0..128 {
+        project.write(&format!("src/{i}.cr"), USER);
+    }
+    let mut c = Client::init(json!({"rootUri":project.uri(""),
+        "capabilities":{"textDocument":{"publishDiagnostics":{"versionSupport":true}}}}));
+    let report = |client: &Client, uri: &str, version: i64| {
+        let msg = client.recv();
+        assert_eq!(msg["method"], "textDocument/publishDiagnostics");
+        assert_eq!(msg["params"]["uri"], uri, "{msg}");
+        assert_eq!(msg["params"]["version"], version);
+        msg["params"]["diagnostics"].clone()
+    };
+    c.open(&main, source);
+    let first = report(&c, &main, 1);
+    let issues = if first == json!([]) {
+        report(&c, &main, 1)
+    } else {
+        first
+    };
+    assert_eq!(issues[0]["code"], "argument-count");
+
+    c.open(&user, fixed);
+    assert_eq!(report(&c, &user, 1), json!([]));
+    assert_eq!(report(&c, &main, 1), json!([]));
+    c.change(&user, 2, required);
+    assert_eq!(report(&c, &user, 2), json!([]));
+    assert_eq!(report(&c, &main, 1), issues);
+    c.change(&user, 3, fixed);
+    assert_eq!(report(&c, &user, 3), json!([]));
+    assert_eq!(report(&c, &main, 1), json!([]));
+    c.close(&user);
+    assert_eq!(report(&c, &user, 3), json!([]));
+    assert_eq!(report(&c, &main, 1), issues);
+
+    project.write("user.cr", fixed);
+    c.watched(&user, 2);
+    assert_eq!(report(&c, &main, 1), json!([]));
+    c.watched(&user, 2);
+    c.close(&main);
+    assert_eq!(report(&c, &main, 1), json!([]));
+    c.finish();
+}
+
+#[test]
+fn push_refreshes_after_entrypoint_switches_and_suppresses_unchanged_reports() {
+    let project = Project::new();
+    let main = project.uri("main.cr");
+    project.write("one.cr", "require \"./main\"\ndef probe(x : Int32); end");
+    project.write("two.cr", "require \"./main\"\ndef probe; end");
+    project.write(
+        ".microlite.json",
+        json!({"entrypoints":[
+            {"name":"one","path":"one.cr"}, {"name":"two","path":"two.cr"}
+        ]})
+        .to_string(),
+    );
+    let mut c = Client::init(json!({"rootUri":project.uri(""),
+        "capabilities":{"textDocument":{"publishDiagnostics":{}}}}));
+    c.open(&main, "probe()");
+    let first = c.recv();
+    assert_eq!(
+        first["params"]["diagnostics"][0]["code"], "argument-count",
+        "{first}"
+    );
+    for name in ["two", "one"] {
+        assert_eq!(
+            c.call(
+                "microlite/selectEntrypoint",
+                json!({"rootUri":project.uri(""),"name":name})
+            ),
+            true
+        );
+        let msg = c.recv();
+        if name == "one" {
+            assert_eq!(msg, first);
+        } else {
+            assert_eq!(msg["params"], json!({"uri":main,"diagnostics":[]}));
+        }
+    }
+    c.watched(&project.uri("one.cr"), 2);
+    assert!(matches!(
+        c.replies.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    c.finish();
+}
+
+#[test]
+fn pull_refresh_is_negotiated_coalesced_and_scoped_to_open_reports() {
+    let project = Project::new();
+    let other = Project::new();
+    let main = project.uri("main.cr");
+    let user = project.write("user.cr", "def probe(x : Int32); end");
+    let unrelated = other.write("user.cr", "def probe; end");
+    for refresh in [true, false] {
+        let mut c = Client::init(json!({
+            "workspaceFolders":[{"uri":project.uri("")},{"uri":other.uri("")}],
+            "capabilities":{"textDocument":{"diagnostic":{},"publishDiagnostics":{}},
+                "workspace":{"diagnostics":{"refreshSupport":refresh}}}
+        }));
+        c.open(&main, "require \"./user\"\nprobe()");
+        let params = json!({"textDocument":{"uri":main}});
+        let first = c.call("textDocument/diagnostic", params.clone());
+        assert_eq!(first["items"][0]["code"], "argument-count", "{first}");
+        c.watched(&unrelated, 2);
+        assert!(c.replies.recv_timeout(Duration::from_millis(250)).is_err());
+        c.open(&user, "def probe; end");
+        c.change(&user, 2, "def probe; end\n");
+        if refresh {
+            let request = c.recv();
+            assert_eq!(request["method"], "workspace/diagnostic/refresh");
+            c.frame(&json!({"jsonrpc":"2.0","id":request["id"],"result":null}).to_string());
+        }
+        assert!(c.replies.recv_timeout(Duration::from_millis(250)).is_err());
+        assert_eq!(
+            c.call("textDocument/diagnostic", params)["items"],
+            json!([])
+        );
+        c.close(&user);
+        c.close(&main);
+        c.finish();
+    }
+}
+
+#[test]
 fn unversioned_push_includes_templates_and_pull_clients_never_get_duplicates() {
     let uri = "file:///app/view.ecr";
     let mut push = Client::init(json!({"capabilities":{"textDocument":{"publishDiagnostics":{}}}}));

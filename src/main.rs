@@ -2,10 +2,12 @@
 use microlite::Server;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -406,7 +408,7 @@ fn indexing_state(server: &mut Server, active: bool) {
     server.request(json!({"method":"microlite/indexing", "params":{"active":active}}));
 }
 
-fn update(server: &mut Server, message: &Value) -> bool {
+fn update(server: &mut Server, message: &Value, diagnostics: &mut Diagnostics) -> bool {
     let params = &message["params"];
     let mut complete = true;
     let mut refresh = |uri: &Value, deleted| {
@@ -416,6 +418,9 @@ fn update(server: &mut Server, message: &Value) -> bool {
         {
             let deleted = deleted || matches!(path.try_exists(), Ok(false));
             complete &= disk_file(server, uri, &path, None, deleted);
+            if params.get("changes").is_some() {
+                diagnostics.invalidate(server, Some(uri));
+            }
         }
     };
     match message["method"].as_str() {
@@ -482,6 +487,142 @@ fn work_done(output: &mut impl Write, token: &Value, value: Value) -> io::Result
     )
 }
 
+const REFRESH_ID: &str = "microlite/diagnostics";
+
+// The client already checks the edited buffer. Revisit other open reports
+// in the same project after a quiet interval, without walking the workspace.
+#[derive(Default)]
+struct Diagnostics {
+    push: Option<bool>,
+    pull_refresh: bool,
+    awaiting_reply: bool,
+    roots: Vec<String>,
+    reports: BTreeMap<String, Value>,
+    pending: BTreeMap<String, i64>,
+    due: Option<Instant>,
+}
+
+impl Diagnostics {
+    fn initialize(&mut self, params: &Value) {
+        let caps = &params["capabilities"];
+        let text = &caps["textDocument"];
+        let publish = &text["publishDiagnostics"];
+        // Some clients such as Helix only consume publishDiagnostics.
+        if text["diagnostic"].is_object() {
+            self.pull_refresh = caps["workspace"]["diagnostics"]["refreshSupport"] == true;
+        } else if publish.is_object() {
+            self.push = Some(publish["versionSupport"] == true);
+        }
+        self.roots = params["workspaceFolders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["uri"].as_str())
+            .map(|root| format!("{}/", root.trim_end_matches('/')))
+            .collect();
+    }
+
+    fn invalidate(&mut self, server: &Server, changed: Option<&str>) {
+        if self.reports.is_empty() {
+            return;
+        }
+        let folder = |uri: &str| {
+            self.roots
+                .iter()
+                .filter(|root| uri.starts_with(*root) || uri == root.trim_end_matches('/'))
+                .max_by_key(|root| root.len())
+        };
+        let root = changed.and_then(folder);
+        for (uri, version) in server.open_versions() {
+            if Some(uri) != changed
+                && self.reports.contains_key(uri)
+                && (root.is_none() || root == folder(uri))
+            {
+                self.pending.insert(uri.to_owned(), version);
+                self.due = Some(Instant::now() + Duration::from_millis(150));
+            }
+        }
+    }
+
+    fn observe(&mut self, server: &Server, method: &str, params: &Value, published: Value) {
+        if !self.pull_refresh && self.push.is_none() {
+            return;
+        }
+        let uri = params["textDocument"]["uri"].as_str();
+        match method {
+            "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose" => {
+                let Some(uri) = uri else { return };
+                if method == "textDocument/didClose" {
+                    self.pending.remove(uri);
+                    self.reports.remove(uri);
+                } else if self.push.is_some() {
+                    self.pending.remove(uri);
+                    self.reports.insert(uri.into(), published);
+                }
+                self.invalidate(server, Some(uri));
+            }
+            "textDocument/diagnostic" if self.pull_refresh => {
+                // Only refresh clients that have actually pulled this document.
+                if let Some(uri) = uri
+                    && server.open_versions().any(|(key, _)| key == uri)
+                {
+                    self.reports.insert(uri.into(), Value::Null);
+                    self.pending.remove(uri);
+                }
+            }
+            "microlite/selectEntrypoint" | "microlite/beginExpansions" | "microlite/expansions" => {
+                self.invalidate(server, params["rootUri"].as_str())
+            }
+            "textDocument/didSave" | "microlite/file" => {
+                self.invalidate(server, uri.or_else(|| params["uri"].as_str()))
+            }
+            _ => {}
+        }
+    }
+
+    fn wait(&self) -> Option<Duration> {
+        if self.awaiting_reply || self.pending.is_empty() {
+            return None;
+        }
+        Some(self.due?.saturating_duration_since(Instant::now()))
+    }
+
+    // At most one check per idle turn. A queued edit always goes first.
+    fn refresh(&mut self, server: &mut Server, output: &mut impl Write) -> io::Result<()> {
+        if self.wait() != Some(Duration::ZERO) {
+            return Ok(());
+        }
+        if self.pull_refresh {
+            self.awaiting_reply = true;
+            self.pending.clear();
+            return write_message(
+                output,
+                &json!({"jsonrpc":"2.0","id":REFRESH_ID,
+                "method":"workspace/diagnostic/refresh"}),
+            );
+        }
+        if let Some((uri, version)) = self.pending.pop_first()
+            && let Some(mut response) = server
+                .request(json!({"id":0,"method":"textDocument/diagnostic",
+                "params":{"textDocument":{"uri":uri}}}))
+            && let Some(items) = response.pointer_mut("/result/items")
+            && self.reports.get(&uri) != Some(items)
+        {
+            let mut params = json!({"uri":uri,"diagnostics":items});
+            if self.push == Some(true) {
+                params["version"] = version.into();
+            }
+            self.reports.insert(uri, items.take());
+            write_message(
+                output,
+                &json!({"jsonrpc":"2.0",
+                "method":"textDocument/publishDiagnostics","params":params}),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 fn serve(macros: bool) -> io::Result<()> {
     // Only stdin blocks. Bound the queue and give incoming edits priority
     // between small batches of disk files.
@@ -511,7 +652,8 @@ fn serve(macros: bool) -> io::Result<()> {
     }
     let mut state = State::Starting;
     let mut builds = native_macros::Builds::default();
-    let mut push_diagnostics = None;
+    let mut diagnostics = Diagnostics::default();
+    let mut building = false;
     let mut indicator = Progress::Off;
     let mut indexed = 0;
     let mut complete_on_finish = false;
@@ -534,19 +676,32 @@ fn serve(macros: bool) -> io::Result<()> {
         let indexing = stdlib.peek().is_some() || pending.peek().is_some();
         if !indexing && complete_on_finish {
             indexing_state(&mut server, false);
+            diagnostics.invalidate(&server, None);
             complete_on_finish = false;
         }
         indicator.update(&mut output, indexed, indexing)?;
+        if !indexing {
+            let active = builds.poll(&mut server);
+            if active != building {
+                building = active;
+                diagnostics.invalidate(&server, None);
+            }
+        }
         let bytes = if indexing {
             match rx.try_recv() {
                 Ok(message) => message?,
                 Err(mpsc::TryRecvError::Empty) => continue,
                 Err(mpsc::TryRecvError::Disconnected) => break,
             }
-        } else if builds.poll(&mut server) {
-            match rx.recv_timeout(std::time::Duration::from_millis(25)) {
+        } else if building || diagnostics.wait().is_some() {
+            let poll = Duration::from_millis(25);
+            let wait = diagnostics.wait().unwrap_or(poll);
+            match rx.recv_timeout(if building { wait.min(poll) } else { wait }) {
                 Ok(message) => message?,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    diagnostics.refresh(&mut server, &mut output)?;
+                    continue;
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
@@ -562,6 +717,10 @@ fn serve(macros: bool) -> io::Result<()> {
             normalize_drives(params);
         }
         let Some(method) = message["method"].as_str() else {
+            if message["id"] == REFRESH_ID {
+                diagnostics.awaiting_reply = false;
+                continue;
+            }
             if message["id"] == INDEX_TOKEN {
                 // Accept only a successful create response. A rejection,
                 // duplicate or late reply must not trigger a JSON-RPC error.
@@ -597,14 +756,8 @@ fn serve(macros: bool) -> io::Result<()> {
                 if message["params"]["capabilities"]["window"]["workDoneProgress"] == true {
                     indicator = Progress::Ready;
                 }
-                // Prefer pull when a client offers both modes. Some editors
-                // such as Helix only consume publishDiagnostics notifications.
-                let text = &message["params"]["capabilities"]["textDocument"];
-                let publish = &text["publishDiagnostics"];
-                if publish.is_object() && !text["diagnostic"].is_object() {
-                    push_diagnostics = Some(publish["versionSupport"] == true);
-                }
                 let (roots, setting) = workspace(&mut message["params"]);
+                diagnostics.initialize(&message["params"]);
                 if macros {
                     builds = native_macros::Builds::new(&message["params"]);
                 }
@@ -645,6 +798,7 @@ fn serve(macros: bool) -> io::Result<()> {
                 indicator = Progress::Off;
                 state = State::Shutdown;
                 builds = native_macros::Builds::default();
+                diagnostics = Diagnostics::default();
                 pending = files(Vec::new()).peekable();
                 stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
             }
@@ -657,24 +811,31 @@ fn serve(macros: bool) -> io::Result<()> {
                 {
                     builds.save(file);
                 }
-                if !update(&mut server, &message) {
+                if !update(&mut server, &message, &mut diagnostics) {
                     indexing_state(&mut server, true);
+                    diagnostics.invalidate(&server, None);
                     complete_on_finish = false;
                 }
-                if let Some(versioned) = push_diagnostics
+                let params = &message["params"];
+                if let Some(versioned) = diagnostics.push
                     && message.get("id").is_none()
                     && matches!(
                         method,
                         "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
                     )
                 {
-                    if let Some(report) =
-                        server.sync_and_publish(method, &message["params"], versioned)
-                    {
+                    if let Some(mut report) = server.sync_and_publish(method, params, versioned) {
                         write_message(&mut output, &report)?;
+                        diagnostics.observe(
+                            &server,
+                            method,
+                            params,
+                            report["params"]["diagnostics"].take(),
+                        );
                     }
                     continue;
                 }
+                diagnostics.observe(&server, method, params, Value::Null);
             }
         }
         if let Some(token) = &reference_token {
@@ -692,7 +853,7 @@ fn serve(macros: bool) -> io::Result<()> {
             if initialize {
                 let capabilities = &mut response["result"]["capabilities"];
                 capabilities["referencesProvider"] = json!({"workDoneProgress":true});
-                if push_diagnostics.is_some() {
+                if diagnostics.push.is_some() {
                     capabilities
                         .as_object_mut()
                         .unwrap()

@@ -214,8 +214,11 @@ async function activate(t, {
     Uri, FileType: { File: 1, Directory: 2, SymbolicLink: 64 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
     EventEmitter: class {
-      event = listener => { this.listener = listener; };
-      fire() { this.listener?.(); }
+      event = listener => {
+        this.listener = listener;
+        return { dispose: () => { this.listener = undefined; } };
+      };
+      fire(value) { this.listener?.(value); }
       dispose() { this.listener = undefined; }
     },
     MarkdownString: class {
@@ -278,9 +281,9 @@ async function activate(t, {
     if (name === "vscode") return vscode;
     if (name === "./checks.cjs") {
       assert.ok(trusted && !browser && !remoteName && folders.every(uri => uri.startsWith("file:")));
-      return { register(_, api, settingsFor, compiler) {
+      return { register(_, api, settingsFor, compiler, _run, client) {
         assert.equal(api, vscode);
-        host.checks = { settingsFor, compiler };
+        host.checks = { settingsFor, compiler, client };
         return { clear(rootUri) { host.cleared.push(rootUri); } };
       } };
     }
@@ -1549,6 +1552,117 @@ for (const browser of [true, false]) {
     assert.equal(host.diagnostics.size, 0);
   });
 }
+
+test("live diagnostics recheck the active project after indexing, disk reads and unsaved dependency edits", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waiting = Promise.withResolvers();
+  const lib = "def probe(x : Int32); end", fixed = "def probe; end";
+  const a = doc(sourceUri, 'require "./user"\nprobe()');
+  const sibling = "memfs://editor/project%20files-old";
+  const foreign = doc(sibling + "/input.cr", "foo.");
+  const host = await activate(t, {
+    documents: [a, foreign], files: new Map([[userUri, waiting.promise]]), folders: [workspaceUri, sibling]
+  });
+  const checks = key => host.sent.filter(m =>
+    m.method === "textDocument/diagnostic" && m.params.textDocument.uri === key);
+  const check = async () => {
+    t.mock.timers.tick(500);
+    await new Promise(resolve => setImmediate(resolve));
+    return host.diagnostics.get(sourceUri)?.map(d => d.code);
+  };
+  assert.deepEqual(await check(), []);
+  assert.equal(checks(sourceUri).at(-1).params.syntaxOnly, true);
+  assert.equal(host.diagnostics.get(foreign.uri)[0].code, "missing-method");
+  waiting.resolve(lib);
+  await host.indexing.closed.promise;
+  assert.deepEqual(await check(), ["argument-count"]);
+  const others = checks(foreign.uri).length;
+
+  const pending = Promise.withResolvers();
+  host.files.set(userUri, pending.promise);
+  const read = host.events.get("disk")(userUri);
+  assert.deepEqual(await check(), []);
+  assert.equal(checks(sourceUri).at(-1).params.syntaxOnly, true);
+  pending.resolve(fixed);
+  await read;
+  assert.deepEqual(await check(), []);
+  assert.equal(checks(sourceUri).at(-1).params.syntaxOnly, false);
+
+  const b = doc(userUri, lib);
+  host.events.get("open")(b);
+  assert.deepEqual(await check(), ["argument-count"]);
+  const before = checks(sourceUri).length;
+  host.edit(b, fixed);
+  host.edit(b, lib);
+  host.edit(b, fixed);
+  assert.deepEqual(await check(), []);
+  assert.equal(checks(sourceUri).length, before + 1);
+  host.edit(b, lib);
+  assert.deepEqual(await check(), ["argument-count"]);
+  host.events.get("close")(b);
+  assert.deepEqual(await check(), []);
+  assert.equal(checks(foreign.uri).length, others);
+});
+
+test("a target switch invalidates an in-flight report and a changed config falls back to local checks", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const config = workspaceUri + "/.microlite.json";
+  const files = new Map([
+    [config, JSON.stringify({ entrypoints: [
+      { name: "one", path: "one.cr" }, { name: "two", path: "two.cr" }
+    ] })],
+    [workspaceUri + "/one.cr", 'require "./main"\ndef probe(x : Int32); end'],
+    [workspaceUri + "/two.cr", 'require "./main"\ndef probe; end']
+  ]);
+  const a = doc(sourceUri, "probe()");
+  const host = await activate(t, { documents: [a], files });
+  await host.indexing.closed.promise;
+  const check = async () => {
+    t.mock.timers.tick(500);
+    await new Promise(resolve => setImmediate(resolve));
+    return host.diagnostics.get(sourceUri)?.map(d => d.code);
+  };
+  host.delay = true;
+  assert.equal(await check(), undefined);
+  const first = host.replies.shift();
+  host.delay = false;
+  host.pick = 1;
+  await host.events.get("microlite.selectEntrypoint")();
+  first();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.diagnostics.has(sourceUri), false);
+  assert.deepEqual(await check(), []);
+  host.pick = 0;
+  await host.events.get("microlite.selectEntrypoint")();
+  assert.deepEqual(await check(), ["argument-count"]);
+  host.events.get("config:disk")(config);
+  assert.deepEqual(await check(), []);
+  assert.equal(host.sent.at(-1).params.syntaxOnly, true);
+});
+
+test("desktop rechecks unchanged callers when compiler macro overloads arrive or expire", async t => {
+  const rootUri = Uri.file(resolve("/ws")).href;
+  const lib = rootUri + "/lib.cr", main = rootUri + "/main.cr";
+  const host = await activate(t, {
+    browser: false, trusted: true, folders: [rootUri],
+    files: new Map([[lib, "declare_overloads\ndef probe(x : Int32); end\n"]]),
+    documents: [doc(main, 'require "./lib"\nprobe()')]
+  });
+  await host.indexing.closed.promise;
+  const { client } = host.checks;
+  async function check(expected) {
+    for (let i = 0; i < 100 && !host.diagnostics.has(main); i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(host.diagnostics.get(main)?.map(d => d.code), expected);
+  }
+  await check(["argument-count"]);
+  const ticket = await client.request("microlite/beginExpansions", { rootUri });
+  client.notify("microlite/expansions", { rootUri, ticket, records: [[lib, 1, 1, "", "def probe; end"]] });
+  await check([]);
+  await client.request("microlite/beginExpansions", { rootUri });
+  await check(["argument-count"]);
+});
 
 test("stale diagnostics cannot reappear after an edit or close", async t => {
   const a = doc(sourceUri, "foo.");
