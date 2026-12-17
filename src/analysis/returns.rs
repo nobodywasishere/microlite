@@ -255,6 +255,28 @@ impl<'a> Analysis<'a> {
                 class: false,
             }),
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
+            Summary::Yielded {
+                source,
+                name,
+                position,
+                count,
+            } => {
+                // A detached block may itself delegate recursively. Only
+                // cross this boundary from an actual, known call site.
+                call?;
+                *budget = budget.checked_sub(1)?;
+                let recv = self.summary_result(target, method, source, call, budget)?;
+                recv.distribute(|arm| {
+                    let methods = self
+                        .lookup(arm, name, true)
+                        .into_iter()
+                        .filter(|(_, d)| {
+                            d.accepts_block() && d.parameters.iter().all(|p| !p.required)
+                        })
+                        .collect();
+                    self.block_input_for(None, arm, methods, *count, *position, 24 - *budget)
+                })
+            }
             Summary::Projection {
                 source,
                 name,

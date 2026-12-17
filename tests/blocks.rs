@@ -867,3 +867,89 @@ end"#;
         }
     }
 }
+
+#[test]
+fn a_factory_yields_the_object_received_by_an_inner_block() {
+    let lib = r#"class Object
+  def configure(&)
+    yield self
+    self
+  end
+end
+class Settings
+  def initialize(*, @verbose : Bool = false); end
+  def self.new(*, verbose : Bool = false, &)
+    new(verbose: verbose).configure { |instance| yield instance }
+  end
+  def enable(feature : String); end
+end"#;
+    let call = r#"Settings.new do |opts|
+  opts.ena¦ble("night")
+end"#;
+    let target = query_with(lib, "definition", call);
+    assert_eq!(
+        target[0]["range"]["start"],
+        json!({"line":11,"character":6}),
+        "{target}"
+    );
+    let hint = query_with(lib, "hover", "Settings.new(verbose: true) { |opts| op¦ts }");
+    assert_eq!(hint["contents"]["value"], "opts : Settings", "{hint}");
+    let custom = lib.replace("yield self", "yield true");
+    let hint = query_with(&custom, "hover", "Settings.new { |opts| op¦ts }");
+    assert_eq!(hint["contents"]["value"], "opts : Bool", "{hint}");
+    assert_eq!(query_with(&custom, "definition", call), json!([]));
+}
+
+#[test]
+fn nested_yields_project_only_the_inner_methods_block_parameters() {
+    let lib = format!(
+        r#"{LIB}
+def through(items, elem, &)
+  items.each {{ |elem| yield elem }}
+end
+def traverse(map, &)
+  map.each {{ |key, item| yield item, key }}
+end
+class Cycle
+  def stream(&)
+    self.stream {{ |item| yield item }}
+  end
+end
+def convert(raw, &)
+  yield raw.as(Person)
+end
+def maybe(raw, &)
+  yield raw.as?(Person)
+end"#
+    );
+    for (code, expected) in [
+        (
+            "through([Person.new], true) { |x| x.gr¦eet }",
+            "def greet : String",
+        ),
+        ("through([1], false) { |x| ¦x }", "x : Int32"),
+        (
+            r#"traverse({"key" => Person.new}) { |x, key| ¦x }"#,
+            "x : Person",
+        ),
+        (
+            r#"traverse({"key" => Person.new}) { |x, key| ke¦y }"#,
+            "key : String",
+        ),
+        ("convert(raw) { |person| per¦son }", "person : Person"),
+        ("maybe(raw) { |person| per¦son }", "person : Person?"),
+    ] {
+        let hint = query_with(&lib, "hover", code);
+        assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
+    }
+    for code in [
+        "Cycle.new.stream { |x| ¦x }",
+        "through(unknown, true) { |x| ¦x }",
+    ] {
+        let hint = query_with(&lib, "hover", code);
+        assert!(hint.is_null(), "{code}: {hint}");
+    }
+    let changed = lib.replace("yield elem", "elem = changed; yield elem");
+    let hint = query_with(&changed, "hover", "through([Person.new], true) { |x| ¦x }");
+    assert!(hint.is_null(), "{hint}");
+}

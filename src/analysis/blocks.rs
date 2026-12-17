@@ -216,15 +216,17 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
             }
-            self.block_input_for(call, recv, methods, count, pos, depth)
+            self.block_input_for(Some(call), recv, methods, count, pos, depth)
         })
         .filter(|ty| ty.name != "NoReturn")
         .map(|ty| ty.name)
     }
 
-    fn block_input_for(
+    // A detached inner call can use its receiver and declaration. The
+    // outer wrapper's argument expressions must not bind its parameters.
+    pub(super) fn block_input_for(
         &self,
-        call: Node<'a>,
+        call: Option<Node<'a>>,
         recv: &Receiver,
         mut candidates: Vec<(&str, &Declaration)>,
         count: usize,
@@ -246,6 +248,7 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .any(|p| p.kind == ParameterKind::Block && p.ty.is_some())
         {
+            let call = call?;
             return self.forwarded_call(
                 recv,
                 wrapper,
@@ -253,7 +256,7 @@ impl<'a> Analysis<'a> {
                 &mut 23u8.checked_sub(depth)?,
                 |arm, name, depth| {
                     let methods = self.narrow_overloads(call, self.lookup(arm, name, true), depth);
-                    self.block_input_for(call, arm, methods, count, pos, depth)
+                    self.block_input_for(Some(call), arm, methods, count, pos, depth)
                 },
             );
         }
@@ -270,7 +273,13 @@ impl<'a> Analysis<'a> {
                 let inputs = inputs(restriction)?;
                 let unpack = count > 1 && inputs.len() == 1;
                 let input = *inputs.get(if unpack { 0 } else { pos })?;
-                let ty = self.yielded_type(call, recv, method, input, depth)?;
+                let ty = match call {
+                    Some(call) => self.yielded_type(call, recv, method, input, depth)?,
+                    None if !method.signature.contains("forall") => {
+                        self.specialize(recv, &method.owner, input)?
+                    }
+                    None => return None,
+                };
                 if unpack {
                     tuple_field(&ty, pos, count)?
                 } else {
@@ -288,7 +297,7 @@ impl<'a> Analysis<'a> {
                         element
                     }
                     1 => match call
-                        .child_by_field_name("arguments")
+                        .and_then(|node| node.child_by_field_name("arguments"))
                         .and_then(|a| a.named_child(0))
                     {
                         None => "Int32".into(),
@@ -391,7 +400,7 @@ impl<'a> Analysis<'a> {
     fn inferred_block_input(
         &self,
         (uri, method): (&str, &Declaration),
-        call: Node<'a>,
+        call: Option<Node<'a>>,
         recv: &Receiver,
         pos: usize,
         count: usize,
@@ -408,7 +417,8 @@ impl<'a> Analysis<'a> {
         for site in sites {
             let mut infer = |slot: usize| {
                 let summary = &site.values.get(slot)?.value;
-                if uri == self.uri
+                if call.is_some()
+                    && uri == self.uri
                     && !method.generated
                     && self.expansion.is_none()
                     && matches!(summary, Summary::Unknown)
@@ -416,11 +426,12 @@ impl<'a> Analysis<'a> {
                     // A nested yield can depend on the enclosing block's locals.
                     self.local_yield_value(site.start, slot)
                 } else {
+                    let dispatch = Default::default();
                     self.summary_result(
                         recv,
                         method,
                         summary,
-                        Some((call, &Default::default())),
+                        call.map(|node| (node, &dispatch)),
                         &mut budget,
                     )
                 }
@@ -436,7 +447,7 @@ impl<'a> Analysis<'a> {
                 && site.values.len() == 1
                 && matches!(site.values[0].value, Summary::Unknown)
             {
-                self.variadic_tuple(call, method, 0, depth, Some(recv))
+                self.variadic_tuple(call?, method, 0, depth, Some(recv))
             } else {
                 infer(slot)
             };

@@ -41,6 +41,12 @@ pub enum Summary {
     Pack(usize),
     Tuple(Box<[Summary]>),
     NonNilGetter(String),
+    Yielded {
+        source: Box<Summary>,
+        name: String,
+        position: usize,
+        count: usize,
+    },
     Projection {
         source: Box<Summary>,
         name: String,
@@ -418,7 +424,49 @@ fn summarize_input<'a>(
     *budget = budget.checked_sub(1)?;
     match expr.kind() {
         "identifier" => {
-            let writes = doc.writes_before(body, expr, budget)?;
+            let Some(writes) = doc.writes_before(body, expr, budget) else {
+                // A block parameter shadows the enclosing method's locals.
+                // Follow its actual receiver, never a same-named outer input.
+                let block = crate::analysis::ancestors(expr)
+                    .take_while(|n| *n != body)
+                    .find(|n| n.kind() == "block")?;
+                let params = block.child_by_field_name("params")?;
+                let names = params
+                    .named_children(&mut params.walk())
+                    .filter(|n| !n.is_extra())
+                    .collect::<Vec<_>>();
+                if names.len() > 8
+                    || doc.source(params).contains(['(', '*'])
+                    || names
+                        .iter()
+                        .any(|n| !matches!(n.kind(), "param" | "block_body_param"))
+                {
+                    return None;
+                }
+                let position = names
+                    .iter()
+                    .position(|n| doc.source(*n) == doc.source(expr))?;
+                let local = block.child_by_field_name("body")?;
+                if doc.writes_before(local, expr, budget)?.as_slice() != [None] {
+                    return None;
+                }
+                let call = block.parent()?;
+                if call.kind() != "call"
+                    || call
+                        .child_by_field_name("arguments")
+                        .is_some_and(|a| a.named_child_count() != 0)
+                {
+                    return None;
+                }
+                let recv = call.child_by_field_name("receiver")?;
+                let source = summarize_input(doc, method, body, recv, depth + 1, budget)?;
+                return Some(Summary::Yielded {
+                    source: Box::new(source),
+                    name: doc.source(call.child_by_field_name("method")?).into(),
+                    position,
+                    count: names.len(),
+                });
+            };
             if writes.is_empty() {
                 return Some(Summary::Named("NoReturn".into()));
             }
@@ -446,6 +494,27 @@ fn summarize_input<'a>(
                 operands: Box::new([input(receiver)?, input(args.named_child(0)?)?]),
                 optional: doc.source(expr).ends_with('?'),
             })
+        }
+        "call"
+            if expr
+                .child_by_field_name("method")
+                .is_some_and(|n| matches!(doc.source(n), "as" | "as?")) =>
+        {
+            let args = expr.child_by_field_name("arguments")?;
+            if args.has_error()
+                || args.named_child_count() != 1
+                || method.child_by_field_name("forall").is_some()
+            {
+                return None;
+            }
+            let ty = doc.source(args.named_child(0)?);
+            Some(Summary::Named(
+                if doc.source(expr.child_by_field_name("method")?) == "as?" {
+                    format!("{ty}?")
+                } else {
+                    ty.into()
+                },
+            ))
         }
         // The same block's result cannot establish its input.
         "yield" => None,
