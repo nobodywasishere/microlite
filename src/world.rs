@@ -1,5 +1,5 @@
 //! Data shared by a request's import graph, macro expansion and analysis.
-use crate::{index::Index, project::Project, server::Server};
+use crate::{document::Document, index::Index, macros::Value, project::Project};
 use std::collections::HashMap;
 
 pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
@@ -29,7 +29,46 @@ impl MethodEvidence<'_> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Inputs<'a> {
-    pub(crate) server: &'a Server,
+    pub(crate) host: &'a dyn MacroHost,
     pub(crate) project: &'a Project,
     pub(crate) origin: &'a str,
+}
+
+// The host owns overlays, import resolution and the queue of pending requests.
+pub(crate) trait MacroHost {
+    fn inspect(&self, uri: &str, query: &dyn Fn(&Document) -> Option<Value>) -> Option<Value>;
+    fn generator(&self, project: &Project, origin: &str, path: &str) -> Option<String>;
+    fn ecr(&self, uri: &str) -> bool;
+    fn run(&self, project: &Project, uri: String, argv: Vec<String>) -> Option<String>;
+    fn read(&self, project: &Project, caller: &str, name: &str, path: &str) -> Option<Value>;
+}
+
+impl<'a> Inputs<'a> {
+    pub(crate) fn at(self, origin: &'a str) -> Self {
+        Self { origin, ..self }
+    }
+
+    pub(crate) fn inspect(
+        self,
+        uri: &str,
+        query: impl Fn(&Document) -> Option<Value>,
+    ) -> Option<Value> {
+        self.host.inspect(uri, &query)
+    }
+
+    pub(crate) fn generator(self, path: &str) -> Option<String> {
+        self.host.generator(self.project, self.origin, path)
+    }
+
+    pub(crate) fn ecr(self, uri: &str) -> bool {
+        self.host.ecr(uri)
+    }
+
+    pub(crate) fn run(self, uri: String, argv: Vec<String>) -> Option<String> {
+        self.host.run(self.project, uri, argv)
+    }
+
+    pub(crate) fn read(self, caller: &str, name: &str, path: &str) -> Option<Value> {
+        self.host.read(self.project, caller, name, path)
+    }
 }

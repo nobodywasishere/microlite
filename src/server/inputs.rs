@@ -1,7 +1,7 @@
 //! External macro inputs. Queries only inspect the current snapshot. Hosts
 //! drain requests afterwards and keep sending changes on the same ticket.
 use super::{Project, Server};
-use crate::world::Inputs;
+use crate::world::{Inputs, MacroHost};
 use crate::{macros::Value as MacroValue, requires};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -156,7 +156,7 @@ impl Server {
 
     pub(crate) fn inputs_for<'a>(&'a self, uri: &'a str) -> Option<Inputs<'a>> {
         Some(Inputs {
-            server: self,
+            host: self,
             origin: uri,
             project: Project::find(&self.projects, uri)?,
         })
@@ -206,24 +206,19 @@ impl Server {
     }
 }
 
-impl<'a> Inputs<'a> {
+impl MacroHost for Server {
     // Only on a reflected body/location read does an edit to a method with
     // an unchanged signature invalidate the live macro graph.
-    pub(crate) fn inspect(
-        self,
+    fn inspect(
+        &self,
         uri: &str,
-        query: impl FnOnce(&crate::document::Document) -> Option<MacroValue>,
+        query: &dyn Fn(&crate::document::Document) -> Option<MacroValue>,
     ) -> Option<MacroValue> {
-        self.server
-            .inputs
-            .lock()
-            .unwrap()
-            .indexed
-            .insert(uri.to_owned());
-        if let Some(open) = self.server.open.get(uri) {
+        self.inputs.lock().unwrap().indexed.insert(uri.to_owned());
+        if let Some(open) = self.open.get(uri) {
             return query(&open.doc);
         }
-        let source = self.server.sources.get(uri)?;
+        let source = self.sources.get(uri)?;
         query(&crate::document::Document::new(
             &mut crate::parser(),
             source.text.clone(),
@@ -231,58 +226,49 @@ impl<'a> Inputs<'a> {
         ))
     }
 
-    pub(crate) fn at(self, origin: &'a str) -> Self {
-        Self { origin, ..self }
-    }
-
-    pub(crate) fn generator(self, path: &str) -> Option<String> {
+    fn generator(&self, project: &Project, origin: &str, path: &str) -> Option<String> {
         if path.is_empty() || path.len() > 4096 || path.contains(['\0', '*']) {
             return None;
         }
         if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
-            let relative = requires::project_path(&self.project.root, path)?;
-            let origin = &self.project.root;
+            let relative = requires::project_path(&project.root, path)?;
+            let origin = &project.root;
             return self
-                .server
-                .project_imports(origin, &format!("./{relative}"), Some(self.project))
+                .project_imports(origin, &format!("./{relative}"), Some(project))
                 .into_iter()
                 .next();
         }
-        let mut files = self
-            .server
-            .project_imports(self.origin, path, Some(self.project));
+        let mut files = self.project_imports(origin, path, Some(project));
         (files.len() == 1).then(|| files.remove(0))
     }
 
-    pub(crate) fn ecr(self, uri: &str) -> bool {
-        self.server
-            .stdlib_root
+    fn ecr(&self, uri: &str) -> bool {
+        self.stdlib_root
             .as_deref()
             .is_some_and(|sdk| uri.strip_prefix(sdk) == Some("ecr/process.cr"))
     }
 
-    pub(crate) fn run(self, uri: String, argv: Vec<String>) -> Option<String> {
-        let root = &self.project.root;
-        if Project::find(&self.server.projects, &uri)?.root != *root
-            || !self.server.sources.contains_key(&uri)
+    fn run(&self, project: &Project, uri: String, argv: Vec<String>) -> Option<String> {
+        let root = &project.root;
+        if Project::find(&self.projects, &uri)?.root != *root
+            || !self.sources.contains_key(&uri)
             || self
-                .server
                 .open
                 .get(&uri)
-                .is_some_and(|f| !self.server.matches_disk(&uri, &f.doc))
+                .is_some_and(|f| !self.matches_disk(&uri, &f.doc))
             || argv.len() > 128
             || argv.iter().any(|s| s.contains('\0'))
             || argv.iter().map(String::len).sum::<usize>() > crate::macros::GENERATOR_BYTES
         {
             return None;
         }
-        let mut cache = self.server.inputs.lock().unwrap();
+        let mut cache = self.inputs.lock().unwrap();
         let key = (uri, argv);
         if let Some(run) = cache.runs.get(&key) {
             return run.output.clone();
         }
         if cache.runs.len() < 128 {
-            let target = &self.project.program().target;
+            let target = &project.program().target;
             cache.next += 1;
             let ticket = cache.next;
             cache.requests.push(
@@ -301,33 +287,27 @@ impl<'a> Inputs<'a> {
         None
     }
 
-    pub(crate) fn read(self, caller: &str, name: &str, path: &str) -> Option<MacroValue> {
+    fn read(&self, project: &Project, caller: &str, name: &str, path: &str) -> Option<MacroValue> {
         if path.is_empty() || path.len() > 4096 || path.contains('\0') {
             return None;
         }
-        let root = &self.project.root;
+        let root = &project.root;
         let relative = requires::project_path(root, path)?;
         let candidates: Vec<_> = requires::spellings(&relative)
             .map(|s| format!("{root}{s}"))
             .collect();
         let uri = candidates.first()?;
-        if Project::find(&self.server.projects, uri)?.root != *root {
+        if Project::find(&self.projects, uri)?.root != *root {
             return None;
         }
         for key in &candidates {
             if let Some(text) = self
-                .server
                 .open
                 .get(key)
                 .map(|f| &f.doc.text)
-                .or_else(|| self.server.sources.get(key).map(|s| &s.text))
+                .or_else(|| self.sources.get(key).map(|s| &s.text))
             {
-                self.server
-                    .inputs
-                    .lock()
-                    .unwrap()
-                    .indexed
-                    .insert(key.clone());
+                self.inputs.lock().unwrap().indexed.insert(key.clone());
                 return match name {
                     "file_exists?" => Some(MacroValue::Bool(true)),
                     _ if text.len() <= MAX_FILE => Some(MacroValue::Str(text.clone())),
@@ -335,8 +315,7 @@ impl<'a> Inputs<'a> {
                 };
             }
         }
-        self.server
-            .inputs
+        self.inputs
             .lock()
             .unwrap()
             .read(root, uri.clone(), name, caller)
