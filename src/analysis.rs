@@ -744,6 +744,31 @@ impl<'a> Analysis<'a> {
         id: Node<'a>,
         infer: impl Fn(Node<'a>) -> Option<Receiver>,
     ) -> Option<Receiver> {
+        self.assigned_value(assign, id, infer).or_else(|| {
+            // The field restriction holds after every successful write.
+            // Other constructor evidence may no longer describe this value.
+            if id.kind() != "instance_var" {
+                return None;
+            }
+            let owner = self.implicit(id);
+            let name = self.doc.source(id);
+            if owner.class {
+                return None;
+            }
+            let (_, field) = self.field_targets(&owner, name).into_iter().next()?;
+            if !field.field_restriction {
+                return None;
+            }
+            self.field_type(&owner, name)
+        })
+    }
+
+    fn assigned_value(
+        &self,
+        assign: Node<'a>,
+        id: Node<'a>,
+        infer: impl Fn(Node<'a>) -> Option<Receiver>,
+    ) -> Option<Receiver> {
         let lhs = assign
             .children_by_field_name("lhs", &mut assign.walk())
             .filter(Node::is_named)

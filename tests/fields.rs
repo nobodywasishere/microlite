@@ -398,3 +398,40 @@ fn unrelated_type_level_blocks_and_class_accessors_stay_in_class_scope() {
         hover("", &usage, "def self.label : Bool");
     }
 }
+
+#[test]
+fn a_write_with_unknown_result_keeps_the_declared_storage_type_only_for_instance_fields() {
+    let lib = r#"class Buffer(T)
+  def grow; end
+end
+class Bucket(T)
+  @store : Buffer(T)
+  def initialize
+    @store = Buffer(T).new
+    @other = Buffer(T).new
+  end
+end
+class Text
+  def trim; end
+end"#;
+    for write in [
+        "@store = resize",
+        "@store, length = resize",
+        "@store, length = resize, 2",
+    ] {
+        let usage = format!("class Bucket(T)\n def update\n  {write}\n  @store.gr¦ow\n end\nend");
+        definition(lib, &usage, 1, 6);
+        let usage = usage.replace("@store.gr¦ow", "copy = @store\n  co¦py");
+        hover(lib, &usage, "copy : Buffer(T)");
+    }
+    for (method, field) in [
+        ("update", "@other"),
+        ("self.update", "@store"),
+        ("update", "store"),
+    ] {
+        let usage = format!(
+            "class Bucket(T)\n def {method}\n  {field} = resize\n  {field}.gr¦ow\n end\nend"
+        );
+        assert_eq!(query(lib, &usage, "definition"), json!([]), "{usage}");
+    }
+}
