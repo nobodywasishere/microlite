@@ -57,6 +57,7 @@ impl Server {
                 .any(|uri| uri.starts_with(root))
         {
             self.sdk = Default::default();
+            self.previous_sdk = None;
             self.live = Default::default();
         }
     }

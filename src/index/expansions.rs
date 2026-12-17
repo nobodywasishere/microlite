@@ -90,14 +90,8 @@ impl Declaration {
 }
 
 impl Index {
-    pub(crate) fn same_macro_inputs(&self, next: &Self) -> bool {
-        self.sites.len() == next.sites.len()
-            && self
-                .sites
-                .iter()
-                .zip(&next.sites)
-                .all(|(a, b)| a.same_input(b))
-            && self.declarations.len() == next.declarations.len()
+    pub(crate) fn same_macro_declarations(&self, next: &Self) -> bool {
+        self.declarations.len() == next.declarations.len()
             && self
                 .declarations
                 .iter()
@@ -111,7 +105,7 @@ impl Index {
                         && a.documentation == b.documentation
                         && a.generated == b.generated
                         && a.private == b.private
-                        && a.yields == b.yields
+                        && a.accepts_block() == b.accepts_block()
                         && a.includes == b.includes
                         && a.superclass == b.superclass
                         && a.annotations == b.annotations

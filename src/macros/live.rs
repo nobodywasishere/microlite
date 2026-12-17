@@ -4,7 +4,7 @@
 //! preserve their own declaration positions.
 use super::{Context, Document, Index, MAX_SOURCE, Node, Value};
 use crate::document::Span;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone)]
 pub(crate) struct Site {
@@ -17,7 +17,7 @@ pub(crate) struct Site {
 }
 
 impl Site {
-    pub(crate) fn same_input(&self, other: &Self) -> bool {
+    fn same_input(&self, other: &Self) -> bool {
         self.code == other.code
             && self.owner == other.owner
             && self.name == other.name
@@ -376,10 +376,22 @@ fn schedule(
 // A generated declaration starts at its invocation or the method that
 // triggered method_added. Moving a macro across a declaration changes
 // visibility even when both lists are individually unchanged.
-fn anchors(old: &Index, next: &Index) -> Option<BTreeMap<usize, (usize, Span, Span)>> {
+fn anchors(
+    old: &Index,
+    next: &Index,
+    names: &HashSet<String>,
+) -> Option<BTreeMap<usize, (usize, Span, Span)>> {
     let mut anchors = BTreeMap::new();
     let mut order = Vec::new();
-    for (a, b) in old.sites.iter().zip(&next.sites) {
+    // Match collect's skip before charging fuel. A runtime call cannot
+    // affect expansion if its name was never installed, even by a macro.
+    let active = |site: &&Site| site.name.as_ref().is_none_or(|name| names.contains(name));
+    let mut newer = next.sites.iter().filter(active);
+    for a in old.sites.iter().filter(active) {
+        let b = newer.next()?;
+        if !a.same_input(b) {
+            return None;
+        }
         // At byte zero declarations are visible to a nested expansion
         // at the same site. Moving away from zero can change the result.
         if (a.start == 0) != (b.start == 0) {
@@ -392,6 +404,9 @@ fn anchors(old: &Index, next: &Index) -> Option<BTreeMap<usize, (usize, Span, Sp
         {
             return None;
         }
+    }
+    if newer.next().is_some() {
+        return None;
     }
     for (a, b) in old.declarations.iter().zip(&next.declarations) {
         order.push((a.start, b.start));
@@ -416,7 +431,8 @@ pub(crate) struct Live {
     // Reflection and runtime lookup share the same require order and
     // generated declarations. File positions belong to this graph only.
     pub(crate) owners: super::Owners,
-    position_sensitive: std::collections::HashSet<String>,
+    position_sensitive: HashSet<String>,
+    macro_names: HashSet<String>,
     paths: Vec<String>,
     target: crate::project::Target,
     indexes: BTreeMap<String, Index>,
@@ -427,21 +443,34 @@ impl Live {
     // Keep the file order and generated declarations only while every
     // invocation still sees the same declarations in the same order.
     pub(crate) fn refresh(&mut self, uri: &str, old: &Index, next: &Index) -> bool {
+        self.displaced(uri, old, next).is_none()
+    }
+
+    // Return the previous graph on an incompatible change. An immediate
+    // repair can then run the same validity checks against its old source.
+    pub(crate) fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
         if !self.paths.iter().any(|path| path == uri) {
-            return true;
+            return None;
         }
         if !self.position_sensitive.contains(uri)
-            && old.same_macro_inputs(next)
-            && let Some(anchors) = anchors(old, next)
-            && self
+            && old.same_macro_declarations(next)
+            && let Some(anchors) = anchors(old, next, &self.macro_names)
+        {
+            if self
                 .indexes
                 .get_mut(uri)
                 .is_none_or(|overlay| overlay.refresh_source(next, &anchors).is_some())
-        {
-            return true;
+            {
+                return None;
+            }
+            // Rebasing may have consumed part of the overlay.
+            *self = Self::default();
         }
-        *self = Self::default();
-        false
+        Some(std::mem::take(self))
+    }
+
+    pub(crate) fn file_count(&self) -> usize {
+        self.paths.len()
     }
 
     pub(crate) fn matches(
@@ -630,6 +659,7 @@ impl Live {
                 live.indexes.insert((*uri).into(), index);
             }
         }
+        live.macro_names = macros.into_keys().collect();
         live
     }
 }
@@ -694,6 +724,44 @@ end"#;
         assert_eq!(snapshot(&live), snapshot(&collect(&next)));
         assert!(live.refresh("source", &next, &old));
         assert_eq!(snapshot(&live), original);
+    }
+
+    #[test]
+    fn runtime_calls_and_explicit_block_bodies_do_not_force_expansion() {
+        let before = index("def visit(&block : Int32 ->); yield 1; end\nApp.run");
+        let after = index("def visit(&block : Int32 ->); nil; end");
+        assert_ne!(before.sites.len(), after.sites.len());
+        assert!(collect(&before).refresh("source", &before, &after));
+
+        let before = index("def visit; yield 1; end");
+        let after = index("def visit; nil; end");
+        assert!(!collect(&before).refresh("source", &before, &after));
+    }
+
+    #[test]
+    fn generated_macro_names_still_invalidate_when_their_calls_change() {
+        let source = r#"macro install
+  macro tag
+    def self.tagged; end
+  end
+end
+class Example
+  install
+  tag
+end"#;
+        let before = index(source);
+        let after = index(&source.replace("  tag\n", "  run\n"));
+        let mut live = collect(&before);
+        assert!(
+            live.get("source")
+                .unwrap()
+                .1
+                .declarations
+                .iter()
+                .any(|d| d.name == "tagged")
+        );
+        assert!(!live.refresh("source", &before, &after));
+        assert!(!collect(&after).refresh("source", &after, &before));
     }
 
     #[test]

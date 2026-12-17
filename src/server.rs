@@ -30,12 +30,21 @@ pub(crate) struct SearchGraphs<'a> {
     edges: HashMap<(&'a str, &'a str), Scope<'a>>,
 }
 
+// Keep at most one displaced SDK, either from a file switch or a single
+// incompatible edit. An edited graph must revalidate against its old index
+// before it can participate in lookup again.
+struct PreviousSdk {
+    graph: crate::macros::Live,
+    edit: Option<(String, Index)>,
+}
+
 pub struct Server {
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
     parser: Parser,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
     sdk: crate::macros::Live,
+    previous_sdk: Option<Box<PreviousSdk>>,
     pub(crate) macro_api: crate::analysis::macro_api::MacroApi,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
@@ -59,6 +68,7 @@ impl Default for Server {
             expansions: expansions::Expansions::default(),
             live: Default::default(),
             sdk: Default::default(),
+            previous_sdk: None,
             macro_api: Default::default(),
             graphs: Mutex::default(),
             projects: vec![],
@@ -88,6 +98,7 @@ impl Server {
     }
 
     fn clear_program(&mut self) {
+        self.previous_sdk = None;
         self.references.clear();
         self.live = Default::default();
         self.graphs.get_mut().unwrap().clear();
@@ -298,6 +309,7 @@ impl Server {
                         version,
                     );
                     let next = Project::collect(&self.projects, &f.doc);
+                    let previous = self.previous_sdk.take();
                     let imports_changed = next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires;
                     if imports_changed {
@@ -311,8 +323,21 @@ impl Server {
                         if sdk_file {
                             self.sdk = Default::default();
                         }
-                    } else if sdk_file && !self.sdk.refresh(uri, &f.index, &next) {
+                    } else if sdk_file && let Some(graph) = self.sdk.displaced(uri, &f.index, &next)
+                    {
                         self.live = Default::default();
+                        if let Some(mut saved) = previous
+                            && let Some((path, old)) = &saved.edit
+                            && path == uri
+                            && saved.graph.refresh(uri, old, &next)
+                        {
+                            self.sdk = saved.graph;
+                        } else if graph.file_count() > 0 {
+                            self.previous_sdk = Some(Box::new(PreviousSdk {
+                                graph,
+                                edit: Some((uri.to_owned(), std::mem::take(&mut f.index))),
+                            }));
+                        }
                     } else {
                         self.live.refresh(uri, &f.index, &next);
                     }
@@ -523,9 +548,31 @@ impl Server {
         if let Some(root) = sdk
             && !self.sdk.matches(&self.sdk_files(uri, root), target)
         {
-            self.sdk = Default::default();
+            let outgoing = std::mem::take(&mut self.sdk);
+            let mut previous = self.previous_sdk.take();
             let files = self.sdk_files(uri, root);
-            self.sdk = crate::macros::Live::collect(&files, target, None);
+            if let Some(saved) = previous
+                .take_if(|saved| saved.edit.is_none() && saved.graph.matches(&files, target))
+            {
+                self.sdk = saved.graph;
+            } else {
+                // Prefer the larger entrypoint graph through a sequence of
+                // detached files. Drop the other before building a new one.
+                if outgoing.file_count() > files.len()
+                    && previous
+                        .as_ref()
+                        .is_none_or(|saved| outgoing.file_count() > saved.graph.file_count())
+                {
+                    previous = Some(Box::new(PreviousSdk {
+                        graph: outgoing,
+                        edit: None,
+                    }));
+                } else {
+                    drop(outgoing);
+                }
+                self.sdk = crate::macros::Live::collect(&files, target, None);
+                self.previous_sdk = previous;
+            }
         }
         self.live = crate::macros::Live::collect(&self.reachable(uri), target, sdk);
     }
