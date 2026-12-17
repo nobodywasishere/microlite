@@ -288,7 +288,7 @@ impl<'a> Analysis<'a> {
                 },
             );
         }
-        let mut result = None;
+        let mut result: Option<String> = None;
         for (uri, method) in candidates {
             let block = method
                 .parameters
@@ -358,10 +358,21 @@ impl<'a> Analysis<'a> {
             } else {
                 return None;
             };
-            if result.as_ref().is_some_and(|prior| prior != &ty) {
-                return None;
+            if let Some(prior) = result
+                && prior != ty
+            {
+                // Overloads must agree on every known input. A missing
+                // yield path in either overload keeps that input open.
+                let known = |name: &str| {
+                    unions::join(unions::members(name).into_iter().filter(|&t| t != UNKNOWN))
+                };
+                if known(&prior)? != known(&ty)? {
+                    return None;
+                }
+                result = Some(unions::join([prior, ty])?);
+            } else {
+                result = Some(ty);
             }
-            result = Some(ty);
         }
         Some(Receiver {
             name: result?,

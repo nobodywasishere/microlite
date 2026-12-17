@@ -290,3 +290,24 @@ end"#;
         assert!(query(lib, body, "hover").is_null(), "{body}");
     }
 }
+
+#[test]
+fn block_overloads_preserve_uncertainty_when_all_known_inputs_agree() {
+    let known = "def expose(key : String, & : Parcel ->); end";
+    let partial = "def expose(key : Int32, &); yield Parcel.new; yield mystery; end";
+    let parcel = "class Parcel\n  def code : Symbol; :ok; end\nend";
+    let hover = "expose(missing) { |item| it¦em }";
+    let jump = "expose(missing) { |item| item.co¦de }";
+    for (first, second) in [(known, partial), (partial, known)] {
+        let lib = format!("{parcel}\n{first}\n{second}");
+        let item = query(&lib, hover, "hover");
+        assert_eq!(item["contents"]["value"], "item : ~Parcel", "{lib}: {item}");
+        let locs = query(&lib, jump, "definition");
+        assert_eq!(locs[0]["range"]["start"]["line"], 1, "{locs}");
+        for conflict in ["Other.new", "nil", "Parcel.new; yield Other.new"] {
+            let different = lib.replace("yield Parcel.new", &format!("yield {conflict}"));
+            assert!(query(&different, hover, "hover").is_null(), "{different}");
+            assert_eq!(query(&different, jump, "definition"), json!([]));
+        }
+    }
+}
