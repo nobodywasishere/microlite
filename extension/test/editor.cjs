@@ -131,9 +131,18 @@ exports.run = async function () {
     assert.match(signature.documentation.value ?? signature.documentation, /Search records/);
     assert.equal(help.activeParameter, active);
   }
-  const hints = await vscode.commands.executeCommand(
-    "vscode.executeInlayHintProvider", main, doc.lineAt(8).range
-  );
+  const preferences = () => vscode.workspace.getConfiguration("microlite", main);
+  const configure = async (key, value) => {
+    await preferences().update(key, value, vscode.ConfigurationTarget.Workspace);
+    const expected = value ?? preferences().inspect(key).defaultValue;
+    await waitFor(() => preferences().get(key) === expected, "Setting did not update: " + key);
+  };
+  const argumentHints = () => run("vscode.executeInlayHintProvider", main, doc.lineAt(8).range);
+  assert.equal(preferences().get("inlayHints.enabled"), false);
+  assert.equal(preferences().get("compactUnknowns"), true);
+  assert.deepEqual(await argumentHints(), []);
+  await configure("inlayHints.enabled", true);
+  const hints = await argumentHints();
   assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind, h.paddingRight]),
     [[14, "q:", vscode.InlayHintKind.Parameter, true], [20, "limit:", vscode.InlayHintKind.Parameter, true]]);
 
@@ -195,8 +204,14 @@ exports.run = async function () {
   await checkHints(": Int32");
   await edit(hinted.uri, hinted.lineAt(17).range, "  item.");
   await checkHints(": Int32", ": ~Int32");
+  await configure("compactUnknowns", false);
+  await checkHints(": Int32", ": Int32 | _");
+  await configure("compactUnknowns", undefined);
+  await checkHints(": Int32", ": ~Int32");
   await edit(hinted.uri, hinted.lineAt(17).range, "  nil");
   await checkHints(": Int32", ": Int32?");
+  await configure("inlayHints.enabled", undefined);
+  assert.deepEqual(await argumentHints(), []);
 
   await edit(main, new vscode.Range(8, 20, 8, 22), "");
   assert.equal((await at("SignatureHelp", 20, 8))?.activeParameter, 1, "unfinished call");
@@ -240,6 +255,8 @@ exports.run = async function () {
   await checkEdit(other, 9, 8, "@status", "@sta");
   await edit(main, new vscode.Range(2, 7, 2, 11), "ready?");
   await checkEdit(doc, 2, 12, "ready?", "ready?");
+  const [inferred] = await at("Hover", 9);
+  assert.match(inferred.contents[0].value, /def ready\? : Bool/);
   await edit(main, new vscode.Range(2, 2, 2, 13), '"🌒"; user.name');
   const [moved] = await at("Hover", 15);
   assert.equal(doc.getText(moved.range), "name");

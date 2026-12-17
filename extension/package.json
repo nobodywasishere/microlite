@@ -17,6 +17,18 @@
     "configuration": {
       "title": "Microlite",
       "properties": {
+        "microlite.inlayHints.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Show inferred types and argument names inline in Crystal and ECR files."
+        },
+        "microlite.compactUnknowns": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Abbreviate partially known types in hovers and inlay hints, for example ~String instead of String | _."
+        },
         "microlite.checkOnSave": {
           "type": "boolean",
           "default": true,

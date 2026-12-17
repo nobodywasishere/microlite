@@ -26,10 +26,6 @@ function settingsForProject(config) {
     if (!nonempty(config.stdlibPath)) throw new Error("Expected a standard library path.");
     settings.stdlibPath = config.stdlibPath;
   }
-  if (config.compactUnknowns !== undefined) {
-    if (typeof config.compactUnknowns !== "boolean") throw new Error("compactUnknowns must be true or false.");
-    settings.compactUnknowns = config.compactUnknowns;
-  }
   if (config.entrypoints === undefined && config.activeEntrypoint === undefined) return settings;
   if (!Array.isArray(config.entrypoints) || !config.entrypoints.length) {
     throw new Error("Expected a non-empty entrypoints array.");
@@ -663,7 +659,24 @@ exports.activate = async context => {
     if (method === "semanticTokens/full" || method === "documentSymbol" || revision === client.revision) return result;
   };
 
+  const typeRequest = async (method, doc, token, params) => {
+    const preference = () => {
+      const config = workspace.getConfiguration("microlite", doc.uri);
+      if (method === "inlayHint" && config.get("inlayHints.enabled", false) !== true) return;
+      return config.get("compactUnknowns", true) !== false;
+    };
+    const compactUnknowns = preference();
+    if (compactUnknowns === undefined) return [];
+    const result = await request(method, doc, token, { ...params, compactUnknowns });
+    // A folder's settings can change while the worker is answering.
+    if (compactUnknowns === preference()) return result;
+  };
+
   context.subscriptions.push(
+    workspace.onDidChangeConfiguration(change => {
+      if (change.affectsConfiguration("microlite.inlayHints.enabled") ||
+          change.affectsConfiguration("microlite.compactUnknowns")) client.hints.fire();
+    }),
     workspace.onDidOpenTextDocument(opened),
     workspace.onDidChangeTextDocument(({ document: doc, contentChanges }) => {
       if (languageId(doc) && contentChanges.length) {
@@ -728,7 +741,7 @@ exports.activate = async context => {
     }),
     languages.registerHoverProvider(selector, {
       async provideHover(doc, pos, token) {
-        const hover = await request("hover", doc, token, { position: point(pos) });
+        const hover = await typeRequest("hover", doc, token, { position: point(pos) });
         if (!hover) return;
         const content = hover.contents.kind === "markdown"
           ? documentation(hover.contents)
@@ -771,7 +784,7 @@ exports.activate = async context => {
     languages.registerInlayHintsProvider(selector, {
       onDidChangeInlayHints: client.hints.event,
       async provideInlayHints(doc, visible, token) {
-        const items = await request("inlayHint", doc, token, {
+        const items = await typeRequest("inlayHint", doc, token, {
           range: { start: point(visible.start), end: point(visible.end) }
         });
         return items?.map(item => {

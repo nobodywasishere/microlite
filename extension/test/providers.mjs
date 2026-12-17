@@ -65,7 +65,14 @@ async function activate(t, {
     providers.set(key, Object.entries(provider).find(([name]) => name.startsWith("provide"))[1]);
     return { dispose: () => providers.delete(key) };
   };
+  const settings = new Map();
   const ws = {
+    getConfiguration(section, resource) {
+      assert.equal(section, "microlite");
+      const folder = folders.find(root => String(resource).startsWith(root + "/"));
+      return { get: (key, fallback) => settings.get(folder)?.[key] ?? settings.get("")?.[key] ?? fallback };
+    },
+    onDidChangeConfiguration: watch("settings"),
     isTrusted: trusted,
     workspaceFolders: folders.map((folder, i) => ({ uri: Uri.parse(folder), name: "files" + i })),
     textDocuments: documents,
@@ -216,6 +223,10 @@ async function activate(t, {
   const host = {
     files, events, providers, sent, replies, probes, reads, directories, executions,
     activity: [], shown: 0, errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
+    configure(key, value, folder = "") {
+      settings.set(folder, { ...settings.get(folder), [key]: value });
+      events.get("settings")({ affectsConfiguration: name => name === "microlite." + key });
+    },
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -303,7 +314,7 @@ for (const browser of [true, false]) {
     assert.equal(targets[0].uri.toString(), userUri);
     assert.deepEqual(structuredClone(targets[0].range), span(2, 6, 12));
     const hover = await providers.get("hover")(a, pos(2, 9), {});
-    assert.deepEqual(hover.contents, { value: "def ready?", language: "crystal" });
+    assert.deepEqual(hover.contents, { value: "def ready? : Bool", language: "crystal" });
     assert.deepEqual(structuredClone(hover.range), span(2, 7, 13));
     const completions = await providers.get("completion")(a, pos(2, 7), {});
     const method = completions.find(i => i.label === "ready?");
@@ -351,6 +362,7 @@ for (const browser of [true, false]) {
       assert.match(selected.documentation.value ?? selected.documentation, /Search records/);
       assert.deepEqual(selected.parameters.map(p => p.label), ["q : String", "limit : Int32"]);
     }
+    host.configure("inlayHints.enabled", true);
     const hints = await providers.get("hints")(a, span(2, 0, 22), {});
     assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind, h.paddingRight]),
       [[14, "q:", 2, true], [20, "limit:", 2, true]]);
@@ -368,6 +380,23 @@ for (const browser of [true, false]) {
     assert.deepEqual(await host.labels(a, pos(2, 10)), []);
   });
 
+  test((browser ? "web" : "desktop") + " hovers only the selected overload with hints off", async t => {
+    const main = doc(sourceUri, [
+      "# Numeric input.", "def describe(value : Int32); true; end",
+      "# Boolean input.", "def describe(value : Bool)", '  value ? "ready" : missing', "end"
+    ].join("\n"));
+    const host = await activate(t, { browser, documents: [main] });
+    for (const [compact, label] of [[true, "~String"], [false, "String | _"]]) {
+      host.configure("compactUnknowns", compact);
+      const hover = await host.providers.get("hover")(main, pos(3, 6), {});
+      assert.equal(hover.contents.value,
+        "```crystal\ndef describe(value : Bool) : " + label + "\n```\n\nBoolean input.");
+      assert.deepEqual(structuredClone(hover.range), span(3, 4, 12));
+    }
+    assert.deepEqual(await host.providers.get("hints")(main, span(3, 0, 26), {}), []);
+    if (browser) assert.ok(!host.sent.some(m => m.method === "textDocument/inlayHint"));
+  });
+
   test((browser ? "web" : "desktop") + " refreshes visible type and argument hints without saving", async t => {
     const lines = [
       "def describe(item)", '  title = "new"', "  rank(1)", "  title", "end",
@@ -375,6 +404,7 @@ for (const browser of [true, false]) {
     ];
     const main = doc(sourceUri, lines.join("\n"));
     const host = await activate(t, { browser, documents: [main] });
+    host.configure("inlayHints.enabled", true);
     const visible = async (start = pos(0, 0), end = pos(9, 0)) => {
       const hints = await host.providers.get("hints")(main, { start, end }, {});
       return hints.map(h => [h.position.line, h.position.character, h.label, h.kind, !!h.paddingLeft, !!h.paddingRight]);
@@ -397,7 +427,51 @@ for (const browser of [true, false]) {
   });
 }
 
-test("compactUnknowns controls partial types separately for each workspace folder", async t => {
+test("hints are opt-in and live settings discard replies with stale type displays", async t => {
+  const manifest = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+  for (const [name, value] of [["inlayHints.enabled", false], ["compactUnknowns", true]]) {
+    const setting = manifest.contributes.configuration.properties["microlite." + name];
+    assert.equal(setting.type, "boolean");
+    assert.equal(setting.scope, "resource");
+    assert.equal(setting.default, value);
+  }
+
+  const main = doc(sourceUri, 'def log(n : Int32); end\nvalue = log(1)');
+  const host = await activate(t, { documents: [main] });
+  const hints = () => host.providers.get("hints")(main, span(1, 0, 14), {});
+  const hover = () => host.providers.get("hover")(main, pos(1, 9), {});
+  const sent = () => host.sent.filter(m => m.method === "textDocument/inlayHint").length;
+  assert.deepEqual(await hints(), []);
+  assert.equal(sent(), 0);
+  assert.ok(await hover());
+  let refreshes = host.refreshes;
+  host.configure("checkOnSave", false);
+  assert.equal(host.refreshes, refreshes);
+  host.configure("inlayHints.enabled", true);
+  assert.equal(host.refreshes, ++refreshes);
+  assert.deepEqual((await hints()).map(h => h.kind), [1, 2]);
+
+  host.delay = true;
+  const pending = [hints(), hover()];
+  await new Promise(resolve => setImmediate(resolve));
+  host.configure("compactUnknowns", false);
+  assert.equal(host.refreshes, ++refreshes);
+  host.replies.shift()();
+  host.replies.shift()();
+  assert.deepEqual(await Promise.all(pending), [undefined, undefined]);
+  const late = hints();
+  await new Promise(resolve => setImmediate(resolve));
+  host.configure("inlayHints.enabled", false);
+  assert.equal(host.refreshes, ++refreshes);
+  host.replies.shift()();
+  assert.equal(await late, undefined);
+  host.delay = false;
+  assert.deepEqual(await hints(), []);
+  assert.equal(sent(), 3);
+  assert.ok(await hover());
+});
+
+test("VS Code settings control partial types per folder and override obsolete project keys", async t => {
   const source = [
     "def report(flag : Bool, pair : Int32 | String, maybe : Int32?) : Nil",
     "  partial = flag ? 1 : missing",
@@ -412,20 +486,31 @@ test("compactUnknowns controls partial types separately for each workspace folde
   const folders = ["default", "compact", "verbose"].map(name => "memfs://editor/" + name);
   const documents = folders.map(folder => doc(folder + "/main.cr", source));
   const files = new Map([
-    [folders[1] + "/.microlite.json", '{"compactUnknowns":true,"entrypoints":[{"path":"main.cr"}]}'],
-    [folders[2] + "/.microlite.json", '{"compactUnknowns":false}']
+    [folders[0] + "/.microlite.json", '{"compactUnknowns":false,"inlayHints":{"enabled":true}}'],
+    [folders[1] + "/.microlite.json", '{"compactUnknowns":"obsolete","entrypoints":[{"path":"main.cr"}]}'],
+    [folders[2] + "/.microlite.json", '{"compactUnknowns":true}']
   ]);
   const host = await activate(t, { folders, files, documents });
   const sent = host.sent[0].params.workspaceFolders;
-  assert.deepEqual(sent.map(folder => folder.microlite?.compactUnknowns), [undefined, true, false]);
+  assert.deepEqual(host.errors, []);
+  assert.deepEqual(sent.map(folder => folder.microlite), [
+    {}, { entrypoints: [{ name: "main.cr", path: "main.cr" }], activeEntrypoint: "main.cr" }, {}
+  ]);
+  for (const folder of folders.slice(1)) host.configure("inlayHints.enabled", true, folder);
+  host.configure("compactUnknowns", true, folders[1]);
+  host.configure("compactUnknowns", false, folders[2]);
   for (const [i, document] of documents.entries()) {
     const expected = i === 2
       ? ["Int32 | _", "Int32 | String | _", "Int32 | Nil | _", "Array(Int32 | _)"]
       : ["~Int32", "~(Int32 | String)", "~Int32?", "Array(~Int32)"];
     const hints = await host.providers.get("hints")(document, { start: pos(0, 0), end: pos(9, 0) }, {});
-    assert.deepEqual(hints.map(h => h.label), [...expected, "_", "Int32?"].map(type => ": " + type));
+    const labels = [...expected, "_", "Int32?"].map(type => ": " + type);
+    assert.deepEqual(hints.map(h => h.label), i === 0 ? [] : labels);
     const hover = await host.providers.get("hover")(document, pos(7, 4), {});
     assert.equal(hover.contents.value, "partial : " + expected[0]);
+    const requests = host.sent.filter(m => m.params?.textDocument?.uri === document.uri &&
+      ["textDocument/inlayHint", "textDocument/hover"].includes(m.method));
+    assert.deepEqual(requests.map(m => m.params.compactUnknowns), i === 0 ? [true] : [i !== 2, i !== 2]);
   }
 });
 
@@ -601,7 +686,7 @@ test("concurrent replies are matched by ID, and disposal releases outstanding re
   const symbols = host.providers.get("symbols")(b, {});
   await new Promise(resolve => setImmediate(resolve));
   host.replies[1]();
-  assert.equal((await hover).contents.value, "def ready?");
+  assert.equal((await hover).contents.value, "def ready? : Bool");
   host.replies[0]();
   assert.equal((await targets)[0].uri.toString(), userUri);
   host.dispose();
@@ -736,7 +821,7 @@ test("a slow scan pauses between batches and does not invalidate interactive que
   assert.equal(indexed(), 8);
   assert.equal(host.sent.at(-1).method, "microlite/barrier");
   host.replies.shift()();
-  assert.equal((await query).contents.value, "def ready?");
+  assert.equal((await query).contents.value, "def ready? : Bool");
   host.delay = false;
   host.replies.shift()();
   await new Promise(resolve => setImmediate(resolve));
@@ -833,7 +918,7 @@ test("the bundle prioritizes core sources and waits for the worker between backg
   assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 8);
   assert.equal(host.sent.at(-1).method, "microlite/barrier");
   host.replies.shift()();
-  assert.equal((await hover).contents.value, "def ready?");
+  assert.equal((await hover).contents.value, "def ready? : Bool");
   assert.equal(host.refreshes, before);
   host.delay = false;
   host.replies.shift()();
@@ -1014,6 +1099,7 @@ test("ECR.render preserves generic and nilable array types through indexed templ
   const [binding] = await at("definition", 1, lines[1].indexOf("hour_attributes"));
   assert.equal(binding.uri.toString(), view.uri.toString());
   assert.deepEqual(structuredClone(binding.range), span(0, lines[0].indexOf("hour_attributes"), lines[0].indexOf(" =")));
+  host.configure("inlayHints.enabled", true);
   const hints = await host.providers.get("hints")(view, span(0, 0, lines[0].length), {});
   assert.deepEqual(hints.map(h => [h.position.character, h.label, h.kind]), [[lines[0].indexOf(" ="), ": String?", 1]]);
 });
@@ -1049,7 +1135,7 @@ test("ECR.render resolves enum predicates and Float64 rounding on indexed getter
     [1, "wind_direction", "def wind_direction : Float64", entry, span(3, 11, 25)],
     [1, "round", round, number.href, span(overload, 6, 11)],
     [1, "to_i", "def to_i : Int32", primitives.href, span(key, col, col + 4)],
-    [2, "round", sdk[digits].trim(), number.href, span(digits, 6, 11)]
+    [2, "round", sdk[digits].trim() + " : Float64", number.href, span(digits, 6, 11)]
   ]) {
     await t.test(signature, async () => {
       const column = lines[line].indexOf(name);
@@ -1098,6 +1184,7 @@ for (const [file, language, browser] of [
     assert.deepEqual(structuredClone(hover.range), span(2, name, name + 6));
     const help = await providers.get("signature")(template, pos(2, quote), {});
     assert.equal(help.signatures[0].parameters[0].label, "q : String");
+    host.configure("inlayHints.enabled", true);
     const hints = await providers.get("hints")(template, span(2, 0, lines[2].length), {});
     assert.deepEqual(hints.map(h => [h.position.character, h.label]), [[quote, "q:"]]);
     const symbols = await providers.get("symbols")(template, {});
@@ -1325,7 +1412,6 @@ test("invalid configuration disables discovery and builds and reports the offend
     ["{", /JSON|property name/],
     ...[{ entrypoint: "old.cr" }, { flags: [] }, { crystalVersion: "1.16.0", entrypoints: [{ path: "app.cr" }] }]
       .map(value => [JSON.stringify(value), /Move .*entrypoints/]),
-    ...["false", 0, null].map(compactUnknowns => [JSON.stringify({ compactUnknowns }), /compactUnknowns/]),
     ...[{ entrypoints: [] }, { entrypoints: {} }, { activeEntrypoint: "missing" }]
       .map(value => [JSON.stringify(value), /entrypoints/]),
     [JSON.stringify({ entrypoints: [{ path: "cli.cr" }], activeEntrypoint: "missing" }), /activeEntrypoint/],
