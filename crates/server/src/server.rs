@@ -1,6 +1,7 @@
 mod dispatch;
 mod expansions;
 mod inputs;
+mod params;
 #[cfg(test)]
 mod project;
 mod protocol;
@@ -174,8 +175,8 @@ impl Server {
         self.snapshot().is_template(uri)
     }
 
-    fn parse_as_template(&self, uri: &str, language: &Value, text: &str) -> bool {
-        if uri.ends_with(".ecr") || matches!(language.as_str(), Some("html.ecr" | "ecr")) {
+    fn parse_as_template(&self, uri: &str, language: Option<&str>, text: &str) -> bool {
+        if uri.ends_with(".ecr") || matches!(language, Some("html.ecr" | "ecr")) {
             return true;
         }
         // Editors can explicitly open a linked template as Crystal. Avoid

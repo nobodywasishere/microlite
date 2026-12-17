@@ -34,12 +34,16 @@ pub trait DocumentExt {
     fn edit_range(&self, start: usize, end: usize) -> Value;
 }
 
+pub(super) fn position(position: &Value) -> Option<Position> {
+    Some(Position {
+        line: usize::try_from(position.get("line")?.as_u64()?).ok()?,
+        character: usize::try_from(position.get("character")?.as_u64()?).ok()?,
+    })
+}
+
 impl DocumentExt for Document {
-    fn offset(&self, position: &Value) -> Option<usize> {
-        self.byte_offset(Position {
-            line: usize::try_from(position.get("line")?.as_u64()?).ok()?,
-            character: usize::try_from(position.get("character")?.as_u64()?).ok()?,
-        })
+    fn offset(&self, value: &Value) -> Option<usize> {
+        self.byte_offset(position(value)?)
     }
 
     fn range(&self, node: tree_sitter::Node) -> Value {

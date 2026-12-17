@@ -138,18 +138,18 @@ impl Server {
         }
     }
 
-    pub(super) fn expansion_request(&mut self, method: &str, params: &Value) -> Option<Value> {
-        let root = format!("{}/", params["rootUri"].as_str()?.trim_end_matches('/'));
+    pub(super) fn begin_expansions(&mut self, root: String) -> Option<Value> {
         self.projects.iter().find(|p| p.root == root)?;
-        if method == "microlite/beginExpansions" {
-            // The installed compiler may have taken a different version arm.
-            self.reflection_inputs(&root)?;
-            self.invalidate_expansions(&root);
-            self.expansions.next += 1;
-            self.expansions.pending.insert(root, self.expansions.next);
-            return Some(json!(self.expansions.next));
-        }
+        // The installed compiler may have taken a different version arm.
+        self.reflection_inputs(&root)?;
+        self.invalidate_expansions(&root);
+        self.expansions.next += 1;
+        self.expansions.pending.insert(root, self.expansions.next);
+        Some(json!(self.expansions.next))
+    }
 
+    pub(super) fn install_expansions(&mut self, root: String, params: &Value) -> Option<Value> {
+        self.projects.iter().find(|p| p.root == root)?;
         let ticket = params["ticket"].as_u64()?;
         if self.expansions.pending.get(&root) != Some(&ticket) {
             return Some(json!(false));

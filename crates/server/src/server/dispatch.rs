@@ -1,177 +1,177 @@
-//! Route host messages and LSP requests to their handlers.
+//! The dispatch table owns the wire names. Document sync and queries share
+//! decoding rules, but only the handlers that need the program prepare it.
+use super::params::{self, Change, Cursor, DiskFile, Editor, Open, Query, Range, root, uri};
 use super::*;
 
 pub(super) type Reply<T = Value> = Result<T, (i32, &'static str)>;
 pub(super) const INVALID: (i32, &str) = (-32602, "Invalid parameters");
 
+type Handler = fn(&mut Server, &Value) -> Reply;
+
 impl Server {
     pub(super) fn dispatch(&mut self, method: &str, params: &Value) -> Reply {
-        match method {
-            "microlite/invalidateRuns" => {
-                let root = format!(
-                    "{}/",
-                    params["rootUri"]
-                        .as_str()
-                        .ok_or(INVALID)?
-                        .trim_end_matches('/')
-                );
-                let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
-                if changed {
-                    self.invalidate_expansions(&root);
-                    self.clear_program();
-                }
-                return Ok(Value::Bool(changed));
-            }
-            "microlite/macroRequests" => return Ok(self.inputs.get_mut().unwrap().drain()),
-            "microlite/macroInput" => return self.macro_input(params).ok_or(INVALID),
-            "initialize" => {
-                self.inputs.get_mut().unwrap().reset(None);
-                self.clear_program();
-                self.expansions = expansions::Expansions::default();
-                self.sdk = Default::default();
-                self.projects = Project::folders(params);
-                self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
-                    .as_bool()
-                    .unwrap_or(true);
-                self.default_target = crate::target::Target::detect(params, vec![], None);
-                return Ok(json!({
-                    "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
-                        "documentHighlightProvider":true,"documentLinkProvider":{},
-                        "renameProvider":{"prepareProvider":true},"hoverProvider":true,
-                        "foldingRangeProvider":true,"selectionRangeProvider":true,
-                        "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
-                        "diagnosticProvider":{"interFileDependencies":true,"workspaceDiagnostics":false},
-                        "codeActionProvider":{"codeActionKinds":["quickfix"]},
-                        "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
-                    "serverInfo":{"name":"Microlite","version":env!("CARGO_PKG_VERSION")}
-                }));
-            }
-            "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
-            "microlite/autoEnd" => {
-                let uri = params["textDocument"]["uri"].as_str().ok_or(INVALID)?;
-                let file = self.open.get(uri).ok_or(INVALID)?;
-                let byte = file.doc.offset(&params["position"]).ok_or(INVALID)?;
-                return Ok(
-                    protocol::auto_end(&file.doc, byte, &params["options"]).unwrap_or(Value::Null)
-                );
-            }
+        let handler: Handler = match method {
+            "initialize" => Self::initialize,
+            "initialized" | "shutdown" | "exit" => |_, _| Ok(Value::Null),
             "workspace/symbol" => {
-                return Ok(self.workspace_symbols(params["query"].as_str().ok_or(INVALID)?));
+                |s, p| Ok(s.workspace_symbols(p["query"].as_str().ok_or(INVALID)?))
             }
             "microlite/selectEntrypoint" => {
-                let root = format!(
-                    "{}/",
-                    params["rootUri"]
-                        .as_str()
-                        .ok_or(INVALID)?
-                        .trim_end_matches('/')
-                );
-                let name = params["name"].as_str().ok_or(INVALID)?;
-                let project = self
-                    .projects
-                    .iter_mut()
-                    .find(|p| p.root == root)
-                    .ok_or(INVALID)?;
-                project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
-                self.inputs.get_mut().unwrap().reset(Some(&root));
-                for (uri, file) in &mut self.open {
-                    if uri.starts_with(&root) {
-                        file.view.take();
-                    }
-                }
-                self.invalidate_expansions(&root);
-                self.clear_program();
-                self.sdk = Default::default();
-                return Ok(Value::Bool(true));
+                |s, p| s.select_entrypoint(root(p)?, p["name"].as_str().ok_or(INVALID)?)
             }
-            "microlite/beginExpansions" | "microlite/expansions" => {
-                return self.expansion_request(method, params).ok_or(INVALID);
+            "microlite/invalidateRuns" => |s, p| s.invalidate_runs(root(p)?),
+            "microlite/macroRequests" => |s, _| Ok(s.inputs.get_mut().unwrap().drain()),
+            "microlite/macroInput" => |s, p| s.macro_input(p).ok_or(INVALID),
+            "microlite/beginExpansions" => |s, p| s.begin_expansions(root(p)?).ok_or(INVALID),
+            "microlite/expansions" => |s, p| s.install_expansions(root(p)?, p).ok_or(INVALID),
+            "microlite/indexing" => |s, p| {
+                s.indexing = p["active"].as_bool().ok_or(INVALID)?;
+                Ok(Value::Null)
+            },
+            "microlite/file" => |s, p| s.index_file(DiskFile::parse(p, false)?),
+            "microlite/stdlib" => |s, p| s.index_file(DiskFile::parse(p, true)?),
+            "microlite/autoEnd" => Self::auto_end,
+            "textDocument/didOpen" => |s, p| s.did_open(Open::parse(p)?),
+            "textDocument/didChange" => |s, p| s.did_change(Change::parse(p)?),
+            "textDocument/didClose" => |s, p| s.did_close(uri(p)?),
+            "textDocument/diagnostic" => |s, p| s.diagnostic(uri(p)?, p["syntaxOnly"] == true),
+            "textDocument/codeAction" => {
+                |s, p| s.code_action(Range::parse(p)?, params::quickfixes(p)?)
             }
-            "microlite/indexing" => {
-                self.indexing = params["active"].as_bool().ok_or(INVALID)?;
-                return Ok(Value::Null);
+            "textDocument/documentLink" => |s, p| s.document_links(uri(p)?),
+            "textDocument/documentSymbol" => |s, p| Ok(s.file(p)?.index.symbols()),
+            "textDocument/foldingRange" => |s, p| Ok(protocol::folding(&s.file(p)?.doc)),
+            "textDocument/selectionRange" => {
+                |s, p| protocol::selection(&s.file(p)?.doc, &p["positions"]).ok_or(INVALID)
             }
-            "microlite/file" | "microlite/stdlib" => return self.index_file(method, params),
-            _ if !method.starts_with("textDocument/") => return Err((-32601, "Unknown method")),
-            _ => {}
-        }
-
-        let file = &params["textDocument"];
-        let uri = file["uri"].as_str().ok_or(INVALID)?;
-        if matches!(
-            method,
-            "textDocument/hover"
-                | "textDocument/definition"
-                | "textDocument/typeDefinition"
-                | "textDocument/implementation"
-                | "textDocument/completion"
-                | "textDocument/signatureHelp"
-                | "textDocument/inlayHint"
-                | "textDocument/prepareRename"
-                | "textDocument/rename"
-                | "textDocument/documentHighlight"
-                | "textDocument/references"
-        ) && self.open.contains_key(uri)
-        {
-            self.prepare_live(uri);
-        }
-        match method {
-            "textDocument/didOpen" => self.did_open(uri, file),
-            "textDocument/didChange" => self.did_change(uri, params),
-            "textDocument/didClose" => self.did_close(uri),
-            "textDocument/diagnostic" => self.diagnostic(uri, params),
-            "textDocument/codeAction" => self.code_action(uri, params),
-            "textDocument/prepareRename" | "textDocument/rename" => {
-                let f = self.open.get(uri).ok_or(INVALID)?;
-                let byte = f.doc.offset(&params["position"]).ok_or(INVALID)?;
-                let new_name = if method == "textDocument/rename" {
-                    Some(params["newName"].as_str().ok_or(INVALID)?)
-                } else {
-                    None
-                };
-                self.rename(uri, &f.doc, byte, new_name)
-                    .map_err(|reason| (-32803, reason))
-            }
-            "textDocument/documentHighlight" => {
-                let f = self.open.get(uri).ok_or(INVALID)?;
-                let byte = f.doc.offset(&params["position"]).ok_or(INVALID)?;
-                Ok(self.highlights(uri, byte))
-            }
-            "textDocument/references" => {
-                let f = self.open.get(uri).ok_or(INVALID)?;
-                let byte = f.doc.offset(&params["position"]).ok_or(INVALID)?;
-                let include = params["context"]["includeDeclaration"]
+            "textDocument/prepareRename" => |s, p| {
+                let at = s.cursor(p)?;
+                s.rename_at(at, None)
+            },
+            "textDocument/rename" => |s, p| {
+                let at = s.cursor(p)?;
+                s.rename_at(at, Some(p["newName"].as_str().ok_or(INVALID)?))
+            },
+            "textDocument/documentHighlight" => |s, p| {
+                let Cursor { uri, byte } = s.cursor(p)?;
+                Ok(s.highlights(uri, byte))
+            },
+            "textDocument/references" => |s, p| {
+                let Cursor { uri, byte } = s.cursor(p)?;
+                let include = p["context"]["includeDeclaration"]
                     .as_bool()
                     .ok_or(INVALID)?;
-                Ok(self.references(uri, byte, include))
+                Ok(s.references(uri, byte, include))
+            },
+            "textDocument/hover" => |s, p| s.editor(p, Query::Hover),
+            "textDocument/definition" => |s, p| s.editor(p, Query::Definition),
+            "textDocument/typeDefinition" => |s, p| s.editor(p, Query::TypeDefinition),
+            "textDocument/implementation" => |s, p| s.editor(p, Query::Implementation),
+            "textDocument/completion" => |s, p| s.editor(p, Query::Completion),
+            "textDocument/signatureHelp" => |s, p| s.editor(p, Query::SignatureHelp),
+            "textDocument/inlayHint" => |s, p| s.editor(p, Query::InlayHint),
+            _ => {
+                if method.starts_with("textDocument/") {
+                    uri(params)?;
+                }
+                return Err((-32601, "Unknown method"));
             }
-            "textDocument/documentLink" => {
-                let file = self.open.get(uri).ok_or(INVALID)?;
-                let doc = file
-                    .view(self.target(uri))
-                    .map_or(&file.doc, |view| &view.doc);
-                Ok(self.require_links(uri, doc))
-            }
-            "textDocument/foldingRange" => {
-                let f = self.open.get(uri).ok_or(INVALID)?;
-                Ok(protocol::folding(&f.doc))
-            }
-            "textDocument/selectionRange" => {
-                let f = self.open.get(uri).ok_or(INVALID)?;
-                protocol::selection(&f.doc, &params["positions"]).ok_or(INVALID)
-            }
-            "textDocument/documentSymbol" => {
-                let f = self.open.get(uri).ok_or(INVALID)?;
-                Ok(f.index.symbols())
-            }
-            "textDocument/hover"
-            | "textDocument/definition"
-            | "textDocument/typeDefinition"
-            | "textDocument/implementation"
-            | "textDocument/completion"
-            | "textDocument/signatureHelp"
-            | "textDocument/inlayHint" => self.query(method, uri, params),
-            _ => Err((-32601, "Unknown method")),
+        };
+        handler(self, params)
+    }
+
+    fn file(&self, p: &Value) -> Reply<&OpenFile> {
+        self.open.get(uri(p)?).ok_or(INVALID)
+    }
+
+    fn live_file(&mut self, uri: &str) -> Reply<&OpenFile> {
+        if !self.open.contains_key(uri) {
+            return Err(INVALID);
         }
+        self.prepare_live(uri);
+        Ok(&self.open[uri])
+    }
+
+    fn editor(&mut self, p: &Value, method: Query) -> Reply {
+        let uri = uri(p)?;
+        self.live_file(uri)?;
+        self.query(Editor::parse(method, uri, p)?)
+    }
+
+    fn cursor<'p>(&mut self, p: &'p Value) -> Reply<Cursor<'p>> {
+        let uri = uri(p)?;
+        let file = self.live_file(uri)?;
+        let byte = file.doc.offset(&p["position"]).ok_or(INVALID)?;
+        Ok(Cursor { uri, byte })
+    }
+
+    fn rename_at(&self, Cursor { uri, byte }: Cursor<'_>, new_name: Option<&str>) -> Reply {
+        self.rename(uri, &self.open[uri].doc, byte, new_name)
+            .map_err(|reason| (-32803, reason))
+    }
+
+    fn document_links(&self, uri: &str) -> Reply {
+        let file = self.open.get(uri).ok_or(INVALID)?;
+        let doc = file
+            .view(self.target(uri))
+            .map_or(&file.doc, |view| &view.doc);
+        Ok(self.require_links(uri, doc))
+    }
+
+    fn auto_end(&mut self, p: &Value) -> Reply {
+        let doc = &self.file(p)?.doc;
+        let byte = doc.offset(&p["position"]).ok_or(INVALID)?;
+        Ok(protocol::auto_end(doc, byte, &p["options"]).unwrap_or(Value::Null))
+    }
+
+    fn invalidate_runs(&mut self, root: String) -> Reply {
+        let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
+        if changed {
+            self.invalidate_expansions(&root);
+            self.clear_program();
+        }
+        Ok(Value::Bool(changed))
+    }
+
+    fn initialize(&mut self, params: &Value) -> Reply {
+        self.inputs.get_mut().unwrap().reset(None);
+        self.clear_program();
+        self.expansions = expansions::Expansions::default();
+        self.sdk = Default::default();
+        self.projects = Project::folders(params);
+        self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
+            .as_bool()
+            .unwrap_or(true);
+        self.default_target = crate::target::Target::detect(params, vec![], None);
+        Ok(json!({
+            "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
+                "documentHighlightProvider":true,"documentLinkProvider":{},
+                "renameProvider":{"prepareProvider":true},"hoverProvider":true,
+                "foldingRangeProvider":true,"selectionRangeProvider":true,
+                "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
+                "diagnosticProvider":{"interFileDependencies":true,"workspaceDiagnostics":false},
+                "codeActionProvider":{"codeActionKinds":["quickfix"]},
+                "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
+            "serverInfo":{"name":"Microlite","version":env!("CARGO_PKG_VERSION")}
+        }))
+    }
+
+    fn select_entrypoint(&mut self, root: String, name: &str) -> Reply {
+        let project = self
+            .projects
+            .iter_mut()
+            .find(|p| p.root == root)
+            .ok_or(INVALID)?;
+        project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
+        self.inputs.get_mut().unwrap().reset(Some(&root));
+        for (uri, file) in &mut self.open {
+            if uri.starts_with(&root) {
+                file.view.take();
+            }
+        }
+        self.invalidate_expansions(&root);
+        self.clear_program();
+        self.sdk = Default::default();
+        Ok(Value::Bool(true))
     }
 }
