@@ -1,9 +1,6 @@
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::analysis::unions::UNKNOWN;
-use crate::{
-    index::{ParameterKind, YieldSite},
-    parameters::argument_for,
-};
+use crate::index::{ParameterKind, YieldSite};
 use tree_sitter::Node;
 
 // The index keeps restriction text, including commas inside generics and tuples.
@@ -515,55 +512,5 @@ impl<'a> Analysis<'a> {
                 params.split(',').position(|p| p.trim() == name)
             })
         })
-    }
-
-    pub(super) fn yielded_type(
-        &self,
-        call: Node<'a>,
-        recv: &Receiver,
-        method: &Declaration,
-        ty: &str,
-        depth: u8,
-    ) -> Option<String> {
-        if ty.is_empty() || ty == "_" {
-            return None;
-        }
-        // A method variable shadows constants of the same name. Bind it only
-        // when every corresponding argument agrees on a concrete type.
-        if let Some((_, vars)) = method.signature.rsplit_once("forall") {
-            for var in vars.split(',').map(str::trim) {
-                if !ty.split(super::forall::separator).any(|word| word == var) {
-                    continue;
-                }
-                if ty != var {
-                    return None;
-                }
-                let mut binding = None;
-                for (i, param) in method.parameters.iter().enumerate() {
-                    let Some(pattern) = param.ty.as_deref() else {
-                        continue;
-                    };
-                    if !matches!(param.kind, ParameterKind::Positional | ParameterKind::Named)
-                        || !pattern.split(super::forall::separator).any(|s| s == var)
-                    {
-                        continue;
-                    }
-                    let arg = argument_for(self.doc, call, method, i)??;
-                    let actual = self.receiver(arg, depth + 1)?;
-                    let actual = if pattern == var {
-                        actual
-                    } else {
-                        let restriction = self.specialize(recv, &method.owner, pattern)?;
-                        self.method_binding(&actual, &restriction, var, 0)?
-                    };
-                    if actual.class || binding.as_ref().is_some_and(|name| name != &actual.name) {
-                        return None;
-                    }
-                    binding = Some(actual.name);
-                }
-                return binding;
-            }
-        }
-        self.specialize(recv, &method.owner, ty)
     }
 }

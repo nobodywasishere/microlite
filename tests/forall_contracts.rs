@@ -1,0 +1,123 @@
+use microlite::Server;
+use serde_json::json;
+
+const LIB: &str = r#"module Entries(K, V); end
+class Table(Key, Value)
+  include Entries(Key, Value)
+end
+class Item
+  def code : Symbol; end
+end
+class Store(T)
+  class U; end
+  def zip(a : U, b : V) : {T, U, V, Store::U} forall U, V; end
+end
+def split_pair(x : Entries(K, Array(V))) : {V?, K} forall K, V; end
+def flip(x : {K, V}) : {V, K} forall K, V; end
+def wrap(a : A, *, b : B) : Hash(A, Array(B?)) forall A, B; end
+def twice(x : Pair(A, A), y : B) : {A, B} forall A, B; end
+def zip(x : A, y : B, z : A) : {A, B} forall A, B; end
+def project(x : Entries(K, V), & : V -> U) : Hash(K, U) forall K, V, U; end
+def each(x : Entries(K, V), & : {K, V} -> U) : U forall K, V, U; end
+def enclose(x : A, & : A -> Array(B)) : {A, B} forall A, B; end
+def source(x : A, y : B) forall A, B; x; end
+def item_code(x : A, y : B) forall A, B; x.code; end
+def lift(x : Array(T?), y : U) : {T, U} forall T, U; end
+def create(kind : T.class, value : U) : {T, U} forall T, U; end
+"#;
+
+fn check(expr: &str, expected: Option<&str>) {
+    let mut server = Server::default();
+    server.request(
+        json!({"method":"microlite/file","params":{"uri":"file:///library.cr","text":LIB}}),
+    );
+    let uri = "file:///main.cr";
+    let text = format!(
+        r#"require "./library"
+def read(items : Table(String, Array(Item)), records : Table(String, Item), mixed : Pair(Bool, Item))
+  answer = {expr}
+  answer
+end"#
+    );
+    server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
+    let hover = server
+        .request(json!({"id":1,"method":"textDocument/hover","params":{
+            "textDocument":{"uri":uri},"position":{"line":3,"character":3}
+        }}))
+        .unwrap();
+    assert!(hover.get("error").is_none(), "{hover}");
+    assert_eq!(
+        hover["result"]["contents"]["value"].as_str(),
+        expected.map(|ty| format!("answer : {ty}")).as_deref(),
+        "{expr}: {hover}"
+    );
+    let hints = server.request(json!({"id":2,"method":"textDocument/inlayHint","params":{
+        "textDocument":{"uri":uri},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":9}}
+    }})).unwrap();
+    assert_eq!(
+        hints["result"][0]["label"],
+        format!(": {}", expected.unwrap_or("_")),
+        "{expr}: {hints}"
+    );
+}
+
+#[test]
+fn nested_arguments_match_in_their_own_instantiation() {
+    for (expr, ty) in [
+        ("split_pair(items)", "{Item?, String}"),
+        ("flip({true, 1})", "{Int32, Bool}"),
+        ("wrap(:key, b: false)", "Hash(Symbol, Array(Bool?))"),
+        ("wrap(1, b: unknown)", "Hash(Int32, Array(~Nil))"),
+        (
+            "Store(Bool).new.zip(1, :key)",
+            "{Bool, Int32, Symbol, Store::U}",
+        ),
+        ("create(Item, 42)", "{Item, Int32}"),
+        ("source(42, true)", "Int32"),
+        ("item_code(Item.new, 1)", "Symbol"),
+        ("lift([1, nil], false)", "{Int32, Bool}"),
+        ("zip(1, :key, unknown)", "{~Int32, Symbol}"),
+        ("zip(unknown, :key, 1)", "{~Int32, Symbol}"),
+        ("zip(1, :key, flag ? 1 : unknown)", "{~Int32, Symbol}"),
+        ("zip(flag ? 1 : unknown, :key, 1)", "{~Int32, Symbol}"),
+        (
+            "{zip(1, true, 1), zip(false, :x, false)}",
+            "{{Int32, Bool}, {Bool, Symbol}}",
+        ),
+    ] {
+        check(expr, Some(ty));
+    }
+}
+
+#[test]
+fn blocks_share_method_bindings_and_supply_new_variables() {
+    for (expr, ty) in [
+        ("project(records, &.code)", "Hash(String, Symbol)"),
+        (
+            "project(records) { |item| item.code }",
+            "Hash(String, Symbol)",
+        ),
+        ("project(records) { |item| unknown }", "Hash(String, _)"),
+        (
+            "each(records) { |key, item| {item.code, key} }",
+            "{Symbol, String}",
+        ),
+        ("each(records) { |pair| pair }", "{String, Item}"),
+        ("enclose(1) { |number| [:key] }", "{Int32, Symbol}"),
+    ] {
+        check(expr, Some(ty));
+    }
+}
+
+#[test]
+fn contradictory_bindings_and_bad_call_shapes_are_rejected() {
+    for expr in [
+        "twice(mixed, 42)",
+        "zip(1, :key, false)",
+        "wrap(:key, false)",
+        "project(records)",
+        "create(Item.new, 42)",
+    ] {
+        check(expr, None);
+    }
+}

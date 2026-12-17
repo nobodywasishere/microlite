@@ -49,7 +49,7 @@ impl Receiver {
 }
 
 // Literal tuples and Tuple(...) share the same generic declaration.
-fn applied_name(name: String) -> String {
+pub(super) fn applied_name(name: String) -> String {
     if let Some(parts) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
         && unions::members(&name).len() == 1
     {
@@ -58,7 +58,7 @@ fn applied_name(name: String) -> String {
     name
 }
 
-fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
+pub(super) fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
     let (base, params) = name.split_once('(')?;
     Some((base, types(params.strip_suffix(')')?)?))
 }
@@ -84,17 +84,38 @@ impl Analysis<'_> {
         ty: &str,
         depth: u8,
     ) -> Option<String> {
+        self.substitute_in(concrete, scope, ty, depth, &|_| None)
+    }
+
+    pub(super) fn substitute_in(
+        &self,
+        concrete: Option<&str>,
+        scope: &str,
+        ty: &str,
+        depth: u8,
+        variable: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
         if depth >= 8 || ty.len() > 4096 {
             return None;
         }
         let ty = ty.trim();
+        // Resolve method variables before same-named class parameters and
+        // constants. Their values already belong to the calling namespace.
+        if let Some(value) = variable(ty) {
+            return Some(value);
+        }
+        if let Some(base) = ty.strip_suffix(".class")
+            && let Some(value) = variable(base)
+        {
+            return Some(format!("{value}.class"));
+        }
         if ty.contains('|') || ty.ends_with('?') || ty.starts_with('(') || ty.starts_with("Union(")
         {
             let arms = unions::members(ty);
             if arms.as_slice() != [ty] {
                 let mut result = unions::Results::default();
                 for arm in arms {
-                    let name = self.substitute(concrete, scope, arm, depth + 1);
+                    let name = self.substitute_in(concrete, scope, arm, depth + 1, variable);
                     result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
                 }
                 return result.name();
@@ -103,18 +124,18 @@ impl Analysis<'_> {
         // Postfix types bind tighter than a union. Peel one suffix at a
         // time so T*[N] and T[N]* retain their distinct element types.
         if let Some(inner) = ty.strip_suffix('*') {
-            let inner = self.substitute(concrete, scope, inner, depth + 1)?;
+            let inner = self.substitute_in(concrete, scope, inner, depth + 1, variable)?;
             return Some(format!("Pointer({inner})"));
         }
         if let Some((inner, size)) = ty.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
-            let inner = self.substitute(concrete, scope, inner, depth + 1)?;
-            let size = self.substitute(concrete, scope, size, depth + 1)?;
+            let inner = self.substitute_in(concrete, scope, inner, depth + 1, variable)?;
+            let size = self.substitute_in(concrete, scope, size, depth + 1, variable)?;
             return Some(format!("StaticArray({inner}, {size})"));
         }
         if let Some(members) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             let parts = types(members)?
                 .into_iter()
-                .map(|arg| self.substitute(concrete, scope, arg, depth + 1))
+                .map(|arg| self.substitute_in(concrete, scope, arg, depth + 1, variable))
                 .collect::<Option<Vec<_>>>()?;
             return Some(format!("{{{}}}", parts.join(", ")));
         }
@@ -138,7 +159,7 @@ impl Analysis<'_> {
             }
             let args = args
                 .into_iter()
-                .map(|arg| self.substitute(concrete, scope, arg, depth + 1))
+                .map(|arg| self.substitute_in(concrete, scope, arg, depth + 1, variable))
                 .collect::<Option<Vec<_>>>()?;
             return Some(format!(
                 "{}({})",
@@ -198,49 +219,9 @@ impl Analysis<'_> {
         self.substitute(Some(&concrete), owner, ty, 0)
     }
 
-    // Match a method variable at its actual slot, e.g. U in List(Pair(K, U)).
-    // Only descend through matching constructors and require repeated slots
-    // and the fixed parts of the restriction to agree.
-    pub(super) fn method_binding(
-        &self,
-        actual: &Receiver,
-        restriction: &str,
-        var: &str,
-        depth: u8,
-    ) -> Option<Receiver> {
-        if depth >= 8 || actual.class {
-            return None;
-        }
-        if restriction == var {
-            return Some(actual.clone());
-        }
-        let (owner, slots) = applied(restriction)?;
-        actual.distribute(|arm| {
-            let concrete = self.as_ancestor(&arm.name, owner)?;
-            let (_, args) = applied(&concrete)?;
-            if args.len() != slots.len() {
-                return None;
-            }
-            let mut binding = None;
-            for (arg, &slot) in args.into_iter().zip(&slots) {
-                if slot.split(super::forall::separator).any(|s| s == var) {
-                    let next =
-                        self.method_binding(&Receiver::from_member(arg), slot, var, depth + 1)?;
-                    if binding.as_ref().is_some_and(|old| old != &next) {
-                        return None;
-                    }
-                    binding = Some(next);
-                } else if slot != "_" && slot != arg {
-                    return None;
-                }
-            }
-            binding
-        })
-    }
-
     // Keep generic arguments along each superclass or include edge. Both
     // result substitution and overload restrictions need the same binding.
-    fn as_ancestor(&self, actual: &str, owner: &str) -> Option<String> {
+    pub(super) fn as_ancestor(&self, actual: &str, owner: &str) -> Option<String> {
         let mut pending = vec![applied_name(actual.to_owned())];
         let mut seen = Vec::new();
         while let Some(concrete) = pending.pop() {

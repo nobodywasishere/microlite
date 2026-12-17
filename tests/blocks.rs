@@ -188,9 +188,19 @@ xs = [1, 2]
         &format!("{library}xs.each_with_object(obj: \"hi\") {{ |_, obj| o¦bj }}"),
         "obj : String",
     );
-    for args in ["Person.new, false", "Person.new, unknown"] {
-        let source = format!("{library}xs.combine({args}) {{ |p| p.gr¦eet }}");
-        assert!(query("hover", &source).is_null(), "{source}");
+    let source = format!("{library}xs.combine(Person.new, false) {{ |p| p.gr¦eet }}");
+    assert!(query("hover", &source).is_null(), "{source}");
+    // Missing evidence preserves a possible type, while a concrete conflict
+    // rules out that instantiation entirely.
+    for args in ["Person.new, unknown", "unknown, Person.new"] {
+        hover(
+            &format!("{library}xs.combine({args}) {{ |p| ¦p }}"),
+            "p : ~Person",
+        );
+        hover(
+            &format!("{library}xs.combine({args}) {{ |p| p.gr¦eet }}"),
+            "def greet : String",
+        );
     }
 }
 

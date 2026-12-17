@@ -97,6 +97,7 @@ fn direct_restrictions_bind_whole_type_names_and_require_agreement() {
         ("identity(value: samples)", "Array(Station::Sample)"),
         ("wrap(Station::Sample.new)", "Array(Station::Sample)"),
         ("choose(1, 2)", "Int32"),
+        ("pair(1, true)", "Hash(Int32, Bool)"),
         ("unrelated(1)", "Text"),
     ] {
         check(call, Some(ty));
@@ -120,7 +121,6 @@ fn missing_evidence_preserves_declared_shape_but_never_leaks_free_variables() {
         "samples.sample(false, &.reading)",
         "identity(unknown)",
         "choose(1, true)",
-        "pair(1, true)",
     ] {
         check(call, None);
     }

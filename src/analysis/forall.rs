@@ -1,6 +1,11 @@
+use super::generics::{applied, applied_name};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::analysis::unions::UNKNOWN;
-use crate::{index::ParameterKind, parameters::argument_for};
+use crate::{
+    index::ParameterKind,
+    parameters::{Call, Dispatch},
+};
+use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 // Keep a qualified name together: neither Unit nor Other::U refers to U.
@@ -55,124 +60,307 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
     .then_some(*parent)
 }
 
+pub(super) fn mentions(method: &Declaration, ty: &str) -> bool {
+    method
+        .signature
+        .rsplit_once("forall")
+        .is_some_and(|(_, vars)| {
+            vars.split(',')
+                .any(|v| ty.split(separator).any(|word| word == v.trim()))
+        })
+}
+
+// Each application of a method gets its own set of type variables. A
+// restriction and its result are resolved in the declaration's namespace,
+// while the types assigned to those variables keep the caller's scope.
+struct Bindings<'d>(BTreeMap<&'d str, Option<String>>);
+
+impl<'d> Bindings<'d> {
+    fn new(method: &'d Declaration) -> Option<Self> {
+        let (_, vars) = method.signature.rsplit_once("forall")?;
+        let names = vars.split(',').map(str::trim);
+        Some(Self(names.map(|v| (v, None)).collect()))
+    }
+
+    fn mentions(&self, ty: &str) -> bool {
+        ty.split(separator).any(|name| self.0.contains_key(name))
+    }
+
+    fn assign(slot: &mut Option<String>, actual: &str) -> Option<()> {
+        if actual.len() > 4096 {
+            return None;
+        }
+        let Some(old) = slot else {
+            *slot = Some(actual.to_owned());
+            return Some(());
+        };
+        if old == actual {
+            return Some(());
+        }
+        // Unknown arms leave the known part of a repeated variable intact
+        // regardless of which occurrence was seen first.
+        let known =
+            |ty: &str| unions::join(unions::members(ty).into_iter().filter(|&t| t != UNKNOWN));
+        if old != UNKNOWN && actual != UNKNOWN && known(old) != known(actual) {
+            return None;
+        }
+        *old = unions::join([old.as_str(), actual])?;
+        Some(())
+    }
+
+    // Walk a constructor once for all variables, so repeated and fixed
+    // slots constrain the very same argument (e.g. Pair(T, Pair(T, U))).
+    fn bind(&mut self, analysis: &Analysis, pattern: &str, actual: &str, depth: u8) -> Option<()> {
+        if depth >= 8 || actual.len() > 4096 {
+            return None;
+        }
+        if pattern == UNKNOWN {
+            return Some(());
+        }
+        if let Some(slot) = self.0.get_mut(pattern) {
+            return Self::assign(slot, actual);
+        }
+        if actual == UNKNOWN {
+            for name in pattern.split(separator) {
+                if let Some(slot) = self.0.get_mut(name) {
+                    Self::assign(slot, UNKNOWN)?;
+                }
+            }
+            return Some(());
+        }
+        if !self.mentions(pattern) {
+            return (actual == pattern).then_some(());
+        }
+        if let Some(inner) = pattern.strip_suffix('?') {
+            let value = unions::non_nil(actual);
+            return self.bind(
+                analysis,
+                inner,
+                value.as_deref().unwrap_or(UNKNOWN),
+                depth + 1,
+            );
+        }
+        let members = unions::members(actual);
+        if members.len() > 1 {
+            let mut arms = BTreeMap::<_, unions::Results>::new();
+            for member in members {
+                let mut arm = Self(self.0.keys().map(|&var| (var, None)).collect());
+                let success = arm.bind(analysis, pattern, member, depth + 1).is_some();
+                for (var, value) in arm.0 {
+                    if pattern.split(separator).any(|p| p == var) {
+                        let ty = value.as_deref().filter(|_| success).unwrap_or(UNKNOWN);
+                        arms.entry(var).or_default().add(ty, false)?;
+                    }
+                }
+            }
+            for (var, types) in arms {
+                Self::assign(
+                    self.0.get_mut(var)?,
+                    types.name().as_deref().unwrap_or(UNKNOWN),
+                )?;
+            }
+            return Some(());
+        }
+        if let Some(inner) = pattern.strip_suffix(".class") {
+            return self.bind(analysis, inner, actual.strip_suffix(".class")?, depth + 1);
+        }
+        let restriction = applied_name(pattern.to_owned());
+        let (owner, slots) = applied(&restriction)?;
+        let concrete = analysis.as_ancestor(actual, owner)?;
+        let (_, args) = applied(&concrete)?;
+        if args.len() != slots.len() {
+            return None;
+        }
+        for (slot, arg) in slots.into_iter().zip(args) {
+            self.bind(analysis, slot, arg, depth + 1)?;
+        }
+        Some(())
+    }
+
+    // Leave parameters symbolic during pattern matching. Substitute once
+    // after all the arguments and (if needed) the block result have bound.
+    fn resolve(
+        &self,
+        analysis: &Analysis,
+        recv: &Receiver,
+        method: &Declaration,
+        ty: &str,
+        pattern: bool,
+    ) -> Option<String> {
+        if !self.mentions(ty) {
+            return analysis.specialize(recv, &method.owner, ty);
+        }
+        let concrete = if method.owner.is_empty() {
+            None
+        } else {
+            analysis.as_ancestor(&recv.name, &method.owner)
+        };
+        let name = analysis.substitute_in(concrete.as_deref(), &method.owner, ty, 0, &|var| {
+            let slot = self.0.get(var)?;
+            Some(
+                if pattern {
+                    var
+                } else {
+                    slot.as_deref().unwrap_or(UNKNOWN)
+                }
+                .to_owned(),
+            )
+        })?;
+        (name.len() <= 4096).then_some(name)
+    }
+
+    fn constrain(
+        &mut self,
+        analysis: &Analysis,
+        recv: &Receiver,
+        method: &Declaration,
+        ty: &str,
+        actual: Option<Receiver>,
+    ) -> Option<()> {
+        let pattern = self.resolve(analysis, recv, method, ty, true)?;
+        let value = match actual {
+            Some(arg) if arg.class => format!("{}.class", arg.name),
+            Some(arg) => arg.name,
+            None => UNKNOWN.to_owned(),
+        };
+        self.bind(analysis, &pattern, &value, 0)
+    }
+}
+
 impl<'a> Analysis<'a> {
+    // Dispatch can require that different argument positions agree on
+    // shared variables. Partial bindings cannot disprove a candidate.
+    pub(crate) fn forall_match<'d>(
+        &self,
+        method: Node<'a>,
+        decl: &'d Declaration,
+        actual: &str,
+        wanted: &str,
+    ) -> Option<(u8, Vec<(&'d str, String)>)> {
+        let mut vars = Bindings::new(decl)?;
+        if !vars.mentions(wanted) {
+            return None;
+        }
+        let score = if let Some(slot) = vars.0.get_mut(wanted) {
+            *slot = Some(actual.to_owned());
+            2
+        } else {
+            let recv = method
+                .parent()
+                .and_then(|expr| expr.child_by_field_name("receiver"))
+                .and_then(|node| self.hint_type(node))
+                .unwrap_or_else(|| self.implicit(method));
+            let pattern = vars.resolve(self, &recv, decl, wanted, true)?;
+            if vars.bind(self, &pattern, actual, 0).is_none() {
+                return Some((0, vec![]));
+            }
+            4
+        };
+        let known = vars
+            .0
+            .into_iter()
+            .filter_map(|(var, ty)| {
+                let ty = ty?;
+                (!ty.split(separator).any(|s| s == UNKNOWN)).then_some((var, ty))
+            })
+            .collect();
+        Some((score, known))
+    }
+
+    fn bind_inputs<'d>(
+        &self,
+        node: Node<'a>,
+        recv: &Receiver,
+        method: &'d Declaration,
+        dispatch: &Dispatch,
+        depth: u8,
+    ) -> Option<Bindings<'d>> {
+        if depth >= 24 {
+            return None;
+        }
+        let mut vars = Bindings::new(method)?;
+        let call = Call::from_expr(self.doc, node)?;
+        let mapping = call.mapping(method, true)?;
+        for (arg, i) in call.args.iter().zip(mapping) {
+            let Some(ty) = method.parameters[i]
+                .ty
+                .as_deref()
+                .filter(|ty| vars.mentions(ty))
+            else {
+                continue;
+            };
+            let value = if let Some(ty) = dispatch.argument(method, i) {
+                Some(Receiver::from_member(&ty))
+            } else {
+                let expr = if arg.node.kind() == "named_expr" {
+                    arg.node.named_child(1)?
+                } else {
+                    arg.node
+                };
+                self.receiver(expr, depth + 1)
+            };
+            vars.constrain(self, recv, method, ty, value)?;
+        }
+        Some(vars)
+    }
+
+    pub(super) fn yielded_type(
+        &self,
+        node: Node<'a>,
+        recv: &Receiver,
+        method: &Declaration,
+        input: &str,
+        depth: u8,
+    ) -> Option<String> {
+        if input.is_empty() || input == UNKNOWN {
+            return None;
+        }
+        if !mentions(method, input) {
+            return self.specialize(recv, &method.owner, input);
+        }
+        let vars = self.bind_inputs(node, recv, method, &Dispatch::default(), depth)?;
+        let ty = vars.resolve(self, recv, method, input, false)?;
+        (ty != UNKNOWN).then_some(ty)
+    }
+
     pub(super) fn forall_result(
         &self,
         node: Node<'a>,
         target: &Receiver,
         method: &Declaration,
-        dispatch: &crate::parameters::Dispatch,
+        dispatch: &Dispatch,
         depth: u8,
     ) -> Option<Receiver> {
         if depth >= 24 {
             return None;
         }
-        let actual_argument = |index| {
-            if let Some(ty) = dispatch.argument(method, index) {
-                return Some(Receiver::from_member(&ty));
-            }
-            self.receiver(argument_for(self.doc, node, method, index)??, depth)
+        let Some(Summary::Named(result)) = &method.ty else {
+            return self.call_summary_result(target, method, (node, dispatch), depth);
         };
-        if let Some(Summary::Argument { index, .. }) = method.ty {
-            return actual_argument(index);
-        }
-        let mut result = self.method_result(target, method, &mut (24 - depth))?;
-        let (_, vars) = method.signature.rsplit_once("forall")?;
-        let vars = vars.trim();
-        if !vars
-            .split(',')
-            .any(|v| result.name.split(separator).any(|part| part == v.trim()))
+        let mut vars = self.bind_inputs(node, target, method, dispatch, depth)?;
+        if let Some(ty) = method
+            .parameters
+            .iter()
+            .find(|p| p.kind == ParameterKind::Block)
+            .and_then(|p| p.ty.as_deref())
+            && let Some((_, output)) = ty.split_once("->")
+            && vars.mentions(output)
         {
-            return Some(result);
-        }
-        // Bind one method variable from argument or block restrictions. A conflicting
-        // argument or a missing block result must not escape as Array(U).
-        if vars.contains(',') || node.has_error() {
-            return None;
-        }
-        let mut binding = None;
-        let mut unknown = false;
-        for (i, param) in method.parameters.iter().enumerate() {
-            let Some(ty) = param.ty.as_deref() else {
-                continue;
-            };
-            let actual = match param.kind {
-                ParameterKind::Positional | ParameterKind::Named if ty == vars => {
-                    actual_argument(i)
-                }
-                ParameterKind::Positional | ParameterKind::Named
-                    if ty.split(separator).any(|part| part == vars) =>
-                {
-                    let restriction = self.specialize(target, &method.owner, ty)?;
-                    actual_argument(i)
-                        .and_then(|arg| self.method_binding(&arg, &restriction, vars, 0))
-                }
-                ParameterKind::Block => {
-                    let Some((_, output)) = ty.split_once("->") else {
-                        continue;
-                    };
-                    if output.trim() != vars {
-                        continue;
-                    }
-                    // Validate arity, named arguments and block presence even when
-                    // lookup produced a single method.
-                    argument_for(self.doc, node, method, i)?;
-                    if let Some(block) = node.child_by_field_name("block") {
-                        self.block_result(block)
-                    } else {
-                        let args = node.child_by_field_name("arguments")?;
-                        let block = args
-                            .named_children(&mut args.walk())
-                            .find(|n| n.kind() == "block_argument")?;
-                        let input = *super::blocks::inputs(ty)?.first()?;
-                        let source = Receiver {
-                            name: self.yielded_type(node, target, method, input, depth)?,
-                            class: false,
-                        };
-                        self.project_member(source, block.named_child(0)?, depth)
-                    }
-                }
-                _ => continue,
-            };
-            let Some(actual) = actual else {
-                unknown = true;
-                continue;
-            };
-            if actual.class
-                || actual.name.len() > 4096
-                || binding.as_ref().is_some_and(|old| old != &actual.name)
-            {
-                return None;
-            }
-            binding = Some(actual.name);
-        }
-        // Keep the declared container even if the block's result is unknown.
-        let actual = match (binding, unknown) {
-            (Some(ty), true) => unions::join([ty.as_str(), UNKNOWN])?,
-            (Some(ty), false) => ty,
-            (None, true) => UNKNOWN.into(),
-            (None, false) => return None,
-        };
-        let mut name = String::new();
-        for token in result.name.split_inclusive(separator) {
-            if token.trim_end_matches(separator) == vars {
-                let suffix = &token[vars.len()..];
-                if suffix == "?" {
-                    name.push_str(&unions::optional(&actual)?);
-                } else {
-                    name.push_str(&actual);
-                    name.push_str(suffix);
-                }
+            let actual = if let Some(block) = node.child_by_field_name("block") {
+                self.block_result(block)
             } else {
-                name.push_str(token);
-            }
-            // A repeated variable can otherwise double the type on each nested call.
-            if name.len() > 4096 {
-                return None;
-            }
+                let args = node.child_by_field_name("arguments")?;
+                let block = args
+                    .named_children(&mut args.walk())
+                    .find(|n| n.kind() == "block_argument")?;
+                let input = *super::blocks::inputs(ty)?.first()?;
+                let source = vars.resolve(self, target, method, input, false)?;
+                self.project_member(Receiver::from_member(&source), block.named_child(0)?, depth)
+            };
+            vars.constrain(self, target, method, output.trim(), actual)?;
         }
-        result.name = self.resolve_in("", &name);
-        (result.name != UNKNOWN).then_some(result)
+        let name = vars.resolve(self, target, method, result, false)?;
+        (name != UNKNOWN).then(|| Receiver::from_member(&name))
     }
 
     // &.field is a call on the first value yielded to the block. Each link
