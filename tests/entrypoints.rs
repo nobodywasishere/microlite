@@ -362,7 +362,7 @@ Api.new"#
 }
 
 #[test]
-fn parameter_evidence_tracks_the_active_callers_and_unsaved_edits() {
+fn parameters_are_stable_across_entrypoint_and_unsaved_caller_edits() {
     let mut s = start(json!({"entrypoints":[
         {"name":"one","path":"one.cr"}, {"name":"two","path":"two.cr"}
     ]}));
@@ -377,9 +377,9 @@ fn parameter_evidence_tracks_the_active_callers_and_unsaved_edits() {
     file(&mut s, "view", view);
     open(&mut s, view);
     let hover = |s: &mut Server| at(s, "hover", 2, 4)["contents"]["value"].clone();
-    assert_eq!(hover(&mut s), "value : ~Int32");
+    assert!(hover(&mut s).is_null());
     select(&mut s, "two");
-    assert_eq!(hover(&mut s), "value : ~Bool");
+    assert!(hover(&mut s).is_null());
     let uri = "file:///app/two.cr";
     rpc(
         &mut s,
@@ -391,15 +391,15 @@ fn parameter_evidence_tracks_the_active_callers_and_unsaved_edits() {
         "textDocument/didChange",
         json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":caller("\"changed\"")}]}),
     );
-    assert_eq!(hover(&mut s), "value : ~String");
+    assert!(hover(&mut s).is_null());
     select(&mut s, "one");
-    assert_eq!(hover(&mut s), "value : ~Int32");
+    assert!(hover(&mut s).is_null());
     select(&mut s, "two");
-    assert_eq!(hover(&mut s), "value : ~String");
+    assert!(hover(&mut s).is_null());
     rpc(
         &mut s,
         "textDocument/didClose",
         json!({"textDocument":{"uri":uri}}),
     );
-    assert_eq!(hover(&mut s), "value : ~Bool");
+    assert!(hover(&mut s).is_null());
 }

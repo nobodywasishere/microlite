@@ -31,92 +31,62 @@ fn check(source: &str, expected: &str) {
 }
 
 #[test]
-fn defaults_and_calls_are_both_evidence() {
-    check("def run(n¦ = 42); end", "Int32");
-    check("def run(n¦ = 42); end\nrun()\nrun(7)", "Int32");
-    check("def run(n¦ = 42); end\nrun(false)", "Bool | Int32");
-    check("def run(n¦ = nil); end", "_");
-    check("def run(n¦ = nil); end\nrun(7)", "Int32?");
-    check("def run(n¦); end\nrun(nil)\nrun(true)", "Bool?");
-    check("def run(n¦ = [] of String); end", "Array(String)");
-    check("def run(n¦); end\nxs = [1, 2]\nrun(xs)", "Array(Int32)");
-    check(
-        "def run(n¦); end\nrun([1])\nrun([false])",
-        "Array(Bool) | Array(Int32)",
-    );
+fn default_types_are_independent_of_actual_arguments() {
+    for (default, ty) in [
+        ("42", "Int32"),
+        ("[] of String", "Array(String)"),
+        ("nil", "_"),
+    ] {
+        for calls in ["", "run()", "run(7)", "run(false)", "run(unknown)"] {
+            check(&format!("def run(n¦ = {default}); end\n{calls}"), ty);
+        }
+    }
 }
 
 #[test]
-fn named_arguments_use_external_names_and_keyword_only_positions() {
-    check(
+fn named_arguments_keywords_and_constructors_never_constrain_declarations() {
+    for example in [
         "def send(label text¦, *, quiet = false); end\nsend(quiet: true, label: \"hi\")",
-        "String",
-    );
-    check(
         "def send(label text, *, quiet¦); end\nsend(quiet: true, label: \"hi\")",
-        "Bool",
-    );
-    check("def send(a, b¦); end\nx = 1_i64\nsend 0, x", "Int64");
+        "def send(a, b¦); end\nx = 1_i64\nsend 0, x",
+        "class Worker\n def initialize(@job¦); end\nend\nWorker.new(\"test\")\nOther.new(1)",
+        "class Worker\n def self.run(n¦); end\n def run(n); end\nend\nWorker.run(true)\nWorker.new.run(1)",
+        "class Worker\n def run(n¦); end\nend\nw = Worker.new\nw.run(1)\nrun(false)",
+    ] {
+        check(example, "_");
+    }
 }
 
 #[test]
-fn match_the_receiver_including_class_methods_and_constructors() {
-    check(
-        "class Worker\n def initialize(@job¦); end\nend\nWorker.new(\"test\")\nOther.new(1)",
-        "String",
-    );
+fn typed_fields_and_yield_contracts_still_constrain_parameters() {
     check(
         "class Worker\n @job : String\n def initialize(@job¦); end\nend",
         "String",
     );
     check(
-        "class Worker\n def self.run(n¦); end\n def run(n); end\nend\nWorker.run(true)\nWorker.new.run(1)",
-        "Bool",
-    );
-    check(
-        "class Worker\n def run(n¦); end\nend\nw = Worker.new\nw.run(1)\nrun(false)",
-        "Int32",
-    );
-}
-
-#[test]
-fn propagate_restrictions_and_forwarded_arguments() {
-    check(
         "def scan(& : String ->); end\nscan { |item¦| item }",
         "String",
     );
-    check(
-        "def run(n¦); end\ndef pass(x); run(x); end\npass(1)",
-        "Int32",
-    );
-    check(
-        "def run(n¦); end\ndef pass(x = false); run(x); end\npass(1)",
-        "Bool | Int32",
-    );
-    check(
-        "def run(n¦); end\ndef pass(x = nil); run(x); end\npass(1)",
-        "Int32?",
-    );
-    check(
-        "def run(n¦); end\ndef pass(x : String); run(x); end",
-        "String",
-    );
 }
 
 #[test]
-fn partial_or_mixed_arguments_retain_all_known_types() {
-    check("def run(n¦); end\nrun(1)\nrun(false)", "Bool | Int32");
-    check("def run(n¦); end\nrun(1)\nrun(unknown)", "~Int32");
-    check("def run(n¦ = nil); end\nrun(unknown)", "~Nil");
-    check(
-        "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
-        "~Int32?",
-    );
+fn forwarded_arguments_do_not_propagate_to_the_definition() {
+    for parameter in ["x", "x = false", "x = nil", "x : String"] {
+        check(
+            &format!("def run(n¦); end\ndef pass({parameter}); run(x); end\npass(1)"),
+            "_",
+        );
+    }
 }
 
 #[test]
-fn unresolved_ambiguous_or_recursive_parameters_stay_unknown() {
+fn mixed_recursive_and_ambiguous_calls_leave_parameters_open() {
     for example in [
+        "def run(n¦); end\nrun(1)\nrun(false)",
+        "def run(n¦); end\nrun(1)\nrun(unknown)",
+        "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
+        "def run(n¦); end\nxs = [1, 2]\nrun(xs)",
+        "def run(n¦); end\nrun([1])\nrun([false])",
         "def run(n¦); end\n# run(1)\n\"run(1)\"",
         "def run(n¦); run(n); end",
         "def run(n¦); end\ndef run(n : String); end\nrun(\"x\")",
@@ -142,7 +112,7 @@ fn explicit_field_types_survive_ambiguous_constructor_calls() {
     );
     check(
         "class Worker\n def initialize(@enabled¦ = true); end\n def initialize(name : String); end\nend\nWorker.new(\"job\")",
-        "_",
+        "Bool",
     );
 }
 
@@ -157,22 +127,16 @@ fn deep_forwarding_stops_even_with_no_cycles() {
 }
 
 #[test]
-fn inherited_and_aliased_calls_contribute_only_to_the_method_they_resolve() {
+fn inherited_and_aliased_calls_do_not_change_the_original_parameter() {
     const BASE: &str = "class Parent\n def convert(value¦); value; end\nend\n";
-    for child in ["class Child < Parent; end", "alias Child = Parent"] {
-        check(
-            &format!("{BASE}{child}\nChild.new.convert(\"str\")"),
-            "String",
-        );
+    for child in [
+        "class Child < Parent; end",
+        "alias Child = Parent",
+        "class Child < Parent\n def convert(value); value; end\nend",
+    ] {
         check(
             &format!("{BASE}{child}\nParent.new.convert(1)\nChild.new.convert(\"str\")"),
-            "Int32 | String",
+            "_",
         );
     }
-    check(
-        &format!(
-            "{BASE}class Child < Parent\n def convert(value); value; end\nend\nParent.new.convert(1)\nChild.new.convert(\"str\")"
-        ),
-        "Int32",
-    );
 }

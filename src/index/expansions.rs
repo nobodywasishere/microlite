@@ -192,10 +192,7 @@ impl Index {
         }
         // Visit in isolation so imports, render sites and :ditto: history
         // cannot escape. Merge children even when their type already exists.
-        let mut generated = Self {
-            fragment_only: true,
-            ..Self::default()
-        };
+        let mut generated = Self::default();
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
         Some(generated)
     }
@@ -357,15 +354,10 @@ end"#
     }
 
     #[test]
-    fn fragments_collect_declarations_and_nested_macros_without_indexing_callers() {
+    fn fragments_collect_declarations_and_nested_macros() {
         let mut parser = crate::parser();
         let source = "class Feed\n  generate :label\n  def send(sink : Sink) : Bool\n    sink.write(1)\n  end\nend";
-        let doc = Document::new(&mut parser, source.into(), 0);
-        let physical = Index::collect(&doc);
-        assert_eq!(physical.call_sites["write"].len(), 1);
-
         let fragment = Index::fragment(&mut parser, source.into(), "").unwrap();
-        assert!(fragment.call_sites.is_empty());
         assert_eq!(fragment.sites.len(), 1);
         let send = &fragment.declarations[fragment.methods["Feed"][0]];
         assert_eq!(send.name, "send");

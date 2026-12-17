@@ -471,9 +471,8 @@ impl Server {
                             hits.push(hit);
                         }
                     }
-                    // Untyped parameter inference reads calls throughout the
-                    // file. A local result may also need a skipped definition.
-                    Ok(analysis.hint_calls.get().is_none() && !analysis.missing_body.get())
+                    // A local result may need a skipped definition.
+                    Ok(!analysis.missing_body.get())
                 };
                 let full;
                 let selected;

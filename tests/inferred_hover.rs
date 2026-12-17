@@ -82,10 +82,7 @@ end"#;
 #[test]
 fn declaration_hover_shares_parameter_and_result_types_with_inlay_inference() {
     for (source, expected) in [
-        (
-            "def ec¦ho(value); value; end\necho(42)",
-            "def echo(value : Int32) : Int32",
-        ),
+        ("def ec¦ho(value); value; end\necho(42)", "def echo(value)"),
         (
             "private def te¦xt(\n  str = \"hi\",\n  times : Int32 = 2\n); str; end",
             "private def text(\n  str : String = \"hi\",\n  times : Int32 = 2\n) : String",

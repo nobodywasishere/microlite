@@ -267,11 +267,11 @@ fn a_non_yielding_overload_does_not_add_an_unknown_block_input() {
 }
 
 #[test]
-fn class_receiver_and_inferred_yield_forward_into_an_untyped_class_method() {
-    hover(
-        "class Person\n def pass(&); yield self; end\n def show\n pass { |obj| self.class.format(obj) }\n end\n def self.format(row)\n ro¦w\n end\nend",
-        "row : Person",
-    );
+fn inferred_yield_specializes_the_class_method_call_without_changing_its_signature() {
+    let source = "class Person\n def pass(&); yield self; end\n def show\n pass { |obj| self.class.fo¦rmat(obj) }\n end\n def self.format(row)\n row\n end\nend";
+    hover(source, "def self.format(row) : Person");
+    let body = source.replace('¦', "").replace("\n row\n", "\n ro¦w\n");
+    assert!(query("hover", &body).is_null());
 }
 
 #[test]

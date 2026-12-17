@@ -326,7 +326,7 @@ def show(value : String | Int32, writer : Writer)
 }
 
 #[test]
-fn explicit_wildcards_preserve_call_site_evidence_and_unknown_branches() {
+fn explicit_wildcards_remain_open_in_the_declaration() {
     let source = r#"class Book
   def title : String; ""; end
 end
@@ -334,10 +334,16 @@ def preview(item : _)
   item.ti¦tle
 end
 preview(Book.new)"#;
-    assert_eq!(definitions(source), [1]);
+    assert!(definitions(source).is_empty());
+    assert!(ask(&source.replace("item.ti¦tle", "it¦em.title"), "hover").is_null());
     assert_eq!(
-        ask(&source.replace("item.ti¦tle", "it¦em.title"), "hover")["contents"]["value"],
-        "item : Book"
+        ask(
+            &source
+                .replace("item.ti¦tle", "item.title")
+                .replace("preview(Book", "pre¦view(Book"),
+            "hover"
+        )["contents"]["value"],
+        "def preview(item : _) : String"
     );
 
     let source = r#"def preview(item : _, ok : Bool)

@@ -718,7 +718,7 @@ end
 }
 
 #[test]
-fn forwarding_uses_known_callers_and_keeps_unrelated_members_separate() {
+fn forwarded_callers_do_not_change_declaration_completion_or_hover() {
     let src = "class One\n def one; end\nend\nclass Two\n def two; end\nend\ndef helper(value)\n value.¦\nend\n";
     for callers in [
         "def run(arg : One); helper(arg); end\ndef other(arg : Two); helper(arg); end",
@@ -729,11 +729,8 @@ fn forwarding_uses_known_callers_and_keeps_unrelated_members_separate() {
         assert!(result.items.is_empty(), "{callers} {:?}", result.labels());
     }
     let partial = format!("{src}def run(arg : One); helper(arg); end\nhelper(unknown)");
-    query(&partial).completion("one");
-    assert_eq!(
-        query(&partial.replace("value.¦", "¦value")).hover["contents"]["value"],
-        "value : ~One"
-    );
+    assert!(query(&partial).items.is_empty());
+    assert!(query(&partial.replace("value.¦", "¦value")).hover.is_null());
     let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
     assert!(query(&cycle).items.is_empty());
 }
@@ -975,14 +972,9 @@ fn union_members_intersect_for_completion_and_keep_distinct_definitions() {
     for source in [
         "def read(x : A | B)",
         "def read(flag : Bool)\n x = flag ? B.new : A.new",
-        "def read(x)\n",
+        "def read(x : Union(A, B))",
     ] {
-        let extra = if source == "def read(x)\n" {
-            "read(A.new)\nread(B.new)\n"
-        } else {
-            ""
-        };
-        let at = |expr| query(&format!("{CHOICES}{source}\n  {expr}\nend\n{extra}"));
+        let at = |expr| query(&format!("{CHOICES}{source}\n  {expr}\nend\n"));
         assert_eq!(at("¦x").hover["contents"]["value"], "x : A | B", "{source}");
         let answers = at("x.¦");
         for name in ["inherited", "label"] {

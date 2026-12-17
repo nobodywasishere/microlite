@@ -1,5 +1,4 @@
 mod begin;
-pub(crate) mod call_sites;
 mod enums;
 pub(crate) mod expansions;
 pub(crate) mod flow;
@@ -16,14 +15,12 @@ use tree_sitter::Node;
 
 #[derive(Default, Clone)]
 pub struct Index {
-    fragment_only: bool,
     pub(crate) has_method_missing: bool,
     pub(crate) sites: Vec<crate::macros::Site>,
     site_bytes: usize,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
     pub(crate) project_requires: BTreeMap<usize, Vec<String>>,
-    pub(crate) call_sites: BTreeMap<Box<str>, Vec<call_sites::Site>>,
     pub(crate) template_origins: Vec<String>,
     pub(crate) guarded_templates: bool,
     pub(crate) templates: Vec<crate::analysis::templates::Site>,
@@ -138,7 +135,6 @@ pub struct Declaration {
     pub(crate) return_slot: Option<u32>,
     pub documentation: Option<String>,
     pub yields: bool,
-    pub(crate) plain_yield: bool,
     pub(crate) block_inputs: BlockInputs,
     pub(crate) macro_scope: Option<Box<macros::MacroScope>>,
     pub parameters: Vec<Parameter>,
@@ -1491,7 +1487,6 @@ impl Index {
             },
             documentation: docs,
             yields,
-            plain_yield: false,
             block_inputs,
             macro_scope: is_macro.then(|| Box::new(scope.unwrap_or_default())),
             parameters,
@@ -1502,11 +1497,6 @@ impl Index {
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
         self.push(declaration);
-        // A generated fragment only contributes declarations and nested
-        // macro sites. Its call sites have no physical caller in this file.
-        if !self.fragment_only && node.kind() == "method_def" {
-            self.collect_calls(doc, node, pos);
-        }
         if kind == 6
             && class.is_none()
             && let Some(params) = node.child_by_field_name("params")

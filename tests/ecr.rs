@@ -373,7 +373,7 @@ show(nil, "tall")
     );
     assert_eq!(
         at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
-        "height : Int32 | String"
+        "height : Int32"
     );
 }
 
