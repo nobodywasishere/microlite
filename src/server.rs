@@ -443,6 +443,9 @@ impl Server {
                     let imports_changed = next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
                         || next.uncertain_requires != f.index.uncertain_requires
+                        // The same pair of literal paths can depend on a
+                        // different input after editing only the condition.
+                        || (!next.uncertain_requires.is_empty() && (f.doc.text.contains("read_file") || f.doc.text.contains("file_exists?")))
                         || next.skipped_by != f.index.skipped_by;
                     let input_changed = self.inputs.get_mut().unwrap().changed(uri);
                     if imports_changed || input_changed {
@@ -895,6 +898,28 @@ impl Server {
         })
     }
 
+    fn input_imports(&self, uri: &str, index: &Index) -> Option<Vec<String>> {
+        if index.uncertain_requires.is_empty() {
+            return None;
+        }
+        let inputs = self.inputs_for(uri)?;
+        let open = self.open.get(uri);
+        let text = open
+            .map(|f| &f.doc.text)
+            .or_else(|| self.sources.get(uri).map(|s| &s.text))?;
+        if !text.contains("file_exists?") && !text.contains("read_file") {
+            return None;
+        }
+        let closed;
+        let doc = if let Some(file) = open {
+            &file.doc
+        } else {
+            closed = Document::new(&mut crate::parser(), text.clone(), 0);
+            &closed
+        };
+        Some(self.target(uri).input_imports(doc, inputs))
+    }
+
     fn graph<'a>(
         &'a self,
         root: &str,
@@ -912,7 +937,11 @@ impl Server {
             let (imports, incomplete) = cache.edges.entry(key).or_insert_with(|| {
                 let mut files = Vec::new();
                 let mut gap = false;
-                for path in index.imports_for(project) {
+                let selected = self.input_imports(uri, index);
+                for path in selected
+                    .as_deref()
+                    .unwrap_or_else(|| index.imports_for(project))
+                {
                     let paths = self.project_imports(uri, path, project);
                     gap |= paths.is_empty();
                     for path in paths {

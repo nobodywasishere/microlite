@@ -224,6 +224,11 @@ impl<'a> Analysis<'a> {
             uri: self.uri,
             before,
         };
+        if method.is_none()
+            && let Some(ty) = crate::macros::file_type(&ctx, self.doc, node)
+        {
+            return Some(Receiver::from_member(ty));
+        }
         let (source, splices) = match method {
             Some(d) => crate::macros::expand(
                 &ctx,

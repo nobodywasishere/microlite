@@ -540,6 +540,7 @@ fn rows(value: Value, remaining: &mut usize) -> Option<Vec<Vec<Value>>> {
 }
 
 mod eval;
+pub(crate) use eval::file_type;
 #[cfg(test)]
 mod tests {
     use super::*;

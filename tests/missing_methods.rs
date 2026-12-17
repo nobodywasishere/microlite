@@ -324,3 +324,71 @@ end
     );
     expect(&mut s, &[]);
 }
+
+#[test]
+fn generator_snapshots_restore_and_retract_negative_evidence() {
+    let mut s = ready(
+        r#"class Box
+  {{ run("./emit") }}
+end
+class Other; end
+Box.new.generated
+Other.new.mispeled"#,
+    );
+    request(
+        &mut s,
+        "microlite/file",
+        json!({"uri":"file:///app/src/emit.cr","text":"puts 1"}),
+    );
+    let lines = |s: &mut Server| {
+        report(s)
+            .iter()
+            .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    // Raw generated source can reopen Other, too.
+    assert_eq!(lines(&mut s), Vec::<u64>::new());
+    let job = request(&mut s, "microlite/macroRequests", json!({}))[0].clone();
+    assert_eq!(job["kind"], "run");
+    request(
+        &mut s,
+        "microlite/macroInput",
+        json!({"ticket":job["ticket"],"state":"file","text":"def other; end"}),
+    );
+    assert_eq!(lines(&mut s), [4, 5]);
+    request(
+        &mut s,
+        "microlite/invalidateRuns",
+        json!({"rootUri":"file:///app"}),
+    );
+    // Raw generated source can reopen Other, too.
+    assert_eq!(lines(&mut s), Vec::<u64>::new());
+}
+
+#[test]
+fn uncertain_file_guard_leaves_unrelated_receivers_diagnosable() {
+    let mut s = ready(
+        r#"class Tea
+  {% if file_exists?("on") %}
+    def drink; end
+  {% end %}
+end
+Tea.new.drink
+"tea".spill"#,
+    );
+    let unrelated = "Undefined method 'spill' for String";
+    expect(&mut s, &[unrelated]);
+    let ticket = request(&mut s, "microlite/macroRequests", json!({}))[0]["ticket"].clone();
+    for state in ["missing", "file", "unavailable"] {
+        request(
+            &mut s,
+            "microlite/macroInput",
+            json!({"ticket":ticket,"state":state,"text":""}),
+        );
+        if state == "missing" {
+            expect(&mut s, &["Undefined method 'drink' for Tea", unrelated]);
+        } else {
+            expect(&mut s, &[unrelated]);
+        }
+    }
+}

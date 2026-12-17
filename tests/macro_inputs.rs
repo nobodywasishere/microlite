@@ -482,3 +482,70 @@ fn dirty_generator_and_replacement_reject_old_results_even_without_host_events()
     assert!(!reply(&mut s, &next[0]["ticket"], "file", Some("bad")));
     assert!(!defined(&mut s, 7));
 }
+
+#[test]
+fn data_larger_than_the_generated_source_budget_is_still_a_string() {
+    let mut s = workspace("def preview\n  data = {{ read_file(\"large.json\") }}\n  data\nend");
+    query(&mut s, "hover", 2, 3);
+    let job = requests(&mut s).remove(0);
+    reply(&mut s, &job["ticket"], "file", Some(&" ".repeat(2_300_000)));
+    let hover = query(&mut s, "hover", 2, 3);
+    assert!(hover.to_string().contains("String"), "{hover}");
+    reply(&mut s, &job["ticket"], "missing", None);
+    assert!(!query(&mut s, "hover", 2, 3).to_string().contains("String"));
+}
+
+#[test]
+fn literal_requires_follow_active_file_guards_and_drop_old_edges() {
+    let mut s = workspace(
+        r#"{% if file_exists?("use_a") %}
+  require "./a"
+{% else %}
+  require "./b"
+{% end %}
+Box.first
+Box.second"#,
+    );
+    for (key, name) in [("a", "first"), ("b", "second")] {
+        rpc(
+            &mut s,
+            "microlite/file",
+            json!({"uri":format!("file:///app/{key}.cr"),"text":format!("class Box; def self.{name}; end; end")}),
+        );
+    }
+    assert!(!defined(&mut s, 5));
+    assert!(!defined(&mut s, 6));
+    let job = requests(&mut s).remove(0);
+    for (state, a, b) in [
+        ("missing", false, true),
+        ("file", true, false),
+        ("unavailable", false, false),
+    ] {
+        reply(&mut s, &job["ticket"], state, Some(""));
+        assert_eq!((defined(&mut s, 5), defined(&mut s, 6)), (a, b), "{state}");
+    }
+    reply(&mut s, &job["ticket"], "file", Some(""));
+    assert!(defined(&mut s, 5));
+    change(
+        &mut s,
+        MAIN,
+        2,
+        r#"{% if file_exists?("new_setting") %}
+  require "./a"
+{% else %}
+  require "./b"
+{% end %}
+Box.first
+Box.second"#,
+    );
+    assert!(!defined(&mut s, 5));
+    let next = requests(&mut s);
+    assert!(
+        next.iter()
+            .any(|r| r["kind"] == "drop" && r["ticket"] == job["ticket"])
+    );
+    let read = next.iter().find(|r| r["kind"] == "read").unwrap();
+    assert_eq!(read["uri"], "file:///app/new_setting");
+    reply(&mut s, &read["ticket"], "missing", None);
+    assert!(defined(&mut s, 6));
+}

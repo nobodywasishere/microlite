@@ -44,6 +44,30 @@ pub(super) fn location(uri: &str, word: &str) -> Option<Value> {
     .to_owned()))
 }
 
+// Literal data can be larger than a generated program. Identify a bare
+// read by its value before quoting or reparsing any of the file contents.
+pub(crate) fn file_type(ctx: &super::Context, doc: &Document, node: Node) -> Option<&'static str> {
+    if node.kind() != "macro_expression" {
+        return None;
+    }
+    let call = node.named_child(0)?;
+    if call.kind() != "call"
+        || call.child_by_field_name("receiver").is_some()
+        || !matches!(
+            doc.source(call.child_by_field_name("method")?),
+            "read_file" | "read_file?" | "file_exists?"
+        )
+    {
+        return None;
+    }
+    match Eval::new(ctx, doc, node).call_value(doc, call, super::DEPTH)? {
+        Str(_) => Some("String"),
+        Bool(_) => Some("Bool"),
+        Nil => Some("Nil"),
+        _ => None,
+    }
+}
+
 impl Eval<'_> {
     // read_file? returns a string or nil. An indexed path can tell us its
     // truthiness in a guard, but cannot synthesize a value for other uses.
@@ -388,7 +412,7 @@ impl Eval<'_> {
             }
         }
         let Some(recv) = receiver else {
-            if name == "run" && block.is_none() {
+            if name == "run" && block.is_none() && !self.ctx.files.is_empty() {
                 let (generator, rest) = args.split_first()?;
                 let argv = rest.iter().map(Value::id).collect::<Option<Vec<_>>>()?;
                 let inputs = self.ctx.inputs?;

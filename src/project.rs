@@ -245,13 +245,13 @@ impl Project {
         // vary by program, including in a shared SDK that has no retained AST.
         for program in projects.iter().flat_map(|p| &p.programs) {
             let mut paths = index.requires.clone();
-            let other = program.target.add_imports(doc, &mut paths);
+            let other = program.target.add_imports(doc, &mut paths, None);
             if !matches!(&other, Some(v) if v.is_empty()) {
                 index.uncertain_requires.insert(Some(program.id), other);
             }
             index.project_requires.insert(program.id, paths);
         }
-        let other = fallback.add_imports(doc, &mut index.requires);
+        let other = fallback.add_imports(doc, &mut index.requires, None);
         if !matches!(&other, Some(v) if v.is_empty()) {
             index.uncertain_requires.insert(None, other);
         }
@@ -294,7 +294,24 @@ impl Target {
         }
     }
 
-    fn add_imports(&self, doc: &Document, requires: &mut Vec<String>) -> Option<Vec<String>> {
+    // Only revisit files with unresolved imports guarded by file access.
+    // Start with unconditional edges so selected arms retain source order.
+    pub(crate) fn input_imports(
+        &self,
+        doc: &Document,
+        inputs: crate::server::Inputs<'_>,
+    ) -> Vec<String> {
+        let mut paths = Index::collect(doc).requires;
+        self.add_imports(doc, &mut paths, Some(inputs));
+        paths
+    }
+
+    fn add_imports(
+        &self,
+        doc: &Document,
+        requires: &mut Vec<String>,
+        inputs: Option<crate::server::Inputs<'_>>,
+    ) -> Option<Vec<String>> {
         let mut uncertain = Some(Vec::new());
         let root = doc.tree.root_node();
         let mut cursor = root.walk();
@@ -307,7 +324,7 @@ impl Target {
             } else if matches!(node.kind(), "macro_if" | "macro_unless") {
                 if let Some(paths) = self
                     .branch_imports(doc, node, 32)
-                    .or_else(|| self.declaration_imports(doc, node))
+                    .or_else(|| self.declaration_imports(doc, node, inputs))
                 {
                     let at = offset.min(requires.len());
                     offset = at + paths.len();
@@ -326,17 +343,24 @@ impl Target {
     // A selected branch may declare a type or foreign function beside its
     // imports. Evaluate with no program symbols and validate the whole output
     // before taking any paths. Never execute a project call to discover files.
-    fn declaration_imports(&self, doc: &Document, node: Node) -> Option<Vec<String>> {
+    fn declaration_imports(
+        &self,
+        doc: &Document,
+        node: Node,
+        inputs: Option<crate::server::Inputs<'_>>,
+    ) -> Option<Vec<String>> {
         if !doc.source(node).contains("require") {
             return None;
         }
+        // File contents can select a literal import, never supply its path.
+        let inputs = inputs.filter(|_| import_branches(doc, node).is_some());
         let context = crate::macros::Context {
-            inputs: None,
+            inputs,
             owners: None,
             files: &[],
             owner: "",
             target: self,
-            uri: "",
+            uri: inputs.map_or("", |i| i.origin),
             before: 0,
         };
         let text = crate::macros::inline(&context, doc, node)?;
@@ -364,7 +388,7 @@ impl Target {
                 _ => return None,
             }
         }
-        declaration.then_some(paths)
+        (declaration || inputs.is_some()).then_some(paths)
     }
 
     // Unknown conditions and known empty branches have different semantics.
