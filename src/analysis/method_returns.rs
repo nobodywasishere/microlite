@@ -27,10 +27,11 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn inferred_return(&self, method: Node<'a>) -> Option<Receiver> {
-        if method.has_error() || method.child_by_field_name("ensure").is_some() {
+        if method.has_error() {
             return None;
         }
         if method.child_by_field_name("body").is_none()
+            && method.child_by_field_name("ensure").is_none()
             && let Some(params) = method.child_by_field_name("params")
         {
             // Crystal lowers shorthand parameters to assignments at the start

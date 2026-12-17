@@ -85,6 +85,41 @@ fn callers_see_all_reachable_return_types_from_closed_files() {
 }
 
 #[test]
+fn closed_helpers_preserve_results_through_cleanup() {
+    returned(
+        "class Item; end
+         def compute(disabled : Bool)
+           return if disabled
+           parsed = Item.new
+           cache(parsed)
+           parsed
+         ensure
+           if handle
+             handle.free
+           end
+         end",
+        "compute(false)",
+        "Item?",
+    );
+    for (body, expected) in [
+        ("1; rescue; false; ensure; :cleanup", "Bool | Int32"),
+        ("begin; 1; ensure; :cleanup; end", "Int32"),
+        ("1 ensure :cleanup", "Int32"),
+        ("1; ensure; raise", "NoReturn"),
+        ("1; ensure; return :invalid if a", "_"),
+        ("1; ensure; items.each { return :invalid }", "_"),
+        ("1; ensure; break", "_"),
+        ("1; ensure; next", "_"),
+    ] {
+        returned(
+            &format!("def pick(a : Bool)\n{body}\nend"),
+            "pick(true)",
+            expected,
+        );
+    }
+}
+
+#[test]
 fn closed_file_local_results_join_only_the_writes_that_can_reach_them() {
     for (body, expected) in [
         ("value = 1; value = :ok if a; value", "Int32 | Symbol"),

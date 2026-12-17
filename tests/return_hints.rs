@@ -208,7 +208,36 @@ fn rescue_arms_are_part_of_the_method_and_caller_result() {
         "def read; 1; rescue; false; end\ncopy¦ = read",
         "Bool | Int32",
     );
-    hint("def read; 1; ensure; cleanup; end\ncopy¦ = read", "_");
+}
+
+#[test]
+fn ensure_runs_after_the_result_has_been_chosen() {
+    for (body, ty) in [
+        ("1; ensure; cleanup", "Int32"),
+        ("1; ensure; false", "Int32"),
+        ("item = 1; item; ensure; item = false", "Int32"),
+        ("1; ensure; items.each { next if ready; break }", "Int32"),
+        ("1; ensure; ready || next", "_"),
+        (
+            "return :done if ready; 1; ensure; cleanup if ready",
+            "Int32 | Symbol",
+        ),
+        ("1; rescue; false; else; :ok; ensure; 3.0", "Bool | Symbol"),
+        ("begin; 1; ensure; false; end", "Int32"),
+        ("1 ensure false", "Int32"),
+        ("1; ensure; raise if ready", "Int32"),
+        ("return 1; ensure; raise", "NoReturn"),
+        ("1; ensure; return false", "_"),
+        ("1; ensure; return if ready", "_"),
+        ("1; ensure; items.each { return false }", "_"),
+    ] {
+        let method = format!("def read(ready : Bool)¦\n {body}\nend");
+        hint(&method, ty);
+        hint(
+            &format!("{}\ncopy¦ = read(true)", method.replace('¦', "")),
+            ty,
+        );
+    }
 }
 
 #[test]

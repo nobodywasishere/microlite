@@ -24,6 +24,7 @@ enum Scope {
     Method,
     Block,
     Expression,
+    Ensure,
 }
 
 pub(crate) struct Flow<'a> {
@@ -69,7 +70,7 @@ impl<'a> Flow<'a> {
             }
             return Some(paths);
         }
-        if node.has_error() || node.child_by_field_name("ensure").is_some() {
+        if node.has_error() {
             return None;
         }
         let scope = match node.kind() {
@@ -87,8 +88,21 @@ impl<'a> Flow<'a> {
     }
 
     // An else replaces the success value; every rescue contributes its own
-    // exit (including Nil for an empty arm). A returning ensure is opaque.
+    // exit (including Nil for an empty arm).
     fn protected_paths(&mut self, node: Node<'a>, tail: bool) -> Option<bool> {
+        // Cleanup never supplies the value. Check it first so an unconditional
+        // raise suppresses even explicit returns from the protected body.
+        if let Some(cleanup) = node.child_by_field_name("ensure") {
+            let scope = std::mem::replace(&mut self.scope, Scope::Ensure);
+            let continues = self.return_paths(Some(cleanup), false)?;
+            self.scope = scope;
+            if !continues {
+                return Some(false);
+            }
+        }
+        if node.kind() == "modifier_ensure" {
+            return self.return_paths(node.named_child(0), tail);
+        }
         let otherwise = node.child_by_field_name("else");
         let mut continues = self.return_paths(
             node.child_by_field_name("body"),
@@ -130,6 +144,13 @@ impl<'a> Flow<'a> {
                 }
                 Some(true)
             }
+            // Crystal rejects control transfers out of an ensure. A loop
+            // or block nested inside cleanup can still break or skip locally.
+            "return" if self.scope == Scope::Ensure => None,
+            "next" | "break" if self.scope == Scope::Ensure => crate::analysis::ancestors(node)
+                .take_while(|n| !matches!(n.kind(), "ensure" | "modifier_ensure"))
+                .any(|n| matches!(n.kind(), "block" | "while" | "until"))
+                .then_some(false),
             // A return inside an iterator belongs to the method. Only next
             // and a reachable tail contribute to the value of the block.
             "return" if self.scope != Scope::Method => Some(false),
@@ -174,16 +195,14 @@ impl<'a> Flow<'a> {
                 }
                 Some(!complete || continues)
             }
-            "else" => self.return_paths(node.child_by_field_name("body"), tail),
-            "begin" if node.child_by_field_name("ensure").is_none() => {
-                self.protected_paths(node, tail)
-            }
+            "else" | "ensure" => self.return_paths(node.child_by_field_name("body"), tail),
+            "begin" | "modifier_ensure" => self.protected_paths(node, tail),
             "modifier_rescue" => {
                 let success = self.return_paths(node.named_child(0), tail)?;
                 let fallback = self.return_paths(node.child_by_field_name("rescue"), tail)?;
                 Some(success || fallback)
             }
-            "begin" | "rescue" | "modifier_ensure" => None,
+            "rescue" => None,
             "assign" if tail => {
                 let mut cursor = node.walk();
                 let mut values = node
@@ -205,13 +224,17 @@ impl<'a> Flow<'a> {
                 Some(false)
             }
             "proc" | "method_def" | "macro_def" if !tail => Some(true),
-            "block" | "while" | "until" if self.scope != Scope::Method && !tail => Some(true),
-            "block" if !tail => self.return_paths(node.child_by_field_name("body"), false),
+            "block" | "while" | "until"
+                if matches!(self.scope, Scope::Block | Scope::Expression) && !tail =>
+            {
+                Some(true)
+            }
+            "block" if !tail => self.protected_paths(node, false),
             _ => {
                 // Blocks can return from the enclosing method. A proc has its own scope.
                 let descend = node.kind() != "proc"
                     && (self.doc.source(node).contains("return")
-                        || (self.scope == Scope::Block
+                        || (matches!(self.scope, Scope::Block | Scope::Ensure)
                             && (self.doc.source(node).contains("next")
                                 || self.doc.source(node).contains("break")))
                         || (node.child_by_field_name("block").is_some()
