@@ -1,4 +1,4 @@
-//! Compile-time methods are described in the SDK's virtual Crystal::Macros
+//! Compile-time types and methods are described in the SDK's virtual Crystal::Macros
 //! module. Keep these declarations separate from the runtime type graph.
 use crate::{
     document::Document,
@@ -13,7 +13,7 @@ const MODULE: &str = "Crystal::Macros";
 pub(crate) struct MacroApi {
     uri: String,
     methods: BTreeMap<String, Vec<Declaration>>,
-    parents: BTreeMap<String, String>,
+    types: BTreeMap<String, Declaration>,
 }
 
 fn short(ty: &str) -> &str {
@@ -42,9 +42,10 @@ impl MacroApi {
                 continue;
             }
             if d.is_type() {
-                if let Some(parent) = &d.superclass {
-                    api.parents
-                        .insert(short(&d.qualified()).into(), short(parent).into());
+                // A reopening contributes methods without moving the original
+                // declaration or replacing its documentation.
+                if !d.private && !d.generated {
+                    api.types.entry(short(&d.qualified()).into()).or_insert(d);
                 }
             } else if d.kind == 6 && !d.private && !d.class_method {
                 // The SDK prefixes names that are reserved Crystal syntax.
@@ -60,6 +61,17 @@ impl MacroApi {
             }
         }
         api
+    }
+
+    pub(crate) fn type_decl(&self, ty: &str) -> Option<(&str, &Declaration)> {
+        Some((&self.uri, self.types.get(short(ty))?))
+    }
+
+    pub(crate) fn types(&self) -> Vec<(&str, &Declaration)> {
+        self.types
+            .values()
+            .map(|d| (self.uri.as_str(), d))
+            .collect()
     }
 
     pub(crate) fn methods(&self, ty: &str) -> Vec<(&str, &Declaration)> {
@@ -78,10 +90,10 @@ impl MacroApi {
                 );
                 hidden.extend(local.iter().map(|d| d.name.as_str()));
             }
-            let Some(parent) = self.parents.get(owner) else {
+            let Some(parent) = self.types.get(owner).and_then(|d| d.superclass.as_deref()) else {
                 break;
             };
-            owner = parent;
+            owner = short(parent);
         }
         methods
     }
@@ -224,6 +236,48 @@ mod tests {
     }
 
     #[test]
+    fn public_types_keep_their_original_docs_and_source_locations_when_reopened() {
+        let source = r#"class StringLiteral; end
+module Crystal::Macros
+  # A macro string.
+  class StringLiteral < ASTNode; end
+  abstract class ASTNode
+    def id : MacroId; end
+  end
+  private class Hidden < ASTNode; end
+  class StringLiteral
+    def upcase : StringLiteral; end
+  end
+end"#;
+        let doc = Document::new(&mut crate::parser(), source.into(), 0);
+        let api = MacroApi::collect(&doc, URI);
+        let types = api.types();
+        assert_eq!(
+            types
+                .iter()
+                .map(|(_, d)| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["ASTNode", "StringLiteral"]
+        );
+        for ty in [
+            "StringLiteral",
+            "Crystal::Macros::StringLiteral",
+            "::Crystal::Macros::StringLiteral",
+        ] {
+            let (uri, d) = api.type_decl(ty).unwrap();
+            assert_eq!(uri, URI);
+            assert_eq!(d.owner, MODULE);
+            assert_eq!(d.documentation.as_deref(), Some("A macro string."));
+            assert_eq!(d.signature, "class StringLiteral < ASTNode");
+            assert_eq!(selected(&doc, d), "StringLiteral");
+            assert_eq!(d.selection.json()["start"]["line"], 3);
+        }
+        assert!(api.type_decl("Hidden").is_none());
+        assert!(api.type_decl("Other::StringLiteral").is_none());
+        assert_eq!(api.methods("StringLiteral").len(), 2);
+    }
+
+    #[test]
     fn members_keep_overloads_and_inherit_documented_methods_through_intermediate_types() {
         let source = r#"module Crystal::Macros
   def compare_versions(a : StringLiteral, b : StringLiteral) : NumberLiteral; end
@@ -334,6 +388,10 @@ module Crystal::Macros
 end"#;
         let doc = Document::new(&mut crate::parser(), source.into(), 0);
         let api = MacroApi::collect(&doc, URI);
+        assert_eq!(
+            api.type_decl("ArrayLiteral(StringLiteral)").unwrap().1.name,
+            "ArrayLiteral"
+        );
         let items = api.methods("ArrayLiteral(StringLiteral)");
         assert_eq!(
             items
