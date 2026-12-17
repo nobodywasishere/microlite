@@ -11,11 +11,17 @@ pub(crate) struct Site {
     pub args: Box<[Summary]>,
 }
 
+// Keep calls on self separate from other sends with this spelling. A
+// common public method elsewhere must not exhaust a private helper's budget.
+pub(crate) fn local_key(owner: &str, name: &str) -> String {
+    format!("{owner}#{name}")
+}
+
 impl Index {
     pub(super) fn collect_calls(&mut self, doc: &Document, method: Node, caller: usize) {
         let decl = &self.declarations[caller];
         let text = doc.source(method);
-        if !text.contains('.')
+        if ((decl.class_method || decl.owner.is_empty()) && !text.contains('.'))
             || !(text.contains('@')
                 || text.contains(".new")
                 || decl.parameters.iter().any(|p| p.ty.is_some()))
@@ -29,7 +35,12 @@ impl Index {
             if node.kind() == "call"
                 && let Some((name, site)) = site(doc, method, node, decl, caller)
             {
-                let entries = self.call_sites.entry(name.into()).or_default();
+                let key = if site.receiver == Summary::Receiver {
+                    local_key(&decl.owner, name).into()
+                } else {
+                    name.into()
+                };
+                let entries = self.call_sites.entry(key).or_default();
                 // Keep an overflow marker so a query won't infer from a prefix.
                 if entries.len() <= 64 {
                     entries.push(site);
@@ -59,7 +70,6 @@ fn site<'a>(
     caller: usize,
 ) -> Option<(&'a str, Site)> {
     let args = call.child_by_field_name("arguments")?;
-    let recv = call.child_by_field_name("receiver")?;
     if call.byte_range().len() > 4096
         || call.has_error()
         || call.child_by_field_name("block").is_some()
@@ -89,7 +99,30 @@ fn site<'a>(
         }
         _ => None,
     };
-    let receiver = value(recv)?;
+    let receiver = match call.child_by_field_name("receiver") {
+        Some(recv) if recv.kind() != "self" => value(recv)?,
+        _ => {
+            // A block may be invoked with a different implicit receiver.
+            // Also exclude ::calls, class methods and calls in defaults.
+            if decl.class_method
+                || decl.owner.is_empty()
+                || decl.generated
+                || id.prev_sibling().is_some_and(|n| n.kind() == "::")
+            {
+                return None;
+            }
+            let scope = crate::analysis::ancestors(call).take(64).find(|n| {
+                matches!(
+                    n.kind(),
+                    "block" | "proc" | "param" | "annotation" | "fun_def" | "method_def"
+                )
+            })?;
+            if scope != method {
+                return None;
+            }
+            Summary::Receiver
+        }
+    };
     let mut values = Vec::new();
     for arg in args
         .named_children(&mut args.walk())

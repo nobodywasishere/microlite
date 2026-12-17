@@ -284,3 +284,72 @@ end"#;
     let hint = lookup(&generic, source, "hover");
     assert_eq!(hint["contents"]["value"], "item : ~Array(_)", "{hint}");
 }
+
+#[test]
+fn private_helpers_in_reopened_classes_use_the_callers_lexical_types() {
+    let lib = r#"module Parser
+  class Node
+    def location; end
+  end
+  class Call < Node
+    getter child : Node
+  end
+  class Visitor
+    def visit(node : Call)
+      if node
+        compile(node, missing)
+      end
+    end
+    def visit_another(node : Bool)
+      compile(node)
+    end
+  end
+end"#;
+    let method = r#"class Parser::Visitor
+  private def compile(node); end
+  private def compile(node, body)
+    node.child.loc¦ation
+  end
+end"#;
+    for invocation in ["compile(node, missing)", "self.compile(node, missing)"] {
+        let lib = lib.replace("compile(node, missing)", invocation);
+        let target = lookup(&lib, method, "definition");
+        assert_eq!(target[0]["uri"], "file:///lib.cr", "{invocation}: {target}");
+        assert_eq!(target[0]["range"]["start"], json!({"line":2,"character":8}));
+        let code = method.replace("node.child.loc¦ation", "no¦de");
+        let hint = lookup(&lib, &code, "hover");
+        assert_eq!(hint["contents"]["value"], "node : ~Parser::Call", "{hint}");
+        let unknown = method.replace("node.child.loc¦ation", "bo¦dy");
+        assert!(lookup(&lib, &unknown, "hover").is_null());
+    }
+}
+
+#[test]
+fn bare_private_calls_require_same_runtime_instance_and_unique_dispatch() {
+    let lib = "class Driver\n  def run(data : Bool)\n    send(data)\n  end\nend";
+    let method = "class Driver\n  private def send(item); it¦em; end\nend";
+    let hint = lookup(lib, method, "hover");
+    assert_eq!(hint["contents"]["value"], "item : ~Bool", "{hint}");
+    for unrelated in [
+        lib.replace("class Driver", "class Another"),
+        lib.replace("class Driver", "class Child < Driver"),
+        lib.replace("def run", "def self.run"),
+        lib.replace("send(data)", "::send(data)"),
+        lib.replace("send(data)", "Driver.new.send(data)"),
+        lib.replace("send(data)", "with_scope { send(data) }"),
+        lib.replace("send(data)", "objects.each { |data| send(data) }"),
+        lib.replace("send(data)", "data = changed; send(data)"),
+        lib.replace("send(data)", "{{ send(data) }}"),
+        lib.replace("Driver", "Driver(T)").replace("Bool", "T"),
+        lib.replace("run(data : Bool)", "run(data : T) forall T"),
+        lib.replace("def run", "macro send(data); nil; end\n  def run"),
+        lib.replace("def run", "private def send(data : Bool); end\n  def run"),
+        lib.replace(
+            "def run",
+            "private def send(data, more = true); end\n  def run",
+        ),
+    ] {
+        let hint = lookup(&unrelated, method, "hover");
+        assert!(hint.is_null(), "{unrelated}: {hint}");
+    }
+}

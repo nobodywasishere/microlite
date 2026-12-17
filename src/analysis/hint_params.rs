@@ -4,7 +4,7 @@ use super::{
 use crate::analysis::unions::UNKNOWN;
 use crate::{
     document::Document,
-    index::{ParameterKind, declared_type},
+    index::{ParameterKind, call_sites, declared_type},
     parameters::{accepts_call, argument_for},
 };
 use std::collections::BTreeMap;
@@ -149,7 +149,8 @@ impl<'a> Analysis<'a> {
 
     // A declaration in an imported file may be called through a base-typed
     // receiver. Only use a site if its shape selects one public method both
-    // there and on this receiver. Never dispatch a concrete Base.new to a child.
+    // there and on this receiver. Private calls instead require the exact
+    // lexical owner, which can reopen the class in multiple files.
     fn cross_file_parameter(
         &self,
         param: Node,
@@ -157,11 +158,18 @@ impl<'a> Analysis<'a> {
         method: Node,
     ) -> Option<Receiver> {
         let name = self.doc.source(method);
+        let private = method
+            .parent()?
+            .parent()
+            .and_then(|parent| parent.child_by_field_name("visibility"))
+            .is_some_and(|node| node.kind() == "private");
+        let local_key = private.then(|| call_sites::local_key(&owner.name, name));
+        let key = local_key.as_deref().unwrap_or(name);
         let sites: Vec<_> = self
             .files
             .iter()
             .filter(|(uri, _)| *uri != self.uri)
-            .filter_map(|(_, idx)| Some((idx, idx.call_sites.get(name)?)))
+            .filter_map(|(_, idx)| Some((idx, idx.call_sites.get(key)?)))
             .flat_map(|(idx, sites)| {
                 sites
                     .iter()
@@ -177,7 +185,16 @@ impl<'a> Analysis<'a> {
             .named_children(&mut params.walk())
             .filter(|p| p.kind() == "param")
             .position(|p| p == param)?;
-        let methods = self.lookup(owner, name, true);
+        // Bare calls can resolve to macros before methods. Don't project
+        // their arguments onto a same-named runtime helper.
+        if private
+            && self
+                .owner_methods(owner.name.clone(), false, true)
+                .any(|(_, d)| d.name == name && d.macro_scope.is_some())
+        {
+            return None;
+        }
+        let methods = self.lookup(owner, name, !private);
         let selection = self.doc.span(method);
         let lineage = std::cell::OnceCell::new();
         let mut types = Results::default();
@@ -196,6 +213,12 @@ impl<'a> Analysis<'a> {
             }
             let context = self.caller_context(caller);
             let resolve = |summary| self.indexed_input(&context, caller, summary);
+            if private {
+                if !local.generated && !caller.generated && caller.owner == owner.name {
+                    types.add_type(resolve(argument))?;
+                }
+                continue;
+            }
             let Some(receiver) = resolve(&site.receiver) else {
                 continue;
             };
