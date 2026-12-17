@@ -215,8 +215,13 @@ impl Project {
         projects.iter().find(|p| uri.starts_with(&p.root))
     }
 
-    pub fn collect(projects: &[Self], fallback: &Target, doc: &Document) -> Index {
-        let mut index = Index::collect(doc);
+    pub fn collect(
+        paths: &crate::types::Interner,
+        projects: &[Self],
+        fallback: &Target,
+        doc: &Document,
+    ) -> Index {
+        let mut index = Index::collect_in(doc, paths);
         if doc.text.contains("skip_file") {
             for program in projects.iter().flat_map(|p| &p.programs) {
                 if program.target.skips_file(doc) == Some(true) {

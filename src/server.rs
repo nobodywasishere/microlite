@@ -40,6 +40,7 @@ struct PreviousSdk {
 }
 
 pub struct Server {
+    paths: crate::types::Interner,
     inputs: Mutex<inputs::Cache>,
     types: Option<crate::analysis::inference::CachedTypes>,
     pub(crate) references: VecDeque<crate::analysis::CachedReferences>,
@@ -67,6 +68,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Self {
         Self {
+            paths: Default::default(),
             inputs: Default::default(),
             types: None,
             references: VecDeque::new(),
@@ -295,7 +297,12 @@ impl Server {
                         }
                         self.disk.insert(
                             uri.into(),
-                            Project::collect(&self.projects, &self.default_target, &doc),
+                            Project::collect(
+                                &self.paths,
+                                &self.projects,
+                                &self.default_target,
+                                &doc,
+                            ),
                         );
                         if method == "microlite/file" {
                             if let Some(old) = self.sources.get(uri) {
@@ -385,7 +392,12 @@ impl Server {
                         hosts: OnceLock::new(),
                         view: OnceLock::new(),
                         report: OnceLock::new(),
-                        index: Project::collect(&self.projects, &self.default_target, &doc),
+                        index: Project::collect(
+                            &self.paths,
+                            &self.projects,
+                            &self.default_target,
+                            &doc,
+                        ),
                         doc,
                     },
                 );
@@ -407,7 +419,8 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    let next = Project::collect(&self.projects, &self.default_target, &f.doc);
+                    let next =
+                        Project::collect(&self.paths, &self.projects, &self.default_target, &f.doc);
                     let previous = self.previous_sdk.take();
                     let imports_changed = next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
@@ -1115,6 +1128,29 @@ mod expression_cache {
             json!({"textDocument":{"uri":MAIN},"position":{"line":2,"character":2}}),
         )["contents"]["value"]
             .clone()
+    }
+
+    #[test]
+    fn indexed_paths_survive_edits_and_are_local_to_one_server() {
+        let mut s = Server::default();
+        let class = "class Shop::Item\n  def price; 1; end\nend";
+        rpc(&mut s, "microlite/file", json!({"uri": LIB,"text": class}));
+        let id = s.paths.lookup("Shop::Item").unwrap();
+        open(&mut s, MAIN, class);
+        rpc(
+            &mut s,
+            "textDocument/didChange",
+            json!({
+                "textDocument":{"uri":MAIN,"version":2},
+                "contentChanges":[{"text":format!("class Other; end\n{class}")}]
+            }),
+        );
+        assert_eq!(s.paths.lookup("Shop::Item"), Some(id));
+        assert!(s.paths.lookup("Other").is_some());
+        let disk = s.disk[LIB].constants.keys().next().unwrap();
+        let open = s.open[MAIN].index.methods.keys().next().unwrap();
+        assert!(std::ptr::eq(disk, open));
+        assert_eq!(Server::default().paths.lookup("Shop::Item"), None);
     }
 
     #[test]

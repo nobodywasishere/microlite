@@ -281,7 +281,7 @@ impl<'a> Primitives<'a, '_> {
         let mut method = if let Some(old) = self.signatures.get(&text) {
             old.clone()
         } else {
-            let parsed = Index::fragment(self.parser, format!("{text}\nend"), "")?;
+            let parsed = Index::fragment_in(&index.paths, self.parser, format!("{text}\nend"), "")?;
             let [method] = parsed.declarations.as_slice() else {
                 return None;
             };

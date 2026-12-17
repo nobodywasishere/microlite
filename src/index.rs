@@ -5,6 +5,8 @@ pub(crate) mod flow;
 mod loops;
 pub(crate) mod macros;
 mod origins;
+mod path_map;
+pub use path_map::PathMap;
 mod record;
 pub(crate) mod templates;
 pub(crate) use record::record_name;
@@ -19,6 +21,7 @@ use tree_sitter::Node;
 
 #[derive(Default, Clone)]
 pub struct Index {
+    pub(crate) paths: crate::types::Interner,
     pub(crate) has_method_missing: bool,
     pub(crate) sites: Vec<crate::macros::Site>,
     pub(crate) incomplete_sites: std::collections::BTreeSet<String>,
@@ -34,11 +37,11 @@ pub struct Index {
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
     // visited by a query. Method bodies are not retained here.
-    pub constants: BTreeMap<String, Vec<usize>>,
-    pub methods: BTreeMap<String, Vec<usize>>,
+    pub constants: PathMap,
+    pub methods: PathMap,
     by_member: std::sync::OnceLock<Vec<usize>>,
     by_mixin: std::sync::OnceLock<BTreeMap<String, Vec<usize>>>,
-    pub(crate) fields: BTreeMap<String, Vec<usize>>,
+    pub(crate) fields: PathMap,
 }
 
 // Closed files retain only the evidence needed to answer a call.
@@ -1154,7 +1157,12 @@ fn field_initializer(doc: &Document, node: Node) -> Option<String> {
 
 impl Index {
     pub fn collect(doc: &Document) -> Self {
+        Self::collect_in(doc, &Default::default())
+    }
+
+    pub(crate) fn collect_in(doc: &Document, paths: &crate::types::Interner) -> Self {
         let mut index = Self {
+            paths: paths.clone(),
             incomplete: doc.tree.root_node().has_error() || !doc.recovered_dots.is_empty(),
             ..Self::default()
         };
@@ -1482,19 +1490,11 @@ impl Index {
         let pos = self.declarations.len();
         if declaration.is_type() || matches!(declaration.kind, 14 | 22) {
             self.constants
-                .entry(declaration.qualified())
-                .or_default()
-                .push(pos);
+                .push(&self.paths, &declaration.qualified(), pos);
         } else if declaration.kind == 8 {
-            self.fields
-                .entry(declaration.owner.clone())
-                .or_default()
-                .push(pos);
+            self.fields.push(&self.paths, &declaration.owner, pos);
         } else if declaration.callable() {
-            self.methods
-                .entry(declaration.owner.clone())
-                .or_default()
-                .push(pos);
+            self.methods.push(&self.paths, &declaration.owner, pos);
         }
         self.declarations.push(declaration);
     }

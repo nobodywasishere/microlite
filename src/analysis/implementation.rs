@@ -23,9 +23,9 @@ impl<'a> Analysis<'a> {
     pub(super) fn implementation_types(&self) -> BTreeSet<&str> {
         let mut names = BTreeSet::new();
         for (_, file) in &self.files {
-            for (name, ids) in &file.constants {
+            for (name, ids) in file.constants.iter() {
                 if ids.iter().any(|&i| concrete_type(&file.declarations[i])) {
-                    names.insert(name.as_str());
+                    names.insert(name);
                 }
             }
         }

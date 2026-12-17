@@ -1,0 +1,88 @@
+//! Declaration positions grouped by interned path. Keep lexical path order
+//! independent of which workspace file first introduced each name.
+use crate::types::{Interner, PathId};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Default)]
+pub struct PathMap {
+    paths: Option<Interner>,
+    rows: BTreeMap<PathId, Vec<usize>>,
+}
+
+impl PathMap {
+    pub(super) fn push(&mut self, paths: &Interner, name: &str, pos: usize) {
+        let paths = self.paths.get_or_insert_with(|| paths.clone());
+        self.rows.entry(paths.intern(name)).or_default().push(pos);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&[usize]> {
+        let paths = self.paths.as_ref()?;
+        // Most files contribute methods for just one owner.
+        if self.rows.len() == 1 {
+            let (&id, rows) = self.rows.first_key_value()?;
+            return (paths.resolve(id) == name).then_some(rows);
+        }
+        self.rows.get(&paths.lookup(name)?).map(Vec::as_slice)
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[usize])> {
+        let mut items: Vec<_> = self
+            .rows
+            .iter()
+            .map(|(id, ids)| (self.paths.as_ref().unwrap().resolve(*id), ids.as_slice()))
+            .collect();
+        items.sort_unstable_by_key(|&(path, _)| path);
+        items.into_iter()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.iter().map(|(key, _)| key)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &[usize]> {
+        self.iter().map(|(_, ids)| ids)
+    }
+}
+
+impl std::ops::Index<&str> for PathMap {
+    type Output = [usize];
+
+    fn index(&self, name: &str) -> &Self::Output {
+        self.get(name).expect("missing path")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lexical_keys_and_source_order_survive_reopenings_and_different_intern_order() {
+        let paths = Interner::default();
+        let mut map = PathMap::default();
+        for (i, name) in ["Z", "A::C", "", "A", "Z", "A::C"].into_iter().enumerate() {
+            map.push(&paths, name, i);
+        }
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["", "A", "A::C", "Z"]);
+        assert_eq!(map["A::C"], [1, 5]);
+        assert_eq!(map["Z"], [0, 4]);
+        assert!(map.get("Missing").is_none());
+        assert_eq!(paths.lookup("Missing"), None);
+        assert_eq!(
+            map.clone().values().collect::<Vec<_>>(),
+            [&[2][..], &[3], &[1, 5], &[0, 4]]
+        );
+    }
+}

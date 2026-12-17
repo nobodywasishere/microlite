@@ -921,7 +921,9 @@ impl Live {
                 live.position_sensitive.insert(uri.into());
             }
             let local = !owner.is_empty() && !escapes_owner(&source);
-            let Some(mut fragment) = Index::fragment(&mut parser, source, owner) else {
+            let Some(mut fragment) =
+                Index::fragment_in(&original.paths, &mut parser, source, owner)
+            else {
                 if local {
                     live.open_owners.insert(owner.clone());
                 } else {

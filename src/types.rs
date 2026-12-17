@@ -1,5 +1,7 @@
 pub(crate) mod generics;
 pub(crate) mod numbers;
+mod paths;
+pub(crate) use paths::{Interner, PathId};
 pub(crate) mod unions;
 use tree_sitter::Node;
 use unions::UNKNOWN;

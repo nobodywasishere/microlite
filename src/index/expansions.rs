@@ -187,7 +187,8 @@ impl Index {
         let Some(anchor) = invocation(doc, line, column) else {
             return false;
         };
-        let Some(generated) = Self::fragment(parser, source.to_owned(), owner) else {
+        let Some(generated) = Self::fragment_in(&self.paths, parser, source.to_owned(), owner)
+        else {
             return false;
         };
         self.merge_generated(
@@ -199,6 +200,15 @@ impl Index {
     }
 
     pub(crate) fn fragment(parser: &mut Parser, source: String, owner: &str) -> Option<Self> {
+        Self::fragment_in(&Default::default(), parser, source, owner)
+    }
+
+    pub(crate) fn fragment_in(
+        paths: &crate::types::Interner,
+        parser: &mut Parser,
+        source: String,
+        owner: &str,
+    ) -> Option<Self> {
         let fragment = Document::new(parser, source, 0);
         let root = fragment.tree.root_node();
         if root.has_error() || !fragment.recovered_dots.is_empty() {
@@ -206,7 +216,10 @@ impl Index {
         }
         // Visit in isolation so imports, render sites and :ditto: history
         // cannot escape. Merge children even when their type already exists.
-        let mut generated = Self::default();
+        let mut generated = Self {
+            paths: paths.clone(),
+            ..Self::default()
+        };
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
         #[cfg(feature = "trace-types")]
         generated.trace_types();
