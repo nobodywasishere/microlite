@@ -4,7 +4,9 @@ pub(crate) mod expansions;
 pub(crate) mod flow;
 mod loops;
 pub(crate) mod macros;
+mod origins;
 mod record;
+pub(crate) mod templates;
 pub(crate) use record::record_name;
 pub mod returns;
 #[cfg(feature = "trace-types")]
@@ -28,7 +30,7 @@ pub struct Index {
     pub(crate) project_requires: BTreeMap<usize, Vec<String>>,
     pub(crate) template_origins: Vec<String>,
     pub(crate) guarded_templates: bool,
-    pub(crate) templates: Vec<crate::analysis::templates::Site>,
+    pub(crate) templates: Vec<templates::Site>,
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
     // visited by a query. Method bodies are not retained here.
@@ -1159,10 +1161,10 @@ impl Index {
         index.visit(doc, doc.tree.root_node(), "");
         #[cfg(feature = "trace-types")]
         index.trace_types();
-        index.templates = crate::analysis::Analysis::render_sites(doc);
-        index.template_origins = crate::analysis::templates::origins::templates(doc);
-        index.guarded_templates = crate::project::Target::has_guards(doc)
-            && crate::analysis::templates::Site::possible_text(&doc.text);
+        index.templates = templates::Site::collect(doc);
+        index.template_origins = origins::templates(doc);
+        index.guarded_templates =
+            crate::project::Target::has_guards(doc) && templates::Site::possible_text(&doc.text);
         index
     }
 

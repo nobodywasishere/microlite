@@ -320,7 +320,7 @@ impl<'a> Query<'a> {
                 host.partial |= partial;
                 self.found.push(((true, 0), host));
             }
-            let mut nested = Analysis::render_sites(&fragment);
+            let mut nested = Site::collect(&fragment);
             self.wrapper_sites(&fragment, &mut nested);
             self.visit(&generated, &nested, mapped.as_ref(), depth + 1, remaining);
         }
@@ -390,7 +390,7 @@ impl Analysis<'_> {
             }
             server.with_caller(source, self.target, |doc| {
                 let mut sites = if index.guarded_templates {
-                    Analysis::render_sites(doc)
+                    Site::collect(doc)
                 } else {
                     index.templates.clone()
                 };
