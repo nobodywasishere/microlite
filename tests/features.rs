@@ -1092,3 +1092,22 @@ fn rooted_calls_bypass_shadowing_and_keep_the_global_return_type() {
         "def pick : Global",
     );
 }
+
+#[test]
+fn operators_and_loops_share_their_type_with_member_lookup() {
+    for (ty, expr) in [
+        ("String", r#""hi" + "there""#),
+        ("Bool", "1 == 2"),
+        ("Int32", "while true; break 1; end"),
+    ] {
+        let src = format!("class {ty}\n  def «probe» : Symbol; :ok; end\nend\nvalue = {expr}\n");
+        let hover = query(&format!("{src}va¦lue"));
+        assert_eq!(
+            hover.hover["contents"]["value"],
+            format!("value : {ty}"),
+            "{src}"
+        );
+        resolves(&format!("{src}value.pr¦obe"), "def probe : Symbol");
+        query(&format!("{src}value.¦")).completion("probe");
+    }
+}

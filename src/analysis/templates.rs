@@ -110,8 +110,7 @@ impl<'a> Analysis<'a> {
             aliases: Default::default(),
             hint_calls: Default::default(),
             typed_fields: Default::default(),
-            hint_depth: Default::default(),
-            hint_types: Default::default(),
+            inference: Default::default(),
             uri,
             doc,
             files,
@@ -316,7 +315,7 @@ impl<'a> Analysis<'a> {
         for (i, host) in std::mem::take(&mut self.hosts).into_iter().enumerate() {
             self.hosts.push(host);
             // A literal may contain a captured variable from this renderer.
-            self.hint_types.get_mut().clear();
+            self.inference = Default::default();
             let Value::Array(items) = query(&self) else {
                 return Value::Null;
             };

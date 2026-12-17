@@ -177,7 +177,7 @@ impl<'a> Analysis<'a> {
         depth: u8,
         parameter: Option<&str>,
     ) -> Option<Receiver> {
-        let depth = depth.max(self.hint_depth.get());
+        let depth = depth.max(self.inference.depth.get());
         if node.has_error() {
             return None;
         }
@@ -223,7 +223,7 @@ impl<'a> Analysis<'a> {
 
     // Nested expansions share a limit, including failed and sibling calls.
     pub(super) fn charge_expansion(&self, depth: u8) -> Option<()> {
-        if depth.max(self.hint_depth.get()) >= 24 {
+        if depth.max(self.inference.depth.get()) >= 24 {
             return None;
         }
         if let Some(frame) = &self.expansion {
@@ -247,7 +247,7 @@ impl<'a> Analysis<'a> {
         depth: u8,
         binding: Option<(&str, usize, &[usize])>,
     ) -> Option<Receiver> {
-        let depth = depth.max(self.hint_depth.get());
+        let depth = depth.max(self.inference.depth.get());
         // The first of eight calls produced this fragment.
         let budget = std::cell::Cell::new(7u8);
         let remaining = self
@@ -267,7 +267,7 @@ impl<'a> Analysis<'a> {
             before,
             remaining,
         });
-        generated.hint_depth.set(depth + 1);
+        generated.inference.depth.set(depth + 1);
         if let Some((name, at, identifiers)) = binding {
             // Only a binding in the generated code can supply this slot.
             // A caller local of the same name is not evidence.

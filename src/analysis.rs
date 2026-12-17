@@ -6,6 +6,7 @@ mod forall;
 mod generics;
 mod hint_params;
 mod hints;
+mod inference;
 pub(crate) mod macro_api;
 mod macro_editor;
 mod macros;
@@ -39,8 +40,7 @@ pub struct Analysis<'a> {
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
-    hint_depth: std::cell::Cell<u8>,
-    hint_types: std::cell::RefCell<BTreeMap<usize, Option<Receiver>>>,
+    inference: inference::Inference,
     missing_body: std::cell::Cell<bool>,
     missing_hooks: std::cell::OnceCell<bool>,
     visible: Option<owners::Visible<'a>>,
@@ -50,7 +50,7 @@ pub struct Analysis<'a> {
     pub files: crate::server::Scope<'a>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Receiver {
     name: String,
     class: bool,
@@ -831,141 +831,6 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(crate) fn receiver(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
-        if depth >= 24 {
-            return None;
-        }
-        let value = |name: String| Some(Receiver { name, class: false });
-        match node.kind() {
-            "yield" => self.template_yield_type(node),
-            "constant" => {
-                let name = self.resolve_type(node, self.doc.source(node));
-                for (_, index) in self.contributing(&name) {
-                    if let Some(ids) = index.constants.get(&name)
-                        && let Some(d) = ids
-                            .iter()
-                            .map(|i| &index.declarations[*i])
-                            .find(|d| !d.is_type())
-                    {
-                        if d.kind == 22 {
-                            return value(d.owner.clone());
-                        }
-                        return self.method_result(&self.implicit(node), d, &mut (24 - depth));
-                    }
-                }
-                Some(Receiver { name, class: true })
-            }
-            "generic_instance_type" => Some(Receiver {
-                name: self.resolve_type(node, self.doc.source(node)),
-                class: true,
-            }),
-            "self" => Some(self.implicit(node)),
-            "pointerof" => {
-                let var = node.named_child(0)?;
-                if !matches!(
-                    var.kind(),
-                    "identifier" | "instance_var" | "class_var" | "constant"
-                ) || (var.kind() == "identifier" && self.local(var).is_none())
-                {
-                    return None;
-                }
-                let inner = match self.hint_type(var) {
-                    Some(ty) if ty.class => return None,
-                    Some(ty) => ty.name,
-                    None => UNKNOWN.into(),
-                };
-                value(format!("Pointer({inner})"))
-            }
-            "uninitialized_var" => {
-                value(self.resolve_type(node, self.doc.source(node.named_child(0)?)))
-            }
-            "expressions"
-                if self.doc.source(node).starts_with('(') && node.named_child_count() == 1 =>
-            {
-                self.receiver(node.named_child(0)?, depth + 1)
-            }
-            "identifier" | "instance_var" => {
-                let binding = self.binding(node, self.doc.source(node));
-                let narrow = |recv| self.narrow(binding, node, recv);
-                let Some(id) = binding else {
-                    if node.kind() == "identifier"
-                        && let Some(frame) = &self.expansion
-                        && let Some(value) = (frame.lookup)(self.doc.source(node))
-                    {
-                        return narrow(value);
-                    }
-                    if self.captured(node) {
-                        return narrow(self.capture_type(self.doc.source(node)).and_then(value));
-                    }
-                    if node.kind() == "identifier" {
-                        if let Some(local) = self.injected(node) {
-                            return local.ty;
-                        }
-                        return self.call_result(node, depth);
-                    }
-                    let owner = self.implicit(node);
-                    if owner.class {
-                        return None;
-                    }
-                    return self.field_type(&owner, self.doc.source(node));
-                };
-                if let Some(root) = conditions::joined_at(id, node) {
-                    return narrow(self.joined_type(root, id, depth));
-                }
-                let def = id.parent()?;
-                if let Some(ty) = declared_type(self.doc, def).filter(|&ty| ty != UNKNOWN) {
-                    return narrow(value(self.resolve_type(node, ty)));
-                }
-                if matches!(def.kind(), "param" | "block_body_param")
-                    && def
-                        .parent()
-                        .and_then(|n| n.parent())
-                        .is_some_and(|n| n.kind() == "block")
-                {
-                    return narrow(self.block_parameter_type(def, depth + 1).and_then(value));
-                }
-                if def.kind() == "param" {
-                    return narrow(self.hint_type(def));
-                }
-                narrow(self.assignment_type(def, id, |rhs| self.receiver(rhs, depth + 1)))
-            }
-            "assign" | "or" | "and" | "op_assign" | "conditional" | "if" | "unless" | "case"
-            | "begin" | "modifier_if" | "modifier_unless" | "modifier_rescue" => {
-                self.hint_type(node)
-            }
-            // Reuse the same bounded element inference as the type label.
-            // A mixed literal still has a base class for method completion.
-            "array" | "hash" | "tuple" | "named_tuple" | "range" => self
-                .hint_type(node)
-                .or_else(|| value(literal_type(self.doc, node)?.into())),
-            "call"
-                if node.child_by_field_name("receiver").is_some()
-                    && node.child_by_field_name("method").is_some_and(|m| {
-                        matches!(self.doc.source(m), "is_a?" | "nil?" | "responds_to?")
-                    }) =>
-            {
-                value("Bool".into())
-            }
-            "call"
-                if node
-                    .child_by_field_name("method")
-                    .is_some_and(|m| matches!(self.doc.source(m), "as" | "as?")) =>
-            {
-                let ty = node.child_by_field_name("arguments")?.named_child(0)?;
-                let name = self.resolve_type(node, self.doc.source(ty));
-                if self.doc.source(node.child_by_field_name("method")?) == "as?" {
-                    return value(unions::optional(&name)?);
-                }
-                value(name)
-            }
-            "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for" => {
-                self.expanded_result(node, None, depth)
-            }
-            "call" | "index_call" => self.call_result(node, depth),
-            _ => value(literal_type(self.doc, node)?.into()),
-        }
-    }
-
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         let (target, name, external) = self.dispatch(node, depth)?;
         if !target.class && name == "not_nil!" && unions::members(&target.name).contains(&"Nil") {
@@ -1300,12 +1165,12 @@ impl<'a> Analysis<'a> {
         let content = if let Some(ty) = self.macro_local_type(node) {
             format!("{} : {ty}", self.doc.source(node))
         } else if matches!(node.kind(), "instance_var" | "class_var" | "yield")
-            && let Some(ty) = self.receiver(node, 0).or_else(|| self.hint_type(node))
+            && let Some(ty) = self.receiver(node, 0)
         {
             format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))
         } else if self.local(node).is_some() || self.captured(node) || self.injected(node).is_some()
         {
-            let Some(recv) = self.receiver(node, 0).or_else(|| self.hint_type(node)) else {
+            let Some(recv) = self.receiver(node, 0) else {
                 return Value::Null;
             };
             format!(
