@@ -1036,6 +1036,11 @@ static ScanResult scan_macro_contents(State *state, TSLexer *lexer, const bool *
     // NOTE: See also the comments for MacroState.in_comment and
     // MacroState.non_modifier_keyword_can_begin
 
+    // The grammar consumed %var, so a following if/unless is a modifier.
+    if (valid_symbols[START_OF_MACRO_VAR_EXPS]) {
+        state->macro_state.non_modifier_keyword_can_begin = false;
+    }
+
     lexer->result_symbol = MACRO_CONTENT;
 
     if (valid_symbols[MACRO_CONTENT_NESTING]) {
@@ -1714,9 +1719,10 @@ static ScanResult scan_macro_contents(State *state, TSLexer *lexer, const bool *
                 keyword_can_begin = true;
                 continue;
 
+            case ';':
             case '(':
             case '[':
-                // These nesting characters may be followed by a keyword
+                // Crystal allows nesting keywords after a separator or opener.
                 lex_advance(lexer);
                 lexer->mark_end(lexer);
                 found_content = true;

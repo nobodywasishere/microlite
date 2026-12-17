@@ -1474,6 +1474,7 @@ module.exports = grammar({
       const name = field('name', choice(
         $.identifier,
         alias($.identifier_method_call, $.identifier),
+        alias($.identifier_assign, $.identifier),
         alias($._operator_token, $.operator),
         alias('`', $.operator),
       ))
@@ -1745,9 +1746,11 @@ module.exports = grammar({
       const exp = seq(
         optional($._start_of_macro_var_exps),
         token.immediate('{'),
-        $._expression,
-        repeat(seq(',', $._expression)),
-        optional(','),
+        optional(seq(
+          $._expression,
+          repeat(seq(',', $._expression)),
+          optional(','),
+        )),
         '}',
       )
 
@@ -3167,7 +3170,8 @@ module.exports = grammar({
 
       return seq(
         'case',
-        optional(cond),
+        repeat(';'),
+        optional(seq(cond, repeat(';'))),
         repeat($.when),
         optional($.else),
         'end',
@@ -3177,6 +3181,7 @@ module.exports = grammar({
     select: $ => {
       return seq(
         'select',
+        repeat(';'),
         repeat($.when),
         optional($.else),
         'end',
@@ -3204,7 +3209,9 @@ module.exports = grammar({
 
       return seq(
         'case',
+        repeat(';'),
         cond,
+        repeat(';'),
         repeat1($.in),
         'end',
       )
