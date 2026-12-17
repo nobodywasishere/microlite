@@ -116,10 +116,10 @@ fn problems(doc: &Document) -> Vec<Problem> {
             declarations::check(doc, node, &mut issues);
             parameters::check(doc, node, &mut issues);
             match node.kind() {
-                "param_list" | "argument_list" | "named_tuple"
-                    if !node.has_error() && node.named_child_count() > 1 =>
+                "param_list" | "argument_list" | "named_tuple" | "named_tuple_type"
+                    if !node.has_error() =>
                 {
-                    duplicates(doc, node, &mut issues);
+                    check_list(doc, node, &mut issues);
                 }
                 "identifier"
                     if doc.source(node) == "end"
@@ -160,9 +160,10 @@ fn problems(doc: &Document) -> Vec<Problem> {
     issues
 }
 
-// These names are unique by Crystal syntax, independent of overloads, target
-// flags, macro expansion and the state of background indexing.
-fn duplicates(doc: &Document, list: Node, issues: &mut Vec<Problem>) {
+// Check the shape of a list without having to resolve the callee.
+fn check_list(doc: &Document, list: Node, issues: &mut Vec<Problem>) {
+    let mut named = false;
+    let mut keywords = false;
     let mut seen = BTreeSet::new();
     let mut external = BTreeSet::new();
     let mut cursor = list.walk();
@@ -170,8 +171,35 @@ fn duplicates(doc: &Document, list: Node, issues: &mut Vec<Problem>) {
         if issues.len() >= LIMIT {
             break;
         }
-        if list.kind() != "param_list" && child.kind() != "named_expr" {
+        if child.is_extra() {
             continue;
+        }
+        if list.kind() == "argument_list" {
+            let error = match child.kind() {
+                "block_argument" => continue,
+                "named_expr" if list.parent().is_some_and(|p| p.kind() == "yield") => {
+                    Some("Yield does not accept named arguments")
+                }
+                "named_expr" => {
+                    named = true;
+                    None
+                }
+                _ if named => Some("Expected a named argument or block after a named argument"),
+                "double_splat" => {
+                    keywords = true;
+                    continue;
+                }
+                _ if keywords => Some("A positional argument cannot follow a double splat"),
+                _ => continue,
+            };
+            if let Some(message) = error {
+                issues.push(Problem::new(
+                    child.byte_range(),
+                    "invalid-argument",
+                    message,
+                ));
+                break;
+            }
         }
         let Some(name) = child.child_by_field_name("name") else {
             continue;
@@ -183,15 +211,23 @@ fn duplicates(doc: &Document, list: Node, issues: &mut Vec<Problem>) {
             continue;
         }
         let key = doc.source(name).trim_start_matches('@').trim_matches('"');
-        if key == "_" || key.is_empty() {
-            continue;
-        }
         let label = match list.kind() {
-            "param_list" => "parameter",
-            "named_tuple" => "named tuple key",
+            "named_tuple" | "named_tuple_type" => "named tuple key",
+            "param_list" if child.kind() != "named_type" => {
+                if key == "_" {
+                    continue;
+                }
+                "parameter"
+            }
             _ => "named argument",
         };
-        if !seen.insert(key) {
+        if key.is_empty() {
+            issues.push(Problem::new(
+                name.byte_range(),
+                "empty-name",
+                format!("The {label} cannot be empty"),
+            ));
+        } else if !seen.insert(key) {
             issues.push(Problem::new(
                 name.byte_range(),
                 "duplicate-name",

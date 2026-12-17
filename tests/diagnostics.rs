@@ -353,3 +353,53 @@ fn unfinished_member_conditions_keep_real_diagnostics_and_close_before_the_next_
     );
     assert!(report(&mut s, CR).is_empty());
 }
+
+#[test]
+fn argument_order_and_labels_pinpoint_the_invalid_argument() {
+    for (text, token, code) in [
+        ("f(x: 1, 42)", "42", "invalid-argument"),
+        ("f(1, x: 1, **opts)", "**opts", "invalid-argument"),
+        ("f(**opts, *xs)", "*xs", "invalid-argument"),
+        ("f **opts, out x", "out x", "invalid-argument"),
+        ("@[A(x: 1, 42)]", "42", "invalid-argument"),
+        ("def f; yield(x: 1); end", "x: 1", "invalid-argument"),
+        ("f(\"\": 1)", "\"\"", "empty-name"),
+        ("{x: 1, \"\": 2}", "\"\"", "empty-name"),
+        ("Foo(\"\": Int32)", "\"\"", "empty-name"),
+        ("Foo(x: X, x: Y)", "x", "duplicate-name"),
+        ("Foo({x: X, x: Y})", "x", "duplicate-name"),
+        ("f(\"_\": 1, \"_\": 2)", "\"_\"", "duplicate-name"),
+    ] {
+        let items = report(&mut open(CR, text), CR);
+        assert_eq!(items.len(), 1, "{text}: {items:?}");
+        let at = text.rfind(token).unwrap() as u32;
+        assert_eq!(items[0]["code"], code, "{text}");
+        assert_eq!(
+            items[0]["range"],
+            range(0, at, at + token.len() as u32),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn argument_checks_preserve_valid_splats_blocks_comments_and_type_lists() {
+    for text in [
+        "f(x, *xs, **opts, **rest, k: v, &block)",
+        "f(**args, &.to_s)",
+        "f(k: 1, # more\n v: 2, &.foo)",
+        "def f; yield({x: 1}); end",
+        "f(x: g(1, **opts), y: {x: 2})",
+        "Foo(x: T, y: T)",
+        "Hash(T, T)",
+        "Foo({x: X, y: X})",
+        "def f(y x, x y); end",
+        "items.each { |_, _| next }",
+    ] {
+        assert!(report(&mut open(CR, text), CR).is_empty(), "{text}");
+    }
+    let mut s = open(ECR, "🍋<%= f(a: 1, 99) %>");
+    assert_eq!(report(&mut s, ECR)[0]["range"], range(0, 14, 16));
+    change(&mut s, ECR, 2, "🍋<%= f(99, a: 1) %>");
+    assert!(report(&mut s, ECR).is_empty());
+}
