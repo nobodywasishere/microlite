@@ -463,6 +463,14 @@ impl Eval<'_> {
                 ("flag?" | "host_flag?", [key]) => {
                     self.ctx.target.flag_value(&key.id()?, name == "host_flag?")
                 }
+                ("env", [key]) => Some(
+                    self.ctx
+                        .target
+                        .macro_env
+                        .get(&key.id()?)?
+                        .clone()
+                        .map_or(Nil, Str),
+                ),
                 ("compare_versions", [Str(first), Str(second)]) => Some(Int(
                     super::version(first)?.cmp_precedence(&super::version(second)?) as i64,
                 )),

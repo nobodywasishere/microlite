@@ -241,3 +241,29 @@ end"#;
         ["generated_class", "generated_proc", "generated_tuple"]
     );
 }
+
+#[test]
+fn env_uses_only_configured_analysis_inputs_for_imports_and_guards() {
+    let mut s =
+        setup(json!({"path":"main.cr", "macroEnv":{"MODE":"fast","ABSENT":null,"EMPTY":""}}));
+    s.request(json!({"method":"microlite/file","params":{
+        "uri":"file:///app/fast.cr","text":"class Example; def self.generated_fast; end; end"
+    }}));
+    let body = r#"{% if env("MODE") == "fast" %}
+  require "./fast"
+{% end %}
+class Example
+  {% if env(:ABSENT).nil? && env("EMPTY") == "" %}
+    def self.generated_known; end
+  {% end %}
+  {% if env("PATH") %}
+    def self.generated_leaked; end
+  {% else %}
+    def self.generated_assumed; end
+  {% end %}
+end"#;
+    assert_eq!(
+        generated(&mut s, body),
+        ["generated_fast", "generated_known"]
+    );
+}

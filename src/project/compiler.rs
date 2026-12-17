@@ -77,6 +77,21 @@ impl Target {
         target.flags = flags;
         target.crystal_version = version;
         target.metadata = metadata;
+        // Never consult the host environment. An omitted key remains
+        // unknown, while an explicit null models a known absent variable.
+        if let Some(vars) = entry.get("macroEnv") {
+            for (key, value) in vars.as_object()? {
+                if key.is_empty() || key.contains(['=', '\0']) {
+                    return None;
+                }
+                let value = if value.is_null() {
+                    None
+                } else {
+                    Some(value.as_str()?.to_owned())
+                };
+                target.macro_env.insert(key.clone(), value);
+            }
+        }
         Some(target)
     }
 

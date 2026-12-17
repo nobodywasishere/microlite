@@ -32,7 +32,7 @@ function settingsForProject(config) {
   }
   const names = new Set();
   settings.entrypoints = config.entrypoints.map((item, i) => {
-    const { path, name = path, flags, crystalVersion, compilerConstants } = item || {};
+    const { path, name = path, flags, crystalVersion, compilerConstants, macroEnv } = item || {};
     const label = "entrypoints[" + i + "]";
     if (!nonempty(path) || /^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes("..")) {
       throw new Error(label + ".path must be a relative file path inside the workspace.");
@@ -47,6 +47,14 @@ function settingsForProject(config) {
     if (crystalVersion !== undefined) {
       if (!validVersion(crystalVersion)) throw new Error(label + ".crystalVersion must be a semantic version such as 1.16.0.");
       entry.crystalVersion = crystalVersion;
+    }
+    if (macroEnv !== undefined) {
+      if (!macroEnv || typeof macroEnv !== "object" || Array.isArray(macroEnv)
+          || Object.entries(macroEnv).some(([key, value]) => !key || /[=\0]/.test(key)
+            || (value !== null && typeof value !== "string"))) {
+        throw new Error(label + ".macroEnv must map environment variable names to strings or null.");
+      }
+      entry.macroEnv = macroEnv;
     }
     if (compilerConstants !== undefined) {
       const keys = /^(BUILD_COMMIT|BUILD_DATE|CACHE_DIR|DEFAULT_PATH|DESCRIPTION|PATH|LIBRARY_PATH|LIBRARY_RPATH|LLVM_VERSION|HOST_TRIPLE|TARGET_TRIPLE)$/;

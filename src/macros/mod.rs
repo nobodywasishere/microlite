@@ -61,7 +61,7 @@ pub(crate) fn target_guard(
             "call" => {
                 let name = doc.source(n.child_by_field_name("method")?);
                 if n.child_by_field_name("receiver").is_none()
-                    && !matches!(name, "flag?" | "host_flag?" | "compare_versions")
+                    && !matches!(name, "flag?" | "host_flag?" | "compare_versions" | "env")
                 {
                     return None;
                 }
