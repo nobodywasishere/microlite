@@ -100,6 +100,7 @@ impl<'a> Analysis<'a> {
         Self {
             target,
             compact_unknowns: true,
+            method_evidence: None,
             expansion: None,
             macro_api: None,
             macro_types: Default::default(),

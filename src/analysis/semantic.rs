@@ -1,7 +1,8 @@
 //! A lookup failure is not a contradiction. Check complete calls against
 //! all available declarations before navigation applies its fallbacks.
 use super::{
-    Analysis, Declaration, Node, ancestors, declared_checks, forall, literal_type, numbers, unions,
+    Analysis, Declaration, Node, Receiver, ancestors, declared_checks, forall, literal_type,
+    numbers, unions,
 };
 use crate::{
     diagnostics::Problem,
@@ -76,12 +77,16 @@ impl<'a> Analysis<'a> {
     fn check_call(&self, expr: Node<'a>, remaining: &mut usize) -> Verdict<Problem> {
         // Restrictions on parameters admit subclasses with more overloads.
         // A structural receiver is even less constrained.
-        match expr.child_by_field_name("receiver") {
-            Some(r) if r.kind() != "constant" && literal_type(self.doc, r).is_none() => {
-                return Verdict::Unknown;
-            }
-            None if !self.doc.lexical_owner(expr).is_empty() => return Verdict::Unknown,
-            _ => {}
+        let receiver = expr.child_by_field_name("receiver");
+        if receiver.is_some_and(|r| self.type_variable(r)) {
+            return Verdict::Unknown;
+        }
+        let check_arguments = match receiver {
+            Some(r) => r.kind() == "constant" || literal_type(self.doc, r).is_some(),
+            None => self.doc.lexical_owner(expr).is_empty(),
+        };
+        if !check_arguments && (self.method_evidence.is_none() || receiver.is_none()) {
+            return Verdict::Unknown;
         }
         let Some(mut call) = Call::from_expr(self.doc, expr) else {
             return Verdict::Unknown;
@@ -90,7 +95,15 @@ impl<'a> Analysis<'a> {
             || call.method.kind() != "identifier"
             || matches!(
                 self.doc.source(call.method),
-                "new" | "initialize" | "super" | "previous_def"
+                // Crystal's pseudo-calls are aliased to ordinary calls in the grammar.
+                "as" | "as?"
+                    | "nil?"
+                    | "is_a?"
+                    | "responds_to?"
+                    | "new"
+                    | "initialize"
+                    | "super"
+                    | "previous_def"
             )
             || call.expand_splats(self.doc).is_none()
             || call.args.len() > 64
@@ -107,6 +120,9 @@ impl<'a> Analysis<'a> {
             return Verdict::Unknown;
         }
         *remaining -= 1;
+        if !check_arguments {
+            return self.check_name(receiver.unwrap(), call.method);
+        }
         let Some((target, name, external)) = self.dispatch(expr, 0) else {
             return Verdict::Unknown;
         };
@@ -114,8 +130,10 @@ impl<'a> Analysis<'a> {
             return Verdict::Unknown;
         }
         let candidates = self.call_targets(expr, &target, &name, external);
-        if candidates.is_empty()
-            || candidates.len() > 64
+        if candidates.is_empty() {
+            return receiver.map_or(Verdict::Unknown, |r| self.check_name(r, call.method));
+        }
+        if candidates.len() > 64
             || candidates.iter().any(|(_, d)| {
                 d.kind != 6 || d.generated || d.is_abstract() || d.macro_scope.is_some()
             })
@@ -163,30 +181,192 @@ impl<'a> Analysis<'a> {
         self.check_arguments(&call, &name, &mapped)
     }
 
+    // Name existence precedes access, overload and block filtering. Each
+    // live receiver arm needs a provider, even in an uncalled method body.
+    fn check_name(&self, receiver: Node<'a>, method: Node<'a>) -> Verdict<Problem> {
+        if self.method_evidence.is_none() || self.exhausted.get() {
+            return Verdict::Unknown;
+        }
+        let name = self.doc.source(method);
+        let Some(arms) = self.required_receivers(receiver) else {
+            return Verdict::Unknown;
+        };
+        let mut uncertain = false;
+        for arm in arms {
+            if self.methods(&arm).any(|(_, d)| d.name == name)
+                || arm.class
+                    && method
+                        .parent()
+                        .is_some_and(|call| self.may_call_macro(call))
+            {
+                continue;
+            }
+            if !self.closed_lookup(&arm)
+                // Crystal installs allocate directly on the metaclass.
+                || arm.class && name == "allocate"
+            {
+                uncertain = true;
+                continue;
+            }
+            let owner = if arm.class {
+                format!("{}.class", arm.name)
+            } else {
+                arm.name
+            };
+            return Verdict::Contradiction(Problem::new(
+                method.byte_range(),
+                "undefined-method",
+                format!("Undefined method '{name}' for {owner}"),
+            ));
+        }
+        if uncertain {
+            Verdict::Unknown
+        } else {
+            Verdict::Satisfied
+        }
+    }
+
+    fn closed_lookup(&self, target: &Receiver) -> bool {
+        let Some(evidence) = &self.method_evidence else {
+            return false;
+        };
+        let scopes = self.implicit_scopes(target);
+        scopes.len() < 64
+            && (!target.class || scopes.iter().any(|(s, _)| !s.class && s.name == "Class"))
+            && scopes.into_iter().all(|(scope, _)| {
+                evidence.complete_for(&scope.name)
+                    && self
+                        .constant_targets(&scope.name)
+                        .iter()
+                        .any(|(_, d)| d.is_type())
+                    && !(self.has_missing_hooks()
+                        && self
+                            .owner_methods(scope.name, scope.class, true)
+                            .any(|(_, d)| d.name == "method_missing" && d.macro_scope.is_some()))
+            })
+    }
+
+    // A type variable can shadow an indexed type of the same name.
+    fn type_variable(&self, path: Node) -> bool {
+        if path.kind() != "constant" {
+            return false;
+        }
+        let name = self.doc.source(path).split("::").next().unwrap();
+        !name.is_empty()
+            && (self
+                .type_parameter(&self.doc.lexical_owner(path), name)
+                .is_some()
+                || ancestors(path)
+                    .filter_map(|n| n.child_by_field_name("forall"))
+                    .any(|vars| {
+                        vars.named_children(&mut vars.walk())
+                            .any(|n| self.doc.source(n) == name)
+                    }))
+    }
+
+    fn required_receivers(&self, receiver: Node<'a>) -> Option<Vec<Receiver>> {
+        let source = self.single_write(receiver)?;
+        if source.kind() == "constant" && receiver == source {
+            let ty = self.receiver(source, 0)?;
+            // A constant value and a type literal have different providers.
+            return (ty.class
+                && self.constant_targets(&ty.name).iter().any(|(_, d)| {
+                    d.is_type()
+                        && !d.generated
+                        && matches!(d.kind, 5 | 23 | 2)
+                        && !d.signature.starts_with("alias ")
+                }))
+            .then_some(vec![ty]);
+        }
+        if source.kind() == "call" {
+            let instance = self.constructed(source)?;
+            if receiver != source && self.receiver(receiver, 0)? != instance {
+                return None;
+            }
+            return Some(vec![instance]);
+        }
+        let arms = self.grounded_source(receiver, source)?;
+        arms.into_iter()
+            .map(|ty| declared_checks::scalar(ty).then(|| Receiver::from_member(ty)))
+            .collect()
+    }
+
+    // Only a compiler-created constructor establishes the exact instance.
+    // A custom factory can return a subtype, even with an explicit : self.
+    fn constructed(&self, expr: Node<'a>) -> Option<Receiver> {
+        let call = Call::from_expr(self.doc, expr)?;
+        let path = expr.child_by_field_name("receiver")?;
+        if self.doc.source(call.method) != "new"
+            || path.kind() != "constant"
+            || self.type_variable(path)
+            || self.may_call_macro(expr)
+        {
+            return None;
+        }
+        let (class, _, _) = self.dispatch(expr, 0)?;
+        if !class.class
+            || !self.closed_lookup(&class)
+            || self.methods(&class).any(|(_, d)| d.name == "new")
+            || !self.constant_targets(&class.name).iter().any(|(_, d)| {
+                matches!(d.kind, 5 | 23)
+                    && !d.is_abstract()
+                    && !d.generated
+                    && (d.signature.starts_with("class ") || d.signature.starts_with("struct "))
+            })
+        {
+            return None;
+        }
+        let viable = self.lookup(&class, "new", false).into_iter().any(|(_, d)| {
+            !d.private
+                && !d.protected
+                && !d.generated
+                && !d.is_abstract()
+                && (d.is_type() || d.name == "initialize")
+                && call.mapping(d, true).is_some_and(|slots| {
+                    slots.iter().zip(&call.args).all(|(&i, arg)| {
+                        d.parameters[i].ty.as_deref().is_none_or(|ty| {
+                            declared_checks::scalar(ty)
+                                && literal_type(self.doc, arg.value()) == Some(ty)
+                        })
+                    })
+                })
+        });
+        viable.then_some(Receiver {
+            name: class.name,
+            class: false,
+        })
+    }
+
+    fn single_write(&self, value: Node<'a>) -> Option<Node<'a>> {
+        if value.kind() != "identifier" {
+            return Some(value);
+        }
+        let id = self.local(value)?;
+        let assign = id
+            .parent()
+            .filter(|n| n.kind() == "assign" && n.named_child_count() == 2)?;
+        let scope = assign
+            .parent()
+            .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
+        if !scope.byte_range().contains(&value.start_byte())
+            || self.doc.writes_before(scope, value, &mut 128)?.as_slice() != [Some(id)]
+        {
+            return None;
+        }
+        assign.child_by_field_name("rhs")
+    }
+
     // Only trust arms backed by actual literal writes. Use the existing
     // expression query for flow narrowing at the read, never a caller's
     // specialization or the set of structurally compatible receivers.
     fn grounded(&self, value: Node<'a>) -> Option<Vec<&'static str>> {
+        self.grounded_source(value, self.single_write(value)?)
+    }
+
+    fn grounded_source(&self, value: Node<'a>, source: Node<'a>) -> Option<Vec<&'static str>> {
         if let Some(ty) = literal_type(self.doc, value) {
             return Some(vec![ty]);
         }
-        let source = if value.kind() == "identifier" {
-            let id = self.local(value)?;
-            let assign = id
-                .parent()
-                .filter(|n| n.kind() == "assign" && n.named_child_count() == 2)?;
-            let scope = assign
-                .parent()
-                .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
-            if !scope.byte_range().contains(&value.start_byte())
-                || self.doc.writes_before(scope, value, &mut 128)?.as_slice() != [Some(id)]
-            {
-                return None;
-            }
-            assign.child_by_field_name("rhs")?
-        } else {
-            value
-        };
         if !matches!(source.kind(), "if" | "conditional" | "unless")
             && literal_type(self.doc, source).is_none()
         {

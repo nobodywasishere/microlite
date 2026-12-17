@@ -21,6 +21,8 @@ pub struct Index {
     pub(crate) incomplete_sites: std::collections::BTreeSet<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
+    pub(crate) uncertain_requires: BTreeMap<Option<usize>, Option<Vec<String>>>,
+    pub(crate) incomplete: bool,
     pub(crate) skipped_by: Vec<Option<usize>>,
     pub(crate) project_requires: BTreeMap<usize, Vec<String>>,
     pub(crate) template_origins: Vec<String>,
@@ -1146,7 +1148,10 @@ fn field_initializer(doc: &Document, node: Node) -> Option<String> {
 
 impl Index {
     pub fn collect(doc: &Document) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            incomplete: doc.tree.root_node().has_error() || !doc.recovered_dots.is_empty(),
+            ..Self::default()
+        };
         index.visit(doc, doc.tree.root_node(), "");
         index.templates = crate::analysis::Analysis::render_sites(doc);
         index.template_origins = crate::analysis::templates::origins::templates(doc);
@@ -1217,8 +1222,10 @@ impl Index {
                     let path = doc.source(path);
                     if let Some(path) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) {
                         self.requires.push(path.to_string());
+                        return;
                     }
                 }
+                self.incomplete = true;
                 return;
             }
             "class_def" | "alias" | "type_def" => (5, "name"),

@@ -7,6 +7,16 @@ impl Index {
         self.skipped_by.contains(&project.map(|p| p.program().id))
     }
 
+    pub(crate) fn possible_imports(&self, project: Option<&Project>) -> Option<&[String]> {
+        match self
+            .uncertain_requires
+            .get(&project.map(|p| p.program().id))
+        {
+            Some(paths) => paths.as_deref(),
+            None => Some(&[]),
+        }
+    }
+
     pub(crate) fn imports_for(&self, project: Option<&Project>) -> &[String] {
         project
             .and_then(|p| self.project_requires.get(&p.program().id))
@@ -228,21 +238,23 @@ impl Project {
                 index.skipped_by.push(None);
             }
         }
-        if !doc.text.contains("require") || !Target::has_guards(doc) {
+        if !doc.text.contains("require") || !doc.text.contains("{%") {
             return index;
         }
         // Keep one declaration index. Only guard-dependent import lists can
         // vary by program, including in a shared SDK that has no retained AST.
-        for program in projects
-            .iter()
-            .flat_map(|p| &p.programs)
-            .filter(|p| &p.target != fallback)
-        {
+        for program in projects.iter().flat_map(|p| &p.programs) {
             let mut paths = index.requires.clone();
-            program.target.add_imports(doc, &mut paths);
+            let other = program.target.add_imports(doc, &mut paths);
+            if !matches!(&other, Some(v) if v.is_empty()) {
+                index.uncertain_requires.insert(Some(program.id), other);
+            }
             index.project_requires.insert(program.id, paths);
         }
-        fallback.add_imports(doc, &mut index.requires);
+        let other = fallback.add_imports(doc, &mut index.requires);
+        if !matches!(&other, Some(v) if v.is_empty()) {
+            index.uncertain_requires.insert(None, other);
+        }
         index
             .project_requires
             .retain(|_, paths| *paths != index.requires);
@@ -282,7 +294,8 @@ impl Target {
         }
     }
 
-    fn add_imports(&self, doc: &Document, requires: &mut Vec<String>) {
+    fn add_imports(&self, doc: &Document, requires: &mut Vec<String>) -> Option<Vec<String>> {
+        let mut uncertain = Some(Vec::new());
         let root = doc.tree.root_node();
         let mut cursor = root.walk();
         // Index::collect already has the unconditional requires. Insert each
@@ -291,16 +304,23 @@ impl Target {
         for node in root.named_children(&mut cursor) {
             if node.kind() == "require" {
                 offset += 1;
-            } else if matches!(node.kind(), "macro_if" | "macro_unless")
-                && let Some(paths) = self
+            } else if matches!(node.kind(), "macro_if" | "macro_unless") {
+                if let Some(paths) = self
                     .branch_imports(doc, node, 32)
                     .or_else(|| self.declaration_imports(doc, node))
-            {
-                let at = offset.min(requires.len());
-                offset = at + paths.len();
-                requires.splice(at..at, paths);
+                {
+                    let at = offset.min(requires.len());
+                    offset = at + paths.len();
+                    requires.splice(at..at, paths);
+                } else if doc.source(node).contains("require") {
+                    match (&mut uncertain, import_branches(doc, node)) {
+                        (Some(all), Some(paths)) => all.extend(paths),
+                        _ => uncertain = None,
+                    }
+                }
             }
         }
+        uncertain
     }
 
     // A selected branch may declare a type or foreign function beside its

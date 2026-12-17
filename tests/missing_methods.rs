@@ -1,0 +1,301 @@
+//! Each fixture is a separate Crystal 1.22.3 --no-codegen program.
+//! This suite tests name existence only. Other compiler errors do not
+//! establish absence, and uncalled bodies are checked independently.
+use microlite::Server;
+use serde_json::{Value, json};
+
+const ROOT: &str = "file:///app";
+const MAIN: &str = "file:///app/src/main.cr";
+const SDK: &str = r#"
+class Object
+  macro forward_missing_to(delegate)
+    macro method_missing(call)
+      {{delegate}}.\{{call}}
+    end
+  end
+end
+class Class; def name; end; end
+class Reference; end
+struct Value; end
+struct Number; end
+struct Int; end
+struct Int32; end
+struct Bool; end
+struct Nil; end
+class String
+  def size; 1; end
+  def starts_with?(text : String); true; end
+end
+"#;
+
+fn request(s: &mut Server, method: &str, params: Value) -> Value {
+    let r = s
+        .request(json!({"id":1,"method":method,"params":params}))
+        .unwrap();
+    assert!(r.get("error").is_none(), "{method}: {r}");
+    r["result"].clone()
+}
+
+fn project() -> Server {
+    let mut s = Server::default();
+    request(
+        &mut s,
+        "initialize",
+        json!({
+        "microliteHost":{"platform":"darwin","arch":"arm64"},
+        "workspaceFolders":[{"uri":ROOT,"microlite":{"entrypoints":[
+         {"path":"src/main.cr","name":"regular"},
+         {"path":"src/main.cr","name":"feature","flags":["feature"]}
+        ]}}]}),
+    );
+    s
+}
+
+fn sdk(s: &mut Server, name: &str, text: &str) {
+    request(
+        s,
+        "microlite/stdlib",
+        json!({"rootUri":"file:///sdk","uri":format!("file:///sdk/{name}.cr"),"text":text}),
+    );
+}
+fn open(s: &mut Server, uri: &str, text: &str) {
+    request(
+        s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"text":text,"version":1}}),
+    );
+}
+fn report(s: &mut Server) -> Vec<Value> {
+    let r = request(
+        s,
+        "textDocument/diagnostic",
+        json!({"textDocument":{"uri":MAIN}}),
+    );
+    r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "undefined-method")
+        .cloned()
+        .collect()
+}
+fn ready(text: &str) -> Server {
+    let mut s = project();
+    sdk(&mut s, "prelude", SDK);
+    open(&mut s, MAIN, text);
+    s
+}
+
+#[test]
+fn compiler_cases() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/missing_methods.json")).unwrap();
+    let mut failures = vec![];
+    for c in cases {
+        let mut s = project();
+        sdk(&mut s, "prelude", SDK);
+        for (path, source) in c["files"].as_object().unwrap() {
+            if path != "src/main.cr" && path.ends_with(".cr") {
+                request(
+                    &mut s,
+                    "microlite/file",
+                    json!({"uri":format!("{ROOT}/{path}"),"text":source}),
+                );
+            }
+        }
+        let source = c["files"]["src/main.cr"].as_str().unwrap();
+        open(&mut s, MAIN, source);
+        let errors = report(&mut s);
+        let expected = c["undefined"].as_str();
+        if errors.len() != usize::from(expected.is_some())
+            || expected.is_some_and(|name| {
+                let start = &errors[0]["range"]["start"];
+                let end = &errors[0]["range"]["end"];
+                let line = source
+                    .lines()
+                    .nth(start["line"].as_u64().unwrap() as usize)
+                    .unwrap();
+                &line[start["character"].as_u64().unwrap() as usize
+                    ..end["character"].as_u64().unwrap() as usize]
+                    != name
+            })
+        {
+            failures.push(format!("{} expected {expected:?}, got {errors:?}", c["id"]));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn points_at_the_utf16_method_token() {
+    let mut s = ready("\"🫖\".szie");
+    let errors = report(&mut s);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0]["range"],
+        json!({"start":{"line":0,"character":5},"end":{"line":0,"character":9}})
+    );
+    assert_eq!(errors[0]["message"], "Undefined method 'szie' for String");
+}
+
+fn edit(s: &mut Server, uri: &str, version: i32, text: &str) {
+    request(
+        s,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}),
+    );
+}
+fn expect(s: &mut Server, messages: &[&str]) {
+    let issues = report(s);
+    let found = issues
+        .iter()
+        .map(|item| item["message"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(found, messages);
+}
+
+#[test]
+fn dependencies_indexing_and_switches_invalidate_absence() {
+    let source = "require \"./extension\"\n\"tea\".drink";
+    let dep = "file:///app/src/extension.cr";
+    let mut s = ready(source);
+    let missing = ["Undefined method 'drink' for String"];
+    expect(&mut s, &[]);
+    open(&mut s, dep, "");
+    expect(&mut s, &missing);
+    request(&mut s, "microlite/indexing", json!({"active":true}));
+    expect(&mut s, &[]);
+    request(&mut s, "microlite/indexing", json!({"active":false}));
+    expect(&mut s, &missing);
+    edit(&mut s, dep, 2, "class String; def drink; end; end");
+    expect(&mut s, &[]);
+    edit(&mut s, dep, 3, "");
+    expect(&mut s, &missing);
+    edit(&mut s, dep, 4, "class String; def dr");
+    expect(&mut s, &[]);
+    edit(
+        &mut s,
+        dep,
+        5,
+        "{% if flag?(:feature) %}\nclass String; def drink; end; end\n{% end %}",
+    );
+    expect(&mut s, &missing);
+    for (name, absent) in [("feature", false), ("regular", true)] {
+        request(
+            &mut s,
+            "microlite/selectEntrypoint",
+            json!({"rootUri":ROOT,"name":name}),
+        );
+        assert_eq!(report(&mut s).len(), usize::from(absent));
+    }
+    request(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":dep}}),
+    );
+    expect(&mut s, &[]);
+}
+
+#[test]
+fn a_complete_program_and_sdk_are_required() {
+    let mut s = project();
+    open(&mut s, MAIN, "\"tea\".drink");
+    expect(&mut s, &[]);
+    sdk(&mut s, "string", SDK);
+    expect(&mut s, &[]);
+    sdk(&mut s, "prelude", "require \"string\"\nrequire \"support\"");
+    expect(&mut s, &[]);
+    sdk(&mut s, "support", "");
+    expect(&mut s, &["Undefined method 'drink' for String"]);
+    let other = "file:///app/src/leaf.cr";
+    open(&mut s, other, "\"tea\".drink");
+    let items = request(
+        &mut s,
+        "textDocument/diagnostic",
+        json!({"textDocument":{"uri":other}}),
+    );
+    assert_eq!(items["items"], json!([]));
+}
+
+#[test]
+fn unresolved_ancestors_and_macro_effects_are_scoped() {
+    for header in [
+        "class Kettle < Unknown; end",
+        "class Kettle; include Unknown; end",
+        "class Kettle; {% if env(\"FEATURE\") %}def pour; end{% end %}; end",
+        "class Kettle; private def pour; end; end",
+        "class Kettle; protected def pour; end; end",
+    ] {
+        let mut s = ready(&format!("{header}\nKettle.new.pour\n\"tea\".drink"));
+        expect(&mut s, &["Undefined method 'drink' for String"]);
+    }
+    let mut s =
+        ready("{% if env(\"FEATURE\") %}\nrequire \"./other\"\n{% end %}\n\"tea\".drink\n1.drink");
+    expect(&mut s, &[]);
+    open(
+        &mut s,
+        "file:///app/src/other.cr",
+        "class String; def drink; end; end",
+    );
+    expect(&mut s, &["Undefined method 'drink' for Int32"]);
+}
+
+#[test]
+fn metaclasses_and_constructed_locals_require_an_exact_receiver() {
+    let mut s = ready(
+        "module M; def brew; end; end\nclass Tea; extend M; def initialize(k : String); end; end\nTea.brew\nTea.other\ntea = Tea.new(\"black\")\ntea.brew\nTea.new(1).bad",
+    );
+    expect(
+        &mut s,
+        &[
+            "Undefined method 'other' for Tea.class",
+            "Undefined method 'brew' for Tea",
+        ],
+    );
+    for source in [
+        "class Tea; end\nv = Tea.new\nv.drink if v.responds_to?(:drink)",
+        "class Tea; end\nv = Tea.new\nif v.responds_to?(:drink)\n v.drink\nend",
+        "class Tea; end\nv = Tea.new\nv = \"str\" if ARGV.empty?\nv.drink",
+        "class Tea; extend Unknown; end\nTea.drink",
+        "class Tea; macro method_missing(c); {{read_file(\"n\")}}; end; end\nTea.new.drink",
+        "def unused(t : String); t.drink; end",
+        "def unused(t); t.drink; end",
+        "\"tea\".",
+    ] {
+        let mut s = ready(source);
+        assert!(report(&mut s).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn narrowing_removes_only_the_guarded_union_member() {
+    for (use_site, missing) in [
+        ("v.size", true),
+        ("v.size if v", false),
+        ("v.size unless v.nil?", false),
+        ("if v.is_a?(String)\n v.size\nend", false),
+        ("return unless v\nv.size", false),
+        ("v.size if v.responds_to?(:size)", false),
+        ("if v.nil?\n v.size\nend", true),
+    ] {
+        let mut s = ready(&format!(
+            "def unused\nv = ARGV.empty? ? \"tea\" : nil\n{use_site}\nend"
+        ));
+        assert_eq!(report(&mut s).len(), usize::from(missing), "{use_site}");
+    }
+}
+
+#[test]
+fn inherited_macros_and_generic_type_variables_can_supply_names() {
+    for source in [
+        "module M; macro brew; 1; end; end\nclass Cup; include M; end\nCup.brew",
+        "module M; macro ignore; 1; end; end\nclass Cup; include M; end\nCup.ignore { 1.nonesuch }",
+        "class T; end\ndef brew(x : T) forall T; T.pour; T.new.pour; end",
+        "class T; end\nclass Cup(T); def brew; T.pour; T.new.pour; end; end",
+        "module M; def brew; end; end\nclass Cup; {% if true %}include M{% end %}; end\nCup.new.brew",
+        "module M; def brew; end; end\nclass Cup; {% if true %}extend M{% end %}; end\nCup.brew",
+    ] {
+        let mut s = ready(&format!("{source}\n1.nonesuch"));
+        expect(&mut s, &["Undefined method 'nonesuch' for Int32"]);
+    }
+}

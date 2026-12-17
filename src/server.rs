@@ -29,7 +29,29 @@ pub(crate) type Scope<'a> = Vec<(&'a str, &'a Index)>;
 #[derive(Default)]
 pub(crate) struct SearchGraphs<'a> {
     roots: HashMap<(&'a str, String), Scope<'a>>,
-    edges: HashMap<(&'a str, &'a str), Scope<'a>>,
+    edges: HashMap<(&'a str, &'a str), (Scope<'a>, bool)>,
+    incomplete: bool,
+}
+
+struct CachedGraph {
+    paths: Vec<String>,
+    incomplete: bool,
+}
+
+pub(crate) struct MethodEvidence<'a> {
+    live: &'a crate::macros::Live,
+    sdk: &'a crate::macros::Live,
+    alternatives: Scope<'a>,
+}
+
+impl MethodEvidence<'_> {
+    pub(crate) fn complete_for(&self, owner: &str) -> bool {
+        self.live.complete_for(owner)
+            && self.sdk.complete_for(owner)
+            && !self.alternatives.iter().any(|(_, index)| {
+                index.constants.contains_key(owner) || index.methods.contains_key(owner)
+            })
+    }
 }
 
 // Keep at most one displaced SDK, either from a file switch or a single
@@ -52,7 +74,7 @@ pub struct Server {
     pub(crate) macro_api: crate::analysis::macro_api::MacroApi,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
-    graphs: Mutex<BTreeMap<(String, String), Vec<String>>>,
+    graphs: Mutex<BTreeMap<(String, String), CachedGraph>>,
     pub(crate) projects: Vec<Project>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
@@ -384,6 +406,7 @@ impl Server {
                     let previous = self.previous_sdk.take();
                     let imports_changed = next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
+                        || next.uncertain_requires != f.index.uncertain_requires
                         || next.skipped_by != f.index.skipped_by;
                     if imports_changed {
                         self.graphs.get_mut().unwrap().clear();
@@ -445,7 +468,13 @@ impl Server {
                 let view = f.view(self.target(uri));
                 let doc = view.map_or(&f.doc, |v| &v.doc);
                 let saved = self.types.take();
-                let mut analysis = self.analysis(uri, doc);
+                let mut graph = SearchGraphs::default();
+                let files = self.reachable_in(uri, &mut graph);
+                let mut analysis = self.analysis_in(uri, doc, files, false);
+                if !graph.incomplete && doc.template.is_none() {
+                    analysis.method_evidence =
+                        self.method_evidence(uri, &analysis.files, &mut graph);
+                }
                 if view.is_none() && doc.template.is_none() {
                     analysis.restore_types(saved);
                 }
@@ -748,6 +777,54 @@ impl Server {
             })
     }
 
+    // Unsupported load paths can reopen any type. Literal alternatives
+    // behind an unknown guard only veto the owners they could change.
+    fn method_evidence<'a>(
+        &'a self,
+        uri: &str,
+        files: &Scope<'a>,
+        graph: &mut SearchGraphs<'a>,
+    ) -> Option<MethodEvidence<'a>> {
+        let project = Project::find(&self.projects, uri)?;
+        let target = &project.program().target;
+        target.arch?;
+        target.os?;
+        let project = Some(project);
+        let mut alternatives = Vec::new();
+        let mut seen = HashSet::new();
+        for &(path, index) in files {
+            if index.incomplete || index.skipped(project) {
+                return None;
+            }
+            for name in index.possible_imports(project)? {
+                let paths = self.project_imports(path, name, project);
+                if paths.is_empty() {
+                    return None;
+                }
+                for root in paths {
+                    for (path, extra) in self.graph(&root, project, graph) {
+                        if !seen.insert(path) {
+                            continue;
+                        }
+                        if extra.incomplete
+                            || extra
+                                .possible_imports(project)
+                                .is_none_or(|n| !n.is_empty())
+                        {
+                            return None;
+                        }
+                        alternatives.push((path, extra));
+                    }
+                }
+            }
+        }
+        (!graph.incomplete).then_some(MethodEvidence {
+            live: &self.live,
+            sdk: &self.sdk,
+            alternatives,
+        })
+    }
+
     fn graph<'a>(
         &'a self,
         root: &str,
@@ -762,14 +839,23 @@ impl Server {
                 continue;
             }
             let key = (project.map_or("", |p| p.root.as_str()), uri);
-            let imports = cache.edges.entry(key).or_insert_with(|| {
-                index
-                    .imports_for(project)
-                    .iter()
-                    .flat_map(|path| self.project_imports(uri, path, project))
-                    .filter_map(|path| self.indexed(&path))
-                    .collect()
+            let (imports, incomplete) = cache.edges.entry(key).or_insert_with(|| {
+                let mut files = Vec::new();
+                let mut gap = false;
+                for path in index.imports_for(project) {
+                    let paths = self.project_imports(uri, path, project);
+                    gap |= paths.is_empty();
+                    for path in paths {
+                        if let Some(file) = self.indexed(&path) {
+                            files.push(file);
+                        } else {
+                            gap = true;
+                        }
+                    }
+                }
+                (files, gap)
             });
+            cache.incomplete |= *incomplete;
             pending.extend(imports.iter().rev().copied());
             files.push((uri, index));
         }
@@ -787,18 +873,27 @@ impl Server {
             return files.clone();
         }
         let paths = (key.0.to_owned(), key.1.clone());
-        let cached = self
-            .graphs
-            .lock()
-            .unwrap()
-            .get(&paths)
-            .map(|names| names.iter().filter_map(|name| self.indexed(name)).collect());
+        let cached = self.graphs.lock().unwrap().get(&paths).map(|entry| {
+            cache.incomplete |= entry.incomplete;
+            let files: Scope = entry
+                .paths
+                .iter()
+                .filter_map(|name| self.indexed(name))
+                .collect();
+            cache.incomplete |= files.len() != entry.paths.len();
+            files
+        });
         let files = cached.unwrap_or_else(|| {
+            let prior = std::mem::take(&mut cache.incomplete);
             let files = self.graph(&key.1, project, cache);
             self.graphs.lock().unwrap().insert(
                 paths,
-                files.iter().map(|(path, _)| (*path).to_owned()).collect(),
+                CachedGraph {
+                    paths: files.iter().map(|(path, _)| (*path).to_owned()).collect(),
+                    incomplete: cache.incomplete,
+                },
             );
+            cache.incomplete |= prior;
             files
         });
         cache.roots.insert(key, files.clone());
@@ -837,7 +932,10 @@ impl Server {
                     .map(|entry| self.shared_graph(entry, Some(project), cache))
                     .find(|files| implicit_member || files.iter().any(|(path, _)| *path == uri))
             })
-            .unwrap_or_else(|| self.graph(uri, project, cache))
+            .unwrap_or_else(|| {
+                cache.incomplete = true;
+                self.graph(uri, project, cache)
+            })
     }
 
     pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
@@ -851,6 +949,7 @@ impl Server {
         // A project can provide its own SDK. Files imported only by its
         // prelude belong to the same program as explicit imports. Starting
         // at each such leaf would reorder the graph and invalidate macros.
+        cache.incomplete |= prelude.is_none();
         let in_prelude = project
             .zip(self.stdlib_root.as_ref())
             .is_some_and(|(p, root)| root.starts_with(&p.root) && uri.starts_with(root))
