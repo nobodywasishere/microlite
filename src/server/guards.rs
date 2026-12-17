@@ -6,7 +6,7 @@ use std::ops::Range;
 
 pub(crate) struct View {
     pub doc: Document,
-    hidden: Vec<Range<usize>>,
+    pub(crate) hidden: Vec<Range<usize>>,
     conditions: Vec<Range<usize>>,
 }
 
@@ -83,28 +83,54 @@ impl Target {
         if hidden.is_empty() {
             return None;
         }
+        if hidden
+            .iter()
+            .any(|range| doc.text.get(range.clone()).is_none())
+        {
+            return None;
+        }
+        let selected = Document::project_guards(
+            &mut crate::parser(),
+            &doc.text,
+            doc.version,
+            doc.template.is_some(),
+            &hidden,
+        );
+        Some(View {
+            doc: selected,
+            hidden,
+            conditions,
+        })
+    }
+}
+
+impl Document {
+    pub(crate) fn project_guards(
+        parser: &mut tree_sitter::Parser,
+        original: &str,
+        version: i64,
+        template: bool,
+        hidden: &[Range<usize>],
+    ) -> Self {
         // Leave line breaks and every byte offset in place. Restore the
         // original text after parsing so UTF-16 columns count the real input.
-        let mut bytes = doc.text.as_bytes().to_vec();
-        for range in &hidden {
+        let mut bytes = original.as_bytes().to_vec();
+        for range in hidden {
             for ch in &mut bytes[range.clone()] {
                 if !matches!(ch, b'\r' | b'\n') {
                     *ch = b' ';
                 }
             }
         }
-        let text = String::from_utf8(bytes).ok()?;
-        let mut parser = crate::parser();
-        let mut selected = if doc.template.is_some() {
-            Document::new_ecr(&mut parser, text, doc.version)
+        let text = String::from_utf8(bytes).expect("validated guard boundaries");
+        let mut selected = if template {
+            Self::new_ecr(parser, text, version)
         } else {
-            Document::new(&mut parser, text, doc.version)
+            Self::new(parser, text, version)
         };
-        selected.text.clone_from(&doc.text);
-        Some(View {
-            doc: selected,
-            hidden,
-            conditions,
-        })
+        if !hidden.is_empty() {
+            original.clone_into(&mut selected.text);
+        }
+        selected
     }
 }

@@ -208,7 +208,7 @@ impl Server {
                             if let Some(old) = self.sources.get(uri) {
                                 self.spellings.remove(uri, old);
                             }
-                            let source = Source::collect(doc);
+                            let source = Source::collect(doc, self.target(uri));
                             self.spellings.insert(uri, &source);
                             self.sources.insert(uri.to_owned(), source);
                         }

@@ -1,7 +1,7 @@
 //! Closed workspace files retain compact candidate offsets, never trees.
 //! A hash hit is only a prefilter. Check the spelling and resolve the actual
 //! token in its current project before returning any locations.
-use crate::document::Document;
+use crate::{document::Document, project::Target};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hasher},
@@ -9,9 +9,14 @@ use std::{
 };
 use tree_sitter::{Point, Range};
 
+struct Selection {
+    target: Target,
+    hidden: Vec<std::ops::Range<usize>>,
+}
+
 pub(crate) struct Source {
     pub text: String,
-    pub guarded: bool,
+    selection: Option<Box<Selection>>,
     pub template: bool,
     methods: Box<[Range]>,
     words: Box<[(u32, u32)]>,
@@ -71,7 +76,7 @@ impl Spellings {
 
 impl Source {
     fn keys(&self) -> Vec<u32> {
-        let mut keys = if self.guarded {
+        let mut keys = if self.selection.is_some() {
             // Guard bodies can be raw template text. Include both "ready"
             // and "ready?" just as the raw scan in references does.
             let mut keys = Vec::new();
@@ -93,7 +98,35 @@ impl Source {
         keys
     }
 
-    pub fn collect(doc: Document) -> Self {
+    // The spelling map spans every target. Narrow candidates using the
+    // selected tokens only for ordinary references in this exact target.
+    pub fn needs_view(&self, target: &Target, macro_sdk: bool) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|s| macro_sdk || s.target != *target)
+    }
+
+    pub fn document(&self, parser: &mut tree_sitter::Parser) -> Document {
+        let hidden = self
+            .selection
+            .as_ref()
+            .map_or(&[][..], |s| s.hidden.as_slice());
+        Document::project_guards(parser, &self.text, 0, self.template, hidden)
+    }
+
+    pub fn collect(mut doc: Document, target: &Target) -> Self {
+        let selection = Target::has_guards(&doc).then(|| {
+            let hidden = if let Some(view) = target.view(&doc) {
+                doc = view.doc;
+                view.hidden
+            } else {
+                Vec::new()
+            };
+            Box::new(Selection {
+                target: target.clone(),
+                hidden,
+            })
+        });
         let mut words = Vec::new();
         let mut calls = Vec::new();
         let mut scopes = Vec::new();
@@ -163,7 +196,7 @@ impl Source {
                     words.dedup();
                     calls.sort_unstable();
                     return Self {
-                        guarded: crate::project::Target::has_guards(&doc),
+                        selection,
                         template: doc.template.is_some(),
                         text: doc.text,
                         scopes,
@@ -216,7 +249,7 @@ impl Source {
             end_point: Point::new(u32::MAX as usize, u32::MAX as usize),
         });
         parser.set_included_ranges(&ranges).ok()?;
-        let doc = Document::new(parser, self.text.clone(), 0);
+        let doc = self.document(parser);
         parser.set_included_ranges(&[]).expect("reset input ranges");
         (!doc.tree.root_node().has_error() && doc.recovered_dots.is_empty()).then_some(doc)
     }
@@ -249,10 +282,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projected_sources_record_only_active_tokens_and_keep_raw_utf16_columns() {
+        let mut parser = crate::parser();
+        let target = Target::default();
+        let text = r#"class Example
+  def unrelated
+    "💎"; 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8
+    "💎"; 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8
+    "💎"; 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8
+    "💎"; 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8
+  end
+  def show
+    {% if flag?(:dev) %}unused{% else %}render{% end %}
+  end
+end"#;
+        let source = Source::collect(Document::new(&mut parser, text.into(), 0), &target);
+        assert!(source.candidates("unused").is_empty());
+        let offsets = source.candidates("render");
+        let at = text.find("render").unwrap();
+        assert_eq!(offsets, [at]);
+        assert!(source.needs_view(&target, true));
+        assert!(!source.needs_view(&target, false));
+        let projected = source.project(&mut parser, &offsets).unwrap();
+        let full = source.document(&mut parser);
+        for doc in [&projected, &full] {
+            assert_eq!(doc.text, text);
+            let token = doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(at, at + 1)
+                .unwrap();
+            assert_eq!(doc.source(token), "render");
+        }
+    }
+
+    #[test]
     fn range_parsing_keeps_the_candidate_and_resets_the_shared_parser() {
         let text = "class A\n private def other\n  \"💎\"\n  1 + 2 + 3 + 4 + 5 + 6 + 7 + 8\n end\n def show\n  render\n end\nend";
         let mut parser = crate::parser();
-        let source = Source::collect(Document::new(&mut parser, text.into(), 0));
+        let source = Source::collect(
+            Document::new(&mut parser, text.into(), 0),
+            &Target::default(),
+        );
         let candidates = source.candidates("render");
         let projection = source.project(&mut parser, &candidates).unwrap();
         let node = |doc: &Document, name: &str| {

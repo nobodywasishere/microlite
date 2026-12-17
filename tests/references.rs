@@ -1015,3 +1015,55 @@ end"#,
     }
     assert!(refs(&mut server, MODEL, 5, 7, false).is_empty());
 }
+
+#[test]
+fn closed_reference_candidates_follow_flag_and_version_switches_and_overlays() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{
+        "uri":"file:///app","uvite":{"entrypoints":[
+            {"name":"default","path":"main.cr","crystalVersion":"1.22.3"},
+            {"name":"preview","path":"main.cr","crystalVersion":"1.23.0","flags":["preview"]}
+        ]}
+    }]}}));
+    let model = "class Post\n  def title; end\n  def heading; end\nend";
+    open(&mut s, MODEL, model);
+    let source = r#"require "./model"
+{% if flag?(:preview) %}
+  {% if compare_versions(Crystal::VERSION, "1.23.0") >= 0 %}
+    Post.new.heading
+  {% end %}
+{% else %}
+  "💎"; Post.new.title
+{% end %}"#
+        .replace('\n', "\r\n");
+    disk(&mut s, ENTRY, &source);
+    let switch = |s: &mut Server, name| {
+        let response = s
+            .request(json!({"id": 2,"method":"uvite/selectEntrypoint",
+            "params":{"rootUri":"file:///app","name":name}}))
+            .unwrap();
+        assert_eq!(response["result"], true, "{response}");
+    };
+    let title = location(ENTRY, 6, 17, 22);
+    let heading = location(ENTRY, 3, 13, 20);
+    assert_eq!(refs(&mut s, MODEL, 1, 7, false), [title.clone()]);
+    assert!(refs(&mut s, MODEL, 2, 7, false).is_empty());
+    switch(&mut s, "preview");
+    assert!(refs(&mut s, MODEL, 1, 7, false).is_empty());
+    assert_eq!(refs(&mut s, MODEL, 2, 7, false), [heading.clone()]);
+    open(
+        &mut s,
+        ENTRY,
+        &source.replace("Post.new.heading", "Post.new.title"),
+    );
+    assert!(refs(&mut s, MODEL, 2, 7, false).is_empty());
+    assert_eq!(
+        refs(&mut s, MODEL, 1, 7, false),
+        [location(ENTRY, 3, 13, 18)]
+    );
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":ENTRY}}}));
+    assert_eq!(refs(&mut s, MODEL, 2, 7, false), [heading]);
+    switch(&mut s, "default");
+    assert_eq!(refs(&mut s, MODEL, 1, 7, false), [title]);
+    assert!(refs(&mut s, MODEL, 2, 7, false).is_empty());
+}

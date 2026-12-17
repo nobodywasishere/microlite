@@ -317,7 +317,10 @@ impl Server {
             // Rename also inspects opaque macro bodies and predicates.
             // Open buffers already have a tree and can differ from disk.
             // Raw macro content has no identifier nodes in the disk index.
-            let guarded = self.sources.get(uri).is_some_and(|s| s.guarded);
+            let guarded = self
+                .sources
+                .get(uri)
+                .is_some_and(|s| s.needs_view(self.target(uri), sdk));
             let candidates = if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
                 self.sources[uri].candidates(&symbol.name)
             } else {
@@ -361,7 +364,12 @@ impl Server {
                 {
                     continue;
                 }
-                if !sdk && new_name.is_none() && !symbol.local && !self.open.contains_key(uri) {
+                if !sdk
+                    && !guarded
+                    && new_name.is_none()
+                    && !symbol.local
+                    && !self.open.contains_key(uri)
+                {
                     let source = &self.sources[uri];
                     if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                         // No source nodes are read here. Scope and spelling come
@@ -468,7 +476,9 @@ impl Server {
                         }
                         hits.truncate(start);
                     }
-                    full = if self.is_template(uri) {
+                    full = if new_name.is_none() && !guarded {
+                        self.sources[uri].document(&mut parser)
+                    } else if self.is_template(uri) {
                         Document::new_ecr(&mut parser, text.to_owned(), 0)
                     } else {
                         Document::new(&mut parser, text.to_owned(), 0)
