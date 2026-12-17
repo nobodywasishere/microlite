@@ -516,3 +516,51 @@ fn unrelated_reads_and_named_labels_do_not_exhaust_receiver_evidence() {
     let source = "def save(item : String); end\ndef render(it¦em); save(item: other); end";
     assert!(query("", source, "hover").is_null());
 }
+
+#[test]
+fn operations_constrain_an_open_element_without_choosing_the_container() {
+    let lib = r#"class Span
+  def start; end
+  def width; end
+end
+class Label
+  def width; end
+end
+class Pages(T)
+  def [](pos : Int32) : T; end
+  getter current : T
+end
+class Rows(T)
+  def [](pos : Int32) : T; end
+  getter current : T
+end"#;
+    for (left, right) in [("[1]", "[0]"), (".current", ".current")] {
+        let body = format!("items{left}.start; items{right}.wi¦dth");
+        let source = format!("def work(items); {body}; end");
+        let jump = query(lib, &source, "definition");
+        assert_eq!(jump.as_array().unwrap().len(), 1, "{body}: {jump}");
+        assert_eq!(jump[0]["range"]["start"]["line"], 2);
+        let recv = source
+            .replace("wi¦dth", "width")
+            .replace("work(items)", "work(ite¦ms)");
+        assert!(query(lib, &recv, "hover").is_null(), "{recv}");
+        let conflict = format!("{lib}\nclass Label; def start; end; end");
+        assert_eq!(query(&conflict, &source, "definition"), json!([]));
+    }
+    for body in [
+        "items[1].width; items[0].wi¦dth",
+        "items[1].start; items.current.wi¦dth",
+        "items[1].start; other[0].wi¦dth",
+        "items[1].start; items = other; items[0].wi¦dth",
+        "items[1].start; items[false].wi¦dth",
+    ] {
+        let src = format!("def work(items, other); {body}; end");
+        assert_eq!(query(lib, &src, "definition"), json!([]), "{body}");
+    }
+    let closed = lib
+        .replace(" : T\n", " : Label\n")
+        .replace(" : T;", " : Label;");
+    let src = "def work(items); items[1].start; items[0].wi¦dth; end";
+    let jump = query(&closed, src, "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 5, "{jump}");
+}

@@ -79,12 +79,16 @@ impl<'a> Analysis<'a> {
     }
 
     fn requirements(&self, id: Node<'a>, goal: Goal<'a>) -> Option<Vec<Requirement<'a>>> {
-        let mut requirements = Vec::new();
-        let mut remaining = 1024usize;
-        let mut seen = BTreeSet::new();
         let mut uses = self.receiver_uses(id)?;
         self.forward_input_operations(id, &mut uses)?;
         self.forward_yielded_operations(&mut uses)?;
+        self.operations(uses, goal)
+    }
+
+    fn operations(&self, uses: Vec<Node<'a>>, goal: Goal<'a>) -> Option<Vec<Requirement<'a>>> {
+        let mut requirements = Vec::new();
+        let mut remaining = 1024usize;
+        let mut seen = BTreeSet::new();
         for expr in uses {
             let Some(call) = Call::from_expr(self.doc, expr) else {
                 continue;
@@ -217,6 +221,11 @@ impl<'a> Analysis<'a> {
         // chain sees the original set, so conflicts are order independent.
         let mut fuel = 128;
         if (2..=64).contains(&matches.len()) {
+            if let Goal::Result(expr) = goal
+                && let Some(value) = self.open_slot(expr, &requirements, &matches)
+            {
+                return Some(value);
+            }
             let mut viable = matches.clone();
             for req in &requirements {
                 let expr = req.expr;
@@ -330,8 +339,71 @@ impl<'a> Analysis<'a> {
             }
             shared
         };
+        self.partial_receiver(&found)
+    }
+
+    // If one generic declaration can serve every read, its result slot
+    // must support all of their continuations. This constrains T without
+    // selecting a particular container or assuming all readers are alike.
+    fn open_slot(
+        &self,
+        expr: Node<'a>,
+        requirements: &[Requirement<'a>],
+        owners: &BTreeSet<String>,
+    ) -> Option<Receiver> {
+        let reader = requirements.iter().find(|req| req.expr == expr)?;
+        let reads: Vec<_> = requirements
+            .iter()
+            .filter(|req| req.name == reader.name)
+            .collect();
+        if reads.len() < 2 || reads.iter().any(|r| r.call.block.is_some()) {
+            return None;
+        }
+        let uses: Vec<_> = reads
+            .iter()
+            .filter_map(|r| {
+                r.expr
+                    .parent()
+                    .filter(|n| n.child_by_field_name("receiver") == Some(r.expr))
+            })
+            .collect();
+        if uses.len() < 2 {
+            return None;
+        }
+        let operations = self.operations(uses, Goal::Binding)?;
+        if !operations.iter().any(|op| op.name != operations[0].name) {
+            return None;
+        }
+        let open = owners.iter().any(|name| {
+            let receiver = self.open_receiver(name);
+            self.lookup(&receiver, &reader.name, true)
+                .into_iter()
+                .any(|(_, d)| {
+                    let slot = match &d.ty {
+                        Some(crate::index::Summary::Named(t)) => {
+                            self.specialize(&receiver, &d.owner, t)
+                        }
+                        _ if reader.name == "[]" => self.index_element(&receiver, d),
+                        _ => None,
+                    };
+                    !d.protected
+                        && slot.as_deref() == Some(unions::UNKNOWN)
+                        && reads.iter().all(|r| self.accepts_operation(&r.call, d))
+                })
+        });
+        if !open {
+            return None;
+        }
+        let mut values = self.implementations(&operations)?;
+        if values.len() != 1 {
+            return None;
+        }
+        self.partial_receiver(&values.pop_first()?)
+    }
+
+    fn partial_receiver(&self, owner: &str) -> Option<Receiver> {
         Some(Receiver::from_member(&unions::join([
-            self.open_receiver(&found).name.as_str(),
+            self.open_receiver(owner).name.as_str(),
             unions::UNKNOWN,
         ])?))
     }
