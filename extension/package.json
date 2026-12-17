@@ -4,7 +4,7 @@
   "description": "Crystal language support with highlighting, navigation, formatting and compiler checks on save.",
   "publisher": "nobodywasishere",
   "license": "MIT",
-  "version": "0.36.0",
+  "version": "0.37.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Formatters"],
   "type": "module",
