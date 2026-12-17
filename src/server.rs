@@ -11,6 +11,7 @@ pub(crate) struct OpenFile {
     pub(crate) doc: Document,
     index: Index,
     tokens: OnceLock<Vec<u32>>,
+    pub(crate) hosts: OnceLock<Vec<crate::analysis::templates::Host>>,
     view: OnceLock<Option<guards::View>>,
 }
 
@@ -97,9 +98,18 @@ impl Server {
         })
     }
 
+    // Captures depend on callers, macros and generated files, including
+    // sources outside the require graph. Cache only while the program is stable.
+    fn clear_queries(&mut self) {
+        self.references.clear();
+        for f in self.open.values_mut() {
+            f.hosts.take();
+        }
+    }
+
     fn clear_program(&mut self) {
         self.previous_sdk = None;
-        self.references.clear();
+        self.clear_queries();
         self.live = Default::default();
         self.graphs.get_mut().unwrap().clear();
     }
@@ -284,6 +294,7 @@ impl Server {
                     uri.to_owned(),
                     OpenFile {
                         tokens: OnceLock::new(),
+                        hosts: OnceLock::new(),
                         view: OnceLock::new(),
                         index: Project::collect(&self.projects, &doc),
                         doc,
@@ -302,7 +313,6 @@ impl Server {
                     if change.get("range").is_some() {
                         return Err(invalid);
                     }
-                    self.references.clear();
                     f.doc.change(
                         &mut self.parser,
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
@@ -344,6 +354,7 @@ impl Server {
                     f.index = next;
                     f.tokens.take();
                     f.view.take();
+                    self.clear_queries();
                     self.refresh_expansions(uri);
                 }
             }
@@ -542,7 +553,6 @@ impl Server {
             return;
         }
         self.live = Default::default();
-        self.references.clear();
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
@@ -576,6 +586,7 @@ impl Server {
             }
         }
         self.live = crate::macros::Live::collect(&self.reachable(uri), target, sdk);
+        self.clear_queries();
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {

@@ -23,7 +23,7 @@ pub(crate) struct Site {
 }
 
 #[derive(Clone)]
-pub(super) struct Host {
+pub(crate) struct Host {
     pub(super) partial: bool,
     pub(super) owner: Receiver,
     pub(super) locals: BTreeMap<String, Capture>,

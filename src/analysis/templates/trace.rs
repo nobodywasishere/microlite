@@ -262,9 +262,19 @@ impl<'a> Query<'a> {
 
 impl Analysis<'_> {
     pub(crate) fn load_hosts(&mut self, server: &Server) {
-        if self.doc.template.is_none() {
+        if self.doc.template.is_none() || !server.is_template(self.uri) {
             return;
         }
+        self.hosts = if let Some(file) = server.open.get(self.uri)
+            && self.names.program.is_some()
+        {
+            file.hosts.get_or_init(|| self.find_hosts(server)).clone()
+        } else {
+            self.find_hosts(server)
+        };
+    }
+
+    fn find_hosts(&self, server: &Server) -> Vec<Host> {
         let path = percent_decode_str(self.uri).decode_utf8_lossy();
         let root = Project::find(&server.projects, self.uri).map_or("", |p| p.root.as_str());
         let mut query = Query::new(server, self.uri, &path, root);
@@ -288,11 +298,11 @@ impl Analysis<'_> {
             });
         }
         let best = query.found.iter().map(|(priority, _)| *priority).max();
-        self.hosts = query
+        query
             .found
             .into_iter()
             .filter(|(p, _)| Some(*p) == best)
             .map(|(_, h)| h)
-            .collect();
+            .collect()
     }
 }
