@@ -356,10 +356,10 @@ impl Target {
                 stmt
             };
             match decl.kind() {
-                "comment" => {}
+                "comment" | "annotation" => {}
                 "require" => literal_imports(body.source(decl), &mut paths)?,
                 "class_def" | "struct_def" | "module_def" | "lib_def" | "fun_def" | "alias"
-                | "const_assign" => declaration = true,
+                | "const_assign" | "method_def" => declaration = true,
                 _ => return None,
             }
         }
@@ -430,8 +430,8 @@ impl Target {
         Some(paths)
     }
 
-    // Tree-sitter already groups operators by precedence. Require both operands
-    // to be literal flag expressions, even when the left would short-circuit.
+    // Crystal skips the right operand when the left decides the guard.
+    // The other operand can mention constants defined only on that platform.
     fn condition(&self, doc: &Document, node: Node<'_>, depth: u8) -> Option<bool> {
         let depth = depth.checked_sub(1)?;
         let child = |i| self.condition(doc, node.named_child(i)?, depth);
@@ -441,8 +441,8 @@ impl Target {
                 .or_else(|| crate::macros::version_guard(self, doc, node)),
             ("expressions", 1) => child(0),
             ("not", 2) => Some(!child(1)?),
-            ("and", 3) => Some(child(0)? & child(2)?),
-            ("or", 3) => Some(child(0)? | child(2)?),
+            ("and", 3) => Some(child(0)? && child(2)?),
+            ("or", 3) => Some(child(0)? || child(2)?),
             _ => None,
         }
     }

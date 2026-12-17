@@ -87,9 +87,9 @@ fn dynamic_conditions_and_executable_arms_remain_opaque() {
     for condition in [
         "if flag?(name)",
         "if flag?(\"#{name}\")",
-        "if flag?(:feature) || unknown?",
-        "if flag?(:missing) && flag?(name)",
-        "if flag?(:feature) || flag?(\"#{name}\")",
+        "if flag?(:missing) || unknown?",
+        "if flag?(:feature) && flag?(name)",
+        "if flag?(:missing) || flag?(\"#{name}\")",
         "if (flag?(:feature); flag?(:other))",
         "if flag?(:feature) == true",
         "if config.flag?(:feature)",
@@ -109,6 +109,25 @@ fn dynamic_conditions_and_executable_arms_remain_opaque() {
     ] {
         let source = format!("{{% if flag?(:feature) %}}\nrequire \"./on\"\n{line}\n{{% end %}}");
         assert!(selected(&source, &["feature"]).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn skipped_platform_conditions_do_not_need_their_constants() {
+    for (condition, expected) in [
+        ("if flag?(:feature) || unknown?", "on.cr"),
+        ("if flag?(:missing) && flag?(name)", "off.cr"),
+        ("if flag?(:feature) || flag?(\"#{name}\")", "on.cr"),
+        (
+            "if flag?(:feature) && (!flag?(:other) || Platform::LEVEL >= 2)",
+            "on.cr",
+        ),
+    ] {
+        assert_eq!(
+            selected(&conditional(condition), &["feature"]),
+            [expected],
+            "{condition}"
+        );
     }
 }
 
@@ -297,7 +316,9 @@ fn imports_beside_declarations_follow_the_active_branch() {
     let source = r#"
 {% if flag?(:feature) %}
   require "./on"
+  @[Experimental]
   class MyFeature; end
+  def foo; end
 {% else %}
   private ENABLED = false
   require "./off"
