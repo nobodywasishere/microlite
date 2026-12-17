@@ -13,8 +13,7 @@ use microlite_world::{self as world, occurrences, project};
 #[cfg(feature = "trace-types")]
 pub use type_trace::{live_type_counts, take_type_trace};
 
-mod analysis;
+use microlite_semantics::{analysis, parameters};
 mod diagnostics;
-mod parameters;
 mod server;
 pub use server::{DocumentExt, IndexExt, Server, SpanExt};

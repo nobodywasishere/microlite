@@ -15,15 +15,15 @@ use std::{
 // Only the active physical Crystal tree can reuse expression types. Node
 // identities are stable until the next edit. No summary stack, declaration
 // pointer or solver state lives in the snapshot.
-pub(crate) struct CachedTypes {
+pub struct CachedTypes {
     root: usize,
     slots: HashMap<usize, Slot>,
     paths: Interner,
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-probes")]
 impl CachedTypes {
-    pub(crate) fn release_probe(&self) -> impl Fn() -> bool + use<> {
+    pub fn release_probe(&self) -> impl Fn() -> bool + use<> {
         self.paths.release_probe()
     }
 }
@@ -119,7 +119,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(crate) fn restore_types(&mut self, cache: Option<CachedTypes>) {
+    pub fn restore_types(&mut self, cache: Option<CachedTypes>) {
         if let Some(saved) = cache
             && saved.root == self.doc.tree.root_node().id()
         {
@@ -128,7 +128,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(crate) fn into_cached_types(self) -> Option<CachedTypes> {
+    pub fn into_cached_types(self) -> Option<CachedTypes> {
         if self.exhausted.get() || self.expansion.is_some() || self.doc.template.is_some() {
             return None;
         }

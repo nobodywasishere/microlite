@@ -508,7 +508,7 @@ impl Server {
                 }
                 let report = crate::diagnostics::report(&f.doc, Some(&analysis));
                 let response = protocol::report(&report);
-                if !analysis.exhausted.get() {
+                if !analysis.exhausted() {
                     let _ = f.report.set(report);
                 }
                 if view.is_none() {

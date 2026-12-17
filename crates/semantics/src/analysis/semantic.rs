@@ -12,12 +12,7 @@ use crate::{
 };
 
 impl<'a> Analysis<'a> {
-    pub(crate) fn semantic_problems(
-        &self,
-        issues: &mut Vec<Problem>,
-        limit: usize,
-        edit: Option<usize>,
-    ) {
+    pub fn semantic_problems(&self, issues: &mut Vec<Problem>, limit: usize, edit: Option<usize>) {
         let root = self.doc.tree.root_node();
         let focus = edit.and_then(|at| {
             let leaf = root.named_descendant_for_byte_range(at, at)?;

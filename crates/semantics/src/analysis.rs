@@ -9,17 +9,17 @@ mod generics;
 mod hint_params;
 mod hints;
 mod implementation;
-pub(crate) mod inference;
-pub(crate) mod macro_api;
+pub mod inference;
+pub mod macro_api;
 mod macro_editor;
 mod macros;
 mod method_returns;
 mod missing;
 mod owners;
 mod problem;
-pub(crate) use owners::Owners;
-pub(crate) use problem::Problem;
-pub(crate) mod references;
+pub use owners::Owners;
+pub use problem::Problem;
+pub mod references;
 mod returns;
 mod semantic;
 mod structural;
@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Location {
+pub struct Location {
     pub uri: String,
     pub range: Span,
 }
@@ -54,7 +54,7 @@ impl Location {
     }
 }
 
-pub(crate) struct Completion {
+pub struct Completion {
     pub label: String,
     pub kind: CompletionKind,
     pub detail: String,
@@ -63,7 +63,7 @@ pub(crate) struct Completion {
 }
 
 #[derive(PartialEq, Eq)]
-pub(crate) enum CompletionKind {
+pub enum CompletionKind {
     Method,
     Constructor,
     Field,
@@ -77,7 +77,7 @@ pub(crate) enum CompletionKind {
     Struct,
 }
 
-pub(crate) struct Hover<'a> {
+pub struct Hover<'a> {
     pub range: Span,
     pub content: String,
     pub documentation: Option<&'a str>,
@@ -85,8 +85,8 @@ pub(crate) struct Hover<'a> {
 
 pub struct Analysis<'a> {
     inputs: Option<crate::macros::Inputs<'a>>,
-    pub(crate) compact_unknowns: bool,
-    pub(crate) method_evidence: Option<crate::world::MethodEvidence<'a>>,
+    pub compact_unknowns: bool,
+    pub method_evidence: Option<crate::world::MethodEvidence<'a>>,
     target: &'a crate::target::Target,
     expansion: Option<macros::Expansion<'a>>,
     pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
@@ -136,6 +136,10 @@ fn named_key(node: Node) -> bool {
 }
 
 impl<'a> Analysis<'a> {
+    pub fn exhausted(&self) -> bool {
+        self.exhausted.get()
+    }
+
     fn token(&self, byte: usize) -> Option<Node<'a>> {
         let root = self.doc.tree.root_node();
         let at = root.named_descendant_for_byte_range(byte, byte);
@@ -1321,7 +1325,7 @@ impl<'a> Analysis<'a> {
         Some((self.hint_type(expr)?.name.to_string(), false))
     }
 
-    pub(crate) fn type_definition(&self, byte: usize) -> Vec<Location> {
+    pub fn type_definition(&self, byte: usize) -> Vec<Location> {
         let Some((name, in_macro)) = self.type_at(byte) else {
             return vec![];
         };
@@ -1352,7 +1356,7 @@ impl<'a> Analysis<'a> {
         result
     }
 
-    pub(crate) fn definition(
+    pub fn definition(
         &self,
         byte: usize,
         imports: impl FnOnce(&str) -> Vec<String>,
@@ -1391,7 +1395,7 @@ impl<'a> Analysis<'a> {
             .collect()
     }
 
-    pub(crate) fn hover(&self, byte: usize) -> Option<Hover<'_>> {
+    pub fn hover(&self, byte: usize) -> Option<Hover<'_>> {
         let node = self.token(byte)?;
         let mut docs = None;
         let content = if let Some(ty) = self.macro_local_type(node) {

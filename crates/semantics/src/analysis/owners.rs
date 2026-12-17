@@ -37,10 +37,10 @@ fn record<'a, T: Copy + Eq>(owners: &mut HashMap<&'a str, Vec<T>>, index: &'a In
 }
 
 #[derive(Default)]
-pub(crate) struct Owners<'a>(HashMap<&'a str, Vec<&'a str>>);
+pub struct Owners<'a>(HashMap<&'a str, Vec<&'a str>>);
 
 impl<'a> Owners<'a> {
-    pub(crate) fn collect(files: impl Iterator<Item = (&'a str, &'a Index)>) -> Self {
+    pub fn collect(files: impl Iterator<Item = (&'a str, &'a Index)>) -> Self {
         let mut map = Self::default();
         for (uri, index) in files {
             record(&mut map.0, index, uri);
@@ -55,13 +55,13 @@ pub(super) struct Visible<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    pub(crate) fn use_program(&mut self, program: &'a crate::macros::Live) {
+    pub fn use_program(&mut self, program: &'a crate::macros::Live) {
         if program.matches(&self.files, self.target) {
             self.names.program = Some(&program.owners);
         }
     }
 
-    pub(crate) fn use_owners<'b: 'a>(&mut self, owners: impl FnOnce() -> &'b Owners<'b>) {
+    pub fn use_owners<'b: 'a>(&mut self, owners: impl FnOnce() -> &'b Owners<'b>) {
         if self.names.program.is_some() {
             return;
         }

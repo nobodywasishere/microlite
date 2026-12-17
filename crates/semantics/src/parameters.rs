@@ -12,22 +12,22 @@ use crate::{
 };
 use tree_sitter::Node;
 
-pub(crate) struct SignatureHelp<'a> {
+pub struct SignatureHelp<'a> {
     pub signatures: Vec<Signature<'a>>,
     pub active_signature: Option<usize>,
 }
 
-pub(crate) struct Signature<'a> {
+pub struct Signature<'a> {
     pub declaration: &'a Declaration,
     pub active_parameter: Option<usize>,
 }
 
-pub(crate) struct InlayHint<'a> {
+pub struct InlayHint<'a> {
     pub position: Position,
     pub label: HintLabel<'a>,
 }
 
-pub(crate) enum HintLabel<'a> {
+pub enum HintLabel<'a> {
     Type(String),
     Parameter(&'a str),
 }
@@ -515,7 +515,7 @@ impl<'a> Analysis<'a> {
         targets.into_iter().filter(|(_, d)| d.callable())
     }
 
-    pub(crate) fn signature_help(&self, byte: usize) -> Option<SignatureHelp<'_>> {
+    pub fn signature_help(&self, byte: usize) -> Option<SignatureHelp<'_>> {
         let call = Call::at(self.doc, byte)?;
         if call.method.kind() == "operator" {
             return None;
@@ -554,7 +554,7 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(crate) fn inlay_hints(&self, start: usize, end: usize) -> Vec<InlayHint<'_>> {
+    pub fn inlay_hints(&self, start: usize, end: usize) -> Vec<InlayHint<'_>> {
         let mut hints = Vec::new();
         let mut cursor = self.doc.tree.walk();
         loop {

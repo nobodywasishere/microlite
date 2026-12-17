@@ -1,0 +1,21 @@
+[package]
+name = "microlite-semantics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+microlite-syntax.workspace = true
+microlite-types.workspace = true
+microlite-target.workspace = true
+microlite-index.workspace = true
+microlite-macros.workspace = true
+microlite-world.workspace = true
+crabsat.workspace = true
+percent-encoding.workspace = true
+tree-sitter.workspace = true
+
+[features]
+trace-types = ["microlite-index/trace-types", "microlite-types/trace-types"]
+test-probes = ["microlite-types/test-probes"]

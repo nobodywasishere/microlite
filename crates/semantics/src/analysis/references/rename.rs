@@ -8,13 +8,13 @@ use crate::{
     types::Receiver,
 };
 
-pub(crate) type Checked<T> = Result<T, &'static str>;
-pub(crate) const AMBIGUOUS: &str = "Rename requires one unambiguous workspace declaration";
+pub type Checked<T> = Result<T, &'static str>;
+pub const AMBIGUOUS: &str = "Rename requires one unambiguous workspace declaration";
 const CONFLICT: &str = "The new name may hide or conflict with an existing binding";
 const INCOMPLETE: &str = "Cannot safely rename while a possible reference is unresolved";
 const RESERVED: &str = "abstract alias alignof annotation as as? asm begin break case class def do else elsif end ensure enum extend false for fun if in include instance_alignof instance_sizeof is_a? lib macro module next nil nil? of offsetof out pointerof private protected require rescue responds_to? return select self sizeof struct super then true type typeof uninitialized union unless until verbatim when while with yield _ __FILE__ __DIR__ __LINE__ __END_LINE__ previous_def";
 
-pub(crate) fn valid(name: &str, is_constant: bool, method: bool) -> bool {
+pub fn valid(name: &str, is_constant: bool, method: bool) -> bool {
     let stem = if method {
         name.strip_suffix(['?', '!']).unwrap_or(name)
     } else {
@@ -35,7 +35,7 @@ pub(crate) fn valid(name: &str, is_constant: bool, method: bool) -> bool {
 }
 
 impl Analysis<'_> {
-    pub(crate) fn local_replacement(
+    pub fn local_replacement(
         &self,
         symbol: &Symbol,
         target: &Location,
@@ -63,7 +63,7 @@ impl Analysis<'_> {
     // A rename must never split a reopened type, an overload or an
     // override. In particular, a super call has no literal name to edit,
     // and compound assignment invokes both the getter and its writer.
-    pub(crate) fn check_declarations<'a>(
+    pub fn check_declarations<'a>(
         &self,
         target: &Declaration,
         new: Option<&str>,
@@ -127,7 +127,7 @@ impl Analysis<'_> {
         Ok(is_type)
     }
 
-    pub(crate) fn check_predicates(&self, old: &str, new: &str) -> Checked<()> {
+    pub fn check_predicates(&self, old: &str, new: &str) -> Checked<()> {
         for (byte, _) in self.doc.text.match_indices("responds_to?") {
             let Some(call) = self.token(byte).and_then(|n| n.parent()) else {
                 continue;

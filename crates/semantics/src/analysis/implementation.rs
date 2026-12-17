@@ -101,7 +101,7 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(crate) fn implementation(&self, byte: usize) -> Vec<Location> {
+    pub fn implementation(&self, byte: usize) -> Vec<Location> {
         let Some(node) = self.token(byte) else {
             return vec![];
         };

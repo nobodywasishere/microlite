@@ -4,13 +4,13 @@ use super::{
     Analysis, Location, Node, Position, Span, ancestors, conditions, in_text, is_scope, named_key,
 };
 use crate::{index::Index, syntax::word};
-pub(crate) use rename::{AMBIGUOUS, Checked, valid};
+pub use rename::{AMBIGUOUS, Checked, valid};
 
 type MethodList<'a> = Vec<(&'a str, &'a super::Declaration)>;
 
 // F12 selects the whole declared path. References and edits identify
 // its final segment, matching the range used at each call site.
-pub(crate) fn selection(d: &super::Declaration) -> Span {
+pub fn selection(d: &super::Declaration) -> Span {
     let mut range = d.selection;
     if !d.generated
         && super::constant(d)
@@ -25,7 +25,7 @@ pub(crate) fn selection(d: &super::Declaration) -> Span {
     range
 }
 
-pub(crate) fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     text.match_indices(name).filter_map(|(byte, name)| {
         (!name.starts_with(word)
             || (!text[..byte].ends_with(word) && !text[byte + name.len()..].starts_with(word)))
@@ -33,21 +33,21 @@ pub(crate) fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = 
     })
 }
 
-pub(crate) struct Symbol {
+pub struct Symbol {
     pub name: String,
     pub range: Span,
     pub targets: Vec<Location>,
     pub local: bool,
 }
 
-pub(crate) struct Highlight {
+pub struct Highlight {
     pub range: Span,
     pub write: bool,
 }
 
 // Bound to a single candidate file. Its own current index may be outside
 // the narrowed import graph, for example when looking up an SDK symbol.
-pub(crate) struct ReferenceFile<'a> {
+pub struct ReferenceFile<'a> {
     pub index: Option<&'a Index>,
     pub imports: &'a dyn Fn(&str) -> Vec<String>,
 }
@@ -159,7 +159,7 @@ impl<'a> Analysis<'a> {
 
     // Resolve indexed class calls in the caller's current project. A
     // constant holding a runtime value still needs normal expression inference.
-    pub(crate) fn class_candidate(&self, symbol: &Symbol, scope: &str, receiver: &str) -> bool {
+    pub fn class_candidate(&self, symbol: &Symbol, scope: &str, receiver: &str) -> bool {
         let name = self.resolve_in(scope, receiver);
         if self.contributing(&name).any(|(_, index)| {
             index
@@ -180,7 +180,7 @@ impl<'a> Analysis<'a> {
             })
     }
 
-    pub(crate) fn symbol(
+    pub fn symbol(
         &self,
         byte: usize,
         file: &ReferenceFile,
@@ -278,7 +278,7 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(crate) fn scan_references(
+    pub fn scan_references(
         &self,
         file: &ReferenceFile,
         symbol: &Symbol,
@@ -336,7 +336,7 @@ impl<'a> Analysis<'a> {
         Ok(!self.missing_body.get())
     }
 
-    pub(crate) fn reference_highlights(&self, byte: usize, file: &ReferenceFile) -> Vec<Highlight> {
+    pub fn reference_highlights(&self, byte: usize, file: &ReferenceFile) -> Vec<Highlight> {
         let Some(symbol) = self.symbol(byte, file, None) else {
             return vec![];
         };

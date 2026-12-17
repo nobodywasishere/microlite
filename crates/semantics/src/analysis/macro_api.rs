@@ -10,8 +10,8 @@ use tree_sitter::Node;
 const MODULE: &str = "Crystal::Macros";
 
 #[derive(Clone, Default)]
-pub(crate) struct MacroApi {
-    pub(crate) uri: String,
+pub struct MacroApi {
+    pub uri: String,
     methods: BTreeMap<String, Vec<Declaration>>,
     types: BTreeMap<String, Declaration>,
 }
@@ -27,7 +27,7 @@ fn short(ty: &str) -> &str {
 }
 
 impl MacroApi {
-    pub(crate) fn collect(doc: &Document, uri: &str, paths: &crate::types::Interner) -> Self {
+    pub fn collect(doc: &Document, uri: &str, paths: &crate::types::Interner) -> Self {
         let mut api = Self {
             uri: uri.into(),
             ..Self::default()
@@ -62,7 +62,7 @@ impl MacroApi {
 
     // A generated method's literal name can live inside macro_content,
     // and a pseudo-method's spelling differs from its SDK declaration.
-    pub(crate) fn method_at(&self, doc: &Document, byte: usize) -> Option<&Declaration> {
+    pub fn method_at(&self, doc: &Document, byte: usize) -> Option<&Declaration> {
         self.methods.values().flatten().find(|d| {
             if d.start > byte {
                 return false;

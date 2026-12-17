@@ -47,7 +47,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(crate) fn prepare_request(
+    pub fn prepare_request(
         &mut self,
         snapshot: &Snapshot,
         inputs: Option<crate::macros::Inputs<'a>>,
@@ -178,7 +178,7 @@ impl<'a> Analysis<'a> {
     }
 
     // Suggest only members available at every known render site.
-    pub(crate) fn completion(&mut self, byte: usize) -> Vec<Completion> {
+    pub fn completion(&mut self, byte: usize) -> Vec<Completion> {
         if self.hosts.len() < 2 {
             return self.completion_at(byte);
         }
@@ -199,7 +199,7 @@ impl<'a> Analysis<'a> {
 
     // A template may capture a parameter in one class and invoke an
     // implicit getter in another. Retain each distinct definition.
-    pub(crate) fn locations(&mut self, query: impl Fn(&Self) -> Vec<Location>) -> Vec<Location> {
+    pub fn locations(&mut self, query: impl Fn(&Self) -> Vec<Location>) -> Vec<Location> {
         if self.hosts.len() < 2 {
             return query(self);
         }
