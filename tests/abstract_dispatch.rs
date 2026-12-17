@@ -1,0 +1,125 @@
+use serde_json::{Value, json};
+use uvite::Server;
+
+fn ask(library: &str, source: &str, method: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"uvite/file","params":{
+        "uri":"file:///library.cr","text":library
+    }}));
+    let uri = "file:///main.cr";
+    let (left, right) = source.split_once('¦').unwrap();
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":format!("require \"./library\"\n{left}{right}")}
+    }}));
+    let result = server.request(json!({"method":format!("textDocument/{method}"),"id":1,"params":{
+        "textDocument":{"uri":uri}, "position":{"line":1+left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()}
+    }})).unwrap();
+    assert!(result.get("error").is_none(), "{result}");
+    result["result"].clone()
+}
+
+const LIB: &str = r#"module Syntax
+  abstract class Expr; end
+  class Leaf < Expr; end
+  class Pair < Expr; end
+  class Group < Pair; end
+  class Missing < Expr; end
+  class Result
+    def type; end
+  end
+  class Tree
+    getter exp : Expr
+  end
+  def self.resolve(x : Leaf); Result.new; end
+  def self.resolve(x : Pair | Group); :pair; end
+  def self.resolve(x : String); true; end
+  def self.resolve(x : Expr?); raise "unsupported"; end
+end"#;
+
+#[test]
+fn a_raising_fallback_does_not_hide_reachable_subclass_overloads() {
+    let source = r#"def visit(tree : Syntax::Tree)
+  item = Syntax.resolve(tree.exp)
+  unless item.is_a?(Syntax::Result) && stable?(item.ty¦pe)
+    raise "bad type"
+  end
+end"#;
+    let targets = ask(LIB, source, "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+    assert_eq!(targets[0]["uri"], "file:///library.cr");
+    assert_eq!(targets[0]["range"]["start"]["line"], 7);
+}
+
+#[test]
+fn abstract_arguments_dispatch_only_to_compatible_restrictions() {
+    for (ty, expected) in [
+        ("Syntax::Expr", "Symbol | Syntax::Result"),
+        ("Syntax::Expr?", "Symbol | Syntax::Result"),
+        ("Syntax::Expr | String", "Bool | Symbol | Syntax::Result"),
+        ("Syntax::Leaf", "Syntax::Result"),
+        ("Syntax::Missing", "NoReturn"),
+        ("Nil", "NoReturn"),
+    ] {
+        let source = format!("def visit(x : {ty})\n  result = Syntax.resolve(x)\n  res¦ult\nend");
+        let hover = ask(LIB, &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{ty}: {hover}"
+        );
+    }
+}
+
+#[test]
+fn other_arguments_still_rule_out_a_subclass_overload() {
+    let library = r#"abstract class Base; end
+class First < Base; end
+class Second < Base; end
+def pick(value : First, mode : Int32); value; end
+def pick(value : Second, mode : String); value; end
+def pick(value : Base, mode); raise "unsupported"; end"#;
+    for (mode, expected) in [("1", "First"), ("\"ok\"", "Second"), ("false", "NoReturn")] {
+        let source =
+            format!("def visit(x : Base)\n  result = pick(mode: {mode}, value: x)\n  res¦ult\nend");
+        let hover = ask(library, &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{mode}: {hover}"
+        );
+    }
+}
+
+#[test]
+fn a_subclass_union_can_win_over_a_non_nullable_base() {
+    let library = LIB.replace("Expr?", "Expr");
+    let source = "def visit(x : Syntax::Expr)\n result = Syntax.resolve(x)\n res¦ult\nend";
+    let hover = ask(&library, source, "hover");
+    assert_eq!(
+        hover["contents"]["value"],
+        "result : Symbol | Syntax::Result"
+    );
+}
+
+#[test]
+fn matching_generic_ancestors_keep_their_type_arguments() {
+    let library = r#"abstract class Packet(T); end
+class Count < Packet(Int32); end
+class Name < Packet(String); end
+def read(v : Count); 1; end
+def read(v : Name); true; end
+def read(v : Packet); :other; end"#;
+    for (ty, expected) in [
+        ("Packet(String)", "Bool | Symbol"),
+        ("Packet(Int32)", "Int32 | Symbol"),
+        ("Packet(Bool)", "Symbol"),
+    ] {
+        let source = format!("def visit(x : {ty})\n  result = read(x)\n  res¦ult\nend");
+        let hover = ask(library, &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{ty}: {hover}"
+        );
+    }
+}

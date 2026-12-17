@@ -283,6 +283,11 @@ pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
     }
     let alternatives = unions::members(wanted);
     if alternatives.len() > 1 {
+        // A direct arm beats a superclass restriction, but not a
+        // dedicated overload for this one type.
+        if alternatives.contains(&actual) {
+            return 3;
+        }
         return u8::from(
             alternatives
                 .into_iter()
@@ -339,15 +344,9 @@ impl<'a> Analysis<'a> {
             })
     }
 
-    pub(crate) fn restriction_rank(
-        &self,
-        method: Node<'a>,
-        owner: &str,
-        actual: &str,
-        wanted: &str,
-    ) -> u8 {
+    fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
         // Use the cached receiver only when a restriction needs substitution.
-        let restriction = if !owner.is_empty()
+        if !owner.is_empty()
             && (wanted.contains(['(', '|', '?', '*', '['])
                 || wanted == "self"
                 || self.type_parameter(owner, wanted).is_some())
@@ -360,7 +359,70 @@ impl<'a> Analysis<'a> {
             ty
         } else {
             self.resolve_in(owner, wanted)
-        };
+        }
+    }
+
+    fn is_abstract_type(&self, ty: &str) -> bool {
+        let name = base(ty);
+        self.contributing(name).any(|(_, index)| {
+            let Some(ids) = index.constants.get(name) else {
+                return false;
+            };
+            ids.iter().any(|&id| {
+                let d = &index.declarations[id];
+                matches!(d.kind, 5 | 23)
+                    && d.signature
+                        .split_whitespace()
+                        .take(2)
+                        .any(|w| w == "abstract")
+            })
+        })
+    }
+
+    // An abstract argument can select a more specific overload at runtime.
+    // Only consider subtypes named by the candidates, and retain the base
+    // arm for all other implementations. No project-wide subclass search.
+    pub(crate) fn dispatch_types<'d>(
+        &self,
+        method: Node<'a>,
+        actual: &str,
+        restrictions: impl Iterator<Item = (&'d str, &'d str)>,
+    ) -> Option<String> {
+        let mut restrictions = restrictions.peekable();
+        restrictions.peek()?;
+        let abstract_types: Vec<_> = unions::members(actual)
+            .into_iter()
+            .filter(|ty| self.is_abstract_type(ty))
+            .collect();
+        if abstract_types.is_empty() {
+            return None;
+        }
+        let mut types = unions::Results::default();
+        types.add(actual, false)?;
+        for (owner, wanted) in restrictions {
+            let restriction = self.restriction_type(method, owner, wanted);
+            for child in unions::members(&restriction) {
+                if abstract_types.iter().any(|parent| {
+                    base(child) != base(parent)
+                        && self
+                            .as_ancestor(child, base(parent))
+                            .is_some_and(|ty| rank(&ty, parent, 0) > 0)
+                }) {
+                    types.add(child, false)?;
+                }
+            }
+        }
+        types.name()
+    }
+
+    pub(crate) fn restriction_rank(
+        &self,
+        method: Node<'a>,
+        owner: &str,
+        actual: &str,
+        wanted: &str,
+    ) -> u8 {
+        let restriction = self.restriction_type(method, owner, wanted);
         let score = rank(actual, &restriction, 0);
         if score != 0 {
             return score;

@@ -430,7 +430,16 @@ impl<'a> Call<'a> {
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
             .collect();
         if result.len() > 1 {
-            let types = self.evidence(analysis, depth);
+            let mut types = self.evidence(analysis, depth);
+            for (i, ty) in types.iter_mut().enumerate() {
+                let Some(actual) = ty else { continue };
+                let restrictions = result.iter().filter_map(|(_, d, map)| {
+                    Some((d.owner.as_str(), restriction(&d.parameters[map[i]])?))
+                });
+                if let Some(expanded) = analysis.dispatch_types(self.method, actual, restrictions) {
+                    *actual = expanded;
+                }
+            }
             // Distinct receivers in a union dispatch independently. If an
             // unknown argument could rule out the fixed overload, keep the
             // variadic candidate too.
