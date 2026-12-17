@@ -1267,6 +1267,18 @@ impl<'a> Analysis<'a> {
             if end == 0 || left.ends_with('.') {
                 return json!([]);
             }
+            if left.ends_with('&')
+                && let Some(node) = root.named_descendant_for_byte_range(end - 1, end)
+                && self.doc.macro_context(node)
+                && !in_text(node)
+            {
+                if let Some(ty) = self.shorthand_type(node, 0) {
+                    for (_, d) in self.api_members(&ty) {
+                        add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                    }
+                }
+                return Value::Array(items);
+            }
             // A dangling dot can consume the next line as the method name.
             // Locate the expression immediately to its left even in an ERROR node.
             let Some(leaf) = self
@@ -1285,6 +1297,7 @@ impl<'a> Analysis<'a> {
                         && matches!(
                             n.kind(),
                             "call"
+                                | "implicit_object_call"
                                 | "constant"
                                 | "identifier"
                                 | "instance_var"

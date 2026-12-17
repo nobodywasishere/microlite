@@ -668,13 +668,7 @@ impl<'a> Analysis<'a> {
                 })
                 .unwrap_or_default()
         } else if syntax {
-            self.macro_targets(method).unwrap_or_else(|| {
-                // User macros are also callable at compile time. Never
-                // fall back to an unrelated runtime method of the same name.
-                let mut targets = self.targets(method, method.start_byte());
-                targets.retain(|(_, d)| d.macro_scope.is_some());
-                targets
-            })
+            self.macro_targets(method).unwrap_or_default()
         } else {
             self.targets(method, method.start_byte())
         };

@@ -31,6 +31,12 @@ module Crystal::Macros
   end
   class ArrayLiteral < ASTNode
     def empty? : BoolLiteral; end
+    def map(&) : ArrayLiteral; end
+    def map_with_index(&) : ArrayLiteral; end
+    def select(&) : ArrayLiteral; end
+    def first : ASTNode | NilLiteral; end
+    def last : ASTNode | NilLiteral; end
+    def find(&) : ASTNode | NilLiteral; end
   end
   class NumberLiteral < ASTNode
     def round : NumberLiteral; end
@@ -270,9 +276,73 @@ fn macro_completion_includes_macro_variables_without_unrelated_runtime_methods()
     let mut s = server();
     let code = "def foo_runtime; end\nmacro name(foo)\n {{ fo¦ }}\nend";
     assert_eq!(labels(&query(&mut s, code, "completion")), ["foo"]);
+    let same_name = code.replace("fo¦", "foo_r¦untime");
+    assert_eq!(query(&mut s, &same_name, "definition"), json!([]));
+    assert!(query(&mut s, &same_name, "hover").is_null());
     let items = body(&mut s, "{{ @t¦ }}", "completion");
     assert_eq!(labels(&items), ["@type", "@top_level"]);
     assert_eq!(items[0]["detail"], "TypeNode");
     assert_eq!(items[0]["textEdit"]["newText"], "@type");
     assert_eq!(items[0]["textEdit"]["range"]["start"]["character"], 5);
+}
+
+#[test]
+fn macro_blocks_and_shorthand_keep_the_yielded_element_through_chains() {
+    let mut s = server();
+    for (expr, label) in [
+        ("{{ @type.methods.map { |m| m.¦ } }}", "args"),
+        ("{{ @type.methods.map(&.¦) }}", "name"),
+        ("{{ @type.methods.map(&.name.¦) }}", "camelcase"),
+        ("{{ @type.methods.select { |m| m.name }.first.¦ }}", "args"),
+        (
+            "{{ @type.methods.find(&.name).args.last.¦ }}",
+            "restriction",
+        ),
+        ("{{ @type.methods.map(&.name).first.¦ }}", "camelcase"),
+        (
+            "{{ @type.methods.map { |m| m.name }.first.¦ }}",
+            "camelcase",
+        ),
+        (
+            "{{ @type.methods.map { |m| m.args.map { |a| a.¦ } } }}",
+            "restriction",
+        ),
+        ("{{ @type.methods.map_with_index { |m, i| i.¦ } }}", "round"),
+        (
+            "{{ @type.methods.map_with_index { |m, i| @type.methods[i].¦ } }}",
+            "name",
+        ),
+        ("{{ @def.¦ }}", "args"),
+        ("{{ String.¦ }}", "methods"),
+    ] {
+        let items = body(&mut s, expr, "completion");
+        assert!(
+            labels(&items).contains(&label),
+            "{expr}: {:?}",
+            labels(&items)
+        );
+    }
+    let code = "{{ @type.methods.map { |m| m¦.name } }}";
+    assert_eq!(body(&mut s, code, "hover")["contents"]["value"], "m : Def");
+    assert_eq!(
+        body(&mut s, code, "definition")[0]["range"]["start"]["character"],
+        26
+    );
+    for expr in [
+        "{{ @type.methods.map(&.na¦me) }}",
+        "{{ @type.methods.map { |m| m.na¦me } }}",
+    ] {
+        assert_eq!(
+            body(&mut s, expr, "definition")[0]["range"]["start"]["line"],
+            20
+        );
+        assert!(
+            body(&mut s, expr, "hover")["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("def name : MacroId")
+        );
+    }
+    let maybe = body(&mut s, "{% m = @type.methods.first %} {{ m¦ }}", "hover");
+    assert_eq!(maybe["contents"]["value"], "m : Def | NilLiteral");
 }

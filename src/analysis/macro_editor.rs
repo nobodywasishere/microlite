@@ -25,11 +25,15 @@ impl<'a> Analysis<'a> {
                 .is_some_and(|name| self.doc.source(name) == "is_a?")
     }
 
-    fn api_members(&self, ty: &str) -> Vec<(&str, &Declaration)> {
+    pub(super) fn api_members(&self, ty: &str) -> Vec<(&str, &Declaration)> {
         let Some(api) = self.macro_api else {
             return vec![];
         };
-        let mut arms = unions::members(ty).into_iter();
+        // Optional SDK values such as @def expose the methods of their
+        // present value while editing. Hover still shows the NilLiteral arm.
+        let mut arms = unions::members(ty)
+            .into_iter()
+            .filter(|t| *t != "NilLiteral");
         let mut methods = api.methods(arms.next().unwrap_or(ty));
         for other in arms {
             let next = api.methods(other);
@@ -60,17 +64,65 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        let recv = id
+        let call = id
             .parent()
             .filter(|p| p.child_by_field_name("method") == Some(id))
-            .and_then(|call| call.child_by_field_name("receiver"));
-        let mut methods = match recv {
-            Some(obj) => self.macro_members(obj),
-            None => self.api_members("Crystal::Macros"),
-        };
-        methods.retain(|(_, d)| d.name == self.doc.source(id));
+            .unwrap_or(id);
+        let owner = self.macro_owner(call, 0);
+        let mut methods = owner
+            .as_deref()
+            .map_or_else(Vec::new, |ty| self.api_members(ty));
+        methods.retain(|(_, d)| d.name == self.doc.source(id).trim_start_matches('.').trim_start());
         // Unqualified calls can also be user macros.
-        (recv.is_some() || !methods.is_empty()).then_some(methods)
+        if owner.as_deref() == Some("Crystal::Macros") && methods.is_empty() {
+            methods = self.targets(id, id.start_byte());
+            methods.retain(|(_, d)| d.macro_scope.is_some());
+        }
+        Some(methods)
+    }
+
+    fn macro_owner(&self, call: Node<'a>, depth: u8) -> Option<String> {
+        if depth >= 16 {
+            return None;
+        }
+        if let Some(recv) = call.child_by_field_name("receiver") {
+            return self.macro_type(recv, depth + 1);
+        }
+        if call.kind() == "implicit_object_call" {
+            return self.shorthand_type(call, depth + 1);
+        }
+        Some("Crystal::Macros".into())
+    }
+
+    // The first call in &.name.id receives a yielded node. With a bare
+    // &. the parser only has the outer argument list and an error node.
+    pub(super) fn shorthand_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
+        let args = ancestors(node).find(|n| n.kind() == "argument_list")?;
+        self.macro_block_input(args.parent()?, 0, depth)
+    }
+
+    fn macro_block_input(&self, call: Node<'a>, pos: usize, depth: u8) -> Option<String> {
+        let owner = self.macro_owner(call, depth)?;
+        let container = collection(&owner)?;
+        let method = self.doc.source(call.child_by_field_name("method")?);
+        if !self
+            .api_members(container)
+            .iter()
+            .any(|(_, d)| d.name == method)
+        {
+            return None;
+        }
+        if method == "reduce" {
+            if pos == 0
+                && let Some(init) = call
+                    .child_by_field_name("arguments")
+                    .and_then(|args| args.named_child(0))
+            {
+                return self.macro_type(init, depth + 1);
+            }
+            return Some(element(container, 0).into());
+        }
+        Some(element(container, pos).into())
     }
 
     pub(super) fn macro_local_type(&self, node: Node<'a>) -> Option<String> {
@@ -83,7 +135,7 @@ impl<'a> Analysis<'a> {
     }
 
     pub(crate) fn macro_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
-        if depth >= 12 {
+        if depth >= 16 {
             return None;
         }
         let next = |expr| self.macro_type(expr, depth + 1);
@@ -98,7 +150,21 @@ impl<'a> Analysis<'a> {
                         return Some(narrow);
                     }
                     match def.kind() {
-                        "param" => "ASTNode",
+                        "param" | "block_body_param" => {
+                            let params = def.parent()?;
+                            if let Some(block) = params.parent().filter(|n| n.kind() == "block") {
+                                let pos = params
+                                    .named_children(&mut params.walk())
+                                    .filter(|n| !n.is_extra())
+                                    .position(|n| n == def)?;
+                                if let Some(ty) =
+                                    self.macro_block_input(block.parent()?, pos, depth)
+                                {
+                                    return Some(ty);
+                                }
+                            }
+                            "ASTNode"
+                        }
                         "splat_param" => "TupleLiteral",
                         "double_splat_param" => "NamedTupleLiteral",
                         "block_param" => "Block",
@@ -115,35 +181,71 @@ impl<'a> Analysis<'a> {
                         _ => return None,
                     }
                 }
-                "identifier" | "call" => {
-                    let method = node.child_by_field_name("method").unwrap_or(node);
-                    let owner = match node.child_by_field_name("receiver") {
-                        Some(recv) => next(recv)?,
-                        None => "Crystal::Macros".to_owned(),
-                    };
+                "identifier" | "call" | "implicit_object_call" => {
+                    let method = self
+                        .doc
+                        .source(node.child_by_field_name("method").unwrap_or(node));
+                    let owner = self.macro_owner(node, depth)?;
+                    let method = method.trim_start_matches('.').trim_start();
                     let methods = self.api_members(&owner);
-                    let mut candidates = methods
-                        .iter()
-                        .filter(|(_, d)| d.name == self.doc.source(method));
+                    let mut candidates = methods.iter().filter(|(_, d)| d.name == method);
                     let (_, first) = candidates.next()?;
                     let Summary::Named(ty) = first.ty.as_ref()? else {
                         return None;
                     };
-                    return candidates
-                        .all(|(_, d)| d.ty == first.ty)
-                        .then(|| ty.clone());
+                    if !candidates.all(|(_, d)| d.ty == first.ty) {
+                        return None;
+                    }
+                    // The SDK erases the element type from these declarations.
+                    // Carry it through filters and substitute a map's block result.
+                    if let Some(container) = collection(&owner) {
+                        match method {
+                            "first" | "last" | "find" => {
+                                return unions::join([element(container, 0), "NilLiteral"]);
+                            }
+                            "select" | "reject" | "shuffle" | "sort" | "sort_by" | "uniq" => {
+                                return Some(container.into());
+                            }
+                            "map" | "map_with_index" => {
+                                if let Some(mapped) = block_result(node).and_then(next) {
+                                    return Some(format!("{ty}({mapped})"));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Some(ty.clone());
                 }
                 "index_call" => {
                     let receiver = next(node.child_by_field_name("receiver")?)?;
+                    let container = collection(&receiver)?;
                     let args = node.child_by_field_name("arguments")?;
-                    if args.named_child_count() != 1
-                        || args.named_child(0)?.kind() != "integer"
-                        || !receiver.starts_with("ArrayLiteral(")
-                    {
+                    if args.named_child_count() != 1 {
                         return None;
                     }
-                    return Some(element(&receiver, 0).to_owned());
+                    let key = args.named_child(0)?;
+                    if container.starts_with("HashLiteral")
+                        || container.starts_with("NamedTupleLiteral")
+                    {
+                        return Some(element(container, 1).into());
+                    }
+                    if key.kind() == "range" {
+                        return Some(container.into());
+                    }
+                    if next(key)? == "NumberLiteral" {
+                        return Some(element(container, 0).into());
+                    }
+                    return None;
                 }
+                "constant"
+                    if self
+                        .targets(node, node.end_byte())
+                        .iter()
+                        .any(|(_, d)| d.is_type()) =>
+                {
+                    "TypeNode"
+                }
+                "generic_instance_type" => "TypeNode",
                 "constant" => "Path",
                 "string" => "StringLiteral",
                 "symbol" => "SymbolLiteral",
@@ -207,6 +309,33 @@ impl<'a> Analysis<'a> {
     }
 }
 
+fn block_result(call: Node) -> Option<Node> {
+    if let Some(block) = call.child_by_field_name("block") {
+        let body = block.child_by_field_name("body")?;
+        return body
+            .named_children(&mut body.walk())
+            .filter(|n| !n.is_extra())
+            .last();
+    }
+    let args = call.child_by_field_name("arguments")?;
+    args.named_children(&mut args.walk())
+        .find(|n| n.kind() == "block_argument")?
+        .named_child(0)
+}
+
+fn collection(ty: &str) -> Option<&str> {
+    let mut arms = unions::members(ty)
+        .into_iter()
+        .filter(|t| *t != "NilLiteral");
+    let container = arms.next()?;
+    (arms.next().is_none()
+        && matches!(
+            container.split('(').next()?,
+            "ArrayLiteral" | "TupleLiteral" | "HashLiteral" | "NamedTupleLiteral" | "RangeLiteral"
+        ))
+    .then_some(container)
+}
+
 fn element(container: &str, index: usize) -> &str {
     let (kind, slots) = container.split_once('(').unwrap_or((container, ""));
     let slots = slots
@@ -214,6 +343,8 @@ fn element(container: &str, index: usize) -> &str {
         .and_then(super::blocks::types)
         .unwrap_or_default();
     match (kind, index) {
+        ("NamedTupleLiteral", 0) => "MacroId",
+        ("RangeLiteral", _) => "NumberLiteral",
         ("HashLiteral" | "NamedTupleLiteral", 2) => "NumberLiteral",
         ("HashLiteral" | "NamedTupleLiteral", _) | (_, 0) => {
             slots.get(index).copied().unwrap_or("ASTNode")
