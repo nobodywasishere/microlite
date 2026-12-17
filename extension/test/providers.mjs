@@ -121,6 +121,16 @@ async function activate(t, {
       async showWarningMessage(message) { host.warnings.push(message); return host.action; },
       async showInformationMessage(message) { host.info = message; },
       async showQuickPick(choices) { host.choices = choices; return choices[host.pick]; },
+      setStatusBarMessage(message) {
+        const entry = { message };
+        host.activity.push(entry);
+        host.shown++;
+        return { dispose() {
+          const i = host.activity.indexOf(entry);
+          assert.ok(i >= 0, "disposed status twice");
+          host.activity.splice(i, 1);
+        } };
+      },
       createStatusBarItem(id, alignment) {
         assert.equal(id, "uvite.indexing");
         assert.equal(alignment, vscode.StatusBarAlignment.Left);
@@ -205,7 +215,7 @@ async function activate(t, {
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
     files, events, providers, sent, replies, probes, reads, directories, executions,
-    errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
+    activity: [], shown: 0, errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
     edit(document, text) {
       document.version++;
       document.getText = () => text;
@@ -597,6 +607,50 @@ test("concurrent replies are matched by ID, and disposal releases outstanding re
   host.dispose();
   await assert.rejects(symbols, /Uvite stopped/);
   host.replies[2]();
+});
+
+test("fast queries stay quiet and slow reference searches clear on completion or cancellation", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b] });
+  await host.indexing.closed.promise;
+  const search = (token = {}) => host.providers.get("references")(a, pos(2, 9), { includeDeclaration: true }, token);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal((await search()).length, 2);
+  t.mock.timers.tick(1000);
+  assert.equal(host.shown, 0);
+
+  host.delay = true;
+  const slow = search();
+  let cancel;
+  const other = search({ onCancellationRequested(fn) { cancel = fn; } });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(90);
+  assert.equal(host.shown, 0);
+  t.mock.timers.tick(100);
+  assert.match(host.activity.at(-1).message, /~spin.*Uvite.*Finding references/);
+  cancel();
+  assert.equal(await other, undefined);
+  assert.match(host.activity.at(-1).message, /Finding references/);
+  host.replies[0]();
+  assert.equal((await slow).length, 2);
+  assert.equal(host.activity.length, 0);
+  host.replies[1]();
+  t.mock.timers.tick(1000);
+  assert.equal(host.activity.length, 0);
+});
+
+test("slow initial analysis shows after indexing and clears if the worker fails", async t => {
+  const a = doc(sourceUri, caller);
+  const host = await activate(t, { documents: [a] });
+  await host.indexing.closed.promise;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  host.delay = true;
+  const jump = host.providers.get("definition")(a, pos(2, 9), {});
+  t.mock.timers.tick(200);
+  assert.match(host.activity.at(-1).message, /~spin.*Uvite.*Finding definition/);
+  host.failWorker();
+  await assert.rejects(jump, /worker failed/);
+  assert.equal(host.activity.length, 0);
 });
 
 test("one status item combines both scans and advances only after worker replies", async t => {

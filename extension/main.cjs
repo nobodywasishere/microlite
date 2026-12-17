@@ -296,6 +296,19 @@ async function loadLibrary(context, client) {
   return { rootUri, index };
 }
 
+// The worker can still be preparing the active program after the file scan.
+// VS Code stacks these messages and restores the previous one on disposal.
+const activity = {
+  "textDocument/references": "Finding references",
+  "textDocument/definition": "Finding definition",
+  "textDocument/prepareRename": "Checking rename",
+  "textDocument/rename": "Preparing rename",
+  "textDocument/completion": "Finding completions",
+  "textDocument/hover": "Analyzing",
+  "textDocument/signatureHelp": "Analyzing",
+  "textDocument/inlayHint": "Inferring types"
+};
+
 async function connect(context) {
   const resource = name => Uri.joinPath(context.extensionUri, name);
   const bytes = await workspace.fs.readFile(resource("uvite.wasm"));
@@ -364,7 +377,14 @@ async function connect(context) {
       pending.get(message.id)?.resolve(undefined);
       pending.delete(message.id);
     });
+    const label = activity[method];
+    let status;
+    const timer = label && setTimeout(() => {
+      status = vscode.window.setStatusBarMessage("$(loading~spin) Uvite · " + label + "…");
+    }, 150);
     return response.finally(() => {
+      clearTimeout(timer);
+      status?.dispose();
       pending.delete(message.id);
       cancellation?.dispose();
     });
