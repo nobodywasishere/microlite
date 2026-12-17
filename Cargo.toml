@@ -8,6 +8,7 @@ publish = false
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+crabsat = { version = "=0.1.3", default-features = false }
 percent-encoding = "2"
 regex = { version = "1", default-features = false }
 semver = "1.0.28"

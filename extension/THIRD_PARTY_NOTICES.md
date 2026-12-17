@@ -37,6 +37,8 @@ An exception is made for files in readable text which contain their own license 
 
 The MIT text below applies to the MIT-licensed grammars above and the following dependencies. For components offering a choice, this distribution uses their MIT terms.
 
+- [crabsat 0.1.3](https://github.com/0xtaruhi/crabsat/tree/v0.1.3) — Copyright (c) 2026 zyzhang
+- [Kissat](https://github.com/arminbiere/kissat), whose design CrabSAT follows — Copyright (c) 2021-2025 Armin Biere, 2025-2025 Mathias Fleury and 2025-2025 Florian Pollitt, University of Freiburg, Germany. Copyright (c) 2019-2021 Armin Biere, Johannes Kepler University Linz, Austria
 - percent-encoding 2.3.2 — Copyright (c) 2013–2025 The rust-url developers
 - tree-sitter 0.23.2 — Copyright (c) 2018-2024 Max Brunsfeld
 - tree-sitter-language 0.1.7 — Copyright (c) 2018 Max Brunsfeld

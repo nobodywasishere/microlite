@@ -24,49 +24,9 @@ impl Dispatch<'_> {
             }),
         )
     }
-
-    // Evaluate overload specificity for each runtime combination. Unknown
-    // arms add uncertainty without pulling every unrelated overload back in.
-    fn combinations<'t>(
-        &mut self,
-        types: &'t [Option<String>],
-    ) -> Option<Vec<Vec<Option<&'t str>>>> {
-        let mut rows = vec![Vec::new()];
-        for ty in types {
-            let Some(name) = ty.as_deref() else {
-                for row in &mut rows {
-                    row.push(None);
-                }
-                continue;
-            };
-            let arms = unions::members(name);
-            if arms.len() <= 1 {
-                for row in &mut rows {
-                    row.push(Some(name));
-                }
-                continue;
-            }
-            self.distributed = true;
-            if rows.len() * arms.len() > 64 {
-                return None;
-            }
-            self.partial |= arms.contains(&UNKNOWN);
-            let mut next = vec![];
-            for row in rows {
-                for &arm in &arms {
-                    if arm == UNKNOWN {
-                        continue;
-                    }
-                    let mut new = row.clone();
-                    new.push(Some(arm));
-                    next.push(new);
-                }
-            }
-            rows = next;
-        }
-        Some(rows)
-    }
 }
+
+mod coverage;
 
 // Crystal's standalone underscore imposes no type restriction. Retain
 // the written type in the index for signatures and macro reflection.
@@ -384,46 +344,54 @@ impl<'a> Call<'a> {
             .zip(&self.args)
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
-                // Direct matches (including unrestricted arguments) precede
-                // Crystal's implicit casts, which only apply to literals.
-                Some(match (restriction(&d.parameters[slot]), api) {
-                    (None, _) => 2,
-                    // Macro arguments are syntax nodes. Use only the SDK's
-                    // inheritance graph when matching their restrictions.
-                    (Some(wanted), Some(api)) => {
-                        let arms = unions::members(wanted);
-                        if ty == wanted {
-                            6
-                        } else if arms.contains(&ty) {
-                            5
-                        } else if arms.iter().any(|arm| api.is_a(ty, arm)) {
-                            4
-                        } else {
-                            0
-                        }
-                    }
-                    (Some(restriction), None)
-                        if d.signature.rsplit_once("forall").is_some_and(|(_, vars)| {
-                            vars.split(',').any(|v| v.trim() == restriction)
-                        }) =>
-                    {
-                        2
-                    }
-                    (Some(restriction), None) => {
-                        match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
-                            0 if ty == "Symbol"
-                                && analysis.enum_cast(arg.node, &d.owner, restriction) =>
-                            {
-                                1
-                            }
-                            0 => 0,
-                            rank => rank + 2,
-                        }
-                    }
-                })
+                Some(self.argument_rank(analysis, d, slot, arg.node, ty, api))
             })
             .min()
             .unwrap_or(0)
+    }
+
+    fn argument_rank(
+        &self,
+        analysis: &Analysis<'a>,
+        d: &Declaration,
+        slot: usize,
+        arg: Node<'a>,
+        ty: &str,
+        api: Option<&MacroApi>,
+    ) -> u8 {
+        // Direct matches (including unrestricted arguments) precede
+        // Crystal's implicit casts, which only apply to literals.
+        match (restriction(&d.parameters[slot]), api) {
+            (None, _) => 2,
+            // Macro arguments are syntax nodes. Use only the SDK's
+            // inheritance graph when matching their restrictions.
+            (Some(wanted), Some(api)) => {
+                let arms = unions::members(wanted);
+                if ty == wanted {
+                    6
+                } else if arms.contains(&ty) {
+                    5
+                } else if arms.iter().any(|arm| api.is_a(ty, arm)) {
+                    4
+                } else {
+                    0
+                }
+            }
+            (Some(restriction), None)
+                if d.signature
+                    .rsplit_once("forall")
+                    .is_some_and(|(_, vars)| vars.split(',').any(|v| v.trim() == restriction)) =>
+            {
+                2
+            }
+            (Some(restriction), None) => {
+                match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
+                    0 if ty == "Symbol" && analysis.enum_cast(arg, &d.owner, restriction) => 1,
+                    0 => 0,
+                    rank => rank + 2,
+                }
+            }
+        }
     }
 
     // When deciding whether to invoke a fallback, unknown evidence must
@@ -482,40 +450,46 @@ impl<'a> Call<'a> {
                                 == restriction(&d.parameters[map[i]])
                     })
             });
-            let Some(rows) = dispatch.combinations(&types) else {
-                dispatch.partial = true;
-                return result;
-            };
-            // A shared unrestricted parameter must not cap the minimum
-            // rank of an otherwise more specific overload. Keep the real
-            // argument types for return substitution and union dispatch.
-            let common: Vec<_> = (0..types.len())
-                .filter(|&i| {
-                    result
-                        .iter()
-                        .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
+            // An unrestricted argument shared by every candidate cannot
+            // lower a stronger match on another parameter.
+            let mut ignore: Vec<_> = (0..types.len())
+                .map(|i| {
+                    compare_shapes
+                        && result
+                            .iter()
+                            .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
                 })
                 .collect();
-            let mut keep = vec![false; result.len()];
-            for row in rows {
-                let mut ranked;
-                let evidence = if compare_shapes && !common.is_empty() && common.len() < row.len() {
-                    ranked = row.clone();
-                    for &i in &common {
-                        ranked[i] = None;
-                    }
-                    if ranked.iter().any(Option::is_some) {
-                        &ranked
-                    } else {
-                        &row
-                    }
-                } else {
-                    &row
-                };
-                let ranks: Vec<_> = result
+            if !types
+                .iter()
+                .zip(&ignore)
+                .any(|(ty, skip)| ty.is_some() && !skip)
+            {
+                ignore.fill(false);
+            }
+            let axes: Vec<Vec<_>> = types
+                .iter()
+                .map(|ty| {
+                    let Some(name) = ty else { return vec![None] };
+                    let arms = unions::members(name);
+                    dispatch.distributed |= arms.len() > 1;
+                    dispatch.partial |= arms.contains(&UNKNOWN);
+                    arms.into_iter()
+                        .filter(|&t| t != UNKNOWN)
+                        .map(Some)
+                        .collect()
+                })
+                .collect();
+            if !dispatch.distributed {
+                let row: Vec<_> = types
+                    .iter()
+                    .zip(ignore)
+                    .map(|(t, skip)| t.as_deref().filter(|_| !skip))
+                    .collect();
+                let scores = result
                     .iter()
                     .map(|(_, d, map)| {
-                        let rank = self.rank(analysis, evidence, d, map, api);
+                        let rank = self.rank(analysis, &row, d, map, api);
                         (
                             rank > 0,
                             rank > 1,
@@ -523,29 +497,64 @@ impl<'a> Call<'a> {
                             rank,
                         )
                     })
-                    .collect();
-                let best = *ranks.iter().max().unwrap();
-                if !best.0 && dispatch.distributed {
-                    dispatch.partial = true;
-                    continue;
-                }
-                for (i, score) in ranks.into_iter().enumerate() {
-                    if score != best {
-                        continue;
-                    }
-                    keep[i] = true;
-                    if dispatch.distributed {
-                        let (_, method, map) = &result[i];
-                        for (arg, slot) in row.iter().zip(map) {
-                            if let Some(ty) = arg {
-                                dispatch.bindings.push((method, *slot, ty.to_string()));
-                            }
+                    .collect::<Vec<_>>();
+                let best = scores.iter().max();
+                let mut scores = scores.iter();
+                result.retain(|_| scores.next() == best);
+                return result;
+            }
+
+            // Bound the size of the formula, independent of the number of
+            // combinations. Exhaustion means partial evidence, never UNSAT.
+            let cells = axes.iter().map(Vec::len).sum::<usize>();
+            if cells.saturating_mul(result.len()) > 8192 || axes.iter().any(Vec::is_empty) {
+                dispatch.partial = true;
+                return result;
+            }
+            let candidates: Vec<_> = result
+                .iter()
+                .map(|(_, d, map)| coverage::Candidate {
+                    shape: compare_shapes.then(|| specificity(d)),
+                    ranks: axes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, arms)| {
+                            arms.iter()
+                                .map(|&arm| match arm {
+                                    Some(ty) if !ignore[i] => self.argument_rank(
+                                        analysis,
+                                        d,
+                                        map[i],
+                                        self.args[i].node,
+                                        ty,
+                                        api,
+                                    ),
+                                    _ => 6,
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                })
+                .collect();
+            let Some(coverage) = coverage::solve(&candidates) else {
+                dispatch.partial = true;
+                return result;
+            };
+            dispatch.partial |= coverage.missing;
+            let mut winners = coverage.winners.into_iter();
+            result.retain(|(_, method, map)| {
+                let Some(projected) = winners.next().flatten() else {
+                    return false;
+                };
+                for ((arms, selected), &slot) in axes.iter().zip(projected).zip(map) {
+                    for (ty, keep) in arms.iter().zip(selected) {
+                        if keep && let Some(ty) = ty {
+                            dispatch.bindings.push((method, slot, ty.to_string()));
                         }
                     }
                 }
-            }
-            let mut keep = keep.into_iter();
-            result.retain(|_| keep.next() == Some(true));
+                true
+            });
         }
         result
     }

@@ -22,6 +22,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabsat"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b390beac8233be7bdd5686fe9d99d8248f70e7c1b1cab3c42be5779347ea0ff"
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -174,6 +180,7 @@ name = "microlite"
 version = "0.24.0"
 dependencies = [
  "cc",
+ "crabsat",
  "percent-encoding",
  "regex",
  "semver",
