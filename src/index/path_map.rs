@@ -30,8 +30,8 @@ impl PathMap {
         self.rows.get(&paths.lookup(name)?).map(Vec::as_slice)
     }
 
-    // Resolve a spelling once for maps sharing a scope's interner.
-    // Standalone indexes can assign the same numeric ID to a different name.
+    // Resolve once per run of indexes with the same table. An edited file
+    // can come first, followed by hundreds of shared workspace indexes.
     pub(crate) fn lookup<'a>(name: impl AsRef<str>) -> impl FnMut(&'a Self) -> Option<&'a [usize]> {
         let mut cached = None;
         move |map| {
@@ -39,12 +39,15 @@ impl PathMap {
                 return map.get(name.as_ref());
             }
             let paths = map.paths.as_ref()?;
-            let (origin, id) = *cached.get_or_insert_with(|| (paths, paths.lookup(name.as_ref())));
-            if paths.shared_with(origin) {
-                map.rows.get(&id?).map(Vec::as_slice)
-            } else {
-                map.get(name.as_ref())
-            }
+            let id = match cached {
+                Some((origin, id)) if paths.shared_with(origin) => id,
+                _ => {
+                    let id = paths.lookup(name.as_ref());
+                    cached = Some((paths, id));
+                    id
+                }
+            };
+            map.rows.get(&id?).map(Vec::as_slice)
         }
     }
 
@@ -121,6 +124,37 @@ mod tests {
         }
         assert_eq!(shared.lookup("C"), None);
         assert_eq!(foreign.lookup("B"), None);
+    }
+
+    #[test]
+    fn a_foreign_first_file_does_not_force_one_lookup_per_shared_file() {
+        use std::cell::Cell;
+        struct Probe<'a>(&'a Cell<usize>, &'a str);
+        impl AsRef<str> for Probe<'_> {
+            fn as_ref(&self) -> &str {
+                self.0.set(self.0.get() + 1);
+                self.1
+            }
+        }
+
+        let shared = Interner::default();
+        let edit = Interner::default();
+        let mut first = PathMap::default();
+        first.push(&edit, "Unrelated", 0);
+        first.push(&edit, "Edited", 1);
+        let mut disk = PathMap::default();
+        disk.push(&shared, "Sibling", 2);
+        disk.push(&shared, "Other", 3);
+        for path in ["Edited", "Sibling", "Absent"] {
+            let reads = Cell::new(0);
+            let mut lookup = PathMap::lookup(Probe(&reads, path));
+            assert_eq!(lookup(&first), first.get(path));
+            for _ in 0..100 {
+                assert_eq!(lookup(&disk), disk.get(path));
+            }
+            assert_eq!(reads.get(), 2, "{path}");
+            assert_eq!(lookup(&first), first.get(path));
+        }
     }
 
     #[test]
