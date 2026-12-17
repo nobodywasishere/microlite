@@ -1,7 +1,15 @@
 use microlite::Server;
 use serde_json::json;
 
-const LIB: &str = r#"module Entries(K, V); end
+const LIB: &str = r#"class Parcel(Value, Key)
+  def initialize(key : Key, contents : Array(Value)); end
+  def value : Value; end
+  def key : Key; end
+end
+class Mirror(T)
+  def initialize(a : T, b : T); end
+end
+module Entries(K, V); end
 class Table(Key, Value)
   include Entries(Key, Value)
 end
@@ -209,4 +217,27 @@ fn a_block_may_return_either_previously_bound_member() {
         );
         check(&expr, Some("Dictionary(String | Symbol, Bool | Int32)"));
     }
+}
+
+#[test]
+fn bare_generic_constructors_bind_owner_slots_in_declaration_order() {
+    for (expr, ty) in [
+        ("Parcel.new(:key, [1])", "Parcel(Int32, Symbol)"),
+        (
+            "Parcel.new(contents: [Item.new], key: true).value.code",
+            "Symbol",
+        ),
+        ("Parcel.new(42, [false]).key", "Int32"),
+        ("Parcel.new(:key, unknown)", "Parcel(_, Symbol)"),
+        ("Parcel.new(:key, Array.new)", "Parcel(_, Symbol)"),
+        (
+            "Parcel(Int32, Symbol).new(:key, [1])",
+            "Parcel(Int32, Symbol)",
+        ),
+        ("Mirror.new(1, 2)", "Mirror(Int32)"),
+    ] {
+        check(expr, Some(ty));
+    }
+    check("Mirror.new(1, false)", None);
+    check("Parcel(Int32, Symbol).new(:key, [true])", None);
 }

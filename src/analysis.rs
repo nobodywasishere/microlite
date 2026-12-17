@@ -944,8 +944,12 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .all(|(_, d)| self.constructs_receiver(target, d))
         {
+            let inferred = match matches {
+                [(_, ctor)] => self.constructed_type(node, target, ctor, dispatch, depth + 1),
+                _ => None,
+            };
             return Some(Receiver {
-                name: target.name.clone(),
+                name: inferred.unwrap_or_else(|| target.name.clone()),
                 class: false,
             });
         }

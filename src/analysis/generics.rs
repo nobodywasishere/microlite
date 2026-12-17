@@ -27,8 +27,8 @@ pub(super) fn base(name: &str) -> &str {
 }
 
 impl Receiver {
-    // A local method body sees all callers, whereas a summarized argument
-    // is specific to one call. Fill only missing slots, retaining that precision.
+    // The local body can fill missing fields while the application keeps
+    // its own concrete argument types.
     pub(super) fn fill_tuple(&self, local: &Self) -> Option<Self> {
         fn fields(s: &str) -> Option<Vec<&str>> {
             types(s.strip_prefix('{')?.strip_suffix('}')?)
@@ -310,6 +310,23 @@ pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
 }
 
 impl<'a> Analysis<'a> {
+    pub(super) fn type_parameters(&self, owner: &str) -> Option<&'a str> {
+        self.contributing(owner).find_map(|(_, index)| {
+            index.constants.get(owner)?.iter().find_map(|id| {
+                let decl = &index.declarations[*id];
+                let (_, tail) = decl.signature.split_once(&decl.name)?;
+                let (params, _) = tail.strip_prefix('(')?.split_once(')')?;
+                Some(params)
+            })
+        })
+    }
+
+    pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
+        self.type_parameters(owner)?
+            .split(',')
+            .position(|p| p.trim() == name)
+    }
+
     pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<String> {
         let ty = self.receiver(node, depth)?;
         if ty.class || ty.name == UNKNOWN {

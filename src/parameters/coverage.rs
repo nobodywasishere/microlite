@@ -137,10 +137,10 @@ impl<'a> Formula<'a> {
 
 // Each observed binding is guarded by the argument arm that produced it.
 // Sharing a variable across arguments only constrains this one overload.
-pub(super) type Bindings<'a> = BTreeMap<&'a str, BTreeMap<String, Vec<(usize, usize)>>>;
+pub(super) type Bindings = BTreeMap<usize, BTreeMap<String, Vec<(usize, usize)>>>;
 
-pub(super) struct Candidate<'a> {
-    pub bindings: Bindings<'a>,
+pub(super) struct Candidate {
+    pub bindings: Bindings,
     pub shape: Option<(bool, usize)>,
     // ranks[argument][arm]. Zero means incompatible, one is a literal cast.
     pub ranks: Vec<Vec<u8>>,

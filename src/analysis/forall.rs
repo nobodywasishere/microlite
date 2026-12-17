@@ -162,6 +162,11 @@ impl<'d> Bindings<'d> {
         let restriction = applied_name(pattern.to_owned());
         let (owner, slots) = applied(&restriction)?;
         let concrete = analysis.as_ancestor(actual, owner)?;
+        // A bare generic proves the outer constructor, leaving its
+        // arguments open. It cannot disprove a matching restriction.
+        if concrete == owner {
+            return self.bind(analysis, pattern, UNKNOWN, depth + 1);
+        }
         let (_, args) = applied(&concrete)?;
         if args.len() != slots.len() {
             return None;
@@ -288,17 +293,67 @@ impl Declaration {
 }
 
 impl<'a> Analysis<'a> {
+    // Calling new on a bare generic gives the initializer its owner's
+    // free variables. An explicit instantiation already has concrete ones.
+    fn constructor_parameters(&self, recv: &Receiver, d: &Declaration) -> Option<&'a str> {
+        if !recv.class
+            || recv.name != d.owner
+            || !(d.name == "initialize" || d.class_method && d.name == "new")
+            || d.signature.contains("forall")
+        {
+            return None;
+        }
+        self.type_parameters(&d.owner)
+            .filter(|params| !params.contains('*'))
+    }
+
+    fn input_variables<'d>(&self, recv: &Receiver, d: &'d Declaration) -> Option<Bindings<'d>>
+    where
+        'a: 'd,
+    {
+        Bindings::new(d).or_else(|| {
+            let names = self.constructor_parameters(recv, d)?;
+            Some(Bindings(
+                names.split(',').map(|v| (v.trim(), None)).collect(),
+            ))
+        })
+    }
+
+    pub(super) fn constructed_type(
+        &self,
+        node: Node<'a>,
+        target: &Receiver,
+        ctor: &Declaration,
+        dispatch: &Dispatch,
+        depth: u8,
+    ) -> Option<String> {
+        let params = self.constructor_parameters(target, ctor)?;
+        let vars = self.bind_inputs(node, target, ctor, dispatch, depth)?;
+        if vars.0.values().all(Option::is_none) {
+            return None;
+        }
+        let args = params
+            .split(',')
+            .map(|name| vars.0[name.trim()].as_deref().unwrap_or(UNKNOWN))
+            .collect::<Vec<_>>();
+        Some(format!("{}({})", target.name, args.join(", ")))
+    }
+
     // Dispatch can require that different argument positions agree on
     // shared variables. Partial bindings cannot disprove a candidate.
-    pub(crate) fn forall_match<'d>(
+    pub(crate) fn forall_match(
         &self,
         receiver: impl FnOnce() -> Receiver,
-        decl: &'d Declaration,
+        decl: &Declaration,
         actual: &str,
         wanted: &str,
         whole: Option<&str>,
-    ) -> Option<(u8, Vec<(&'d str, String)>)> {
-        let mut vars = Bindings::new(decl)?;
+    ) -> Option<(u8, Vec<(usize, String)>)> {
+        if !decl.signature.contains("forall") && decl.name != "initialize" && decl.name != "new" {
+            return None;
+        }
+        let recv = receiver();
+        let mut vars = self.input_variables(&recv, decl)?;
         if !vars.mentions(wanted) {
             return None;
         }
@@ -306,7 +361,7 @@ impl<'a> Analysis<'a> {
             *slot = Some(actual.to_owned());
             2
         } else {
-            let pattern = vars.resolve(self, &receiver(), decl, wanted, true)?;
+            let pattern = vars.resolve(self, &recv, decl, wanted, true)?;
             let alternatives = unions::members(&pattern);
             // A top-level free variable captures all residual types together,
             // even while dispatch ranks a single arm of the input union.
@@ -320,9 +375,12 @@ impl<'a> Analysis<'a> {
             }
             4
         };
+        // The ordered map gives each variable a stable slot within this
+        // declaration, including variables unbound by this argument.
         let known = vars
             .0
-            .into_iter()
+            .into_values()
+            .enumerate()
             .filter_map(|(var, ty)| {
                 let ty = ty?;
                 (!ty.split(separator).any(|s| s == UNKNOWN)).then_some((var, ty))
@@ -338,11 +396,14 @@ impl<'a> Analysis<'a> {
         method: &'d Declaration,
         dispatch: &Dispatch,
         depth: u8,
-    ) -> Option<Bindings<'d>> {
+    ) -> Option<Bindings<'d>>
+    where
+        'a: 'd,
+    {
         if depth >= 24 {
             return None;
         }
-        let mut vars = Bindings::new(method)?;
+        let mut vars = self.input_variables(recv, method)?;
         let call = Call::from_expr(self.doc, node)?;
         let mapping = call.mapping(method, true)?;
         for (arg, i) in call.args.iter().zip(mapping) {

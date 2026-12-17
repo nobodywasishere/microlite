@@ -117,7 +117,7 @@ pub(crate) fn select<'d>(
     mut result: Vec<Mapped<'d>>,
     types: &[Option<String>],
     dispatch: &mut Dispatch<'d>,
-    rank: impl Fn(usize, &'d Declaration, usize, &str) -> (u8, Vec<(&'d str, String)>),
+    rank: impl Fn(usize, &'d Declaration, usize, &str) -> (u8, Vec<(usize, String)>),
 ) -> Vec<Mapped<'d>> {
     if types.is_empty() {
         return zero_argument_matches(result);
@@ -510,7 +510,7 @@ impl<'a> Call<'a> {
                 let (rank, bindings) =
                     self.argument_rank(analysis, d, slot, arg.node, (ty, None), api);
                 for (var, value) in bindings {
-                    if bound.get(var).is_some_and(|prior| prior != &value) {
+                    if bound.get(&var).is_some_and(|prior| prior != &value) {
                         return Some(0);
                     }
                     bound.insert(var, value);
@@ -521,15 +521,15 @@ impl<'a> Call<'a> {
             .unwrap_or(0)
     }
 
-    fn argument_rank<'d>(
+    fn argument_rank(
         &self,
         analysis: &Analysis<'a>,
-        d: &'d Declaration,
+        d: &Declaration,
         slot: usize,
         arg: Node<'a>,
         (ty, whole): (&str, Option<&str>),
         api: Option<&MacroApi>,
-    ) -> (u8, Vec<(&'d str, String)>) {
+    ) -> (u8, Vec<(usize, String)>) {
         // Direct matches (including unrestricted arguments) precede
         // Crystal's implicit casts, which only apply to literals.
         let rank = match (restriction(&d.parameters[slot]), api) {

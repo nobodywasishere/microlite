@@ -509,15 +509,4 @@ impl<'a> Analysis<'a> {
             expr
         })
     }
-
-    pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
-        self.contributing(owner).find_map(|(_, index)| {
-            index.constants.get(owner)?.iter().find_map(|id| {
-                let decl = &index.declarations[*id];
-                let (_, tail) = decl.signature.split_once(&decl.name)?;
-                let (params, _) = tail.strip_prefix('(')?.split_once(')')?;
-                params.split(',').position(|p| p.trim() == name)
-            })
-        })
-    }
 }
