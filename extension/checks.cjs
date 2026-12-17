@@ -231,14 +231,15 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   }
 
   function save(doc) {
-    if (doc.uri.scheme !== "file" || !enabled(doc.uri)) return;
+    if (doc.uri.scheme !== "file") return;
     const file = doc.uri.fsPath;
-    const folder = workspace.getWorkspaceFolder(doc.uri);
-    if (!folder && workspace.workspaceFolders?.length) return;
-    const root = folder?.uri || Uri.file(path.dirname(file));
+    if (!file.endsWith(".cr") && !file.endsWith(".ecr")) return;
+    // Empty windows can be trusted. Saving a loose file must never opt its
+    // parent directory into project discovery or compile-time macro execution.
+    const root = workspace.getWorkspaceFolder(doc.uri)?.uri;
+    if (root?.scheme !== "file" || !enabled(doc.uri)) return;
     const key = root.toString();
     let state = projects.get(key);
-    if (!file.endsWith(".cr") && !file.endsWith(".ecr")) return;
     if (!state) {
       state = { root, diagnostics: languages.createDiagnosticCollection() };
       projects.set(key, state);

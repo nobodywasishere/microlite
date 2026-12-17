@@ -43,7 +43,7 @@ async function host(t, client) {
     isTrusted: true, textDocuments: [], workspaceFolders: [a, b].map((dir, index) => ({
       uri: uri(dir), name: path.basename(dir), index
     })),
-    getWorkspaceFolder: u => workspace.workspaceFolders.find(f =>
+    getWorkspaceFolder: u => workspace.workspaceFolders?.find(f =>
       u.fsPath === f.uri.fsPath || u.fsPath.startsWith(f.uri.fsPath + path.sep)),
     getConfiguration: () => ({ get: name => { assert.equal(name, "checkOnSave"); return h.enabled; } }),
     onDidSaveTextDocument(fn) { h.save = file => fn({ uri: uri(file) }); h.saveDoc = fn; return disposable; },
@@ -158,6 +158,45 @@ test("latest save wins even if a cancelled compiler responds late, independently
   assert.equal(h.errors.get(b)[0].message, "second");
   h.remove(h.b);
   assert.equal(h.errors.size, 0);
+});
+
+test("standalone saves never inspect or build a neighboring project", async t => {
+  const h = await host(t);
+  const note = await h.write(h.a, "note.cr", "1");
+  const view = await h.write(h.a, "page.ecr", "<%= 1 %>");
+  await h.write(h.a, "main.cr", "puts 1");
+  let reads = 0;
+  Object.defineProperty(h.settings, h.a, { get() { reads++; return {}; } });
+
+  h.workspace.workspaceFolders = [h.workspace.workspaceFolders[1]];
+  h.save(note); // Another folder is open.
+  h.workspace.workspaceFolders = [];
+  h.save(view);
+  h.workspace.workspaceFolders = undefined;
+  h.save(note);
+  await wait(360);
+  assert.equal(reads, 0);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.items.length, 0);
+  assert.equal(h.errors.size, 0);
+});
+
+test("a removed folder cancels pending and running checks including later standalone saves", async t => {
+  const h = await host(t);
+  const running = await h.write(h.a, "main.cr", "1");
+  const pending = await h.write(h.b, "main.cr", "2");
+  const call = await h.next(running);
+  h.save(pending);
+  h.workspace.workspaceFolders = [];
+  h.remove(h.a);
+  h.remove(h.b);
+  assert.ok(call.signal.aborted);
+  call.resolve(failure(frame(running, "old")));
+  h.save(running);
+  await wait(360);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.errors.size, 0);
+  assert.equal(h.items[0].visible, false);
 });
 
 test("checks honor the opt-out, workspace trust, file scheme and cancellation on disposal", async t => {

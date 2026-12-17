@@ -122,6 +122,8 @@ To format Crystal files on save, merge this into VS Code's settings.
 
 ## Build checks on save
 
+Only files inside an open, trusted workspace folder trigger compiler checks. Standalone files still get live diagnostics.
+
 In a trusted local VS Code workspace with `crystal` on PATH, saving a `.cr` or `.ecr` file runs `crystal build --no-codegen` in the background by default. Errors appear in **Problems** with links to the call chain. A successful check clears them. Saves within 300 ms are grouped per folder, and a newer save cancels the previous check. Microlite uses files on disk and leaves unsaved tabs alone.
 
 Click **Microlite · Building…** in the status bar to cancel the running check. Hover to see the entrypoint. In a multi-folder workspace, each build shows its folder name and can be cancelled independently. The next save starts a fresh check.
