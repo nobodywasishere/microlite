@@ -1,12 +1,13 @@
 //! A layout's yield belongs to the enclosing Crystal method. Keep only the
 //! block's result and origin. Its private bindings stay in the calling file.
 use super::{Analysis, Node, Receiver, Server, Span, ancestors};
-use crate::analysis::{blocks, hint_params, unions};
+use crate::analysis::{blocks, unions};
+use crate::document::Document;
 use crate::parameters::Call;
 use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 
 #[derive(Clone, Default)]
@@ -76,6 +77,29 @@ impl<'a> Callers<'a> {
     }
 }
 
+// Used only to find template layout blocks for yield navigation.
+fn layout_calls(doc: &Document) -> BTreeMap<&str, Vec<Node<'_>>> {
+    let mut calls = BTreeMap::<_, Vec<_>>::new();
+    let mut cursor = doc.tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "call"
+            && let Some(id) = node.child_by_field_name("method")
+            && id.kind() == "identifier"
+        {
+            calls.entry(doc.source(id)).or_default().push(node);
+        }
+        if node.is_named() && !node.kind().starts_with("macro_") && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return calls;
+            }
+        }
+    }
+}
+
 impl<'a> Analysis<'a> {
     pub(super) fn layout_yield(&self, callers: &Callers, call: Node<'a>) -> Yield {
         let Some(method) = ancestors(call).find(|n| n.kind() == "method_def") else {
@@ -103,9 +127,7 @@ impl<'a> Analysis<'a> {
         let mut values = unions::Results::default();
         let mut remaining = 64usize;
         let complete = callers.visit(self, name, |caller| {
-            let calls = caller
-                .hint_calls
-                .get_or_init(|| hint_params::calls(caller.doc));
+            let calls = caller.hint_calls.get_or_init(|| layout_calls(caller.doc));
             for &site in calls.get(name).into_iter().flatten() {
                 let Some(call) = Call::from_expr(caller.doc, site) else {
                     continue;

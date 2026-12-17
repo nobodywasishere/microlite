@@ -1,34 +1,9 @@
 use super::{Analysis, Node, Receiver, returns::Results, unions};
 use crate::{
     analysis::unions::UNKNOWN,
-    document::Document,
     index::{ParameterKind, declared_type},
     parameters::Call,
 };
-use std::collections::BTreeMap;
-
-// Used only to find template layout blocks for yield navigation.
-pub(super) fn calls(doc: &Document) -> BTreeMap<&str, Vec<Node<'_>>> {
-    let mut calls = BTreeMap::<_, Vec<_>>::new();
-    let mut cursor = doc.tree.walk();
-    loop {
-        let node = cursor.node();
-        if node.kind() == "call"
-            && let Some(id) = node.child_by_field_name("method")
-            && id.kind() == "identifier"
-        {
-            calls.entry(doc.source(id)).or_default().push(node);
-        }
-        if node.is_named() && !node.kind().starts_with("macro_") && cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return calls;
-            }
-        }
-    }
-}
 
 impl<'a> Analysis<'a> {
     pub(super) fn hint_parameter(&self, param: Node<'a>) -> Option<Receiver> {
