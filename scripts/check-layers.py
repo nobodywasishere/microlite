@@ -51,29 +51,62 @@ def tokens(text):
             yield match[0].removeprefix("r#"), match.start()
 
 
-def imports(text):
+def imports(text, module_depth=1):
     """Read the first path segment of each qualified use, including inline paths.
 
     >>> list(imports('use crate::{index::{A, B}, Server as S}; crate::world::View'))
     [('index', 1), ('server', 1), ('world', 1)]
     >>> list(imports('/* /* */ crate::a */ r#"crate::b"#; // crate::c\\nmicrolite::Server'))
     [('server', 2)]
+    >>> list(imports('super::private::foo(); super::super::types::Ty;', 2))
+    [('types', 1)]
+    >>> list(imports('mod tests { use super::types; use super::super::server::Api; }'))
+    [('server', 1)]
+    >>> list(imports('use super::{config, source}; use super::*;'))
+    []
+    >>> list(imports('use syntax::{parser, document}; mcp::serve(); use std::fs;', 0))
+    [('syntax', 1), ('mcp', 1)]
     """
-    stream = iter(tokens(text))
-    for root, _ in stream:
-        if root not in ("crate", "microlite") or next(stream, ("",))[0] != "::":
+    stream = list(tokens(text))
+    # An inline module adds one parent. A function or use group does not.
+    scopes = []
+    for i, (root, offset) in enumerate(stream[:-1]):
+        if root == "{":
+            inline = i >= 2 and stream[i - 2][0] == "mod"
+            scopes.append(inline)
+            module_depth += inline
+        elif root == "}" and scopes:
+            module_depth -= scopes.pop()
+        if stream[i + 1][0] != "::" or (i and stream[i - 1][0] == "::"):
+            continue
+        if module_depth == 0 and root in COMPONENT:
+            yield root, text.count("\n", 0, offset) + 1
+            continue
+        start = i + 2
+        if root == "super":
+            parents = 1
+            while start + 1 < len(stream) and stream[start][0] == "super" and stream[start + 1][0] == "::":
+                start += 2
+                parents += 1
+            if parents != module_depth:
+                continue
+        elif root not in ("crate", "microlite"):
             continue
         # Read direct children of crate::{...}, skipping nested use trees.
         depth = 0
         first = True
-        for word, offset in stream:
+        for j in range(start, len(stream)):
+            word, offset = stream[j]
             if word == "{":
                 depth += 1
             elif word == "}":
                 depth -= 1
             elif first:
                 target = "server" if word == "Server" else word
-                yield target, text.count("\n", 0, offset) + 1
+                # A parent glob or function can refer to the binary's own
+                # items (e.g. super::config), without naming a module.
+                if root != "super" or target in COMPONENT:
+                    yield target, text.count("\n", 0, offset) + 1
                 first = False
             elif word == "," and depth == 1:
                 first = True
@@ -90,8 +123,10 @@ def main():
     root = Path(__file__).resolve().parents[1]
     edges = defaultdict(list)
     for path in sorted((root / "src").rglob("*.rs")):
-        source = Path(path.relative_to(root / "src").parts[0]).stem
-        for target, line in imports(path.read_text(encoding="utf8")):
+        modules = path.relative_to(root / "src").parts
+        source = Path(modules[0]).stem
+        depth = len(modules) - int(path.name in {"mod.rs", "lib.rs", "main.rs"})
+        for target, line in imports(path.read_text(encoding="utf8"), depth):
             if source != target:
                 edges[source, target].append(f"{path.relative_to(root)}:{line}")
 
