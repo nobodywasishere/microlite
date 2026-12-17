@@ -1,0 +1,284 @@
+use microlite::Server;
+use serde_json::{Value, json};
+
+const MAIN: &str = "file:///app/main.cr";
+const LIB: &str = "file:///app/model.cr";
+const MODEL: &str = r#"class User; end
+class Guest; end
+struct Nil; end
+class Box(T)
+  def item : T; end
+end
+class String; end
+struct Int32; end
+class Array(T)
+  def each(& : T ->); end
+end
+struct Tuple; end
+struct NamedTuple; end
+module People
+  class Editor; end
+  alias Writer = Editor
+end
+enum Color
+  Red
+end
+def find(id : Int32) : User; end
+def find(id : String) : Guest; end
+def choose(flag); flag ? User.new : unresolved; end
+"#;
+
+fn send(s: &mut Server, method: &str, params: Value) -> Value {
+    let mut reply = s
+        .request(json!({"id":1,"method":method,"params":params}))
+        .unwrap();
+    assert!(reply["error"].is_null(), "{reply}");
+    reply["result"].take()
+}
+
+fn project() -> Server {
+    let mut s = Server::default();
+    let init = send(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{"uri":"file:///app"}]}),
+    );
+    assert_eq!(init["capabilities"]["typeDefinitionProvider"], true);
+    send(&mut s, "microlite/file", json!({"uri":LIB, "text":MODEL}));
+    s
+}
+
+fn open(s: &mut Server, uri: &str, raw: &str) -> Value {
+    let (left, right) = raw.split_once('¦').unwrap();
+    send(
+        s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":format!("{left}{right}")}}),
+    );
+    json!({"textDocument":{"uri":uri},"position":{
+        "line":left.matches('\n').count(), "character":left.rsplit('\n').next().unwrap().encode_utf16().count()
+    }})
+}
+
+fn query(s: &mut Server, params: &Value) -> Value {
+    send(s, "textDocument/typeDefinition", params.clone())
+}
+
+fn location(uri: &str, line: usize, col: usize, width: usize) -> Value {
+    json!({"uri":uri,"range":{"start":{"line":line,"character":col},"end":{"line":line,"character":col+width}}})
+}
+
+fn expected(names: &[&str]) -> Value {
+    Value::Array(
+        names
+            .iter()
+            .map(|name| {
+                let (line, text) = MODEL
+                    .lines()
+                    .enumerate()
+                    .find(|(_, line)| line.contains(name))
+                    .unwrap();
+                location(LIB, line, text.find(name).unwrap(), name.len())
+            })
+            .collect(),
+    )
+}
+
+fn check(raw: &str, names: &[&str]) {
+    let mut s = project();
+    let params = open(&mut s, MAIN, &format!("require \"./model\"\n{raw}"));
+    assert_eq!(query(&mut s, &params), expected(names), "{raw}");
+}
+
+#[test]
+fn variables_and_fields_follow_the_same_flow_as_hover() {
+    for raw in [
+        "us¦er = User.new",
+        "user = User.new\nus¦er",
+        "user = User.new\n[user¦]",
+        "user = User.new\n[user, ¦user]",
+        "def run(us¦er : User); end",
+        "def run(user : User); us¦er; end",
+        "def run(user : User?); return unless user; us¦er; end",
+        "class Row\n  def initialize(@person : User); end\n  def name; @per¦son; end\nend",
+        "people = [User.new]\npeople.each { |item| it¦em }",
+        "user = User.new\n\"#{us¦er}\"",
+        "def run(user : User); user¦; end",
+        "user = User.new\n¦user.",
+        "DEFAULT = User.new\nDEF¦AULT",
+    ] {
+        check(raw, &["User"]);
+    }
+}
+
+#[test]
+fn calls_use_the_selected_result_and_declarations_keep_their_own_overload() {
+    check("fi¦nd(1)", &["User"]);
+    check("fi¦nd(\"index\")", &["Guest"]);
+    check("User.n¦ew", &["User"]);
+    check(
+        "def get; Guest.new; end\ndef g¦et(x); User.new; end",
+        &["User"],
+    );
+    check("def g¦et : User; unresolved; end", &["User"]);
+    check("def run(box : Box(User)); box.it¦em; end", &["User"]);
+    check("Color::R¦ed", &["Color"]);
+    check("lib C\n  fun ge¦t : Int32\nend", &["Int32"]);
+    check(
+        "abstract class Repo\n  abstract def lo¦ad : User\nend",
+        &["User"],
+    );
+    let mut s = project();
+    let params = open(&mut s, MAIN, "class Manager; def current; se¦lf; end; end");
+    assert_eq!(query(&mut s, &params), json!([location(MAIN, 0, 6, 7)]));
+}
+
+#[test]
+fn partial_unions_keep_known_arms_and_applied_types_jump_to_the_outer_declaration() {
+    check("cho¦ose(true)", &["User"]);
+    check("def run(account : User?); ac¦count; end", &["User", "Nil"]);
+    check("def run(a : User | Guest); ¦a; end", &["Guest", "User"]);
+    check("def run(a : User.class); ¦a; end", &["User"]);
+    check("def run(a : Box(User) | Box(Guest)); ¦a; end", &["Box"]);
+    check("def run(a : Box(User | Guest)); ¦a; end", &["Box"]);
+    check("pair = {User.new, Guest.new}\npa¦ir", &["Tuple"]);
+    check("pair = {first: User.new}\npa¦ir", &["NamedTuple"]);
+    check("people = [User.new]\npe¦ople", &["Array"]);
+}
+
+#[test]
+fn paths_respect_the_selected_segment_and_follow_aliases_only_for_type_navigation() {
+    check("Peo¦ple::Editor.new", &["People"]);
+    check("People::Edit¦or.new", &["Editor"]);
+    check("People::Wri¦ter.new", &["Editor"]);
+    check("def show(a : People::Writer); ¦a; end", &["Editor"]);
+    let mut s = project();
+    let params = open(
+        &mut s,
+        MAIN,
+        "require \"./model\"\nalias Model = User\nalias Record = Model\nRec¦ord",
+    );
+    assert_eq!(query(&mut s, &params), expected(&["User"]));
+    assert_eq!(
+        send(&mut s, "textDocument/definition", params),
+        json!([location(MAIN, 2, 6, 6)])
+    );
+}
+
+#[test]
+fn literals_have_types_but_trivia_unknowns_and_named_labels_do_not() {
+    check("n = ¦3", &["Int32"]);
+    check("n = \"Us¦er\"", &["String"]);
+    check("n = ¦\"User\"", &["String"]);
+    check("def run(user); us¦er; end", &[]);
+    check("def run(id : User); find(i¦d: id); end", &[]);
+    check("# Us¦er", &[]);
+    check("[1, # Us¦er\n2]", &[]);
+    check("user = User.new\n{it¦em: user}", &[]);
+    check("require \"./mod¦el\"", &[]);
+    check("not_def¦ined", &[]);
+    check("def run(x : Undeclared); ¦x; end", &[]);
+    check("¦", &[]);
+}
+
+#[test]
+fn unsaved_imports_replace_cached_types_and_ranges_in_utf16() {
+    let mut s = project();
+    let params = open(&mut s, MAIN, "require \"./model\"\r\n\"😀\"; fi¦nd(1)");
+    assert_eq!(query(&mut s, &params), expected(&["User"]));
+    open(
+        &mut s,
+        LIB,
+        "\"😀\"; class Person; end\r\ndef find(id : Int32) : Person; end¦",
+    );
+    assert_eq!(query(&mut s, &params), json!([location(LIB, 0, 12, 6)]));
+    send(
+        &mut s,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":LIB}}),
+    );
+    assert_eq!(query(&mut s, &params), expected(&["User"]));
+}
+
+#[test]
+fn template_captures_use_each_renderer_and_ignore_markup() {
+    let mut s = project();
+    let view = "file:///app/page.ecr";
+    send(
+        &mut s,
+        "microlite/file",
+        json!({"uri": MAIN, "text":r#"require "./model"
+def page(who : User); ECR.render("page.ecr"); end
+def page(who : Guest); ECR.render("page.ecr"); end
+def copy(who : User); ECR.render("page.ecr"); end
+"#}),
+    );
+    let params = open(&mut s, view, "😀 <%= wh¦o %>");
+    let hits = query(&mut s, &params);
+    let locations = hits.as_array().unwrap();
+    assert_eq!(locations.len(), 2, "{hits}");
+    for hit in expected(&["User", "Guest"]).as_array().unwrap() {
+        assert!(locations.contains(hit));
+    }
+    let params = open(&mut s, view, "<span>wh¦o</span>");
+    assert_eq!(query(&mut s, &params), json!([]));
+}
+
+#[test]
+fn macro_types_use_the_sdk_api_without_colliding_with_runtime_names() {
+    const API: &str = "file:///sdk/compiler/crystal/macros.cr";
+    let mut s = project();
+    send(
+        &mut s,
+        "microlite/stdlib",
+        json!({"uri":API,"rootUri":"file:///sdk","text":r#"module Crystal::Macros
+  class ASTNode
+    def id : MacroId; end
+  end
+  class MacroId; end
+end"#}),
+    );
+    for (body, line, width) in [
+        ("{{ ar¦g }}", 1, 7),
+        ("{{ arg.i¦d }}", 4, 7),
+        ("{% if arg.is_a?(Macro¦Id) %}{% end %}", 4, 7),
+    ] {
+        let params = open(
+            &mut s,
+            MAIN,
+            &format!("class ASTNode; end\nclass MacroId; end\nmacro show(arg)\n  {body}\nend"),
+        );
+        assert_eq!(
+            query(&mut s, &params),
+            json!([location(API, line, 8, width)]),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn reopened_types_include_distinct_visible_declarations_only() {
+    let mut s = project();
+    send(
+        &mut s,
+        "microlite/file",
+        json!({"uri":"file:///app/other.cr", "text":"class User; end"}),
+    );
+    let params = open(
+        &mut s,
+        MAIN,
+        "require \"./model\"\nclass User; end\ndef run(a : User | User.class); ¦a; end",
+    );
+    let hits = query(&mut s, &params);
+    let locations = hits.as_array().unwrap();
+    assert_eq!(locations.len(), 2, "{hits}");
+    assert!(locations.contains(&expected(&["User"])[0]));
+    assert!(locations.contains(&location(MAIN, 1, 6, 4)));
+
+    let params = open(
+        &mut s,
+        MAIN,
+        "require \"./model\"\nmodule Nested\n class User; end\n def run(account : User); ac¦count; end\nend",
+    );
+    assert_eq!(query(&mut s, &params), json!([location(MAIN, 2, 7, 4)]));
+}

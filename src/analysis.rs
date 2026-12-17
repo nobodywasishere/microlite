@@ -1159,17 +1159,7 @@ impl<'a> Analysis<'a> {
         }
         if node.kind() == "constant" {
             let path = self.resolve_leaf(&self.owner(node), self.path_at(node, byte));
-            return self
-                .contributing(&path)
-                .flat_map(|(uri, index)| {
-                    index
-                        .constants
-                        .get(&path)
-                        .into_iter()
-                        .flatten()
-                        .map(|&id| (*uri, &index.declarations[id]))
-                })
-                .collect();
+            return self.constant_targets(&path);
         }
         let expr = node
             .parent()
@@ -1193,6 +1183,116 @@ impl<'a> Analysis<'a> {
             return None;
         }
         self.binding(node, self.doc.source(node))
+    }
+
+    fn constant_targets(&self, path: &str) -> Vec<(&str, &Declaration)> {
+        self.contributing(path)
+            .flat_map(|(uri, index)| {
+                index
+                    .constants
+                    .get(path)
+                    .into_iter()
+                    .flatten()
+                    .map(|&id| (*uri, &index.declarations[id]))
+            })
+            .collect()
+    }
+
+    // Use the same expression as inference. Looking up a bare method name
+    // here would discard its receiver, arguments and selected overload.
+    fn type_at(&self, byte: usize) -> Option<(String, bool)> {
+        // At the start of a literal, prefer it over the preceding token.
+        // At a closing delimiter, keep the name on the left, as in [item|].
+        let node = self
+            .doc
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(byte, byte)
+            .filter(|n| n.start_byte() == byte)
+            .or_else(|| self.token(byte))?;
+        if named_key(node) || node.is_missing() || ancestors(node).any(|n| n.kind() == "require") {
+            return None;
+        }
+        // A literal's contents belong to that literal, but a comment
+        // nested in an array or tuple must never resolve to its container.
+        let node = match node.kind() {
+            "literal_content" | "escape_sequence" => node.parent()?,
+            "comment" => return None,
+            _ => node,
+        };
+        let in_macro = self.doc.macro_context(node);
+        if node.kind() == "constant" {
+            let path = self.path_at(node, byte);
+            if in_macro && self.macro_kind_position(node) {
+                return Some((path.to_owned(), true));
+            }
+            if path != self.doc.source(node) {
+                return Some((self.resolve_type(node, path), false));
+            }
+        }
+        if let Some(def) = node.parent().filter(|p| {
+            matches!(p.kind(), "method_def" | "abstract_method_def" | "fun_def")
+                && p.child_by_field_name("name") == Some(node)
+        }) {
+            let ty = match declared_type(self.doc, def) {
+                Some(ty) => self.resolve_type(def, ty),
+                None => self.hint_type(def)?.name,
+            };
+            return Some((ty, false));
+        }
+        if !matches!(
+            node.kind(),
+            "identifier"
+                | "operator"
+                | "constant"
+                | "class_var"
+                | "instance_var"
+                | "self"
+                | "yield"
+                | "index_call"
+        ) && literal_type(self.doc, node).is_none()
+        {
+            return None;
+        }
+        let expr = node
+            .parent()
+            .filter(|p| p.child_by_field_name("method") == Some(node))
+            .unwrap_or(node);
+        if in_macro && node.kind() != "constant" {
+            return Some((self.macro_type(expr, 0)?, true));
+        }
+        Some((self.hint_type(expr)?.name, false))
+    }
+
+    pub fn type_definition(&self, byte: usize) -> Value {
+        let Some((name, in_macro)) = self.type_at(byte) else {
+            return json!([]);
+        };
+        let mut result = Vec::new();
+        for arm in unions::members(&name) {
+            if arm == UNKNOWN {
+                continue;
+            }
+            let base = generics::base(arm.strip_suffix(".class").unwrap_or(arm));
+            let targets = if in_macro {
+                self.macro_api
+                    .and_then(|api| api.type_decl(base))
+                    .into_iter()
+                    .collect()
+            } else {
+                // Follow the last alias too, unlike ordinary definition.
+                self.constant_targets(&self.resolve_path("", base, true))
+            };
+            for (uri, d) in targets {
+                if d.is_type() {
+                    let location = json!({"uri": uri, "range": d.selection.json()});
+                    if !result.contains(&location) {
+                        result.push(location);
+                    }
+                }
+            }
+        }
+        Value::Array(result)
     }
 
     pub fn definition(&self, byte: usize, workspace: &Server) -> Value {

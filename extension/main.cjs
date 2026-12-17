@@ -737,6 +737,12 @@ exports.activate = async context => {
         return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
       }
     }),
+    languages.registerTypeDefinitionProvider(selector, {
+      async provideTypeDefinition(doc, pos, token) {
+        const items = await request("typeDefinition", doc, token, { position: point(pos) });
+        return items?.map(item => new vscode.Location(Uri.parse(item.uri), range(item.range)));
+      }
+    }),
     languages.registerHoverProvider(selector, {
       async provideHover(doc, pos, token) {
         const hover = await typeRequest("hover", doc, token, { position: point(pos) });

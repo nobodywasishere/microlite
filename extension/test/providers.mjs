@@ -183,6 +183,7 @@ async function activate(t, {
       },
       registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
+      registerTypeDefinitionProvider: register("typeDefinition"),
       registerHoverProvider: register("hover"),
       registerFoldingRangeProvider: register("folding"),
       registerSelectionRangeProvider: register("selection"),
@@ -304,7 +305,7 @@ async function activate(t, {
   }
   assert.deepEqual([...providers.keys()].sort(), [
     "actions", "completion", "definition", "folding", "hints", "hover", "references", "rename",
-    "selection", "signature", "symbols", "workspace"
+    "selection", "signature", "symbols", "typeDefinition", "workspace"
   ]);
   return host;
 }
@@ -329,6 +330,9 @@ for (const browser of [true, false]) {
     assert.deepEqual(symbols.map(i => i.name), ["User"]);
     assert.equal(symbols[0].kind, 4);
     assert.deepEqual(symbols[0].children.map(i => i.name), ["@name", "ready?", "debug"]);
+    const [type] = await providers.get("typeDefinition")(a, pos(2, 4), {});
+    assert.equal(String(type.uri), userUri);
+    assert.deepEqual(structuredClone(type.range), span(0, 6, 10));
     const folds = await providers.get("folding")(b, {}, {});
     assert.deepEqual(folds.map(f => [f.start, f.end]), [[0, 8], [2, 4], [5, 7]]);
     const [methodName, receiver] = await providers.get("selection")(a, [pos(2, 10), pos(2, 3)], {});
