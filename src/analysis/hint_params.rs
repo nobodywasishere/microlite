@@ -3,6 +3,7 @@ use crate::{
     analysis::unions::UNKNOWN,
     document::Document,
     index::{ParameterKind, declared_type},
+    parameters::Call,
 };
 use std::collections::BTreeMap;
 
@@ -57,10 +58,96 @@ impl<'a> Analysis<'a> {
             return self.hint_type(value).filter(|ty| ty.name != "Nil");
         }
         let name = self.doc.source(method.child_by_field_name("name")?);
-        if name == "initialize" || owner.name.is_empty() {
+        if !owner.name.is_empty()
+            && name != "initialize"
+            && let Some(ty) = self.inherited_parameter(param, &owner, name)
+        {
+            return Some(ty);
+        }
+        self.parameter_requirement(method, id)
+    }
+
+    // A typed operation in this body restricts its input even if no one
+    // calls the method. Keep the restriction open to subtypes and overrides.
+    fn parameter_requirement(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
+        let body = method.child_by_field_name("body")?;
+        if id.kind() != "identifier" || body.named_child_count() > 128 {
             return None;
         }
-        self.inherited_parameter(param, &owner, name)
+        let mut requirement: Option<String> = None;
+        let mut budget = 128usize;
+        for stmt in body
+            .named_children(&mut body.walk())
+            .filter(|n| !n.is_extra())
+        {
+            // A call inside a guard, loop or nested block imposes a
+            // requirement only on the paths that reach it.
+            let expr = match stmt.kind() {
+                "call" | "index_call" => stmt,
+                "assign" => stmt.child_by_field_name("rhs")?,
+                _ => break,
+            };
+            if !self.doc.source(expr).contains(self.doc.source(id)) {
+                continue;
+            }
+            let Some(call) = Call::from_expr(self.doc, expr) else {
+                continue;
+            };
+            for (i, arg) in call.args.iter().enumerate() {
+                let value = if arg.name.is_some() {
+                    arg.node.named_child(1)?
+                } else {
+                    arg.node
+                };
+                if value.kind() != "identifier"
+                    || self.doc.source(value) != self.doc.source(id)
+                    || self.doc.writes_before(body, value, &mut budget)?.as_slice() != [None]
+                {
+                    continue;
+                }
+                if let Some(ty) = self.required_argument(expr, &call, i) {
+                    if requirement.as_ref().is_some_and(|prev| prev != &ty) {
+                        return None;
+                    }
+                    requirement = Some(ty);
+                }
+            }
+        }
+        let mut result = Results::default();
+        result.add(&requirement?, false)?;
+        result.add(UNKNOWN, false)?;
+        result.finish()
+    }
+
+    // The local input is still symbolic. Only use a restriction shared
+    // by every overload that accepts these labels, arity and block.
+    fn required_argument(&self, expr: Node<'a>, call: &Call<'a>, index: usize) -> Option<String> {
+        let (recv, name, external) = self.dispatch(expr, 0)?;
+        let candidates = self.call_targets(expr, &recv, &name, external);
+        if candidates.len() > 128 {
+            return None;
+        }
+        let mut expected = None;
+        for (_, callee) in candidates {
+            let Some(map) = call.mapping(callee, true) else {
+                continue;
+            };
+            let slot = &callee.parameters[map[index]];
+            let restriction = slot.ty.as_deref()?;
+            if restriction == UNKNOWN
+                || callee.macro_scope.is_some()
+                || callee.signature.contains("forall")
+                || !matches!(slot.kind, ParameterKind::Positional | ParameterKind::Named)
+            {
+                return None;
+            }
+            let ty = self.specialize(&recv, &callee.owner, restriction)?;
+            if expected.as_ref().is_some_and(|prev| prev != &ty) {
+                return None;
+            }
+            expected = Some(ty);
+        }
+        expected
     }
 
     // An ancestor's positional restriction is evidence for one path into
