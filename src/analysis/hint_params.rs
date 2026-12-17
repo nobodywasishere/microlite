@@ -207,7 +207,7 @@ impl<'a> Analysis<'a> {
                 };
                 let call = Call::from_expr(self.doc, expr)?;
                 let index = call.args.iter().position(|a| a.node == arg)?;
-                return self.required_argument(expr, &call, index);
+                return self.required_argument(expr, &call, index, read);
             }
         };
         if owner.has_error() {
@@ -232,15 +232,19 @@ impl<'a> Analysis<'a> {
         Some(self.resolve_type(owner, name))
     }
 
-    // The local input is still symbolic. Only use a restriction shared
-    // by every overload that accepts these labels, arity and block.
-    fn required_argument(&self, expr: Node<'a>, call: &Call<'a>, index: usize) -> Option<String> {
+    fn required_argument(
+        &self,
+        expr: Node<'a>,
+        call: &Call<'a>,
+        index: usize,
+        read: Node<'a>,
+    ) -> Option<String> {
         let (recv, name, external) = self.dispatch(expr, 0)?;
         let candidates = self.call_targets(expr, &recv, &name, external);
         if candidates.len() > 128 {
             return None;
         }
-        let mut expected = None;
+        let mut bounds = Vec::new();
         for (_, callee) in candidates {
             let Some(map) = call.mapping(callee, true) else {
                 continue;
@@ -255,12 +259,14 @@ impl<'a> Analysis<'a> {
                 return None;
             }
             let ty = self.specialize(&recv, &callee.owner, restriction)?;
-            if expected.as_ref().is_some_and(|prev| prev != &ty) {
-                return None;
+            if !bounds.contains(&ty) {
+                bounds.push(ty);
             }
-            expected = Some(ty);
         }
-        expected
+        if bounds.len() <= 1 {
+            return bounds.pop();
+        }
+        self.matching_bound(read, bounds)
     }
 
     // An ancestor's positional restriction is evidence for one path into

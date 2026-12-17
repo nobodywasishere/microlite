@@ -156,25 +156,47 @@ impl<'a> Analysis<'a> {
         {
             self.add_mixin_candidates(&mut candidates)?;
         }
-        let mut matches = BTreeSet::new();
-        for name in candidates {
-            let recv = Receiver::from_member(&name);
-            let lineage = self.lineage(&recv);
-            if requirements.iter().all(|req| {
-                lineage.iter().any(|s| req.owners.contains(s.as_str()))
-                    && self
-                        .lookup(&recv, &req.name, true)
-                        .into_iter()
-                        .any(|(_, d)| {
-                            req.owners.contains(d.owner.as_str())
-                                && self.accepts_operation(&req.call, d)
-                        })
+        candidates.retain(|name| self.satisfies(name, requirements));
+        Some(candidates)
+    }
+
+    fn satisfies(&self, name: &str, requirements: &[Requirement<'a>]) -> bool {
+        let recv = Receiver::from_member(name);
+        let lineage = self.lineage(&recv);
+        requirements.iter().all(|req| {
+            lineage.iter().any(|s| req.owners.contains(s.as_str()))
+                && self
+                    .lookup(&recv, &req.name, true)
+                    .into_iter()
+                    .any(|(_, d)| {
+                        req.owners.contains(d.owner.as_str())
+                            && self.accepts_operation(&req.call, d)
+                    })
+        })
+    }
+
+    // Intersect the argument slot of an outgoing call with operations on
+    // the input. Missing SDK types and open interfaces cannot be ruled out.
+    pub(super) fn matching_bound(&self, read: Node<'a>, bounds: Vec<String>) -> Option<String> {
+        let requirements = self.requirements(self.local(read)?, Goal::Binding)?;
+        let mut matched = None;
+        for bound in bounds {
+            let base = super::generics::base(&bound);
+            if !self.contributing(base).any(|(_, index)| {
+                index.constants.get(base).is_some_and(|ids| {
+                    ids.iter().any(|&i| {
+                        let d = &index.declarations[i];
+                        matches!(d.kind, 5 | 23) && !d.signature.contains("abstract ")
+                    })
+                })
             }) {
-                matches.insert(name);
+                return None;
+            }
+            if self.satisfies(&bound, &requirements) && matched.replace(bound).is_some() {
+                return None;
             }
         }
-
-        Some(matches)
+        matched
     }
 
     pub(super) fn solve_receiver(&self, id: Node<'a>, goal: Goal<'a>) -> Option<Receiver> {

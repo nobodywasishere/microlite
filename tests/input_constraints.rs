@@ -183,3 +183,32 @@ fn independent_input_bounds_select_the_most_specific_known_restriction() {
     }
     check("[item] of Array(String); [item] of Array(Int32)", None);
 }
+
+#[test]
+fn intersect_operations_with_available_argument_restrictions() {
+    let lib = r#"class Needle
+  def width; end
+end
+class Pattern; end
+class Unrelated
+  def width; end
+end
+def find(value : Needle); end
+def find(value : Pattern); end"#;
+    for calls in ["", "show(Pattern.new)", "show(Unrelated.new)"] {
+        let source = format!("{lib}\ndef show(x); fi¦nd(x); x.width; end\n{calls}");
+        let result = query(&source, "definition");
+        assert_eq!(result.as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result[0]["range"]["start"]["line"], 8);
+        let named = format!("{lib}\ndef show(¦x); x.width; find(value: x); end\n{calls}");
+        assert_eq!(query(&named, "hover")["contents"]["value"], "x : ~Needle");
+    }
+    for extra in [
+        "class Pattern; def width; end; end",
+        "def find(value); end",
+        "def find(value : Unrelated); end",
+    ] {
+        let source = format!("{lib}\n{extra}\ndef show(¦x); find(x); x.width; end");
+        assert!(query(&source, "hover").is_null(), "{extra}");
+    }
+}
