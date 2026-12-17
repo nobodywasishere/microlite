@@ -479,3 +479,27 @@ end"#;
         assert!(query(&changed, source, "hover").is_null(), "{other}");
     }
 }
+
+#[test]
+fn each_viable_overload_can_witness_the_next_operation_in_a_chain() {
+    let lib = r#"class Rune
+  def ascii?; end
+end
+class Text
+  def [](idx : Int32) : Rune; end
+  def [](idx : String) : Text; end
+end
+class Chunk(T)
+  def [](idx : Int32) : Chunk(T); end
+  def copy_to(ptr); end
+end"#;
+    inferred(lib, "writer[idx].ascii?", Some("~Text"));
+    inferred(lib, "writer[idx].copy_to(dest)", Some("~Chunk(_)"));
+    inferred(lib, "writer[idx].ascii?; writer[other].copy_to(dest)", None);
+    inferred(lib, "writer[idx].unknown", None);
+    let other = format!("{lib}\nclass Other; def [](i) : Rune; end; end");
+    inferred(&other, "writer[idx].ascii?", None);
+    let src = "def f(w); w[idx].co¦py_to(dest); end";
+    let jump = query(lib, src, "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 9, "{jump}");
+}

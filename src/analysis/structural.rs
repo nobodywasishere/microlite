@@ -209,12 +209,23 @@ impl<'a> Analysis<'a> {
                 let supported = matches
                     .iter()
                     .filter(|owner| {
-                        self.project(owner, req, &mut fuel).is_some_and(|value| {
-                            self.lookup(&value, &next_name, true)
-                                .iter()
-                                .any(|(_, d)| !d.protected && self.accepts_operation(&next, d))
-                                && self.supports_block_operations(&value, &next, &next_name)
-                        })
+                        // One compatible overload witnesses a chain. Publishing
+                        // its result type still requires agreement below.
+                        let receiver = self.open_receiver(owner);
+                        self.lookup(&receiver, &req.name, true)
+                            .into_iter()
+                            .filter(|(_, d)| !d.protected && self.accepts_operation(&req.call, d))
+                            .any(|method| {
+                                self.detached_result(&receiver, &[method], &mut fuel)
+                                    .is_some_and(|value| {
+                                        self.lookup(&value, &next_name, true).iter().any(
+                                            |(_, d)| {
+                                                !d.protected && self.accepts_operation(&next, d)
+                                            },
+                                        ) && self
+                                            .supports_block_operations(&value, &next, &next_name)
+                                    })
+                            })
                     })
                     .collect::<BTreeSet<_>>();
                 if fuel == 0 {
@@ -298,13 +309,25 @@ impl<'a> Analysis<'a> {
             shared
         };
         Some(Receiver::from_member(&unions::join([
-            found.as_str(),
+            self.open_receiver(&found).name.as_str(),
             unions::UNKNOWN,
         ])?))
     }
 
+    // An open T should not erase an enclosing application such as Page(T).
+    fn open_receiver(&self, owner: &str) -> Receiver {
+        let mut recv = Receiver::from_member(owner);
+        if let Some(vars) = self.type_parameters(owner)
+            && !vars.contains('*')
+        {
+            let slots = vars.split(',').map(|_| unions::UNKNOWN).collect::<Vec<_>>();
+            recv.name = format!("{owner}({})", slots.join(", "));
+        }
+        recv
+    }
+
     fn project(&self, owner: &str, req: &Requirement<'a>, fuel: &mut u8) -> Option<Receiver> {
-        let recv = Receiver::from_member(owner);
+        let recv = self.open_receiver(owner);
         let mut methods = self.lookup(&recv, &req.name, true);
         methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
         self.detached_result(&recv, &methods, fuel)

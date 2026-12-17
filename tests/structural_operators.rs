@@ -63,7 +63,7 @@ fn the_loop_condition_and_update_constrain_the_incoming_value() {
       break
     end
   end"#;
-    check(LIB, body, Some("Cursor"));
+    check(LIB, body, Some("Cursor(_)"));
     let source = format!("def walk(item)\n{}\nend", body.replace("peek?", "pe¦ek?"));
     for calls in ["", "\nwalk(Text.new)", "\nwalk(unknown)"] {
         let locations = query(LIB, &format!("{source}{calls}"), "definition");
@@ -76,11 +76,11 @@ fn the_loop_condition_and_update_constrain_the_incoming_value() {
 #[test]
 fn operator_arguments_restrict_the_same_owner_as_explicit_sends() {
     for op in ["+=", "<<=", "+", "<<"] {
-        check(LIB, &format!("item.peek?\nitem {op} 1"), Some("Cursor"));
+        check(LIB, &format!("item.peek?\nitem {op} 1"), Some("Cursor(_)"));
         check(LIB, &format!("item.peek?\nitem {op} \"abc\""), Some("Text"));
         check(LIB, &format!("item.peek?\nitem {op} false"), None);
     }
-    check(LIB, "copy = item\ncopy.peek?\ncopy += 1", Some("Cursor"));
+    check(LIB, "copy = item\ncopy.peek?\ncopy += 1", Some("Cursor(_)"));
 }
 
 #[test]
