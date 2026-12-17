@@ -1046,11 +1046,17 @@ fn closed_reference_candidates_follow_flag_and_version_switches_and_overlays() {
     };
     let title = location(ENTRY, 6, 17, 22);
     let heading = location(ENTRY, 3, 13, 20);
-    assert_eq!(refs(&mut s, MODEL, 1, 7, false), [title.clone()]);
+    assert_eq!(
+        refs(&mut s, MODEL, 1, 7, false),
+        std::slice::from_ref(&title)
+    );
     assert!(refs(&mut s, MODEL, 2, 7, false).is_empty());
     switch(&mut s, "preview");
     assert!(refs(&mut s, MODEL, 1, 7, false).is_empty());
-    assert_eq!(refs(&mut s, MODEL, 2, 7, false), [heading.clone()]);
+    assert_eq!(
+        refs(&mut s, MODEL, 2, 7, false),
+        std::slice::from_ref(&heading)
+    );
     open(
         &mut s,
         ENTRY,
