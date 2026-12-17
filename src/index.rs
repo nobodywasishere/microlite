@@ -16,6 +16,7 @@ use tree_sitter::Node;
 
 #[derive(Default, Clone)]
 pub struct Index {
+    fragment_only: bool,
     pub(crate) has_method_missing: bool,
     pub(crate) sites: Vec<crate::macros::Site>,
     site_bytes: usize,
@@ -1430,7 +1431,9 @@ impl Index {
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
         self.push(declaration);
-        if node.kind() == "method_def" {
+        // A generated fragment only contributes declarations and nested
+        // macro sites. Its call sites have no physical caller in this file.
+        if !self.fragment_only && node.kind() == "method_def" {
             self.collect_calls(doc, node, pos);
         }
         if kind == 6
