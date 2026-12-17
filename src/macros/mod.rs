@@ -588,6 +588,54 @@ mod tests {
     }
 
     #[test]
+    fn indexed_blocks_reductions_and_stable_sort_keep_container_kinds() {
+        let def = r###"macro m
+          {% values = [3, 1, 2] %}
+          {{values.reduce { |sum, x| sum + x }}}
+          {{values.reduce(10) { |sum, x| sum - x }}}
+          {{values.map_with_index { |x, i| x + i }}}
+          {{ {3, 1, 2}.sort_by { |x| x % 2 } }}
+          {% indices = [] of Int32 %}
+          {% values.each_with_index { |x, i| indices << i } %}
+          {{ indices }}
+          {{ ([] of Int32).reduce(17) { |sum, x| sum + x } }}
+        end"###;
+        assert_eq!(
+            render(def, "m").as_deref(),
+            Some("6 4 [3, 2, 4] {2, 3, 1} [0, 1, 2] of Int32 17")
+        );
+    }
+
+    #[test]
+    fn mapping_filters_and_assignment_keep_keys_and_values_together() {
+        let def = r###"macro m
+          {% names = {one: 1, two: 2} %}
+          {% names[:two] = 3 %}
+          {% names["four"] = 4 %}
+          {{ names.select { |k, v| v > 1 } }}
+          {% table = {"a" => 1, "b" => 2} %}
+          {{ table.reject { |k, v| k == "a" } }}
+          {% table.clear %}
+          {{ table.empty? }}
+          {% pair = {1, 2} %}
+          {% pair[-1] = 7 %}
+          {{ pair }}
+        end"###;
+        assert_eq!(
+            render(def, "m").as_deref(),
+            Some(r#"{two: 3, four: 4} {"b" => 2} true {1, 7}"#)
+        );
+    }
+
+    #[test]
+    fn utf16_builds_a_slice_call_including_surrogate_pairs_and_the_hidden_terminator() {
+        assert_eq!(
+            render(r#"macro m; {{ "A💎".to_utf16 }}; end"#, "m").as_deref(),
+            Some("(::Slice(::UInt16).literal(65_u16, 55357_u16, 56462_u16, 0_u16))[0, 3];")
+        );
+    }
+
+    #[test]
     fn expands_macros_inside_literal_strings_and_preserves_runtime_interpolation() {
         let template = r###"macro show(key)
           puts "pre {{key.id}} post"

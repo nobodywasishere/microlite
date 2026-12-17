@@ -160,7 +160,15 @@ impl Eval<'_> {
                         target = items;
                     }
                     match target {
-                        Pairs(entries, false) => {
+                        Pairs(entries, named) => {
+                            let key = if *named {
+                                match key {
+                                    Symbol(s) | Id(s) | Str(s) => Id(s),
+                                    _ => return None,
+                                }
+                            } else {
+                                key
+                            };
                             if let Some((_, old)) = entries.iter_mut().find(|(k, _)| *k == key) {
                                 *old = value.clone();
                             } else {
@@ -170,7 +178,7 @@ impl Eval<'_> {
                                 entries.push((key, value.clone()));
                             }
                         }
-                        Array(items) => {
+                        Array(items) | Tuple(items) => {
                             let Int(i) = key else {
                                 return None;
                             };
@@ -386,10 +394,13 @@ impl Eval<'_> {
         }
         // Appending to an array preserves the syntax node itself, including
         // any comment. Other operations compare only the argument's value.
-        let mutating = matches!(name, "<<" | "push" | "unshift" | "clear")
-            && receiver
-                .as_ref()
-                .is_some_and(|v| v.class_name() == "ArrayLiteral");
+        let mutating = matches!(
+            (receiver.as_ref().map(Value::class_name), name),
+            (
+                Some("ArrayLiteral" | "TupleLiteral"),
+                "<<" | "push" | "unshift"
+            ) | (Some("ArrayLiteral" | "HashLiteral"), "clear")
+        );
         let mut block = node.child_by_field_name("block");
         let mut args = Vec::new();
         if let Some(list) = node.child_by_field_name("arguments") {
@@ -468,7 +479,9 @@ impl Eval<'_> {
                     let node = root.named_child(0)?.child_by_field_name("type")?;
                     Value::syntax(&doc, node)
                 }
-                ("puts" | "p" | "pp" | "print" | "debug" | "warning", _) => Some(Nop),
+                ("puts" | "p" | "pp" | "p!" | "pp!" | "print" | "debug" | "warning", _) => {
+                    Some(Nop)
+                }
                 _ => None,
             };
         };
@@ -477,10 +490,15 @@ impl Eval<'_> {
         }
         let recv = recv.without_doc();
         if let Some(b) = block {
-            if !args.is_empty() {
-                return None;
-            }
-            return self.collection(doc, recv, name, b, depth);
+            let seed = match (name, args.as_slice()) {
+                (_, []) => None,
+                ("reduce", [seed]) => Some(seed.clone()),
+                _ => return None,
+            };
+            return self.collection(doc, recv, name, b, seed, depth);
+        }
+        if name == "warning" && args.len() == 1 {
+            return Some(Nop);
         }
         if mutating {
             let value = recv.intrinsic(name, &args)?;
@@ -539,6 +557,7 @@ impl Eval<'_> {
         items: Value,
         name: &str,
         block: Node,
+        mut memo: Option<Value>,
         depth: usize,
     ) -> Option<Value> {
         let shorthand = block.kind() == "implicit_object_call";
@@ -557,21 +576,46 @@ impl Eval<'_> {
         } else {
             block.child_by_field_name("body")?
         };
-        let tuple = matches!(items, Tuple(_));
+        let tuple = items.class_name() == "TupleLiteral";
+        let named = items.class_name() == "NamedTupleLiteral";
+        let pairs = named || items.class_name() == "HashLiteral";
+        match name {
+            "map" | "each" | "select" | "reject" => {}
+            "find" | "index" | "any?" | "all?" | "reduce" | "each_with_index"
+            | "map_with_index" | "sort_by"
+                if !pairs => {}
+            _ => return None,
+        }
         let rows = rows(items, &mut self.remaining)?;
         let mut result = Vec::new();
-        for (i, row) in rows.into_iter().enumerate() {
+        let mut entries = Vec::new();
+        let mut keyed = Vec::new();
+        for (i, mut row) in rows.into_iter().enumerate() {
+            if name == "reduce" {
+                let Some(previous) = memo.take() else {
+                    memo = row.pop();
+                    continue;
+                };
+                row.insert(0, previous);
+            } else if matches!(name, "each_with_index" | "map_with_index") {
+                row.push(Int(i as i64));
+            }
             if params.len() > row.len() {
                 return None;
             }
             let old = self.push(&params, row.clone());
-            let value = self.eval(doc, body, depth)?;
+            let value = self.eval(doc, body, depth);
             self.restore(old);
+            let value = value?;
             let first = || row.first().cloned();
             match name {
-                "map" => result.push(value),
-                "select" | "reject" => {
-                    if value.truthy() == (name == "select") {
+                "reduce" => memo = Some(value),
+                "map" | "map_with_index" => result.push(value),
+                "sort_by" => keyed.push((value, first()?)),
+                "select" | "reject" if value.truthy() == (name == "select") => {
+                    if pairs {
+                        entries.push((first()?, row.pop()?));
+                    } else {
                         result.push(first()?);
                     }
                 }
@@ -579,17 +623,21 @@ impl Eval<'_> {
                 "index" if value.truthy() => return Some(Int(i as i64)),
                 "any?" if value.truthy() => return Some(Bool(true)),
                 "all?" if !value.truthy() => return Some(Bool(false)),
-                "find" | "index" | "any?" | "all?" | "each" => {}
-                _ => return None,
+                _ => {}
             }
+        }
+        if name == "sort_by" {
+            super::value::sort_by_key(&mut keyed)?;
+            result.extend(keyed.into_iter().map(|(_, value)| value));
         }
         Some(match name {
             "any?" => Bool(false),
             "all?" => Bool(true),
-            "find" | "index" | "each" => Nil,
-            "map" | "select" | "reject" if tuple => Tuple(result),
-            "map" | "select" | "reject" => Array(result),
-            _ => return None,
+            "find" | "index" | "each" | "each_with_index" => Nil,
+            "reduce" => memo?,
+            "select" | "reject" if pairs => Pairs(entries, named),
+            _ if tuple => Tuple(result),
+            _ => Array(result),
         })
     }
 

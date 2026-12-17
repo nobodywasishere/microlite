@@ -766,6 +766,21 @@ fn string(s: &str, name: &str, args: &[Value]) -> Option<Value> {
         ("split", [v]) => strings(s.split(&piece(v)?).take(MAX_ITEMS + 1).collect())?,
         ("to_i", []) => Int(s.trim().parse().ok()?),
         ("to_i", [Int(base @ 2..=36)]) => Int(i64::from_str_radix(s.trim(), *base as u32).ok()?),
+        ("to_utf16", []) => {
+            use std::fmt::Write;
+            // Crystal exposes the slice Call, including the hidden terminator.
+            let mut src = String::from("(::Slice(::UInt16).literal(");
+            let mut len = 0;
+            for unit in s.encode_utf16() {
+                write!(src, "{unit}_u16, ").ok()?;
+                len += 1;
+                if src.len() > MAX_BYTES {
+                    return None;
+                }
+            }
+            write!(src, "0_u16))[0, {len}]").ok()?;
+            Ast("Call".into(), src)
+        }
         ("tr", [Str(from), Str(to)]) if from.len() <= MAX_ITEMS => {
             let mut map = std::collections::BTreeMap::new();
             let mut replacements = to.chars();
@@ -1093,22 +1108,29 @@ impl Value {
                 list(unique)
             }
             ("sort", []) => {
-                let mut sorted = xs.to_vec();
-                if xs.iter().all(|v| matches!(v, Int(_))) {
-                    sorted.sort_by_key(|x| if let Int(n) = x { *n } else { 0 });
-                } else if xs.iter().all(|v| matches!(v, Str(_) | Id(_))) {
-                    sorted.sort_by_cached_key(|v| v.id());
-                } else {
-                    return None;
-                }
-                list(sorted)
+                let mut keyed: Vec<_> = xs.iter().cloned().map(|v| (v, ())).collect();
+                sort_by_key(&mut keyed)?;
+                list(keyed.into_iter().map(|(v, _)| v).collect())
             }
+            // No ordering evidence unless all permutations are equivalent.
+            ("shuffle", []) if xs.windows(2).all(|p| p[0] == p[1]) => self.clone(),
             ("push" | "<<", [_]) => list([xs, args].concat()),
             ("unshift", [_]) => list([args, xs].concat()),
             ("clear", []) if matches!(self, Array(_)) => Array(vec![]),
             _ => return None,
         })
     }
+}
+
+pub(super) fn sort_by_key<T>(rows: &mut [(Value, T)]) -> Option<()> {
+    if rows.iter().all(|(v, _)| matches!(v, Int(_))) {
+        rows.sort_by_key(|(v, _)| if let Int(n) = v { *n } else { 0 });
+    } else if rows.iter().all(|(v, _)| matches!(v, Str(_) | Id(_))) {
+        rows.sort_by_cached_key(|(v, _)| v.id());
+    } else {
+        return None;
+    }
+    Some(())
 }
 
 fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Option<Value> {
@@ -1125,6 +1147,7 @@ fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Opti
         ("size", []) => Int(xs.len() as i64),
         ("empty?", []) => Bool(xs.is_empty()),
         ("of_key" | "of_value" | "type", []) if !named => Nop,
+        ("clear", []) if !named => Pairs(vec![], false),
         ("keys", []) => Array(xs.iter().map(|(k, _)| k.clone()).collect()),
         ("values", []) => Array(xs.iter().map(|(_, v)| v.clone()).collect()),
         ("to_a", []) => Array(
