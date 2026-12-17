@@ -8,15 +8,8 @@ pub(crate) fn types(text: &str) -> Option<Vec<&str>> {
     Some(List::parse_items(text)?.texts())
 }
 
-// A declaration header can include visibility, a keyword and a superclass.
-// Only the declared name's own parameter list belongs to the declaration.
 pub(crate) fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
-    let header = signature.split('<').next()?.trim_end();
-    let (head, params) = header.split_once('(')?;
-    if head.split_whitespace().last()? != name {
-        return None;
-    }
-    types(params.strip_suffix(')')?)
+    Some(List::declaration_parameters(signature, name)?.texts())
 }
 
 pub(crate) fn named_field(slot: &str) -> Option<(&str, &str)> {

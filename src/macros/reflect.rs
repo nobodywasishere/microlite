@@ -853,7 +853,8 @@ impl Context<'_> {
                     )
                 } else {
                     let params = decl()
-                        .and_then(|d| generics::parameters(&d.signature, &d.name))
+                        .and_then(|d| List::declaration_parameters(&d.signature, &d.name))
+                        .map(|params| params.parameter_names())
                         .unwrap_or_else(|| match path {
                             "Array" | "Pointer" | "Slice" | "Tuple" | "NamedTuple" => vec!["T"],
                             "StaticArray" => vec!["T", "N"],
@@ -861,12 +862,7 @@ impl Context<'_> {
                             "Proc" => vec!["T", "R"],
                             _ => vec![],
                         });
-                    Array(
-                        params
-                            .into_iter()
-                            .map(|s| Id(s.trim_start_matches('*').into()))
-                            .collect(),
-                    )
+                    Array(params.into_iter().map(|s| Id(s.into())).collect())
                 }
             }
             ("union?", []) => Bool(arms().len() > 1),
@@ -1363,6 +1359,18 @@ mod tests {
         let class = ctx.reflect(&ty, "class", &[]).unwrap();
         assert_eq!(ctx.reflect(&class, "instance", &[]), Some(ty));
         assert_eq!(ctx.reflect(&class, "type_vars", &[]), Some(Array(vec![])));
+    }
+
+    #[test]
+    fn declaration_reflection_names_variadic_parameters_without_their_star() {
+        let idx = index("class Pack(Head, *Tail) < Base(Head); end");
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        let pack = ctx.resolve("Pack").unwrap();
+        assert_eq!(
+            ctx.reflect(&pack, "type_vars", &[]),
+            Some(Array(vec![Id("Head".into()), Id("Tail".into())]))
+        );
     }
 
     #[test]
