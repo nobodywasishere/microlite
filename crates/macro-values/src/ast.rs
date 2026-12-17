@@ -203,17 +203,17 @@ impl Value {
         name: &str,
         args: &[Value],
     ) -> Option<Self> {
-        let generic = match (class, name, args) {
-            (_, _, []) => true,
+        match (class, name, args) {
+            (_, _, []) => (),
             (
                 "ClassDef" | "ModuleDef" | "EnumDef" | "AnnotationDef" | "LibDef"
                 | "CStructOrUnionDef",
                 "name",
-                [Bool(value)],
-            ) => *value,
-            ("Arg" | "Def", "annotations" | "annotation", [Type(_)]) => false,
+                [Bool(_)],
+            ) => (),
+            ("Arg" | "Def", "annotations" | "annotation", [Type(_)]) => (),
             _ => return None,
-        };
+        }
         match (class, name) {
             ("InstanceVar" | "ClassVar" | "Global", "name") | ("MacroLiteral", "value") => {
                 return Some(Id(raw.into()));
@@ -239,6 +239,7 @@ impl Value {
             }
             _ => (),
         }
+        let project = operation(self, class, name)?;
         let context = match self {
             Ast(c, _) => c.as_str(),
             _ => class,
@@ -249,546 +250,246 @@ impl Value {
             return None;
         }
         let node = select_node(root, context, raw)?;
-        let read = |n: Node| Value::syntax(&doc, n);
-        let get = |key: &str| field(node, key);
-        let optional = |n: Option<Node>| n.map_or(Some(Nop), read);
-        let id = |n| Some(Id(key_name(&doc, n)?));
-        let values =
-            |items: Vec<Node>| Some(Array(items.into_iter().map(read).collect::<Option<_>>()?));
-        let named = |kind| children(node).into_iter().find(|n| n.kind() == kind);
-        let target = |n: Node| {
-            if n.kind() == "identifier" {
-                Some(Ast("Var".into(), doc.source(n).into()))
-            } else {
-                read(n)
-            }
-        };
-        let params = || list(get("params"));
-        let body = |n| optional(field(n, "body"));
-        let first_arg = || get("arguments")?.named_child(0);
         let call = if class == "Call" && node.kind() == "assign" {
-            get("lhs")?
+            field(node, "lhs")?
         } else {
             node
         };
-        let setter = call != node;
-        let receiver =
-            || get("receiver").map_or_else(|| Some(Ast("Var".into(), "self".into())), read);
-        match (class, name) {
-            (
-                "ClassDef" | "ModuleDef" | "EnumDef" | "AnnotationDef" | "LibDef"
-                | "CStructOrUnionDef",
-                "kind",
-            ) => Some(Id(node
-                .kind()
-                .strip_suffix("_def")?
-                .trim_start_matches("c_")
-                .into())),
-            (
-                "ClassDef" | "ModuleDef" | "EnumDef" | "AnnotationDef" | "LibDef"
-                | "CStructOrUnionDef",
-                "name",
-            ) => {
-                let path = get("name")?;
-                read(if !generic && path.kind() == "generic_type" {
-                    path.named_child(0)?
-                } else {
-                    path
-                })
-            }
-            ("ClassDef", "superclass") => optional(get("superclass")),
-            ("ClassDef" | "ModuleDef", "type_vars" | "splat_index") => {
-                let vars = list(field(get("name")?, "params"));
-                if name == "splat_index" {
-                    Some(
-                        vars.iter()
-                            .position(|n| n.kind() == "splat")
-                            .map_or(Nil, |i| Int(i as i64)),
-                    )
-                } else {
-                    Some(Array(
-                        vars.iter()
-                            .map(|&n| Id(doc.source(n).trim_start_matches('*').into()))
-                            .collect(),
-                    ))
-                }
-            }
-            ("ClassDef" | "Def", "abstract?") => Some(Bool(raw.starts_with("abstract "))),
-            ("ClassDef", "struct?") => Some(Bool(node.kind() == "struct_def")),
-            ("CStructOrUnionDef", "union?") => Some(Bool(node.kind() == "union_def")),
-            ("EnumDef", "base_type") => optional(get("type")),
-            (
-                "ClassDef" | "ModuleDef" | "EnumDef" | "LibDef" | "AnnotationDef"
-                | "CStructOrUnionDef" | "FunDef" | "When" | "Rescue" | "While" | "MacroFor",
-                "body",
-            ) => body(node),
-            ("FunDef" | "ExternalVar", "name") => id(get("name")?),
-            ("FunDef" | "ExternalVar", "real_name") => match get("real_name") {
-                Some(n) => {
-                    let real = key_name(&doc, n)?;
-                    Some(if class == "FunDef" && real == doc.source(get("name")?) {
-                        Nop
-                    } else {
-                        Str(real)
-                    })
-                }
-                None => Some(Nop),
-            },
-            ("FunDef", "variadic?") => {
-                Some(Bool(get("params").is_some_and(|p| {
-                    p.children(&mut p.walk()).any(|c| c.kind() == "...")
-                })))
-            }
-            ("FunDef", "has_body?") => Some(Bool(root.named_child(0)?.kind() == "fun_def")),
-            ("FunDef", "args") => Some(Array(
-                params()
-                    .into_iter()
-                    .map(|n| {
-                        if n.kind() == "fun_param" {
-                            read(n)
-                        } else {
-                            Some(Ast("Arg".into(), format!("_ : {}", doc.source(n))))
-                        }
-                    })
-                    .collect::<Option<_>>()?,
-            )),
-            ("TypeDef" | "Alias", "name") | ("TypeDef" | "Alias" | "ExternalVar", "type") => {
-                read(get(name)?)
-            }
-            ("Include" | "Extend", "name")
-            | ("Require", "path")
-            | ("Metaclass", "instance")
-            | ("OffsetOf", "type") => read(node.named_child(0)?),
-            ("OffsetOf", "offset") | ("VisibilityModifier", "exp") => read(node.named_child(1)?),
-            ("VisibilityModifier", "visibility") => {
-                Some(Symbol(doc.source(get("visibility")?).into()))
-            }
-            ("ProcPointer", "obj") => get("receiver").map_or(Some(Nil), read),
-            ("ProcPointer", "name") => id(get("method")?),
-            ("ProcPointer", "args") => values(params()),
-            ("ProcLiteral", "body") => body(get("block")?),
-            ("ProcNotation", "inputs") => values(
-                children(node)
-                    .into_iter()
-                    .filter(|&n| Some(n) != get("return"))
-                    .collect(),
-            ),
-            ("ProcNotation", "output") => get("return").map_or(Some(Nil), read),
-            ("TypeOf", "args") => values(children(node)),
-            ("Cast" | "NilableCast" | "ReadInstanceVar", "obj")
-            | ("IsA" | "RespondsTo", "receiver") => receiver(),
-            ("IsA", "arg") if doc.source(get("method")?) == "nil?" => {
-                Some(Ast("Path".into(), "::Nil".into()))
-            }
-            ("IsA", "arg") | ("Cast" | "NilableCast", "to") => read(first_arg()?),
-            ("RespondsTo", "name") => Some(Str(read(first_arg()?)?.id()?)),
-            ("ReadInstanceVar", "name") => id(get("method")?),
-            ("MacroExpression", "output?") => Some(Bool(node.kind() == "macro_expression")),
-            ("MacroExpression", "exp") => optional(node.named_child(0)),
-            ("MacroIf", "is_unless?") => Some(Bool(node.kind() == "macro_unless")),
-            ("MacroIf", "cond") if node.kind() == "macro_begin" => Some(Bool(true)),
-            ("MacroIf", "then") if node.kind() == "macro_begin" => body(node),
-            ("MacroFor", "vars") => Some(Array(
-                node.children_by_field_name("var", &mut node.walk())
-                    .map(target)
-                    .collect::<Option<_>>()?,
-            )),
-            ("MacroFor", "exp") => read(get("cond")?),
-            ("MacroVar", "name") => {
-                Some(Id(doc.source(get("name")?).trim_start_matches('%').into()))
-            }
-            ("MacroVar", "expressions") => values(children(node).into_iter().skip(1).collect()),
-            ("Def" | "Macro", "double_splat" | "block_arg") => {
-                optional(params().into_iter().find(|p| {
-                    p.kind()
-                        == if name == "double_splat" {
-                            "double_splat_param"
-                        } else {
-                            "block_param"
-                        }
-                }))
-            }
-            ("Def" | "Macro", "visibility") => Some(Symbol("public".into())),
-            ("Def", "receiver") => optional(get("class")),
-            ("Def" | "FunDef" | "ProcLiteral", "return_type") => optional(get("type")),
-            ("Def", "accepts_block?") => Some(Bool(children(node).into_iter().any(accepts_block))),
-            ("Def", "free_vars") => Some(Array(
-                list(get("forall"))
-                    .into_iter()
-                    .map(id)
-                    .collect::<Option<_>>()?,
-            )),
-            ("Def" | "Arg", "annotation" | "annotations") => {
-                let mut all = Vec::new();
-                for a in children(node)
-                    .into_iter()
-                    .filter(|n| n.kind() == "annotation")
-                {
-                    let path = doc.source(a.named_child(0)?);
-                    if args.is_empty()
-                        || matches!(args, [Type(t)] if t.trim_start_matches("::")==path.trim_start_matches("::"))
-                    {
-                        all.push(read(a)?);
-                    }
-                }
-                Some(if name == "annotation" {
-                    all.pop().unwrap_or(Nil)
-                } else {
-                    Array(all)
-                })
-            }
-            ("Return" | "Break" | "Next", "exp") => {
-                let mut args = list(named("argument_list"));
-                match args.len() {
-                    0 => Some(Nop),
-                    1 => read(args.pop()?),
-                    _ => Some(Tuple(args.into_iter().map(read).collect::<Option<_>>()?)),
-                }
-            }
-            ("Yield", "scope") => optional(get("with")),
-            ("Yield", "expressions") => values(list(named("argument_list"))),
-            ("While", "cond") if node.kind() == "until" => Some(Ast(
-                "Not".into(),
-                format!("!({})", doc.source(get("cond")?)),
-            )),
-            ("While" | "Case", "cond") => optional(get("cond")),
-            ("Case" | "Select", "whens") => values(
-                children(node)
-                    .into_iter()
-                    .filter(|n| matches!(n.kind(), "when" | "in"))
-                    .collect(),
-            ),
-            ("Case" | "Select" | "ExceptionHandler", "else") => {
-                optional(named("else").and_then(|n| field(n, "body")))
-            }
-            ("When", "conds") => values(
-                node.children_by_field_name("cond", &mut node.walk())
-                    .collect(),
-            ),
-            ("Case" | "When", "exhaustive?") => {
-                Some(Bool(node.kind() == "in" || named("in").is_some()))
-            }
-            ("ExceptionHandler", "body") if node.kind().starts_with("modifier_") => {
-                read(node.named_child(0)?)
-            }
-            ("ExceptionHandler", "body") => body(node),
-            ("ExceptionHandler", "rescues") if node.kind() == "modifier_rescue" => {
-                Some(Array(vec![Ast(
-                    "Rescue".into(),
-                    format!("rescue\n{}", doc.source(get("rescue")?)),
-                )]))
-            }
-            ("ExceptionHandler", "rescues") => {
-                let rescues: Vec<_> = node
-                    .children_by_field_name("rescue", &mut node.walk())
-                    .collect();
-                if rescues.is_empty() {
-                    Some(Nil)
-                } else {
-                    values(rescues)
-                }
-            }
-            ("ExceptionHandler", "ensure") if node.kind() == "modifier_ensure" => {
-                optional(get("ensure"))
-            }
-            ("ExceptionHandler", "ensure") => {
-                optional(get("ensure").and_then(|n| field(n, "body")))
-            }
-            ("Rescue", "types") => match get("type") {
-                Some(t) if t.kind() == "union_type" => values(children(t)),
-                Some(t) => Some(Array(vec![read(t)?])),
-                None => Some(Nil),
-            },
-            ("Rescue", "name") => get("variable").map_or(Some(Nop), id),
-            ("If" | "MacroIf", "cond" | "then" | "else") => {
-                let arm = if matches!(node.kind(), "unless" | "modifier_unless" | "macro_unless") {
-                    match name {
-                        "then" => "else",
-                        "else" => "then",
-                        _ => name,
-                    }
-                } else {
-                    name
-                };
-                match get(arm) {
-                    Some(n) if matches!(n.kind(), "else" | "macro_else") => body(n),
-                    Some(n) if n.kind() == "elsif" => Some(Ast(
-                        "If".into(),
-                        format!("if{}\nend", doc.source(n).strip_prefix("elsif")?),
-                    )),
-                    Some(n) if n.kind() == "macro_elsif" => Some(Ast(
-                        "MacroIf".into(),
-                        format!("{}{{% end %}}", doc.source(n).replacen("elsif", "if", 1)),
-                    )),
-                    branch => optional(branch),
-                }
-            }
-            ("Asm", "text") | ("AsmOperand", "constraint") => read(get(name)?),
-            ("Asm", "inputs" | "outputs" | "clobbers") => values(list(get(name))),
-            ("Asm", "volatile?" | "alignstack?" | "intel?" | "can_throw?") => {
-                let option = if name == "can_throw?" {
-                    "unwind"
-                } else {
-                    name.strip_suffix('?')?
-                };
-                Some(Bool(
-                    list(get("options"))
-                        .iter()
-                        .any(|&n| doc.source(n).trim_matches('"') == option),
-                ))
-            }
-            ("AsmOperand", "exp") => read(get("expression")?),
-            ("RegexLiteral", "source") => {
-                let mut text = String::new();
-                for n in children(node) {
-                    match n.kind() {
-                        "regex_modifier" => (),
-                        "interpolation" => {
-                            return Some(Ast("StringInterpolation".into(), raw.into()));
-                        }
-                        _ => text.push_str(doc.source(n)),
-                    }
-                }
-                Some(Str(text))
-            }
-            ("StringInterpolation", "expressions") => {
-                let mut parts = Vec::new();
-                let strings = if node.kind() == "chained_string" {
-                    children(node)
-                } else {
-                    vec![node]
-                };
-                for string in strings {
-                    for part in children(string) {
-                        parts.push(match part.kind() {
-                            "literal_content" => Str(doc.source(part).into()),
-                            "escape_sequence" => Str(escape(doc.source(part))?.into()),
-                            "interpolation" => read(part.named_child(0)?)?,
-                            "regex_modifier" => continue,
-                            _ => return None,
-                        });
-                    }
-                }
-                Some(Array(parts))
-            }
-            ("Call", "name") if setter => {
-                if call.kind() == "index_call" {
-                    Some(Id("[]=".into()))
-                } else {
-                    Some(Id(format!("{}=", doc.source(field(call, "method")?))))
-                }
-            }
-            ("Call", "receiver")
-                if node.kind() == "implicit_object_call" && get("receiver").is_none() =>
-            {
-                Some(Ast("ImplicitObj".into(), String::new()))
-            }
-            ("Call", "name") => match node.kind() {
-                "index_call" => Some(Id(if raw.ends_with('?') { "[]?" } else { "[]" }.into())),
-                "identifier" => id(node),
-                _ => Some(Id(doc
-                    .source(get("method")?)
-                    .trim_start_matches('.')
-                    .into())),
-            },
-            ("Call", "global?") => Some(Bool(
-                raw.starts_with("::") && field(call, "receiver").is_none(),
-            )),
-            ("Call", "block") if get("block").is_none() => {
-                let shorthand = list(get("arguments"))
-                    .into_iter()
-                    .find(|n| n.kind() == "block_argument")
-                    .and_then(|n| n.named_child(0))
-                    .filter(|n| n.kind() == "implicit_object_call");
-                Some(shorthand.map_or(Nop, |n| {
-                    Ast(
-                        "Block".into(),
-                        format!("{{ |__arg0| __arg0{} }}", doc.source(n)),
-                    )
-                }))
-            }
-            ("Call", "receiver" | "block") => optional(field(call, name)),
-            ("Call", "args" | "named_args" | "block_arg") => {
-                let mut args = list(field(call, "arguments"));
-                if setter && name == "args" {
-                    args.push(get("rhs")?);
-                }
-                if name == "block_arg" {
-                    return optional(
-                        args.iter()
-                            .find(|n| n.kind() == "block_argument")
-                            .and_then(|n| n.named_child(0))
-                            .filter(|n| n.kind() != "implicit_object_call"),
-                    );
-                }
-                args.retain(|n| {
-                    n.kind() != "block_argument"
-                        && (n.kind() == "named_expr") == (name == "named_args")
-                });
-                if name == "named_args" && args.is_empty() {
-                    Some(Nop)
-                } else if matches!(self, GeneratedCall(..)) {
-                    Some(Array(
-                        args.into_iter()
-                            .map(|arg| {
-                                let text = doc.source(arg).to_owned();
-                                if name == "args" {
-                                    Id(text)
-                                } else {
-                                    GeneratedNamed(text)
-                                }
-                            })
-                            .collect(),
-                    ))
-                } else {
-                    values(args)
-                }
-            }
-            ("NamedArgument", "name") => id(get("name")?),
-            ("NamedArgument", "value") if matches!(self, GeneratedNamed(_)) => {
-                id(node.named_child(1)?)
-            }
-            ("NamedArgument", "value") => read(node.named_child(1)?),
-            ("UninitializedVar", "type") => read(get("rhs")?.named_child(0)?),
-            ("UninitializedVar" | "TypeDeclaration", "var") => {
-                let var = get("var").or_else(|| get("lhs"))?;
-                if var.kind() == "identifier" {
-                    id(var)
-                } else {
-                    read(var)
-                }
-            }
-            ("Block" | "Def", "body") if get("rescue").is_some() || get("ensure").is_some() => {
-                let start = get("body")
-                    .or_else(|| get("rescue"))
-                    .or_else(|| get("ensure"))?
-                    .start_byte();
-                Some(Ast(
-                    "ExceptionHandler".into(),
-                    format!("begin\n{}", &doc.text[start..node.end_byte()]),
-                ))
-            }
-            ("Macro", "body") => {
-                // With parentheses the grammar includes the signature's
-                // line break in the first literal. Crystal consumes it.
-                let mut value = optional(get("body"))?;
-                if let Ast(_, text) = &mut value
-                    && get("name").is_some_and(|n| doc.text[n.end_byte()..].starts_with('('))
-                    && let Some(body) = text
-                        .strip_prefix("\r\n")
-                        .or_else(|| text.strip_prefix('\n'))
-                {
-                    *text = body.to_owned();
-                }
-                Some(value)
-            }
-            ("TypeDeclaration", "type" | "value")
-            | ("RangeLiteral", "begin" | "end")
-            | ("Block" | "Def", "body") => optional(get(name)),
-            ("MultiAssign", "targets") => Some(Array(
-                node.children_by_field_name("lhs", &mut node.walk())
-                    .map(target)
-                    .collect::<Option<_>>()?,
-            )),
-            ("MultiAssign", "values") => values(
-                node.children_by_field_name("rhs", &mut node.walk())
-                    .collect(),
-            ),
-            ("Assign", "value") => read(get("rhs")?),
-            ("Assign", "target") => target(get("lhs")?),
-            ("Block", "args") => Some(Array(
-                list(get("params"))
-                    .into_iter()
-                    .map(|n| id(n.child_by_field_name("name")?))
-                    .collect::<Option<_>>()?,
-            )),
-            ("Block" | "Def" | "Macro", "splat_index") => Some(
-                list(get("params"))
-                    .iter()
-                    .position(|n| n.kind() == "splat_param")
-                    .map_or(Nil, |i| Int(i as i64)),
-            ),
-            ("Expressions", "expressions") => values(children(node)),
-            ("Def" | "Macro" | "ProcLiteral", "args") => values(
-                list(get("params"))
-                    .into_iter()
-                    .filter(|n| matches!(n.kind(), "param" | "splat_param"))
-                    .collect(),
-            ),
-            ("Def" | "Macro", "name") => id(get("name")?),
-            ("Arg", "name" | "internal_name") => {
-                let param = if name == "name" {
-                    get("extern_name").or_else(|| get("name"))
-                } else {
-                    get("name")
-                };
-                Some(Id(param
-                    .map_or("", |n| doc.source(n))
-                    .trim_start_matches('@')
-                    .into()))
-            }
-            ("Arg", "default_value") => optional(get("default")),
-            ("Arg", "restriction") => optional(get("type")),
-            ("Generic", "name") => match node.kind() {
-                "pointer_type" => Some(Ast("Path".into(), "::Pointer".into())),
-                "static_array_type" => Some(Ast("Path".into(), "::StaticArray".into())),
-                "tuple_type" => Some(Ast("Path".into(), "::Tuple".into())),
-                "named_tuple_type" => Some(Ast("Path".into(), "::NamedTuple".into())),
-                _ => read(node.named_child(0)?),
-            },
-            ("Generic", "type_vars" | "named_args") => {
-                let args = children(get("params").unwrap_or(node));
-                if name == "type_vars" {
-                    values(
-                        args.into_iter()
-                            .filter(|a| a.kind() != "named_type")
-                            .collect(),
-                    )
-                } else {
-                    let mut named = Vec::new();
-                    for arg in args.iter().filter(|a| a.kind() == "named_type") {
-                        named.push((id(arg.named_child(0)?)?, read(arg.named_child(1)?)?));
-                    }
-                    Some(if named.is_empty() {
-                        Nil
-                    } else {
-                        Pairs(named, true)
-                    })
-                }
-            }
-            ("Union", "types") => {
-                let mut types = children(node)
-                    .into_iter()
-                    .map(read)
-                    .collect::<Option<Vec<_>>>()?;
-                if matches!(node.kind(), "nilable_type" | "nilable_constant") {
-                    types.push(Ast("Path".into(), "::Nil".into()));
-                }
-                Some(Array(types))
-            }
-            ("And" | "Or", "left") => read(node.named_child(0)?),
-            ("And" | "Or", "right") => read(node.named_child(2)?),
-            (_, "exp") if self.is_a("UnaryExpression") => read(
-                children(node)
-                    .into_iter()
-                    .find(|n| n.kind() != "operator")?,
-            ),
-            ("RegexLiteral", "options") => {
-                let opts = children(node)
-                    .into_iter()
-                    .find(|n| n.kind() == "regex_modifier")
-                    .map_or("", |n| doc.source(n));
-                Some(Array(
-                    ['i', 'm', 'x']
-                        .into_iter()
-                        .filter(|c| opts.contains(*c))
-                        .map(|c| Symbol(c.into()))
-                        .collect(),
-                ))
-            }
-            _ => None,
+        project(&Projection {
+            call,
+            value: self,
+            class,
+            name,
+            args,
+            raw,
+            doc: &doc,
+            node,
+        })
+    }
+}
+
+struct Projection<'a> {
+    value: &'a Value,
+    class: &'a str,
+    name: &'a str,
+    args: &'a [Value],
+    raw: &'a str,
+    doc: &'a Document,
+    node: Node<'a>,
+    // Setter properties look at the call on the left of the assignment.
+    call: Node<'a>,
+}
+
+impl<'a> Projection<'a> {
+    fn get(&self, key: &str) -> Option<Node<'a>> {
+        field(self.node, key)
+    }
+
+    fn read(&self, node: Node) -> Option<Value> {
+        Value::syntax(self.doc, node)
+    }
+
+    fn optional(&self, node: Option<Node>) -> Option<Value> {
+        node.map_or(Some(Nop), |n| self.read(n))
+    }
+
+    fn id(&self, node: Node) -> Option<Value> {
+        Some(Id(key_name(self.doc, node)?))
+    }
+
+    fn values(&self, items: Vec<Node>) -> Option<Value> {
+        Some(Array(
+            items
+                .into_iter()
+                .map(|n| self.read(n))
+                .collect::<Option<_>>()?,
+        ))
+    }
+
+    fn named(&self, kind: &str) -> Option<Node<'a>> {
+        children(self.node).into_iter().find(|n| n.kind() == kind)
+    }
+
+    fn target(&self, n: Node) -> Option<Value> {
+        if n.kind() == "identifier" {
+            Some(Ast("Var".into(), self.doc.source(n).into()))
+        } else {
+            self.read(n)
         }
     }
+
+    fn params(&self) -> Vec<Node<'a>> {
+        list(self.get("params"))
+    }
+
+    fn body(&self, n: Node) -> Option<Value> {
+        self.optional(field(n, "body"))
+    }
+
+    fn first_arg(&self) -> Option<Node<'a>> {
+        self.get("arguments")?.named_child(0)
+    }
+}
+
+mod calls;
+mod control;
+mod declarations;
+mod expressions;
+
+type Operation = fn(&Projection) -> Option<Value>;
+
+// The pair is the dispatch key. Reject unsupported operations before parsing
+// a captured fragment, and share one syntax tree across the selected handler.
+fn operation(value: &Value, class: &str, name: &str) -> Option<Operation> {
+    Some(match (class, name) {
+        (
+            "ClassDef" | "ModuleDef" | "EnumDef" | "AnnotationDef" | "LibDef" | "CStructOrUnionDef",
+            "kind",
+        ) => declarations::definition_kind,
+        (
+            "ClassDef" | "ModuleDef" | "EnumDef" | "AnnotationDef" | "LibDef" | "CStructOrUnionDef",
+            "name",
+        ) => declarations::definition_name,
+        ("ClassDef", "superclass") => |p| p.optional(p.get("superclass")),
+        ("ClassDef" | "ModuleDef", "type_vars" | "splat_index") => declarations::type_variables,
+        ("ClassDef" | "Def", "abstract?") => |p| Some(Bool(p.raw.starts_with("abstract "))),
+        ("ClassDef", "struct?") => |p| Some(Bool(p.node.kind() == "struct_def")),
+        ("CStructOrUnionDef", "union?") => |p| Some(Bool(p.node.kind() == "union_def")),
+        ("EnumDef", "base_type") => |p| p.optional(p.get("type")),
+        (
+            "ClassDef" | "ModuleDef" | "EnumDef" | "LibDef" | "AnnotationDef" | "CStructOrUnionDef"
+            | "FunDef" | "When" | "Rescue" | "While" | "MacroFor",
+            "body",
+        ) => |p| p.body(p.node),
+        ("FunDef" | "ExternalVar", "name") => |p| p.id(p.get("name")?),
+        ("FunDef" | "ExternalVar", "real_name") => declarations::real_name,
+        ("FunDef", "variadic?") => declarations::variadic,
+        ("FunDef", "has_body?") => |p| {
+            Some(Bool(
+                p.doc.tree.root_node().named_child(0)?.kind() == "fun_def",
+            ))
+        },
+        ("FunDef", "args") => declarations::foreign_arguments,
+        ("TypeDef" | "Alias", "name") | ("TypeDef" | "Alias" | "ExternalVar", "type") => {
+            |p| p.read(p.get(p.name)?)
+        }
+        ("Include" | "Extend", "name")
+        | ("Require", "path")
+        | ("Metaclass", "instance")
+        | ("OffsetOf", "type") => |p| p.read(p.node.named_child(0)?),
+        ("OffsetOf", "offset") | ("VisibilityModifier", "exp") => {
+            |p| p.read(p.node.named_child(1)?)
+        }
+        ("VisibilityModifier", "visibility") => {
+            |p| Some(Symbol(p.doc.source(p.get("visibility")?).into()))
+        }
+        ("ProcPointer", "obj") => |p| p.get("receiver").map_or(Some(Nil), |n| p.read(n)),
+        ("ProcPointer", "name") => |p| p.id(p.get("method")?),
+        ("ProcPointer", "args") => |p| p.values(p.params()),
+        ("ProcLiteral", "body") => |p| p.body(p.get("block")?),
+        ("ProcNotation", "inputs") => expressions::inputs,
+        ("ProcNotation", "output") => |p| p.get("return").map_or(Some(Nil), |n| p.read(n)),
+        ("TypeOf", "args") => |p| p.values(children(p.node)),
+        ("Cast" | "NilableCast" | "ReadInstanceVar", "obj")
+        | ("IsA" | "RespondsTo", "receiver") => calls::receiver_or_self,
+        ("IsA", "arg") => calls::is_a,
+        ("Cast" | "NilableCast", "to") => |p| p.read(p.first_arg()?),
+        ("RespondsTo", "name") => |p| Some(Str(p.read(p.first_arg()?)?.id()?)),
+        ("ReadInstanceVar", "name") => |p| p.id(p.get("method")?),
+        ("MacroExpression", "output?") => |p| Some(Bool(p.node.kind() == "macro_expression")),
+        ("MacroExpression", "exp") => |p| p.optional(p.node.named_child(0)),
+        ("MacroIf", "is_unless?") => |p| Some(Bool(p.node.kind() == "macro_unless")),
+        ("MacroFor", "vars") => control::variables,
+        ("MacroFor", "exp") => |p| p.read(p.get("cond")?),
+        ("MacroVar", "name") => |p| {
+            Some(Id(p
+                .doc
+                .source(p.get("name")?)
+                .trim_start_matches('%')
+                .into()))
+        },
+        ("MacroVar", "expressions") => |p| p.values(children(p.node).into_iter().skip(1).collect()),
+        ("Def" | "Macro", "double_splat" | "block_arg") => declarations::special_argument,
+        ("Def" | "Macro", "visibility") => |_| Some(Symbol("public".into())),
+        ("Def", "receiver") => |p| p.optional(p.get("class")),
+        ("Def" | "FunDef" | "ProcLiteral", "return_type") => |p| p.optional(p.get("type")),
+        ("Def", "accepts_block?") => {
+            |p| Some(Bool(children(p.node).into_iter().any(accepts_block)))
+        }
+        ("Def", "free_vars") => declarations::free_vars,
+        ("Def" | "Arg", "annotation" | "annotations") => declarations::annotations,
+        ("Return" | "Break" | "Next", "exp") => control::return_value,
+        ("Yield", "scope") => |p| p.optional(p.get("with")),
+        ("Yield", "expressions") => |p| p.values(list(p.named("argument_list"))),
+        ("While", "cond") => control::condition,
+        ("Case", "cond") => |p| p.optional(p.get("cond")),
+        ("Case" | "Select", "whens") => control::branches,
+        ("Case" | "Select" | "ExceptionHandler", "else") => {
+            |p| p.optional(p.named("else").and_then(|n| field(n, "body")))
+        }
+        ("When", "conds") => |p| {
+            p.values(
+                p.node
+                    .children_by_field_name("cond", &mut p.node.walk())
+                    .collect(),
+            )
+        },
+        ("Case" | "When", "exhaustive?") => {
+            |p| Some(Bool(p.node.kind() == "in" || p.named("in").is_some()))
+        }
+        ("ExceptionHandler", "body") => control::exception_body,
+        ("ExceptionHandler", "rescues") => control::rescues,
+        ("ExceptionHandler", "ensure") => control::ensure,
+        ("Rescue", "types") => control::rescue_types,
+        ("Rescue", "name") => |p| p.get("variable").map_or(Some(Nop), |n| p.id(n)),
+        ("If" | "MacroIf", "cond" | "then" | "else") => control::branch,
+        ("Asm", "text") | ("AsmOperand", "constraint") => |p| p.read(p.get(p.name)?),
+        ("Asm", "inputs" | "outputs" | "clobbers") => |p| p.values(list(p.get(p.name))),
+        ("Asm", "volatile?" | "alignstack?" | "intel?" | "can_throw?") => {
+            expressions::assembly_option
+        }
+        ("AsmOperand", "exp") => |p| p.read(p.get("expression")?),
+        ("RegexLiteral", "source") => expressions::regex_source,
+        ("StringInterpolation", "expressions") => expressions::interpolations,
+        ("Call", "receiver") => calls::receiver,
+        ("Call", "name") => calls::name,
+        ("Call", "global?") => |p| {
+            Some(Bool(
+                p.raw.starts_with("::") && field(p.call, "receiver").is_none(),
+            ))
+        },
+        ("Call", "block") => calls::block,
+        ("Call", "args" | "named_args" | "block_arg") => calls::arguments,
+        ("NamedArgument", "name") => |p| p.id(p.get("name")?),
+        ("NamedArgument", "value") => calls::named_value,
+        ("UninitializedVar", "type") => |p| p.read(p.get("rhs")?.named_child(0)?),
+        ("UninitializedVar" | "TypeDeclaration", "var") => expressions::variable,
+        ("Block" | "Def", "body") => declarations::body,
+        ("Macro", "body") => declarations::macro_body,
+        ("TypeDeclaration", "type" | "value") | ("RangeLiteral", "begin" | "end") => {
+            |p| p.optional(p.get(p.name))
+        }
+        ("MultiAssign", "targets") => expressions::targets,
+        ("MultiAssign", "values") => expressions::values,
+        ("Assign", "value") => |p| p.read(p.get("rhs")?),
+        ("Assign", "target") => |p| p.target(p.get("lhs")?),
+        ("Block", "args") => declarations::block_arguments,
+        ("Block" | "Def" | "Macro", "splat_index") => declarations::splat_index,
+        ("Expressions", "expressions") => |p| p.values(children(p.node)),
+        ("Def" | "Macro" | "ProcLiteral", "args") => declarations::arguments,
+        ("Def" | "Macro", "name") => |p| p.id(p.get("name")?),
+        ("Arg", "name" | "internal_name") => declarations::argument_name,
+        ("Arg", "default_value") => |p| p.optional(p.get("default")),
+        ("Arg", "restriction") => |p| p.optional(p.get("type")),
+        ("Generic", "name") => expressions::generic_name,
+        ("Generic", "type_vars" | "named_args") => expressions::type_arguments,
+        ("Union", "types") => expressions::union_types,
+        ("And" | "Or", "left") => |p| p.read(p.node.named_child(0)?),
+        ("And" | "Or", "right") => |p| p.read(p.node.named_child(2)?),
+        (_, "exp") if value.is_a("UnaryExpression") => expressions::unary,
+        ("RegexLiteral", "options") => expressions::regex_options,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -814,6 +515,49 @@ mod tests {
             }
             assert_eq!(result.id().as_deref(), Some(*expected), "{source}: {chain}");
         }
+    }
+
+    #[test]
+    fn operations_check_the_node_kind_and_argument_shape() {
+        let class = Ast("ClassDef".into(), "class Box(T); end".into());
+        let generic = class.intrinsic("name", &[]).unwrap();
+        assert_eq!(generic.id().as_deref(), Some("Box(T)"));
+        assert_eq!(class.intrinsic("name", &[Bool(true)]), Some(generic));
+        assert_eq!(
+            class.intrinsic("name", &[Bool(false)]),
+            Some(Ast("Path".into(), "Box".into()))
+        );
+        assert_eq!(class.intrinsic("name", &[Int(0)]), None);
+        assert_eq!(class.intrinsic("name", &[Bool(true), Bool(true)]), None);
+        assert_eq!(class.intrinsic("args", &[]), None);
+
+        let call = Ast("Call".into(), "box(1)".into());
+        assert_eq!(call.intrinsic("name", &[]), Some(Id("box".into())));
+        assert_eq!(call.intrinsic("name", &[Bool(false)]), None);
+        assert_eq!(call.intrinsic("type_vars", &[]), None);
+        assert_eq!(
+            Ast("Call".into(), "box(".into()).intrinsic("args", &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn call_projections_preserve_generated_arguments_as_identifiers() {
+        let text = "box(1, key: item)";
+        let call = Ast("Call".into(), text.into());
+        let generated = GeneratedCall(text.into(), 1, 1);
+        assert_eq!(call.intrinsic("args", &[]), Some(Array(vec![Int(1)])));
+        assert_eq!(
+            generated.intrinsic("args", &[]),
+            Some(Array(vec![Id("1".into())]))
+        );
+        let named = GeneratedNamed("key: item".into());
+        assert_eq!(
+            generated.intrinsic("named_args", &[]),
+            Some(Array(vec![named.clone()]))
+        );
+        assert_eq!(named.intrinsic("name", &[]), Some(Id("key".into())));
+        assert_eq!(named.intrinsic("value", &[]), Some(Id("item".into())));
     }
 
     #[test]
