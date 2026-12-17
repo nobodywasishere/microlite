@@ -441,3 +441,41 @@ fn distinct_operations_recover_an_untyped_yield_but_never_replace_a_typed_input(
     let typed = query(&lib, &src.replace("stream", "typed"), "hover");
     assert_eq!(typed["contents"]["value"], "writer : Docs::Reader");
 }
+
+#[test]
+fn projections_keep_generic_alternatives_and_ignore_nonreturning_paths() {
+    let lib = r#"class Buffer(T)
+  def flush; end
+end
+class One
+  getter output : Buffer(Int32)
+end
+class Two
+  getter output : Buffer(String)
+end
+class Abstract
+  def output : NoReturn; raise "unimplemented"; end
+end"#;
+    let source = "def f(x); outbox = x.output; out¦box; end";
+    let hover = query(lib, source, "hover");
+    assert_eq!(
+        hover["contents"]["value"],
+        "outbox : ~(Buffer(Int32) | Buffer(String))"
+    );
+    let src = "def f(x); x.output.fl¦ush; end";
+    let jump = query(lib, src, "definition");
+    assert_eq!(jump.as_array().unwrap().len(), 1, "{jump}");
+    assert_eq!(jump[0]["range"]["start"]["line"], 1);
+    inferred(lib, "writer.output.flush", None);
+
+    let optional = lib.replace("Buffer(String)", "Buffer(String)?");
+    let hover = query(&optional, source, "hover");
+    assert_eq!(
+        hover["contents"]["value"],
+        "outbox : ~(Buffer(Int32) | Buffer(String) | Nil)"
+    );
+    for other in ["String", "Buffer(String).class"] {
+        let changed = lib.replace("Buffer(String)", other);
+        assert!(query(&changed, source, "hover").is_null(), "{other}");
+    }
+}

@@ -232,17 +232,28 @@ impl<'a> Analysis<'a> {
                 return None;
             }
             let req = requirements.iter().find(|req| req.expr == expr)?;
-            let mut values = matches
-                .iter()
-                .map(|owner| self.project(owner, req, &mut fuel));
-            let value = values.next()??;
-            if !values.all(|ty| ty.as_ref() == Some(&value)) {
+            // Different instantiations of the same generic still share
+            // methods. Keep each application intact for union dispatch.
+            let mut result = unions::Results::default();
+            for owner in &matches {
+                result.add_type(Some(self.project(owner, req, &mut fuel)?))?;
+            }
+            result.add(unions::UNKNOWN, false)?;
+            let result = result.finish()?;
+            let mut families = unions::members(&result.name)
+                .into_iter()
+                .filter(|ty| !matches!(*ty, unions::UNKNOWN | "Nil"))
+                .map(|ty| {
+                    let (base, class) =
+                        ty.strip_suffix(".class").map_or((ty, false), |t| (t, true));
+                    (super::generics::base(base), class)
+                });
+            if let Some(first) = families.next()
+                && families.any(|ty| ty != first)
+            {
                 return None;
             }
-            let mut result = unions::Results::default();
-            result.add_type(Some(value))?;
-            result.add(unions::UNKNOWN, false)?;
-            return result.finish();
+            return Some(result);
         }
 
         // A descendant adding no required capability is not a second
