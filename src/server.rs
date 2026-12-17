@@ -27,6 +27,8 @@ struct PreviousSdk {
 }
 
 pub struct Server {
+    // Only the initial on-disk indexes share a permanent table. A replacement
+    // owns its generation so discarded edits and saves can release their IDs.
     paths: crate::types::Interner,
     inputs: Mutex<inputs::Cache>,
     types: Option<crate::analysis::inference::CachedTypes>,
@@ -278,21 +280,20 @@ impl Server {
                         } else {
                             Document::new(&mut self.parser, text.clone(), 0)
                         };
+                        let paths = if current {
+                            self.open[uri].index.paths.clone()
+                        } else if self.disk.contains_key(uri) {
+                            Default::default()
+                        } else {
+                            self.paths.clone()
+                        };
                         if macro_sdk {
-                            self.macro_api = crate::analysis::macro_api::MacroApi::collect(
-                                &doc,
-                                uri,
-                                &self.paths,
-                            );
+                            self.macro_api =
+                                crate::analysis::macro_api::MacroApi::collect(&doc, uri, &paths);
                         }
                         self.disk.insert(
                             uri.into(),
-                            Project::collect(
-                                &self.paths,
-                                &self.projects,
-                                &self.default_target,
-                                &doc,
-                            ),
+                            Project::collect(&paths, &self.projects, &self.default_target, &doc),
                         );
                         if method == "microlite/file" {
                             if let Some(old) = self.sources.get(uri) {
@@ -367,13 +368,19 @@ impl Server {
                 } else {
                     Document::new(&mut self.parser, text, version()?)
                 };
-                if self.open.contains_key(uri) || !self.matches_disk(uri, &doc) {
+                let saved = self.matches_disk(uri, &doc);
+                if self.open.contains_key(uri) || !saved {
                     self.inputs.get_mut().unwrap().changed(uri);
                     self.clear_program();
                     if sdk_file {
                         self.sdk = Default::default();
                     }
                 }
+                let paths = if saved {
+                    self.disk[uri].paths.clone()
+                } else {
+                    Default::default()
+                };
                 // Even a byte-identical reopen creates a different tree.
                 self.types = None;
                 self.open.insert(
@@ -382,12 +389,7 @@ impl Server {
                         hosts: OnceLock::new(),
                         view: OnceLock::new(),
                         report: OnceLock::new(),
-                        index: Project::collect(
-                            &self.paths,
-                            &self.projects,
-                            &self.default_target,
-                            &doc,
-                        ),
+                        index: Project::collect(&paths, &self.projects, &self.default_target, &doc),
                         doc,
                     },
                 );
@@ -409,8 +411,12 @@ impl Server {
                         change["text"].as_str().ok_or(invalid)?.to_owned(),
                         version,
                     );
-                    let next =
-                        Project::collect(&self.paths, &self.projects, &self.default_target, &f.doc);
+                    let next = Project::collect(
+                        &Default::default(),
+                        &self.projects,
+                        &self.default_target,
+                        &f.doc,
+                    );
                     let previous = self.previous_sdk.take();
                     let imports_changed = next.requires != f.index.requires
                         || next.project_requires != f.index.project_requires
@@ -1124,7 +1130,11 @@ mod expression_cache {
         let class = "class Shop::Item\n  def price; 1; end\nend";
         rpc(&mut s, "microlite/file", json!({"uri": LIB,"text": class}));
         let id = s.paths.lookup("Shop::Item").unwrap();
+        rpc(&mut s, "microlite/file", json!({"uri": MAIN,"text": class}));
         open(&mut s, MAIN, class);
+        let disk = s.disk[LIB].constants.keys().next().unwrap();
+        let opened = s.open[MAIN].index.methods.keys().next().unwrap();
+        assert!(std::ptr::eq(disk, opened));
         rpc(
             &mut s,
             "textDocument/didChange",
@@ -1134,11 +1144,53 @@ mod expression_cache {
             }),
         );
         assert_eq!(s.paths.lookup("Shop::Item"), Some(id));
-        assert!(s.paths.lookup("Other").is_some());
-        let disk = s.disk[LIB].constants.keys().next().unwrap();
-        let open = s.open[MAIN].index.methods.keys().next().unwrap();
-        assert!(std::ptr::eq(disk, open));
+        assert_eq!(s.paths.lookup("Other"), None);
+        let changed = &s.open[MAIN].index;
+        assert!(changed.constants.contains_key("Other"));
+        assert!(changed.methods.contains_key("Shop::Item"));
         assert_eq!(Server::default().paths.lookup("Shop::Item"), None);
+    }
+
+    #[test]
+    fn only_the_current_edit_and_last_save_retain_their_type_tables() {
+        let mut s = Server::default();
+        let source = |n| format!("struct Item{n}\nend\ndef id(x : Array(Item{n})); x; end");
+        rpc(
+            &mut s,
+            "microlite/file",
+            json!({"uri": MAIN,"text":source(0)}),
+        );
+        open(&mut s, MAIN, &source(1));
+        for n in 2..32 {
+            let released = s.open[MAIN].index.paths.release_probe();
+            rpc(
+                &mut s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":MAIN,"version":n},
+                    "contentChanges":[{"text":source(n)}]
+                }),
+            );
+            let name = format!("Item{n}");
+            assert!(s.open[MAIN].index.constants.contains_key(&name));
+            assert_eq!(s.paths.lookup(&name), None);
+            if n % 2 == 0 {
+                assert!(released());
+                rpc(
+                    &mut s,
+                    "microlite/file",
+                    json!({"uri": MAIN,"text":source(n)}),
+                );
+            } else {
+                assert!(!released(), "a save still references the previous edit");
+                rpc(
+                    &mut s,
+                    "microlite/file",
+                    json!({"uri": MAIN,"text":source(0)}),
+                );
+                assert!(released(), "a replaced save kept the old edit alive");
+            }
+        }
     }
 
     #[test]

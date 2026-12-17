@@ -1,4 +1,4 @@
-//! Append-only names shared by the indexes of one server.
+//! Append-only names shared by indexes in the same generation.
 use std::{
     borrow::Borrow,
     collections::HashMap,
@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
-/// Identity of a spelling within one server. A leading `::` bypasses
+/// Identity of a spelling within one table. A leading `::` bypasses
 /// lexical scopes, so only name resolution may remove it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PathId(u32);
@@ -114,6 +114,12 @@ impl<T: ?Sized + Eq + Hash> Table<T> {
 }
 
 impl Interner {
+    #[cfg(test)]
+    pub(crate) fn release_probe(&self) -> impl Fn() -> bool + use<> {
+        let weak = Arc::downgrade(&self.0);
+        move || weak.upgrade().is_none()
+    }
+
     pub(crate) fn shared_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
