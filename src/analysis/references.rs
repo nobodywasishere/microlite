@@ -94,6 +94,7 @@ impl<'a> Analysis<'a> {
             || call.child_by_field_name("method") != Some(id)
             || id.start_byte() != byte
             || self.doc.source(id) != symbol.name
+            || self.doc.macro_context(id)
         {
             return None;
         }
@@ -152,6 +153,18 @@ impl<'a> Analysis<'a> {
     }
 
     fn symbol(&self, byte: usize, workspace: &Server, expected: Option<&str>) -> Option<Symbol> {
+        if expected.is_none()
+            && self.uri == workspace.macro_api.uri
+            && let Some(d) = workspace.macro_api.method_at(self.doc, byte)
+        {
+            let range = d.selection.json();
+            return Some(Symbol {
+                name: d.name.clone(),
+                targets: vec![json!({"uri":self.uri,"range":range})],
+                range,
+                local: false,
+            });
+        }
         let node = self.token(byte)?;
         if !matches!(
             node.kind(),
@@ -199,8 +212,10 @@ impl<'a> Analysis<'a> {
             vec![json!({"uri":self.uri,"range":self.doc.range(self.first_binding(id))})]
         } else {
             let result = if self.hosts.len() > 1 {
-                Analysis::new(self.uri, self.doc, self.files.clone(), self.target)
-                    .per_renderer(true, |a| a.definition(byte, workspace))
+                let mut analysis =
+                    Analysis::new(self.uri, self.doc, self.files.clone(), self.target);
+                analysis.macro_api = self.macro_api;
+                analysis.per_renderer(true, |a| a.definition(byte, workspace))
             } else {
                 self.definition(byte, workspace)
             };
@@ -236,6 +251,13 @@ impl Server {
         if symbol.targets.is_empty() {
             return Ok(Vec::new());
         }
+        // The macro SDK is available in every program, outside the runtime
+        // require graph. Its members need macro lookup even on constants.
+        let sdk = !symbol.local
+            && symbol
+                .targets
+                .iter()
+                .any(|t| t["uri"] == self.macro_api.uri);
         let mut jobs = Vec::new();
         let files: BTreeSet<_> = self.sources.keys().chain(self.open.keys()).collect();
         for uri in files {
@@ -245,6 +267,9 @@ impl Server {
             let Some(text) = self.source(uri) else {
                 continue;
             };
+            if sdk && !text.contains("{{") && !text.contains("{%") {
+                continue;
+            }
             // Renaming a method can flip a responds_to? test on either spelling.
             let predicate = new_name.filter(|_| !symbol.local && text.contains("responds_to?"));
             // Rename also inspects opaque macro bodies and predicates.
@@ -288,13 +313,14 @@ impl Server {
             {
                 let mut candidates = offsets.clone();
                 let context = self.reachable_in(uri, &mut graphs);
-                if !context
-                    .iter()
-                    .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
+                if !sdk
+                    && !context
+                        .iter()
+                        .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
                 {
                     continue;
                 }
-                if new_name.is_none() && !symbol.local && !self.open.contains_key(uri) {
+                if !sdk && new_name.is_none() && !symbol.local && !self.open.contains_key(uri) {
                     let source = &self.sources[uri];
                     if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                         // No source nodes are read here. Scope and spelling come
@@ -315,8 +341,12 @@ impl Server {
                         }
                     }
                 }
-                let scan = |doc: &Document, hits: &mut Vec<Value>| -> rename::Checked<bool> {
+                let scan = |doc: &Document,
+                            candidates: &[usize],
+                            hits: &mut Vec<Value>|
+                 -> rename::Checked<bool> {
                     let mut analysis = Analysis::new(uri, doc, context.clone(), self.target(uri));
+                    analysis.macro_api = Some(&self.macro_api);
                     if !symbol.local && analysis.files.len() > 32 {
                         analysis.use_owners(
                             owners.get_or_init(|| super::owners::Owners::collect(self)),
@@ -326,7 +356,10 @@ impl Server {
                         analysis.check_predicates(&symbol.name, new)?;
                     }
                     let mut siblings = None;
-                    for &byte in &candidates {
+                    for &byte in candidates {
+                        if sdk && !analysis.token(byte).is_some_and(|id| doc.macro_context(id)) {
+                            continue;
+                        }
                         if new_name.is_none()
                             && !symbol.local
                             && analysis.hosts.is_empty()
@@ -368,36 +401,48 @@ impl Server {
                     // file. A local result may also need a skipped definition.
                     Ok(analysis.hint_calls.get().is_none() && !analysis.missing_body.get())
                 };
-                if let Some(file) = self.open.get(uri) {
+                let full;
+                let selected;
+                let (raw, view) = if let Some(file) = self.open.get(uri) {
                     let view = if new_name.is_none() {
                         file.view(self.target(uri))
                     } else {
                         None
                     };
-                    scan(view.map_or(&file.doc, |v| &v.doc), &mut hits)?;
-                    continue;
-                }
-                if new_name.is_none()
-                    && !guarded
-                    && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
-                {
-                    let start = hits.len();
-                    if scan(&doc, &mut hits)? {
-                        continue;
+                    (&file.doc, view)
+                } else {
+                    if new_name.is_none()
+                        && !guarded
+                        && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+                    {
+                        let start = hits.len();
+                        if scan(&doc, &candidates, &mut hits)? {
+                            continue;
+                        }
+                        hits.truncate(start);
                     }
-                    hits.truncate(start);
+                    full = if self.is_template(uri) {
+                        Document::new_ecr(&mut parser, text.to_owned(), 0)
+                    } else {
+                        Document::new(&mut parser, text.to_owned(), 0)
+                    };
+                    selected = if new_name.is_none() && guarded {
+                        self.target(uri).view(&full)
+                    } else {
+                        None
+                    };
+                    (&full, selected.as_ref())
+                };
+                if sdk && let Some(view) = view {
+                    // A live guard expression is only present in the raw tree.
+                    for byte in &candidates {
+                        if let Some(doc) = view.document_at(raw, *byte) {
+                            scan(doc, std::slice::from_ref(byte), &mut hits)?;
+                        }
+                    }
+                } else {
+                    scan(view.map_or(raw, |v| &v.doc), &candidates, &mut hits)?;
                 }
-                let full = if self.is_template(uri) {
-                    Document::new_ecr(&mut parser, text.to_owned(), 0)
-                } else {
-                    Document::new(&mut parser, text.to_owned(), 0)
-                };
-                let view = if new_name.is_none() && guarded {
-                    self.target(uri).view(&full)
-                } else {
-                    None
-                };
-                scan(view.as_ref().map_or(&full, |v| &v.doc), &mut hits)?;
             }
             Ok(hits)
         };
@@ -441,14 +486,16 @@ impl Server {
         {
             return value;
         }
-        let analysis = Analysis::new(
-            uri,
-            self.open[uri]
-                .view(self.target(uri))
-                .map_or(&self.open[uri].doc, |v| &v.doc),
-            self.reachable(uri),
-            self.target(uri),
-        );
+        let file = &self.open[uri];
+        let doc = match file.view(self.target(uri)) {
+            Some(view) => match view.document_at(&file.doc, byte) {
+                Some(doc) => doc,
+                None => return json!([]),
+            },
+            None => &file.doc,
+        };
+        let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+        analysis.macro_api = Some(&self.macro_api);
         let Some(symbol) = analysis.symbol(byte, self, None) else {
             return json!([]);
         };

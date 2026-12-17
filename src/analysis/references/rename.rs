@@ -39,10 +39,11 @@ fn valid(name: &str, is_constant: bool, method: bool) -> bool {
 
 impl Server {
     fn editable(&self, uri: &str) -> bool {
-        !self
-            .stdlib_root
-            .as_ref()
-            .is_some_and(|root| uri.starts_with(root))
+        uri != self.macro_api.uri
+            && !self
+                .stdlib_root
+                .as_ref()
+                .is_some_and(|root| uri.starts_with(root))
             && (self.projects.is_empty() || Project::find(&self.projects, uri).is_some())
             && self.source(uri).is_some()
     }
@@ -124,7 +125,8 @@ impl Server {
         if self.indexing {
             return Err("Rename requires a complete workspace index");
         }
-        let analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+        let mut analysis = Analysis::new(uri, doc, self.reachable(uri), self.target(uri));
+        analysis.macro_api = Some(&self.macro_api);
         let symbol = analysis.symbol(byte, self, None).ok_or(AMBIGUOUS)?;
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);

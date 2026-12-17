@@ -11,7 +11,7 @@ const MODULE: &str = "Crystal::Macros";
 
 #[derive(Clone, Default)]
 pub(crate) struct MacroApi {
-    uri: String,
+    pub(crate) uri: String,
     methods: BTreeMap<String, Vec<Declaration>>,
     types: BTreeMap<String, Declaration>,
 }
@@ -61,6 +61,27 @@ impl MacroApi {
             }
         }
         api
+    }
+
+    // A generated method's literal name can live inside macro_content,
+    // and a pseudo-method's spelling differs from its SDK declaration.
+    pub(crate) fn method_at(&self, doc: &Document, byte: usize) -> Option<&Declaration> {
+        self.methods.values().flatten().find(|d| {
+            if d.start > byte {
+                return false;
+            }
+            let range = d.selection.json();
+            let Some(start) = doc.offset(&range["start"]) else {
+                return false;
+            };
+            let Some(end) = doc.offset(&range["end"]) else {
+                return false;
+            };
+            (start..=end).contains(&byte)
+                && doc.text.get(start..end).is_some_and(|name| {
+                    name.strip_prefix("__crystal_pseudo_").unwrap_or(name) == d.name
+                })
+        })
     }
 
     pub(crate) fn type_decl(&self, ty: &str) -> Option<(&str, &Declaration)> {

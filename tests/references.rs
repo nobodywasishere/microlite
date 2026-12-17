@@ -797,3 +797,121 @@ User.new.name"#,
         "{change}"
     );
 }
+
+const MACROS: &str = "file:///sdk/compiler/crystal/macros.cr";
+const CATALOG: &str = r#"module Crystal::Macros
+  def flag?(name) : BoolLiteral; end
+  abstract class ASTNode
+    def id : MacroId; end
+    def __crystal_pseudo_is_a?(type) : BoolLiteral; end
+  end
+  class TypeNode < ASTNode; end
+  class MacroId < ASTNode; end
+  class StringLiteral < ASTNode
+    def id : MacroId; end
+  end
+end"#;
+
+fn macro_server() -> Server {
+    let mut s = Server::default();
+    s.request(json!({"method":"uvite/stdlib","params":{"uri":MACROS, "rootUri":"file:///sdk", "text":CATALOG}}));
+    s
+}
+
+#[test]
+fn sdk_macro_references_are_distinct_from_runtime_and_overridden_methods() {
+    let mut s = macro_server();
+    let code = r#"class Post
+  def self.id; end
+end
+Post.id
+macro show(arg)
+  {{ arg.id }}
+  {{ "text".id }}
+  {{ Post.id }}
+  arg.id
+end"#;
+    open(&mut s, ENTRY, code);
+    disk(&mut s, MODEL, "macro other(arg)\n  {{ arg.id.id }}\nend");
+    let mut uses = vec![
+        location(ENTRY, 5, 9, 11),
+        location(ENTRY, 7, 10, 12),
+        location(MODEL, 1, 9, 11),
+        location(MODEL, 1, 12, 14),
+    ];
+    assert_eq!(refs(&mut s, ENTRY, 5, 10, false), uses);
+    assert_eq!(refs(&mut s, ENTRY, 3, 6, false), [location(ENTRY, 3, 5, 7)]);
+    assert_eq!(
+        refs(&mut s, ENTRY, 6, 13, false),
+        [location(ENTRY, 6, 12, 14)]
+    );
+    open(&mut s, MACROS, CATALOG);
+    uses.push(location(MACROS, 3, 8, 10));
+    assert_eq!(refs(&mut s, MACROS, 3, 9, true), uses);
+    for (uri, line, col) in [(ENTRY, 5, 10), (MACROS, 3, 9)] {
+        for new in [None, Some("identifier")] {
+            let reply = rename(&mut s, uri, line, col, new);
+            assert_eq!(reply["error"]["code"], -32803, "{reply}");
+            assert!(
+                reply["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("standard library"),
+                "{reply}"
+            );
+        }
+    }
+    s.request(json!({"method":"uvite/stdlib","params":{"uri":MACROS,"text":null}}));
+    assert!(refs(&mut s, ENTRY, 5, 10, true).is_empty());
+}
+
+#[test]
+fn sdk_macro_references_follow_pseudo_names_and_active_guard_headers() {
+    let mut s = macro_server();
+    let source = "macro show(x)\n  {{ x.is_a?(TypeNode) }}\nend\n{% if flag?(:absent) %}\n  {% if flag?(:nested) %} x {% end %}\n{% end %}";
+    open(&mut s, ENTRY, source);
+    disk(&mut s, MODEL, "{% if flag?(:absent) %} y {% end %}");
+    open(&mut s, MACROS, CATALOG);
+    assert_eq!(
+        refs(&mut s, MACROS, 4, 11, false),
+        [location(ENTRY, 1, 7, 12)]
+    );
+    assert_eq!(
+        refs(&mut s, ENTRY, 3, 8, true),
+        [
+            location(ENTRY, 3, 6, 11),
+            location(MODEL, 0, 6, 11),
+            location(MACROS, 1, 6, 11)
+        ]
+    );
+    assert!(refs(&mut s, ENTRY, 4, 10, true).is_empty());
+}
+
+#[test]
+fn sdk_references_start_at_shared_template_methods_and_ignore_runtime_class_calls() {
+    let mut s = Server::default();
+    let catalog = r#"macro string_methods(kind)
+  def loud : {{kind}}; end
+end
+module Crystal::Macros
+  class TypeNode
+    string_methods TypeNode
+  end
+  class MacroId
+    string_methods MacroId
+  end
+end"#;
+    s.request(json!({"method":"uvite/stdlib","params":{"uri":MACROS,"text":catalog}}));
+    let library = "class Record\n  def self.loud; end\nend\nRecord.loud\nmacro show\n  {{ Record.loud }}\nend";
+    disk(&mut s, MODEL, library);
+    open(&mut s, MACROS, catalog);
+    let uses = [location(MODEL, 5, 12, 16), location(MACROS, 1, 6, 10)];
+    assert_eq!(refs(&mut s, MACROS, 1, 8, true), uses);
+    open(&mut s, MODEL, library);
+    assert_eq!(refs(&mut s, MODEL, 5, 14, true), uses);
+    assert_eq!(
+        refs(&mut s, MODEL, 3, 8, false),
+        [location(MODEL, 3, 7, 11)]
+    );
+    assert_eq!(rename(&mut s, MACROS, 1, 8, None)["error"]["code"], -32803);
+}
