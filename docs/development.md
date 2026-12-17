@@ -46,12 +46,23 @@ Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test
 
 For a release, change `workspace.package.version` in `Cargo.toml`, update the extension manifest and regenerate the lockfile with `cargo metadata --offline --format-version 1 > /dev/null`. Native LSP, MCP and the packaged worker check the version during initialization.
 
+## Reusing query results
+
+[Server::invalidate](../crates/server/src/server/revisions.rs) is the single writer. Each accepted change advances the revision. Replacing a tree expires its node IDs even when the text matches. A save confirming the buffer only changes the disk fallback unless it also retires a compiler snapshot.
+
+* Import graphs record the files they visited. Editing imports invalidates graphs that read those edges. Changes to workspace membership, skipped files, target selection or macro inputs can also change negative lookups and globs, so they invalidate all graphs.
+* References, diagnostics, ECR host captures and expression types depend on the selected program. They can read outside the import graph. A program revision covers those reads. Request-local semantic tables borrow one snapshot and expire with it.
+* Host tickets and saved compiler records are inputs. Keep subscriptions until the host drains the request queue, so a second consumer can reuse an existing watch. Live expansion can survive an edit only after comparing declarations and source anchors. At most one displaced SDK can be revalidated.
+
+WASM executes one request at a time. Native reference searches can borrow the snapshot on up to four scoped workers. They share the import graph cache and macro input registry, so those two locks stay in place. All workers join before the next change.
+
 ## Feature specs
 
 | Check | What fails the test |
 |---|---|
 | [Cursor queries](../tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
 | [Workspace](../tests/workspace.rs) and [navigation](../tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
+| [Workspace edits](../crates/server/tests/edit_sequence.rs) | A warm server diverges from a fresh one across overlays, disk changes, input watches or target switches. |
 | [Edit replay](../tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
 | [Requires](../tests/requires.rs) | A suggested path fails to resolve, a link targets the wrong shard or branch, or its range includes the quotes. |
 | [ECR](../tests/ecr.rs) | Coordinate drift, treating markup as code, stale renderer bindings and ambiguous template callers. |
