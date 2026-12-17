@@ -219,6 +219,9 @@ test("macro editing follows the bundled SDK through incomplete and unsaved expre
   assert.match(hover.contents.value, /identifier/);
   for (const [code, method] of [
     ["{{ foo.i¦d }}", "id"], ["{{ foo.id.cam¦elcase }}", "camelcase"],
+    ["{{ @type.methods.map(&.na¦me) }}", "name"],
+    ["{{ @type.methods.map { |m| m.ar¦gs } }}", "args"],
+    ["{% if foo.is_a?(Stri¦ngLiteral) %} ok {% end %}", "StringLiteral"],
     ["{{ @type.met¦hods }}", "methods"], ["{{ foo.str¦ingify }}", "stringify"]
   ]) {
     const hits = await at("definition", code);
@@ -229,6 +232,26 @@ test("macro editing follows the bundled SDK through incomplete and unsaved expre
   }
   const seen = await at("completion", "{% for method in @type.methods %}{{ method.¦ }}{% end %}");
   assert.ok(seen.some(i => i.label === "args"));
+
+  for (const [source, label] of [
+    ["{{ @¦ }}", "@type"],
+    ["{{ @type.methods.map { |m| m.¦ } }}", "args"],
+    ["{{ @type.methods.map { |m| m.¦", "args"],
+    ["{{ @type.instance_vars.map(&.¦) }}", "type"],
+    ["{{ @type.methods.map(&.name).first.¦ }}", "camelcase"],
+    ["{{ @type.methods.select(&.name).first.args.last.¦ }}", "restriction"],
+    ["{{ @caller.first.¦ }}", "args"],
+    ["{% if foo.is_a?(Str¦ingLiteral) %} ok {% end %}", "StringLiteral"]
+  ]) {
+    const items = await at("completion", source);
+    assert.ok(items.some(i => i.label === label), source);
+  }
+  const yielded = await at("hover", "{{ @type.methods.map { |m| m¦.args } }}");
+  assert.equal(yielded.contents.value, "m : Def");
+  const signature = await at("signatureHelp", "{{ foo.id.camelcase(¦) }}");
+  assert.match(signature.signatures[0].label, /camelcase\(\*, lower : BoolLiteral = false\) : MacroId/);
+  const assign = await at("hover", "{% a = @type.methods.first %} {{ a¦ }}");
+  assert.equal(assign.contents.value, "a : Def | NilLiteral");
   const changed = await at("completion", "{{ foo.id.¦ }}");
   assert.ok(changed.some(i => i.label === "camelcase"));
 });

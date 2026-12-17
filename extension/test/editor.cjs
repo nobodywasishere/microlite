@@ -377,6 +377,28 @@ exports.run = async function () {
   await edit(macroDoc.uri, new vscode.Range(1, 11, 1, 11), ".");
   await checkEdit(macroDoc, 1, 12, "camelcase", "");
 
+
+  const macroAt = async code => {
+    const col = code.indexOf("¦");
+    await edit(macroDoc.uri, macroDoc.lineAt(1).range, code.replace("¦", ""));
+    return new vscode.Position(1, col);
+  };
+  const inside = await macroAt("  {{ @type.methods.map { |m| m.¦ } }}");
+  await checkEdit(macroDoc, 1, inside.character, "args", "");
+  const shorthand = await macroAt("  {{ @type.instance_vars.map(&.ty¦pe) }}");
+  const [typeTarget] = await run("vscode.executeDefinitionProvider", macroDoc.uri, shorthand);
+  assert.equal(typeTarget.uri.toString(), apiDoc.uri.toString());
+  assert.equal(apiDoc.getText(typeTarget.range), "type");
+  const guard = await macroAt("  {% if foo.is_a?(Str¦ingLiteral) %}ok{% end %}");
+  await checkEdit(macroDoc, 1, guard.character, "StringLiteral", "StringLiteral");
+  const [guardTarget] = await run("vscode.executeDefinitionProvider", macroDoc.uri, guard);
+  assert.equal(guardTarget.uri.toString(), apiDoc.uri.toString());
+  assert.equal(apiDoc.getText(guardTarget.range), "StringLiteral");
+  const macroArgs = await macroAt("  {{ foo.id.camelcase(¦) }}");
+  const macroSignature = await run("vscode.executeSignatureHelpProvider", macroDoc.uri, macroArgs);
+  assert.match(macroSignature.signatures[0].label, /lower : BoolLiteral/);
+  assert.ok(macroDoc.isDirty);
+
   // YAML is outside the activation set and near the end of the portable SDK.
   const yaml = await vscode.workspace.openTextDocument({
     language: "crystal", content: 'require "yaml"\nYAML.parse("[]")\n'
