@@ -727,6 +727,55 @@ end"#;
     }
 
     #[test]
+    fn incomplete_calls_keep_adjacent_macro_scopes_and_ranges() {
+        for (body, deleted) in [
+            ("self.visit do\n      item = 1\n    end", "visit do"),
+            ("yield build(self.name)", "name)"),
+            ("items[self.offset]", "offset]"),
+        ] {
+            let source = format!(
+                "class A\n  def test(&block)\n    {body}\n  end\n  def after; end\n  {{% if true %}}def mine; end{{% end %}}\nend\n"
+            );
+            let mut parser = crate::parser();
+            let mut doc = Document::new(&mut parser, source.clone(), 1);
+            let old = Index::collect(&doc);
+            let mut live = collect(&old);
+            let editing = source.replace(deleted, "");
+            doc.change(&mut parser, editing.clone(), 2);
+            let next = Index::collect(&doc);
+            assert_eq!(
+                doc.recovered_dots,
+                [editing.find("self.").unwrap() + 4],
+                "{body}"
+            );
+            assert_eq!(
+                doc.tree.root_node().to_sexp(),
+                Document::new(&mut parser, editing.clone(), 2)
+                    .tree
+                    .root_node()
+                    .to_sexp()
+            );
+            assert!(live.refresh("source", &old, &next), "{body}");
+            let generated = |live: &Live| {
+                live.get("source")
+                    .unwrap()
+                    .1
+                    .declarations
+                    .iter()
+                    .find(|d| d.owner == "A" && d.name == "mine")
+                    .unwrap()
+                    .selection
+                    .json()
+            };
+            assert_eq!(generated(&live), generated(&collect(&index(&editing))));
+            doc.change(&mut parser, source.clone(), 3);
+            assert!(doc.recovered_dots.is_empty());
+            assert!(live.refresh("source", &next, &Index::collect(&doc)));
+            assert!(!live.refresh("source", &old, &index(&editing.replace("mine", "other"))));
+        }
+    }
+
+    #[test]
     fn runtime_calls_and_explicit_block_bodies_do_not_force_expansion() {
         let before = index("def visit(&block : Int32 ->); yield 1; end\nApp.run");
         let after = index("def visit(&block : Int32 ->); nil; end");

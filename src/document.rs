@@ -235,15 +235,21 @@ impl Document {
         let root = self.tree.root_node();
         // A swallowed else is syntactically valid even though it changes
         // the branches. Check line-ending dots in clean trees as well.
+        let stray_end = |root: Node, text: &str| {
+            root.named_child(root.named_child_count().saturating_sub(1))
+                .is_some_and(|last| {
+                    last.kind() == "identifier" && &text[last.byte_range()] == "end"
+                })
+        };
+        let unbalanced = stray_end(root, &self.text);
         if !root.has_error()
             && !self.text.contains(".\n")
             && !self.text.contains(".\r")
-            && !root
-                .named_child(root.named_child_count().saturating_sub(1))
-                .is_some_and(|last| last.kind() == "identifier" && self.source(last) == "end")
+            && !unbalanced
         {
             return;
         }
+        let mut enclosure = None;
         let mut repaired = None;
         for (start, _) in self.text.match_indices('.') {
             let tail = &self.text[start + 1..];
@@ -264,6 +270,29 @@ impl Document {
             } else {
                 if close {
                     continue;
+                }
+                // A truncated call may also lose the opening of a block
+                // or a closing delimiter, swallowing a whole class. Try
+                // at most one repair and only accept a clean full parse.
+                if enclosure.is_none()
+                    && (root.has_error() || unbalanced)
+                    && matches!(dot.kind(), "call" | "assign_call" | "ERROR")
+                    && !crate::analysis::in_text(dot)
+                {
+                    let line = self.text[..start].rsplit('\n').next().unwrap();
+                    let indent = |s: &str| s.len() - s.trim_start().len();
+                    let suffix = if unbalanced
+                        && indent(tail.trim_start_matches(['\r', '\n'])) > indent(line)
+                    {
+                        Some("x do")
+                    } else {
+                        line.bytes().rev().find_map(|byte| match byte {
+                            b'(' => Some("x)"),
+                            b'[' => Some("x]"),
+                            _ => None,
+                        })
+                    };
+                    enclosure = suffix.map(|s| (start + 1, s));
                 }
                 let at = self.text.len() - name.len();
                 let Some(id) = root.named_descendant_for_byte_range(at, at + 1) else {
@@ -309,6 +338,35 @@ impl Document {
                 old_end_position: end,
                 new_end_position: end,
             });
+        }
+        if let Some((at, suffix)) = enclosure
+            && (self.recovered_dots.is_empty() || self.recovered_dots == [at - 1])
+        {
+            let mut text = self.text.clone();
+            text.insert_str(at, suffix);
+            if let Some(mut tree) = parser.parse(&text, None)
+                && !tree.root_node().has_error()
+                && !stray_end(tree.root_node(), &text)
+                && tree
+                    .root_node()
+                    .named_descendant_for_byte_range(at - 1, at)
+                    .is_some_and(|n| n.kind() == "call")
+            {
+                // Collapse the temporary tokens to zero width so a missing
+                // name has no spelling and all user ranges stay exact.
+                let pos = point(&self.text, at);
+                tree.edit(&InputEdit {
+                    start_byte: at,
+                    old_end_byte: at + suffix.len(),
+                    new_end_byte: at,
+                    start_position: pos,
+                    old_end_position: Point::new(pos.row, pos.column + suffix.len()),
+                    new_end_position: pos,
+                });
+                self.recovered_dots = vec![at - 1];
+                self.original = Some(std::mem::replace(&mut self.tree, tree));
+                return;
+            }
         }
         if let Some((text, old)) = repaired
             && let Some(tree) = parser.parse(&text, Some(&old))
