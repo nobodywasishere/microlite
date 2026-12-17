@@ -55,6 +55,12 @@ pub enum Summary {
         position: usize,
         count: usize,
     },
+    // An unevaluated send. Parameter references are declaration slots,
+    // so the same template can be instantiated with independent inputs.
+    Send {
+        name: String,
+        args: Box<[(Option<String>, Summary)]>,
+    },
     Projection {
         source: Box<Summary>,
         name: String,
@@ -774,6 +780,9 @@ fn receiver_projection(doc: &Document, method: Node, expr: Node, depth: u8) -> O
             alternatives(arms)
         }
         "instance_var" => returns::collect(doc, method, expr),
+        "call" if expr.child_by_field_name("receiver").is_none() => {
+            summarize_value(doc, method, expr, depth + 1)
+        }
         "call" => projection(doc, expr, |obj| {
             receiver_projection(doc, method, obj, depth + 1)
         }),
@@ -831,6 +840,39 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             Some(Summary::LiteralBlock {
                 name: doc.source(expr.child_by_field_name("method")?).into(),
                 result: literal_summary(doc, block, 0)?,
+            })
+        }
+        "call"
+            if expr.child_by_field_name("receiver").is_none()
+                && !passes_block(expr)
+                && expr.child(0)?.kind() != "::" =>
+        {
+            let args = expr.child_by_field_name("arguments")?;
+            if args.has_error() || args.named_child_count() > 16 {
+                return None;
+            }
+            let name = doc.source(expr.child_by_field_name("method")?).to_owned();
+            let mut inputs = vec![];
+            for arg in args
+                .named_children(&mut args.walk())
+                .filter(|n| !n.is_extra())
+            {
+                let (label, value) = match arg.kind() {
+                    "splat" | "double_splat" | "block_argument" => return None,
+                    "named_expr" => (
+                        Some(doc.source(arg.child_by_field_name("name")?).to_owned()),
+                        arg.named_child(1)?,
+                    ),
+                    _ => (None, arg),
+                };
+                let value = receiver_projection(doc, method, value, depth + 1)
+                    .or_else(|| literal_summary(doc, value, 0).map(Summary::Named))
+                    .unwrap_or(Summary::Unknown);
+                inputs.push((label, value));
+            }
+            Some(Summary::Send {
+                name,
+                args: inputs.into_boxed_slice(),
             })
         }
         "call" => {

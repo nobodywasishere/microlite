@@ -5,6 +5,12 @@ use tree_sitter::Node;
 
 pub(super) use super::unions::Results;
 
+#[derive(Clone, Copy)]
+pub(super) struct Inputs<'a, 'd> {
+    pub node: Option<Node<'a>>,
+    pub dispatch: &'d crate::parameters::Dispatch<'d>,
+}
+
 impl<'a> Analysis<'a> {
     fn member_type(
         &self,
@@ -147,7 +153,16 @@ impl<'a> Analysis<'a> {
         let mut budget = 24u8.checked_sub(depth)?;
         if let Some(summary) = &method.ty {
             budget = budget.checked_sub(1)?;
-            let value = self.summary_result(target, method, summary, Some(call), &mut budget);
+            let value = self.summary_result(
+                target,
+                method,
+                summary,
+                Some(Inputs {
+                    node: Some(call.0),
+                    dispatch: call.1,
+                }),
+                &mut budget,
+            );
             if value.is_some() || !is_macro {
                 return value;
             }
@@ -207,7 +222,7 @@ impl<'a> Analysis<'a> {
         target: &Receiver,
         method: &Declaration,
         summary: &Summary,
-        call: Option<(Node<'a>, &crate::parameters::Dispatch)>,
+        call: Option<Inputs<'a, '_>>,
         budget: &mut u8,
     ) -> Option<Receiver> {
         match summary {
@@ -296,7 +311,7 @@ impl<'a> Analysis<'a> {
                 types.finish()
             }
             Summary::BlockResult => {
-                let (node, _) = call?;
+                let node = call?.node?;
                 if let Some(block) = node.child_by_field_name("block") {
                     return self.block_result(block);
                 }
@@ -309,7 +324,9 @@ impl<'a> Analysis<'a> {
                 let source = Receiver::from_member(&self.block_input(node, 1, 0, depth)?);
                 self.project_member(source, expr, depth)
             }
-            Summary::Pack(slot) => self.variadic_tuple(call?.0, method, *slot, 24 - *budget, None),
+            Summary::Pack(slot) => {
+                self.variadic_tuple(call?.node?, method, *slot, 24 - *budget, None)
+            }
             Summary::Tuple(fields) => {
                 let mut names = Vec::new();
                 for field in fields {
@@ -349,6 +366,21 @@ impl<'a> Analysis<'a> {
                         .collect();
                     self.block_input_for(None, arm, methods, *count, *position, 24 - *budget)
                 })
+            }
+            Summary::Send { name, args } => {
+                *budget = budget.checked_sub(1)?;
+                let types = args
+                    .iter()
+                    .map(|(_, arg)| {
+                        let ty = self.summary_result(target, method, arg, call, budget)?;
+                        Some(if ty.class {
+                            format!("{}.class", ty.name)
+                        } else {
+                            ty.name
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                self.apply(target, name, args, &types, budget)
             }
             Summary::Projection {
                 source,
@@ -393,7 +425,7 @@ impl<'a> Analysis<'a> {
                 })
             }
             Summary::Forward { .. } => {
-                let (node, _) = call?;
+                let node = call?.node?;
                 self.forwarded_call(target, method, node, budget, |arm, name, depth| {
                     self.call_on(node, arm, name, true, depth)
                 })
@@ -408,7 +440,7 @@ impl<'a> Analysis<'a> {
                 // Unqualified constants in emitted source bind in the caller's namespace.
                 let class = Receiver {
                     name: if method.macro_scope.is_some() {
-                        self.resolve_type(call?.0, owner)
+                        self.resolve_type(call?.node?, owner)
                     } else {
                         self.resolve_in(&method.owner, owner)
                     },
@@ -440,12 +472,14 @@ impl<'a> Analysis<'a> {
             Summary::Argument { index, .. } => {
                 // An argument may supply just one branch of a result. Keep
                 // its call-site type even when other branches are unrelated.
-                if let Some((_, dispatch)) = call
+                if let Some(Inputs { dispatch, .. }) = call
                     && let Some(ty) = dispatch.argument(method, *index)
                 {
                     return Some(Receiver::from_member(&ty));
                 }
-                if let Some((node, _)) = call
+                if let Some(Inputs {
+                    node: Some(node), ..
+                }) = call
                     && let Some(arg) =
                         crate::parameters::argument_for(self.doc, node, method, *index)?
                     && let Some(value) = self.receiver(arg, 24 - *budget)
@@ -462,6 +496,96 @@ impl<'a> Analysis<'a> {
                 })
             }
         }
+    }
+
+    // Apply an indexed send without a source node. The callee only sees
+    // its own parameter slots, even under named or reordered arguments.
+    fn apply(
+        &self,
+        target: &Receiver,
+        name: &str,
+        args: &[(Option<String>, Summary)],
+        types: &[Option<String>],
+        budget: &mut u8,
+    ) -> Option<Receiver> {
+        use crate::parameters::{Dispatch, map_slots, select};
+        let global = Receiver::from_member("");
+        let mut methods = self.lookup(target, name, false);
+        let target = if methods.is_empty() && !target.name.is_empty() {
+            methods = self.lookup(&global, name, false);
+            &global
+        } else {
+            target
+        };
+        let shapes = methods
+            .into_iter()
+            .filter_map(|(uri, d)| {
+                if d.accepts_block() || d.macro_scope.is_some() {
+                    return None;
+                }
+                let map = map_slots(d, args.iter().map(|(label, _)| label.as_deref()), true)?;
+                Some((uri, d, map))
+            })
+            .collect();
+        let mut dispatch = Dispatch::default();
+        let matches = select(self, shapes, types, &mut dispatch, |i, d, slot, ty| {
+            let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN) else {
+                return (2, vec![]);
+            };
+            if let Some(found) =
+                self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
+            {
+                return found;
+            }
+            let rank = self
+                .specialize(target, &d.owner, pattern)
+                .map_or(0, |pat| self.resolved_rank(ty, &pat));
+            (if rank == 0 { 0 } else { rank + 2 }, vec![])
+        });
+        if dispatch.incompatible || matches.is_empty() {
+            return None;
+        }
+        let mut result = Results::default();
+        if dispatch.partial {
+            result.add(UNKNOWN, false)?;
+        }
+        let mut agreed = None;
+        for (_, d, slots) in matches {
+            for (&slot, ty) in slots.iter().zip(types) {
+                if dispatch.argument(d, slot).is_none()
+                    && let Some(ty) = ty
+                {
+                    dispatch.bind(d, slot, ty);
+                }
+            }
+            let value = match d.ty.as_ref() {
+                Some(Summary::Named(ty)) if d.signature.contains("forall") => {
+                    self.bound_return(target, d, ty, &dispatch)
+                }
+                Some(summary) => self.summary_result(
+                    target,
+                    d,
+                    summary,
+                    Some(Inputs {
+                        node: None,
+                        dispatch: &dispatch,
+                    }),
+                    budget,
+                ),
+                None => None,
+            };
+            if !dispatch.distributed {
+                if agreed
+                    .as_ref()
+                    .is_some_and(|prior| Some(prior) != value.as_ref())
+                {
+                    return None;
+                }
+                agreed = Some(value.clone()?);
+            }
+            result.add_type(value)?;
+        }
+        result.finish()
     }
 
     pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {

@@ -292,7 +292,7 @@ impl<'a> Analysis<'a> {
     // shared variables. Partial bindings cannot disprove a candidate.
     pub(crate) fn forall_match<'d>(
         &self,
-        method: Node<'a>,
+        receiver: impl FnOnce() -> Receiver,
         decl: &'d Declaration,
         actual: &str,
         wanted: &str,
@@ -306,12 +306,7 @@ impl<'a> Analysis<'a> {
             *slot = Some(actual.to_owned());
             2
         } else {
-            let recv = method
-                .parent()
-                .and_then(|expr| expr.child_by_field_name("receiver"))
-                .and_then(|node| self.hint_type(node))
-                .unwrap_or_else(|| self.implicit(method));
-            let pattern = vars.resolve(self, &recv, decl, wanted, true)?;
+            let pattern = vars.resolve(self, &receiver(), decl, wanted, true)?;
             let alternatives = unions::members(&pattern);
             // A top-level free variable captures all residual types together,
             // even while dispatch ranks a single arm of the input union.
@@ -371,6 +366,31 @@ impl<'a> Analysis<'a> {
             vars.constrain(self, recv, method, ty, value)?;
         }
         Some(vars)
+    }
+
+    pub(super) fn bound_return(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        result: &str,
+        dispatch: &Dispatch,
+    ) -> Option<Receiver> {
+        let mut vars = Bindings::new(method)?;
+        for (slot, param) in method.parameters.iter().enumerate() {
+            if let Some(ty) = param.ty.as_deref().filter(|ty| vars.mentions(ty))
+                && let Some(actual) = dispatch.argument(method, slot)
+            {
+                vars.constrain(
+                    self,
+                    target,
+                    method,
+                    ty,
+                    Some(Receiver::from_member(&actual)),
+                )?;
+            }
+        }
+        let result = vars.resolve(self, target, method, result, false)?;
+        (result != UNKNOWN).then(|| Receiver::from_member(&result))
     }
 
     pub(super) fn yielded_type(

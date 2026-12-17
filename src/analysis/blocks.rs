@@ -442,7 +442,10 @@ impl<'a> Analysis<'a> {
                     recv,
                     method,
                     summary,
-                    call.map(|node| (node, &dispatch)),
+                    call.map(|node| super::returns::Inputs {
+                        node: Some(node),
+                        dispatch: &dispatch,
+                    }),
                     &mut budget,
                 );
                 if value.is_none()

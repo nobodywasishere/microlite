@@ -15,7 +15,11 @@ pub(crate) struct Dispatch<'a> {
     pub incompatible: bool,
 }
 
-impl Dispatch<'_> {
+impl<'d> Dispatch<'d> {
+    pub(crate) fn bind(&mut self, method: &'d Declaration, slot: usize, ty: &str) {
+        self.bindings.push((method, slot, ty.to_owned()));
+    }
+
     // A method returning its argument sees only the runtime types that
     // actually selected it, including when it is the fallback overload.
     pub(crate) fn argument(&self, method: &Declaration, index: usize) -> Option<String> {
@@ -51,6 +55,194 @@ fn specificity(d: &Declaration) -> (bool, usize) {
         .iter()
         .position(|p| matches!(p.kind, Splat | Named));
     (!keywords, splat.unwrap_or(usize::MAX))
+}
+
+// The same labels, required slots and splats apply to both source calls
+// and symbolic calls retained by a closed declaration.
+pub(crate) fn map_slots<'a>(
+    d: &Declaration,
+    labels: impl ExactSizeIterator<Item = Option<&'a str>>,
+    complete: bool,
+) -> Option<Vec<usize>> {
+    use ParameterKind::*;
+    let params = &d.parameters;
+    let mut result = Vec::with_capacity(labels.len());
+    let mut pos = 0;
+    for label in labels {
+        let i = if let Some(name) = label {
+            params
+                .iter()
+                .position(|p| {
+                    matches!(p.kind, Positional | Named) && p.name == name && p.name != "_"
+                })
+                .or_else(|| params.iter().position(|p| p.kind == Keywords))?
+        } else {
+            match params.get(pos)?.kind {
+                Positional => {
+                    pos += 1;
+                    pos - 1
+                }
+                Splat => pos,
+                _ => return None,
+            }
+        };
+        if !matches!(params[i].kind, Splat | Keywords) && result.contains(&i) {
+            return None;
+        }
+        result.push(i);
+    }
+    if complete
+        && params
+            .iter()
+            .enumerate()
+            .any(|(i, p)| p.required && !result.contains(&i))
+    {
+        return None;
+    }
+    Some(result)
+}
+
+type Mapped<'d> = (&'d str, &'d Declaration, Vec<usize>);
+
+fn zero_argument_matches(mut candidates: Vec<Mapped<'_>>) -> Vec<Mapped<'_>> {
+    let best = candidates.iter().map(|(_, d, _)| specificity(d)).max();
+    candidates.retain(|(_, d, _)| Some(specificity(d)) == best);
+    candidates
+}
+
+// Share the exact same precedence, coverage and projection rules between
+// open expressions and calls in an indexed method contract.
+pub(crate) fn select<'d>(
+    analysis: &Analysis,
+    mut result: Vec<Mapped<'d>>,
+    types: &[Option<String>],
+    dispatch: &mut Dispatch<'d>,
+    rank: impl Fn(usize, &'d Declaration, usize, &str) -> (u8, Vec<(&'d str, String)>),
+) -> Vec<Mapped<'d>> {
+    if types.is_empty() {
+        return zero_argument_matches(result);
+    }
+    if result.is_empty() {
+        return result;
+    }
+    // Distinct receivers in a union dispatch independently. If an
+    // unknown argument could rule out the fixed overload, keep the
+    // variadic candidate too.
+    let (_, first, slots) = &result[0];
+    let compare_shapes = result.iter().skip(1).all(|(_, d, map)| {
+        d.owner == first.owner
+            && types.iter().enumerate().all(|(i, ty)| {
+                ty.is_some()
+                    || restriction(&first.parameters[slots[i]])
+                        == restriction(&d.parameters[map[i]])
+            })
+    });
+    // An argument with no restrictions never affects selection.
+    // Keep its whole type for substitution without splitting it.
+    let axes: Vec<Vec<_>> = types
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| {
+            let Some(name) = ty else { return vec![None] };
+            if result
+                .iter()
+                .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
+            {
+                return vec![None];
+            }
+            // A free variable on a single declaration binds the
+            // entire argument. Keep unknowns inside that slot.
+            if result.len() == 1 && first.free_parameter(slots[i]) {
+                return vec![Some(name.as_str())];
+            }
+            let arms = unions::members(name);
+            dispatch.distributed |= arms.len() > 1;
+            dispatch.partial |= arms.contains(&UNKNOWN);
+            arms.into_iter()
+                .filter(|&t| t != UNKNOWN)
+                .map(Some)
+                .collect()
+        })
+        .collect();
+
+    // Pairwise precedence depends on the sum of the arm counts,
+    // never their product. Limit work on very large overload sets.
+    let cells = axes.iter().map(Vec::len).sum::<usize>();
+    let comparisons = cells
+        .saturating_mul(result.len())
+        .saturating_mul(result.len());
+    if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
+        analysis.exhausted.set(true);
+        dispatch.partial = true;
+        return result;
+    }
+    let candidates: Vec<_> = result
+        .iter()
+        .map(|(_, d, map)| {
+            let mut bindings = coverage::Bindings::default();
+            let ranks = axes
+                .iter()
+                .enumerate()
+                .map(|(i, arms)| {
+                    arms.iter()
+                        .enumerate()
+                        .map(|(j, &arm)| {
+                            let Some(ty) = arm else {
+                                return 6;
+                            };
+                            let (rank, vars) = rank(i, d, map[i], ty);
+                            for (var, value) in vars {
+                                bindings
+                                    .entry(var)
+                                    .or_default()
+                                    .entry(value)
+                                    .or_default()
+                                    .push((i, j));
+                            }
+                            rank
+                        })
+                        .collect()
+                })
+                .collect();
+            coverage::Candidate {
+                bindings,
+                shape: compare_shapes.then(|| specificity(d)),
+                ranks,
+            }
+        })
+        .collect();
+    let Some(coverage) = coverage::solve(&candidates, &mut analysis.solver_budget.borrow_mut())
+    else {
+        analysis.exhausted.set(true);
+        dispatch.partial = true;
+        return result;
+    };
+    dispatch.partial |= coverage.missing;
+    if coverage.missing && !dispatch.distributed {
+        // A missing restriction (e.g. an unindexed enum) does not
+        // invalidate argument labels or block shape for navigation.
+        dispatch.incompatible = true;
+        return result;
+    }
+    let mut winners = coverage.winners.into_iter();
+    result.retain(|(_, method, map)| {
+        let Some(projected) = winners.next().flatten() else {
+            return false;
+        };
+        if !dispatch.distributed {
+            return true;
+        }
+        for ((arms, selected), &slot) in axes.iter().zip(projected).zip(map) {
+            for (ty, keep) in arms.iter().zip(selected) {
+                if keep && let Some(ty) = ty {
+                    dispatch.bind(method, slot, ty);
+                }
+            }
+        }
+        true
+    });
+    dispatch.incompatible = result.is_empty();
+    result
 }
 
 pub(crate) struct Call<'a> {
@@ -262,48 +454,17 @@ impl<'a> Call<'a> {
     // Match shape, not types. An unknown expansion makes later positions
     // uncertain; treat the entire mapping as unavailable in that case.
     pub(crate) fn mapping(&self, d: &Declaration, complete: bool) -> Option<Vec<usize>> {
-        use ParameterKind::*;
         if complete && !self.block_matches(d) {
             return None;
         }
-        let params = &d.parameters;
-        let mut result = Vec::with_capacity(self.args.len());
-        let mut pos = 0;
-        for arg in &self.args {
-            let i = if let Some(name) = arg.name {
-                params
-                    .iter()
-                    .position(|p| {
-                        matches!(p.kind, Positional | Named) && p.name == name && p.name != "_"
-                    })
-                    .or_else(|| params.iter().position(|p| p.kind == Keywords))?
-            } else {
-                match arg.node.kind() {
-                    "splat" | "double_splat" => return None,
-                    _ => match params.get(pos)?.kind {
-                        Positional => {
-                            pos += 1;
-                            pos - 1
-                        }
-                        Splat => pos,
-                        _ => return None,
-                    },
-                }
-            };
-            if !matches!(params[i].kind, Splat | Keywords) && result.contains(&i) {
-                return None;
-            }
-            result.push(i);
-        }
-        if complete
-            && params
-                .iter()
-                .enumerate()
-                .any(|(i, p)| p.required && !result.contains(&i))
+        if self
+            .args
+            .iter()
+            .any(|arg| matches!(arg.node.kind(), "splat" | "double_splat"))
         {
             return None;
         }
-        Some(result)
+        map_slots(d, self.args.iter().map(|arg| arg.name), complete)
     }
 
     fn macro_api(&self, analysis: &Analysis<'a>) -> Option<&'a MacroApi> {
@@ -388,7 +549,19 @@ impl<'a> Call<'a> {
                 }
             }
             (Some(restriction), None) => {
-                if let Some(rank) = analysis.forall_match(self.method, d, ty, restriction, whole) {
+                if let Some(rank) = analysis.forall_match(
+                    || {
+                        self.method
+                            .parent()
+                            .and_then(|expr| expr.child_by_field_name("receiver"))
+                            .and_then(|node| analysis.receiver(node, 0))
+                            .unwrap_or_else(|| analysis.implicit(self.method))
+                    },
+                    d,
+                    ty,
+                    restriction,
+                    whole,
+                ) {
                     return rank;
                 }
                 match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
@@ -427,7 +600,7 @@ impl<'a> Call<'a> {
         depth: u8,
         dispatch: &mut Dispatch<'b>,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
-        let mut result: Vec<_> = candidates
+        let result: Vec<_> = candidates
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
             .collect();
         if !self.args.is_empty()
@@ -451,134 +624,19 @@ impl<'a> Call<'a> {
                     *actual = expanded;
                 }
             }
-            // Distinct receivers in a union dispatch independently. If an
-            // unknown argument could rule out the fixed overload, keep the
-            // variadic candidate too.
-            let (_, first, slots) = &result[0];
-            let compare_shapes = result.iter().skip(1).all(|(_, d, map)| {
-                d.owner == first.owner
-                    && types.iter().enumerate().all(|(i, ty)| {
-                        ty.is_some()
-                            || restriction(&first.parameters[slots[i]])
-                                == restriction(&d.parameters[map[i]])
-                    })
+            return select(analysis, result, &types, dispatch, |i, d, slot, ty| {
+                self.argument_rank(
+                    analysis,
+                    d,
+                    slot,
+                    self.args[i].node,
+                    (ty, types[i].as_deref()),
+                    api,
+                )
             });
-            // An argument with no restrictions never affects selection.
-            // Keep its whole type for substitution without splitting it.
-            let axes: Vec<Vec<_>> = types
-                .iter()
-                .enumerate()
-                .map(|(i, ty)| {
-                    let Some(name) = ty else { return vec![None] };
-                    if result
-                        .iter()
-                        .all(|(_, d, map)| restriction(&d.parameters[map[i]]).is_none())
-                    {
-                        return vec![None];
-                    }
-                    // A free variable on a single declaration binds the
-                    // entire argument. Keep unknowns inside that slot.
-                    if result.len() == 1 && first.free_parameter(slots[i]) {
-                        return vec![Some(name.as_str())];
-                    }
-                    let arms = unions::members(name);
-                    dispatch.distributed |= arms.len() > 1;
-                    dispatch.partial |= arms.contains(&UNKNOWN);
-                    arms.into_iter()
-                        .filter(|&t| t != UNKNOWN)
-                        .map(Some)
-                        .collect()
-                })
-                .collect();
-
-            // Pairwise precedence depends on the sum of the arm counts,
-            // never their product. Limit work on very large overload sets.
-            let cells = axes.iter().map(Vec::len).sum::<usize>();
-            let comparisons = cells
-                .saturating_mul(result.len())
-                .saturating_mul(result.len());
-            if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
-                analysis.exhausted.set(true);
-                dispatch.partial = true;
-                return result;
-            }
-            let candidates: Vec<_> = result
-                .iter()
-                .map(|(_, d, map)| {
-                    let mut bindings = coverage::Bindings::default();
-                    let ranks = axes
-                        .iter()
-                        .enumerate()
-                        .map(|(i, arms)| {
-                            arms.iter()
-                                .enumerate()
-                                .map(|(j, &arm)| {
-                                    let Some(ty) = arm else {
-                                        return 6;
-                                    };
-                                    let (rank, vars) = self.argument_rank(
-                                        analysis,
-                                        d,
-                                        map[i],
-                                        self.args[i].node,
-                                        (ty, types[i].as_deref()),
-                                        api,
-                                    );
-                                    for (var, value) in vars {
-                                        bindings
-                                            .entry(var)
-                                            .or_default()
-                                            .entry(value)
-                                            .or_default()
-                                            .push((i, j));
-                                    }
-                                    rank
-                                })
-                                .collect()
-                        })
-                        .collect();
-                    coverage::Candidate {
-                        bindings,
-                        shape: compare_shapes.then(|| specificity(d)),
-                        ranks,
-                    }
-                })
-                .collect();
-            let Some(coverage) =
-                coverage::solve(&candidates, &mut analysis.solver_budget.borrow_mut())
-            else {
-                analysis.exhausted.set(true);
-                dispatch.partial = true;
-                return result;
-            };
-            dispatch.partial |= coverage.missing;
-            if coverage.missing && !dispatch.distributed {
-                // A missing restriction (e.g. an unindexed enum) does not
-                // invalidate argument labels or block shape for navigation.
-                dispatch.incompatible = true;
-                return result;
-            }
-            let mut winners = coverage.winners.into_iter();
-            result.retain(|(_, method, map)| {
-                let Some(projected) = winners.next().flatten() else {
-                    return false;
-                };
-                if !dispatch.distributed {
-                    return true;
-                }
-                for ((arms, selected), &slot) in axes.iter().zip(projected).zip(map) {
-                    for (ty, keep) in arms.iter().zip(selected) {
-                        if keep && let Some(ty) = ty {
-                            dispatch.bindings.push((method, slot, ty.to_string()));
-                        }
-                    }
-                }
-                true
-            });
-            dispatch.incompatible = result.is_empty();
-        } else if result.len() > 1 {
-            let best = result.iter().map(|(_, d, _)| specificity(d)).max();
-            result.retain(|(_, d, _)| Some(specificity(d)) == best);
+        }
+        if self.args.is_empty() && result.len() > 1 {
+            return zero_argument_matches(result);
         }
         result
     }

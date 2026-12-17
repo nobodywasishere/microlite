@@ -419,3 +419,36 @@ fn closed_methods_retain_each_binding_in_an_assignment_chain() {
         "Bool | Int32",
     );
 }
+
+#[test]
+fn uncalled_wrappers_instantiate_symbolic_sends_without_reversing_overload_precedence() {
+    let lib = r#"class String
+  def strip : String; self; end
+end
+def parse(value : Int32); 1; end
+def parse(value); ""; end
+def clean(x); parse(x).strip; end
+def string_or_number; flag ? "ok" : 1; end
+def identity(x); x; end
+def forward(x); identity(identity(x)); end
+def no_args; 1; end
+def via_empty_call; no_args(); end
+def choose(key : String, *, item : Symbol); item; end
+def choose(key : Int32, *, item); key; end
+def wrap(x, y); choose(x, item: y); end
+def pair(x : T, y : U) : {U, T} forall T, U; end
+def flip(x, y); pair(x, y); end"#;
+    for (expr, expected) in [
+        ("clean(1)", "_"),
+        (r#"clean("hello")"#, "String"),
+        ("clean(string_or_number)", "~String"),
+        ("via_empty_call", "Int32"),
+        ("forward(42)", "Int32"),
+        ("forward(:value)", "Symbol"),
+        ("wrap(1, :yes)", "Int32"),
+        (r#"wrap("hi", :yes)"#, "Symbol"),
+        ("flip(1, :hi)", "{Symbol, Int32}"),
+    ] {
+        returned(lib, expr, expected);
+    }
+}

@@ -1017,7 +1017,7 @@ impl<'a> Analysis<'a> {
             .then_some(first)
     }
 
-    fn implicit(&self, node: Node) -> Receiver {
+    pub(crate) fn implicit(&self, node: Node) -> Receiver {
         let mut name = self.owner(node);
         let class = match ancestors(node).find(|n| n.kind() == "method_def") {
             Some(method) => match method.child_by_field_name("class") {
