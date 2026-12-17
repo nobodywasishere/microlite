@@ -23,10 +23,10 @@ jobs:
       - uses: tree-sitter/setup-action/cli@v1
         with:
           tree-sitter-ref: v0.27.2
-      - name: Enforce the lower layers and world boundary
+      - name: Enforce all Rust module boundaries
         run: |
           python3 -B -m doctest scripts/check-layers.py
-          python3 scripts/check-layers.py --enforce syntax types target macro_values world
+          python3 scripts/check-layers.py --strict
       - name: Run native tests
         run: |
           cargo test --locked
