@@ -203,3 +203,84 @@ end"#;
     );
     assert!(lookup(&many, method, "hover").is_null());
 }
+
+#[test]
+fn indexed_callers_do_not_export_their_type_variables_as_constants() {
+    let source = "class Sink\n  def take(item); it¦em; end\nend";
+    let def = source.replace("it¦em", "item.ma¦rk");
+    for (ty, expected) in [
+        ("T", None),
+        ("Array(T)", Some("~Array(_)")),
+        ("Hash(String, Array(U))", Some("~Hash(String, Array(_))")),
+        ("T | Bool", Some("~Bool")),
+        ("Array(T | String?)", Some("~Array(~String?)")),
+        ("String", Some("~String")),
+        ("::T", Some("~T")),
+        ("Nested::T", Some("~Nested::T")),
+    ] {
+        let lib = format!(
+            r#"class T
+  def mark; end
+end
+module Nested
+  class T; end
+end
+class Driver(T, U)
+  def initialize(@sink : Sink, @payload : {ty}); end
+  def run
+    @sink.take(@payload)
+  end
+end"#
+        );
+        let hint = lookup(&lib, source, "hover");
+        assert_eq!(
+            hint["contents"]["value"].as_str(),
+            expected.map(|name| format!("item : {name}")).as_deref(),
+            "{ty}: {hint}"
+        );
+        let target = lookup(&lib, &def, "definition");
+        if ty == "::T" {
+            assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+        } else {
+            assert_eq!(target, json!([]), "{ty}");
+        }
+    }
+}
+
+#[test]
+fn a_generic_receiver_cannot_dispatch_on_an_unrelated_real_class() {
+    let lib = r#"class Driver(T)
+  def initialize(@receiver : T); end
+  def run
+    @receiver.take(1)
+    T.new.take(false)
+  end
+end"#;
+    let method = "class T\n  def take(item); it¦em; end\nend";
+    assert!(lookup(lib, method, "hover").is_null());
+    let concrete = lib.replace("Driver(T)", "Driver");
+    let hint = lookup(&concrete, method, "hover");
+    assert_eq!(hint["contents"]["value"], "item : ~(Bool | Int32)");
+}
+
+#[test]
+fn method_variables_are_local_to_the_indexed_caller() {
+    let lib = r#"class T; end
+class Driver
+  def initialize(@sink : Sink); end
+  def run(value : T) forall T
+    @sink.take(T.new)
+    @sink.take([] of T)
+    @sink.take(::T.new)
+  end
+end"#;
+    let source = "class Sink\n  def take(item); it¦em; end\nend";
+    let hint = lookup(lib, source, "hover");
+    assert_eq!(
+        hint["contents"]["value"], "item : ~(Array(_) | T)",
+        "{hint}"
+    );
+    let generic = lib.replace("@sink.take(::T.new)", "");
+    let hint = lookup(&generic, source, "hover");
+    assert_eq!(hint["contents"]["value"], "item : ~Array(_)", "{hint}");
+}

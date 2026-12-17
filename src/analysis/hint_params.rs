@@ -1,4 +1,6 @@
-use super::{Analysis, Declaration, Node, Receiver, Summary, returns::Results, unions};
+use super::{
+    Analysis, Declaration, Node, Receiver, Summary, forall::separator, returns::Results, unions,
+};
 use crate::analysis::unions::UNKNOWN;
 use crate::{
     document::Document,
@@ -192,11 +194,8 @@ impl<'a> Analysis<'a> {
             if uri != self.uri || local.owner != owner.name || local.selection != selection {
                 continue;
             }
-            let context = Receiver {
-                name: caller.owner.clone(),
-                class: caller.class_method,
-            };
-            let resolve = |summary| self.summary_result(&context, caller, summary, None, &mut 8);
+            let context = self.caller_context(caller);
+            let resolve = |summary| self.indexed_input(&context, caller, summary);
             let Some(receiver) = resolve(&site.receiver) else {
                 continue;
             };
@@ -224,6 +223,72 @@ impl<'a> Analysis<'a> {
             }
         }
         types.finish()
+    }
+
+    fn indexed_input(
+        &self,
+        context: &Receiver,
+        caller: &Declaration,
+        summary: &Summary,
+    ) -> Option<Receiver> {
+        let vars = caller.signature.rsplit_once("forall").map(|(_, vars)| vars);
+        let free = |name: &str| vars.is_some_and(|vars| vars.split(',').any(|v| v.trim() == name));
+        // Constructors bypass specialization. A free T.new cannot establish
+        // the type of either a receiver or an argument.
+        if let Summary::ClassCall { owner, .. } = summary {
+            let head = owner.split("::").next()?;
+            if free(head)
+                || (context.name != caller.owner
+                    && self.type_parameter(&caller.owner, head).is_some())
+            {
+                return None;
+            }
+        }
+        // A typed literal like [] of U can also mention a method variable.
+        let erased;
+        let input = if let Summary::Named(ty) = summary
+            && vars.is_some()
+        {
+            let mut name = String::new();
+            for token in ty.split_inclusive(separator) {
+                let part = token.trim_end_matches(separator);
+                name.push_str(if free(part) { UNKNOWN } else { part });
+                name.push_str(&token[part.len()..]);
+            }
+            erased = Summary::Named(name);
+            &erased
+        } else {
+            summary
+        };
+        self.summary_result(context, caller, input, None, &mut 8)
+    }
+
+    // A detached call has no instantiation for its enclosing class. Use
+    // Driver(_, _) so normal field and argument specialization erases only
+    // free slots, before resolving constants such as a real ::T.
+    fn caller_context(&self, caller: &Declaration) -> Receiver {
+        let owner = &caller.owner;
+        let params = self.contributing(owner).find_map(|(_, index)| {
+            index.constants.get(owner)?.iter().find_map(|&i| {
+                let d = &index.declarations[i];
+                let (_, tail) = d.signature.split_once(&d.name)?;
+                Some(tail.strip_prefix('(')?.split_once(')')?.0)
+            })
+        });
+        let name = if let Some(params) = params {
+            let args = params
+                .split(',')
+                .take(64)
+                .map(|_| UNKNOWN)
+                .collect::<Vec<_>>();
+            format!("{owner}({})", args.join(", "))
+        } else {
+            owner.clone()
+        };
+        Receiver {
+            name,
+            class: caller.class_method,
+        }
     }
 
     // An ancestor's positional restriction is evidence for one path into
