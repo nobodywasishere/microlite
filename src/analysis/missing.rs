@@ -205,14 +205,24 @@ impl<'a> Analysis<'a> {
         node: Node<'a>,
         byte: usize,
     ) -> Vec<(&str, &Declaration)> {
+        self.resolved_targets(node, byte, self.has_missing_hooks())
+    }
+
+    // Rank overloads independently for each receiver. A typed parameter on
+    // one member of a union cannot outrank a method on a different member.
+    pub(crate) fn resolved_targets(
+        &self,
+        node: Node<'a>,
+        byte: usize,
+        allow_missing: bool,
+    ) -> Vec<(&str, &Declaration)> {
         if let Some(targets) = self.macro_targets(node) {
             return self.narrow_overloads(node, targets, 0);
         }
-        if node.kind() != "identifier"
+        if !matches!(node.kind(), "identifier" | "operator")
             || named_key(node)
             || in_text(node)
             || node.is_missing()
-            || !self.has_missing_hooks()
         {
             return self.narrow_overloads(node, self.targets(node, byte), 0);
         }
@@ -223,13 +233,22 @@ impl<'a> Analysis<'a> {
         let Some((target, name, external)) = self.dispatch(expr, 0) else {
             return vec![];
         };
-        let mut results: Vec<(&str, &Declaration)> = vec![];
-        for arm in target.alternatives().unwrap_or_else(|| vec![target]) {
-            let mut methods =
-                self.narrow_overloads(expr, self.call_targets(expr, &arm, &name, external), 0);
-            if let Some(expansion) = self.missing(expr, &arm, &name, external, &methods, 0) {
-                methods = vec![expansion.hook];
+        let resolve = |arm: &Receiver| {
+            let methods =
+                self.narrow_overloads(expr, self.call_targets(expr, arm, &name, external), 0);
+            if allow_missing
+                && let Some(expansion) = self.missing(expr, arm, &name, external, &methods, 0)
+            {
+                return vec![expansion.hook];
             }
+            methods
+        };
+        let Some(arms) = target.alternatives() else {
+            return resolve(&target);
+        };
+        let mut results: Vec<(&str, &Declaration)> = vec![];
+        for arm in arms {
+            let methods = resolve(&arm);
             if methods.is_empty() {
                 return vec![];
             }

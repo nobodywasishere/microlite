@@ -185,3 +185,35 @@ end"#;
         );
     }
 }
+
+#[test]
+fn wildcard_overrides_still_reach_super_and_do_not_hide_other_receivers() {
+    let library = r#"class Parent
+  def visit(source : String) : Int32; 1; end
+end
+class Child < Parent
+  def visit(source : _) : Bool; super(source); true; end
+end
+class Sibling < Parent; end"#;
+    let targets = ask(library, r#"Child.new.vi¦sit("text")"#, "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+    assert_eq!(targets[0]["range"]["start"]["line"], 4);
+    let targets = ask("", &library.replace("super", "su¦per"), "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+    assert_eq!(targets[0]["range"]["start"]["line"], 2);
+    let targets = ask(
+        library,
+        r#"def run(obj : Child | Sibling)
+  obj.vi¦sit("text")
+end"#,
+        "definition",
+    );
+    let mut lines: Vec<_> = targets
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [1, 4]);
+}

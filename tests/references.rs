@@ -984,3 +984,34 @@ fn word_index_follows_guarded_disk_changes_and_open_buffers_without_disk_hits() 
     s.request(json!({"method":"uvite/file","params":{"uri":ENTRY,"text":null}}));
     assert!(refs(&mut s, MODEL, 1, 8, false).is_empty());
 }
+
+#[test]
+fn references_dispatch_union_receivers_independently_before_comparing_overloads() {
+    let mut server = workspace();
+    open(
+        &mut server,
+        MODEL,
+        r#"class First
+  def write(value); end
+end
+class Second
+  def write(text : String); end
+  def write(num : Int32); end
+end"#,
+    );
+    disk(
+        &mut server,
+        ENTRY,
+        r#"require "./model"
+def emit(outlet : First | Second)
+  outlet.write("test")
+end"#,
+    );
+    for line in [1, 4] {
+        assert_eq!(
+            refs(&mut server, MODEL, line, 7, false),
+            [location(ENTRY, 2, 9, 14)]
+        );
+    }
+    assert!(refs(&mut server, MODEL, 5, 7, false).is_empty());
+}

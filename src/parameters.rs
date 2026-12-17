@@ -770,8 +770,13 @@ impl<'a> Analysis<'a> {
         end: usize,
         hints: &mut Vec<(usize, Value)>,
     ) {
-        let matches = call.matching(self, self.candidates(call), 0, &mut Dispatch::default());
-        let Some((_, first, indices)) = matches.first() else {
+        let matches: Vec<_> = self
+            .resolved_targets(call.method, call.method.start_byte(), false)
+            .into_iter()
+            .filter(|(_, d)| d.callable())
+            .filter_map(|(_, d)| Some((d, call.mapping(d, true)?)))
+            .collect();
+        let Some((first, indices)) = matches.first() else {
             return;
         };
         for (i, arg) in call.args.iter().enumerate() {
@@ -782,7 +787,7 @@ impl<'a> Analysis<'a> {
             let param = &first.parameters[indices[i]];
             if param.kind != ParameterKind::Positional
                 || matches!(param.name.as_str(), "" | "_")
-                || matches.iter().any(|(_, d, map)| {
+                || matches.iter().any(|(d, map)| {
                     let p = &d.parameters[map[i]];
                     p.kind != param.kind || p.name != param.name
                 })

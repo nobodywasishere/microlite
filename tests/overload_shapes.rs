@@ -402,3 +402,21 @@ end
     );
     assert_eq!(definitions(&literal), [14]);
 }
+
+#[test]
+fn a_typed_union_member_cannot_choose_a_parameter_label_for_another_receiver() {
+    let source = r#"class First
+  def write(value); end
+end
+class Second
+  def write(text : String); end
+  def write(num : Int32); end
+end
+def emit(outlet : First | Second)
+  outlet.write("test")¦
+end"#;
+    let hints = ask(source, "inlayHint");
+    assert!(!hints.to_string().contains("text:"), "{hints}");
+    let hints = ask(&source.replace("write(value)", "write(text)"), "inlayHint");
+    assert!(hints.to_string().contains("text:"), "{hints}");
+}

@@ -136,13 +136,19 @@ impl<'a> Analysis<'a> {
         if !targets.iter().any(relevant) {
             return Some(false);
         }
-        Some(
-            targets.len() == 1
-                || self
-                    .narrow_overloads(id, targets.clone(), 0)
-                    .iter()
-                    .any(relevant),
-        )
+        if targets.len() == 1 {
+            return Some(true);
+        }
+        // A pooled list of candidates loses the receiver of each overload.
+        // Revisit the call only if distinct owners could be union members.
+        let selected = if call.child_by_field_name("receiver").is_some()
+            && targets.iter().any(|(_, d)| d.owner != targets[0].1.owner)
+        {
+            self.resolved_targets(id, byte, false)
+        } else {
+            self.narrow_overloads(id, targets.clone(), 0)
+        };
+        Some(selected.iter().any(relevant))
     }
 
     // Resolve indexed class calls in the caller's current project. A
