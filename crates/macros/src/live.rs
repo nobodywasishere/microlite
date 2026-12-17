@@ -12,15 +12,29 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod effects;
 pub use effects::import_branches;
 
-fn expand_site(
+// A failed invocation may still bound its effects to specific owners.
+// A hook can emit usable source even if a sibling has unbounded effects.
+#[derive(Default)]
+struct SiteEffects {
+    open_owners: HashSet<String>,
+    unbounded: bool,
+}
+
+struct SiteExpansion {
+    output: Option<(String, Option<Span>)>,
+    effects: SiteEffects,
+    reads: HashSet<String>,
+}
+
+fn render_site(
     site: &Site,
     ctx: &Context,
     parser: &mut tree_sitter::Parser,
     tables: Tables<'_>,
     depth: usize,
-    incomplete: &mut bool,
-    open_owners: &mut HashSet<String>,
+    effects: &mut SiteEffects,
 ) -> Option<(String, Option<Span>)> {
+    let open_owners = &mut effects.open_owners;
     let macros = tables.macros;
     let doc = Document::new(parser, site.code.to_string(), 0);
     let root = doc.tree.root_node();
@@ -44,7 +58,7 @@ fn expand_site(
             {
                 return Some((String::new(), None));
             }
-            *incomplete |= opaque_splice(&doc) || calls_macro(&site.code, macros);
+            effects.unbounded |= opaque_splice(&doc) || calls_macro(&site.code, macros);
             return None;
         };
         // Nested expansions have already lost their original offsets.
@@ -121,7 +135,7 @@ fn expand_site(
                 ..*ctx
             };
             let Some(parsed) = candidate.parsed(ctx, parser) else {
-                *incomplete = true;
+                effects.unbounded = true;
                 return None;
             };
             if let Some((text, _)) = super::expand_parsed(
@@ -136,7 +150,7 @@ fn expand_site(
                     return Some((text, None));
                 }
                 if hooks.len() + text.len() >= WORK_BYTES {
-                    *incomplete = true;
+                    effects.unbounded = true;
                     return None;
                 }
                 hooks.push_str(&text);
@@ -146,7 +160,7 @@ fn expand_site(
                     effects::bound(ctx, parsed, node, parser, tables, open_owners, false)
                 });
                 if site.hook.is_some() {
-                    *incomplete |= bounded.is_none();
+                    effects.unbounded |= bounded.is_none();
                 } else {
                     // Don't retry a matching but unresolved call in another scope.
                     return bounded.map(|()| (String::new(), None));
@@ -227,6 +241,79 @@ fn install(hooks: &mut Macros, added: Vec<Candidate>) {
 enum Job {
     Site(Site),
     Added { method: usize, hook: usize },
+}
+
+impl Job {
+    fn expand(
+        &self,
+        file: usize,
+        ctx: &Context,
+        parser: &mut tree_sitter::Parser,
+        tables: Tables<'_>,
+        depth: usize,
+    ) -> SiteExpansion {
+        let mut effects = SiteEffects::default();
+        // Capture reflection dependencies across lookup, rendering and
+        // effect projection. Always close the trace, even on a failed hook.
+        if let Some(owners) = ctx.owners {
+            owners.trace();
+        }
+        let output = match self {
+            Self::Site(site) => render_site(site, ctx, parser, tables, depth, &mut effects)
+                .filter(|(text, _)| text.trim() != site.code.trim()),
+            Self::Added { method, hook } => {
+                let candidate = &tables.hooks[ctx.owner][*hook];
+                candidate.parsed(ctx, parser).and_then(|parsed| {
+                    let hook_ctx = Context {
+                        inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
+                        ..*ctx
+                    };
+                    super::method_hook(
+                        &hook_ctx,
+                        parsed,
+                        ctx.files[candidate.file].1.declarations[candidate.index]
+                            .range
+                            .start_line(),
+                        Value::Method(file, *method),
+                    )
+                    .or_else(|| {
+                        effects::bound(
+                            ctx,
+                            parsed,
+                            super::macro_node(parsed)?,
+                            parser,
+                            tables,
+                            &mut effects.open_owners,
+                            false,
+                        )?;
+                        Some(String::new())
+                    })
+                    .map(|text| (text, None))
+                })
+            }
+        };
+        let reads = ctx
+            .owners
+            .map(super::Owners::take_reads)
+            .unwrap_or_default();
+        if output.is_none() {
+            // A hook or a literal conditional can be confined to its
+            // namespace. Otherwise it could have reopened arbitrary types.
+            if let Self::Site(site) = self
+                && !ctx.owner.is_empty()
+                && (site.hook.is_some() || (site.name.is_none() && !escapes_owner(&site.code)))
+            {
+                effects.open_owners.insert(ctx.owner.to_owned());
+            } else {
+                effects.unbounded = true;
+            }
+        }
+        SiteExpansion {
+            output,
+            effects,
+            reads,
+        }
+    }
 }
 
 struct Work {
@@ -711,53 +798,17 @@ impl Live {
                 macros: &macros,
                 hooks: &hooks,
             };
-            owners.trace();
-            let expansion = match &job {
-                Job::Site(site) => expand_site(
-                    site,
-                    &ctx,
-                    &mut parser,
-                    tables,
-                    depth,
-                    &mut live.incomplete,
-                    &mut live.open_owners,
-                )
-                .filter(|(text, _)| text.trim() != site.code.trim()),
-                Job::Added { method, hook } => {
-                    let candidate = &hooks[owner][*hook];
-                    let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
-                        live.incomplete = true;
-                        continue;
-                    };
-                    let hook_ctx = Context {
-                        inputs: ctx.inputs.map(|view| view.at(ctx.files[candidate.file].0)),
-                        ..ctx
-                    };
-                    super::method_hook(
-                        &hook_ctx,
-                        parsed,
-                        ctx.files[candidate.file].1.declarations[candidate.index]
-                            .range
-                            .start_line(),
-                        Value::Method(i, *method),
-                    )
-                    .or_else(|| {
-                        effects::bound(
-                            &ctx,
-                            parsed,
-                            super::macro_node(parsed)?,
-                            &mut parser,
-                            tables,
-                            &mut live.open_owners,
-                            false,
-                        )?;
-                        Some(String::new())
-                    })
-                    .map(|text| (text, None))
-                }
+            let SiteExpansion {
+                output,
+                effects,
+                reads,
+            } = job.expand(i, &ctx, &mut parser, tables, depth);
+            live.incomplete |= effects.unbounded;
+            live.open_owners.extend(effects.open_owners);
+            let Some((source, origin)) = output else {
+                continue;
             };
-            let reads = owners.take_reads();
-            if !reads.is_empty() && expansion.is_some() {
+            if !reads.is_empty() {
                 let site = match &job {
                     Job::Site(site) => site.clone(),
                     Job::Added { hook, .. } => {
@@ -779,19 +830,6 @@ impl Live {
                 };
                 live.reflections.push((reads, site));
             }
-            let Some((source, origin)) = expansion else {
-                // A macro can reopen arbitrary types. Only a literal
-                // conditional confined to the current namespace is local.
-                if let Job::Site(site) = &job
-                    && !owner.is_empty()
-                    && (site.hook.is_some() || (site.name.is_none() && !escapes_owner(&site.code)))
-                {
-                    live.open_owners.insert(owner.to_owned());
-                } else {
-                    live.incomplete = true;
-                }
-                continue;
-            };
             if source.trim().is_empty() {
                 continue;
             }
@@ -954,6 +992,60 @@ end"#,
 end"#,
         );
         assert!(collect(&after).complete_for("Item"));
+    }
+
+    #[test]
+    fn an_unbounded_hook_keeps_its_siblings_output_and_discards_its_own() {
+        let live = collect(&index(
+            r#"class Parent
+  macro inherited
+    def self.retained; end
+  end
+  macro inherited
+    def self.discarded; end
+    {{ read_file("unknown").id }}
+  end
+end
+class Child < Parent; end"#,
+        ));
+        let (_, overlay) = live.get("source").unwrap();
+        let generated = |name: &str| {
+            overlay
+                .declarations
+                .iter()
+                .any(|d| d.generated && d.owner() == "Child" && d.name == name)
+        };
+        assert!(generated("retained"));
+        assert!(!generated("discarded"));
+        assert!(!live.complete_for("Unrelated"));
+    }
+
+    #[test]
+    fn empty_hook_output_still_remembers_the_declarations_it_consulted() {
+        let main = index(
+            r#"module Registry; end
+class Item
+  macro method_added(method)
+    {% if Registry.has_constant?(:ACTIVE) %}
+      def self.activated; end
+    {% end %}
+  end
+  def trigger; end
+end"#,
+        );
+        let live = collect(&main);
+        assert!(live.get("source").is_none());
+        assert!(live.complete_for("Item"));
+        let optional = index("module Registry; ACTIVE = true; end");
+        let possible = live
+            .possible(
+                &Live::default(),
+                &[("source", &main)],
+                &[("optional", &optional)],
+            )
+            .unwrap();
+        assert!(!possible.complete_for("Item"));
+        assert!(possible.complete_for("Unrelated"));
     }
 
     #[test]
