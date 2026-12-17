@@ -1,8 +1,8 @@
 # Microlite feature inventory
 
-**Microlite 0.28.0 · December 17, 2026**
+**Microlite 0.28.1 · December 17, 2026**
 
-Microlite advertises 17 standard LSP providers. Version 0.28.0 adds Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
+Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
 ## What the servers advertise
 
@@ -46,7 +46,7 @@ Versions were Microlite 0.28.0, [Crystalline 0.20.0](https://github.com/elbywan/
 
 To reproduce this comparison, use `connect(root, program, args, {waitMs: 0})` from [bench/lsp.mjs](bench/lsp.mjs) with a fresh directory for each binary. Pass `["--stdio"]` for Microlite and `[]` for the others. Read `client.info.capabilities` before calling `await client.close()`. This captures the initial response. Clients with different capabilities or dynamic registrations may see a different set.
 
-- **Diagnostics.** The table counts pull diagnostics. Crystalline checks on save, Crystal V2 publishes diagnostics and Ameba-LS publishes lint findings. Microlite checks the current buffer for syntax and local errors, including incomplete calls and duplicate names. Its quick fixes cover selected syntax problems. Lattice advertises workspace diagnostics and additional rewrite and source actions.
+- **Diagnostics.** The table counts pull diagnostics. Crystalline checks on save, Crystal V2 publishes diagnostics and Ameba-LS publishes lint findings. Microlite checks [syntax and local errors](docs/reference.md#live-diagnostics-and-quick-fixes) on unsaved edits. Starting with 0.28.1, the native server publishes diagnostics when a client advertises push support alone. Its quick fixes cover selected syntax problems. Lattice advertises workspace diagnostics and additional rewrite and source actions.
 - **Rename.** All four servers that advertise rename support `prepareRename` to validate the target before editing. Microlite can preserve external parameter labels and refuse ambiguous, conflicting or generated targets. References can still be incomplete when a receiver or macro expansion is unresolved. [Rename tests](tests/rename_safety.rs)
 - **Granularity.** Lattice routes declaration to its definition handler. Its [on-type formatter](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/1a3eb105e1b59f0c7c6227737b4a9dcfea489b47/src/lsp/server/formatting.cr) reindents existing closers. Crystal V2's [range formatter](https://github.com/skuznetsov/crystal_lsp/blob/5bc7b0c8a1028a568592f36aed07385dd0e48e93/src/compiler/lsp/server.cr#L10283-L10299) delegates to whole-document formatting.
 - **Other protocol options.** Microlite returns documentation and edits directly. It has no separate item resolution, partial-result streaming, notebook sync or file rename edits for imports. The comparison excludes proposals in this model such as inline completion and multi-range formatting.
