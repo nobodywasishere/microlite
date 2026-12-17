@@ -1,7 +1,7 @@
 //! Protocol regressions from isolated Crystal 1.22.3 --no-codegen programs.
 //! Crystal does not instantiate the uncalled methods. We check their bodies too.
-//! A missing method is intentionally silent. No entry in a partial index
-//! can establish the absence of inherited or generated methods.
+//! These standalone files have no program or prelude. See missing_methods.rs
+//! for name diagnostics with a complete lookup path.
 use microlite::Server;
 use serde_json::{Value, json};
 
@@ -138,8 +138,12 @@ fn literal_splats_keep_labels_and_heredoc_bodies_are_not_arguments() {
 
 #[test]
 fn macro_arguments_need_not_be_called() {
-    let source = "macro ignore(x); nil; end\ndef go(x); end\nignore(go(1,2))";
-    assert_eq!(report(&mut open(source)), Vec::<Value>::new());
+    for source in [
+        "macro ignore(x); nil; end\ndef go(x); end\nignore(go(1,2))",
+        "module M; macro ignore(x); nil; end; end\nclass C; include M; end\ndef go(x); end\nC.ignore(go(1,2))",
+    ] {
+        assert_eq!(report(&mut open(source)), Vec::<Value>::new());
+    }
 }
 
 #[test]

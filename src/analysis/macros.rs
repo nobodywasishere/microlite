@@ -32,7 +32,9 @@ impl Analysis<'_> {
             name: owner.into(),
             class: !owner.is_empty(),
         };
-        self.methods(&class)
+        self.implicit_scopes(&class)
+            .into_iter()
+            .flat_map(move |(scope, _)| self.owner_methods(scope.name, scope.class, true))
             .filter(move |(_, d)| d.name == name && d.macro_scope.is_some())
     }
 
