@@ -122,12 +122,14 @@ impl<'a> Analysis<'a> {
         method: &Declaration,
         budget: &mut u8,
     ) -> Option<Receiver> {
-        *budget = budget.checked_sub(1)?;
         if method.generated && method.ty.is_none() && !target.class && !method.name.ends_with('=') {
             let field = format!("@{}", method.name.trim_end_matches('?'));
             return self.field_type(target, &field);
         }
-        self.summary_result(target, method, method.ty.as_ref()?, None, budget)
+        let summary = method.ty.as_ref()?;
+        self.inference.summary(target, method, budget, |budget| {
+            self.summary_result(target, method, summary, None, budget)
+        })
     }
 
     pub(super) fn call_summary_result(

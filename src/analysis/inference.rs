@@ -18,9 +18,71 @@ pub(super) struct Inference {
     pub(super) depth: Cell<u8>,
     slots: RefCell<HashMap<usize, Option<Rc<Receiver>>>>,
     types: RefCell<HashSet<Rc<Receiver>>>,
+    summaries: RefCell<Vec<Frame>>,
+}
+
+// Only detached summaries are shared here. An application with actual
+// arguments or a block has its own bindings. Declarations come from the
+// immutable indexes of this analysis and are compared by identity only.
+struct Frame {
+    declaration: *const super::Declaration,
+    target: Rc<Receiver>,
+    value: Receiver,
+    recursive: bool,
 }
 
 impl Inference {
+    pub(super) fn summary(
+        &self,
+        target: &Receiver,
+        declaration: &super::Declaration,
+        budget: &mut u8,
+        mut evaluate: impl FnMut(&mut u8) -> Option<Receiver>,
+    ) -> Option<Receiver> {
+        if let Some(frame) = self
+            .summaries
+            .borrow_mut()
+            .iter_mut()
+            .find(|f| std::ptr::eq(f.declaration, declaration) && f.target.as_ref() == target)
+        {
+            frame.recursive = true;
+            return Some(frame.value.clone());
+        }
+
+        // A cycle initially contributes no exits. Re-evaluate only the
+        // component whose result fed back into itself. Unrelated unresolved
+        // paths still contribute '_'. Growing types share the caller's fuel.
+        let mut frame = Frame {
+            declaration,
+            target: self.intern(target.clone()),
+            value: Receiver::from_member("NoReturn"),
+            recursive: false,
+        };
+        loop {
+            *budget = budget.checked_sub(1)?;
+            self.summaries.borrow_mut().push(frame);
+            let next = evaluate(budget);
+            frame = self.summaries.borrow_mut().pop().unwrap();
+            let next = next?;
+            // An ungrounded cycle never supplies evidence for its own
+            // type. The seed must not escape as a proven NoReturn.
+            if frame.recursive && next.name == "NoReturn" {
+                return None;
+            }
+            if !frame.recursive || next == frame.value {
+                return Some(next);
+            }
+            if *budget == 0 {
+                let mut partial = unions::Results::default();
+                partial.add_type(Some(next))?;
+                partial.add(UNKNOWN, false)?;
+                return partial.finish();
+            }
+            frame.value = next;
+            frame.recursive = false;
+        }
+    }
+
     fn intern(&self, ty: Receiver) -> Rc<Receiver> {
         let mut types = self.types.borrow_mut();
         if let Some(existing) = types.get(&ty) {

@@ -516,3 +516,52 @@ end"#;
         );
     }
 }
+
+#[test]
+fn mutually_recursive_summaries_converge_without_erasing_unknown_exits() {
+    let lib = "class Loop
+  def first
+    return 1 if done?
+    second
+  end
+  def second
+    return :other if done?
+    third
+  end
+  def third
+    first
+  end
+end";
+    for entry in ["first", "second", "third"] {
+        for (source, expected) in [
+            (lib.to_owned(), "Int32 | Symbol"),
+            (lib.replace("return 1", "return missing"), "~Symbol"),
+            (lib.replace("return :other", "return nil"), "Int32?"),
+        ] {
+            let main = format!("value = Loop.new.{entry}\nva¦lue");
+            let hover = query(&source, &main, "hover");
+            assert_eq!(
+                hover["contents"]["value"],
+                format!("value : {expected}"),
+                "{main}\n{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recursive_summaries_have_receiver_specific_bindings() {
+    let lib = "class Loop(T)
+  getter value : T
+  def first
+    return value if done?
+    second
+  end
+  def second
+    first
+  end
+end";
+    let main = "pair = {Loop(String).new.first, Loop(Bool).new.second}\npa¦ir";
+    let hover = query(lib, main, "hover");
+    assert_eq!(hover["contents"]["value"], "pair : {String, Bool}");
+}
