@@ -1,6 +1,6 @@
 use crate::analysis::unions::UNKNOWN;
 use crate::{
-    analysis::{Analysis, ancestors, unions},
+    analysis::{Analysis, ancestors, macro_api::MacroApi, unions},
     document::Document,
     index::{Declaration, Parameter, ParameterKind},
 };
@@ -345,8 +345,14 @@ impl<'a> Call<'a> {
         Some(result)
     }
 
+    fn macro_api(&self, analysis: &Analysis<'a>) -> Option<&'a MacroApi> {
+        analysis
+            .macro_api
+            .filter(|_| analysis.doc.macro_context(self.method))
+    }
+
     // Keep useful evidence even when the next argument is still being typed.
-    fn evidence(&self, analysis: &Analysis<'a>, depth: u8) -> Vec<Option<String>> {
+    fn evidence(&self, analysis: &Analysis<'a>, depth: u8, syntax: bool) -> Vec<Option<String>> {
         self.args
             .iter()
             .map(|arg| {
@@ -355,7 +361,11 @@ impl<'a> Call<'a> {
                 } else {
                     arg.node
                 };
-                analysis.argument_type(node, depth + 1)
+                if syntax {
+                    analysis.macro_type(node, 0)
+                } else {
+                    analysis.argument_type(node, depth + 1)
+                }
             })
             .collect()
     }
@@ -366,6 +376,7 @@ impl<'a> Call<'a> {
         types: &[Option<&str>],
         d: &Declaration,
         map: &[usize],
+        api: Option<&MacroApi>,
     ) -> u8 {
         types
             .iter()
@@ -375,16 +386,30 @@ impl<'a> Call<'a> {
                 let ty = (*ty)?;
                 // Direct matches (including unrestricted arguments) precede
                 // Crystal's implicit casts, which only apply to literals.
-                Some(match restriction(&d.parameters[slot]) {
-                    None => 2,
-                    Some(restriction)
+                Some(match (restriction(&d.parameters[slot]), api) {
+                    (None, _) => 2,
+                    // Macro arguments are syntax nodes. Use only the SDK's
+                    // inheritance graph when matching their restrictions.
+                    (Some(wanted), Some(api)) => {
+                        let arms = unions::members(wanted);
+                        if ty == wanted {
+                            6
+                        } else if arms.contains(&ty) {
+                            5
+                        } else if arms.iter().any(|arm| api.is_a(ty, arm)) {
+                            4
+                        } else {
+                            0
+                        }
+                    }
+                    (Some(restriction), None)
                         if d.signature.rsplit_once("forall").is_some_and(|(_, vars)| {
                             vars.split(',').any(|v| v.trim() == restriction)
                         }) =>
                     {
                         2
                     }
-                    Some(restriction) => {
+                    (Some(restriction), None) => {
                         match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
                             0 if ty == "Symbol"
                                 && analysis.enum_cast(arg.node, &d.owner, restriction) =>
@@ -411,12 +436,13 @@ impl<'a> Call<'a> {
         if map.iter().all(|&i| restriction(&d.parameters[i]).is_none()) {
             return true;
         }
-        let types = self.evidence(analysis, depth);
+        let api = self.macro_api(analysis);
+        let types = self.evidence(analysis, depth, api.is_some());
         let row: Vec<_> = types
             .iter()
             .map(|ty| ty.as_deref().filter(|t| !t.contains(['?', '|'])))
             .collect();
-        row.iter().all(Option::is_none) || self.rank(analysis, &row, d, &map) > 0
+        row.iter().all(Option::is_none) || self.rank(analysis, &row, d, &map, api) > 0
     }
 
     fn matching<'b>(
@@ -430,13 +456,17 @@ impl<'a> Call<'a> {
             .filter_map(|(uri, d)| Some((uri, d, self.mapping(d, true)?)))
             .collect();
         if result.len() > 1 {
-            let mut types = self.evidence(analysis, depth);
+            let api = self.macro_api(analysis);
+            let mut types = self.evidence(analysis, depth, api.is_some());
             for (i, ty) in types.iter_mut().enumerate() {
                 let Some(actual) = ty else { continue };
                 let restrictions = result.iter().filter_map(|(_, d, map)| {
                     Some((d.owner.as_str(), restriction(&d.parameters[map[i]])?))
                 });
-                if let Some(expanded) = analysis.dispatch_types(self.method, actual, restrictions) {
+                if api.is_none()
+                    && let Some(expanded) =
+                        analysis.dispatch_types(self.method, actual, restrictions)
+                {
                     *actual = expanded;
                 }
             }
@@ -485,7 +515,7 @@ impl<'a> Call<'a> {
                 let ranks: Vec<_> = result
                     .iter()
                     .map(|(_, d, map)| {
-                        let rank = self.rank(analysis, evidence, d, map);
+                        let rank = self.rank(analysis, evidence, d, map, api);
                         (
                             rank > 0,
                             rank > 1,
@@ -619,11 +649,17 @@ impl<'a> Analysis<'a> {
         // A missing ')' can flatten "user.search(" into ERROR children.
         // The field names vanish but the dot still identifies the receiver.
         let method = call.method;
+        let syntax = self.doc.macro_context(method);
         let targets = if method.parent().is_some_and(|p| p.is_error())
             && let Some(dot) = method.prev_sibling().filter(|n| n.kind() == ".")
         {
             dot.prev_named_sibling()
                 .and_then(|obj| {
+                    if syntax {
+                        let mut methods = self.macro_members(obj);
+                        methods.retain(|(_, d)| d.name == self.doc.source(method));
+                        return Some(methods);
+                    }
                     Some(self.lookup(
                         &self.receiver(obj, 0)?,
                         self.doc.source(method),
@@ -631,6 +667,14 @@ impl<'a> Analysis<'a> {
                     ))
                 })
                 .unwrap_or_default()
+        } else if syntax {
+            self.macro_targets(method).unwrap_or_else(|| {
+                // User macros are also callable at compile time. Never
+                // fall back to an unrelated runtime method of the same name.
+                let mut targets = self.targets(method, method.start_byte());
+                targets.retain(|(_, d)| d.macro_scope.is_some());
+                targets
+            })
         } else {
             self.targets(method, method.start_byte())
         };
@@ -646,7 +690,8 @@ impl<'a> Analysis<'a> {
         }
         let mut signatures = Vec::new();
         let mut best = None;
-        let evidence = call.evidence(self, 0);
+        let api = call.macro_api(self);
+        let evidence = call.evidence(self, 0, api.is_some());
         let types: Vec<_> = evidence.iter().map(Option::as_deref).collect();
         for (_, d) in self.candidates(&call) {
             let parameters: Vec<_> = d
@@ -665,7 +710,7 @@ impl<'a> Analysis<'a> {
             if active.is_some() || (d.parameters.is_empty() && call.args.is_empty()) {
                 let score = call
                     .mapping(d, false)
-                    .map_or(0, |map| call.rank(self, &types, d, &map));
+                    .map_or(0, |map| call.rank(self, &types, d, &map, api));
                 let rank = (
                     call.block_matches(d),
                     score > 0,
