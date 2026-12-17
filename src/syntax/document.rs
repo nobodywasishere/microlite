@@ -87,6 +87,10 @@ pub struct Document {
 }
 
 impl Document {
+    pub(crate) fn has_guards(&self) -> bool {
+        self.text.contains("{%") && (self.text.contains("if") || self.text.contains("unless"))
+    }
+
     pub fn new(parser: &mut Parser, mut text: String, version: i64) -> Self {
         let source = normalize_cr(&mut text);
         let tree = parser.parse(&text, None).expect("parser configured");

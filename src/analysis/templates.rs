@@ -7,8 +7,8 @@ use crate::types::unions::UNKNOWN;
 use crate::{
     document::{Document, Span},
     index::templates::Site,
-    project::Target,
     server::Server,
+    target::Target,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -54,7 +54,7 @@ impl<'a> Analysis<'a> {
         uri: &'a str,
         doc: &'a Document,
         files: crate::world::Scope<'a>,
-        target: &'a crate::project::Target,
+        target: &'a crate::target::Target,
     ) -> Self {
         Self {
             target,

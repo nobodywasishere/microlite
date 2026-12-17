@@ -19,9 +19,7 @@ fn literal(doc: &Document, node: Node, vars: &HashMap<&str, bool>) -> bool {
         match n.kind() {
             "nil" | "true" | "false" | "integer" | "float" | "char" | "symbol" | "string"
             | "pseudo_constant" | "not" => {}
-            "constant"
-                if crate::project::compiler::predefined(doc.source(n).trim_start_matches("::")) => {
-            }
+            "constant" if crate::target::predefined(doc.source(n).trim_start_matches("::")) => {}
             "identifier" if vars.get(doc.source(n)) == Some(&true) => {}
             "index_call" => {
                 let Some(recv) = n.child_by_field_name("receiver") else {
@@ -106,7 +104,7 @@ fn assignments<'a>(doc: &'a Document, node: Node, vars: &mut HashMap<&'a str, bo
 fn possible_source(
     doc: &Document,
     node: Node,
-    target: Option<&crate::project::Target>,
+    target: Option<&crate::target::Target>,
 ) -> Option<String> {
     projection(doc, node, target, None)
 }
@@ -147,7 +145,7 @@ fn literal_loop(ctx: &Context, doc: &Document, node: Node) -> Option<String> {
 fn projection(
     doc: &Document,
     node: Node,
-    target: Option<&crate::project::Target>,
+    target: Option<&crate::target::Target>,
     mut row: Option<&mut super::super::Eval<'_>>,
 ) -> Option<String> {
     let mut pending = vec![node];

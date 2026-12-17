@@ -41,7 +41,7 @@ pub struct Analysis<'a> {
     inputs: Option<crate::world::Inputs<'a>>,
     pub(crate) compact_unknowns: bool,
     pub(crate) method_evidence: Option<crate::world::MethodEvidence<'a>>,
-    target: &'a crate::project::Target,
+    target: &'a crate::target::Target,
     expansion: Option<macros::Expansion<'a>>,
     pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
     macro_types: std::cell::RefCell<BTreeMap<(usize, u8), Option<String>>>,

@@ -21,7 +21,7 @@ pub(crate) struct OpenFile {
 }
 
 impl OpenFile {
-    pub(crate) fn view(&self, target: &crate::project::Target) -> Option<&guards::View> {
+    pub(crate) fn view(&self, target: &crate::target::Target) -> Option<&guards::View> {
         self.view.get_or_init(|| target.view(&self.doc)).as_ref()
     }
 }
@@ -61,7 +61,7 @@ pub struct Server {
     pub(crate) indexing: bool,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
-    pub(crate) default_target: crate::project::Target,
+    pub(crate) default_target: crate::target::Target,
     pub(crate) open: BTreeMap<String, OpenFile>,
 }
 
@@ -86,7 +86,7 @@ impl Default for Server {
             indexing: false,
             disk: BTreeMap::new(),
             stdlib_root: None,
-            default_target: crate::project::Target::detect(&Value::Null, vec![], None),
+            default_target: crate::target::Target::detect(&Value::Null, vec![], None),
             open: BTreeMap::new(),
         }
     }
@@ -188,7 +188,7 @@ impl Server {
                 self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
                     .as_bool()
                     .unwrap_or(true);
-                self.default_target = crate::project::Target::detect(params, vec![], None);
+                self.default_target = crate::target::Target::detect(params, vec![], None);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
                         "documentHighlightProvider":true,"documentLinkProvider":{},
@@ -711,7 +711,7 @@ impl Server {
             .collect()
     }
 
-    pub(crate) fn target(&self, uri: &str) -> &crate::project::Target {
+    pub(crate) fn target(&self, uri: &str) -> &crate::target::Target {
         Project::find(&self.projects, uri).map_or(&self.default_target, |p| &p.program().target)
     }
 

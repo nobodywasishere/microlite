@@ -1,30 +1,11 @@
 //! Crystal::Program#define_crystal_constants and flags_for_target. No process
 //! or environment access. Unknown build metadata is distinct from known nil.
-use super::Target;
-use crate::macros::Value;
-use serde_json::Value as Json;
-
-pub(crate) const CONSTANTS: &[&str] = &[
-    "BUILD_COMMIT",
-    "BUILD_DATE",
-    "CACHE_DIR",
-    "DEFAULT_PATH",
-    "DESCRIPTION",
-    "PATH",
-    "LIBRARY_PATH",
-    "LIBRARY_RPATH",
-    "VERSION",
-    "LLVM_VERSION",
-    "HOST_TRIPLE",
-    "TARGET_TRIPLE",
-    "USER_FLAGS",
-    "ALL_FLAGS",
-];
-
-pub(crate) fn predefined(path: &str) -> bool {
-    path.strip_prefix("Crystal::")
-        .is_some_and(|name| CONSTANTS.contains(&name))
-}
+use super::Value;
+use crate::{
+    document::Document,
+    target::{Target, predefined},
+};
+use tree_sitter::Node;
 
 // The desktop hosts strip target selection flags before constructing -D.
 const PLATFORM: &str = "unix darwin linux win32 windows android solaris bsd freebsd netbsd openbsd dragonfly wasm wasi wasip1 wasip2 x86_64 i386 aarch64 arm armhf wasm32 avr bits16 bits32 bits64 msvc gnu musl apple";
@@ -34,7 +15,7 @@ impl Target {
         if !predefined(path) {
             return false;
         }
-        let version = || crate::macros::version(self.version()).map(|v| (v.major, v.minor));
+        let version = || super::version(self.version()).map(|v| (v.major, v.minor));
         match path {
             "Crystal::USER_FLAGS" | "Crystal::ALL_FLAGS" => version() >= Some((1, 22)),
             "Crystal::TARGET_TRIPLE" | "Crystal::HOST_TRIPLE" => version() >= Some((1, 11)),
@@ -43,74 +24,9 @@ impl Target {
         }
     }
 
-    pub(super) fn configured(
-        params: &Json,
-        flags: Vec<String>,
-        version: Option<Box<str>>,
-        entry: &Json,
-    ) -> Option<Self> {
-        let mut metadata = std::collections::BTreeMap::new();
-        if let Some(values) = entry.get("compilerConstants") {
-            for (name, value) in values.as_object()? {
-                if !CONSTANTS.contains(&name.as_str())
-                    || matches!(name.as_str(), "VERSION" | "USER_FLAGS" | "ALL_FLAGS")
-                {
-                    return None;
-                }
-                let text = if name == "BUILD_COMMIT" && value.is_null() {
-                    None
-                } else {
-                    Some(value.as_str()?.to_owned())
-                };
-                if name.ends_with("_TRIPLE")
-                    && text.as_ref()?.split('-').filter(|s| !s.is_empty()).count() < 3
-                {
-                    return None;
-                }
-                metadata.insert(name.clone(), text);
-            }
-        }
-        let triple = |name: &str| metadata.get(name).and_then(Option::as_deref);
-        let mut target = Self::platform(params, &flags, triple("TARGET_TRIPLE"));
-        let host = Self::platform(params, &[], triple("HOST_TRIPLE"));
-        target.host = host.triple;
-        target.flags = flags;
-        target.crystal_version = version;
-        target.metadata = metadata;
-        // Never consult the host environment. An omitted key remains
-        // unknown, while an explicit null models a known absent variable.
-        if let Some(vars) = entry.get("macroEnv") {
-            for (key, value) in vars.as_object()? {
-                if key.is_empty() || key.contains(['=', '\0']) {
-                    return None;
-                }
-                let value = if value.is_null() {
-                    None
-                } else {
-                    Some(value.as_str()?.to_owned())
-                };
-                target.macro_env.insert(key.clone(), value);
-            }
-        }
-        Some(target)
-    }
-
-    pub(crate) fn detect(params: &Json, flags: Vec<String>, version: Option<Box<str>>) -> Self {
-        Self::configured(params, flags, version, &Json::Null).expect("no metadata")
-    }
-
-    pub(super) fn default_triple(&self) -> Option<String> {
-        let arch = self.arch?;
-        let os = self.os?;
-        let abi = self.abi?;
-        Some(match os {
-            "darwin" => format!("{arch}-apple-darwin"),
-            "android" => format!("{arch}-unknown-linux-android"),
-            "windows" => format!("{arch}-pc-windows-{abi}"),
-            "wasi" => format!("{arch}-unknown-{abi}"),
-            "linux" => format!("{arch}-unknown-linux-{abi}"),
-            _ => format!("{arch}-unknown-{os}"),
-        })
+    #[cfg(test)]
+    pub(crate) fn flag(&self, key: &str) -> Option<bool> {
+        self.flag_value(key, false).map(|v| v.truthy())
     }
 
     // Preserve the compiler's insertion order, including the first position
@@ -248,5 +164,67 @@ impl Target {
             "HOST_TRIPLE" => Str(self.host.clone()?),
             name => self.metadata.get(name)?.clone().map_or(Nil, Str),
         })
+    }
+
+    // Unknown conditions and known empty branches have different semantics.
+    pub(crate) fn selected_arm<'a>(
+        &self,
+        doc: &Document,
+        mut n: Node<'a>,
+    ) -> Option<Option<Node<'a>>> {
+        if !matches!(n.kind(), "macro_if" | "macro_unless") {
+            return None;
+        }
+        if n.has_error() {
+            return None;
+        }
+        Some(loop {
+            if n.kind() == "macro_else" {
+                break n.child_by_field_name("body");
+            }
+            let cond = n.child_by_field_name("cond")?;
+            if self.condition(doc, cond)? != (n.kind() == "macro_unless") {
+                break n.child_by_field_name("then");
+            }
+            let Some(next) = n.child_by_field_name("else") else {
+                break None;
+            };
+            n = next;
+        })
+    }
+
+    // The skipped side of a short circuit may refer to an unavailable
+    // platform-specific constant, so don't validate it ahead of time.
+    pub(crate) fn condition(&self, doc: &Document, node: Node<'_>) -> Option<bool> {
+        enum Step<'a> {
+            Test(Node<'a>),
+            Negate,
+            If(bool, Node<'a>),
+        }
+        let mut pending = vec![Step::Test(node)];
+        let mut result = false;
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Negate => result = !result,
+                Step::If(expected, right) => {
+                    if result == expected {
+                        pending.push(Step::Test(right));
+                    }
+                }
+                Step::Test(n) => match (n.kind(), n.named_child_count()) {
+                    ("expressions", 1) => pending.push(Step::Test(n.named_child(0)?)),
+                    ("not", 2) => {
+                        pending.push(Step::Negate);
+                        pending.push(Step::Test(n.named_child(1)?));
+                    }
+                    ("and" | "or", 3) => {
+                        pending.push(Step::If(n.kind() == "and", n.named_child(2)?));
+                        pending.push(Step::Test(n.named_child(0)?));
+                    }
+                    _ => result = super::target_guard(self, doc, n)?,
+                },
+            }
+        }
+        Some(result)
     }
 }

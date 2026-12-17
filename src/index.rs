@@ -1212,8 +1212,7 @@ impl Index {
         index.trace_types();
         index.templates = templates::Site::collect(doc);
         index.template_origins = origins::templates(doc);
-        index.guarded_templates =
-            crate::project::Target::has_guards(doc) && templates::Site::possible_text(&doc.text);
+        index.guarded_templates = doc.has_guards() && templates::Site::possible_text(&doc.text);
         index
     }
 

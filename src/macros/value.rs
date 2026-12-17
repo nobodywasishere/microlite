@@ -1409,7 +1409,7 @@ mod tests {
             owners: None,
             files: &[],
             owner: "Example",
-            target: &crate::project::DEFAULT_TARGET,
+            target: &crate::target::DEFAULT_TARGET,
             uri: "main.cr",
             before: 0,
         };

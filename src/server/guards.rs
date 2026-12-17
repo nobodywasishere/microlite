@@ -1,7 +1,7 @@
 //! The grammar keeps macro arms as raw template text. For a known version or
 //! flag guard, parse the chosen literal code in its original lexical scope.
 //! Keep the raw tree for editing, macros, diagnostics and conservative rename.
-use crate::{document::Document, project::Target};
+use crate::{document::Document, target::Target};
 use std::ops::Range;
 
 pub(crate) struct View {
@@ -25,12 +25,8 @@ impl View {
 }
 
 impl Target {
-    pub(crate) fn has_guards(doc: &Document) -> bool {
-        doc.text.contains("{%") && (doc.text.contains("if") || doc.text.contains("unless"))
-    }
-
     pub(crate) fn view(&self, doc: &Document) -> Option<View> {
-        if !Self::has_guards(doc) {
+        if !doc.has_guards() {
             return None;
         }
 

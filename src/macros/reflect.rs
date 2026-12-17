@@ -5,7 +5,7 @@ use super::{Context, Eval, Value};
 use crate::{
     document::Document,
     index::{Declaration, ParameterKind, Summary, declared_type, qualify},
-    project::compiler::CONSTANTS,
+    target::CONSTANTS,
     types::unions,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1302,7 +1302,7 @@ mod tests {
             owner: "App::Child",
             uri: "app.cr",
             before: usize::MAX,
-            target: &crate::project::DEFAULT_TARGET,
+            target: &crate::target::DEFAULT_TARGET,
         }
     }
 

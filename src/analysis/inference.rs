@@ -443,7 +443,7 @@ impl<'a> Analysis<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Document, project::DEFAULT_TARGET};
+    use crate::{document::Document, target::DEFAULT_TARGET};
 
     fn query(doc: &Document) -> Analysis<'_> {
         Analysis::new("file:///main.cr", doc, vec![], &DEFAULT_TARGET)

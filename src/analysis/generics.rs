@@ -580,7 +580,7 @@ impl<'a> Analysis<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Document, index::Index, project::DEFAULT_TARGET};
+    use crate::{document::Document, index::Index, target::DEFAULT_TARGET};
 
     #[test]
     fn rank_keeps_unions_and_wildcards_in_their_own_slots() {

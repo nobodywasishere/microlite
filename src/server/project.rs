@@ -1,5 +1,5 @@
 use super::Server;
-use crate::project::Target;
+use crate::target::Target;
 use serde_json::json;
 
 #[test]

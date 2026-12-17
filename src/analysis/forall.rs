@@ -600,7 +600,7 @@ impl<'a> Analysis<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Document, project::DEFAULT_TARGET};
+    use crate::{document::Document, target::DEFAULT_TARGET};
 
     #[test]
     fn mentions_follow_type_positions_only() {

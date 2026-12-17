@@ -29,6 +29,7 @@ mod project;
 mod requires;
 mod server;
 mod syntax;
+mod target;
 mod types;
 mod world;
 pub use server::Server;

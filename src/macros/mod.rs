@@ -1,6 +1,7 @@
 //! Pure compile-time evaluation over the editor's current declaration index.
 //! No host calls. Missing syntax, unknown operations and exhausted budgets
 //! discard the invocation, including any text already produced.
+mod compiler;
 mod ecr;
 mod live;
 pub(crate) use live::{Live, Site};
@@ -17,7 +18,7 @@ pub(crate) struct Context<'a> {
     pub(super) owners: Option<&'a reflect::Owners>,
     pub files: &'a [(&'a str, &'a Index)],
     pub owner: &'a str,
-    pub target: &'a crate::project::Target,
+    pub target: &'a crate::target::Target,
     pub uri: &'a str,
     pub before: usize,
 }
@@ -43,7 +44,7 @@ pub(crate) fn version(raw: &str) -> Option<semver::Version> {
 // Resolve a target guard before the project graph exists. Avoid drawing
 // conclusions about user declarations from the deliberately empty index.
 pub(crate) fn target_guard(
-    target: &crate::project::Target,
+    target: &crate::target::Target,
     doc: &Document,
     node: Node,
 ) -> Option<bool> {
@@ -52,7 +53,7 @@ pub(crate) fn target_guard(
         match n.kind() {
             "constant" => {
                 let path = doc.source(n).trim_start_matches("::");
-                if path != "Crystal" && !crate::project::compiler::predefined(path) {
+                if path != "Crystal" && !crate::target::predefined(path) {
                     return None;
                 }
                 continue;
@@ -68,8 +69,7 @@ pub(crate) fn target_guard(
                 }
                 if matches!(name, "has_constant?" | "constant") {
                     let arg = n.child_by_field_name("arguments")?.named_child(0)?;
-                    if !crate::project::compiler::CONSTANTS
-                        .contains(&Value::syntax(doc, arg)?.id()?.as_str())
+                    if !crate::target::CONSTANTS.contains(&Value::syntax(doc, arg)?.id()?.as_str())
                     {
                         return None;
                     }
@@ -600,7 +600,7 @@ mod tests {
             owners: None,
             files: &[],
             owner: "Box",
-            target: &crate::project::Target {
+            target: &crate::target::Target {
                 flags: vec!["preview=on".into()],
                 ..Default::default()
             },
@@ -620,7 +620,7 @@ mod tests {
             owners: None,
             files: &[],
             owner: "",
-            target: &crate::project::DEFAULT_TARGET,
+            target: &crate::target::DEFAULT_TARGET,
             uri: "main.cr",
             before: 0,
         };

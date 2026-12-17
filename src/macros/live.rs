@@ -647,7 +647,7 @@ pub(crate) struct Live {
     macro_names: HashSet<String>,
     location_macros: HashSet<String>,
     paths: Vec<String>,
-    target: crate::project::Target,
+    target: crate::target::Target,
     indexes: BTreeMap<String, Index>,
     incomplete: bool,
     open_owners: HashSet<String>,
@@ -695,11 +695,7 @@ impl Live {
         self.paths.len()
     }
 
-    pub(crate) fn matches(
-        &self,
-        files: &[(&str, &Index)],
-        target: &crate::project::Target,
-    ) -> bool {
+    pub(crate) fn matches(&self, files: &[(&str, &Index)], target: &crate::target::Target) -> bool {
         self.target == *target
             && self
                 .paths
@@ -715,13 +711,13 @@ impl Live {
     }
 
     #[cfg(test)]
-    pub(crate) fn collect(files: &[(&str, &Index)], target: &crate::project::Target) -> Self {
+    pub(crate) fn collect(files: &[(&str, &Index)], target: &crate::target::Target) -> Self {
         Self::collect_with(files, target, None, (0..files.len()).rev().collect())
     }
 
     pub(crate) fn collect_with(
         files: &[(&str, &Index)],
-        target: &crate::project::Target,
+        target: &crate::target::Target,
         inputs: Option<crate::world::Inputs<'_>>,
         order: Vec<usize>,
     ) -> Self {
@@ -1024,7 +1020,7 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::DEFAULT_TARGET;
+    use crate::target::DEFAULT_TARGET;
 
     fn index(text: &str) -> Index {
         Index::collect(&Document::new(&mut crate::parser(), text.into(), 0))
