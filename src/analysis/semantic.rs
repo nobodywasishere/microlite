@@ -133,6 +133,15 @@ impl<'a> Analysis<'a> {
         if candidates.is_empty() {
             return receiver.map_or(Verdict::Unknown, |r| self.check_name(r, call.method));
         }
+        // A possible reopening may add a compatible overload, even when
+        // ordinary lookup already found a method with the right name.
+        if self.method_evidence.as_ref().is_some_and(|evidence| {
+            self.implicit_scopes(&target)
+                .iter()
+                .any(|(scope, _)| !evidence.complete_for(&scope.name))
+        }) {
+            return Verdict::Unknown;
+        }
         if candidates.len() > 64
             || candidates.iter().any(|(_, d)| {
                 d.kind != 6 || d.generated || d.is_abstract() || d.macro_scope.is_some()

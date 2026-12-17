@@ -1,6 +1,6 @@
 //! Protocol regressions from isolated Crystal 1.22.3 --no-codegen programs.
 //! Crystal does not instantiate the uncalled methods. We check their bodies too.
-//! These standalone files have no program or prelude. See missing_methods.rs
+//! Most standalone files have no program or prelude. See missing_methods.rs
 //! for name diagnostics with a complete lookup path.
 use microlite::Server;
 use serde_json::{Value, json};
@@ -326,5 +326,47 @@ fn discarded_syntax_and_unreachable_statements_are_not_evaluated() {
         let items = report(&mut open(&format!("def take(i : Int32); end\n{body}")));
         assert_eq!(items.len(), 1, "{body}: {items:?}");
         assert_eq!(items[0]["code"], "argument-type");
+    }
+}
+
+#[test]
+fn potential_overloads_affect_only_the_lookup_that_depends_on_them() {
+    let optional = "class Tea\n  def self.dispatch(arg); end\nend";
+    for inline in [true, false] {
+        let mut s = Server::default();
+        s.request(json!({"method":"initialize","params":{
+            "microliteHost":{"platform":"darwin","arch":"arm64"},
+            "workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr"}]}}]
+        }}));
+        s.request(json!({"method":"microlite/stdlib","params":{"rootUri":"file:///sdk",
+            "uri":"file:///sdk/prelude.cr","text":"class Object; end\nclass Class; end\nclass Reference; end\nstruct Int32; end\n"}}));
+        s.request(json!({"method":"microlite/file","params":{"uri":"file:///app/extra.cr","text":optional}}));
+        let branch = if inline {
+            optional
+        } else {
+            r#"require "./extra""#
+        };
+        let source = r#"class Tea; def self.dispatch; end; end
+class Coffee; def self.dispatch; end; end
+{% if env("EXTRA") %}
+BRANCH
+{% end %}
+Tea.dispatch(1)
+Coffee.dispatch(1)
+"#
+        .replace("BRANCH", branch);
+        s.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":URI,"version":1,"text":source
+            }}}),
+        );
+        let issues = report(&mut s);
+        assert_eq!(issues.len(), 1, "{source} {issues:?}");
+        assert_eq!(
+            issues[0]["range"]["start"]["line"],
+            source.lines().count() - 1,
+            "{issues:?}"
+        );
+        assert!(issues[0]["message"].as_str().unwrap().contains("Too many"));
     }
 }
