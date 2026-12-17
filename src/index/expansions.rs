@@ -148,6 +148,7 @@ impl Index {
         {
             d.includes = std::mem::take(&mut old.includes);
             d.extends = std::mem::take(&mut old.extends);
+            d.superclass = old.superclass.take();
         }
         *self = refreshed;
         Some(())
@@ -170,14 +171,7 @@ impl Index {
         ids?.iter().copied().find(|&i| {
             let old = &self.declarations[i];
             // Reopened types may spell the same qualified path differently.
-            if d.is_type() && old.is_type() {
-                // A reopening can introduce additional ancestors.
-                (d.includes.is_empty() || d.includes == old.includes)
-                    && (d.extends.is_empty() || d.extends == old.extends)
-                    && (d.superclass.is_none() || d.superclass == old.superclass)
-            } else {
-                old.same_signature(d)
-            }
+            (d.is_type() && old.is_type()) || old.same_signature(d)
         })
     }
 
@@ -243,6 +237,19 @@ impl Index {
                 // A snapshot knows the macro invocation. Live expansion can
                 // additionally locate the actual name inside a literal arm.
                 let old = &mut self.declarations[i];
+                // A reopening or a more complete expansion of an indexed
+                // type can add ancestors without adding a second symbol.
+                if d.is_type() {
+                    if old.superclass.is_none() {
+                        old.superclass = d.superclass;
+                    }
+                    old.includes.extend(d.includes);
+                    if !d.extends.is_empty() {
+                        let mut modules = std::mem::take(&mut old.extends).into_vec();
+                        modules.extend(d.extends.into_vec());
+                        old.extends = modules.into();
+                    }
+                }
                 if old.generated && old.start == start && old.range == old.selection {
                     old.range = map(d.range);
                     old.selection = map(d.selection);

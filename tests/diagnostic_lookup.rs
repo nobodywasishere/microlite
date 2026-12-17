@@ -238,6 +238,15 @@ end";
 }
 
 #[test]
+fn expanded_reopenings_supply_ancestors_without_duplicating_the_type() {
+    let lib = "class Parent; def pour; end; end
+class Child; end
+{% if true %}class Child < Parent; end{% end %}";
+    check_target(lib, "Child.new.po¦ur", Some(0));
+    check_target(lib, "Chi¦ld.new", Some(1));
+}
+
+#[test]
 fn expansions_can_mix_modules_into_existing_declarations() {
     for header in [
         "class Child; {% if true %}include Instance; extend Factory{% end %}; end",
