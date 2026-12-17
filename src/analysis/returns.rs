@@ -20,24 +20,18 @@ impl<'a> Analysis<'a> {
         }
         let mut matches = self.lookup(target, name, external);
         matches.retain(|(_, d)| {
-            use crate::index::ParameterKind;
-            d.accepts_block() == block
-                && d.parameters
-                    .iter()
-                    .take_while(|p| p.kind == ParameterKind::Positional)
-                    .count()
-                    >= arity
-                && d.parameters.iter().skip(arity).all(|p| !p.required)
+            use crate::index::ParameterKind::{Positional, Splat};
+            let mut remaining = arity;
+            for param in &d.parameters {
+                match param.kind {
+                    Positional if remaining > 0 => remaining -= 1,
+                    Splat => remaining = 0,
+                    _ if param.required => return false,
+                    _ => {}
+                }
+            }
+            remaining == 0 && d.accepts_block() == block
         });
-        // A method-level type variable can depend on the block result.
-        // Without its body, spelling the variable as a concrete type is unsafe.
-        if block
-            && matches
-                .iter()
-                .any(|(_, d)| d.signature.contains(" forall "))
-        {
-            return None;
-        }
         if target.class
             && name == "new"
             && !matches.is_empty()
@@ -50,8 +44,43 @@ impl<'a> Analysis<'a> {
                 class: false,
             });
         }
-        let member = Self::unique_result(&matches)?;
-        self.method_result(target, member, budget)
+        self.detached_result(target, &matches, budget)
+    }
+
+    // A projection has no argument expressions to rank overloads or bind a
+    // method variable. Only export a result all viable declarations agree on.
+    // Check the original restriction before a same-named constant can bind it.
+    fn detached_result(
+        &self,
+        target: &Receiver,
+        matches: &[(&str, &Declaration)],
+        budget: &mut u8,
+    ) -> Option<Receiver> {
+        let mut result = None;
+        for (_, method) in matches {
+            if let Some((_, vars)) = method.signature.rsplit_once("forall") {
+                let ty = match method.ty.as_ref()? {
+                    Summary::Named(ty) => ty.as_str(),
+                    Summary::Argument { index, .. } => {
+                        method.parameters.get(*index)?.ty.as_deref()?
+                    }
+                    Summary::Receiver | Summary::Construct(_) => "self",
+                    _ => return None,
+                };
+                if vars.split(',').any(|var| {
+                    ty.split(super::forall::separator)
+                        .any(|part| part == var.trim())
+                }) {
+                    return None;
+                }
+            }
+            let value = self.method_result(target, method, budget)?;
+            if result.as_ref().is_some_and(|old| old != &value) {
+                return None;
+            }
+            result = Some(value);
+        }
+        result
     }
 
     pub(super) fn method_result(
@@ -230,7 +259,7 @@ impl<'a> Analysis<'a> {
                                 element
                             }));
                         }
-                        self.method_result(arm, indexer, budget)
+                        self.detached_result(arm, &indexers, budget)
                     })
                 })
             }
@@ -269,7 +298,7 @@ impl<'a> Analysis<'a> {
                         class: false,
                     });
                 }
-                self.method_result(&class, Self::unique_result(&candidates)?, budget)
+                self.detached_result(&class, &candidates, budget)
             }
             Summary::Recursion => {
                 let candidates = self.lookup(target, &method.name, false);
@@ -434,7 +463,7 @@ impl<'a> Analysis<'a> {
                             });
                         }
                         let indexers = self.lookup(arm, "[]", true);
-                        self.method_result(arm, Self::unique_result(&indexers)?, budget)
+                        self.detached_result(arm, &indexers, budget)
                     })?
                     .name
             }

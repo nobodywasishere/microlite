@@ -443,3 +443,75 @@ end"#;
         assert!(query(lib, &source, "hover").is_null(), "{name}");
     }
 }
+
+#[test]
+fn calls_in_closed_methods_do_not_leak_a_type_variable_or_discard_variadic_overloads() {
+    let lib = r#"class U
+  def unrelated; end
+end
+class Sink
+  def take(value : U) : U forall U; value; end
+  def self.take(value : U) : U forall U; value; end
+  def wrap(value : U) : Array(U) forall U; [value]; end
+  def known(value : U) : Bool forall U; true; end
+  def copy(value : String); value; end
+  def copy(value : Int32); value; end
+  def format(value : String) : String; value; end
+  def format(*values) : Int32; values.size; end
+  def join(head, *tail, debug = false) : String; ""; end
+  def required(*values, raw) : String; ""; end
+end
+class Logger
+  def initialize(@sink : Sink); end
+  def message; @sink.take("hello"); end
+  def label; Sink.take("hello"); end
+  def number; @sink.format(3); end
+  def list; @sink.wrap(2); end
+  def ok; @sink.known(2); end
+  def copied; @sink.copy(2); end
+  def empty; @sink.join; end
+  def many; @sink.join("a", "b", "c"); end
+  def missing; @sink.required(1, 2); end
+end"#;
+    for call in ["message", "label"] {
+        let target = query(
+            lib,
+            &format!("Logger.new(Sink.new).{call}.unrel¦ated"),
+            "definition",
+        );
+        assert_eq!(target, json!([]), "{call}");
+    }
+    for call in [
+        "message", "label", "number", "missing", "empty", "list", "copied",
+    ] {
+        let source = format!("result = Logger.new(Sink.new).{call}\nres¦ult");
+        let hover = query(lib, &source, "hover");
+        assert!(hover.is_null(), "{call}: {hover}");
+    }
+    // Stable results don't require a choice of type variable or overload.
+    for (call, expected) in [("ok", "Bool"), ("many", "String")] {
+        let source = format!("result = Logger.new(Sink.new).{call}\nres¦ult");
+        let hover = query(lib, &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}: {hover}"
+        );
+    }
+    // In a live document the original arguments can still disambiguate.
+    for (call, expected) in [
+        ("message", "String"),
+        ("label", "String"),
+        ("number", "Int32"),
+        ("list", "Array(Int32)"),
+        ("copied", "Int32"),
+    ] {
+        let source = format!("{lib}\nresult = Logger.new(Sink.new).{call}\nres¦ult");
+        let hover = query("", &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}: {hover}"
+        );
+    }
+}
