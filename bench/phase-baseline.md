@@ -277,6 +277,36 @@ During the sampled operations we saw up to 30 cached type slots, 1 reference ans
 
 Only the lazy reverse method index added retained rows between cycles 100 and 500. Its offset count rose on cycles 426 and 476, both of which searched for references. The method and spelling indexes reserved room for 628 additional offsets and 240 additional file references across their vectors, about 8.7 KiB combined on this host. The measured cache growth does not explain the [4.47 MiB difference in peak RSS](RESULTS.md#0340-to-0350-over-2000-cycles). This replay counted live entries and reserved slots. It cannot attribute the remaining RSS difference. No measured cache retained one entry per edit.
 
+## 0.35.0 to 0.36.0
+
+The December 17, 2026 comparison used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
+
+An earlier run at `83c6875` was interrupted when a review found an issue with incomplete evidence. All measurements here come from a fresh three-round run with the fixes through `d50da8b`.
+
+Each entry shows the median of three run p50 values followed by the median of three run p95 values in milliseconds.
+
+| Workload | Per build per round | 0.35.0 | 0.36.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.525 / 6.676 | 0.525 / 6.624 |
+| Native definitions, additional | 4,072 | 0.459 / 3.740 | 0.465 / 3.891 |
+| WASM definitions, initial | 1,024 | 1.526 / 5.421 | 1.513 / 5.569 |
+| WASM definitions, additional | 4,096 | 1.432 / 4.331 | 1.437 / 4.454 |
+| Open to definition | 240 | 3.226 / 8.952 | 3.276 / 9.674 |
+| References | 20 | 19.273 / 53.473 | 19.359 / 54.019 |
+| Incomplete line completion | 240 | 2.124 / 29.271 | 2.276 / 29.812 |
+| Save to definition | 240 | 4.419 / 31.159 | 4.788 / 31.584 |
+| Reopen to hover | 240 | 2.636 / 12.737 | 2.860 / 13.435 |
+| Revert to definition | 240 | 3.809 / 14.458 | 4.077 / 16.317 |
+
+All 20 latency comparisons passed the 15% limit. The largest increase was 12.9% in p95 from revert to definition. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 211.16 MiB for 0.35.0 and 210.67 MiB for 0.36.0.
+
+A separate 24-cycle completion replay returned the same 3,798 suggestions in order, including detail, documentation and insertion edits. Both builds offered the expected method at 22 sites. Both returned empty lists for the two trailing-dot edits at `src/uri.cr:208`.
+
+The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for all ten completion requests above 400 ms per run. Completion p99 went from 464.21 to 482.69 ms.
+
+- 0.35.0 used native SHA-256 `c3b6f7f8af18de3bb445f36c30197e90b73047601cf9470a8b9525c13e7f403e` and WASM SHA-256 `10e1c5d9506d6c61b7d05e500d3fcfc028c205b2dd765cb529245c7da7560458`.
+- 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
