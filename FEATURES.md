@@ -1,6 +1,6 @@
 # Microlite feature inventory
 
-**Microlite 0.35.0 · December 17, 2026**
+**Microlite 0.36.0 · December 17, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
