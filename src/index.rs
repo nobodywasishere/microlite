@@ -1,5 +1,6 @@
 mod begin;
 pub(crate) mod calls;
+pub(crate) mod conditions;
 mod enums;
 pub(crate) mod expansions;
 pub(crate) mod flow;
@@ -11,7 +12,7 @@ pub use path_map::PathMap;
 mod record;
 pub(crate) mod sites;
 pub(crate) mod templates;
-pub(crate) use record::record_name;
+use record::record_name;
 pub mod returns;
 #[cfg(feature = "trace-types")]
 mod trace;
@@ -330,6 +331,19 @@ pub(crate) fn outline(
     })
 }
 
+pub(crate) fn lexical_owner(doc: &Document, node: Node) -> String {
+    let mut names: Vec<_> = crate::syntax::ancestors(node)
+        .filter_map(|n| match n.kind() {
+            "block" => record_name(doc, n.parent()?),
+            kind if crate::syntax::is_namespace(kind) => n.child_by_field_name("name"),
+            _ => None,
+        })
+        .map(|n| crate::types::parse::Syntax::path_head(doc.source(n)))
+        .collect();
+    names.reverse();
+    names.join("::")
+}
+
 pub fn qualify(owner: &str, name: &str) -> String {
     if owner.is_empty() || name.starts_with("::") {
         name.trim_start_matches("::").to_owned()
@@ -572,7 +586,7 @@ fn summarize_input<'a>(
     *budget = budget.checked_sub(1)?;
     match expr.kind() {
         "identifier" => {
-            let Some(writes) = doc.writes_before(body, expr, budget) else {
+            let Some(writes) = conditions::writes_before(doc, body, expr, budget) else {
                 // A block parameter shadows the enclosing method's locals.
                 // Follow its actual receiver, never a same-named outer input.
                 let block = crate::syntax::ancestors(expr)
@@ -595,7 +609,7 @@ fn summarize_input<'a>(
                     .iter()
                     .position(|n| doc.source(*n) == doc.source(expr))?;
                 let local = block.child_by_field_name("body")?;
-                if doc.writes_before(local, expr, budget)?.as_slice() != [None] {
+                if conditions::writes_before(doc, local, expr, budget)?.as_slice() != [None] {
                     return None;
                 }
                 let call = block.parent()?;
@@ -720,7 +734,7 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
                         .is_some_and(|lhs| doc.source(lhs) == doc.source(expr))
             });
         if local && expr.parent() == Some(body) {
-            let writes = doc.reaching_writes(body, doc.source(expr))?;
+            let writes = conditions::reaching_writes(doc, body, doc.source(expr))?;
             if writes.iter().all(Option::is_none) {
                 return None;
             }
@@ -885,7 +899,8 @@ fn receiver_projection(
     }
     match expr.kind() {
         "identifier" => {
-            let writes = doc.writes_before(method.child_by_field_name("body")?, expr, &mut 64)?;
+            let writes =
+                conditions::writes_before(doc, method.child_by_field_name("body")?, expr, &mut 64)?;
             if writes.as_slice() == [None] {
                 return summarize_expr(paths, doc, method, expr);
             }
@@ -1080,7 +1095,7 @@ fn summarize_value(
                 index: index?,
                 arity,
             };
-            Some(doc.guarded_argument(method, expr, argument))
+            Some(conditions::guarded_argument(doc, method, expr, argument))
         }
         _ => literal_summary(paths, doc, expr).map(Summary::Named),
     }
@@ -1202,7 +1217,10 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Typ
                 && p.child_by_field_name("name")
                     .is_some_and(|id| doc.source(id) == name)
         })?;
-        if matches!(doc.reaching_writes(body, name)?.as_slice(), [None]) {
+        if matches!(
+            conditions::reaching_writes(doc, body, name)?.as_slice(),
+            [None]
+        ) {
             return declared_type(paths, doc, param);
         }
         return None;

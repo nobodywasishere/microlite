@@ -83,7 +83,7 @@ impl<'a> Analysis<'a> {
         }
         let check_arguments = match receiver {
             Some(r) => r.kind() == "constant" || literal_spelling(self.doc, r).is_some(),
-            None => self.doc.lexical_owner(expr).is_empty(),
+            None => crate::index::lexical_owner(self.doc, expr).is_empty(),
         };
         if !check_arguments && (self.method_evidence.is_none() || receiver.is_none()) {
             return Verdict::Unknown;
@@ -263,7 +263,7 @@ impl<'a> Analysis<'a> {
         let name = self.doc.source(path).split("::").next().unwrap();
         !name.is_empty()
             && (self
-                .type_parameter(&self.doc.lexical_owner(path), name)
+                .type_parameter(&crate::index::lexical_owner(self.doc, path), name)
                 .is_some()
                 || ancestors(path)
                     .filter_map(|n| n.child_by_field_name("forall"))
@@ -358,7 +358,8 @@ impl<'a> Analysis<'a> {
             .parent()
             .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
         if !scope.byte_range().contains(&value.start_byte())
-            || self.doc.writes_before(scope, value, &mut 128)?.as_slice() != [Some(id)]
+            || crate::index::conditions::writes_before(self.doc, scope, value, &mut 128)?.as_slice()
+                != [Some(id)]
         {
             return None;
         }

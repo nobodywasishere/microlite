@@ -129,29 +129,28 @@ impl<'a> Analysis<'a> {
                 || super::ancestors(read)
                     .take_while(|&n| n != scope)
                     .any(|n| n.kind().starts_with("macro_"))
-                || self
-                    .doc
-                    .writes_at_read(body, read, &mut 512, structural)
-                    .as_deref()
+                || crate::index::conditions::writes_at_read(
+                    self.doc, body, read, &mut 512, structural,
+                )
+                .as_deref()
                     != Some(&[write])
-                || !self
-                    .doc
-                    .guards_at(
-                        Some(id),
-                        read,
-                        spelling,
-                        |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
-                        |_| false,
-                    )
-                    .iter()
-                    .all(|guard| {
-                        structural
-                            && match guard {
-                                Guard::Truth(true) => true,
-                                Guard::Is(name, false) => name == "Nil",
-                                _ => false,
-                            }
-                    })
+                || !crate::index::conditions::guards_at(
+                    self.doc,
+                    Some(id),
+                    read,
+                    spelling,
+                    |n, _| n.kind() == "identifier" && self.doc.source(n) == spelling,
+                    |_| false,
+                )
+                .iter()
+                .all(|guard| {
+                    structural
+                        && match guard {
+                            Guard::Truth(true) => true,
+                            Guard::Is(name, false) => name == "Nil",
+                            _ => false,
+                        }
+                })
             {
                 continue;
             }

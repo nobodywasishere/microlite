@@ -158,7 +158,7 @@ impl Source {
                 && let Some(method) = node.child_by_field_name("method")
                 && method.kind() == "identifier"
             {
-                let scope = doc.lexical_owner(recv);
+                let scope = crate::index::lexical_owner(&doc, recv);
                 if scopes.last() != Some(&scope) {
                     scopes.push(scope);
                 }

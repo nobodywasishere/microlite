@@ -220,7 +220,8 @@ pub(super) fn guarded_local(
     {
         return None;
     }
-    let writes = doc.writes_before(method.child_by_field_name("body")?, expr, &mut 64)?;
+    let writes =
+        super::conditions::writes_before(doc, method.child_by_field_name("body")?, expr, &mut 64)?;
     let [Some(id)] = writes.as_slice() else {
         return None;
     };
@@ -244,7 +245,7 @@ fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option
         return Some((recv, false));
     }
     let body = method.child_by_field_name("body")?;
-    let writes = doc.writes_before(body, recv, &mut 64)?;
+    let writes = super::conditions::writes_before(doc, body, recv, &mut 64)?;
     let id = match writes.as_slice() {
         [None] => return Some((recv, false)),
         [Some(id)] => id,
@@ -353,8 +354,7 @@ pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<Stri
         return None;
     }
     if id.kind() == "identifier"
-        && doc
-            .writes_before(method.child_by_field_name("body")?, id, &mut 64)?
+        && super::conditions::writes_before(doc, method.child_by_field_name("body")?, id, &mut 64)?
             .as_slice()
             != [None]
     {

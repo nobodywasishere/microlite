@@ -28,7 +28,7 @@ pub(crate) mod templates;
 use crate::{
     document::{Document, Position, Span, TextEdit},
     index::{Declaration, PathMap, Summary, declared_spelling, literal_spelling, qualify},
-    syntax::{ancestors, in_text},
+    syntax::{ancestors, in_text, is_namespace, is_scope},
     types::{
         Receiver, TypeRef, numbers,
         parse::Syntax,
@@ -110,28 +110,6 @@ pub struct Analysis<'a> {
     pub files: crate::world::Scope<'a>,
 }
 
-fn is_namespace(kind: &str) -> bool {
-    matches!(
-        kind,
-        "class_def" | "struct_def" | "module_def" | "enum_def" | "lib_def"
-    )
-}
-
-impl Document {
-    pub(crate) fn lexical_owner(&self, node: Node) -> String {
-        let mut names: Vec<_> = ancestors(node)
-            .filter_map(|n| match n.kind() {
-                "block" => crate::index::record_name(self, n.parent()?),
-                kind if is_namespace(kind) => n.child_by_field_name("name"),
-                _ => None,
-            })
-            .map(|n| Syntax::path_head(self.source(n)))
-            .collect();
-        names.reverse();
-        names.join("::")
-    }
-}
-
 fn constant(d: &Declaration) -> bool {
     d.is_type() || matches!(d.kind, 14 | 22)
 }
@@ -154,14 +132,6 @@ fn named_key(node: Node) -> bool {
     node.parent().is_some_and(|parent| {
         parent.kind() == "named_expr" && parent.child_by_field_name("name") == Some(node)
     })
-}
-
-fn is_scope(kind: &str) -> bool {
-    is_namespace(kind)
-        || matches!(
-            kind,
-            "method_def" | "fun_def" | "block" | "proc" | "macro_def"
-        )
 }
 
 impl<'a> Analysis<'a> {
@@ -188,7 +158,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn owner(&self, node: Node) -> String {
-        let name = self.doc.lexical_owner(node);
+        let name = crate::index::lexical_owner(self.doc, node);
         if name.is_empty()
             && let Some(owner) = self.host_owner()
         {

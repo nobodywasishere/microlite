@@ -52,3 +52,18 @@ pub(crate) fn in_text(node: Node) -> bool {
 pub(crate) fn word(c: char) -> bool {
     c == '_' || c.is_alphanumeric() || c >= '\u{a0}'
 }
+
+pub(crate) fn is_namespace(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_def" | "struct_def" | "module_def" | "enum_def" | "lib_def"
+    )
+}
+
+pub(crate) fn is_scope(kind: &str) -> bool {
+    is_namespace(kind)
+        || matches!(
+            kind,
+            "method_def" | "fun_def" | "block" | "proc" | "macro_def"
+        )
+}

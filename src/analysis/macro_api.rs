@@ -139,13 +139,13 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>, paths: &crate::typ
                 pending.extend(node.named_children(&mut node.walk()));
                 pending[start..].reverse();
             }
-            "macro_def" if doc.lexical_owner(node).is_empty() => {
+            "macro_def" if crate::index::lexical_owner(doc, node).is_empty() => {
                 if let Some(name) = node.child_by_field_name("name") {
                     helpers.insert(doc.source(name), node);
                 }
             }
             "call" if node.child_by_field_name("receiver").is_none() => {
-                let owner = doc.lexical_owner(node);
+                let owner = crate::index::lexical_owner(doc, node);
                 if !owner.starts_with("Crystal::Macros::") {
                     continue;
                 }
