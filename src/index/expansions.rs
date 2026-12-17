@@ -74,7 +74,7 @@ impl Declaration {
     fn same_signature(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.name == other.name
-            && self.owner == other.owner
+            && self.owner() == other.owner()
             && self.class_method == other.class_method
             && self.accepts_block() == other.accepts_block()
             && self.parameters.len() == other.parameters.len()
@@ -99,7 +99,7 @@ impl Index {
                 .zip(&next.declarations)
                 .all(|(a, b)| {
                     a.kind == b.kind
-                        && a.owner == b.owner
+                        && a.owner() == b.owner()
                         && a.name == b.name
                         && a.class_method == b.class_method
                         && a.signature == b.signature
@@ -156,9 +156,9 @@ impl Index {
 
     fn matching_expansion(&self, d: &Declaration) -> Option<usize> {
         let ids = if d.callable() {
-            self.methods.get(&d.owner)
+            self.methods.get(d.owner())
         } else if d.kind == 8 {
-            self.fields.get(&d.owner)
+            self.fields.get(d.owner())
         } else if d.kind == 13 {
             // Class variables are kept only in the source-order list.
             return self

@@ -236,7 +236,7 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .flat_map(|(_, index)| &index.declarations)
                 .filter(|d| d.field_restriction || d.kind == 13 && d.ty.is_some())
-                .map(|d| (d.owner.as_str(), d.name.as_str()))
+                .map(|d| (d.owner(), d.name.as_str()))
                 .collect()
         });
         fields.contains(&(self.owner(id).as_str(), self.doc.source(id)))

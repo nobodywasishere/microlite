@@ -14,7 +14,7 @@ pub mod returns;
 #[cfg(feature = "trace-types")]
 mod trace;
 use crate::document::{Document, Span};
-use crate::types::unions::UNKNOWN;
+use crate::types::{Interner, PathId, unions::UNKNOWN};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -141,7 +141,8 @@ pub struct Declaration {
     pub(crate) annotations: Option<Box<str>>,
     pub(crate) value: Option<Box<str>>,
     pub name: String,
-    pub owner: String,
+    paths: Interner,
+    owner: PathId,
     pub kind: u8,
     pub class_method: bool,
     pub private: bool,
@@ -170,6 +171,22 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    pub fn owner(&self) -> &str {
+        self.paths.resolve(self.owner)
+    }
+
+    pub(crate) fn set_owner(&mut self, owner: &str) {
+        self.owner = self.paths.intern(owner);
+    }
+
+    // A generated declaration may have originated in a standalone index.
+    fn rebind(&mut self, paths: &Interner) {
+        if !self.paths.shared_with(paths) {
+            self.owner = paths.intern(self.owner());
+            self.paths = paths.clone();
+        }
+    }
+
     pub(crate) fn mixins(&self, class: bool) -> &[String] {
         if class { &self.extends } else { &self.includes }
     }
@@ -198,12 +215,12 @@ impl Declaration {
     }
 
     pub fn qualified(&self) -> String {
-        qualify(&self.owner, &self.name)
+        qualify(self.owner(), &self.name)
     }
 
     pub(crate) fn symbol_kind(&self) -> u8 {
         match self.kind {
-            6 if self.owner.is_empty() => 12, // top-level function
+            6 if self.owner().is_empty() => 12, // top-level function
             6 if self.name == "initialize" && !self.class_method => 9,
             other => other,
         }
@@ -1445,7 +1462,7 @@ impl Index {
                     d.kind == 6
                         && !d.class_method
                         && !d.private
-                        && !d.owner.is_empty()
+                        && !d.owner().is_empty()
                         && d.macro_scope.is_none()
                         && !d.protected
                         && d.name != "initialize"
@@ -1482,7 +1499,8 @@ impl Index {
             .map(|&id| &self.declarations[id])
     }
 
-    fn push(&mut self, declaration: Declaration) {
+    fn push(&mut self, mut declaration: Declaration) {
+        declaration.rebind(&self.paths);
         self.by_member.take();
         self.by_mixin.take();
         self.has_method_missing |=
@@ -1492,9 +1510,9 @@ impl Index {
             self.constants
                 .push(&self.paths, &declaration.qualified(), pos);
         } else if declaration.kind == 8 {
-            self.fields.push(&self.paths, &declaration.owner, pos);
+            self.fields.push_id(&self.paths, declaration.owner, pos);
         } else if declaration.callable() {
-            self.methods.push(&self.paths, &declaration.owner, pos);
+            self.methods.push_id(&self.paths, declaration.owner, pos);
         }
         self.declarations.push(declaration);
     }
@@ -1641,9 +1659,10 @@ impl Index {
             includes: mixins("include"),
             extends: mixins("extend").into(),
             name: name.to_string(),
+            paths: self.paths.clone(),
             owner: match class.map(|n| doc.source(n)) {
-                Some(target) if target != "self" => qualify(owner, target),
-                _ => owner.to_string(),
+                Some(target) if target != "self" => self.paths.intern(&qualify(owner, target)),
+                _ => self.paths.intern(owner),
             },
             kind,
             private: visibility == Some("private"),
@@ -1767,7 +1786,7 @@ fn index_uses_owners_and_real_source_spans() {
         doc.tree.root_node().to_sexp()
     );
     let name = &index.declarations[2];
-    assert_eq!(name.owner, "App::User");
+    assert_eq!(name.owner(), "App::User");
     assert_eq!(name.ty, Some(Summary::Named("String".into())));
     assert_eq!(name.selection.json()["start"]["character"], 5);
 }
@@ -1794,7 +1813,7 @@ end"#;
         assert_eq!(index.instance_methods("emit").count(), 2);
         assert_eq!(index.instance_methods("em").count(), 0);
         let mut added = index.instance_methods("emit").next().unwrap().clone();
-        added.owner = "Printer".into();
+        added.set_owner("Printer");
         index.push(added);
         assert_eq!(index.instance_methods("emit").count(), 3);
         assert_eq!(index.instance_methods("ready").count(), 1);

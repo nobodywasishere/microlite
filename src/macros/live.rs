@@ -218,7 +218,7 @@ impl Site {
         for scope in scopes {
             for candidate in candidates.iter().rev() {
                 let d = &ctx.files[candidate.file].1.declarations[candidate.index];
-                if d.owner != scope || explicit && d.private {
+                if d.owner() != scope || explicit && d.private {
                     continue;
                 }
                 let same = ctx.files[candidate.file].0 == ctx.uri;
@@ -320,7 +320,7 @@ fn register(macros: &mut Macros, file: usize, index: &Index, from: usize) -> Vec
             let candidate = Candidate {
                 file,
                 index: id,
-                owner: d.owner.clone(),
+                owner: d.owner().to_owned(),
                 template: Default::default(),
             };
             if d.name == "method_added" {
@@ -421,7 +421,7 @@ fn schedule(
         if d.kind != 6 || d.class_method {
             continue;
         }
-        let Some(candidates) = hooks.get(&d.owner) else {
+        let Some(candidates) = hooks.get(d.owner()) else {
             continue;
         };
         for (hook, candidate) in candidates.iter().enumerate() {
@@ -556,7 +556,7 @@ fn possible_owners(
             if d.is_type() {
                 owners.insert(d.qualified());
             } else if d.kind == 6 && d.macro_scope.is_none() {
-                owners.insert(d.owner);
+                owners.insert(d.owner().to_owned());
             } else {
                 return None;
             }
@@ -808,11 +808,11 @@ impl Live {
                     } else {
                         site.start
                     };
-                    (&site.owner, site.start, site.anchor, before)
+                    (site.owner.as_str(), site.start, site.anchor, before)
                 }
                 Job::Added { method, .. } => {
                     let d = &view[i].1.declarations[*method];
-                    (&d.owner, d.start, d.selection, d.start + 1)
+                    (d.owner(), d.start, d.selection, d.start + 1)
                 }
             };
             let ctx = Context {
@@ -884,7 +884,7 @@ impl Live {
                             continue;
                         };
                         Site {
-                            owner: owner.clone(),
+                            owner: owner.to_owned(),
                             name: None,
                             hook: None,
                             start,
@@ -903,7 +903,7 @@ impl Live {
                     && !owner.is_empty()
                     && (site.hook.is_some() || (site.name.is_none() && !escapes_owner(&site.code)))
                 {
-                    live.open_owners.insert(owner.clone());
+                    live.open_owners.insert(owner.to_owned());
                 } else {
                     live.incomplete = true;
                 }
@@ -925,7 +925,7 @@ impl Live {
                 Index::fragment_in(&original.paths, &mut parser, source, owner)
             else {
                 if local {
-                    live.open_owners.insert(owner.clone());
+                    live.open_owners.insert(owner.to_owned());
                 } else {
                     live.incomplete = true;
                 }
@@ -942,7 +942,7 @@ impl Live {
             });
             // A bare include/extend in an expansion belongs to the
             // enclosing declaration, which is outside the fragment.
-            let owner = owner.clone();
+            let owner = owner.to_owned();
             for site in &fragment.sites {
                 if site.owner != owner || owner.is_empty() {
                     continue;
@@ -954,7 +954,7 @@ impl Live {
                 };
                 let index = overlays[i].get_or_insert_with(|| original.clone());
                 let Some(&id) = index.constants.get(&owner).and_then(|ids| ids.last()) else {
-                    live.open_owners.insert(owner.clone());
+                    live.open_owners.insert(owner.to_owned());
                     continue;
                 };
                 let d = &mut index.declarations[id];
@@ -1286,7 +1286,7 @@ end"#;
                     .1
                     .declarations
                     .iter()
-                    .find(|d| d.owner == "A" && d.name == "mine")
+                    .find(|d| d.owner() == "A" && d.name == "mine")
                     .unwrap()
                     .selection
                     .json()

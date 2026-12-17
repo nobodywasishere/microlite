@@ -127,7 +127,7 @@ impl<'a> Analysis<'a> {
                     remaining = remaining.checked_sub(1)?;
                     declared = true;
                     if self.accepts_operation(&call, d) {
-                        owners.insert(d.owner.as_str());
+                        owners.insert(d.owner());
                     }
                 }
             }
@@ -177,8 +177,7 @@ impl<'a> Analysis<'a> {
                     .lookup(&recv, &req.name, true)
                     .into_iter()
                     .any(|(_, d)| {
-                        req.owners.contains(d.owner.as_str())
-                            && self.accepts_operation(&req.call, d)
+                        req.owners.contains(d.owner()) && self.accepts_operation(&req.call, d)
                     })
         })
     }
@@ -496,7 +495,7 @@ impl<'a> Analysis<'a> {
                 .any(|(_, d)| {
                     let slot = match &d.ty {
                         Some(crate::index::Summary::Named(t)) => {
-                            self.specialize(&receiver, &d.owner, t)
+                            self.specialize(&receiver, d.owner(), t)
                         }
                         _ if reader.name == "[]" => self.index_element(&receiver, d),
                         _ => None,
@@ -590,7 +589,7 @@ impl<'a> Analysis<'a> {
                 return true;
             }
             if let Some((rank, vars)) = self.forall_match(
-                || self.open_receiver(&method.owner),
+                || self.open_receiver(method.owner()),
                 method,
                 actual,
                 wanted,
@@ -605,13 +604,13 @@ impl<'a> Analysis<'a> {
             }
             // T may be anything, but Container(T) still requires a Container.
             let Some(restriction) =
-                self.specialize(&self.open_receiver(&method.owner), &method.owner, wanted)
+                self.specialize(&self.open_receiver(method.owner()), method.owner(), wanted)
             else {
                 return true;
             };
             unions::members(&restriction).contains(&unions::UNKNOWN)
                 || self.resolved_rank(actual, &restriction) > 0
-                || actual == "Symbol" && self.enum_cast(value, &method.owner, wanted)
+                || actual == "Symbol" && self.enum_cast(value, method.owner(), wanted)
         })
     }
 }

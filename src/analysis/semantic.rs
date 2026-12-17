@@ -183,7 +183,7 @@ impl<'a> Analysis<'a> {
                 .find(|p| p.kind == crate::index::ParameterKind::Block)
             && let Some((_, expected)) = p.ty.as_deref().and_then(super::blocks::signature)
             && !forall::mentions(d, expected)
-            && let Some(issue) = self.block_mismatch(&d.owner, expected, block)
+            && let Some(issue) = self.block_mismatch(d.owner(), expected, block)
         {
             return Verdict::Contradiction(issue);
         }
@@ -469,7 +469,7 @@ impl<'a> Analysis<'a> {
                         if !forall::mentions(d, expected)
                             && self.argument_mismatch(
                                 call.args[i].value(),
-                                &d.owner,
+                                d.owner(),
                                 expected,
                                 actual,
                             )

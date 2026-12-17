@@ -307,11 +307,11 @@ impl Projection<'_> {
             if d.is_type() || d.kind == 14 {
                 self.owners.insert(d.qualified());
             }
-            if !d.is_type() && !d.owner.is_empty() {
-                self.owners.insert(d.owner.clone());
+            if !d.is_type() && !d.owner().is_empty() {
+                self.owners.insert(d.owner().to_owned());
             }
             if d.kind == 6 && !d.class_method {
-                self.templates(self.tables.hooks.get(&d.owner), &d.owner, None)?;
+                self.templates(self.tables.hooks.get(d.owner()), d.owner(), None)?;
             }
         }
         for site in &index.sites {

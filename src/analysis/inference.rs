@@ -220,7 +220,7 @@ impl<'a> Analysis<'a> {
                             .find(|d| !d.is_type())
                     {
                         if d.kind == 22 {
-                            return value(d.owner.clone());
+                            return value(d.owner().to_owned());
                         }
                         return self.method_result(&self.implicit(expr), d, &mut (24 - depth));
                     }

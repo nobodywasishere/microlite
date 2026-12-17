@@ -62,7 +62,7 @@ fn declarations_keep_their_namespace_visibility_and_original_utf16_columns() {
         ["Box", "secret", "Café", "find", "ok"]
     );
     assert!(members[1].private);
-    assert_eq!(members[3].owner, "Box::Café");
+    assert_eq!(members[3].owner(), "Box::Café");
     assert_eq!(
         members[4].selection.json()["start"],
         json!({"line":5,"character":"  {% begin %} '💎'; def ".encode_utf16().count()})
@@ -168,7 +168,7 @@ fn primitive_tables_bind_multiple_literal_inputs_and_preserve_source_tokens() {
         let d = index
             .declarations
             .iter()
-            .find(|d| d.owner == owner && d.signature == signature)
+            .find(|d| d.owner() == owner && d.signature == signature)
             .unwrap_or_else(|| panic!("{owner} {signature}"));
         let (line, source) = PRIMITIVES
             .lines()
@@ -244,7 +244,7 @@ fn dynamic_or_conditional_primitive_stubs_do_not_invalidate_a_known_sibling() {
     assert_eq!(index.declarations.len(), 1);
     let d = &index.declarations[0];
     assert_eq!(d.signature, "def read : Char");
-    assert_eq!(d.owner, "Int32");
+    assert_eq!(d.owner(), "Int32");
     assert_eq!(
         d.selection.json()["start"],
         json!({"line":13,"character":10})

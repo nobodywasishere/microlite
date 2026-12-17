@@ -6,7 +6,7 @@ use crate::type_trace::record;
 impl Index {
     pub(super) fn trace_types(&self) {
         for d in &self.declarations {
-            record(&d.owner);
+            record(d.owner());
             if d.is_type() {
                 record(d.qualified());
             }

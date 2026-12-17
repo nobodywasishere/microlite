@@ -195,7 +195,7 @@ impl<'a> Query<'a> {
                 let name = doc.source(token);
                 let targets = caller.targets(token, site.at);
                 let sdk = targets.iter().all(|(uri, d)| {
-                    d.owner == "ECR"
+                    d.owner() == "ECR"
                         && d.macro_scope.is_some()
                         && self
                             .server

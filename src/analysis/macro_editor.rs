@@ -52,7 +52,7 @@ impl<'a> Analysis<'a> {
             for candidate in next {
                 if methods.iter().any(|(_, d)| d.name == candidate.1.name)
                     && !methods.iter().any(|(_, d)| {
-                        d.owner == candidate.1.owner && d.selection == candidate.1.selection
+                        d.owner() == candidate.1.owner() && d.selection == candidate.1.selection
                     })
                 {
                     methods.push(candidate);

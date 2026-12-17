@@ -452,7 +452,7 @@ end"
         .declarations
         .iter()
         .filter(|d| d.kind == 6)
-        .map(|d| (d.name.as_str(), d.owner.as_str(), d.class_method, d.private))
+        .map(|d| (d.name.as_str(), d.owner(), d.class_method, d.private))
         .collect();
     assert_eq!(
         methods,

@@ -96,9 +96,9 @@ impl Analysis<'_> {
                 chain.push((uri, d, scope));
                 current = scope.forward.as_ref().and_then(|(obj, name)| {
                     let owner = if obj.is_empty() {
-                        d.owner.clone()
+                        d.owner().to_owned()
                     } else {
-                        self.resolve_in(&d.owner, obj)
+                        self.resolve_in(d.owner(), obj)
                     };
                     self.find_macro(&owner, name)
                 });
@@ -107,7 +107,7 @@ impl Analysis<'_> {
                 for local in &scope.locals {
                     let ty = match &local.source {
                         Source::Typed(ty) => Some(Receiver {
-                            name: self.resolve_in(&d.owner, ty),
+                            name: self.resolve_in(d.owner(), ty),
                             class: false,
                         }),
                         Source::Call(obj, method) => {
@@ -202,7 +202,7 @@ impl<'a> Analysis<'a> {
         let caller = self.implicit(node);
         let owner = method
             .filter(|_| node.child_by_field_name("receiver").is_some())
-            .map_or(caller.name.as_str(), |d| d.owner.as_str());
+            .map_or(caller.name.as_str(), |d| d.owner());
         let ctx = crate::macros::Context {
             inputs: self.inputs.map(|view| {
                 let origin = method

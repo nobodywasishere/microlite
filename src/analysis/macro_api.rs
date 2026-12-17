@@ -38,7 +38,7 @@ impl MacroApi {
         let mut index = Index::collect(doc);
         shared_methods(doc, &mut index.declarations);
         for mut d in index.declarations {
-            if d.owner != MODULE && !d.owner.starts_with("Crystal::Macros::") {
+            if d.owner() != MODULE && !d.owner().starts_with("Crystal::Macros::") {
                 continue;
             }
             if d.is_type() {
@@ -55,7 +55,7 @@ impl MacroApi {
                     d.name = name.into();
                 }
                 api.methods
-                    .entry(short(&d.owner).into())
+                    .entry(short(d.owner()).into())
                     .or_default()
                     .push(d);
             }
@@ -175,7 +175,7 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>) {
                     source + (byte - start)
                 };
                 for mut d in Index::collect(&body).declarations {
-                    if d.kind != 6 || !d.owner.is_empty() || d.generated || d.private {
+                    if d.kind != 6 || !d.owner().is_empty() || d.generated || d.private {
                         continue;
                     }
                     let Some(method) = root.named_descendant_for_byte_range(d.start, d.start + 1)
@@ -189,7 +189,7 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>) {
                     if doc.text.get(range.clone()) != Some(d.name.as_str()) {
                         continue;
                     }
-                    d.owner = owner.clone();
+                    d.set_owner(&owner);
                     d.start = original(method.start_byte());
                     d.range = doc.byte_span(d.start, original(method.end_byte()));
                     d.selection = doc.byte_span(range.start, range.end);
@@ -294,7 +294,7 @@ end"#;
         ] {
             let (uri, d) = api.type_decl(ty).unwrap();
             assert_eq!(uri, URI);
-            assert_eq!(d.owner, MODULE);
+            assert_eq!(d.owner(), MODULE);
             assert_eq!(d.documentation.as_deref(), Some("A macro string."));
             assert_eq!(d.signature, "class StringLiteral < ASTNode");
             assert_eq!(selected(&doc, d), "StringLiteral");
@@ -383,7 +383,7 @@ end"#;
             let items = api.methods(node);
             let find = |name| items.iter().find(|(_, d)| d.name == name).unwrap().1;
             let d = find("normalize");
-            assert_eq!(d.owner, format!("Crystal::Macros::{node}"));
+            assert_eq!(d.owner(), format!("Crystal::Macros::{node}"));
             assert_eq!(d.ty, Some(Summary::Named(node.into())));
             assert_eq!(d.documentation.as_deref(), Some("Normalize this node."));
             assert_eq!(selected(&doc, d), "normalize");
@@ -400,7 +400,7 @@ end"#;
                 find("parts").documentation.as_deref(),
                 Some("{{ \"literal\".to_utf16 }}")
             );
-            assert_eq!(find("id").owner, "Crystal::Macros::ASTNode");
+            assert_eq!(find("id").owner(), "Crystal::Macros::ASTNode");
         }
     }
 

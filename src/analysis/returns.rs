@@ -236,7 +236,7 @@ impl<'a> Analysis<'a> {
             Summary::Guarded { source, guards } => {
                 let value = self.summary_result(target, method, source, call, budget);
                 self.guarded_type(value, guards, |name| {
-                    self.specialize(target, &method.owner, name)
+                    self.specialize(target, method.owner(), name)
                 })
             }
             Summary::LogicalAssignment { and, operands } => {
@@ -264,7 +264,7 @@ impl<'a> Analysis<'a> {
                             && param
                                 .ty
                                 .as_deref()
-                                .and_then(|ty| self.specialize(target, &d.owner, ty))
+                                .and_then(|ty| self.specialize(target, d.owner(), ty))
                                 .as_ref()
                                 == Some(&arg.name)
                     });
@@ -303,7 +303,7 @@ impl<'a> Analysis<'a> {
                 let mut types = Results::default();
                 for arm in arms {
                     if arm == &Summary::BlockResult {
-                        types.add(&self.specialize(target, &method.owner, result)?, false)?;
+                        types.add(&self.specialize(target, method.owner(), result)?, false)?;
                     } else {
                         types.add_type(self.summary_result(target, callee, arm, None, budget))?;
                     }
@@ -341,7 +341,7 @@ impl<'a> Analysis<'a> {
                 (name.len() <= 4096).then_some(Receiver { name, class: false })
             }
             Summary::Named(ty) => Some(Receiver {
-                name: self.specialize(target, &method.owner, ty)?,
+                name: self.specialize(target, method.owner(), ty)?,
                 class: false,
             }),
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
@@ -407,7 +407,7 @@ impl<'a> Analysis<'a> {
                             !d.accepts_block()
                                 && d.parameters.len() == 1
                                 && d.parameters[0].ty.as_deref().is_none_or(|ty| {
-                                    self.specialize(arm, &d.owner, ty).is_some_and(|ty| {
+                                    self.specialize(arm, d.owner(), ty).is_some_and(|ty| {
                                         super::generics::rank(&arg.name, &ty, 0) > 0
                                     })
                                 })
@@ -444,7 +444,7 @@ impl<'a> Analysis<'a> {
                     name: if method.macro_scope.is_some() {
                         self.resolve_type(call?.node?, owner)
                     } else {
-                        self.resolve_in(&method.owner, owner)
+                        self.resolve_in(method.owner(), owner)
                     },
                     class: true,
                 };
@@ -493,7 +493,7 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
                 Some(Receiver {
-                    name: self.specialize(target, &method.owner, ty)?,
+                    name: self.specialize(target, method.owner(), ty)?,
                     class: false,
                 })
             }
@@ -540,7 +540,7 @@ impl<'a> Analysis<'a> {
                 return found;
             }
             let rank = self
-                .specialize(target, &d.owner, pattern)
+                .specialize(target, d.owner(), pattern)
                 .map_or(0, |pat| self.resolved_rank(ty, &pat));
             (if rank == 0 { 0 } else { rank + 2 }, vec![])
         });
@@ -671,7 +671,7 @@ impl<'a> Analysis<'a> {
                     .name
             }
             Source::Constant(name) => {
-                let key = self.resolve_in(&method.owner, name);
+                let key = self.resolve_in(method.owner(), name);
                 let mut constants = self
                     .files
                     .iter()

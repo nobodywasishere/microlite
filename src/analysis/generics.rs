@@ -192,7 +192,7 @@ impl Analysis<'_> {
                     let d = &index.declarations[i];
                     if let Some(parent) = &d.superclass {
                         pending.push((
-                            self.substitute(Some(&concrete), &d.owner, parent, 0)?,
+                            self.substitute(Some(&concrete), d.owner(), parent, 0)?,
                             class,
                         ));
                     }
@@ -317,7 +317,7 @@ impl<'a> Analysis<'a> {
             };
             arg = value;
         }
-        let original = self.resolve_in(&method.owner, wanted);
+        let original = self.resolve_in(method.owner(), wanted);
         let mut expected = original.clone();
         // Simple aliases retain their names for hover. A C parameter
         // still has the conversion rules of its underlying ABI type.

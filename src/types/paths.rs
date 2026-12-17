@@ -20,6 +20,10 @@ struct Paths {
 }
 
 impl Interner {
+    pub(crate) fn shared_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn lookup(&self, name: &str) -> Option<PathId> {
         if name.is_empty() {
             return Some(PathId(0));

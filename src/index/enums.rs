@@ -47,7 +47,7 @@ impl Index {
                 self.declarations[id + 1..]
                     .iter()
                     .take(decl.descendants)
-                    .any(|d| d.kind == 22 && d.owner == owner && predicate(&d.name) == wanted)
+                    .any(|d| d.kind == 22 && d.owner() == owner && predicate(&d.name) == wanted)
             })
         })
     }

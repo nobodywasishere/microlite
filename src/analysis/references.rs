@@ -150,7 +150,9 @@ impl<'a> Analysis<'a> {
         // A pooled list of candidates loses the receiver of each overload.
         // Revisit the call only if distinct owners could be union members.
         let selected = if call.child_by_field_name("receiver").is_some()
-            && targets.iter().any(|(_, d)| d.owner != targets[0].1.owner)
+            && targets
+                .iter()
+                .any(|(_, d)| d.owner() != targets[0].1.owner())
         {
             self.resolved_targets(id, byte, false)
         } else {

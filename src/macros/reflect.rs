@@ -49,7 +49,7 @@ impl Owners {
                 );
                 self.add(&path, file);
             } else if d.callable() || matches!(d.kind, 8 | 13) {
-                self.add(&d.owner, file);
+                self.add(d.owner(), file);
             }
         }
     }
@@ -102,7 +102,7 @@ impl Eval<'_> {
             // was defined, with fresh bindings but the caller's remaining budget.
             let ctx = Context {
                 inputs: self.ctx.inputs.map(|view| view.at(uri)),
-                owner: &d.owner,
+                owner: d.owner(),
                 uri,
                 before: d.start,
                 ..*self.ctx
@@ -359,7 +359,7 @@ impl Context<'_> {
                     let class = member.ends_with(".class");
                     pending.push((member.clone(), true));
                     for arm in unions::members(&nominal(target)?) {
-                        let mut resolved = self.lookup_member(&d.owner, &nominal(arm)?)?;
+                        let mut resolved = self.lookup_member(d.owner(), &nominal(arm)?)?;
                         if class && !resolved.ends_with(".class") {
                             resolved.push_str(".class");
                         }
@@ -399,7 +399,7 @@ impl Context<'_> {
 
     pub(super) fn superclass(&self, owner: &str) -> Option<String> {
         if let Some(d) = self.definitions(owner).find(|d| d.superclass.is_some()) {
-            return self.lookup(&d.owner, d.superclass.as_deref()?);
+            return self.lookup(d.owner(), d.superclass.as_deref()?);
         }
         if let Some((_, parent)) = builtin(owner) {
             return parent.map(str::to_owned);
@@ -441,7 +441,7 @@ impl Context<'_> {
         for d in types {
             let name = d.qualified();
             let parent = if let Some(parent) = &d.superclass {
-                Self::lookup_with(&d.owner, parent, |ty| positions.contains_key(ty))
+                Self::lookup_with(d.owner(), parent, |ty| positions.contains_key(ty))
             } else if let Some((_, parent)) = builtin(&name) {
                 parent.map(str::to_owned)
             } else {
@@ -585,7 +585,7 @@ impl Context<'_> {
                         continue;
                     }
                     name.to_owned()
-                } else if d.owner == owner {
+                } else if d.owner() == owner {
                     d.name.clone()
                 } else {
                     continue;
@@ -934,7 +934,7 @@ impl Context<'_> {
                 for (f, uri, idx) in self.files_for(path) {
                     for (i, d) in idx.declarations.iter().enumerate() {
                         if d.kind == 13
-                            && d.owner == path
+                            && d.owner() == path
                             && d.name.starts_with("@@")
                             && self.visible(uri, d)
                             && seen.insert(&d.name)
@@ -978,7 +978,7 @@ impl Context<'_> {
             ("annotations" | "annotation", _) => {
                 return self.annotations(
                     self.definitions(path)
-                        .filter_map(|d| d.annotations.as_deref().map(|a| (d.owner.as_str(), a))),
+                        .filter_map(|d| d.annotations.as_deref().map(|a| (d.owner(), a))),
                     name,
                     args,
                 );
@@ -1078,10 +1078,7 @@ impl Context<'_> {
         }
         if matches!(name, "annotation" | "annotations") && !matches!(recv, Arg(..)) {
             return self.annotations(
-                d.annotations
-                    .as_deref()
-                    .map(|a| (d.owner.as_str(), a))
-                    .into_iter(),
+                d.annotations.as_deref().map(|a| (d.owner(), a)).into_iter(),
                 name,
                 args,
             );
@@ -1090,7 +1087,7 @@ impl Context<'_> {
             let param = d.parameters.get(p)?;
             if matches!(name, "annotation" | "annotations") {
                 return self.annotations(
-                    std::iter::once((d.owner.as_str(), param.label.as_str())),
+                    std::iter::once((d.owner(), param.label.as_str())),
                     name,
                     args,
                 );
@@ -1138,7 +1135,7 @@ impl Context<'_> {
                     let Summary::Named(ty) = d.ty.as_ref()? else {
                         return None;
                     };
-                    Type(self.lookup(&d.owner, ty).unwrap_or_else(|| ty.clone()))
+                    Type(self.lookup(d.owner(), ty).unwrap_or_else(|| ty.clone()))
                 }
                 "has_default_value?" => Bool(d.value.is_some()),
                 "default_value" => {

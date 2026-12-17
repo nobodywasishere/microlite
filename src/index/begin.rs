@@ -300,7 +300,7 @@ impl<'a> Primitives<'a, '_> {
             }
             (at, at + method.name.len())
         };
-        method.owner = owner.into();
+        method.set_owner(owner);
         method.start = start;
         method.selection = self.doc.byte_span(start, end);
         method.range = method.selection;

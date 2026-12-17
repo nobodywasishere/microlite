@@ -165,7 +165,7 @@ pub(crate) fn select<'d>(
     // variadic candidate too.
     let (_, first, slots) = &result[0];
     let compare_shapes = result.iter().skip(1).all(|(_, d, map)| {
-        d.owner == first.owner
+        d.owner() == first.owner()
             && types.iter().enumerate().all(|(i, ty)| {
                 ty.is_some()
                     || restriction(&first.parameters[slots[i]])
@@ -673,17 +673,17 @@ impl<'a> Call<'a> {
                 // Its bindings can differ from the static type of the expression.
                 let rank = if let Some(receiver) = receiver {
                     match analysis
-                        .specialize(receiver, &d.owner, restriction)
+                        .specialize(receiver, d.owner(), restriction)
                         .as_deref()
                     {
                         None | Some(UNKNOWN) => 1,
                         Some(wanted) => analysis.resolved_rank(ty, wanted),
                     }
                 } else {
-                    analysis.restriction_rank(self.method, &d.owner, ty, restriction)
+                    analysis.restriction_rank(self.method, d.owner(), ty, restriction)
                 };
                 match rank {
-                    0 if ty == "Symbol" && analysis.enum_cast(arg, &d.owner, restriction) => 1,
+                    0 if ty == "Symbol" && analysis.enum_cast(arg, d.owner(), restriction) => 1,
                     0 if analysis.lib_conversion(d, arg, ty, restriction) => 1,
                     0 => 0,
                     rank => rank + 2,
@@ -735,7 +735,7 @@ impl<'a> Call<'a> {
             for (i, ty) in types.iter_mut().enumerate() {
                 let Some(actual) = ty else { continue };
                 let restrictions = result.iter().filter_map(|(_, d, map)| {
-                    Some((d.owner.as_str(), restriction(&d.parameters[map[i]])?))
+                    Some((d.owner(), restriction(&d.parameters[map[i]])?))
                 });
                 if api.is_none()
                     && let Some(expanded) =

@@ -47,13 +47,13 @@ impl<'a> Analysis<'a> {
     pub(super) fn index_element(&self, target: &Receiver, method: &Declaration) -> Option<String> {
         // The SDK delegates indexed reads to fetch. A miss either raises,
         // returns Nil, or contributes the value of a fallback argument/block.
-        Some(match method.owner.as_str() {
+        Some(match method.owner() {
             "Indexable"
                 if method.name == "fetch"
                     || (method.parameters.len() == 1
                         && method.parameters[0].ty.as_deref() == Some("Int")) =>
             {
-                let ty = self.specialize(target, &method.owner, "T")?;
+                let ty = self.specialize(target, method.owner(), "T")?;
                 if ty == "T" {
                     return None;
                 }

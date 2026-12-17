@@ -96,11 +96,9 @@ fn hide_overridden_predicates(methods: &mut Vec<(&str, &Declaration)>) {
     let explicit = methods
         .iter()
         .filter(|(_, d)| !d.generated && d.parameters.is_empty() && !d.yields)
-        .map(|(_, d)| (d.owner.as_str(), d.name.as_str()))
+        .map(|(_, d)| (d.owner(), d.name.as_str()))
         .collect::<std::collections::BTreeSet<_>>();
-    methods.retain(|(_, d)| {
-        !d.enum_predicate || !explicit.contains(&(d.owner.as_str(), d.name.as_str()))
-    });
+    methods.retain(|(_, d)| !d.enum_predicate || !explicit.contains(&(d.owner(), d.name.as_str())));
 }
 
 fn named_key(node: Node) -> bool {
@@ -187,7 +185,7 @@ impl<'a> Analysis<'a> {
                 if d.signature.starts_with("alias ")
                     && let Some(Summary::Named(target)) = &d.ty
                 {
-                    Some((d.owner.as_str(), target.as_str()))
+                    Some((d.owner(), target.as_str()))
                 } else {
                     None
                 }
@@ -436,13 +434,13 @@ impl<'a> Analysis<'a> {
                         // integer restriction only determines its storage.
                         parent = Some("Enum".into());
                     } else if let Some(base) = &d.superclass {
-                        parent = Some(self.resolve_in(&d.owner, base.split('(').next().unwrap()));
+                        parent = Some(self.resolve_in(d.owner(), base.split('(').next().unwrap()));
                     }
                     if d.signature.starts_with("alias ")
                         && let Some(Summary::Named(ty)) = &d.ty
                         && !ty.contains(['|', '?'])
                     {
-                        parent = Some(self.resolve_in(&d.owner, ty.split('(').next().unwrap()));
+                        parent = Some(self.resolve_in(d.owner(), ty.split('(').next().unwrap()));
                     }
                     metaclass |= class && d.is_type() && !d.signature.starts_with("lib ");
                     for mixin in d.mixins(class) {
@@ -667,7 +665,7 @@ impl<'a> Analysis<'a> {
 
     fn overrides(&self, recv: &Receiver, local: &Declaration, inherited: &Declaration) -> bool {
         use crate::index::ParameterKind::Block;
-        if (local.owner == inherited.owner && local.class_method == inherited.class_method)
+        if (local.owner() == inherited.owner() && local.class_method == inherited.class_method)
             || local.accepts_block() != inherited.accepts_block()
         {
             return false;
@@ -677,10 +675,11 @@ impl<'a> Analysis<'a> {
         if local.is_abstract()
             && !self
                 .lineage(&Receiver {
-                    name: local.owner.clone(),
+                    name: local.owner().to_owned(),
                     class: local.class_method,
                 })
-                .contains(&inherited.owner)
+                .iter()
+                .any(|owner| owner == inherited.owner())
         {
             return false;
         }
@@ -715,8 +714,8 @@ impl<'a> Analysis<'a> {
                             || a.ty == b.ty
                             || match (&a.ty, &b.ty) {
                                 (Some(lhs), Some(rhs)) if contract => self
-                                    .specialize(recv, &local.owner, lhs)
-                                    .zip(self.specialize(recv, &inherited.owner, rhs))
+                                    .specialize(recv, local.owner(), lhs)
+                                    .zip(self.specialize(recv, inherited.owner(), rhs))
                                     .is_some_and(|(left, right)| left == right),
                                 _ => false,
                             })
@@ -735,12 +734,12 @@ impl<'a> Analysis<'a> {
             return false;
         }
         caller.class = false;
-        let namespace = d.owner.split("::").next();
+        let namespace = d.owner().split("::").next();
         self.lineage(&caller)
             .iter()
             .any(|name| name.split("::").next() == namespace)
             || self
-                .lineage(&Receiver::from_member(&d.owner))
+                .lineage(&Receiver::from_member(d.owner()))
                 .iter()
                 .any(|name| name == generics::base(&caller.name))
     }
@@ -797,7 +796,7 @@ impl<'a> Analysis<'a> {
                         .filter(|(_, d)| d.name == "initialize"),
                 );
                 if !ctors.is_empty() {
-                    methods.retain(|(_, d)| owners[..=i].contains(&d.owner));
+                    methods.retain(|(_, d)| owners[..=i].iter().any(|owner| owner == d.owner()));
                     break;
                 }
             }
@@ -1751,16 +1750,16 @@ impl<'a> Analysis<'a> {
                 } else if macro_node.is_some() && d.macro_scope.is_none() {
                     continue;
                 } else if let Some(scope) = &namespace {
-                    if scope.is_empty() && d.owner.is_empty() && d.callable() {
+                    if scope.is_empty() && d.owner().is_empty() && d.callable() {
                         add(&d.name, 2, &d.signature, d.documentation.as_deref());
                     }
                 } else if d.kind == 8
                     && owner
                         .as_ref()
-                        .is_some_and(|r| !r.class && r.name == d.owner)
+                        .is_some_and(|r| !r.class && r.name == d.owner())
                 {
                     add(&d.name, 5, &d.signature, d.documentation.as_deref());
-                } else if d.callable() && d.owner.is_empty() && owner.is_some() {
+                } else if d.callable() && d.owner().is_empty() && owner.is_some() {
                     add(&d.name, 2, &d.signature, d.documentation.as_deref());
                 }
             }

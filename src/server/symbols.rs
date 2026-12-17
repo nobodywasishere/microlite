@@ -53,8 +53,8 @@ impl Server {
                     continue;
                 }
                 name.clear();
-                if qualified && !d.owner.is_empty() && !d.name.starts_with("::") {
-                    name.push_str(&d.owner);
+                if qualified && !d.owner().is_empty() && !d.name.starts_with("::") {
+                    name.push_str(d.owner());
                     name.push_str(if d.callable() && needle.contains(['#', '.']) {
                         if d.class_method { "." } else { "#" }
                     } else {
@@ -86,7 +86,7 @@ impl Server {
                 .take(LIMIT)
                 .map(|((_, _, uri, _), d)| {
                     json!({
-                        "name":d.name,"kind":d.symbol_kind(),"containerName":d.owner,
+                        "name":d.name,"kind":d.symbol_kind(),"containerName":d.owner(),
                         "location":{"uri":uri,"range":d.selection.json()}
                     })
                 })

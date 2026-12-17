@@ -84,7 +84,7 @@ fn spread_input(
 // Both overloads use the same SDK contract: one collection pack, with
 // either an unrestricted block or a returned array of the yielded tuples.
 pub(super) fn enumerable_zip(method: &Declaration) -> bool {
-    if method.owner != "Enumerable"
+    if method.owner() != "Enumerable"
         || !matches!(method.name.as_str(), "zip" | "zip?")
         || method.class_method
         || method.generated
@@ -300,7 +300,7 @@ impl<'a> Analysis<'a> {
                 let ty = match call {
                     Some(call) => self.yielded_type(call, recv, method, input, depth)?,
                     None if !method.signature.contains("forall") => {
-                        self.specialize(recv, &method.owner, input)?
+                        self.specialize(recv, method.owner(), input)?
                     }
                     None => return None,
                 };
@@ -309,7 +309,7 @@ impl<'a> Analysis<'a> {
                 } else {
                     ty
                 }
-            } else if method.owner == "Enumerable" && method.name == "each_with_index" {
+            } else if method.owner() == "Enumerable" && method.name == "each_with_index" {
                 // The SDK yields T and a counter starting at offset = 0
                 // through an unrestricted block.
                 match pos {
@@ -335,10 +335,10 @@ impl<'a> Analysis<'a> {
             } else if recv.class
                 && method.name == "build"
                 && pos == 0
-                && matches!(method.owner.as_str(), "String" | "JSON")
+                && matches!(method.owner(), "String" | "JSON")
             {
                 // These stdlib overloads all forward an untyped & block to a builder.
-                let builder = format!("{}::Builder", method.owner);
+                let builder = format!("{}::Builder", method.owner());
                 if !self
                     .files
                     .iter()
@@ -405,7 +405,7 @@ impl<'a> Analysis<'a> {
             // The primary enumerable sets the length. Only secondary
             // collections can run short and produce Nil in zip?.
             let owners = unions::members(method.parameters[slot].ty.as_deref()?);
-            fields.push(self.specialize(main, &method.owner, "T")?);
+            fields.push(self.specialize(main, method.owner(), "T")?);
             for actual in values {
                 let element = actual.and_then(|value| {
                     value.distribute(|arm| {

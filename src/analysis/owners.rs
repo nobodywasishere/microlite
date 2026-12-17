@@ -212,11 +212,11 @@ mod tests {
                 assert_eq!(a.resolve_path("B", "Inner", false), "B::Inner");
                 assert_eq!(a.resolve_path("", "Other", false), "Other");
                 assert_eq!(a.resolve_path("", "Other", true), "Box");
-                assert_eq!(a.lookup(&recv, "marker", true)[0].1.owner, "Helpers");
+                assert_eq!(a.lookup(&recv, "marker", true)[0].1.owner(), "Helpers");
                 assert_eq!(
                     a.lookup(&Receiver::from_member("Box.class"), "marker", true)[0]
                         .1
-                        .owner,
+                        .owner(),
                     "Box"
                 );
             }

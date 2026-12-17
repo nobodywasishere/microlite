@@ -194,7 +194,7 @@ fn primitive_tables_can_exceed_sixteen_owners() {
                 index
                     .declarations
                     .iter()
-                    .any(|d| d.owner == owner && d.name == name),
+                    .any(|d| d.owner() == owner && d.name == name),
                 "{owner}#{name}"
             );
         }
@@ -217,7 +217,7 @@ fn primitive_loops_read_their_bindings_and_skip_only_unsupported_inputs() {
         index
             .declarations
             .iter()
-            .any(|d| d.owner == "Real" && d.signature == "def %(operand : Int32) : self")
+            .any(|d| d.owner() == "Real" && d.signature == "def %(operand : Int32) : self")
     );
     let dynamic = ARITHMETIC.replace("{{op.id}}", "{{unknown.id}}");
     let doc = Document::new(&mut parser(), dynamic, 1);

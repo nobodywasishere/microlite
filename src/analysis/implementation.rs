@@ -86,11 +86,11 @@ impl<'a> Analysis<'a> {
             let Some(expected) = arg
                 .ty
                 .as_deref()
-                .and_then(|t| self.specialize(child, &base.owner, t))
+                .and_then(|t| self.specialize(child, base.owner(), t))
             else {
                 return false;
             };
-            self.specialize(child, &d.owner, ty)
+            self.specialize(child, d.owner(), ty)
                 .is_some_and(|accepted| {
                     unions::members(&expected)
                         .into_iter()
@@ -158,7 +158,7 @@ impl<'a> Analysis<'a> {
                 return vec![];
             };
             let parent = Receiver {
-                name: base.owner.clone(),
+                name: base.owner().to_owned(),
                 class: base.class_method,
             };
             let mut hits = Vec::new();
@@ -173,7 +173,7 @@ impl<'a> Analysis<'a> {
                         && !d.is_abstract()
                         && !d.private
                         && (!d.protected || base.protected)
-                        && !ancestors.contains(&d.owner)
+                        && !ancestors.iter().any(|name| name == d.owner())
                         && self.implements_contract(&child, d, base)
                     {
                         hits.push((uri, d));

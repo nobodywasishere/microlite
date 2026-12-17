@@ -154,7 +154,7 @@ impl<'a> Analysis<'a> {
                     return None;
                 }
                 let mut method = Index::collect(&body).declarations.into_iter().next()?;
-                method.owner = owner.name.clone();
+                method.set_owner(&owner.name);
                 if method.name != name || method.class_method || !call.viable(self, &method, depth)
                 {
                     return None;

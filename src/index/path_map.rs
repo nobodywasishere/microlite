@@ -11,8 +11,13 @@ pub struct PathMap {
 
 impl PathMap {
     pub(super) fn push(&mut self, paths: &Interner, name: &str, pos: usize) {
-        let paths = self.paths.get_or_insert_with(|| paths.clone());
-        self.rows.entry(paths.intern(name)).or_default().push(pos);
+        self.push_id(paths, paths.intern(name), pos);
+    }
+
+    pub(super) fn push_id(&mut self, paths: &Interner, id: PathId, pos: usize) {
+        debug_assert!(self.paths.as_ref().is_none_or(|old| old.shared_with(paths)));
+        self.paths.get_or_insert_with(|| paths.clone());
+        self.rows.entry(id).or_default().push(pos);
     }
 
     pub fn get(&self, name: &str) -> Option<&[usize]> {

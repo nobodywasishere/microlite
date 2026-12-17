@@ -324,7 +324,7 @@ impl<'a> Analysis<'a> {
             {
                 return None;
             }
-            let ty = self.specialize(&recv, &callee.owner, restriction)?;
+            let ty = self.specialize(&recv, callee.owner(), restriction)?;
             if !bounds.contains(&ty) {
                 bounds.push(ty);
             }
@@ -355,7 +355,7 @@ impl<'a> Analysis<'a> {
         let mut covered = false;
         'candidate: for (_, d) in self
             .methods(owner)
-            .filter(|(_, d)| d.owner != owner.name && d.name == name)
+            .filter(|(_, d)| d.owner() != owner.name && d.name == name)
         {
             let fixed = d
                 .parameters
@@ -392,7 +392,7 @@ impl<'a> Analysis<'a> {
                 }
                 let matching = arms
                     .iter()
-                    .filter(|arm| self.restriction_rank(node, &d.owner, arm, wanted) != 0)
+                    .filter(|arm| self.restriction_rank(node, d.owner(), arm, wanted) != 0)
                     .count();
                 if matching == 0 {
                     continue 'candidate;
@@ -409,7 +409,7 @@ impl<'a> Analysis<'a> {
                 continue;
             };
             covered |= complete;
-            let ty = self.specialize(owner, &d.owner, restriction)?;
+            let ty = self.specialize(owner, d.owner(), restriction)?;
             if evidence.as_ref().is_some_and(|prev| prev != &ty) {
                 return None;
             }

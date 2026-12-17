@@ -44,7 +44,7 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
         }
         _ => false,
     };
-    (implementation.owner != parent.owner
+    (implementation.owner() != parent.owner()
         && compatible
         && implementation.yields
         && block.kind == ParameterKind::Block
@@ -243,14 +243,14 @@ impl<'d> Bindings<'d> {
         pattern: bool,
     ) -> Option<String> {
         if !self.mentions(ty) {
-            return analysis.specialize(recv, &method.owner, ty);
+            return analysis.specialize(recv, method.owner(), ty);
         }
-        let concrete = if method.owner.is_empty() {
+        let concrete = if method.owner().is_empty() {
             None
         } else {
-            analysis.ancestor(&recv.name, recv.class, &method.owner)
+            analysis.ancestor(&recv.name, recv.class, method.owner())
         };
-        let name = analysis.substitute_in(concrete.as_deref(), &method.owner, ty, 0, &|var| {
+        let name = analysis.substitute_in(concrete.as_deref(), method.owner(), ty, 0, &|var| {
             let slot = self.0.get(var)?;
             Some(
                 if pattern {
@@ -317,13 +317,13 @@ impl<'a> Analysis<'a> {
     // free variables. An explicit instantiation already has concrete ones.
     fn constructor_parameters(&self, recv: &Receiver, d: &Declaration) -> Option<&'a str> {
         if !recv.class
-            || recv.name != d.owner
+            || recv.name != d.owner()
             || !(d.name == "initialize" || d.class_method && d.name == "new")
             || d.signature.contains("forall")
         {
             return None;
         }
-        self.type_parameters(&d.owner)
+        self.type_parameters(d.owner())
             .filter(|params| !params.contains('*'))
     }
 
@@ -490,7 +490,7 @@ impl<'a> Analysis<'a> {
             return None;
         }
         if !mentions(method, input) {
-            return self.specialize(recv, &method.owner, input);
+            return self.specialize(recv, method.owner(), input);
         }
         let vars = self.bind_inputs(node, recv, method, &Dispatch::default(), depth)?;
         let ty = vars.resolve(self, recv, method, input, false)?;

@@ -76,11 +76,11 @@ impl Server {
             let inherits = |child: &Declaration, parent: &Declaration| {
                 scope
                     .method_scopes(&Receiver {
-                        name: child.owner.clone(),
+                        name: child.owner().to_owned(),
                         class: child.class_method,
                     })
                     .iter()
-                    .any(|owner| owner.name == parent.owner && owner.class == parent.class_method)
+                    .any(|owner| owner.name == parent.owner() && owner.class == parent.class_method)
             };
             let related = if is_type {
                 d.qualified() == target.qualified()

@@ -172,11 +172,11 @@ impl<'a> Analysis<'a> {
             }
             for (_, method) in methods {
                 if method.signature.starts_with("abstract def ")
-                    || origin.is_some_and(|prev| prev != method.owner)
+                    || origin.is_some_and(|prev| prev != method.owner())
                 {
                     return None;
                 }
-                origin = Some(method.owner.as_str());
+                origin = Some(method.owner());
             }
         }
         Some(Receiver::from_member(&unions::join([
