@@ -176,3 +176,60 @@ fn a_reopened_enum_can_override_an_implicit_predicate_from_another_file() {
         "def good? : String"
     );
 }
+
+#[test]
+fn enum_values_and_metaclasses_inherit_enum_instead_of_the_storage_type() {
+    let model = "abstract struct Enum
+  def to_i : Int32; end
+  def self.from_value(value : Int) : self; end
+end
+struct UInt8
+  def byte_only; end
+  def self.byte_class_only; end
+end
+module App
+  enum Mode : UInt8
+    Idle
+  end
+  enum Exit
+    Ok
+  end
+end";
+    for name in ["App::Mode", "App::Exit"] {
+        target(
+            model,
+            &format!("def show(v : {name}); v.to_¦i; end"),
+            1,
+            6,
+            4,
+        );
+        target(model, &format!("::{name}.from_¦value(1)"), 2, 11, 10);
+        target(model, &format!("{name}.from_value(1).to_¦i"), 1, 6, 4);
+    }
+    target(model, "App::Mode.from_value(1).id¦le?", 10, 4, 4);
+    for source in [
+        "App::Mode::Idle.byte_¦only",
+        "App::Mode.byte_¦class_only",
+        "App::Mode.to_¦i",
+        "App::Mode::Idle.from_¦value(1)",
+    ] {
+        assert_eq!(query(model, source, "definition"), json!([]), "{source}");
+    }
+}
+
+#[test]
+fn reopened_enum_methods_override_the_inherited_contract() {
+    let model = "abstract struct Enum
+  def label : String; end
+  def self.pick(n : Int) : self; end
+end
+enum Status
+  Ready
+end
+enum Status
+  def label : String; end
+  def self.pick(n : Int) : self; end
+end";
+    target(model, "Status::Ready.la¦bel", 8, 6, 5);
+    target(model, "Status.pi¦ck(1)", 9, 11, 4);
+}

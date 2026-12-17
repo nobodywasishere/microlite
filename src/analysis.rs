@@ -406,7 +406,11 @@ impl<'a> Analysis<'a> {
                 };
                 for id in ids {
                     let d = &index.declarations[*id];
-                    if let Some(base) = &d.superclass {
+                    if d.kind == 10 {
+                        // EnumType inherits Enum on both sides. The optional
+                        // integer restriction only determines its storage.
+                        parent = Some("Enum".into());
+                    } else if let Some(base) = &d.superclass {
                         parent = Some(self.resolve_in(&d.owner, base.split('(').next().unwrap()));
                     }
                     if d.signature.starts_with("alias ")
