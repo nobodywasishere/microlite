@@ -33,3 +33,7 @@ strip = "none"
 
 [features]
 trace-types = []
+
+[[example]]
+name = "churn"
+required-features = ["trace-types"]

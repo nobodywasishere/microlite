@@ -2,7 +2,7 @@
 #[cfg(feature = "trace-types")]
 mod type_trace;
 #[cfg(feature = "trace-types")]
-pub use type_trace::take_type_trace;
+pub use type_trace::{live_type_counts, take_type_trace};
 
 // Keep each probe at the producer. Normal builds evaluate only the original expression.
 macro_rules! traced_type {

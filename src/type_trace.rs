@@ -1,5 +1,25 @@
-//! Snapshot instrumentation, isolated to the thread driving the server.
+//! Snapshot and memory instrumentation, excluded from production builds.
 use std::{cell::RefCell, collections::BTreeSet};
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static PATHS: AtomicUsize = AtomicUsize::new(0);
+static NODES: AtomicUsize = AtomicUsize::new(0);
+
+// Tables may be shared across threads. Count an entry once on insertion
+// and subtract all its table's entries when the final owner drops.
+pub(crate) fn table_entries<T: ?Sized + 'static>() -> &'static AtomicUsize {
+    if std::any::TypeId::of::<T>() == std::any::TypeId::of::<str>() {
+        &PATHS
+    } else {
+        &NODES
+    }
+}
+
+/// Live interned spellings and type nodes across the benchmark process.
+pub fn live_type_counts() -> (usize, usize) {
+    (PATHS.load(Ordering::Relaxed), NODES.load(Ordering::Relaxed))
+}
 
 thread_local! {
     static TYPES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };

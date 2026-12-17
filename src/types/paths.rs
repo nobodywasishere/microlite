@@ -31,10 +31,23 @@ impl Interner {
 // Page k holds IDs [2^k, 2^(k+1)). Pages never move, so a reader can
 // borrow a value while an expansion interns more entries on another thread.
 type Page<T> = Box<[OnceLock<Arc<T>>]>;
-pub(super) struct Table<T: ?Sized> {
+pub(super) struct Table<T: ?Sized + 'static> {
     names: RwLock<HashMap<Arc<T>, u32>>,
     pages: [OnceLock<Page<T>>; u32::BITS as usize],
     limit: u32,
+}
+
+#[cfg(feature = "trace-types")]
+impl<T: ?Sized> Drop for Table<T> {
+    fn drop(&mut self) {
+        let count = self
+            .names
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        crate::type_trace::table_entries::<T>()
+            .fetch_sub(count, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl<T: ?Sized> Default for Table<T> {
@@ -94,6 +107,8 @@ impl<T: ?Sized + Eq + Hash> Table<T> {
             .set(value.clone())
             .ok()?;
         names.insert(value, id);
+        #[cfg(feature = "trace-types")]
+        crate::type_trace::table_entries::<T>().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(id)
     }
 }
