@@ -25,6 +25,22 @@ impl CachedReferences {
 
 type MethodList<'a> = Vec<(&'a str, &'a super::Declaration)>;
 
+// F12 selects the whole declared path. References and edits identify
+// its final segment, matching the range used at each call site.
+fn selection(d: &super::Declaration) -> Value {
+    let mut range = d.selection.json();
+    if !d.generated
+        && super::constant(d)
+        && let Some((_, leaf)) = d.name.rsplit_once("::")
+        && let Some(start) = range["end"]["character"]
+            .as_u64()
+            .and_then(|end| end.checked_sub(leaf.encode_utf16().count() as u64))
+    {
+        range["start"] = json!({"line":range["end"]["line"], "character":start});
+    }
+    range
+}
+
 struct Symbol {
     name: String,
     range: Value,
@@ -200,24 +216,37 @@ impl<'a> Analysis<'a> {
         // A method declaration identifies exactly this overload. Looking
         // it up as a call would make all overloads appear interchangeable.
         let declared = end == node.end_byte()
-            && workspace.index(self.uri)?.declarations.iter().any(|d| {
-                d.name.rsplit("::").next() == Some(name)
-                    && d.selection.json() == self.doc.range(node)
-            });
+            && workspace
+                .index(self.uri)?
+                .declarations
+                .iter()
+                .any(|d| d.name.rsplit("::").next() == Some(name) && selection(d) == range);
         let mut local = false;
         let targets = if declared {
-            vec![json!({"uri":self.uri,"range":self.doc.range(node)})]
+            vec![json!({"uri":self.uri,"range":range})]
         } else if let Some(id) = self.local(node) {
             local = true;
             vec![json!({"uri":self.uri,"range":self.doc.range(self.first_binding(id))})]
         } else {
+            let resolve = |a: &Self| {
+                if node.kind() == "constant" {
+                    Value::Array(
+                        a.navigation_targets(node, byte)
+                            .into_iter()
+                            .map(|(uri, d)| json!({"uri":uri, "range":selection(d)}))
+                            .collect(),
+                    )
+                } else {
+                    a.definition(byte, workspace)
+                }
+            };
             let result = if self.hosts.len() > 1 {
                 let mut analysis =
                     Analysis::new(self.uri, self.doc, self.files.clone(), self.target);
                 analysis.macro_api = self.macro_api;
-                analysis.per_renderer(true, |a| a.definition(byte, workspace))
+                analysis.per_renderer(true, resolve)
             } else {
-                self.definition(byte, workspace)
+                resolve(self)
             };
             let Value::Array(targets) = result else {
                 return None;

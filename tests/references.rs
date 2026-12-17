@@ -915,3 +915,36 @@ end"#;
     );
     assert_eq!(rename(&mut s, MACROS, 1, 8, None)["error"]["code"], -32803);
 }
+
+#[test]
+fn qualified_declarations_have_one_leaf_range_in_references_and_rename() {
+    let model = "module M💎; end\nclass M💎::Café; end\nmodule Books; end\nclass Books::Café; end";
+    let caller = "require \"./model\"\n::M💎::Café.new\nBooks::Café.new";
+    let hits = [location(ENTRY, 1, 7, 11), location(MODEL, 1, 11, 15)];
+    for (uri, col) in [(ENTRY, 8), (MODEL, 12)] {
+        let mut s = Server::default();
+        for (path, text) in [(MODEL, model), (ENTRY, caller)] {
+            if path == uri {
+                open(&mut s, path, text);
+            } else {
+                disk(&mut s, path, text);
+            }
+        }
+        assert_eq!(refs(&mut s, uri, 1, col, false), hits[..1]);
+        assert_eq!(refs(&mut s, uri, 1, col, true), hits);
+        let prep = rename(&mut s, uri, 1, col, None);
+        assert_eq!(prep["result"]["placeholder"], "Café", "{prep}");
+        let reply = rename(&mut s, uri, 1, col, Some("Shop"));
+        let changes = reply["result"]["documentChanges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"));
+        assert_eq!(changes.len(), 2);
+        for (change, leaf) in changes.iter().zip(&hits) {
+            assert_eq!(change["textDocument"]["uri"], leaf["uri"]);
+            assert_eq!(
+                change["edits"],
+                json!([{"range":leaf["range"], "newText":"Shop"}])
+            );
+        }
+    }
+}

@@ -159,3 +159,21 @@ fn inherited_calls_without_overrides_and_unrelated_names_are_safe() {
         assert_eq!(change["edits"].as_array().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn qualified_reopenings_and_name_conflicts_in_downstream_files_are_not_split() {
+    let source = "module Catalog; class Po¦st; end; end";
+    for importer in [
+        "class Catalog::Post; end",
+        "class Catalog::Item; end",
+        "module Catalog::Item; end",
+        "Catalog::Item = 1",
+    ] {
+        refused(source, importer, "Item");
+    }
+    refused(
+        "module Catalog; end\nclass Catalog::Po¦st; end",
+        "module Catalog; class Post; end; end",
+        "Item",
+    );
+}

@@ -1,6 +1,6 @@
 //! Guarded rename. A reference result may be partial. An edit must have
 //! one editable declaration and one unambiguous answer at every affected use.
-use super::{Analysis, Server, Symbol, in_text, named_key};
+use super::{Analysis, Server, Symbol, in_text, named_key, selection};
 use crate::analysis::unions::UNKNOWN;
 use crate::{
     analysis::{Receiver, ancestors, constant, unions},
@@ -59,9 +59,14 @@ impl Server {
         new: Option<&str>,
     ) -> Checked<()> {
         let is_type = constant(target);
+        fn base(d: &Declaration) -> &str {
+            let name = d.name.rsplit("::").next().unwrap();
+            name.strip_suffix('=').unwrap_or(name)
+        }
+        let old = base(target);
         let relevant = |d: &Declaration| {
-            let base = d.name.strip_suffix('=').unwrap_or(&d.name);
-            (base == target.name || Some(base) == new)
+            let name = base(d);
+            (name == old || Some(name) == new)
                 && !std::ptr::eq(d, target)
                 && constant(d) == is_type
                 && (is_type || d.class_method == target.class_method)
@@ -75,9 +80,12 @@ impl Server {
                     })
                     .contains(&parent.owner)
             };
-            let related = d.owner == target.owner
-                || (!is_type && (inherits(target, d) || inherits(d, target)));
-            if d.name.strip_suffix('=').unwrap_or(&d.name) == target.name {
+            let related = if is_type {
+                d.qualified() == target.qualified()
+            } else {
+                d.owner == target.owner || inherits(target, d) || inherits(d, target)
+            };
+            if base(d) == old {
                 if related {
                     return Err(AMBIGUOUS);
                 }
@@ -158,9 +166,10 @@ impl Server {
             let declaration = self
                 .index(path)
                 .and_then(|i| {
-                    i.declarations
-                        .iter()
-                        .find(|d| d.name == symbol.name && d.selection.json() == target["range"])
+                    i.declarations.iter().find(|d| {
+                        d.name.rsplit("::").next() == Some(symbol.name.as_str())
+                            && selection(d) == target["range"]
+                    })
                 })
                 .ok_or(AMBIGUOUS)?;
             is_constant = constant(declaration);
