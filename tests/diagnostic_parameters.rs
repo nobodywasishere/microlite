@@ -164,3 +164,57 @@ fn parser_errors_suppress_list_checks_without_hiding_other_declarations() {
         assert_eq!(items[1]["range"]["start"]["line"], 1);
     }
 }
+
+#[test]
+fn definitions_cannot_replace_crystal_pseudo_methods() {
+    for name in ["!", "as", "as?", "is_a?", "nil?", "responds_to?"] {
+        for head in ["def", "def self.", "macro"] {
+            let sep = if head.ends_with('.') { "" } else { " " };
+            expect(
+                &format!("{head}{sep}«{name}»; end"),
+                "invalid-definition",
+                "pseudo-method",
+            );
+        }
+    }
+    assert!(report("x.is_a?(String)\nx.nil?\n!x\nx.as?(String)").is_empty());
+}
+
+#[test]
+fn distinguish_missing_header_separators_from_same_line_bodies() {
+    for text in ["def f «x»; end", "def self.f «end»", "def f «1»; end"] {
+        expect(text, "invalid-definition", "newline");
+    }
+    for text in [
+        "def f«:»String; end",
+        "def f(x) «:»Int32; end",
+        "def f()«:»Foo; end",
+    ] {
+        expect(text, "invalid-definition", "space");
+    }
+    for text in [
+        "def f(); :value; end",
+        "def self.f # comment\r\n :value\r\nend",
+        "def f() 1 end",
+        "def f : String; \"ok\"; end",
+        "def f(x : T) : T forall T; x; end",
+        "def f : Symbol; :ok; end",
+        "def end; end",
+    ] {
+        assert!(report(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn restrictions_are_checked_only_where_they_apply() {
+    expect("macro f(x : «Int32»); end", "invalid-parameter", "macro");
+    expect("def f(«_» x); end", "invalid-parameter", "name");
+    expect(
+        "def f(x = «v : Int32»); end",
+        "invalid-parameter",
+        "default",
+    );
+    expect("def f(x : «*Int32»); end", "invalid-parameter", "splat");
+    expect("x { |*a, «*b»| }", "invalid-parameter", "splat");
+    assert!(report("def f(*xs : *T) forall T; end\nitems.each { |_, _| next }").is_empty());
+}
