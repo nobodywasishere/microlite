@@ -604,6 +604,13 @@ fn quote(s: &str) -> Option<String> {
     Some(serde_json::to_string(s).ok()?.replace("#{", "\\#{"))
 }
 
+// Generated location pragmas quote paths with the same escapes. Dynamic
+// expressions and control characters cannot identify a source file.
+pub(crate) fn quoted_filename(quoted: &str) -> Option<String> {
+    let path: String = serde_json::from_str(quoted).ok()?;
+    (!path.is_empty() && !path.contains("#{") && !path.contains(char::is_control)).then_some(path)
+}
+
 fn integer(s: &str) -> Option<i64> {
     let s = s.replace('_', "");
     let digits = s.strip_prefix('-').unwrap_or(&s);

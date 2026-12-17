@@ -95,8 +95,7 @@ fn filename(marker: &str) -> Option<String> {
     if line.parse::<i32>().ok()? <= 0 || column.parse::<i32>().ok()? <= 0 {
         return None;
     }
-    let path: String = serde_json::from_str(quoted).ok()?;
-    (!path.is_empty() && !path.contains("#{") && !path.contains(char::is_control)).then_some(path)
+    crate::macro_values::quoted_filename(quoted)
 }
 
 #[cfg(test)]

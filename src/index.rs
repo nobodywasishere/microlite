@@ -17,7 +17,6 @@ pub mod returns;
 mod trace;
 use crate::document::{Document, Span, documentation};
 use crate::types::{Interner, PathId, TypeRef, numbers::integer_type, unions::UNKNOWN};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
@@ -302,11 +301,25 @@ impl Declaration {
             other => other,
         }
     }
+}
 
-    fn symbol(&self) -> Value {
-        json!({"name":self.name,"kind":self.symbol_kind(),"detail":self.signature,
-            "range":self.range.json(),"selectionRange":self.selection.json()})
-    }
+// Declarations are in source order. Lexical nesting preserves separate
+// outlines for reopened classes, even when they share a qualified name.
+pub(crate) fn outline(
+    mut declarations: &[Declaration],
+) -> impl Iterator<Item = (&Declaration, &[Declaration])> {
+    std::iter::from_fn(move || {
+        while let Some((item, rest)) = declarations.split_first() {
+            if item.generated {
+                declarations = rest;
+                continue;
+            }
+            let (children, remaining) = rest.split_at(item.descendants);
+            declarations = remaining;
+            return Some((item, children));
+        }
+        None
+    })
 }
 
 pub fn qualify(owner: &str, name: &str) -> String {
@@ -1199,29 +1212,6 @@ impl Index {
         index
     }
 
-    pub fn symbols(&self) -> Value {
-        // The index is in source order. Link children by lexical nesting so
-        // reopening a class produces two distinct entries in the outline.
-        fn outline(mut declarations: &[Declaration]) -> Value {
-            let mut result = Vec::new();
-            while let Some((item, rest)) = declarations.split_first() {
-                if item.generated {
-                    declarations = rest;
-                    continue;
-                }
-                let mut symbol = item.symbol();
-                let (children, remaining) = rest.split_at(item.descendants);
-                if !children.is_empty() {
-                    symbol["children"] = outline(children);
-                }
-                result.push(symbol);
-                declarations = remaining;
-            }
-            Value::Array(result)
-        }
-        outline(&self.declarations)
-    }
-
     fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
         if let Some(site) = sites::Site::collect(doc, node, owner, &mut self.incomplete_sites) {
             self.sites.push(site);
@@ -1790,7 +1780,7 @@ fn index_uses_owners_and_real_source_spans() {
     let name = &index.declarations[2];
     assert_eq!(name.owner(), "App::User");
     assert_eq!(name.ty, Some(Summary::Named(index.paths.typed("String"))));
-    assert_eq!(name.selection.json()["start"]["character"], 5);
+    assert_eq!(name.selection.start.character, 5);
 }
 
 #[cfg(test)]

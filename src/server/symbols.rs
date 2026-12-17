@@ -1,6 +1,30 @@
 //! Search declarations without parsing closed files or expanding a program.
-use crate::{Server, project::Project};
+use crate::{
+    Server,
+    index::{Declaration, Index, outline},
+    project::Project,
+};
 use serde_json::{Value, json};
+
+impl Index {
+    pub fn symbols(&self) -> Value {
+        fn symbols(declarations: &[Declaration]) -> Value {
+            let mut result = Vec::new();
+            for (item, children) in outline(declarations) {
+                let mut symbol = json!({
+                    "name": item.name, "kind": item.symbol_kind(), "detail": item.signature,
+                    "range": item.range.json(), "selectionRange": item.selection.json()
+                });
+                if !children.is_empty() {
+                    symbol["children"] = symbols(children);
+                }
+                result.push(symbol);
+            }
+            Value::Array(result)
+        }
+        symbols(&self.declarations)
+    }
+}
 
 fn rank(name: &str, needle: &str) -> Option<u8> {
     if name == needle {

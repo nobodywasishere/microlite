@@ -351,8 +351,8 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::{Position, Span};
     use crate::index::Summary;
-    use serde_json::json;
 
     #[test]
     fn pointer_normalization_preserves_proc_slots_and_namespaces() {
@@ -421,7 +421,12 @@ mod tests {
         );
         let mut index = Index::collect(&doc);
         let start = index.declarations.len();
-        let symbols = index.symbols();
+        let outline = |index: &Index| {
+            crate::index::outline(&index.declarations)
+                .map(|(d, children)| (d.signature.clone(), d.range, d.selection, children.len()))
+                .collect::<Vec<_>>()
+        };
+        let symbols = outline(&index);
         let fragment = r#"class Item
   @number : Int32
   CODE = "item"
@@ -450,11 +455,20 @@ end"#;
         assert!(field.field_restriction);
         for d in &index.declarations[start..] {
             assert!(d.generated);
-            let span = json!({"start":{"line":1,"character":8},"end":{"line":1,"character":13}});
-            assert_eq!(d.selection.json(), span, "{}", d.signature);
-            assert_eq!(d.range.json(), span, "{}", d.signature);
+            let span = Span {
+                start: Position {
+                    line: 1,
+                    character: 8,
+                },
+                end: Position {
+                    line: 1,
+                    character: 13,
+                },
+            };
+            assert_eq!(d.selection, span, "{}", d.signature);
+            assert_eq!(d.range, span, "{}", d.signature);
         }
-        assert_eq!(index.symbols(), symbols);
+        assert_eq!(outline(&index), symbols);
         assert!(!index.add_expansion(
             &doc,
             &mut parser,
@@ -510,7 +524,7 @@ end"#
         assert_eq!(index.declarations.len(), old_count + 5);
         let original = &index.declarations[index.methods["Shop::Item"][2]];
         assert!(!original.generated);
-        assert_eq!(original.selection.json()["start"]["line"], 2);
+        assert_eq!(original.selection.start.line, 2);
     }
 
     #[test]
