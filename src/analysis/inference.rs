@@ -189,7 +189,15 @@ impl<'a> Analysis<'a> {
     }
 
     fn expression(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
-        let value = |name: String| Some(Receiver { name, class: false });
+        let value = |name: String| {
+            // A metaclass restriction has the same receiver as a class
+            // literal. Mixed unions split into individual receivers later.
+            if name.ends_with(".class") && unions::members(&name).len() == 1 {
+                Some(Receiver::from_member(&name))
+            } else {
+                Some(Receiver { name, class: false })
+            }
+        };
         let infer = |node| self.hint_type(node);
         let next = |node| infer(node).map(|t| display(Some(t)));
         match expr.kind() {

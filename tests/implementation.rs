@@ -230,3 +230,97 @@ fn unsaved_overrides_win_over_disk_and_unrelated_files_stay_hidden() {
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
     assert_eq!(ask(&mut s), hits);
 }
+
+#[test]
+fn specialize_implementors_across_generic_superclasses_and_includes() {
+    for (decl, edge) in [("abstract class", "<"), ("module", "; include")] {
+        let src = format!(
+            "{decl} Reader(T)
+  abstract def read : T
+  abstract def put(value : T)
+end
+class Text {edge} Reader(String)
+  def read; end
+  def put(value : String); end
+end
+class Number {edge} Reader(Int32)
+  def read; end
+  def put(value : Int32); end
+end
+abstract class Layer(V) {edge} Reader(V); end
+class Wrapper(U) < Layer(U)
+  def read; end
+  def put(value : U); end
+end
+class Multi(U) < Layer(Array(U))
+  def read; end
+  def put(value : Array(U)); end
+end\n"
+        );
+        check(
+            &format!("{src}def f(x : Rea¦der(String)); end"),
+            &[(4, "Text"), (13, "Wrapper")],
+        );
+        check(
+            &format!("{src}def f(x : Reader(Int32)); x.re¦ad; end"),
+            &[(9, "read"), (14, "read")],
+        );
+        check(
+            &format!("{src}def f(x : Reader(Array(Int32))); x.re¦ad; end"),
+            &[(14, "read"), (18, "read")],
+        );
+        check(
+            &format!("{src}def f(x : Reader(Int32)); x.p¦ut(1); end"),
+            &[(10, "put"), (15, "put")],
+        );
+        check(
+            &format!("{src}def f(x : Reader(Int32)); x.p¦ut(true); end"),
+            &[],
+        );
+        check(
+            &src.replacen("def put", "def p¦ut", 1),
+            &[(6, "put"), (10, "put"), (15, "put"), (19, "put")],
+        );
+    }
+}
+
+#[test]
+fn declarations_match_the_contract_including_optional_arguments_and_keywords() {
+    let src = "abstract class Sink
+  abstract def se¦nd(value : Int32, *, sync : Bool)
+end
+class Direct < Sink
+  def send(value : Int32, *, sync : Bool); end
+  def send(value : Int32, *, async : Bool); end
+  def send(value : String, *, sync : Bool); end
+  def send(value : Int32, *, sync : Bool, &); end
+end
+class Broad < Sink
+  def send(item : Int, count = 1, *, sync = true); end
+end
+class Variable < Sink
+  def send(*args, **opts); end
+end
+class Required < Sink
+  def send(value : Int32, other, *, sync : Bool); end
+end";
+    check(src, &[(4, "send"), (10, "send"), (13, "send")]);
+}
+
+#[test]
+fn super_and_explicit_metaclass_calls_are_static() {
+    let src = "abstract class Base
+  def self.run; end
+  def go; end
+end
+class Child < Base
+  def self.run; end
+  def go; super; end
+end\n";
+    check(&format!("{src}Base.r¦un"), &[(1, "run")]);
+    check(&src.replace("super", "su¦per"), &[(2, "go")]);
+    check(
+        &format!("{src}def f(klass : Base.class); klass.r¦un; end"),
+        &[(1, "run"), (5, "run")],
+    );
+}

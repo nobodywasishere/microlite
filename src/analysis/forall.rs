@@ -293,6 +293,26 @@ impl Declaration {
 }
 
 impl<'a> Analysis<'a> {
+    // Reverse the usual substitution along an inheritance/include edge.
+    // For Wrapper(U) < Reader(Array(U)), Reader(Array(Int32)) selects
+    // Wrapper(Int32). Repeated variables must agree, as in a forall call.
+    pub(super) fn implementing_type(&self, child: &str, parent: &str) -> Option<String> {
+        let Some((base, _)) = applied(parent) else {
+            return Some(child.to_owned());
+        };
+        let Some(params) = self.type_parameters(child) else {
+            return (self.resolved_rank(child, parent) > 0).then(|| child.to_owned());
+        };
+        let pattern = self.as_ancestor(&format!("{child}({params})"), base)?;
+        let mut vars = Bindings(params.split(',').map(|p| (p.trim(), None)).collect());
+        vars.bind(self, &pattern, parent, 0)?;
+        let args = params
+            .split(',')
+            .map(|p| vars.0[p.trim()].as_deref().unwrap_or(UNKNOWN))
+            .collect::<Vec<_>>();
+        Some(format!("{child}({})", args.join(", ")))
+    }
+
     // Calling new on a bare generic gives the initializer its owner's
     // free variables. An explicit instantiation already has concrete ones.
     fn constructor_parameters(&self, recv: &Receiver, d: &Declaration) -> Option<&'a str> {
