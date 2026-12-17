@@ -235,13 +235,12 @@ impl Document {
         let root = self.tree.root_node();
         // A swallowed else is syntactically valid even though it changes
         // the branches. Check line-ending dots in clean trees as well.
-        let stray_end = |root: Node, text: &str| {
-            root.named_child(root.named_child_count().saturating_sub(1))
-                .is_some_and(|last| {
-                    last.kind() == "identifier" && &text[last.byte_range()] == "end"
-                })
+        let stray_end = |node: Node, text: &str| {
+            node.kind() == "identifier" && &text[node.byte_range()] == "end"
         };
-        let unbalanced = stray_end(root, &self.text);
+        let unbalanced = root
+            .named_child(root.named_child_count().saturating_sub(1))
+            .is_some_and(|last| stray_end(last, &self.text));
         if !root.has_error()
             && !self.text.contains(".\n")
             && !self.text.contains(".\r")
@@ -250,12 +249,17 @@ impl Document {
             return;
         }
         let mut enclosure = None;
+        let mut partial = None;
         let mut repaired = None;
         for (start, _) in self.text.match_indices('.') {
             let tail = &self.text[start + 1..];
             let name = tail.trim_start();
             let close = name.starts_with("}}") || name.starts_with("%}");
             if !close && !tail[..tail.len() - name.len()].contains('\n') {
+                // Prefer a bare dot over a partially typed name.
+                if root.has_error() && partial.is_none() && enclosure.is_none() {
+                    partial = self.partial_condition(start);
+                }
                 continue;
             }
             let Some(dot) = root.named_descendant_for_byte_range(start, start + 1) else {
@@ -285,6 +289,12 @@ impl Document {
                         && indent(tail.trim_start_matches(['\r', '\n'])) > indent(line)
                     {
                         Some("x do")
+                    } else if let Some(keyword) = condition_keyword(dot) {
+                        Some(if keyword.kind() == "case" {
+                            "x end"
+                        } else {
+                            "x; end"
+                        })
                     } else {
                         line.bytes().rev().find_map(|byte| match byte {
                             b'(' => Some("x)"),
@@ -292,7 +302,7 @@ impl Document {
                             _ => None,
                         })
                     };
-                    enclosure = suffix.map(|s| (start + 1, s));
+                    enclosure = suffix.map(|s| (start, start + 1, s));
                 }
                 let at = self.text.len() - name.len();
                 let Some(id) = root.named_descendant_for_byte_range(at, at + 1) else {
@@ -339,17 +349,20 @@ impl Document {
                 new_end_position: end,
             });
         }
-        if let Some((at, suffix)) = enclosure
-            && (self.recovered_dots.is_empty() || self.recovered_dots == [at - 1])
+        if let Some((dot, at, suffix)) = enclosure.or(partial)
+            && (self.recovered_dots.is_empty() || self.recovered_dots == [dot])
         {
             let mut text = self.text.clone();
             text.insert_str(at, suffix);
             if let Some(mut tree) = parser.parse(&text, None)
                 && !tree.root_node().has_error()
-                && !stray_end(tree.root_node(), &text)
+                && !tree
+                    .root_node()
+                    .named_children(&mut tree.walk())
+                    .any(|n| stray_end(n, &text))
                 && tree
                     .root_node()
-                    .named_descendant_for_byte_range(at - 1, at)
+                    .named_descendant_for_byte_range(dot, at)
                     .is_some_and(|n| n.kind() == "call")
             {
                 // Collapse the temporary tokens to zero width so a missing
@@ -363,7 +376,7 @@ impl Document {
                     old_end_position: Point::new(pos.row, pos.column + suffix.len()),
                     new_end_position: pos,
                 });
-                self.recovered_dots = vec![at - 1];
+                self.recovered_dots = vec![dot];
                 self.original = Some(std::mem::replace(&mut self.tree, tree));
                 return;
             }
@@ -373,6 +386,39 @@ impl Document {
         {
             self.original = Some(std::mem::replace(&mut self.tree, tree));
         }
+    }
+
+    // Retain the condition's scope when completion is retriggered after
+    // typing a prefix. Never pull an indented body out of a real guard.
+    fn partial_condition(&self, dot: usize) -> Option<(usize, usize, &'static str)> {
+        let rest = self.text[dot + 1..].trim_start_matches(crate::occurrences::word);
+        let at = self.text.len() - rest.len();
+        if at == dot + 1 || !rest.trim_start_matches([' ', '\r', '\t']).starts_with('\n') {
+            return None;
+        }
+        let call = self
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(dot, at)?;
+        if call.kind() != "call" || call.end_byte() != at {
+            return None;
+        }
+        let keyword = condition_keyword(call)?;
+        let next = rest.trim_start();
+        let (_, indent) = rest[..rest.len() - next.len()].rsplit_once('\n')?;
+        if next.is_empty()
+            || indent.len() > keyword.start_position().column
+            || self.macro_context(call)
+            || crate::analysis::in_text(call)
+        {
+            return None;
+        }
+        let suffix = if keyword.kind() == "case" {
+            " end"
+        } else {
+            "; end"
+        };
+        Some((dot, at, suffix))
     }
 
     pub fn source(&self, node: Node) -> &str {
@@ -436,6 +482,30 @@ impl Document {
         }
         (units == 0).then_some(offset)
     }
+}
+
+// In an unfinished condition the parser can read the next assignment
+// as a setter and use the enclosing method's end to close the condition.
+// Even under ERROR the keyword survives as the condition's previous token.
+fn condition_keyword(dot: Node) -> Option<Node> {
+    for expr in crate::analysis::ancestors(dot) {
+        if matches!(expr.kind(), "expressions" | "then" | "block" | "method_def") {
+            break;
+        }
+        let parent = expr.parent()?;
+        if parent.is_error() || parent.child_by_field_name("cond") == Some(expr) {
+            if matches!(parent.kind(), "modifier_if" | "modifier_unless") {
+                return None;
+            }
+            return expr.prev_sibling().filter(|n| {
+                matches!(
+                    n.kind(),
+                    "if" | "unless" | "elsif" | "while" | "until" | "when" | "case"
+                )
+            });
+        }
+    }
+    None
 }
 
 // Tree-sitter counts only LF. Project lone CR as LF without changing any

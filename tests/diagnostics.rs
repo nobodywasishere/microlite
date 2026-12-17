@@ -320,3 +320,38 @@ fn unexpected_tokens_after_a_crlf_start_on_the_new_line() {
     assert_eq!(issues[0]["range"], range(2, 0, 2));
     assert_eq!(actions(&mut s, CR, &issues[0]), json!([]));
 }
+
+#[test]
+fn unfinished_member_conditions_keep_real_diagnostics_and_close_before_the_next_statement() {
+    let mut s = open(CR, "if q.\n\nfoo = 1");
+    let issues = report(&mut s, CR);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues[0]["code"], "missing-token");
+    assert_eq!(issues[1]["code"], "missing-method");
+    assert_eq!(issues[1]["range"], range(0, 4, 5));
+    change(&mut s, CR, 2, "if q.\nend\nfoo = 1");
+    let issues = report(&mut s, CR);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0]["code"], "missing-method");
+
+    change(
+        &mut s,
+        CR,
+        3,
+        "def f(q)\r\n  if q.ti\r\n\r\n  foo = 1\r\nend\r\n",
+    );
+    let issues = report(&mut s, CR);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0]["code"], "missing-token");
+    let fixes = actions(&mut s, CR, &issues[0]);
+    let edit = &fixes[0]["edit"]["documentChanges"][0]["edits"][0];
+    assert_eq!(edit["range"], range(1, 9, 9), "{fixes}");
+    assert_eq!(edit["newText"], "\r\n  end");
+    change(
+        &mut s,
+        CR,
+        4,
+        "def f(q)\r\n  if q.title\r\n  end\r\n  foo = 1\r\nend\r\n",
+    );
+    assert!(report(&mut s, CR).is_empty());
+}

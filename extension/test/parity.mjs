@@ -593,3 +593,34 @@ test("structural constraints follow unsaved provider edits and undo without call
   assert.equal(results[4], null);
   assert.deepEqual(results.slice(5, 7), results.slice(1, 3));
 });
+
+test("member completion survives typing, closing and reopening a condition above an assignment", async () => {
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
+  const uri = "file:///workspace/condition.cr";
+  const messages = [];
+  const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
+  send("initialize", isolated, 0);
+  send("initialized", {});
+  const edits = ["", "t", "ti", "title\n  end", "\n  end", "", "t"];
+  for (const [i, fragment] of edits.entries()) {
+    const text = ["class User", "  def title : String; end", "end", "def draft(q : User?)",
+      "  return unless q", "  if q." + fragment, "", "  foo = 1", "end", ""].join("\n");
+    const textDocument = { uri, version: i + 1 };
+    if (!i) send("textDocument/didOpen", { textDocument: { ...textDocument, text } });
+    else send("textDocument/didChange", { textDocument, contentChanges: [{ text }] });
+    send("textDocument/completion", {
+      textDocument: { uri }, position: { line: 5, character: 7 + fragment.split("\n")[0].length }
+    }, i + 1);
+  }
+  send("shutdown", null, edits.length + 1);
+  send("exit", {});
+  const replies = messages.map(run).filter(Boolean);
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  for (const [i, fragment] of edits.entries()) {
+    const items = replies[i + 1].result;
+    assert.deepEqual(items.map(item => item.label), ["title"], JSON.stringify(fragment));
+    assert.deepEqual(items[0].textEdit.range, {
+      start: { line: 5, character: 7 }, end: { line: 5, character: 7 + fragment.split("\n")[0].length }
+    });
+  }
+});

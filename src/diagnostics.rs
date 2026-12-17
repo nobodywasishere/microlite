@@ -92,6 +92,7 @@ fn problems(doc: &Document) -> Vec<Problem> {
         .recovered_dots
         .iter()
         .take(LIMIT)
+        .filter(|&&at| !doc.text[at + 1..].starts_with(crate::occurrences::word))
         .map(|&at| missing_method(at))
         .collect();
     let mut cursor = doc.tree.walk();
@@ -99,7 +100,12 @@ fn problems(doc: &Document) -> Vec<Problem> {
     // cause once and keep checking independent siblings, even in nested code.
     'walk: while issues.len() < LIMIT {
         let node = cursor.node();
-        if node.is_missing() || node.is_error() {
+        // A temporary block closer used for member completion has zero
+        // width in the user's source. Keep reporting the unfinished block.
+        if node.is_missing()
+            || node.is_error()
+            || (node.kind() == "end" && node.byte_range().is_empty())
+        {
             if let Some(issue) = syntax_problem(doc, &cursor) {
                 issues.push(issue);
             }
@@ -216,7 +222,7 @@ fn insert(at: usize, token: &str) -> Problem {
     )
 }
 
-fn close_block(doc: &Document, block: Node) -> Problem {
+fn close_block(doc: &Document, block: Node, at: usize) -> Problem {
     let keyword = block.child(0).unwrap_or(block);
     // Incomplete expressions such as `x =\nend` can consume the closing
     // keyword as an identifier. Appending another 'end' hides the real error.
@@ -236,7 +242,6 @@ fn close_block(doc: &Document, block: Node) -> Problem {
         );
     }
     let text = &doc.text;
-    let at = text.len();
     let closing = if doc.template.is_some() {
         "<% end %>".into()
     } else {
@@ -252,7 +257,7 @@ fn close_block(doc: &Document, block: Node) -> Problem {
             .next()
             .unwrap();
         let indent = &line[..line.len() - line.trim_start().len()];
-        if text.ends_with(['\n', '\r']) {
+        if text[..at].ends_with(['\n', '\r']) {
             format!("{indent}end{newline}")
         } else {
             format!("{newline}{indent}end")
@@ -269,7 +274,7 @@ fn close_block(doc: &Document, block: Node) -> Problem {
 fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Problem> {
     let node = cursor.node();
     let at = node.start_byte();
-    if node.is_missing() {
+    if node.is_missing() || node.kind() == "end" {
         // Node::parent can choose a sibling ending at the same zero-width
         // position. The cursor retains the actual ancestor path.
         let mut up = cursor.clone();
@@ -283,7 +288,12 @@ fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Pr
             at
         };
         if node.kind() == "end" {
-            return Some(close_block(doc, parent));
+            let insert_at = if node.is_missing() || doc.template.is_some() {
+                doc.text.len()
+            } else {
+                at
+            };
+            return Some(close_block(doc, parent, insert_at));
         }
         doc.code_end(at)?;
         return Some(match node.kind() {
@@ -372,7 +382,7 @@ fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Pr
                 | "lib"
         ) && token.len() > first.byte_range().len()
         {
-            return Some(close_block(doc, node));
+            return Some(close_block(doc, node, doc.text.len()));
         }
     }
     Some(match token {

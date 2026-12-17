@@ -594,6 +594,50 @@ fn member_completion_works_during_typing_in_expression_positions() {
 }
 
 #[test]
+fn unfinished_conditions_keep_method_bindings_and_do_not_consume_the_next_statement() {
+    for keyword in ["if", "unless", "while", "until", "case"] {
+        for newline in ["\n", "\r\n"] {
+            let source = format!(
+                "{MODEL}def draft(q : User?)\n  return unless q\n  {keyword} q.¦\n\n  foo = 1\n  foo\nend\n"
+            )
+            .replace('\n', newline);
+            let expected = query(&source.replace(
+                &format!("¦{newline}{newline}"),
+                &format!("¦{newline}  end{newline}"),
+            ));
+            let actual = query(&source);
+            actual.completion("title");
+            assert_eq!(actual.items, expected.items, "{source}");
+            let read = source
+                .replace('¦', "")
+                .replace(&format!("foo{newline}"), &format!("fo¦o{newline}"));
+            assert_eq!(
+                query(&read).hover["contents"]["value"],
+                "foo : Int32",
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_following_assignment_is_not_a_constraint_on_an_untyped_condition_receiver() {
+    let types = format!("{MODEL}class Other\n  def foo=(value); end\nend\n");
+    for tail in ["end", "end\n", "end\ndef another; end\n"] {
+        for prefix in ["", "sa"] {
+            let source =
+                format!("{types}def draft(q)\n  q.title\n  if q.{prefix}¦\n\n  foo = 1\n{tail}");
+            let answer = query(&source);
+            answer.completion("same");
+            assert!(!answer.labels().contains(&"foo="), "{source}");
+        }
+    }
+    // A balanced block can contain an intentional multiline setter.
+    let valid = format!("{types}def draft(q)\n  if q.¦\n\n    foo = 1\n  end\nend\n");
+    query(&valid).completion("foo=");
+}
+
+#[test]
 fn blank_lines_at_the_end_of_branch_bodies_keep_only_live_bindings() {
     for code in [
         "if true\n  HERE\nend",
