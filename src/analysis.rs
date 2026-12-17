@@ -223,7 +223,7 @@ impl<'a> Analysis<'a> {
         if let Some(value) = self.names.paths.borrow().get(&key) {
             return value.clone();
         }
-        let value = self.uncached_path(owner, name, namespace);
+        let value = traced_type!(self.uncached_path(owner, name, namespace));
         self.names.paths.borrow_mut().insert(key, value.clone());
         value
     }

@@ -43,7 +43,7 @@ impl Receiver {
                 *slot = value;
             }
         }
-        let name = format!("{{{}}}", result.join(", "));
+        let name = traced_type!(format!("{{{}}}", result.join(", ")));
         (name.len() <= 4096).then_some(Self { name, class: false })
     }
 
@@ -61,7 +61,7 @@ pub(super) fn applied_name(name: String) -> String {
     if let Some(parts) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
         && unions::members(&name).len() == 1
     {
-        return format!("{}({parts})", base(&name));
+        return traced_type!(format!("{}({parts})", base(&name)));
     }
     name
 }
@@ -119,7 +119,7 @@ impl Analysis<'_> {
         if let Some(base) = ty.strip_suffix(".class")
             && let Some(value) = variable(base)
         {
-            return Some(format!("{value}.class"));
+            return Some(traced_type!(format!("{value}.class")));
         }
         if ty.contains('|') || ty.ends_with('?') || ty.starts_with('(') || ty.starts_with("Union(")
         {
@@ -137,19 +137,19 @@ impl Analysis<'_> {
         // time so T*[N] and T[N]* retain their distinct element types.
         if let Some(inner) = ty.strip_suffix('*') {
             let inner = self.substitute_in(concrete, scope, inner, depth + 1, variable)?;
-            return Some(format!("Pointer({inner})"));
+            return Some(traced_type!(format!("Pointer({inner})")));
         }
         if let Some((inner, size)) = ty.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
             let inner = self.substitute_in(concrete, scope, inner, depth + 1, variable)?;
             let size = self.substitute_in(concrete, scope, size, depth + 1, variable)?;
-            return Some(format!("StaticArray({inner}, {size})"));
+            return Some(traced_type!(format!("StaticArray({inner}, {size})")));
         }
         if let Some(members) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             let parts = types(members)?
                 .into_iter()
                 .map(|arg| self.substitute_in(concrete, scope, arg, depth + 1, variable))
                 .collect::<Option<Vec<_>>>()?;
-            return Some(format!("{{{}}}", parts.join(", ")));
+            return Some(traced_type!(format!("{{{}}}", parts.join(", "))));
         }
         if let Some((base, args)) = applied(ty) {
             // Union(*Types) folds only the variadic part of an instantiation.
@@ -173,11 +173,11 @@ impl Analysis<'_> {
                 .into_iter()
                 .map(|arg| self.substitute_in(concrete, scope, arg, depth + 1, variable))
                 .collect::<Option<Vec<_>>>()?;
-            return Some(format!(
+            return Some(traced_type!(format!(
                 "{}({})",
                 self.resolve_leaf(scope, base),
                 args.join(", ")
-            ));
+            )));
         }
         if let Some(concrete) = concrete {
             if ty == "self" {

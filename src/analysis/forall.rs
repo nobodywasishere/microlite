@@ -303,14 +303,14 @@ impl<'a> Analysis<'a> {
         let Some(params) = self.type_parameters(child) else {
             return (self.resolved_rank(child, parent) > 0).then(|| child.to_owned());
         };
-        let pattern = self.as_ancestor(&format!("{child}({params})"), base)?;
+        let pattern = self.as_ancestor(&traced_type!(format!("{child}({params})")), base)?;
         let mut vars = Bindings(params.split(',').map(|p| (p.trim(), None)).collect());
         vars.bind(self, &pattern, parent, 0)?;
         let args = params
             .split(',')
             .map(|p| vars.0[p.trim()].as_deref().unwrap_or(UNKNOWN))
             .collect::<Vec<_>>();
-        Some(format!("{child}({})", args.join(", ")))
+        Some(traced_type!(format!("{child}({})", args.join(", "))))
     }
 
     // Calling new on a bare generic gives the initializer its owner's
@@ -356,7 +356,11 @@ impl<'a> Analysis<'a> {
             .split(',')
             .map(|name| vars.0[name.trim()].as_deref().unwrap_or(UNKNOWN))
             .collect::<Vec<_>>();
-        Some(format!("{}({})", target.name, args.join(", ")))
+        Some(traced_type!(format!(
+            "{}({})",
+            target.name,
+            args.join(", ")
+        )))
     }
 
     // Dispatch can require that different argument positions agree on

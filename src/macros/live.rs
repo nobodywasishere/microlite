@@ -65,7 +65,7 @@ impl Site {
             }
             "include" | "extend" => {
                 let target = node.named_child(0)?;
-                hook = Some(doc.source(target).into());
+                hook = Some(traced_type!(doc.source(target)).into());
                 (
                     target,
                     Some(if node.kind() == "include" {

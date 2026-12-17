@@ -6,13 +6,13 @@ use crate::analysis::unions::UNKNOWN;
 use serde_json::{Value, json};
 
 pub(super) fn display(ty: Option<Receiver>) -> String {
-    match ty {
+    traced_type!(match ty {
         Some(Receiver { name, class }) if !name.is_empty() && name != UNKNOWN => {
             let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
             if class { format!("{name}.class") } else { name }
         }
         _ => UNKNOWN.into(),
-    }
+    })
 }
 
 pub(super) fn parameter(kind: &str) -> bool {
@@ -26,7 +26,7 @@ impl<'a> Analysis<'a> {
     pub(super) fn type_label(&self, ty: Option<Receiver>) -> String {
         let name = display(ty);
         if self.compact_unknowns {
-            super::unions::compact(name)
+            traced_type!(super::unions::compact(name))
         } else {
             name
         }

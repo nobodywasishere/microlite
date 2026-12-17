@@ -30,7 +30,7 @@ pub(crate) fn split(text: &str, sep: char) -> Option<Vec<&str>> {
 
 pub(crate) fn members(name: &str) -> Vec<&str> {
     let mut result = Vec::new();
-    let mut pending = vec![name.trim()];
+    let mut pending = vec![traced_type!(name.trim())];
     while let Some(ty) = pending.pop() {
         if ty.contains('|')
             && let Some(parts) = split(ty, '|')
@@ -53,7 +53,7 @@ pub(crate) fn members(name: &str) -> Vec<&str> {
         {
             pending.push(body.trim());
         } else {
-            result.push(ty);
+            result.push(traced_type!(ty));
         }
     }
     result
@@ -97,7 +97,7 @@ impl Results {
             if !self.unknown
                 && let [one] = names.as_slice()
             {
-                return Some(format!("{one}?"));
+                return Some(traced_type!(format!("{one}?")));
             }
             names.push("Nil".into());
         }
@@ -108,7 +108,7 @@ impl Results {
             names.push(UNKNOWN.into());
         }
         let name = names.join(" | ");
-        (name.len() <= 4096).then_some(name)
+        (name.len() <= 4096).then_some(traced_type!(name))
     }
 
     pub(super) fn add_type(&mut self, ty: Option<Receiver>) -> Option<()> {
@@ -176,7 +176,7 @@ pub(super) fn non_nil(ty: &str) -> Option<String> {
 
 impl Receiver {
     pub(crate) fn from_member(name: &str) -> Self {
-        match name.strip_suffix(".class") {
+        match traced_type!(name).strip_suffix(".class") {
             Some(name) => Self {
                 name: name.into(),
                 class: true,

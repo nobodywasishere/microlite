@@ -432,7 +432,7 @@ impl<'a> Analysis<'a> {
         } else {
             fields.extend(values.map(super::hints::display));
         }
-        let name = format!("{{{}}}", fields.join(", "));
+        let name = traced_type!(format!("{{{}}}", fields.join(", ")));
         (name.len() <= 4096).then_some(Receiver { name, class: false })
     }
 

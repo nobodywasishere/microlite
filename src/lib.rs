@@ -27,6 +27,25 @@ fn accepts_a_method_and_recovers_after_an_edit() {
     assert!(!fixed.root_node().has_error());
 }
 
+#[cfg(feature = "trace-types")]
+mod type_trace;
+#[cfg(feature = "trace-types")]
+pub use type_trace::take_type_trace;
+
+// Keep each probe at the producer. Normal builds evaluate only the original expression.
+macro_rules! traced_type {
+    ($name:expr) => {{
+        #[cfg(feature = "trace-types")]
+        {
+            $crate::type_trace::record($name)
+        }
+        #[cfg(not(feature = "trace-types"))]
+        {
+            $name
+        }
+    }};
+}
+
 pub mod document;
 pub mod index;
 

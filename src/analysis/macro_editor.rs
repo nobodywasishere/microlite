@@ -209,6 +209,8 @@ impl<'a> Analysis<'a> {
             return found.clone();
         }
         let ty = self.infer_macro_type(node, depth);
+        #[cfg(feature = "trace-types")]
+        let ty = ty.map(crate::type_trace::record);
         self.macro_types.borrow_mut().insert(key, ty.clone());
         ty
     }

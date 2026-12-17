@@ -337,7 +337,7 @@ impl<'a> Analysis<'a> {
                         None => UNKNOWN.into(),
                     });
                 }
-                let name = format!("{{{}}}", names.join(", "));
+                let name = traced_type!(format!("{{{}}}", names.join(", ")));
                 (name.len() <= 4096).then_some(Receiver { name, class: false })
             }
             Summary::Named(ty) => Some(Receiver {

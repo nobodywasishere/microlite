@@ -7,6 +7,8 @@ pub(crate) mod macros;
 mod record;
 pub(crate) use record::record_name;
 pub mod returns;
+#[cfg(feature = "trace-types")]
+mod trace;
 use crate::analysis::unions::UNKNOWN;
 use crate::document::{Document, Span};
 use serde_json::{Value, json};
@@ -235,7 +237,7 @@ pub fn declared_type<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
         .filter(|n| n.is_named());
     let first = types.next()?;
     let end = types.last().unwrap_or(first);
-    Some(&doc.text[first.start_byte()..end.end_byte()])
+    Some(traced_type!(&doc.text[first.start_byte()..end.end_byte()]))
 }
 
 // A comment on the first member can sit outside its body node. Read the
@@ -329,7 +331,10 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
 // fallback for positive literals larger than Int64::MAX.
 pub(crate) fn integer_type(source: &str) -> Result<&'static str, &'static str> {
     let (literal, suffix) = source.split_at(source.find(['i', 'u']).unwrap_or(source.len()));
-    checked_integer(literal, suffix)
+    let result = checked_integer(literal, suffix);
+    #[cfg(feature = "trace-types")]
+    let result = result.map(crate::type_trace::record);
+    result
 }
 
 // Calls can narrow a literal to a smaller integer, but only if it fits.
@@ -395,7 +400,7 @@ fn checked_integer(literal: &str, suffix: &str) -> Result<&'static str, &'static
 }
 
 pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
-    Some(match node.kind() {
+    Some(traced_type!(match node.kind() {
         "integer" => return integer_type(doc.source(node)).ok(),
         "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
         "float" if doc.source(node).ends_with("f32") => "Float32",
@@ -411,7 +416,7 @@ pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
         "nil" => "Nil",
         "symbol" => "Symbol",
         _ => return None,
-    })
+    }))
 }
 
 // A declared restriction wins. For untyped blocks keep bounded argument
@@ -1152,6 +1157,8 @@ impl Index {
             ..Self::default()
         };
         index.visit(doc, doc.tree.root_node(), "");
+        #[cfg(feature = "trace-types")]
+        index.trace_types();
         index.templates = crate::analysis::Analysis::render_sites(doc);
         index.template_origins = crate::analysis::templates::origins::templates(doc);
         index.guarded_templates = crate::project::Target::has_guards(doc)

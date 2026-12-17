@@ -30,3 +30,6 @@ url = "2.5"
 # Stripping host proc-macro libraries can invalidate their macOS signatures.
 [profile.release.build-override]
 strip = "none"
+
+[features]
+trace-types = []

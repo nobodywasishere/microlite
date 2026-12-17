@@ -142,3 +142,43 @@ fn closed_callers_see_partial_results_and_hover_reads_inferred_local_bindings() 
         "@@count : Int32"
     );
 }
+
+#[cfg(feature = "trace-types")]
+#[test]
+fn queries_trace_intermediates_and_compact_labels_without_changing_hover() {
+    let mut server = Server::default();
+    let uri = "file:///main.cr";
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri, "version":1, "text":r#"class Item; end
+def preview(flag : Bool)
+  result = flag ? Item.new : unresolved
+  group = [result, nil]
+  group
+end"#}}}),
+    );
+    microlite::take_type_trace();
+    let response = server
+        .request(json!({"id":1,"method":"textDocument/hover","params":{
+            "textDocument":{"uri":uri}, "position":{"line":4,"character":3},"compactUnknowns":true
+        }}))
+        .unwrap();
+    assert_eq!(
+        response["result"]["contents"]["value"],
+        "group : Array(~Item?)"
+    );
+    let types = microlite::take_type_trace();
+    for expected in [
+        "Item.class",
+        "Item | _",
+        "Item | Nil | _",
+        "_",
+        "Array(Item | Nil | _)",
+        "Array(~Item?)",
+    ] {
+        assert!(
+            types.iter().any(|ty| ty == expected),
+            "{expected} absent from {types:?}"
+        );
+    }
+}

@@ -530,7 +530,7 @@ impl<'a> Analysis<'a> {
             && !vars.contains('*')
         {
             let slots = vars.split(',').map(|_| unions::UNKNOWN).collect::<Vec<_>>();
-            recv.name = format!("{owner}({})", slots.join(", "));
+            recv.name = traced_type!(format!("{owner}({})", slots.join(", ")));
         }
         recv
     }

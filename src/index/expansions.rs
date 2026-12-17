@@ -208,6 +208,8 @@ impl Index {
         // cannot escape. Merge children even when their type already exists.
         let mut generated = Self::default();
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
+        #[cfg(feature = "trace-types")]
+        generated.trace_types();
         Some(generated)
     }
 

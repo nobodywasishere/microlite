@@ -110,6 +110,13 @@ impl Inference {
         if let Some(existing) = types.get(&ty) {
             return existing.clone();
         }
+        #[cfg(feature = "trace-types")]
+        {
+            crate::type_trace::record(&ty.name);
+            if ty.class && !ty.name.is_empty() {
+                crate::type_trace::record(format!("{}.class", ty.name));
+            }
+        }
         let id = Arc::new(ty);
         types.insert(id.clone());
         id
