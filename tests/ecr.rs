@@ -1024,3 +1024,95 @@ end"#,
     disk(&mut s, HOST, "");
     assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
 }
+
+#[test]
+fn layout_yield_uses_actual_blocks_without_leaking_private_bindings() {
+    let mut s = project();
+    let host = r#"class Layout
+  def wrap(io, &block)
+    ECR.embed "views/show.ecr", io
+  end
+end
+class Page < Layout
+  def build(io)
+    person = User.new
+    wrap(io) { person }
+  end
+end
+class Other
+  def wrap(io, &block); end
+  def build(io)
+    wrap(io) { Guest.new }
+  end
+end"#;
+    disk(&mut s, HOST, host);
+    open(
+        &mut s,
+        VIEW,
+        "ecr",
+        "💎<% row = yield %>\n<%= row.name %>\n<%= person %>",
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 13)["contents"]["value"],
+        "yield : User"
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 13),
+        json!([{"uri":HOST,"range":range(8,13,23)}])
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 1, 9)[0]["uri"], MODEL);
+    assert_eq!(at(&mut s, VIEW, "definition", 2, 5), json!([]));
+    open(
+        &mut s,
+        HOST,
+        "crystal",
+        &host.replace("{ person }", "{ Guest.new }"),
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 13)["contents"]["value"],
+        "yield : Guest"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 1, 9), json!([]));
+}
+
+#[test]
+fn typed_uncalled_layout_and_nested_view_yields() {
+    let mut s = project();
+    open(&mut s, VIEW, "ecr", "<%= yield %>");
+    for signature in ["-> User", "Proc(User)"] {
+        let host =
+            format!("def frame(&block : {signature})\n  ECR.render(\"views/show.ecr\")\nend");
+        disk(&mut s, HOST, &host);
+        assert_eq!(
+            at(&mut s, VIEW, "hover", 0, 6)["contents"]["value"],
+            "yield : User",
+            "{signature}"
+        );
+        assert_eq!(at(&mut s, VIEW, "definition", 0, 6), json!([]));
+    }
+    let host = r#"def frame(&block)
+  ECR.render("views/show.ecr")
+end
+def page(row : User)
+  frame { ECR.render("views/inner.ecr") }
+end"#;
+    disk(&mut s, HOST, host);
+    open(
+        &mut s,
+        "file:///app/views/inner.ecr",
+        "ecr",
+        "<%= row.name %>",
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 6)["contents"]["value"],
+        "yield : String"
+    );
+    assert_eq!(
+        at(&mut s, VIEW, "definition", 0, 6)[0]["range"]["start"],
+        json!({"line":4,"character":8})
+    );
+    assert_eq!(
+        at(&mut s, "file:///app/views/inner.ecr", "definition", 0, 9)[0]["uri"],
+        MODEL
+    );
+}

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 // A hint request can cover every parameter in a file. Collect candidate
 // calls once, and resolve only those with the requested method name.
-fn calls(doc: &Document) -> BTreeMap<&str, Vec<Node<'_>>> {
+pub(super) fn calls(doc: &Document) -> BTreeMap<&str, Vec<Node<'_>>> {
     let mut calls = BTreeMap::<_, Vec<_>>::new();
     let mut cursor = doc.tree.walk();
     loop {

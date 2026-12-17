@@ -836,6 +836,7 @@ impl<'a> Analysis<'a> {
         }
         let value = |name: String| Some(Receiver { name, class: false });
         match node.kind() {
+            "yield" => self.template_yield_type(node),
             "constant" => {
                 let name = self.resolve_type(node, self.doc.source(node));
                 for (_, index) in self.contributing(&name) {
@@ -1257,6 +1258,9 @@ impl<'a> Analysis<'a> {
         let Some(node) = self.token(byte) else {
             return json!([]);
         };
+        if node.kind() == "yield" {
+            return Value::Array(self.template_yield_targets(node));
+        }
         if let Some(req) = ancestors(node).find(|n| n.kind() == "require")
             && let Some(string) = req.named_child(0)
         {
@@ -1294,7 +1298,7 @@ impl<'a> Analysis<'a> {
         let mut docs = None;
         let content = if let Some(ty) = self.macro_local_type(node) {
             format!("{} : {ty}", self.doc.source(node))
-        } else if node.kind() == "instance_var"
+        } else if matches!(node.kind(), "instance_var" | "yield")
             && let Some(ty) = self.receiver(node, 0)
         {
             format!("{} : {}", self.doc.source(node), self.type_label(Some(ty)))

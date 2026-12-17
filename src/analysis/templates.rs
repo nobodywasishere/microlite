@@ -2,6 +2,7 @@
 //! when the template is queried, so edits to a dependency are visible too.
 pub(crate) mod origins;
 mod trace;
+mod yields;
 use super::{Analysis, Receiver, ancestors, in_text, named_key};
 use crate::analysis::unions::UNKNOWN;
 use crate::{
@@ -24,6 +25,7 @@ pub(crate) struct Site {
 
 #[derive(Clone)]
 pub(crate) struct Host {
+    yielded: yields::Yield,
     pub(super) partial: bool,
     pub(super) owner: Receiver,
     pub(super) locals: BTreeMap<String, Capture>,
@@ -270,6 +272,11 @@ impl<'a> Analysis<'a> {
         Host {
             owner,
             locals,
+            yielded: if instance {
+                Default::default()
+            } else {
+                self.layout_yield(call)
+            },
             partial,
         }
     }
