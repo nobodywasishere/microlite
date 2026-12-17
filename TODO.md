@@ -8,6 +8,8 @@ The [native suite](tests/ecr.rs) and [WASM worker](extension/test/worker.mjs) co
 
 ### Remaining work
 
+Keep this list frozen until structured types, enforced layers, the analysis and server split, and shared cache invalidation are complete (phases 2–5). Preserve current behavior and regression coverage during the moves.
+
 - [ ] Resolve more computed filenames, including wrappers that synthesize the entire path from a non-path argument. Retire the fallback for unresolved render names and suffixes once the real callers have equivalent coverage.
 - [ ] Keep distinct insertion contexts when several original templates contribute to one generated file. The current marker reader identifies contributors and marks custom results partial. It cannot recover a transformation that changed the original program.
 - [ ] Recheck worst-case latency for shared views with many parents. Keep the bounds on recursion and candidate expansion, and refuse unsafe edits when the context is incomplete.

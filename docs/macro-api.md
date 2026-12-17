@@ -2,6 +2,12 @@
 
 Microlite expands macros in Rust using the current source buffers, the selected entrypoint and the declaration index. An operation can be available even when a particular call has too little information to evaluate. Unknown values leave the expansion unresolved. They do not select an `else` arm.
 
+## Extending coverage
+
+Every new interpreter method or reflection feature needs a fixture checked against the real Crystal compiler. Include the Crystal version or commit, the command, and the expected expansion or error so another contributor can reproduce it. Run the same case through Microlite's public request API and update the inventory below. Keep compiler execution in the fixture workflow, outside live analysis.
+
+Keep the evaluator boundary small. An AST node and a context go in. The result describes the expansion, its possible effects and whether evaluation was complete. File access and authorized generators belong to the host.
+
 ## What was checked
 
 The baseline is Crystal [f799b0b67](https://github.com/crystal-lang/crystal/tree/f799b0b67/src/compiler/crystal). This audit compares the public declarations in [macros.cr](https://github.com/crystal-lang/crystal/blob/f799b0b67/src/compiler/crystal/macros.cr) with the interpreter branches in [macros/methods.cr](https://github.com/crystal-lang/crystal/blob/f799b0b67/src/compiler/crystal/macros/methods.cr) and the AST hierarchy in `macros/types.cr`.
