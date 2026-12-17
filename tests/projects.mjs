@@ -218,3 +218,57 @@ end
     expectGuards("legacy_argument?", "preview_argument?");
   });
 });
+
+test("real macro members resolve before and after deleting the method in an unsaved buffer", async () => {
+  const run = await createEngine(bytes);
+  function send(method, params) {
+    const reply = run({ id: 1, method, params });
+    assert.ifError(reply.error);
+    return reply.result;
+  }
+  const sdk = new URL("../extension/stdlib/", import.meta.url);
+  const api = new URL("compiler/crystal/macros.cr", sdk);
+  const lines = readFileSync(api, "utf8").split(/\r?\n/);
+  send("initialize", { workspaceFolders: [crystal, ameba].map(root => ({ uri: pathToFileURL(root).href })) });
+  send("uvite/stdlib", { rootUri: sdk.href, uri: api.href, text: lines.join("\n") });
+
+  for (const [root, file, anchor, method, owner] of [
+    [crystal, "reference.cr", "@type.instance_vars.map(&.name).sort", "name", "MetaVar"],
+    [crystal, "struct.cr", "@type.instance_vars.map(&.name).sort", "name", "MetaVar"],
+    [crystal, "xml/builder.cr", "{{@def.name.stringify}}", "name", "Def"],
+    [crystal, "json/serialization.cr", "ivar.type.nilable?", "nilable?", "TypeNode"],
+    [crystal, "yaml/serialization.cr", "ivar.type.nilable?", "nilable?", "TypeNode"],
+    [ameba, "ameba/config/rule_config.cr", "ivar.annotation(::Ameba::Config::RuleConfig::Property)", "annotation", "MetaVar"],
+    [ameba, "ameba/json_schema/rule.cr", "@type.instance_vars.select(&.annotation", "annotation", "MetaVar"],
+    [ameba, "ameba/json_schema/rule.cr", "properties.reject(&.annotation", "annotation", "MetaVar"],
+    [ameba, "ameba/json_schema/rule.cr", "ivar.annotation(::Ameba::Config::RuleConfig::Property)", "annotation", "MetaVar"]
+  ]) {
+    const source = pathToFileURL(join(root, "src", file));
+    const text = readFileSync(source, "utf8");
+    const at = text.indexOf(anchor);
+    assert.ok(at >= 0, file + " " + anchor);
+    const offset = at + anchor.indexOf(method);
+    const prefix = text.slice(0, offset).split("\n");
+    const line = prefix.length - 1;
+    const character = prefix.at(-1).length;
+    const uri = source.href;
+    const query = (feature, delta = 1) => send("textDocument/" + feature, {
+      textDocument: { uri }, position: { line, character: character + delta }
+    });
+    send("textDocument/didOpen", { textDocument: { uri, text, version: 1 } });
+    const hits = query("definition");
+    assert.equal(hits.length, 1, file + " " + anchor);
+    assert.equal(hits[0].uri, api.href);
+    assert.equal(selected(lines, hits[0].range), method);
+    const header = lines.slice(0, hits[0].range.start.line).findLast(line => /^  (abstract )?class /.test(line));
+    assert.ok(header.includes("class " + owner + " "), header);
+    assert.ok(query("hover").contents.value.includes("def " + method));
+    send("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [
+      { text: text.slice(0, offset) + text.slice(offset + method.length) }
+    ] });
+    const item = query("completion", 0).find(item => item.label === method);
+    assert.ok(item?.detail.includes("def " + method), file + " " + anchor);
+    assert.deepEqual(item.textEdit.range, { start: { line, character }, end: { line, character } });
+    send("textDocument/didClose", { textDocument: { uri } });
+  }
+});
