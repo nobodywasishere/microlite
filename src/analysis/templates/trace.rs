@@ -1,7 +1,7 @@
 //! Follow an insertion through ordinary macro calls. A generated file can
 //! identify a template, but its old statements and coordinates are never
 //! substituted for the live editor buffer.
-use super::{Analysis, Document, Host, Node, Server, Site, Span};
+use super::{Analysis, Document, Host, Node, Site, Snapshot, Span};
 use crate::{macros, project::Project, requires};
 use percent_encoding::percent_decode_str;
 use std::collections::BTreeSet;
@@ -30,7 +30,7 @@ impl Origin<'_> {
 }
 
 struct Query<'a> {
-    server: &'a Server,
+    snapshot: &'a Snapshot<'a>,
     callers: super::yields::Callers<'a>,
     path: &'a str,
     root: &'a str,
@@ -42,7 +42,7 @@ struct Query<'a> {
 
 impl<'a> Query<'a> {
     fn new(
-        server: &'a Server,
+        snapshot: &'a Snapshot<'a>,
         uri: &str,
         path: &'a str,
         root: &'a str,
@@ -53,10 +53,10 @@ impl<'a> Query<'a> {
         if !root.is_empty() {
             let base = percent_decode_str(root).decode_utf8_lossy();
             let requested = path.strip_prefix(base.as_ref());
-            for (key, index) in server.template_files() {
+            for (key, index) in snapshot.template_files() {
                 if key == uri
                     || !key.starts_with(root)
-                    || Project::find(&server.projects, key).is_none_or(|p| p.root != root)
+                    || Project::find(snapshot.projects, key).is_none_or(|p| p.root != root)
                 {
                     continue;
                 }
@@ -91,8 +91,8 @@ impl<'a> Query<'a> {
             .collect();
         Self {
             wrappers,
-            callers: super::yields::Callers::new(server, files),
-            server,
+            callers: super::yields::Callers::new(snapshot, files),
+            snapshot,
             path,
             root,
             outputs,
@@ -105,7 +105,9 @@ impl<'a> Query<'a> {
         let relative = requires::project_path(self.root, path)?;
         requires::spellings(&relative)
             .map(|name| format!("{}{name}", self.root))
-            .find(|key| self.server.open.contains_key(key) || self.server.sources.contains_key(key))
+            .find(|key| {
+                self.snapshot.open.contains_key(key) || self.snapshot.sources.contains_key(key)
+            })
     }
 
     // Absolute and project-relative paths can refer to the same template.
@@ -198,9 +200,8 @@ impl<'a> Query<'a> {
                     d.owner() == "ECR"
                         && d.macro_scope.is_some()
                         && self
-                            .server
+                            .snapshot
                             .stdlib_root
-                            .as_ref()
                             .is_some_and(|root| uri.starts_with(root))
                 });
                 let builtin = site.direct
@@ -328,21 +329,21 @@ impl<'a> Query<'a> {
 }
 
 impl Analysis<'_> {
-    pub(super) fn load_hosts(&mut self, server: &Server) {
-        if self.doc.template.is_none() || !server.is_template(self.uri) {
+    pub(super) fn load_hosts(&mut self, snapshot: &Snapshot) {
+        if self.doc.template.is_none() || !snapshot.is_template(self.uri) {
             return;
         }
         // Ordinary captures can include structural guesses. Rename must
         // neither reuse those captures nor populate the navigation cache.
         self.hosts = if !self.renaming
-            && let Some(file) = server.open.get(self.uri)
+            && let Some(file) = snapshot.open.get(self.uri)
             && self.names.program.is_some()
         {
             file.hosts
-                .get_or_init(|| self.find_hosts(server, &mut vec![], &mut 32))
+                .get_or_init(|| self.find_hosts(snapshot, &mut vec![], &mut 32))
                 .clone()
         } else {
-            self.find_hosts(server, &mut vec![], &mut 32)
+            self.find_hosts(snapshot, &mut vec![], &mut 32)
         };
     }
 
@@ -351,7 +352,7 @@ impl Analysis<'_> {
     // that would wait for itself on a cycle and retain path-dependent results.
     fn find_hosts(
         &self,
-        server: &Server,
+        snapshot: &Snapshot,
         stack: &mut Vec<String>,
         remaining: &mut usize,
     ) -> Vec<Host> {
@@ -361,12 +362,12 @@ impl Analysis<'_> {
         *remaining -= 1;
         stack.push(self.uri.into());
         let path = percent_decode_str(self.uri).decode_utf8_lossy();
-        let root = Project::find(&server.projects, self.uri).map_or("", |p| p.root.as_str());
-        let mut query = Query::new(server, self.uri, &path, root, &self.files);
+        let root = Project::find(snapshot.projects, self.uri).map_or("", |p| p.root.as_str());
+        let mut query = Query::new(snapshot, self.uri, &path, root, &self.files);
         let additional: BTreeSet<_> = query
             .wrappers
             .iter()
-            .filter_map(|name| server.spellings.files(name))
+            .filter_map(|name| snapshot.spellings.files(name))
             .flatten()
             .collect();
         let parents = std::mem::take(&mut query.parents);
@@ -379,7 +380,7 @@ impl Analysis<'_> {
         {
             let wrapped = !query.wrappers.is_empty()
                 && (additional.contains(source)
-                    || server.open.get(source).is_some_and(|f| {
+                    || snapshot.open.get(source).is_some_and(|f| {
                         query.wrappers.iter().any(|&name| f.doc.text.contains(name))
                     }));
             if !wrapped
@@ -388,7 +389,7 @@ impl Analysis<'_> {
             {
                 continue;
             }
-            server.with_caller(source, self.target, |doc| {
+            snapshot.with_caller(source, self.target, |doc| {
                 let mut sites = if index.guarded_templates {
                     Site::collect(doc)
                 } else {
@@ -401,7 +402,7 @@ impl Analysis<'_> {
                 if doc.template.is_none() {
                     query.visit(&caller, &sites, None, 0, &mut 64);
                 } else if wrapped || sites.iter().any(|s| query.candidate(source, s)) {
-                    for host in caller.find_hosts(server, stack, remaining) {
+                    for host in caller.find_hosts(snapshot, stack, remaining) {
                         let mut parent = self.nested(source, doc);
                         parent.hosts.push(host);
                         query.visit(&parent, &sites, None, 0, &mut 64);

@@ -4,50 +4,15 @@ mod trace;
 mod yields;
 use super::{Analysis, Receiver, ancestors, in_text, named_key};
 use crate::types::unions::UNKNOWN;
+pub(super) use crate::world::templates::Host;
 use crate::{
     document::{Document, Span},
     index::templates::Site,
-    server::Server,
-    target::Target,
+    world::{Snapshot, templates::Capture},
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
-
-#[derive(Clone)]
-pub(crate) struct Host {
-    yielded: yields::Yield,
-    pub(super) partial: bool,
-    pub(super) owner: Receiver,
-    pub(super) locals: BTreeMap<String, Capture>,
-}
-
-#[derive(Clone)]
-pub(super) struct Capture {
-    pub ty: Option<String>,
-    uri: String,
-    span: Span,
-    binding: Span,
-}
-
-impl Server {
-    // Never retain a second tree for a closed caller. The cached selection
-    // is valid only for the target that was active when it was indexed.
-    fn with_caller(&self, uri: &str, target: &Target, visit: impl FnOnce(&Document)) {
-        if let Some(open) = self.open.get(uri) {
-            visit(open.view(target).map_or(&open.doc, |view| &view.doc));
-        } else if let Some(source) = self.sources.get(uri) {
-            let mut parser = crate::parser();
-            if source.needs_view(target, false) {
-                let raw =
-                    Document::project_guards(&mut parser, &source.text, 0, source.template, &[]);
-                visit(target.view(&raw).as_ref().map_or(&raw, |view| &view.doc));
-            } else {
-                visit(&source.document(&mut parser));
-            }
-        }
-    }
-}
 
 impl<'a> Analysis<'a> {
     pub fn new(
@@ -82,11 +47,17 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(crate) fn prepare_request(&mut self, server: &'a Server, renaming: bool) {
-        self.inputs = server.inputs_for(self.uri);
-        self.macro_api = Some(&server.macro_api);
+    pub(crate) fn prepare_request(
+        &mut self,
+        snapshot: &Snapshot,
+        inputs: Option<crate::macros::Inputs<'a>>,
+        macro_api: &'a super::macro_api::MacroApi,
+        renaming: bool,
+    ) {
+        self.inputs = inputs;
+        self.macro_api = Some(macro_api);
         self.renaming = renaming;
-        self.load_hosts(server);
+        self.load_hosts(snapshot);
     }
 
     // Captures and layout results must use the same inference rules as

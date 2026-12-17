@@ -1,35 +1,30 @@
 //! A layout's yield belongs to the enclosing Crystal method. Keep only the
 //! block's result and origin. Its private bindings stay in the calling file.
-use super::{Analysis, Node, Receiver, Server, Span, ancestors};
+use super::{Analysis, Node, Receiver, Snapshot, ancestors};
 use crate::analysis::blocks;
 use crate::document::Document;
 use crate::parameters::Call;
 use crate::types::unions;
+use crate::world::templates::Yield;
 use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashSet},
 };
 
-#[derive(Clone, Default)]
-pub(crate) struct Yield {
-    ty: Option<Receiver>,
-    blocks: Vec<(String, Span)>,
-}
-
 // Resolve membership once per template query, and only if it has a layout.
 // The spelling index covers closed files. Dirty buffers replace their disk
 // versions, including those that just added a first call.
 pub(super) struct Callers<'a> {
-    server: &'a Server,
+    snapshot: &'a Snapshot<'a>,
     files: &'a crate::world::Scope<'a>,
     members: OnceCell<HashSet<&'a str>>,
 }
 
 impl<'a> Callers<'a> {
-    pub fn new(server: &'a Server, files: &'a crate::world::Scope<'a>) -> Self {
+    pub fn new(snapshot: &'a Snapshot<'a>, files: &'a crate::world::Scope<'a>) -> Self {
         Self {
-            server,
+            snapshot,
             files,
             members: OnceCell::new(),
         }
@@ -45,9 +40,9 @@ impl<'a> Callers<'a> {
         let members = self
             .members
             .get_or_init(|| self.files.iter().map(|f| f.0).collect());
-        let open = &self.server.open;
+        let open = self.snapshot.open;
         let disk = self
-            .server
+            .snapshot
             .spellings
             .files(name)?
             .filter(|uri| !open.contains_key(*uri));
@@ -58,7 +53,7 @@ impl<'a> Callers<'a> {
         let candidates: BTreeSet<_> = disk
             .chain(dirty)
             .filter(|&uri| {
-                uri != layout.uri && members.contains(uri) && !self.server.is_template(uri)
+                uri != layout.uri && members.contains(uri) && !self.snapshot.is_template(uri)
             })
             .take(65)
             .collect();
@@ -67,7 +62,7 @@ impl<'a> Callers<'a> {
         }
         for uri in candidates {
             let mut complete = None;
-            self.server.with_caller(uri, layout.target, |doc| {
+            self.snapshot.with_caller(uri, layout.target, |doc| {
                 complete = inspect(&layout.nested(uri, doc));
             });
             complete?;

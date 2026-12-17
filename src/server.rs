@@ -1,5 +1,4 @@
 mod expansions;
-mod guards;
 mod inputs;
 #[cfg(test)]
 mod project;
@@ -7,26 +6,12 @@ mod references;
 mod requires;
 mod symbols;
 use crate::occurrences::{Source, Spellings};
-use crate::world::{MethodEvidence, Scope, SearchGraphs};
+use crate::world::{MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
 use crate::{analysis::Analysis, document::Document, index::Index, project::Project};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use tree_sitter::Parser;
-
-pub(crate) struct OpenFile {
-    pub(crate) doc: Document,
-    index: Index,
-    pub(crate) hosts: OnceLock<Vec<crate::analysis::templates::Host>>,
-    view: OnceLock<Option<guards::View>>,
-    report: OnceLock<Value>,
-}
-
-impl OpenFile {
-    pub(crate) fn view(&self, target: &crate::target::Target) -> Option<&guards::View> {
-        self.view.get_or_init(|| target.view(&self.doc)).as_ref()
-    }
-}
 
 struct CachedGraph {
     paths: Vec<String>,
@@ -654,26 +639,19 @@ impl Server {
         Ok(Value::Null)
     }
 
-    // Generated files and parent templates can sit outside the entrypoint
-    // import graph. Use the latest index for each workspace source.
-    pub(crate) fn template_files(&self) -> impl Iterator<Item = (&str, &Index)> {
-        self.disk
-            .iter()
-            .filter(|(key, _)| !self.open.contains_key(*key))
-            .chain(self.open.iter().map(|(key, f)| (key, &f.index)))
-            .filter(|(uri, index)| {
-                !index.template_origins.is_empty()
-                    || ((!index.templates.is_empty() || index.guarded_templates)
-                        && self.is_template(uri))
-            })
-            .map(|(key, index)| (key.as_str(), index))
+    fn snapshot(&self) -> Snapshot<'_> {
+        Snapshot {
+            open: &self.open,
+            disk: &self.disk,
+            sources: &self.sources,
+            spellings: &self.spellings,
+            projects: &self.projects,
+            stdlib_root: self.stdlib_root.as_deref(),
+        }
     }
 
     pub(crate) fn is_template(&self, uri: &str) -> bool {
-        match self.open.get(uri) {
-            Some(f) => f.doc.template.is_some(),
-            None => self.sources.get(uri).is_some_and(|s| s.template),
-        }
+        self.snapshot().is_template(uri)
     }
 
     fn parse_as_template(&self, uri: &str, language: &Value, text: &str) -> bool {
@@ -745,7 +723,12 @@ impl Server {
     ) -> Analysis<'a> {
         let mut analysis = Analysis::new(uri, doc, files, self.target(uri));
         analysis.use_program(&self.live);
-        analysis.prepare_request(self, renaming);
+        analysis.prepare_request(
+            &self.snapshot(),
+            self.inputs_for(uri),
+            &self.macro_api,
+            renaming,
+        );
         analysis
     }
 
