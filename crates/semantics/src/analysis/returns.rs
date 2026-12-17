@@ -130,6 +130,9 @@ impl<'a> Ctx<'a> {
             let field = format!("@{}", method.name.trim_end_matches('?'));
             return self.field_type(target, &field);
         }
+        self.queries
+            .dependencies
+            .read_summary(method.summary_limited);
         let summary = method.ty.as_ref()?;
         let result = self.summary(target, method, budget, |budget| {
             self.summary_result(target, method, summary, None, budget)
@@ -149,6 +152,9 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let mut budget = 24u8.checked_sub(depth)?;
+        self.queries
+            .dependencies
+            .read_summary(method.summary_limited);
         if let Some(summary) = &method.ty {
             budget = budget.checked_sub(1)?;
             let value = self.summary_result(

@@ -440,6 +440,9 @@ impl<'a> Ctx<'a> {
         depth: u8,
     ) -> Option<String> {
         use crate::index::BlockInputs;
+        self.queries
+            .dependencies
+            .read_summary(method.block_inputs_limited);
         let sites = match &method.block_inputs {
             BlockInputs::Unknown => return None,
             BlockInputs::Unused => return Some("NoReturn".into()),

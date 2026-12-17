@@ -11,6 +11,7 @@ pub enum Reason {
     DispatchWidth,
     UnknownArgument,
     SolverBudget,
+    Limit(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,8 +71,20 @@ impl Dependencies {
 
     pub fn capture<T>(&self, f: impl FnOnce() -> T) -> Outcome<T> {
         let parent = self.0.replace(Outcome::complete(()));
-        let value = f();
-        self.0.replace(parent).map(|_| value)
+        let (value, limit) = microlite_types::Limits::capture(f);
+        let mut result = self.0.replace(parent).map(|_| value);
+        if result.is_complete() {
+            result.reason = limit.map(Reason::Limit);
+        }
+        result
+    }
+
+    /// The index pays for a summary once. Only consumers of a truncated
+    /// summary inherit the loss of evidence.
+    pub fn read_summary(&self, limited: bool) {
+        if limited {
+            self.read(Outcome::partial((), Reason::SummaryBudget));
+        }
     }
 
     pub fn status(&self) -> Outcome<()> {
@@ -82,6 +95,20 @@ impl Dependencies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lower_layer_limit_preserves_the_value_and_marks_only_its_query() {
+        let deps = Dependencies::default();
+        let partial = deps.capture(|| {
+            microlite_types::Limits::hit("TYPE_BYTES");
+            Some(42)
+        });
+        assert_eq!(
+            partial,
+            Outcome::partial(Some(42), Reason::Limit("TYPE_BYTES"))
+        );
+        assert_eq!(deps.capture(|| 7), Outcome::complete(7));
+    }
 
     #[test]
     fn partial_children_keep_their_value_and_do_not_contaminate_siblings() {
