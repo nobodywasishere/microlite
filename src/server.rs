@@ -133,6 +133,7 @@ impl Server {
                 self.libc_target = crate::project::libc_target(params, &[]);
                 return Ok(json!({
                     "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,
+                        "documentHighlightProvider":true,
                         "renameProvider":{"prepareProvider":true},"hoverProvider":true,
                         "foldingRangeProvider":true,"selectionRangeProvider":true,
                         "workspaceSymbolProvider":true,"documentSymbolProvider":true,"inlayHintProvider":true,
@@ -278,6 +279,7 @@ impl Server {
                 | "textDocument/inlayHint"
                 | "textDocument/prepareRename"
                 | "textDocument/rename"
+                | "textDocument/documentHighlight"
                 | "textDocument/references"
         ) && self.open.contains_key(uri)
         {
@@ -416,6 +418,11 @@ impl Server {
                 return self
                     .rename(uri, &f.doc, byte, new_name)
                     .map_err(|reason| (-32803, reason));
+            }
+            "textDocument/documentHighlight" => {
+                let f = self.open.get(uri).ok_or(invalid)?;
+                let byte = f.doc.offset(&params["position"]).ok_or(invalid)?;
+                return Ok(self.highlights(uri, byte));
             }
             "textDocument/references" => {
                 let f = self.open.get(uri).ok_or(invalid)?;

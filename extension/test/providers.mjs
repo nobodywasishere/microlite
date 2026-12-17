@@ -181,6 +181,7 @@ async function activate(t, {
         host.prepare = provider.prepareRename;
         return register("rename")(selector, provider);
       },
+      registerDocumentHighlightProvider: register("highlights"),
       registerReferenceProvider: register("references"),
       registerDefinitionProvider: register("definition"),
       registerTypeDefinitionProvider: register("typeDefinition"),
@@ -196,6 +197,7 @@ async function activate(t, {
       registerSignatureHelpProvider: register("signature"),
       registerInlayHintsProvider: register("hints")
     },
+    DocumentHighlight: args("range", "kind"),
     Diagnostic: args("range", "message", "severity"),
     CodeAction: args("title", "kind"), CodeActionKind: { QuickFix: "quickfix" },
     WorkspaceEdit: class {
@@ -304,7 +306,7 @@ async function activate(t, {
     if (browser) assert.equal(resolveObjectURL(host.url), undefined, "engine blob still retained");
   }
   assert.deepEqual([...providers.keys()].sort(), [
-    "actions", "completion", "definition", "folding", "hints", "hover", "references", "rename",
+    "actions", "completion", "definition", "folding", "highlights", "hints", "hover", "references", "rename",
     "selection", "signature", "symbols", "typeDefinition", "workspace"
   ]);
   return host;
@@ -333,6 +335,10 @@ for (const browser of [true, false]) {
     const [type] = await providers.get("typeDefinition")(a, pos(2, 4), {});
     assert.equal(String(type.uri), userUri);
     assert.deepEqual(structuredClone(type.range), span(0, 6, 10));
+    const hits = await providers.get("highlights")(a, pos(2, 4), {});
+    assert.deepEqual(structuredClone(hits), [
+      { range: span(1, 10, 14), kind: 2 }, { range: span(2, 2, 6), kind: 1 }
+    ]);
     const folds = await providers.get("folding")(b, {}, {});
     assert.deepEqual(folds.map(f => [f.start, f.end]), [[0, 8], [2, 4], [5, 7]]);
     const [methodName, receiver] = await providers.get("selection")(a, [pos(2, 10), pos(2, 3)], {});

@@ -1117,3 +1117,104 @@ fn custom_generated_views_offer_navigation_but_do_not_authorize_edits() {
         assert!(response.get("result").is_none(), "{response}");
     }
 }
+
+fn highlights(
+    server: &mut Server,
+    uri: &str,
+    line: usize,
+    col: usize,
+) -> Vec<(usize, usize, usize, usize)> {
+    let reply = server
+        .request(
+            json!({"id":1,"method":"textDocument/documentHighlight","params":{
+                "textDocument":{"uri":uri},"position":{"line":line,"character":col}
+            }}),
+        )
+        .unwrap();
+    reply["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .iter()
+        .map(|h| {
+            let start = &h["range"]["start"];
+            let end = &h["range"]["end"];
+            assert_eq!(start["line"], end["line"]);
+            (
+                start["line"].as_u64().unwrap() as usize,
+                start["character"].as_u64().unwrap() as usize,
+                end["character"].as_u64().unwrap() as usize,
+                h["kind"].as_u64().unwrap() as usize,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn highlights_bindings_and_reassignments_but_skip_comments_strings_and_shadowed_locals() {
+    let mut server = Server::default();
+    let capabilities = server
+        .request(json!({"id":1,"method":"initialize","params":{}}))
+        .unwrap();
+    assert_eq!(
+        capabilities["result"]["capabilities"]["documentHighlightProvider"],
+        true
+    );
+    open(
+        &mut server,
+        ENTRY,
+        "def f(item : String)\r\n  item = item.strip\r\n  \"🌍\"; item # item\r\n  \"item\"\r\n  all.each do |item|\r\n    item\r\n  end\r\n  item\r\nend\r\ndef g(item); item; end",
+    );
+    let hits = vec![
+        (0, 6, 10, 3),
+        (1, 2, 6, 3),
+        (1, 9, 13, 2),
+        (2, 8, 12, 2),
+        (7, 2, 6, 2),
+    ];
+    for (line, col) in [(0, 7), (1, 4), (7, 6)] {
+        assert_eq!(highlights(&mut server, ENTRY, line, col), hits);
+    }
+    assert_eq!(
+        highlights(&mut server, ENTRY, 5, 5),
+        [(4, 15, 19, 3), (5, 4, 8, 2)]
+    );
+    for (line, col) in [(2, 16), (3, 4)] {
+        assert!(highlights(&mut server, ENTRY, line, col).is_empty());
+    }
+}
+
+#[test]
+fn highlights_only_matching_overloads_and_receivers_in_the_current_file() {
+    let mut server = workspace();
+    open(&mut server, MODEL, TYPES);
+    open(&mut server, ENTRY, CALLER);
+    assert_eq!(highlights(&mut server, ENTRY, 2, 6), [(2, 4, 9, 2)]);
+    assert_eq!(highlights(&mut server, MODEL, 1, 7), [(1, 6, 11, 3)]);
+    server.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":ENTRY,"version":8},
+    "contentChanges":[{"text":"def use(x : String); end\ndef use(x : Int32); end\nuse(1)\nuse(\"ok\")\nuse(2)\nmissing\nmissing"}]}}));
+    assert_eq!(
+        highlights(&mut server, ENTRY, 3, 0),
+        [(0, 4, 7, 3), (3, 0, 3, 2)]
+    );
+    assert_eq!(
+        highlights(&mut server, ENTRY, 1, 5),
+        [(1, 4, 7, 3), (2, 0, 3, 2), (4, 0, 3, 2)]
+    );
+    assert!(highlights(&mut server, ENTRY, 5, 3).is_empty());
+}
+
+#[test]
+fn highlights_in_templates_share_captures_but_exclude_markup_and_escaped_tags() {
+    let mut server = workspace();
+    open(
+        &mut server,
+        VIEW,
+        "p <%= p.title %>\n<%# p %><%% p %>\n<%= p.title %>",
+    );
+    assert_eq!(
+        highlights(&mut server, VIEW, 0, 6),
+        [(0, 6, 7, 2), (2, 4, 5, 2)]
+    );
+    assert!(highlights(&mut server, VIEW, 0, 0).is_empty());
+    assert!(highlights(&mut server, VIEW, 1, 4).is_empty());
+}

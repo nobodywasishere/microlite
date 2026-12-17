@@ -723,6 +723,12 @@ exports.activate = async context => {
         if (edit) return workspaceEdit(edit);
       }
     }),
+    languages.registerDocumentHighlightProvider(selector, {
+      async provideDocumentHighlights(doc, pos, token) {
+        const items = await request("documentHighlight", doc, token, { position: point(pos) });
+        return items?.map(item => new vscode.DocumentHighlight(range(item.range), item.kind - 1));
+      }
+    }),
     languages.registerReferenceProvider(selector, {
       async provideReferences(doc, pos, context, token) {
         const items = await request("references", doc, token, {

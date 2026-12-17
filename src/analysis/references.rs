@@ -41,6 +41,14 @@ fn selection(d: &super::Declaration) -> Value {
     range
 }
 
+fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(name).filter_map(|(byte, name)| {
+        (!name.starts_with(word)
+            || (!text[..byte].ends_with(word) && !text[byte + name.len()..].starts_with(word)))
+        .then_some(byte)
+    })
+}
+
 struct Symbol {
     name: String,
     range: Value,
@@ -326,14 +334,7 @@ impl Server {
             let candidates = if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
                 self.sources[uri].candidates(&symbol.name)
             } else {
-                text.match_indices(&symbol.name)
-                    .filter_map(|(byte, name)| {
-                        (!name.starts_with(word)
-                            || (!text[..byte].ends_with(word)
-                                && !text[byte + name.len()..].starts_with(word)))
-                        .then_some(byte)
-                    })
-                    .collect()
+                offsets(text, &symbol.name).collect()
             };
             if candidates.is_empty() && !predicate.is_some_and(|new| text.contains(new)) {
                 continue;
@@ -548,6 +549,45 @@ impl Server {
             }
         }
         Ok(hits)
+    }
+
+    // Cursor movement must not start a workspace search. Resolve only matching
+    // tokens in this buffer against the same bindings as find references.
+    pub(crate) fn highlights(&self, uri: &str, byte: usize) -> Value {
+        let file = &self.open[uri];
+        let view = file.view(self.target(uri));
+        let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
+            return json!([]);
+        };
+        let analysis = self.analysis(uri, doc);
+        let Some(symbol) = analysis.symbol(byte, self, None) else {
+            return json!([]);
+        };
+        if symbol.targets.is_empty() {
+            return json!([]);
+        }
+        let mut result = Vec::new();
+        for at in offsets(&doc.text, &symbol.name) {
+            let Some(hit) = analysis.symbol(at, self, Some(&symbol.name)) else {
+                continue;
+            };
+            if !hit.targets.iter().any(|t| symbol.targets.contains(t)) {
+                continue;
+            }
+            let write = hit
+                .targets
+                .iter()
+                .any(|t| t["uri"] == uri && t["range"] == hit.range)
+                || analysis.token(at).is_some_and(|id| {
+                    id.parent().is_some_and(|p| {
+                        p.kind() == "assign"
+                            && p.children_by_field_name("lhs", &mut p.walk())
+                                .any(|lhs| lhs == id)
+                    })
+                });
+            result.push(json!({"range":hit.range, "kind":if write { 3 } else { 2 }}));
+        }
+        Value::Array(result)
     }
 
     pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
