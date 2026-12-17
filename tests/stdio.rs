@@ -1229,3 +1229,74 @@ exit 1
         c.finish();
     }
 }
+
+#[test]
+fn client_reference_progress_is_independent_of_server_index_progress() {
+    let project = Project::new();
+    project.write("user.cr", USER);
+    let main = project.uri("main.cr");
+    for indexing in [false, true] {
+        let mut c = Client::start();
+        let result = c.call(
+            "initialize",
+            json!({
+                "rootUri":project.uri(""),
+                "initializationOptions":{"stdlibPath":false},
+                "capabilities":{"window":{"workDoneProgress":indexing}}
+            }),
+        );
+        assert_eq!(
+            result["capabilities"]["referencesProvider"],
+            json!({"workDoneProgress":true})
+        );
+        c.notify("initialized", json!({}));
+        if indexing {
+            // Leave server-initiated progress pending throughout the search.
+            assert_eq!(c.recv()["method"], "window/workDoneProgress/create");
+        }
+        c.open(&main, SOURCE);
+        let params = json!({"textDocument":{"uri":main},"position":{"line":2,"character":5},
+            "context":{"includeDeclaration":false}, "partialResultToken":"parts"});
+        for (token, line) in [(json!("first"), 2), (json!(0), 2), (json!(-7), 99)] {
+            let mut search = params.clone();
+            search["workDoneToken"] = token.clone();
+            search["position"]["line"] = json!(line);
+            c.frame(
+                &json!({"jsonrpc":"2.0","id":"refs","method":"textDocument/references",
+                "params":search})
+                .to_string(),
+            );
+            for value in [
+                json!({"kind":"begin","title":"Uvite · Finding references…","cancellable":false}),
+                json!({"kind":"end"}),
+            ] {
+                assert_eq!(
+                    c.recv(),
+                    json!({"jsonrpc":"2.0","method":"$/progress",
+                    "params":{"token":token,"value":value}})
+                );
+            }
+            let response = c.recv();
+            assert_eq!(response["id"], "refs");
+            if line == 99 {
+                assert_eq!(response["error"]["code"], -32602);
+            } else {
+                assert_eq!(response["result"][0]["uri"], main);
+            }
+        }
+
+        // A partial-result token, malformed token or notification never
+        // authorizes a work-done stream.
+        let mut notification = params.clone();
+        notification["workDoneToken"] = json!("notice");
+        c.notify("textDocument/references", notification);
+        let expected = c.call("textDocument/references", params.clone());
+        assert_eq!(expected[0]["uri"], main);
+        for invalid in [Value::Null, json!(false), json!(0.5)] {
+            let mut search = params.clone();
+            search["workDoneToken"] = invalid;
+            assert_eq!(c.call("textDocument/references", search), expected);
+        }
+        c.finish();
+    }
+}

@@ -471,10 +471,14 @@ fn progress(output: &mut impl Write, kind: &str, files: usize) -> io::Result<()>
         value["title"] = json!("Uvite · Indexing…");
         value["cancellable"] = json!(false);
     }
+    work_done(output, &json!(INDEX_TOKEN), value)
+}
+
+fn work_done(output: &mut impl Write, token: &Value, value: Value) -> io::Result<()> {
     write_message(
         output,
         &json!({"jsonrpc":"2.0","method":"$/progress",
-        "params":{"token":INDEX_TOKEN,"value":value}}),
+        "params":{"token":token,"value":value}}),
     )
 }
 
@@ -578,7 +582,13 @@ fn serve(macros: bool) -> io::Result<()> {
             )?;
             continue;
         };
-        let advertise_save = macros && method == "initialize";
+        let initialize = method == "initialize";
+        // The client already owns request progress. Never wait for the
+        // separate, server-initiated indexing indicator to be acknowledged.
+        let reference_token = (method == "textDocument/references" && message.get("id").is_some())
+            .then(|| &message["params"]["workDoneToken"])
+            .filter(|token| token.is_string() || token.is_i64())
+            .cloned();
         match (&state, method) {
             (State::Shutdown, "exit") => break,
             (_, "exit") => return Err(io::Error::other("exit before shutdown")),
@@ -645,10 +655,25 @@ fn serve(macros: bool) -> io::Result<()> {
                 }
             }
         }
-        if let Some(mut response) = server.request(message) {
-            if advertise_save {
-                response["result"]["capabilities"]["textDocumentSync"] =
-                    json!({"openClose":true,"change":1,"save":true});
+        if let Some(token) = &reference_token {
+            work_done(
+                &mut output,
+                token,
+                json!({"kind":"begin","title":"Uvite · Finding references…","cancellable":false}),
+            )?;
+        }
+        let response = server.request(message);
+        if let Some(token) = &reference_token {
+            work_done(&mut output, token, json!({"kind":"end"}))?;
+        }
+        if let Some(mut response) = response {
+            if initialize {
+                let capabilities = &mut response["result"]["capabilities"];
+                capabilities["referencesProvider"] = json!({"workDoneProgress":true});
+                if macros {
+                    capabilities["textDocumentSync"] =
+                        json!({"openClose":true,"change":1,"save":true});
+                }
             }
             write_message(&mut output, &response)?;
         }
