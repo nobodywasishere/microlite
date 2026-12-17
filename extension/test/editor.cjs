@@ -25,7 +25,9 @@ exports.run = async function () {
   assert.ok(!vscode.extensions.getExtension("crystal-lang-tools.crystal-lang"), "companion extension present");
   assert.equal(extension.packageJSON.contributes.snippets, undefined);
   const run = vscode.commands.executeCommand;
-  assert.ok((await vscode.commands.getCommands(true)).includes("microlite.selectEntrypoint"));
+  const commands = await vscode.commands.getCommands(true);
+  assert.ok(commands.includes("microlite.selectEntrypoint"));
+  assert.ok(commands.includes("microlite.cancelBuild"));
   const legend = await run("vscode.provideDocumentSemanticTokensLegend", main);
   const tokens = await run("vscode.provideDocumentSemanticTokens", main);
   const kinds = [...tokens.data].filter((_, i) => i % 5 === 3).map(k => legend.tokenTypes[k]);

@@ -103,6 +103,8 @@ To format Crystal files on save, merge this into VS Code's settings.
 
 In a trusted local VS Code workspace with `crystal` on PATH, saving a `.cr` or `.ecr` file runs `crystal build --no-codegen` in the background by default. Errors appear in **Problems** with links to the call chain. A successful check clears them. Saves within 300 ms are grouped per folder, and a newer save cancels the previous check. Microlite uses files on disk and leaves unsaved tabs alone.
 
+Click **Microlite · Building…** in the status bar to cancel the running check. Hover to see the entrypoint. In a multi-folder workspace, each build shows its folder name and can be cancelled independently. The next save starts a fresh check.
+
 The active entrypoint in the folder’s `.microlite.json` wins, even for specs and templates. Without one, a saved `_spec.cr` checks itself. Otherwise Microlite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order, then the saved Crystal file. ECR needs a host program that renders the template.
 
 Custom flags such as `preview` and `mode=dev` go to Crystal as `-D` arguments. Platform flags such as `unix`, `darwin` and `win32` guide Microlite's static analysis only. Crystal determines its own target. If `stdlibPath` contains `prelude.cr`, Microlite adds it to the compiler's search path after `lib`.

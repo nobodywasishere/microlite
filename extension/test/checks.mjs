@@ -26,7 +26,8 @@ async function host(t, client) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "UV test 💎 ")));
   const a = path.join(root, "app"), b = path.join(root, "other");
   const context = { subscriptions: [] };
-  const h = { a, b, enabled: true, settings: {}, calls: [], errors: new Map(),
+  const commands = new Map();
+  const h = { a, b, items: [], enabled: true, settings: {}, calls: [], errors: new Map(),
     compiler: { file: "crystal", options: { env: {} } },
     async write(folder, name, text) {
       const file = path.join(folder, name);
@@ -39,8 +40,11 @@ async function host(t, client) {
   t.after(async () => { h.dispose(); await rm(root, { recursive: true, force: true }); });
   const disposable = { dispose() {} };
   const workspace = h.workspace = {
-    isTrusted: true, textDocuments: [], workspaceFolders: [a, b].map(dir => ({ uri: uri(dir) })),
-    getWorkspaceFolder: u => workspace.workspaceFolders.find(f => u.fsPath.startsWith(f.uri.fsPath + path.sep)),
+    isTrusted: true, textDocuments: [], workspaceFolders: [a, b].map((dir, index) => ({
+      uri: uri(dir), name: path.basename(dir), index
+    })),
+    getWorkspaceFolder: u => workspace.workspaceFolders.find(f =>
+      u.fsPath === f.uri.fsPath || u.fsPath.startsWith(f.uri.fsPath + path.sep)),
     getConfiguration: () => ({ get: name => { assert.equal(name, "checkOnSave"); return h.enabled; } }),
     onDidSaveTextDocument(fn) { h.save = file => fn({ uri: uri(file) }); h.saveDoc = fn; return disposable; },
     onDidChangeWorkspaceFolders(fn) { h.remove = folder => fn({ removed: [{ uri: uri(folder) }] }); return disposable; },
@@ -48,7 +52,26 @@ async function host(t, client) {
   };
   const vscode = {
     workspace, Uri: { file: uri },
-    window: { createOutputChannel: () => ({ ...disposable, appendLine(text) { h.log = text; } }) },
+    StatusBarAlignment: { Left: 1 },
+    commands: { registerCommand(name, handler) {
+      assert.ok(!commands.has(name));
+      commands.set(name, handler);
+      return { dispose: () => commands.delete(name) };
+    } },
+    window: {
+      createOutputChannel: () => ({ ...disposable, appendLine(text) { h.log = text; } }),
+      createStatusBarItem(id, alignment) {
+        assert.equal(alignment, vscode.StatusBarAlignment.Left);
+        const item = {
+          id, visible: false,
+          show() { this.visible = true; },
+          dispose() { this.visible = false; },
+          click() { commands.get(this.command.command)(...this.command.arguments); }
+        };
+        h.items.push(item);
+        return item;
+      }
+    },
     languages: { createDiagnosticCollection() {
       const files = new Set();
       const clear = () => { for (const file of files) h.errors.delete(file); files.clear(); };
@@ -89,6 +112,9 @@ test("compiler target flags stay out of builds, including when saving a required
   const call = await h.next(view);
   assert.equal(h.calls.length, 1);
   assert.equal(call.cwd, h.a);
+  assert.equal(h.items.length, 1);
+  assert.ok(h.items[0].visible);
+  assert.ok(h.items[0].tooltip.includes(app));
   assert.deepEqual(call.args, ["build", "--no-codegen", "--no-debug", "--no-color", "--error-trace",
     "--format", "json", "-D", "preview", "-D", "name=with spaces & dots", "-D", "unix_socket",
     "-D", "darwin_preview", app]);
@@ -96,6 +122,7 @@ test("compiler target flags stay out of builds, including when saving a required
   assert.deepEqual(flags.slice(0, 2), ["unix", "darwin"]);
   call.resolve(failure(frame(app, "expanding macro"), frame("views/home.ecr", "unknown method", 11, 3)));
   await until(() => h.errors.has(view));
+  assert.equal(h.items[0].visible, false);
   const [error] = h.errors.get(view);
   assert.equal(error.message, "unknown method");
   assert.equal(error.source, "Crystal");
@@ -113,7 +140,10 @@ test("latest save wins even if a cancelled compiler responds late, independently
   const latest = await h.next(a);
   await until(() => h.calls.length === 3);
   assert.equal(old.signal.aborted, true);
+  assert.equal(h.items[0].visible, false);
+  h.items[0].click(); // A queued click for the previous save must not cancel its replacement.
   const current = h.calls.slice(1).find(c => c.cwd === h.a);
+  assert.equal(current.signal.aborted, false);
   const other = h.calls.find(c => c.cwd === h.b);
   assert.ok(latest === current || latest === other);
   current.resolve(failure(frame(a, "new")));
@@ -142,15 +172,18 @@ test("checks honor the opt-out, workspace trust, file scheme and cancellation on
   h.save(a);
   await wait(360);
   assert.equal(h.calls.length, 0);
+  assert.equal(h.items.length, 0);
   h.enabled = true;
   const call = await h.next(a);
   h.enabled = false;
   h.configure();
   assert.ok(call.signal.aborted);
+  assert.equal(h.items[0].visible, false);
   h.enabled = true;
   const next = await h.next(a);
   h.dispose();
   assert.ok(next.signal.aborted);
+  assert.equal(h.items[1].visible, false);
   next.resolve(failure(frame(a, "too late")));
   await wait(20);
   assert.equal(h.errors.size, 0);
@@ -167,6 +200,7 @@ test("a bad target never builds an unrelated file; specs and ordinary files use 
   await until(() => h.errors.size);
   assert.ok(h.errors.has(path.join(h.a, ".microlite.json")));
   assert.equal(h.calls.length, 0);
+  assert.equal(h.items.length, 0);
   h.settings[h.a] = {};
   const app = await h.next(saved);
   assert.equal(app.args.at(-1), entry);
@@ -211,6 +245,8 @@ test("missing compilers and templates without a host clear earlier errors", asyn
   await until(() => h.errors.size === 0);
   assert.match(h.log, /compiler on PATH/);
   assert.equal(h.calls.length, 2);
+  assert.equal(h.items.length, 2);
+  assert.ok(h.items.every(item => !item.visible));
 });
 
 function snapshotClient() {
@@ -281,9 +317,12 @@ test("a syntax error inside the appended hook falls back to the unmodified entry
   assert.equal(h.calls[1].args.at(-1), entry);
   assert.ok(!h.calls[1].args.includes("--stdin-filename"));
   assert.equal(h.calls[1].command.input, undefined);
+  assert.equal(h.items.length, 1);
+  assert.ok(h.items[0].visible);
   h.calls[1].resolve(failure(frame(entry, "missing end")));
   await until(() => h.errors.has(entry));
   assert.equal(h.errors.get(entry)[0].message, "missing end");
+  assert.equal(h.items[0].visible, false);
   assert.deepEqual(client.messages, []);
 });
 
@@ -322,4 +361,83 @@ test("changing targets clears diagnostics and cancels pending checks before a la
   assert.equal(h.errors.size, 0);
   assert.deepEqual(client.messages.map(m => m.ticket), [1]);
   current.resolve(success);
+});
+
+test("clicking a build cancels only that folder and leaves the next save running", async t => {
+  const h = await host(t);
+  const a = await h.write(h.a, "src/main.cr", "old");
+  const b = await h.write(h.b, "src/main.cr", "other");
+  const old = await h.next(a);
+  const other = await h.next(b);
+  const [item, second] = h.items;
+  assert.ok(item.visible && second.visible);
+  assert.match(item.text, /loading~spin.*Building.*app/);
+  assert.match(second.text, /Building.*other/);
+  assert.match(item.tooltip, /cancel/i);
+  assert.ok(item.tooltip.includes(a));
+  item.click();
+  assert.ok(old.signal.aborted);
+  assert.equal(item.visible, false);
+  assert.equal(other.signal.aborted, false);
+  assert.ok(second.visible);
+  const current = await h.next(a);
+  old.resolve(failure(frame(a, "stale")));
+  other.resolve(success);
+  await until(() => !second.visible);
+  assert.equal(h.errors.size, 0);
+  assert.ok(h.items[2].visible);
+  assert.equal(current.signal.aborted, false);
+  current.resolve(success);
+  await until(() => !h.items[2].visible);
+});
+
+test("cancelling compiler reflection skips fallback and ignores late errors and expansions", async t => {
+  const client = snapshotClient();
+  const h = await host(t, client);
+  const entry = await h.write(h.a, "main.cr", "1");
+  const probe = await h.next(entry);
+  h.items[0].click();
+  assert.ok(probe.signal.aborted);
+  probe.resolve(failure({ ...frame(entry, "inside hook"), line: 8 }));
+  await wait(30);
+  assert.equal(h.calls.length, 1);
+  const next = await h.next(entry);
+  h.items[1].click();
+  next.resolve(failure(frame(entry, "late")));
+  await wait(30);
+  assert.deepEqual(client.messages, []);
+  assert.equal(h.errors.size, 0);
+  assert.equal(h.log, undefined);
+  assert.ok(h.items.every(item => !item.visible));
+});
+
+test("a retry shares the same cancel button and late rejection cannot clear prior diagnostics", async t => {
+  const h = await host(t, snapshotClient());
+  const entry = await h.write(h.a, "main.cr", "1");
+  const previous = await h.next(entry);
+  previous.resolve(failure(frame(entry, "previous")));
+  await until(() => h.errors.has(entry));
+  const probe = await h.next(entry);
+  probe.resolve(failure({ ...frame(entry, "inside hook"), line: 8 }));
+  await until(() => h.calls.length === 3);
+  assert.equal(h.items.length, 2);
+  h.items[1].click();
+  assert.ok(h.calls[2].signal.aborted);
+  assert.equal(h.items[1].visible, false);
+  h.calls[2].reject(new Error("cancelled"));
+  await wait(30);
+  assert.equal(h.log, undefined);
+  assert.equal(h.errors.get(entry)[0].message, "previous");
+});
+
+test("a failed compiler launch dismisses the build indicator", async t => {
+  const h = await host(t);
+  h.workspace.workspaceFolders.length = 1;
+  const entry = await h.write(h.a, "main.cr", "1");
+  const call = await h.next(entry);
+  assert.ok(h.items[0].visible);
+  call.reject(new Error("spawn failed"));
+  await until(() => h.errors.has(entry));
+  assert.equal(h.items[0].visible, false);
+  assert.match(h.errors.get(entry)[0].message, /spawn failed/);
 });

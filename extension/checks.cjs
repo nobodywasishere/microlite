@@ -115,9 +115,30 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   const log = vscode.window.createOutputChannel("Microlite Build");
   const enabled = uri => workspace.isTrusted && workspace.getConfiguration("microlite", uri).get("checkOnSave", true);
 
+  let nextBuildId = 0;
+  function showBuild(state, entry) {
+    const folder = workspace.workspaceFolders?.length > 1 && workspace.getWorkspaceFolder(state.root);
+    const id = folder ? "microlite.build." + folder.index : "microlite.build";
+    const item = vscode.window.createStatusBarItem(id, vscode.StatusBarAlignment.Left);
+    item.name = "Microlite Crystal build";
+    item.text = "$(loading~spin) Microlite · Building" + (folder ? " " + folder.name : "") + "… $(close)";
+    item.tooltip = "Click to cancel Crystal build\n" + entry;
+    state.buildId = ++nextBuildId;
+    item.command = { command: "microlite.cancelBuild", title: "Cancel Crystal build",
+      arguments: [state.root.toString(), state.buildId] };
+    item.show();
+    return item;
+  }
+
+  function hideBuild(state) {
+    state.status?.dispose();
+    state.status = undefined;
+  }
+
   function cancel(state) {
     clearTimeout(state.timer);
     state.abort?.abort();
+    hideBuild(state);
   }
 
   async function check(state, root, saved, signal) {
@@ -152,6 +173,11 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
         }
       }
       if (signal.aborted || !enabled(root)) return;
+      // Show one indicator across reflection and any retry, only once Crystal runs.
+      const run = (cmd, argv) => {
+        state.status ??= showBuild(state, entry);
+        return build(cmd, argv, cwd, signal);
+      };
       let result;
       // A configured language level can differ from the installed compiler.
       // Keep its diagnostics, but never merge its expansions into that index.
@@ -166,7 +192,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
           const probe = await reflection(entry, cwd);
           if (signal.aborted || !enabled(root)) return;
           const instrumented = [...args.slice(0, -1), "--stdin-filename", entry];
-          result = await build({ ...command, input: probe.input }, instrumented, cwd, signal);
+          result = await run({ ...command, input: probe.input }, instrumented);
           if (signal.aborted || !enabled(root) || !result) return;
           const frames = trace(result);
           if (result.code !== 0 && (!frames.length || frames.some(frame =>
@@ -185,13 +211,16 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
         }
       }
       if (signal.aborted || !enabled(root)) return;
-      result ??= await build(command, args, cwd, signal);
+      result ??= await run(command, args);
       if (signal.aborted || !result) return;
       if (result.code !== 0) report = await failure(vscode, cwd, entry, result);
     } catch (error) {
       if (signal.aborted) return;
       log.appendLine(cwd + " — " + error.message);
       report = issue(vscode, anchor, error.message);
+    } finally {
+      // A cancelled check may finish after its replacement has started.
+      if (!signal.aborted) hideBuild(state);
     }
     if (signal.aborted || !enabled(root)) return;
     state.diagnostics.clear();
@@ -227,6 +256,10 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   }
 
   context.subscriptions.push(log, workspace.onDidSaveTextDocument(save),
+    vscode.commands.registerCommand("microlite.cancelBuild", (key, id) => {
+      const state = projects.get(key);
+      if (state?.status && state.buildId === id) cancel(state);
+    }),
     workspace.onDidChangeConfiguration(change => {
       if (!change.affectsConfiguration("microlite.checkOnSave")) return;
       for (const [key, state] of projects) if (!enabled(state.root)) remove(key, state);
