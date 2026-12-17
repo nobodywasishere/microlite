@@ -26,7 +26,7 @@ impl Dispatch<'_> {
     }
 }
 
-mod coverage;
+pub(crate) mod coverage;
 
 // Crystal's standalone underscore imposes no type restriction. Retain
 // the written type in the index for signatures and macro reflection.
@@ -514,6 +514,7 @@ impl<'a> Call<'a> {
             // combinations. Exhaustion means partial evidence, never UNSAT.
             let cells = axes.iter().map(Vec::len).sum::<usize>();
             if cells.saturating_mul(result.len()) > 8192 || axes.iter().any(Vec::is_empty) {
+                analysis.exhausted.set(true);
                 dispatch.partial = true;
                 return result;
             }
@@ -559,7 +560,10 @@ impl<'a> Call<'a> {
                     }
                 })
                 .collect();
-            let Some(coverage) = coverage::solve(&candidates) else {
+            let Some(coverage) =
+                coverage::solve(&candidates, &mut analysis.solver_budget.borrow_mut())
+            else {
+                analysis.exhausted.set(true);
                 dispatch.partial = true;
                 return result;
             };

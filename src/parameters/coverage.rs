@@ -7,29 +7,52 @@ use std::collections::BTreeMap;
 type Lit = i32;
 const TRUE: Lit = 1;
 
-struct Formula {
-    solver: Solver,
-    last: Lit,
-    remaining: usize,
+// All the incremental solves in a request draw from the same reserve.
+pub(crate) struct Budget {
+    queries: usize,
+    decisions: u64,
+    conflicts: u64,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            queries: 8192,
+            decisions: 65_536,
+            conflicts: 8192,
+        }
+    }
 }
 
-impl Formula {
-    fn new() -> Self {
-        let mut solver = Solver::new(Options {
-            quiet: true,
-            // These are small incremental queries with many assumptions.
-            preprocess: false,
-            simplify: false,
-            luckyearly: false,
-            luckylate: false,
-            ..Options::default()
-        });
-        solver.add_clause(&[TRUE]);
+struct Formula<'a> {
+    solver: Option<Box<Solver>>,
+    last: Lit,
+    budget: &'a mut Budget,
+}
+
+impl<'a> Formula<'a> {
+    fn new(budget: &'a mut Budget) -> Self {
         Self {
-            solver,
+            solver: None,
             last: TRUE,
-            remaining: 8192,
+            budget,
         }
+    }
+
+    // Concrete arguments reduce to constants without starting a SAT solver.
+    fn solver(&mut self) -> &mut Solver {
+        self.solver.get_or_insert_with(|| {
+            let mut solver = Box::new(Solver::new(Options {
+                quiet: true,
+                // These are small incremental queries with many assumptions.
+                preprocess: false,
+                simplify: false,
+                luckyearly: false,
+                luckylate: false,
+                ..Options::default()
+            }));
+            solver.add_clause(&[TRUE]);
+            solver
+        })
     }
 
     fn fresh(&mut self) -> Lit {
@@ -42,14 +65,15 @@ impl Formula {
             [] => -TRUE,
             [only] => *only,
             _ if terms.contains(&TRUE) => TRUE,
+            _ if terms.iter().all(|&term| term == -TRUE) => -TRUE,
             _ => {
                 let out = self.fresh();
                 let mut clause = vec![-out];
                 for &term in terms {
-                    self.solver.add_clause(&[-term, out]);
+                    self.solver().add_clause(&[-term, out]);
                     clause.push(term);
                 }
-                self.solver.add_clause(&clause);
+                self.solver().add_clause(&clause);
                 out
             }
         }
@@ -69,11 +93,11 @@ impl Formula {
         let mut prefix = first;
         for _ in 1..count {
             let arm = self.fresh();
-            self.solver.add_clause(&[-prefix, -arm]);
+            self.solver().add_clause(&[-prefix, -arm]);
             prefix = self.any(&[prefix, arm]);
             arms.push(arm);
         }
-        self.solver.add_clause(&[prefix]);
+        self.solver().add_clause(&[prefix]);
         arms
     }
 
@@ -86,15 +110,24 @@ impl Formula {
         }
         // Limits on CrabSAT are per solve. Charge all assumptions against
         // the same budget, including the projections used for return types.
-        self.remaining = self.remaining.checked_sub(1)?;
-        let decisions = 65_536u64.checked_sub(self.solver.stats().decisions)?;
-        let conflicts = 8_192u64.checked_sub(self.solver.stats().conflicts)?;
-        self.solver.set_decision_limit(Some(decisions));
-        self.solver.set_conflict_limit(Some(conflicts));
-        for &a in assumptions {
-            self.solver.assume(a);
+        self.budget.queries = self.budget.queries.checked_sub(1)?;
+        let (decisions, conflicts) = (self.budget.decisions, self.budget.conflicts);
+        if decisions == 0 || conflicts == 0 {
+            return None;
         }
-        match self.solver.solve() {
+        let solver = self.solver();
+        let before = (solver.stats().decisions, solver.stats().conflicts);
+        solver.set_decision_limit(Some(decisions));
+        solver.set_conflict_limit(Some(conflicts));
+        for &a in assumptions {
+            solver.assume(a);
+        }
+        let result = solver.solve();
+        let stats = solver.stats();
+        let used = (stats.decisions - before.0, stats.conflicts - before.1);
+        self.budget.decisions = decisions.saturating_sub(used.0);
+        self.budget.conflicts = conflicts.saturating_sub(used.1);
+        match result {
             SolveResult::Sat => Some(true),
             SolveResult::Unsat => Some(false),
             SolveResult::Unknown => None,
@@ -119,8 +152,8 @@ pub(super) struct Coverage {
     pub winners: Vec<Option<Vec<Vec<bool>>>>,
 }
 
-pub(super) fn solve(candidates: &[Candidate]) -> Option<Coverage> {
-    let mut formula = Formula::new();
+pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Coverage> {
+    let mut formula = Formula::new(budget);
     let choices: Vec<_> = candidates
         .first()?
         .ranks
@@ -259,7 +292,7 @@ mod tests {
                     }
                 }
             }
-            let actual = solve(&candidates).unwrap();
+            let actual = solve(&candidates, &mut Budget::default()).unwrap();
             assert_eq!(actual.missing, missing, "case {case}");
             assert_eq!(actual.winners, winners, "case {case}");
         }
@@ -267,11 +300,12 @@ mod tests {
 
     #[test]
     fn exhaustion_is_distinct_from_proven_unreachability() {
-        let mut formula = Formula::new();
+        let mut budget = Budget::default();
+        let mut formula = Formula::new(&mut budget);
         let arms = formula.choice(3);
         assert_eq!(formula.possible(&arms[..2]), Some(false));
         assert_eq!(formula.possible(&arms[1..2]), Some(true));
-        formula.remaining = 0;
+        formula.budget.queries = 0;
         assert_eq!(formula.possible(&arms[..1]), None);
     }
 }

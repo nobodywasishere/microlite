@@ -111,6 +111,8 @@ impl<'a> Analysis<'a> {
             hint_calls: Default::default(),
             typed_fields: Default::default(),
             inference: Default::default(),
+            exhausted: Default::default(),
+            solver_budget: Default::default(),
             uri,
             doc,
             files,

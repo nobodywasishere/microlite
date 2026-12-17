@@ -6,7 +6,7 @@ mod forall;
 mod generics;
 mod hint_params;
 mod hints;
-mod inference;
+pub(crate) mod inference;
 pub(crate) mod macro_api;
 mod macro_editor;
 mod macros;
@@ -41,6 +41,8 @@ pub struct Analysis<'a> {
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     inference: inference::Inference,
+    pub(crate) exhausted: std::cell::Cell<bool>,
+    pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
     missing_body: std::cell::Cell<bool>,
     missing_hooks: std::cell::OnceCell<bool>,
     visible: Option<owners::Visible<'a>>,
