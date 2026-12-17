@@ -1,9 +1,9 @@
 //! Go to implementation follows the current program's declarations. The
 //! receiver selects possible runtime types, then each type dispatches the call.
 use super::{
-    Analysis, Declaration, Node, Receiver, generics, in_text, named_key, super_calls, unions,
+    Analysis, Declaration, Location, Node, Receiver, generics, in_text, named_key, super_calls,
+    unions,
 };
-use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 type Target<'a> = (&'a str, &'a Declaration);
@@ -101,21 +101,19 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(crate) fn implementation(&self, byte: usize) -> Value {
+    pub(crate) fn implementation(&self, byte: usize) -> Vec<Location> {
         let Some(node) = self.token(byte) else {
-            return json!([]);
+            return vec![];
         };
         if node.is_missing() || named_key(node) || in_text(node) || !self.doc.in_code(byte) {
-            return json!([]);
+            return vec![];
         }
         let mut hits = self.implementation_targets(node, byte);
         hits.sort_by_key(|(uri, d)| (*uri, d.start));
         hits.dedup_by(|a, b| a.0 == b.0 && a.1.selection == b.1.selection);
-        Value::Array(
-            hits.into_iter()
-                .map(|(uri, d)| json!({"uri":uri,"range":d.selection.json()}))
-                .collect(),
-        )
+        hits.into_iter()
+            .map(|(uri, d)| Location::new(uri, d.selection))
+            .collect()
     }
 
     fn implementation_targets(&self, node: Node<'a>, byte: usize) -> Vec<Target<'_>> {

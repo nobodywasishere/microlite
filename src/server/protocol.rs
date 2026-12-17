@@ -1,6 +1,6 @@
 //! Translate UTF-16 positions and editor responses at the JSON boundary.
 use crate::{
-    analysis::{Completion, CompletionKind, Hover},
+    analysis::{Completion, CompletionKind, Hover, Location, references::Highlight},
     document::{Document, Position, Span},
     parameters::{HintLabel, InlayHint, SignatureHelp},
     syntax::{
@@ -175,6 +175,24 @@ pub(super) fn completion(items: Vec<Completion>) -> Value {
                 }
                 result
             })
+            .collect(),
+    )
+}
+
+pub(super) fn locations(items: &[Location]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|item| json!({"uri":item.uri,"range":item.range.json()}))
+            .collect(),
+    )
+}
+
+pub(super) fn highlights(items: Vec<Highlight>) -> Value {
+    Value::Array(
+        items
+            .into_iter()
+            .map(|hit| json!({"range":hit.range.json(), "kind":if hit.write { 3 } else { 2 }}))
             .collect(),
     )
 }

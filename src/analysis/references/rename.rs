@@ -1,6 +1,6 @@
 //! Guarded rename. A reference result may be partial. An edit must have
 //! one editable declaration and one unambiguous answer at every affected use.
-use super::{Analysis, Symbol, in_text, named_key};
+use super::{Analysis, Location, Symbol, in_text, named_key};
 use crate::{
     analysis::constant,
     index::{Declaration, Index},
@@ -10,7 +10,6 @@ use crate::{
         unions::{self, UNKNOWN},
     },
 };
-use serde_json::Value;
 
 pub(crate) type Checked<T> = Result<T, &'static str>;
 pub(crate) const AMBIGUOUS: &str = "Rename requires one unambiguous workspace declaration";
@@ -42,15 +41,11 @@ impl Analysis<'_> {
     pub(crate) fn local_replacement(
         &self,
         symbol: &Symbol,
-        target: &Value,
+        target: &Location,
         name: Option<&str>,
     ) -> Checked<Option<String>> {
         let node = self
-            .token(
-                self.doc
-                    .offset(&target["range"]["start"])
-                    .ok_or(AMBIGUOUS)?,
-            )
+            .token(self.doc.byte_offset(target.range.start).ok_or(AMBIGUOUS)?)
             .ok_or(AMBIGUOUS)?;
         if let Some(param) = node.parent()
             && param.kind() == "param"

@@ -2,7 +2,7 @@
 //! when the template is queried, so edits to a dependency are visible too.
 mod trace;
 mod yields;
-use super::{Analysis, Completion, Receiver, ancestors, in_text, named_key};
+use super::{Analysis, Completion, Location, Receiver, ancestors, in_text, named_key};
 use crate::types::unions::UNKNOWN;
 pub(super) use crate::world::templates::Host;
 use crate::{
@@ -10,7 +10,6 @@ use crate::{
     index::templates::Site,
     world::{Snapshot, templates::Capture},
 };
-use serde_json::Value;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
@@ -148,7 +147,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(super) fn capture_locations(&self, name: &str, references: bool) -> Vec<Value> {
+    pub(super) fn capture_locations(&self, name: &str, references: bool) -> Vec<Location> {
         let mut sites = Vec::new();
         for host in &self.hosts {
             let local = &host.locals[name];
@@ -157,7 +156,7 @@ impl<'a> Analysis<'a> {
             } else {
                 local.span
             };
-            let location = serde_json::json!({"uri":local.uri,"range":span.json()});
+            let location = Location::new(&local.uri, span);
             if !sites.contains(&location) {
                 sites.push(location);
             }
@@ -200,23 +199,20 @@ impl<'a> Analysis<'a> {
 
     // A template may capture a parameter in one class and invoke an
     // implicit getter in another. Retain each distinct definition.
-    pub(crate) fn locations(&mut self, query: impl Fn(&Self) -> Value) -> Value {
+    pub(crate) fn locations(&mut self, query: impl Fn(&Self) -> Vec<Location>) -> Vec<Location> {
         if self.hosts.len() < 2 {
             return query(self);
         }
         let mut result = Vec::new();
         self.each_renderer(|analysis| {
-            let Value::Array(items) = query(analysis) else {
-                return false;
-            };
-            for item in items {
+            for item in query(analysis) {
                 if !result.contains(&item) {
                     result.push(item);
                 }
             }
             true
         });
-        Value::Array(result)
+        result
     }
 
     pub(super) fn host_owner(&self) -> Option<&Receiver> {

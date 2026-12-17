@@ -1,12 +1,11 @@
 //! A layout's yield belongs to the enclosing Crystal method. Keep only the
 //! block's result and origin. Its private bindings stay in the calling file.
-use super::{Analysis, Node, Receiver, Snapshot, ancestors};
+use super::{Analysis, Location, Node, Receiver, Snapshot, ancestors};
 use crate::analysis::blocks;
 use crate::document::Document;
 use crate::parameters::Call;
 use crate::types::unions;
 use crate::world::templates::Yield;
-use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -213,12 +212,12 @@ impl<'a> Analysis<'a> {
         values.finish(&self.paths)
     }
 
-    pub(in crate::analysis) fn template_yield_targets(&self, node: Node<'a>) -> Vec<Value> {
+    pub(in crate::analysis) fn template_yield_targets(&self, node: Node<'a>) -> Vec<Location> {
         let mut targets = vec![];
         if template_yield(node) {
             for host in &self.hosts {
                 for (uri, block) in &host.yielded.blocks {
-                    targets.push(json!({"uri": uri, "range": block.json()}));
+                    targets.push(Location::new(uri, *block));
                 }
             }
         }

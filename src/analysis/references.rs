@@ -1,24 +1,26 @@
 //! Resolve occurrences against the same declarations as F12.
 mod rename;
-use super::{Analysis, Node, ancestors, conditions, in_text, is_scope, named_key};
+use super::{
+    Analysis, Location, Node, Position, Span, ancestors, conditions, in_text, is_scope, named_key,
+};
 use crate::{index::Index, syntax::word};
 pub(crate) use rename::{AMBIGUOUS, Checked, valid};
-use serde_json::{Value, json};
 
 type MethodList<'a> = Vec<(&'a str, &'a super::Declaration)>;
 
 // F12 selects the whole declared path. References and edits identify
 // its final segment, matching the range used at each call site.
-pub(crate) fn selection(d: &super::Declaration) -> Value {
-    let mut range = d.selection.json();
+pub(crate) fn selection(d: &super::Declaration) -> Span {
+    let mut range = d.selection;
     if !d.generated
         && super::constant(d)
         && let Some((_, leaf)) = d.name.rsplit_once("::")
-        && let Some(start) = range["end"]["character"]
-            .as_u64()
-            .and_then(|end| end.checked_sub(leaf.encode_utf16().count() as u64))
+        && let Some(character) = range.end.character.checked_sub(leaf.encode_utf16().count())
     {
-        range["start"] = json!({"line":range["end"]["line"], "character":start});
+        range.start = Position {
+            line: range.end.line,
+            character,
+        };
     }
     range
 }
@@ -33,9 +35,14 @@ pub(crate) fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = 
 
 pub(crate) struct Symbol {
     pub name: String,
-    pub range: Value,
-    pub targets: Vec<Value>,
+    pub range: Span,
+    pub targets: Vec<Location>,
     pub local: bool,
+}
+
+pub(crate) struct Highlight {
+    pub range: Span,
+    pub write: bool,
 }
 
 // Bound to a single candidate file. Its own current index may be outside
@@ -128,7 +135,7 @@ impl<'a> Analysis<'a> {
             symbol
                 .targets
                 .iter()
-                .any(|t| t["uri"] == *uri && t["range"] == d.selection.json())
+                .any(|t| t.uri == *uri && t.range == d.selection)
         };
         if !targets.iter().any(relevant) {
             return Some(false);
@@ -169,7 +176,7 @@ impl<'a> Analysis<'a> {
                 symbol
                     .targets
                     .iter()
-                    .any(|t| t["uri"] == *uri && t["range"] == d.selection.json())
+                    .any(|t| t.uri == *uri && t.range == d.selection)
             })
     }
 
@@ -184,10 +191,10 @@ impl<'a> Analysis<'a> {
             && self.uri == api.uri
             && let Some(d) = api.method_at(self.doc, byte)
         {
-            let range = d.selection.json();
+            let range = d.selection;
             return Some(Symbol {
                 name: d.name.clone(),
-                targets: vec![json!({"uri":self.uri,"range":range})],
+                targets: vec![Location::new(self.uri, range)],
                 range,
                 local: false,
             });
@@ -220,9 +227,9 @@ impl<'a> Analysis<'a> {
             return None;
         }
         let range = if node.byte_range() == (start..end) {
-            self.doc.range(node)
+            self.doc.span(node)
         } else {
-            self.doc.edit_range(start, end)
+            self.doc.byte_span(start, end)
         };
         // A method declaration identifies exactly this overload. Looking
         // it up as a call would make all overloads appear interchangeable.
@@ -234,37 +241,34 @@ impl<'a> Analysis<'a> {
                 .any(|d| d.name.rsplit("::").next() == Some(name) && selection(d) == range);
         let mut local = false;
         let targets = if declared {
-            vec![json!({"uri":self.uri,"range":range})]
+            vec![Location::new(self.uri, range)]
         } else if let Some(id) = self.local(node) {
             local = true;
-            vec![json!({"uri":self.uri,"range":self.doc.range(self.first_binding(id))})]
+            vec![Location::new(
+                self.uri,
+                self.doc.span(self.first_binding(id)),
+            )]
         } else {
             let resolve = |a: &Self| {
                 if a.captured(node) {
-                    Value::Array(a.capture_locations(name, true))
+                    a.capture_locations(name, true)
                 } else if node.kind() == "constant" {
-                    Value::Array(
-                        a.navigation_targets(node, byte)
-                            .into_iter()
-                            .map(|(uri, d)| json!({"uri":uri, "range":selection(d)}))
-                            .collect(),
-                    )
+                    a.navigation_targets(node, byte)
+                        .into_iter()
+                        .map(|(uri, d)| Location::new(uri, selection(d)))
+                        .collect()
                 } else {
                     a.definition(byte, file.imports)
                 }
             };
-            let result = if self.hosts.len() > 1 {
+            if self.hosts.len() > 1 {
                 let mut analysis = self.nested(self.uri, self.doc);
                 analysis.macro_api = self.macro_api;
                 analysis.hosts.clone_from(&self.hosts);
                 analysis.locations(resolve)
             } else {
                 resolve(self)
-            };
-            let Value::Array(targets) = result else {
-                return None;
-            };
-            targets
+            }
         };
         Some(Symbol {
             name: name.to_owned(),
@@ -281,7 +285,7 @@ impl<'a> Analysis<'a> {
         candidates: &[usize],
         sdk: bool,
         new_name: Option<&str>,
-        hits: &mut Vec<Value>,
+        hits: &mut Vec<Location>,
     ) -> Checked<bool> {
         let mut siblings = None;
         for &byte in candidates {
@@ -298,8 +302,8 @@ impl<'a> Analysis<'a> {
                 && let Some(matched) = self.direct_reference(symbol, byte, &mut siblings)
             {
                 if matched {
-                    let range = self.doc.edit_range(byte, byte + symbol.name.len());
-                    let hit = json!({"uri":self.uri, "range":range});
+                    let range = self.doc.byte_span(byte, byte + symbol.name.len());
+                    let hit = Location::new(self.uri, range);
                     if !symbol.targets.contains(&hit) {
                         hits.push(hit);
                     }
@@ -323,7 +327,7 @@ impl<'a> Analysis<'a> {
             if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
                 continue;
             }
-            let hit = json!({"uri":self.uri, "range":found.range});
+            let hit = Location::new(self.uri, found.range);
             if !symbol.targets.contains(&hit) {
                 hits.push(hit);
             }
@@ -332,12 +336,12 @@ impl<'a> Analysis<'a> {
         Ok(!self.missing_body.get())
     }
 
-    pub(crate) fn reference_highlights(&self, byte: usize, file: &ReferenceFile) -> Value {
+    pub(crate) fn reference_highlights(&self, byte: usize, file: &ReferenceFile) -> Vec<Highlight> {
         let Some(symbol) = self.symbol(byte, file, None) else {
-            return json!([]);
+            return vec![];
         };
         if symbol.targets.is_empty() {
-            return json!([]);
+            return vec![];
         }
         let mut result = Vec::new();
         for at in offsets(&self.doc.text, &symbol.name) {
@@ -350,7 +354,7 @@ impl<'a> Analysis<'a> {
             let write = hit
                 .targets
                 .iter()
-                .any(|t| t["uri"] == self.uri && t["range"] == hit.range)
+                .any(|t| t.uri == self.uri && t.range == hit.range)
                 || self.token(at).is_some_and(|id| {
                     id.parent().is_some_and(|p| {
                         p.kind() == "assign"
@@ -358,8 +362,11 @@ impl<'a> Analysis<'a> {
                                 .any(|lhs| lhs == id)
                     })
                 });
-            result.push(json!({"range":hit.range, "kind":if write { 3 } else { 2 }}));
+            result.push(Highlight {
+                range: hit.range,
+                write,
+            });
         }
-        Value::Array(result)
+        result
     }
 }

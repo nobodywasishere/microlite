@@ -25,7 +25,7 @@ mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
 use crate::{
-    document::Document,
+    document::{Document, Position, Span, TextEdit},
     index::{Declaration, PathMap, Summary, declared_spelling, literal_spelling, qualify},
     syntax::{ancestors, in_text},
     types::{
@@ -34,16 +34,30 @@ use crate::{
         unions::{self, UNKNOWN},
     },
 };
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub uri: String,
+    pub range: Span,
+}
+
+impl Location {
+    fn new(uri: impl Into<String>, range: Span) -> Self {
+        Self {
+            uri: uri.into(),
+            range,
+        }
+    }
+}
 
 pub(crate) struct Completion {
     pub label: String,
     pub kind: CompletionKind,
     pub detail: String,
     pub documentation: Option<String>,
-    pub edit: crate::document::TextEdit,
+    pub edit: TextEdit,
 }
 
 #[derive(PartialEq, Eq)]
@@ -62,7 +76,7 @@ pub(crate) enum CompletionKind {
 }
 
 pub(crate) struct Hover<'a> {
-    pub range: crate::document::Span,
+    pub range: Span,
     pub content: String,
     pub documentation: Option<&'a str>,
 }
@@ -1335,9 +1349,9 @@ impl<'a> Analysis<'a> {
         Some((self.hint_type(expr)?.name.to_string(), false))
     }
 
-    pub fn type_definition(&self, byte: usize) -> Value {
+    pub(crate) fn type_definition(&self, byte: usize) -> Vec<Location> {
         let Some((name, in_macro)) = self.type_at(byte) else {
-            return json!([]);
+            return vec![];
         };
         let mut result = Vec::new();
         for arm in unions::members(&name) {
@@ -1356,50 +1370,53 @@ impl<'a> Analysis<'a> {
             };
             for (uri, d) in targets {
                 if d.is_type() {
-                    let location = json!({"uri": uri, "range": d.selection.json()});
+                    let location = Location::new(uri, d.selection);
                     if !result.contains(&location) {
                         result.push(location);
                     }
                 }
             }
         }
-        Value::Array(result)
+        result
     }
 
-    pub fn definition(&self, byte: usize, imports: impl FnOnce(&str) -> Vec<String>) -> Value {
+    pub(crate) fn definition(
+        &self,
+        byte: usize,
+        imports: impl FnOnce(&str) -> Vec<String>,
+    ) -> Vec<Location> {
         let Some(node) = self.token(byte) else {
-            return json!([]);
+            return vec![];
         };
         if node.kind() == "yield" {
-            return Value::Array(self.template_yield_targets(node));
+            return self.template_yield_targets(node);
         }
         if let Some(req) = ancestors(node).find(|n| n.kind() == "require")
             && let Some(string) = req.named_child(0)
         {
             let path = self.doc.source(string).trim_matches('"');
-            let start = json!({"line":0,"character":0});
-            return Value::Array(
-                imports(path)
-                    .into_iter()
-                    .map(|uri| json!({"uri":uri,"range":{"start":start,"end":start}}))
-                    .collect(),
-            );
+            let start = Position {
+                line: 0,
+                character: 0,
+            };
+            return imports(path)
+                .into_iter()
+                .map(|uri| Location::new(uri, Span { start, end: start }))
+                .collect();
         }
         if let Some(id) = self.local(node) {
-            return json!([{"uri":self.uri,"range":self.doc.range(id)}]);
+            return vec![Location::new(self.uri, self.doc.span(id))];
         }
         if let Some(local) = self.injected(node) {
-            return json!([{"uri":local.uri, "range":local.span.json()}]);
+            return vec![Location::new(local.uri, *local.span)];
         }
         if self.captured(node) {
-            return Value::Array(self.capture_locations(self.doc.source(node), false));
+            return self.capture_locations(self.doc.source(node), false);
         }
-        Value::Array(
-            self.navigation_targets(node, byte)
-                .into_iter()
-                .map(|(uri, d)| json!({"uri":uri,"range":d.selection.json()}))
-                .collect(),
-        )
+        self.navigation_targets(node, byte)
+            .into_iter()
+            .map(|(uri, d)| Location::new(uri, d.selection))
+            .collect()
     }
 
     pub(crate) fn hover(&self, byte: usize) -> Option<Hover<'_>> {
@@ -1514,7 +1531,7 @@ impl<'a> Analysis<'a> {
                     kind,
                     detail: detail.to_owned(),
                     documentation: docs.map(str::to_owned),
-                    edit: crate::document::TextEdit {
+                    edit: TextEdit {
                         span: range,
                         text: insert.to_owned(),
                     },

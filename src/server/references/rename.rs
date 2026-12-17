@@ -38,7 +38,7 @@ impl Server {
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);
         };
-        let path = target["uri"].as_str().ok_or(AMBIGUOUS)?;
+        let path = target.uri.as_str();
         if !self.editable(uri) || !self.editable(path) {
             return Err("Cannot edit a standard library or external declaration");
         }
@@ -51,7 +51,7 @@ impl Server {
                 .and_then(|i| {
                     i.declarations.iter().find(|d| {
                         d.name.rsplit("::").next() == Some(symbol.name.as_str())
-                            && selection(d) == target["range"]
+                            && selection(d) == target.range
                     })
                 })
                 .ok_or(AMBIGUOUS)?;
@@ -76,7 +76,7 @@ impl Server {
             return Err("This symbol cannot be renamed safely");
         }
         let Some(new) = name else {
-            return Ok(json!({"range":symbol.range,"placeholder":symbol.name}));
+            return Ok(json!({"range":symbol.range.json(),"placeholder":symbol.name}));
         };
         if new == symbol.name || !valid(new, is_constant, method) {
             return Err("Expected a different, valid Crystal name of the same kind");
@@ -84,7 +84,7 @@ impl Server {
         let mut edits: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         let hits = self.search(&symbol, doc, true, Some(new))?;
         for hit in &hits {
-            let uri = hit["uri"].as_str().ok_or(AMBIGUOUS)?;
+            let uri = hit.uri.as_str();
             if !self.editable(uri) {
                 return Err("A reference is outside the editable workspace");
             }
@@ -96,7 +96,7 @@ impl Server {
             edits
                 .entry(uri)
                 .or_default()
-                .push(json!({"range":hit["range"], "newText":text}));
+                .push(json!({"range":hit.range.json(), "newText":text}));
         }
         let changes: Vec<_> = edits
             .into_iter()

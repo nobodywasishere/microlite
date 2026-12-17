@@ -1,8 +1,8 @@
 //! Search only workspace sources containing the spelling, one tree at a time.
 mod rename;
-use super::{Analysis, Document, Server};
+use super::{Analysis, Document, Server, protocol};
 use crate::analysis::{
-    Owners,
+    Location, Owners,
     references::{Checked, ReferenceFile, Symbol, offsets},
 };
 use serde_json::{Value, json};
@@ -51,17 +51,13 @@ impl Server {
         query: &Document,
         include_declaration: bool,
         new_name: Option<&str>,
-    ) -> Checked<Vec<Value>> {
+    ) -> Checked<Vec<Location>> {
         if symbol.targets.is_empty() {
             return Ok(Vec::new());
         }
         // The macro SDK is available in every program, outside the runtime
         // require graph. Its members need macro lookup even on constants.
-        let sdk = !symbol.local
-            && symbol
-                .targets
-                .iter()
-                .any(|t| t["uri"] == self.macro_api.uri);
+        let sdk = !symbol.local && symbol.targets.iter().any(|t| t.uri == self.macro_api.uri);
         let mut jobs = Vec::new();
         let mut files: BTreeSet<_> = self.open.keys().map(String::as_str).collect();
         if new_name.is_none()
@@ -72,7 +68,7 @@ impl Server {
             files.extend(self.sources.keys().map(String::as_str));
         }
         for uri in files {
-            if symbol.local && symbol.targets[0]["uri"] != uri && !self.is_template(uri) {
+            if symbol.local && symbol.targets[0].uri != uri && !self.is_template(uri) {
                 continue;
             }
             let Some(text) = self.source(uri) else {
@@ -128,7 +124,7 @@ impl Server {
             });
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let run = || -> Checked<Vec<Value>> {
+        let run = || -> Checked<Vec<Location>> {
             let mut parser = crate::parser();
             let mut graphs = crate::world::SearchGraphs::default();
             let mut hits = Vec::new();
@@ -138,16 +134,12 @@ impl Server {
                 let mut candidates = offsets.clone();
                 let context = self.reachable_in(uri, &mut graphs);
                 let nested = self.is_template(uri)
-                    && symbol.targets.iter().any(|t| {
-                        t["uri"]
-                            .as_str()
-                            .is_some_and(|target| self.is_template(target))
-                    });
+                    && symbol.targets.iter().any(|t| self.is_template(&t.uri));
                 if !sdk
                     && !nested
                     && !context
                         .iter()
-                        .any(|(path, _)| symbol.targets.iter().any(|t| t["uri"] == *path))
+                        .any(|(path, _)| symbol.targets.iter().any(|t| t.uri == *path))
                 {
                     continue;
                 }
@@ -183,7 +175,7 @@ impl Server {
                 };
                 let scan = |doc: &Document,
                             candidates: &[usize],
-                            hits: &mut Vec<Value>|
+                            hits: &mut Vec<Location>|
                  -> Checked<bool> {
                     let mut analysis =
                         self.analysis_in(uri, doc, context.clone(), new_name.is_some());
@@ -245,7 +237,7 @@ impl Server {
         let mut hits = if threads == 1 {
             run()?
         } else {
-            std::thread::scope(|scope| -> Checked<Vec<Value>> {
+            std::thread::scope(|scope| -> Checked<Vec<Location>> {
                 let mut work = Vec::new();
                 for _ in 1..threads {
                     if let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, run) {
@@ -258,7 +250,7 @@ impl Server {
                 }
                 // Every file belongs to only one worker, so a stable sort
                 // restores the original URI and source order.
-                hits.sort_by(|a, b| a["uri"].as_str().cmp(&b["uri"].as_str()));
+                hits.sort_by(|a, b| a.uri.cmp(&b.uri));
                 Ok(hits)
             })?
         };
@@ -280,13 +272,13 @@ impl Server {
         let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
             return json!([]);
         };
-        self.analysis(uri, doc).reference_highlights(
+        protocol::highlights(self.analysis(uri, doc).reference_highlights(
             byte,
             &ReferenceFile {
                 index: self.index(uri),
                 imports: &|path| self.imports(uri, path),
             },
-        )
+        ))
     }
 
     pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
@@ -313,7 +305,12 @@ impl Server {
         if symbol.targets.is_empty() {
             return json!([]);
         }
-        let key = serde_json::to_vec(&(&symbol.name, symbol.local, &symbol.targets)).unwrap();
+        let key = serde_json::to_vec(&(
+            &symbol.name,
+            symbol.local,
+            protocol::locations(&symbol.targets),
+        ))
+        .unwrap();
         if let Some(hit) = self
             .references
             .iter()
@@ -322,8 +319,9 @@ impl Server {
         {
             return value;
         }
-        let result = Value::Array(
-            self.search(&symbol, analysis.doc, include, None)
+        let result = protocol::locations(
+            &self
+                .search(&symbol, analysis.doc, include, None)
                 .unwrap_or_default(),
         );
         // Charge the whole cache, so a large list can use free space while
