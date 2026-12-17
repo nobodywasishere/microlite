@@ -141,18 +141,24 @@ impl Eval<'_> {
                 Value::literal(doc, node, |part| self.eval(doc, part, depth))?
             }
             "range" => {
-                let Int(first) = self.eval(doc, node.child_by_field_name("begin")?, depth)? else {
-                    return None;
+                // A range is also valid as a slice or an interpolated AST node.
+                // Only iteration and to_a should enumerate its elements.
+                let mut endpoint = |field| match node.child_by_field_name(field) {
+                    None => Some(String::new()),
+                    Some(n) => {
+                        let value = self.eval(doc, n, depth)?.without_doc();
+                        match value {
+                            Int(_) | Nil | Nop => value.render(),
+                            Ast(ref class, _) if class == "CharLiteral" => value.render(),
+                            _ => None,
+                        }
+                    }
                 };
-                let Int(last) = self.eval(doc, node.child_by_field_name("end")?, depth)? else {
-                    return None;
-                };
-                let exclusive = doc.source(node.child_by_field_name("operator")?) == "...";
-                let end = last.checked_add(i64::from(!exclusive))?;
-                if end.checked_sub(first)? > MAX_ITEMS as i64 {
-                    return None;
-                }
-                Array((first..end).map(Int).collect())
+                let op = doc.source(node.child_by_field_name("operator")?);
+                Ast(
+                    "RangeLiteral".into(),
+                    format!("{}{op}{}", endpoint("begin")?, endpoint("end")?),
+                )
             }
             "string" if word.contains("#{") => {
                 let mut s = String::new();
@@ -399,7 +405,7 @@ impl Eval<'_> {
             block.child_by_field_name("body")?
         };
         let tuple = matches!(items, Tuple(_));
-        let rows = rows(items)?;
+        let rows = rows(items, &mut self.remaining)?;
         let mut result = Vec::new();
         for (i, row) in rows.into_iter().enumerate() {
             if params.len() > row.len() {

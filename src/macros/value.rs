@@ -590,7 +590,9 @@ fn character(raw: &str) -> Option<char> {
     if c.starts_with('\\') {
         escape(c)
     } else {
-        c.chars().next()
+        let mut chars = c.chars();
+        let first = chars.next()?;
+        chars.next().is_none().then_some(first)
     }
 }
 
@@ -964,6 +966,33 @@ fn offset(index: i64, len: usize) -> Option<usize> {
     usize::try_from(if index < 0 { index + len as i64 } else { index }).ok()
 }
 
+fn range_parts(raw: &str) -> Option<(&str, &str, bool)> {
+    let (start, end) = raw.split_once("..")?;
+    Some((
+        start.trim(),
+        end.strip_prefix('.').unwrap_or(end).trim(),
+        end.starts_with('.'),
+    ))
+}
+
+fn range_items(raw: &str) -> Option<Value> {
+    fn bounded(values: impl Iterator<Item = Value>) -> Option<Value> {
+        let items: Vec<_> = values.take(MAX_ITEMS + 1).collect();
+        (items.len() <= MAX_ITEMS).then_some(Array(items))
+    }
+    let (start, end, exclusive) = range_parts(raw)?;
+    if let (Some(a), Some(b)) = (integer(start), integer(end)) {
+        bounded((a..=b).take_while(|n| !exclusive || *n < b).map(Int))
+    } else {
+        let (a, b) = (character(start)?, character(end)?);
+        bounded(
+            (a..=b)
+                .take_while(|c| !exclusive || *c < b)
+                .map(char_literal),
+        )
+    }
+}
+
 fn slice(range: &Value, len: usize) -> Option<std::ops::Range<usize>> {
     let Ast(class, raw) = range else {
         return None;
@@ -971,15 +1000,13 @@ fn slice(range: &Value, len: usize) -> Option<std::ops::Range<usize>> {
     if class != "RangeLiteral" {
         return None;
     }
-    let (start, end) = raw.split_once("..")?;
-    let exclusive = end.starts_with('.');
-    let end = end.strip_prefix('.').unwrap_or(end).trim();
-    let start = if start.trim().is_empty() {
+    let (start, end, exclusive) = range_parts(raw)?;
+    let start = if matches!(start, "" | "nil") {
         0
     } else {
-        offset(integer(start.trim())?, len)?
+        offset(integer(start)?, len)?
     };
-    let end = if end.is_empty() {
+    let end = if matches!(end, "" | "nil") {
         len
     } else {
         offset(integer(end)?, len)?.checked_add(usize::from(!exclusive))?
@@ -1133,7 +1160,8 @@ impl Value {
             ("Path" | "Call", "global?") => return Some(Bool(raw.starts_with("::"))),
             ("Path" | "Generic", "types") => return Some(Array(vec![self.clone()])),
             ("CharLiteral", "ord") => return Some(Int(character(raw)? as i64)),
-            ("RangeLiteral", "excludes_end?") => return Some(Bool(raw.contains("..."))),
+            ("RangeLiteral", "excludes_end?") => return Some(Bool(range_parts(raw)?.2)),
+            ("RangeLiteral", "to_a") => return range_items(raw),
             _ => (),
         }
 
@@ -1607,6 +1635,21 @@ mod tests {
             parse("{ {1, 2}, {3, 4} }").render().as_deref(),
             Some("{ {1, 2}, {3, 4} }")
         );
+    }
+
+    #[test]
+    fn range_enumeration_stays_bounded_even_at_integer_limits() {
+        let list = |s| parse(s).intrinsic("to_a", &[]);
+        assert_eq!(list("2..-1"), Some(Array(vec![])));
+        assert_eq!(list("-2...1"), Some(Array(vec![Int(-2), Int(-1), Int(0)])));
+        assert_eq!(list("'a'..'c'"), Some(parse("['a', 'b', 'c']")));
+        assert_eq!(
+            list("9223372036854775807..9223372036854775807"),
+            Some(Array(vec![Int(i64::MAX)]))
+        );
+        assert_eq!(list("0..9223372036854775807"), None);
+        assert_eq!(list("1.."), None);
+        assert_eq!(list("0..'a'"), None);
     }
 
     #[test]

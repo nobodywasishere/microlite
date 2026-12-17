@@ -356,7 +356,7 @@ impl<'a> Eval<'a> {
                     .map(|n| doc.source(n))
                     .collect();
                 let items = self.eval(doc, node.child_by_field_name("cond")?, depth)?;
-                let rows = rows(items)?;
+                let rows = rows(items, &mut self.remaining)?;
                 for (i, mut row) in rows.into_iter().enumerate() {
                     row.push(Value::Int(i as i64));
                     if vars.len() > row.len() {
@@ -405,9 +405,14 @@ impl<'a> Eval<'a> {
     }
 }
 
-fn rows(value: Value) -> Option<Vec<Vec<Value>>> {
+fn rows(value: Value, remaining: &mut usize) -> Option<Vec<Vec<Value>>> {
     match value {
-        Value::Typed(items, _) | Value::Documented(items, _) => rows(*items),
+        Value::Typed(items, _) | Value::Documented(items, _) => rows(*items, remaining),
+        Value::Ast(ref class, _) if class == "RangeLiteral" => {
+            let items = value.intrinsic("to_a", &[])?;
+            items.charge(remaining, DEPTH)?;
+            rows(items, remaining)
+        }
         Value::Tuple(items) | Value::Array(items) if items.len() <= MAX_ITEMS => {
             Some(items.into_iter().map(|item| vec![item]).collect())
         }
