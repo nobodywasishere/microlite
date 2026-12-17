@@ -71,6 +71,7 @@ impl<'a> Analysis<'a> {
             missing_body: Default::default(),
             missing_hooks: Default::default(),
             visible: None,
+            names: Default::default(),
             aliases: Default::default(),
             hint_calls: Default::default(),
             typed_fields: Default::default(),

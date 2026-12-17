@@ -34,6 +34,7 @@ pub struct Analysis<'a> {
     expansion: Option<macros::Expansion<'a>>,
     pub(crate) macro_api: Option<&'a macro_api::MacroApi>,
     macro_types: std::cell::RefCell<BTreeMap<(usize, u8), Option<String>>>,
+    names: owners::Names<'a>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
@@ -208,6 +209,16 @@ impl<'a> Analysis<'a> {
     // A path can traverse an alias at any segment. Keep its last segment
     // intact for "go to definition" on the alias itself.
     fn resolve_path(&self, owner: &str, name: &str, namespace: bool) -> String {
+        let key = (owner.to_owned(), name.to_owned(), namespace);
+        if let Some(value) = self.names.paths.borrow().get(&key) {
+            return value.clone();
+        }
+        let value = self.uncached_path(owner, name, namespace);
+        self.names.paths.borrow_mut().insert(key, value.clone());
+        value
+    }
+
+    fn uncached_path(&self, owner: &str, name: &str, namespace: bool) -> String {
         let mut path = name.to_owned();
         let mut scope = owner;
         let mut visited = Vec::new();
@@ -389,8 +400,12 @@ impl<'a> Analysis<'a> {
         if recv.name.is_empty() {
             return vec![String::new()];
         }
+        let key = (generics::base(&recv.name).to_owned(), recv.class);
+        if let Some(owners) = self.names.lineages.borrow().get(&key) {
+            return owners.clone();
+        }
         let mut owners = Vec::new();
-        let mut pending = vec![generics::base(&recv.name).to_owned()];
+        let mut pending = vec![key.0.clone()];
         while let Some(name) = pending.pop() {
             if owners.len() >= 64 || owners.contains(&name) {
                 continue;
@@ -440,6 +455,7 @@ impl<'a> Analysis<'a> {
             }
             pending.extend(includes);
         }
+        self.names.lineages.borrow_mut().insert(key, owners.clone());
         owners
     }
 
