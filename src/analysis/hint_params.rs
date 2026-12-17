@@ -93,7 +93,7 @@ impl<'a> Analysis<'a> {
                 .position(|p| p == param)?;
             // Never infer from a truncated prefix or an ambiguous call.
             if sites.len() > 64 {
-                return None;
+                return inherited();
             }
             for &call in sites {
                 let Some((recv, _, external)) = self.dispatch(call, 0) else {
@@ -378,10 +378,18 @@ impl<'a> Analysis<'a> {
                 }
                 complete &= matching == arms.len();
             }
-            covered |= complete;
             let p = &d.parameters[pos];
-            let ty = self.specialize(owner, &d.owner, p.ty.as_deref()?)?;
-            if p.name != id || evidence.as_ref().is_some_and(|prev| prev != &ty) {
+            if p.name != id {
+                return None;
+            }
+            // An unrestricted intermediate override adds no evidence.
+            // A more distant ancestor can still supply a partial type.
+            let Some(restriction) = p.ty.as_deref().filter(|ty| *ty != UNKNOWN) else {
+                continue;
+            };
+            covered |= complete;
+            let ty = self.specialize(owner, &d.owner, restriction)?;
+            if evidence.as_ref().is_some_and(|prev| prev != &ty) {
                 return None;
             }
             evidence = Some(ty);

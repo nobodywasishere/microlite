@@ -829,3 +829,41 @@ end"#
     let unknown = query_with(&lib, "hover", "rows = [Person.new].zip(*others)\nro¦ws");
     assert!(unknown.is_null(), "{unknown}");
 }
+
+#[test]
+fn captured_method_parameters_keep_inherited_evidence_through_untyped_overrides() {
+    let lib = r#"class Output
+  def separator; end
+end
+class Root
+  def render(output : Output); end
+end
+class Middle < Root
+  def render(output); end
+end"#;
+    for intermediate in ["output", "output : _"] {
+        let lib = lib.replace("render(output)", &format!("render({intermediate})"));
+        for n in [0, 65] {
+            let code = format!(
+                "class Leaf < Middle\n  def render(output)\n    wrap {{ output.sep¦arator }}\n  end\nend\n{}",
+                "unrelated.render(true)\n".repeat(n)
+            );
+            let target = query_with(&lib, "definition", &code);
+            assert_eq!(
+                target[0]["range"]["start"],
+                json!({"line":1,"character":6}),
+                "{target}: {lib}, {n}"
+            );
+            let hint = query_with(&lib, "hover", &code.replace("output.sep¦arator", "ou¦tput"));
+            assert_eq!(
+                hint["contents"]["value"], "output : ~Output",
+                "{hint}: {lib}, {n}"
+            );
+            let conflicting = lib.replace(
+                &format!("render({intermediate})"),
+                "render(output : String)",
+            );
+            assert_eq!(query_with(&conflicting, "definition", &code), json!([]));
+        }
+    }
+}
