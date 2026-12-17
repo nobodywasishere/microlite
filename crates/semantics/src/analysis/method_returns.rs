@@ -219,7 +219,8 @@ end"#;
             assert_eq!(
                 query
                     .scan_references(&file, &symbol, &[site], false, None, &mut hits)
-                    .unwrap(),
+                    .unwrap()
+                    .is_complete(),
                 complete,
             );
             assert_eq!(hits.len(), 1);

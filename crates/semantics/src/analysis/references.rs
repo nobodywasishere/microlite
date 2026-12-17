@@ -282,7 +282,7 @@ impl<'a> Ctx<'a> {
         sdk: bool,
         new_name: Option<&str>,
         hits: &mut Vec<Location>,
-    ) -> Checked<bool> {
+    ) -> Checked<Outcome<()>> {
         let mut siblings = None;
         for &byte in candidates {
             if sdk
@@ -329,11 +329,12 @@ impl<'a> Ctx<'a> {
             }
         }
         // Retry only when this query needed a body the projection omitted.
-        Ok(self
+        let reason = self
             .queries
             .local_bodies
             .borrow()
             .values()
-            .all(Outcome::is_complete))
+            .find_map(|body| body.reason);
+        Ok(Outcome { value: (), reason })
     }
 }

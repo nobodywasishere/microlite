@@ -185,7 +185,9 @@ impl Server {
                     if let Some(new) = predicate {
                         analysis.check_predicates(&symbol.name, new)?;
                     }
-                    analysis.scan_references(&file, symbol, candidates, sdk, new_name, hits)
+                    let projection =
+                        analysis.scan_references(&file, symbol, candidates, sdk, new_name, hits)?;
+                    Ok(projection.is_complete())
                 };
                 let full;
                 let selected;

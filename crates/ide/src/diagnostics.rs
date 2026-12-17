@@ -3,7 +3,7 @@ mod branches;
 mod declarations;
 mod parameters;
 
-use crate::analysis::Problem;
+use crate::analysis::{Outcome, Problem};
 use crate::document::{Document, TextEdit};
 use crate::world::Diagnostic;
 use std::collections::BTreeSet;
@@ -25,16 +25,21 @@ fn diagnostic(issue: Problem, doc: &Document) -> Diagnostic {
     }
 }
 
-pub fn report(doc: &Document, analysis: Option<&crate::analysis::Ctx>) -> Vec<Diagnostic> {
+pub fn report(doc: &Document, analysis: Option<&crate::analysis::Ctx>) -> Outcome<Vec<Diagnostic>> {
     let mut issues = problems(doc);
-    if let Some(analysis) = analysis {
-        analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
+    let status = if let Some(analysis) = analysis {
+        let status = analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);
         issues.sort_by_key(|p| p.span.start);
-    }
-    issues
-        .into_iter()
-        .map(|issue| diagnostic(issue, doc))
-        .collect()
+        status
+    } else {
+        Outcome::complete(())
+    };
+    status.map(|()| {
+        issues
+            .into_iter()
+            .map(|issue| diagnostic(issue, doc))
+            .collect()
+    })
 }
 
 pub fn actions(doc: &Document, start: usize, end: usize) -> Vec<QuickFix> {

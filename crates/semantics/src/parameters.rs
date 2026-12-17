@@ -2,7 +2,7 @@ pub(crate) use crate::index::calls::{
     Call, SlotError, accepts_call, argument_for, map_slots, match_slots,
 };
 use crate::{
-    analysis::{Ctx, free_parameter, macro_api::MacroApi},
+    analysis::{Ctx, Outcome, Reason, free_parameter, macro_api::MacroApi},
     document::Position,
     index::{Declaration, Parameter, ParameterKind},
     types::{
@@ -96,12 +96,12 @@ pub(crate) fn select<'d>(
     types: &[Option<TypeRef>],
     dispatch: &mut Dispatch<'d>,
     rank: impl Fn(usize, &'d Declaration, usize, &str) -> (u8, Vec<(usize, String)>),
-) -> Vec<Mapped<'d>> {
+) -> Outcome<Vec<Mapped<'d>>> {
     if types.is_empty() {
-        return zero_argument_matches(result);
+        return Outcome::complete(zero_argument_matches(result));
     }
     if result.is_empty() {
-        return result;
+        return Outcome::complete(result);
     }
     // Distinct receivers in a union dispatch independently. If an
     // unknown argument could rule out the fixed overload, keep the
@@ -150,9 +150,13 @@ pub(crate) fn select<'d>(
         .saturating_mul(result.len())
         .saturating_mul(result.len());
     if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
-        analysis.queries.exhausted.set(true);
         dispatch.uncovered = true;
-        return result;
+        let reason = if comparisons > 65_536 {
+            Reason::DispatchWidth
+        } else {
+            Reason::UnknownArgument
+        };
+        return Outcome::partial(result, reason);
     }
     let candidates: Vec<_> = result
         .iter()
@@ -193,16 +197,15 @@ pub(crate) fn select<'d>(
         &candidates,
         &mut analysis.queries.solver_budget.borrow_mut(),
     ) else {
-        analysis.queries.exhausted.set(true);
         dispatch.uncovered = true;
-        return result;
+        return Outcome::partial(result, Reason::SolverBudget);
     };
     dispatch.uncovered |= coverage.missing;
     if coverage.missing && !dispatch.distributed {
         // A missing restriction (e.g. an unindexed enum) does not
         // invalidate argument labels or block shape for navigation.
         dispatch.incompatible = true;
-        return result;
+        return Outcome::complete(result);
     }
     let mut winners = coverage.winners.into_iter();
     result.retain(|(_, method, map)| {
@@ -222,7 +225,7 @@ pub(crate) fn select<'d>(
         true
     });
     dispatch.incompatible = result.is_empty();
-    result
+    Outcome::complete(result)
 }
 
 impl<'a> Ctx<'a> {
@@ -397,7 +400,7 @@ impl<'a> Ctx<'a> {
                     *actual = expanded;
                 }
             }
-            return select(self, result, &types, dispatch, |i, d, slot, ty| {
+            let selected = select(self, result, &types, dispatch, |i, d, slot, ty| {
                 self.argument_rank(
                     call,
                     (d, slot),
@@ -407,6 +410,7 @@ impl<'a> Ctx<'a> {
                     receiver,
                 )
             });
+            return self.queries.dependencies.read(selected);
         }
         if call.args.is_empty() && result.len() > 1 {
             return zero_argument_matches(result);

@@ -7,7 +7,9 @@ impl Server {
     pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
         let f = self.open.get(uri).ok_or(INVALID)?;
         if self.indexing || syntax_only {
-            return Ok(protocol::report(&crate::diagnostics::report(&f.doc, None)));
+            return Ok(protocol::report(
+                &crate::diagnostics::report(&f.doc, None).value,
+            ));
         }
         if let Some(report) = f.report.get() {
             return Ok(protocol::report(report));
@@ -27,9 +29,9 @@ impl Server {
             analysis.restore_types(saved);
         }
         let report = crate::diagnostics::report(&f.doc, Some(&analysis));
-        let response = protocol::report(&report);
-        if !analysis.exhausted() {
-            let _ = f.report.set(report);
+        let response = protocol::report(&report.value);
+        if report.is_complete() {
+            let _ = f.report.set(report.value);
         }
         if view.is_none() {
             self.types = analysis.into_cached_types();

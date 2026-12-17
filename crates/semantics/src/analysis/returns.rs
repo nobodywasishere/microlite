@@ -131,9 +131,10 @@ impl<'a> Ctx<'a> {
             return self.field_type(target, &field);
         }
         let summary = method.ty.as_ref()?;
-        self.summary(target, method, budget, |budget| {
+        let result = self.summary(target, method, budget, |budget| {
             self.summary_result(target, method, summary, None, budget)
-        })
+        });
+        self.queries.dependencies.read(result)
     }
 
     pub(super) fn call_summary_result(
@@ -548,6 +549,7 @@ impl<'a> Ctx<'a> {
                 .map_or(0, |pat| self.resolved_rank(ty, &pat));
             (if rank == 0 { 0 } else { rank + 2 }, vec![])
         });
+        let matches = self.queries.dependencies.read(matches);
         if dispatch.incompatible || matches.is_empty() {
             return None;
         }

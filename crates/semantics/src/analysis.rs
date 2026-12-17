@@ -18,7 +18,7 @@ mod members;
 mod method_returns;
 mod missing;
 mod outcome;
-pub(crate) use outcome::{Outcome, Reason};
+pub use outcome::{Outcome, Reason};
 mod owners;
 mod problem;
 pub use owners::Owners;
@@ -83,7 +83,7 @@ pub(crate) struct Queries<'a> {
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     inference: inference::Inference,
-    pub(crate) exhausted: std::cell::Cell<bool>,
+    pub(crate) dependencies: outcome::Dependencies,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
     local_bodies: method_returns::LocalBodies<'a>,
     missing_hooks: std::cell::OnceCell<bool>,
@@ -179,10 +179,6 @@ impl<'a> Ctx<'a> {
         child.queries.names.program = self.queries.names.program;
         child.options.renaming = self.options.renaming;
         child
-    }
-
-    pub fn exhausted(&self) -> bool {
-        self.queries.exhausted.get()
     }
 
     pub fn token(&self, byte: usize) -> Option<Node<'a>> {

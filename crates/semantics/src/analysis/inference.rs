@@ -2,7 +2,7 @@
 //! A change of tree, imports, macro expansion or target starts a fresh query.
 //! Indexed method summaries survive independently with their source files.
 use super::{
-    Ctx, Node, Receiver, conditions, declared_spelling,
+    Ctx, Node, Outcome, Reason, Receiver, conditions, declared_spelling,
     hints::parameter,
     unions::{self, UNKNOWN},
 };
@@ -30,7 +30,7 @@ impl CachedTypes {
 
 enum Slot {
     Pending,
-    Resolved(Option<Receiver>),
+    Resolved(Outcome<Option<Receiver>>),
 }
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ impl<'a> Ctx<'a> {
         declaration: &super::Declaration,
         budget: &mut u8,
         mut evaluate: impl FnMut(&mut u8) -> Option<Receiver>,
-    ) -> Option<Receiver> {
+    ) -> Outcome<Option<Receiver>> {
         let frames = &self.queries.inference.summaries;
         if let Some(frame) = frames
             .borrow_mut()
@@ -73,7 +73,7 @@ impl<'a> Ctx<'a> {
             .find(|f| std::ptr::eq(f.declaration, declaration) && &f.target == target)
         {
             frame.recursive = true;
-            return Some(frame.value.clone());
+            return Outcome::complete(Some(frame.value.clone()));
         }
 
         // A cycle initially contributes no exits. Re-evaluate only the
@@ -87,35 +87,38 @@ impl<'a> Ctx<'a> {
             value: self.paths.member("NoReturn"),
             recursive: false,
         };
-        loop {
-            if *budget == 0 {
-                self.queries.exhausted.set(true);
-                return None;
+        let result = self.queries.dependencies.capture(|| {
+            loop {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                frames.borrow_mut().push(frame);
+                let next = evaluate(budget);
+                frame = frames.borrow_mut().pop().unwrap();
+                let next = next?;
+                // An ungrounded cycle never supplies evidence for its own
+                // type. The seed must not escape as a proven NoReturn.
+                if frame.recursive && next.name == "NoReturn" {
+                    return None;
+                }
+                if !frame.recursive || next == frame.value {
+                    return Some(next);
+                }
+                if *budget == 0 {
+                    let mut partial = unions::Results::new(&self.paths);
+                    partial.add_type(Some(next))?;
+                    partial.add(UNKNOWN, false)?;
+                    return partial.finish();
+                }
+                frame.value = next;
+                frame.recursive = false;
             }
-            *budget -= 1;
-            frames.borrow_mut().push(frame);
-            let next = evaluate(budget);
-            if *budget == 0 {
-                self.queries.exhausted.set(true);
-            }
-            frame = frames.borrow_mut().pop().unwrap();
-            let next = next?;
-            // An ungrounded cycle never supplies evidence for its own
-            // type. The seed must not escape as a proven NoReturn.
-            if frame.recursive && next.name == "NoReturn" {
-                return None;
-            }
-            if !frame.recursive || next == frame.value {
-                return Some(next);
-            }
-            if *budget == 0 {
-                let mut partial = unions::Results::new(&self.paths);
-                partial.add_type(Some(next))?;
-                partial.add(UNKNOWN, false)?;
-                return partial.finish();
-            }
-            frame.value = next;
-            frame.recursive = false;
+        });
+        if *budget == 0 && result.is_complete() {
+            Outcome::partial(result.value, Reason::SummaryBudget)
+        } else {
+            result
         }
     }
 
@@ -129,7 +132,10 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn into_cached_types(self) -> Option<CachedTypes> {
-        if self.queries.exhausted.get() || self.expansion.is_some() || self.doc.template.is_some() {
+        if !self.queries.dependencies.status().is_complete()
+            || self.expansion.is_some()
+            || self.doc.template.is_some()
+        {
             return None;
         }
         let slots = self.queries.inference.slots.into_inner();
@@ -150,44 +156,47 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
+        self.queries.dependencies.read(self.infer(expr, depth))
+    }
+
+    fn infer(&self, expr: Node<'a>, depth: u8) -> Outcome<Option<Receiver>> {
         let query = &self.queries.inference;
         let previous = query.depth.get();
         let depth = previous.max(depth);
         if depth >= 24 {
-            self.queries.exhausted.set(true);
-            return None;
+            return Outcome::partial(None, Reason::ExpressionDepth);
         }
         if expr.is_missing() {
-            return None;
+            return Outcome::complete(None);
         }
         if let Some(slot) = query.slots.borrow().get(&expr.id()) {
-            // A back edge depends on evaluation order. Its provisional
-            // answer cannot be used to seed a different request.
-            if let Slot::Resolved(ty) = slot {
-                return ty.clone();
-            }
-            self.queries.exhausted.set(true);
-            return None;
+            // A back edge is provisional. Keep the pending slot intact until
+            // its owner returns and memoize the reason with the result.
+            return match slot {
+                Slot::Resolved(result) => result.clone(),
+                Slot::Pending => Outcome::partial(None, Reason::RecursiveExpression),
+            };
         }
         query.slots.borrow_mut().insert(expr.id(), Slot::Pending);
         query.depth.set(depth + 1);
-        let ty = self.expression(expr, depth).filter(|ty| {
+        let result = self.queries.dependencies.capture(|| {
+            let ty = self.expression(expr, depth)?;
             if ty.name.len() > 4096 {
-                self.queries.exhausted.set(true);
-                return false;
+                return self
+                    .queries
+                    .dependencies
+                    .read(Outcome::partial(None, Reason::TypeLength));
             }
-            true
+            #[cfg(feature = "trace-types")]
+            trace(&ty);
+            Some(ty)
         });
         query.depth.set(previous);
-        #[cfg(feature = "trace-types")]
-        if let Some(ty) = &ty {
-            trace(ty);
-        }
         query
             .slots
             .borrow_mut()
-            .insert(expr.id(), Slot::Resolved(ty.clone()));
-        ty
+            .insert(expr.id(), Slot::Resolved(result.clone()));
+        result
     }
 
     fn expression(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
@@ -368,8 +377,10 @@ impl<'a> Ctx<'a> {
                 || crate::index::flow::exit_tuple(expr) =>
             {
                 if expr.named_child_count() > 32 {
-                    self.queries.exhausted.set(true);
-                    return None;
+                    return self
+                        .queries
+                        .dependencies
+                        .read(Outcome::partial(None, Reason::TupleWidth));
                 }
                 let mut parts = Vec::new();
                 for child in expr
@@ -453,7 +464,11 @@ mod tests {
         warm.restore_types(Some(saved));
         assert_eq!(warm.receiver(expr, 0).unwrap().name, "Int32");
         let saved = warm.into_cached_types().unwrap();
-        let Slot::Resolved(Some(actual)) = &saved.slots[&expr.id()] else {
+        let Slot::Resolved(Outcome {
+            value: Some(actual),
+            reason: None,
+        }) = &saved.slots[&expr.id()]
+        else {
             panic!()
         };
         assert!(std::ptr::eq(actual.name.as_str(), id.as_str()));
@@ -484,6 +499,49 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_child_preserves_the_parent_result_and_the_reason_on_reuse() {
+        let doc = Document::new(&mut crate::parser(), "{1, false}".into(), 1);
+        let tuple = doc.tree.root_node().named_child(0).unwrap();
+        let child = tuple.named_child(0).unwrap();
+        let ctx = query(&doc);
+        ctx.queries
+            .inference
+            .slots
+            .borrow_mut()
+            .insert(child.id(), Slot::Pending);
+
+        for _ in 0..2 {
+            let result = ctx.infer(tuple, 0);
+            assert_eq!(result.reason, Some(Reason::RecursiveExpression));
+            assert_eq!(result.value.unwrap().name, "{_, Bool}");
+            assert!(matches!(
+                ctx.queries.inference.slots.borrow().get(&child.id()),
+                Some(Slot::Pending)
+            ));
+        }
+        assert_eq!(ctx.receiver(tuple, 0).unwrap().name, "{_, Bool}");
+        assert!(ctx.into_cached_types().is_none());
+    }
+
+    #[test]
+    fn an_expired_summary_can_return_evidence_without_proving_it_complete() {
+        let doc = Document::new(&mut crate::parser(), "def number; 1; end".into(), 1);
+        let index = crate::index::Index::collect(&doc);
+        let ctx = query(&doc);
+        let recv = ctx.paths.instance("Object");
+        let method = &index.declarations[0];
+        let mut budget = 1;
+        let result = ctx.summary(&recv, method, &mut budget, |_| {
+            Some(ctx.paths.instance("Int32"))
+        });
+        assert_eq!(result.reason, Some(Reason::SummaryBudget));
+        assert_eq!(result.value.unwrap().name, "Int32");
+        let expired = ctx.summary(&recv, method, &mut budget, |_| panic!("no fuel"));
+        assert_eq!(expired.reason, Some(Reason::SummaryBudget));
+        assert!(expired.value.is_none());
+    }
+
+    #[test]
     fn partial_or_over_budget_queries_are_discarded_as_a_unit() {
         let mut parser = crate::parser();
         let doc = Document::new(&mut parser, "1\n2".into(), 1);
@@ -495,7 +553,10 @@ mod tests {
             a.receiver(literal, 0).unwrap();
             match limit {
                 "depth" => assert!(a.receiver(other, 24).is_none()),
-                "solver" => a.queries.exhausted.set(true),
+                "solver" => a
+                    .queries
+                    .dependencies
+                    .read(Outcome::partial((), Reason::SolverBudget)),
                 "recursive" => {
                     a.queries
                         .inference
@@ -509,7 +570,7 @@ mod tests {
                         .inference
                         .slots
                         .borrow_mut()
-                        .extend((0..4097).map(|k| (k, Slot::Resolved(None))));
+                        .extend((0..4097).map(|k| (k, Slot::Resolved(Outcome::complete(None)))));
                 }
                 "types" => {
                     for i in 0..4097 {

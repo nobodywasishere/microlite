@@ -1,8 +1,8 @@
 //! A lookup failure is not a contradiction. Check complete calls against
 //! all available declarations before navigation applies its fallbacks.
 use super::{
-    Ctx, Declaration, Node, Receiver, ancestors, declared_checks, forall, literal_spelling,
-    numbers, unions,
+    Ctx, Declaration, Node, Outcome, Receiver, ancestors, declared_checks, forall,
+    literal_spelling, numbers, unions,
 };
 use crate::{
     analysis::Problem,
@@ -12,7 +12,17 @@ use crate::{
 };
 
 impl<'a> Ctx<'a> {
-    pub fn semantic_problems(&self, issues: &mut Vec<Problem>, limit: usize, edit: Option<usize>) {
+    pub fn semantic_problems(
+        &self,
+        issues: &mut Vec<Problem>,
+        limit: usize,
+        edit: Option<usize>,
+    ) -> Outcome<()> {
+        let dependencies = &self.queries.dependencies;
+        let prior = dependencies.status();
+        if !prior.is_complete() {
+            return prior;
+        }
         let root = self.doc.tree.root_node();
         let focus = edit.and_then(|at| {
             let leaf = root.named_descendant_for_byte_range(at, at)?;
@@ -32,29 +42,32 @@ impl<'a> Ctx<'a> {
         let mut remaining = 256;
         'tree: for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
             let mut cursor = start.walk();
-            while issues.len() < limit && !self.queries.exhausted.get() {
+            while issues.len() < limit {
                 let n = cursor.node();
                 let ignore = Some(n) == skip || n.is_error() || n.kind().starts_with("macro_");
                 if !ignore && !n.has_error() {
-                    match n.kind() {
+                    let checked = match n.kind() {
                         "method_def" | "type_declaration" | "const_assign" => {
-                            if let Some(p) = self.check_declared(n)
-                                && !self.queries.exhausted.get()
-                            {
-                                issues.push(p);
-                            }
+                            dependencies.capture(|| self.check_declared(n))
                         }
                         "call"
                             if remaining > 0 && !issues[..syntax].iter().any(|p| p.within(n)) =>
                         {
-                            if let Verdict::Contradiction(p) = self.check_call(n, &mut remaining)
-                                && !self.skipped_expression(n)
-                                && !self.queries.exhausted.get()
-                            {
-                                issues.push(p);
-                            }
+                            dependencies.capture(|| match self.check_call(n, &mut remaining) {
+                                Verdict::Contradiction(p) if !self.skipped_expression(n) => Some(p),
+                                _ => None,
+                            })
                         }
-                        _ => {}
+                        _ => Outcome::complete(None),
+                    };
+                    // Keep earlier proven diagnostics. An incomplete check
+                    // cannot justify a new one or seed a cached report.
+                    if !checked.is_complete() {
+                        let _ = dependencies.read(checked);
+                        return dependencies.status();
+                    }
+                    if let Some(issue) = checked.value {
+                        issues.push(issue);
                     }
                 }
                 if !ignore && cursor.goto_first_child() {
@@ -67,6 +80,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        Outcome::complete(())
     }
 
     fn check_call(&self, expr: Node<'a>, remaining: &mut usize) -> Verdict<Problem> {
@@ -193,7 +207,9 @@ impl<'a> Ctx<'a> {
     // Name existence precedes access, overload and block filtering. Each
     // live receiver arm needs a provider, even in an uncalled method body.
     fn check_name(&self, receiver: Node<'a>, method: Node<'a>) -> Verdict<Problem> {
-        if self.program.method_evidence.is_none() || self.queries.exhausted.get() {
+        if self.program.method_evidence.is_none()
+            || !self.queries.dependencies.status().is_complete()
+        {
             return Verdict::Unknown;
         }
         let name = self.doc.source(method);
