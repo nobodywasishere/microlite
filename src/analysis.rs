@@ -1423,9 +1423,12 @@ impl<'a> Analysis<'a> {
             if let [(_, method)] = targets.as_slice() {
                 self.hover_signature(method, node, None)
             } else {
+                // Reopenings and union members can share a signature but have distinct locations.
+                let mut seen = std::collections::BTreeSet::new();
                 targets
                     .iter()
                     .map(|(_, d)| d.signature.as_str())
+                    .filter(|signature| seen.insert(*signature))
                     .collect::<Vec<_>>()
                     .join("\n")
             }

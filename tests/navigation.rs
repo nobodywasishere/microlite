@@ -24,6 +24,53 @@ fn at(server: &mut Server, method: &str, line: u32, character: u32) -> Value {
 }
 
 #[test]
+fn reopened_type_has_one_hover_signature_and_all_definition_locations() {
+    let mut server = Server::default();
+    disk(
+        &mut server,
+        USER,
+        "struct Count\nend\n# A quantity.\nstruct Count\nend\n",
+    );
+    open(
+        &mut server,
+        MAIN,
+        "require \"../user\"\nstruct Count\nend\ndef show(x : Count)\nend\n",
+    );
+
+    let definitions = at(&mut server, "definition", 3, 14);
+    assert_eq!(definitions.as_array().unwrap().len(), 3, "{definitions}");
+    assert_eq!(
+        at(&mut server, "hover", 3, 14)["contents"]["value"],
+        "```crystal\nstruct Count\n```\n\nA quantity."
+    );
+}
+
+#[test]
+fn union_hover_keeps_distinct_signatures_in_dispatch_order() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        MAIN,
+        r#"struct A
+  def value : String; ""; end
+end
+struct B
+  def value : Bool; true; end
+end
+struct C
+  def value : String; ""; end
+end
+def show(x : A | B | C)
+  x.value
+end"#,
+    );
+    assert_eq!(
+        at(&mut server, "hover", 10, 5)["contents"]["value"],
+        "def value : String\ndef value : Bool"
+    );
+}
+
+#[test]
 fn unsaved_overrides_are_versioned_and_close_restores_disk() {
     let mut server = Server::default();
     disk(&mut server, USER, LIB);
