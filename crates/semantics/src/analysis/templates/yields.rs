@@ -67,7 +67,9 @@ impl<'a> Callers<'a> {
             let mut complete = None;
             self.snapshot
                 .with_caller(uri, layout.program.target, |doc| {
-                    complete = inspect(&layout.nested(uri, doc));
+                    let caller = layout.nested(uri, doc);
+                    complete = inspect(&caller);
+                    layout.depend_on(&caller);
                 });
             complete?;
         }

@@ -330,6 +330,7 @@ impl<'a> Query<'a> {
             let mut nested = Site::collect(&fragment);
             self.wrapper_sites(&fragment, &mut nested);
             self.visit(&generated, &nested, mapped.as_ref(), depth + 1, remaining);
+            caller.depend_on(&generated);
         }
     }
 }
@@ -425,8 +426,10 @@ impl Ctx<'_> {
                         let mut parent = self.nested(source, doc);
                         parent.hosts.push(host);
                         query.visit(&parent, &sites, None, 0, &mut { Limits::TEMPLATE_SITES });
+                        self.depend_on(&parent);
                     }
                 }
+                self.depend_on(&caller);
             });
         }
         stack.pop();

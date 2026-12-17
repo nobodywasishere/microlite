@@ -182,6 +182,14 @@ impl<'a> Ctx<'a> {
         child
     }
 
+    // Nested trees have independent expression slots. Their caller still
+    // relies on the evidence used to infer a generated result or a capture.
+    fn depend_on(&self, child: &Ctx<'_>) {
+        self.queries
+            .dependencies
+            .read(child.queries.dependencies.status());
+    }
+
     pub fn token(&self, byte: usize) -> Option<Node<'a>> {
         let root = self.doc.tree.root_node();
         let at = root.named_descendant_for_byte_range(byte, byte);

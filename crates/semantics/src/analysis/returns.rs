@@ -813,6 +813,24 @@ mod tests {
         check_call(&index, "pair(1)", Some("{Bool, _}"), true);
         check_call(&index, "wrapper()", Some("{Bool, _}"), true);
         check_call(&index, "other()", Some("Int32"), false);
+
+        // A generated body reads the same summary through a separate context.
+        let doc = Document::new(&mut crate::parser(), "emit()".into(), 1);
+        let ctx = Ctx::new("main.cr", &doc, vec![("lib.cr", &index)], &DEFAULT_TARGET);
+        let fragment = Document::new(&mut crate::parser(), "pair(1)".into(), 1);
+        let value = ctx.analyze_fragment(
+            doc.tree.root_node().named_child(0).unwrap(),
+            &fragment,
+            ctx.paths.instance(""),
+            &|_| None,
+            0,
+            None,
+        );
+        assert_eq!(value.unwrap().name, "{Bool, _}");
+        assert_eq!(
+            ctx.queries.dependencies.status().reason,
+            Some(Reason::SummaryBudget)
+        );
     }
 
     #[test]

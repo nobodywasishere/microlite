@@ -318,7 +318,7 @@ impl<'a> Ctx<'a> {
             remaining,
         });
         generated.queries.inference.depth.set(depth + 1);
-        if let Some((name, at, identifiers)) = binding {
+        let result = if let Some((name, at, identifiers)) = binding {
             // Only a binding in the generated code can supply this slot.
             // A caller local of the same name is not evidence.
             // Read at the first token, before any exit guards in the
@@ -332,8 +332,11 @@ impl<'a> Ctx<'a> {
                 .into_iter()
                 .find(|id| fragment.source(*id) == name)?;
             identifiers.binary_search(&id.start_byte()).ok()?;
-            return generated.binding_type_at(id, start, depth + 1);
-        }
-        generated.hint_type(root)
+            generated.binding_type_at(id, start, depth + 1)
+        } else {
+            generated.hint_type(root)
+        };
+        self.depend_on(&generated);
+        result
     }
 }
