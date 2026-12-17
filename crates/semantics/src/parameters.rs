@@ -6,7 +6,7 @@ use crate::{
     document::Position,
     index::{Declaration, Parameter, ParameterKind},
     types::{
-        Interner, Receiver, TypeRef,
+        Interner, Limits, Receiver, TypeRef,
         unions::{self, UNKNOWN},
     },
 };
@@ -149,9 +149,10 @@ pub(crate) fn select<'d>(
     let comparisons = cells
         .saturating_mul(result.len())
         .saturating_mul(result.len());
-    if comparisons > 65_536 || axes.iter().any(Vec::is_empty) {
+    if comparisons > Limits::DISPATCH_COMPARISONS || axes.iter().any(Vec::is_empty) {
         dispatch.uncovered = true;
-        let reason = if comparisons > 65_536 {
+        let reason = if comparisons > Limits::DISPATCH_COMPARISONS {
+            Limits::hit("DISPATCH_COMPARISONS");
             Reason::DispatchWidth
         } else {
             Reason::UnknownArgument

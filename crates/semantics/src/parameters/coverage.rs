@@ -1,7 +1,9 @@
 //! Symbolic overload coverage. One Boolean choice per runtime argument arm.
 //! Check all winners against the same formula, so later queries can reuse
 //! learned clauses without leaking any facts to other calls or edits.
+use crate::analysis::{Outcome, Reason};
 use crabsat::{Options, SolveResult, Solver};
+use microlite_types::Limits;
 use std::collections::BTreeMap;
 
 type Lit = i32;
@@ -16,10 +18,22 @@ pub(crate) struct Budget {
 impl Default for Budget {
     fn default() -> Self {
         Self {
-            queries: 8192,
-            decisions: 65_536,
-            conflicts: 8192,
+            queries: Limits::SAT_QUERIES,
+            decisions: Limits::SAT_DECISIONS,
+            conflicts: Limits::SAT_CONFLICTS,
         }
+    }
+}
+
+impl Budget {
+    fn exhausted(&self) {
+        Limits::hit(if self.decisions == 0 {
+            "SAT_DECISIONS"
+        } else if self.conflicts == 0 {
+            "SAT_CONFLICTS"
+        } else {
+            "SAT_QUERIES"
+        });
     }
 }
 
@@ -110,11 +124,12 @@ impl<'a> Formula<'a> {
         }
         // Limits on CrabSAT are per solve. Charge all assumptions against
         // the same budget, including the projections used for return types.
-        self.budget.queries = self.budget.queries.checked_sub(1)?;
         let (decisions, conflicts) = (self.budget.decisions, self.budget.conflicts);
-        if decisions == 0 || conflicts == 0 {
+        if self.budget.queries == 0 || decisions == 0 || conflicts == 0 {
+            self.budget.exhausted();
             return None;
         }
+        self.budget.queries -= 1;
         let solver = self.solver();
         let before = (solver.stats().decisions, solver.stats().conflicts);
         solver.set_decision_limit(Some(decisions));
@@ -130,7 +145,10 @@ impl<'a> Formula<'a> {
         match result {
             SolveResult::Sat => Some(true),
             SolveResult::Unsat => Some(false),
-            SolveResult::Unknown => None,
+            SolveResult::Unknown => {
+                self.budget.exhausted();
+                None
+            }
         }
     }
 }
@@ -206,9 +224,9 @@ impl Formula<'_> {
 // Diagnostics need one uncovered input, never a projection of winners.
 // Ranks here reject only proven mismatches. The same choices and binding
 // constraints apply even if a navigation query would fall back to all defs.
-pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Verdict<Vec<usize>> {
+pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Outcome<Verdict<Vec<usize>>> {
     let Some(first) = candidates.first() else {
-        return Verdict::Unknown;
+        return Outcome::complete(Verdict::Unknown);
     };
     let mut formula = Formula::new(budget);
     let choices = formula.choices(first);
@@ -218,8 +236,8 @@ pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Verdict<Ve
         valid.push(formula.eligible(candidate, &choices, &conflicts, 1));
     }
     let missing = -formula.any(&valid);
-    match formula.possible(&[missing]) {
-        None => Verdict::Unknown,
+    Outcome::complete(match formula.possible(&[missing]) {
+        None => return Outcome::partial(Verdict::Unknown, Reason::SolverBudget),
         Some(false) => Verdict::Satisfied,
         Some(true) => {
             // A constant contradiction needs no SAT model. An axis absent
@@ -237,7 +255,7 @@ pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Verdict<Ve
                 .collect();
             Verdict::Contradiction(row)
         }
-    }
+    })
 }
 
 pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Coverage> {
@@ -388,7 +406,7 @@ mod tests {
             }
             let actual = solve(&candidates, &mut Budget::default()).unwrap();
             assert_eq!(actual.missing, missing, "case {case}");
-            match check(&candidates, &mut Budget::default()) {
+            match check(&candidates, &mut Budget::default()).value {
                 Verdict::Satisfied => assert!(!missing, "case {case}"),
                 Verdict::Contradiction(row) => {
                     assert!(missing && row.len() == sizes.len(), "case {case}");
@@ -419,6 +437,11 @@ mod tests {
             shape: None,
             bindings: Bindings::default(),
         };
-        assert!(matches!(check(&[candidate], &mut budget), Verdict::Unknown));
+        let result = check(&[candidate], &mut budget);
+        assert!(matches!(result.value, Verdict::Unknown));
+        assert_eq!(result.reason, Some(Reason::SolverBudget));
+        let no_evidence = check(&[], &mut budget);
+        assert!(matches!(no_evidence.value, Verdict::Unknown));
+        assert!(no_evidence.is_complete());
     }
 }

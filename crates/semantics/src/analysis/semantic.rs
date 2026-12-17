@@ -502,7 +502,7 @@ impl<'a> Ctx<'a> {
             candidates.push(candidate);
         }
         let result = coverage::check(&candidates, &mut self.queries.solver_budget.borrow_mut());
-        let row = match result {
+        let row = match self.queries.dependencies.read(result) {
             Verdict::Satisfied if !uncertain => return Verdict::Satisfied,
             Verdict::Contradiction(row) => row,
             _ => return Verdict::Unknown,
