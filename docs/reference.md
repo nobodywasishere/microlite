@@ -77,7 +77,9 @@ Microlite checks unsaved Crystal and ECR buffers without running Crystal. Syntax
 
 After indexing, Microlite checks calls against the active program, even in methods nobody calls. It can flag missing or extra arguments, invalid labels, missing or unexpected blocks, and incompatible argument types. For a union, the message can show a combination of types that no overload accepts. It also checks literal initializers and returns against explicit types.
 
-An unknown receiver, dynamic splat or missing definition can leave a call undecided. Microlite keeps those calls quiet. It checks the latest edit first and limits work in large files.
+For a complete call like `"tea".szie`, Microlite underlines `szie` when it can rule out every provider of that name. It checks scalar literals, simple local assignments, type names and verified constructors in the active Crystal program. For example, when a local can hold a string or `nil`, `value.size` can report an undefined method on `Nil`. The guard in `value.size if value` rules out that case.
+
+This check needs a known target, a reachable entrypoint and an indexed prelude. An unresolved import or macro that could reopen any type can silence it across the program. Uncertain effects confined to one type only affect lookups that depend on it. Microlite also leaves uncertain receivers, custom factories, `method_missing` hooks and ECR template calls out of this check. It checks the latest edit first and limits work in large files.
 
 In VS Code, type `foo(1` and open **Quick Fix** to insert the closing parenthesis. Microlite checks the proposed edit against the current buffer before offering it.
 

@@ -299,7 +299,17 @@ test("bundled standard library imports and navigation agree across WASM and nati
     replies.push(reply);
     return reply.result;
   }
-  send("initialize", { ...isolated, workspaceFolders: [{ uri: "file:///reports" }], microliteHost: { platform: "darwin", arch: "arm64" } }, true);
+  // Only the inputs sent over the protocol should participate in these programs.
+  const root = "memfs:///cases";
+  const entrypoints = [
+    { path: "src/main.cr", name: "default" },
+    { path: "src/main.cr", name: "feature", flags: ["feature"] }
+  ];
+  send("initialize", {
+    ...isolated,
+    workspaceFolders: [{ uri: "memfs:///reports" }, { uri: root, microlite: { entrypoints } }],
+    microliteHost: { platform: "darwin", arch: "arm64" }
+  }, true);
   send("initialized", {});
   const index = await readFile(new URL("index.txt", library), "utf8");
   const files = new Map();
@@ -429,13 +439,13 @@ test("bundled standard library imports and navigation agree across WASM and nati
   }
   // Exercise the real prelude, inherited block restrictions and optional
   // overloads together, with the arguments captured from a render site.
-  const renderer = "file:///reports/src/main.cr";
+  const renderer = "memfs:///reports/src/main.cr";
   open({ uri: renderer, text: [
     'require "big"', 'require "ecr"', "class Sample", "  getter reading : Float64", "end",
     "def report(rows : Array(Sample), stamp : Time, fmt : String, name : String?, height = 160)",
     '  ECR.render("views/chart.ecr")', "end"
   ].join("\n") });
-  const chart = { uri: "file:///reports/views/chart.ecr" };
+  const chart = { uri: "memfs:///reports/views/chart.ecr" };
   const lines = [
     "<% readings = rows.map(&.reading) %>",
     "<% values = rows.map { |row| row.reading } %>",
@@ -466,6 +476,51 @@ test("bundled standard library imports and navigation agree across WASM and nati
   } }, true);
   assert.deepEqual(types.filter(h => h.kind === 1).map(h => h.label),
     [": Array(Float64)", ": Array(Float64)", ": Sample"]);
+  // Replay the protocol fixtures with the complete SDK, including open
+  // buffers and the same target facts on both hosts.
+  const cases = JSON.parse(await readFile(new URL("../../tests/fixtures/missing_methods.json", import.meta.url), "utf8"));
+  const main = { uri: root + "/src/main.cr" };
+  const other = { uri: root + "/src/other.cr" };
+  for (const { id, files, undefined: missing } of cases) {
+    const text = files["src/main.cr"];
+    const dependency = files["src/other.cr"];
+    if (dependency) open({ ...other, text: dependency });
+    open({ ...main, text });
+    const { items } = send("textDocument/diagnostic", { textDocument: main }, true);
+    const names = items.filter(d => d.code === "undefined-method").map(({ range: { start, end } }) =>
+      text.split("\n")[start.line].slice(start.character, end.character));
+    assert.deepEqual(names, missing ? [missing] : [], id);
+    send("textDocument/didClose", { textDocument: main });
+    if (dependency) send("textDocument/didClose", { textDocument: other });
+  }
+  open({ ...main, text: 'require "./other"\n"tea".drink' });
+  const missing = () => send("textDocument/diagnostic", { textDocument: main }, true)
+    .items.some(d => d.code === "undefined-method");
+  assert.equal(missing(), false); // unresolved require
+  open({ ...other, text: "" });
+  assert.equal(missing(), true);
+  send("microlite/indexing", { active: true });
+  assert.equal(missing(), false);
+  send("microlite/indexing", { active: false });
+  assert.equal(missing(), true);
+  const edit = (version, text) => send("textDocument/didChange", {
+    textDocument: { ...other, version }, contentChanges: [{ text }]
+  });
+  const definition = "class String; def drink; end; end";
+  edit(2, definition);
+  assert.equal(missing(), false);
+  edit(3, "");
+  assert.equal(missing(), true);
+  edit(4, "class String; def dr");
+  assert.equal(missing(), false);
+  edit(5, "{% if flag?(:feature) %}\n" + definition + "\n{% end %}");
+  assert.equal(missing(), true);
+  for (const name of ["feature", "default"]) {
+    send("microlite/selectEntrypoint", { rootUri: root, name }, true);
+    assert.equal(missing(), name === "default");
+  }
+  send("textDocument/didClose", { textDocument: other });
+  assert.equal(missing(), false);
   send("shutdown", null, true);
   send("exit");
   if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
