@@ -80,6 +80,32 @@ impl Eval<'_> {
             },
             "assign" | "op_assign" => {
                 let lhs = node.child_by_field_name("lhs")?;
+                let names: Vec<_> = node
+                    .children_by_field_name("lhs", &mut node.walk())
+                    .collect();
+                if names.len() > 1 {
+                    let rhs = node.child_by_field_name("rhs")?;
+                    if node.children_by_field_name("rhs", &mut node.walk()).count() != 1
+                        || names
+                            .iter()
+                            .any(|n| !matches!(n.kind(), "identifier" | "underscore"))
+                    {
+                        return None;
+                    }
+                    let value = self.eval(doc, rhs, depth)?;
+                    let (Tuple(items) | Array(items)) = &value else {
+                        return None;
+                    };
+                    if items.len() != names.len() {
+                        return None;
+                    }
+                    for (name, item) in names.iter().zip(items) {
+                        if name.kind() != "underscore" {
+                            self.vars.insert(doc.source(*name).into(), item.clone());
+                        }
+                    }
+                    return Some(value);
+                }
                 if lhs.kind() == "index_call" && node.kind() == "assign" {
                     let target = lhs
                         .child_by_field_name("receiver")

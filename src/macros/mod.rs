@@ -654,6 +654,21 @@ mod tests {
     }
 
     #[test]
+    fn destructures_macro_rows_before_interpolating_declarations() {
+        let def = r#"macro make
+          {% for row in [{Int32, "size", 1}, {String, "text", 2}] %}
+            {% type, name, _ = row %}
+            struct {{ type.id }}; def {{ name.id }}; end; end
+          {% end %}
+        end"#;
+        assert_eq!(
+            render(def, "make").as_deref(),
+            Some("struct Int32; def size; end; end struct String; def text; end; end")
+        );
+        assert!(render(&def.replace("type, name, _", "type, name"), "make").is_none());
+    }
+
+    #[test]
     fn collection_methods_assignment_range_and_short_circuit() {
         let template = r#"macro make(*args)
           {% names = args.select { |x| x.is_a?(SymbolLiteral) }.map(&.id.upcase) %}
