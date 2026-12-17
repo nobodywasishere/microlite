@@ -1,8 +1,7 @@
 //! Go to implementation follows the current program's declarations. The
 //! receiver selects possible runtime types, then each type dispatches the call.
 use super::{
-    Analysis, Declaration, Location, Node, Receiver, generics, in_text, named_key, super_calls,
-    unions,
+    Analysis, Declaration, Node, Receiver, generics, in_text, named_key, super_calls, unions,
 };
 use std::collections::BTreeSet;
 
@@ -101,19 +100,14 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub fn implementation(&self, byte: usize) -> Vec<Location> {
+    pub fn implementations_at(&self, byte: usize) -> Vec<Target<'_>> {
         let Some(node) = self.token(byte) else {
             return vec![];
         };
         if node.is_missing() || named_key(node) || in_text(node) || !self.doc.in_code(byte) {
             return vec![];
         }
-        let mut hits = self.implementation_targets(node, byte);
-        hits.sort_by_key(|(uri, d)| (*uri, d.start));
-        hits.dedup_by(|a, b| a.0 == b.0 && a.1.selection == b.1.selection);
-        hits.into_iter()
-            .map(|(uri, d)| Location::new(uri, d.selection))
-            .collect()
+        self.implementation_targets(node, byte)
     }
 
     fn implementation_targets(&self, node: Node<'a>, byte: usize) -> Vec<Target<'_>> {

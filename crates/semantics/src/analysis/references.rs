@@ -40,11 +40,6 @@ pub struct Symbol {
     pub local: bool,
 }
 
-pub struct Highlight {
-    pub range: Span,
-    pub write: bool,
-}
-
 // Bound to a single candidate file. Its own current index may be outside
 // the narrowed import graph, for example when looking up an SDK symbol.
 pub struct ReferenceFile<'a> {
@@ -334,39 +329,5 @@ impl<'a> Analysis<'a> {
         }
         // A local result may need a skipped definition.
         Ok(!self.missing_body.get())
-    }
-
-    pub fn reference_highlights(&self, byte: usize, file: &ReferenceFile) -> Vec<Highlight> {
-        let Some(symbol) = self.symbol(byte, file, None) else {
-            return vec![];
-        };
-        if symbol.targets.is_empty() {
-            return vec![];
-        }
-        let mut result = Vec::new();
-        for at in offsets(&self.doc.text, &symbol.name) {
-            let Some(hit) = self.symbol(at, file, Some(&symbol.name)) else {
-                continue;
-            };
-            if !hit.targets.iter().any(|t| symbol.targets.contains(t)) {
-                continue;
-            }
-            let write = hit
-                .targets
-                .iter()
-                .any(|t| t.uri == self.uri && t.range == hit.range)
-                || self.token(at).is_some_and(|id| {
-                    id.parent().is_some_and(|p| {
-                        p.kind() == "assign"
-                            && p.children_by_field_name("lhs", &mut p.walk())
-                                .any(|lhs| lhs == id)
-                    })
-                });
-            result.push(Highlight {
-                range: hit.range,
-                write,
-            });
-        }
-        result
     }
 }

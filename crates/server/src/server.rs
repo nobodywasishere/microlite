@@ -638,15 +638,16 @@ impl Server {
                     }
                     "textDocument/hover" => protocol::hover(microlite_ide::hover(&analysis, start)),
                     "textDocument/implementation" => {
-                        protocol::locations(&analysis.locations(|a| a.implementation(start)))
+                        protocol::locations(&microlite_ide::implementation(&mut analysis, start))
                     }
                     "textDocument/typeDefinition" => {
-                        protocol::locations(&analysis.locations(|a| a.type_definition(start)))
+                        protocol::locations(&microlite_ide::type_definition(&mut analysis, start))
                     }
-                    "textDocument/definition" => protocol::locations(
-                        &analysis
-                            .locations(|a| a.definition(start, |path| self.imports(a.uri, path))),
-                    ),
+                    "textDocument/definition" => protocol::locations(&microlite_ide::definition(
+                        &mut analysis,
+                        start,
+                        |uri, path| self.imports(uri, path),
+                    )),
                     _ => protocol::completion(analysis.completion(start)),
                 };
                 if view.is_none() {

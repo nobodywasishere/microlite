@@ -9,3 +9,7 @@ mod hover;
 pub use hover::{Hover, hover};
 mod parameters;
 pub use parameters::{HintLabel, InlayHint, SignatureHelp, inlay_hints, signature_help};
+mod navigation;
+pub use navigation::{
+    Highlight, Location, definition, implementation, reference_highlights, type_definition,
+};

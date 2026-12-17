@@ -272,7 +272,8 @@ impl Server {
         let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
             return json!([]);
         };
-        protocol::highlights(self.analysis(uri, doc).reference_highlights(
+        protocol::highlights(microlite_ide::reference_highlights(
+            &self.analysis(uri, doc),
             byte,
             &ReferenceFile {
                 index: self.index(uri),

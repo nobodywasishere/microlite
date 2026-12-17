@@ -46,7 +46,7 @@ pub struct Location {
 }
 
 impl Location {
-    fn new(uri: impl Into<String>, range: Span) -> Self {
+    pub fn new(uri: impl Into<String>, range: Span) -> Self {
         Self {
             uri: uri.into(),
             range,
@@ -1323,7 +1323,7 @@ impl<'a> Analysis<'a> {
         Some((self.hint_type(expr)?.name.to_string(), false))
     }
 
-    pub fn type_definition(&self, byte: usize) -> Vec<Location> {
+    pub fn type_targets(&self, byte: usize) -> Vec<(&str, &Declaration)> {
         let Some((name, in_macro)) = self.type_at(byte) else {
             return vec![];
         };
@@ -1342,14 +1342,7 @@ impl<'a> Analysis<'a> {
                 // Follow the last alias too, unlike ordinary definition.
                 self.constant_targets(&self.resolve_path("", base, true))
             };
-            for (uri, d) in targets {
-                if d.is_type() {
-                    let location = Location::new(uri, d.selection);
-                    if !result.contains(&location) {
-                        result.push(location);
-                    }
-                }
-            }
+            result.extend(targets.into_iter().filter(|(_, d)| d.is_type()));
         }
         result
     }
