@@ -958,13 +958,7 @@ impl Live {
                     continue;
                 };
                 let d = &mut index.declarations[id];
-                if kind == "included" {
-                    d.includes.push(module.clone());
-                } else {
-                    let mut modules = std::mem::take(&mut d.extends).into_vec();
-                    modules.push(module.clone());
-                    d.extends = modules.into();
-                }
+                d.add_mixin(module, kind == "extended");
             }
             let cost = size_of::<Work>() + trail.ancestors.len() * size_of::<u64>();
             if fragment.sites.is_empty() || trail.charge(cost.saturating_mul(fragment.sites.len()))

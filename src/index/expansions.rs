@@ -108,9 +108,9 @@ impl Index {
                         && a.private == b.private
                         && a.protected == b.protected
                         && a.accepts_block() == b.accepts_block()
-                        && a.includes == b.includes
-                        && a.extends == b.extends
-                        && a.superclass == b.superclass
+                        && a.superclass() == b.superclass()
+                        && a.mixins(false).eq(b.mixins(false))
+                        && a.mixins(true).eq(b.mixins(true))
                         && a.annotations == b.annotations
                         && a.value == b.value
                         && (a.kind == 6 || a.ty == b.ty)
@@ -146,6 +146,7 @@ impl Index {
             .iter_mut()
             .zip(&mut self.declarations)
         {
+            old.rebind(&refreshed.paths);
             d.includes = std::mem::take(&mut old.includes);
             d.extends = std::mem::take(&mut old.extends);
             d.superclass = old.superclass.take();
@@ -249,6 +250,7 @@ impl Index {
             if d.is_type() && known_types.contains(d.qualified().as_str()) {
                 continue;
             }
+            d.rebind(&self.paths);
             if let Some(i) = self.matching_expansion(&d) {
                 // A snapshot knows the macro invocation. Live expansion can
                 // additionally locate the actual name inside a literal arm.
@@ -299,6 +301,47 @@ mod tests {
     use super::*;
     use crate::index::Summary;
     use serde_json::json;
+
+    #[test]
+    fn foreign_fragment_paths_are_rebound_before_merges_and_reopenings() {
+        let mut parser = crate::parser();
+        let mut app = Index::collect(&Document::new(
+            &mut parser,
+            "module Other; end\nclass Box; end".into(),
+            0,
+        ));
+        let span = app.declarations[0].selection;
+        let source =
+            "class Box < Base(Item)\n  include Mix(Item)\n  extend ::Helper\n  def value; end\nend";
+        let foreign = Index::fragment(&mut parser, source.into(), "").unwrap();
+        assert!(!foreign.paths.shared_with(&app.paths));
+        app.merge_generated(foreign, span, 0, &Default::default());
+        let ty = &app.declarations[app.constants["Box"][0]];
+        assert_eq!(ty.superclass(), Some("Base(Item)"));
+        assert_eq!(ty.mixins(false).collect::<Vec<_>>(), ["Mix(Item)"]);
+        assert_eq!(ty.mixins(true).collect::<Vec<_>>(), ["::Helper"]);
+        let value = &app.declarations[app.methods["Box"][0]];
+        assert_eq!(value.owner(), "Box");
+        assert!(app.paths.shared_with(&value.paths));
+        assert_eq!(app.including("Mix").count(), 1);
+    }
+
+    #[test]
+    fn foreign_indexes_compare_by_path_even_when_the_numbers_match() {
+        let mut parser = crate::parser();
+        let mut parse = |name: &str| {
+            Index::collect(&Document::new(
+                &mut parser,
+                format!("class A\n  include {name}\nend"),
+                0,
+            ))
+        };
+        let original = parse("One");
+        let same = parse("One");
+        let changed = parse("Two");
+        assert!(original.same_macro_declarations(&same));
+        assert!(!original.same_macro_declarations(&changed));
+    }
 
     #[test]
     fn declarations_keep_their_owner_but_point_to_the_real_utf16_invocation() {

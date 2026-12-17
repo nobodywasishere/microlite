@@ -40,7 +40,7 @@ pub struct Index {
     pub constants: PathMap,
     pub methods: PathMap,
     by_member: std::sync::OnceLock<Vec<usize>>,
-    by_mixin: std::sync::OnceLock<BTreeMap<String, Vec<usize>>>,
+    by_mixin: std::sync::OnceLock<PathMap>,
     pub(crate) fields: PathMap,
 }
 
@@ -141,7 +141,7 @@ pub struct Declaration {
     pub(crate) annotations: Option<Box<str>>,
     pub(crate) value: Option<Box<str>>,
     pub name: String,
-    paths: Interner,
+    pub(crate) paths: Interner,
     owner: PathId,
     pub kind: u8,
     pub class_method: bool,
@@ -153,7 +153,7 @@ pub struct Declaration {
     pub(crate) lazy_field: Option<LazyField>,
     pub(crate) enum_predicate: bool,
     pub(crate) literal_enum: bool,
-    pub(crate) extends: Box<[String]>,
+    extends: Box<[PathId]>,
     pub signature: String,
     // Relative to the signature, before any forall clause. Only real
     // method headers without an explicit result have an insertion point.
@@ -163,8 +163,8 @@ pub struct Declaration {
     pub(crate) block_inputs: BlockInputs,
     pub(crate) macro_scope: Option<Box<macros::MacroScope>>,
     pub parameters: Vec<Parameter>,
-    pub superclass: Option<String>,
-    pub includes: Vec<String>,
+    superclass: Option<PathId>,
+    includes: Vec<PathId>,
     pub ty: Option<Summary>,
     pub range: Span,
     pub selection: Span,
@@ -183,12 +183,36 @@ impl Declaration {
     fn rebind(&mut self, paths: &Interner) {
         if !self.paths.shared_with(paths) {
             self.owner = paths.intern(self.owner());
+            for id in self
+                .superclass
+                .iter_mut()
+                .chain(&mut self.includes)
+                .chain(&mut self.extends)
+            {
+                *id = paths.intern(self.paths.resolve(*id));
+            }
             self.paths = paths.clone();
         }
     }
 
-    pub(crate) fn mixins(&self, class: bool) -> &[String] {
-        if class { &self.extends } else { &self.includes }
+    pub fn superclass(&self) -> Option<&str> {
+        self.superclass.map(|id| self.paths.resolve(id))
+    }
+
+    pub fn mixins(&self, class: bool) -> impl Iterator<Item = &str> {
+        let modules: &[PathId] = if class { &self.extends } else { &self.includes };
+        modules.iter().map(|&id| self.paths.resolve(id))
+    }
+
+    pub(crate) fn add_mixin(&mut self, name: &str, class: bool) {
+        let id = self.paths.intern(name);
+        if class {
+            let mut modules = std::mem::take(&mut self.extends).into_vec();
+            modules.push(id);
+            self.extends = modules.into();
+        } else {
+            self.includes.push(id);
+        }
     }
 
     pub(crate) fn is_abstract(&self) -> bool {
@@ -286,7 +310,7 @@ pub(crate) fn documentation(doc: &Document, mut node: Node) -> Option<String> {
     (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
 }
 
-fn mixins(doc: &Document, body: Node, kind: &str) -> Vec<String> {
+fn mixins(paths: &Interner, doc: &Document, body: Node, kind: &str) -> Vec<PathId> {
     body.named_children(&mut body.walk())
         .filter(|n| n.kind() == kind)
         .filter_map(|n| n.named_child(0))
@@ -294,7 +318,7 @@ fn mixins(doc: &Document, body: Node, kind: &str) -> Vec<String> {
             matches!(n.kind(), "constant" | "generic_instance_type")
                 || kind == "extend" && n.kind() == "self"
         })
-        .map(|ty| doc.source(ty).to_owned())
+        .map(|ty| paths.intern(doc.source(ty)))
         .collect()
 }
 
@@ -1482,12 +1506,12 @@ impl Index {
     // Index only explicit edges, including those on reopened types.
     pub(crate) fn including(&self, name: &str) -> impl Iterator<Item = &Declaration> {
         let by_name = self.by_mixin.get_or_init(|| {
-            let mut owners = BTreeMap::<String, Vec<usize>>::new();
+            let mut owners = PathMap::default();
             for &id in self.constants.values().flatten() {
-                for mixin in &self.declarations[id].includes {
+                for mixin in self.declarations[id].mixins(false) {
                     let base = mixin.split('(').next().unwrap();
                     let leaf = base.rsplit("::").next().unwrap();
-                    owners.entry(leaf.to_owned()).or_default().push(id);
+                    owners.push(&self.paths, leaf, id);
                 }
             }
             owners
@@ -1589,7 +1613,7 @@ impl Index {
             (doc.source(id), doc.span(id))
         };
         let name = alias.unwrap_or(name);
-        let type_name = |ty: Node| doc.source(ty).to_owned();
+        let type_name = |ty: Node| self.paths.intern(doc.source(ty));
         let mixins = |kind| {
             body.filter(|_| {
                 matches!(
@@ -1597,7 +1621,7 @@ impl Index {
                     "class_def" | "struct_def" | "module_def" | "enum_def"
                 )
             })
-            .map(|body| mixins(doc, body, kind))
+            .map(|body| mixins(&self.paths, doc, body, kind))
             .unwrap_or_default()
         };
         // Crystal's :ditto: copies the preceding documentation, optionally

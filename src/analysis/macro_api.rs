@@ -30,13 +30,13 @@ fn short(ty: &str) -> &str {
 }
 
 impl MacroApi {
-    pub(crate) fn collect(doc: &Document, uri: &str) -> Self {
+    pub(crate) fn collect(doc: &Document, uri: &str, paths: &crate::types::Interner) -> Self {
         let mut api = Self {
             uri: uri.into(),
             ..Self::default()
         };
-        let mut index = Index::collect(doc);
-        shared_methods(doc, &mut index.declarations);
+        let mut index = Index::collect_in(doc, paths);
+        shared_methods(doc, &mut index.declarations, paths);
         for mut d in index.declarations {
             if d.owner() != MODULE && !d.owner().starts_with("Crystal::Macros::") {
                 continue;
@@ -98,7 +98,7 @@ impl MacroApi {
     fn ancestors<'a>(&'a self, ty: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         let mut seen = BTreeSet::new();
         std::iter::successors(Some(short(ty)), move |owner| {
-            self.types.get(*owner)?.superclass.as_deref().map(short)
+            self.types.get(*owner)?.superclass().map(short)
         })
         .take_while(move |owner| seen.insert(*owner))
     }
@@ -131,7 +131,7 @@ impl MacroApi {
 // top-level template whose sole argument is the return type. Only accept
 // direct substitutions of that argument. The names themselves are literal,
 // so their locations belong in the template, not on the invocation.
-fn shared_methods(doc: &Document, out: &mut Vec<Declaration>) {
+fn shared_methods(doc: &Document, out: &mut Vec<Declaration>, paths: &crate::types::Interner) {
     let mut helpers = BTreeMap::new();
     let mut pending = vec![doc.tree.root_node()];
     let mut parser = crate::parser();
@@ -174,7 +174,7 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>) {
                         offsets[offsets.partition_point(|&(offset, _)| offset <= byte) - 1];
                     source + (byte - start)
                 };
-                for mut d in Index::collect(&body).declarations {
+                for mut d in Index::collect_in(&body, paths).declarations {
                     if d.kind != 6 || !d.owner().is_empty() || d.generated || d.private {
                         continue;
                     }
@@ -278,7 +278,7 @@ module Crystal::Macros
   end
 end"#;
         let doc = Document::new(&mut crate::parser(), source.into(), 0);
-        let api = MacroApi::collect(&doc, URI);
+        let api = MacroApi::collect(&doc, URI, &Default::default());
         let types = api.types();
         assert_eq!(
             types
@@ -328,7 +328,7 @@ class Not
   def runtime_only; end
 end"#;
         let doc = Document::new(&mut crate::parser(), source.into(), 0);
-        let api = MacroApi::collect(&doc, URI);
+        let api = MacroApi::collect(&doc, URI, &Default::default());
         assert_eq!(api.methods("")[0].1.name, "compare_versions");
         assert!(api.methods("Missing").is_empty());
         assert!(api.is_a("Not", "Not"));
@@ -378,7 +378,7 @@ module Crystal::Macros
   end
 end"#;
         let doc = Document::new(&mut crate::parser(), source.replace('\n', "\r\n"), 0);
-        let api = MacroApi::collect(&doc, URI);
+        let api = MacroApi::collect(&doc, URI, &Default::default());
         for node in ["MacroId", "StringLiteral"] {
             let items = api.methods(node);
             let find = |name| items.iter().find(|(_, d)| d.name == name).unwrap().1;
@@ -421,7 +421,7 @@ module Crystal::Macros
   end
 end"#;
         let doc = Document::new(&mut crate::parser(), source.into(), 0);
-        let api = MacroApi::collect(&doc, URI);
+        let api = MacroApi::collect(&doc, URI, &Default::default());
         assert_eq!(
             api.type_decl("ArrayLiteral(StringLiteral)").unwrap().1.name,
             "ArrayLiteral"

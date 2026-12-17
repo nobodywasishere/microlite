@@ -106,8 +106,8 @@ impl Index {
             .child_by_field_name("block")
             .and_then(|b| b.child_by_field_name("body"))
         {
-            self.declarations[pos].includes = mixins(doc, body, "include");
-            self.declarations[pos].extends = mixins(doc, body, "extend").into();
+            self.declarations[pos].includes = mixins(&self.paths, doc, body, "include");
+            self.declarations[pos].extends = mixins(&self.paths, doc, body, "extend").into();
             self.visit(doc, body, &scope);
         }
         self.declarations[pos].descendants = self.declarations.len() - pos - 1;

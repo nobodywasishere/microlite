@@ -433,7 +433,7 @@ impl<'a> Analysis<'a> {
                         // EnumType inherits Enum on both sides. The optional
                         // integer restriction only determines its storage.
                         parent = Some("Enum".into());
-                    } else if let Some(base) = &d.superclass {
+                    } else if let Some(base) = d.superclass() {
                         parent = Some(self.resolve_in(d.owner(), base.split('(').next().unwrap()));
                     }
                     if d.signature.starts_with("alias ")

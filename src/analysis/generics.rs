@@ -190,7 +190,7 @@ impl Analysis<'_> {
                 };
                 for &i in ids {
                     let d = &index.declarations[i];
-                    if let Some(parent) = &d.superclass {
+                    if let Some(parent) = d.superclass() {
                         pending.push((
                             self.substitute(Some(&concrete), d.owner(), parent, 0)?,
                             class,

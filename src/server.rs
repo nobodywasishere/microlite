@@ -292,8 +292,11 @@ impl Server {
                             Document::new(&mut self.parser, text.clone(), 0)
                         };
                         if macro_sdk {
-                            self.macro_api =
-                                crate::analysis::macro_api::MacroApi::collect(&doc, uri);
+                            self.macro_api = crate::analysis::macro_api::MacroApi::collect(
+                                &doc,
+                                uri,
+                                &self.paths,
+                            );
                         }
                         self.disk.insert(
                             uri.into(),

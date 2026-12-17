@@ -11,11 +11,11 @@ impl Index {
                 record(d.qualified());
             }
             for ty in d
-                .superclass
-                .iter()
-                .chain(&d.includes)
-                .chain(&d.extends)
-                .chain(d.parameters.iter().filter_map(|p| p.ty.as_ref()))
+                .superclass()
+                .into_iter()
+                .chain(d.mixins(false))
+                .chain(d.mixins(true))
+                .chain(d.parameters.iter().filter_map(|p| p.ty.as_deref()))
             {
                 record(ty);
             }

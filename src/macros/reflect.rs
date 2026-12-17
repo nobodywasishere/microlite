@@ -398,8 +398,8 @@ impl Context<'_> {
     }
 
     pub(super) fn superclass(&self, owner: &str) -> Option<String> {
-        if let Some(d) = self.definitions(owner).find(|d| d.superclass.is_some()) {
-            return self.lookup(d.owner(), d.superclass.as_deref()?);
+        if let Some(d) = self.definitions(owner).find(|d| d.superclass().is_some()) {
+            return self.lookup(d.owner(), d.superclass()?);
         }
         if let Some((_, parent)) = builtin(owner) {
             return parent.map(str::to_owned);
@@ -428,7 +428,7 @@ impl Context<'_> {
                 }
                 let name = d.qualified();
                 if let Some(&i) = positions.get(&name) {
-                    if d.superclass.is_some() {
+                    if d.superclass().is_some() {
                         types[i] = d;
                     }
                 } else {
@@ -440,7 +440,7 @@ impl Context<'_> {
         let mut children = BTreeMap::<String, Vec<String>>::new();
         for d in types {
             let name = d.qualified();
-            let parent = if let Some(parent) = &d.superclass {
+            let parent = if let Some(parent) = d.superclass() {
                 Self::lookup_with(d.owner(), parent, |ty| positions.contains_key(ty))
             } else if let Some((_, parent)) = builtin(&name) {
                 parent.map(str::to_owned)
@@ -489,7 +489,7 @@ impl Context<'_> {
                 pending.push(parent);
             }
             for d in self.definitions(ty) {
-                for included in &d.includes {
+                for included in d.mixins(false) {
                     if let Some(module) = self.lookup(ty, included) {
                         pending.push(module);
                     }
@@ -607,7 +607,7 @@ impl Context<'_> {
                     continue;
                 }
                 for class in [false, true] {
-                    if d.mixins(class).iter().any(|module| {
+                    if d.mixins(class).any(|module| {
                         self.lookup(&d.qualified(), module)
                             .is_some_and(|resolved| resolved == ty || base(&resolved) == ty)
                     }) {

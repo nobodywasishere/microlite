@@ -153,7 +153,10 @@ impl<'a> Analysis<'a> {
                 if expressions.next().is_some() {
                     return None;
                 }
-                let mut method = Index::collect(&body).declarations.into_iter().next()?;
+                let mut method = Index::collect_in(&body, &hook.1.paths)
+                    .declarations
+                    .into_iter()
+                    .next()?;
                 method.set_owner(&owner.name);
                 if method.name != name || method.class_method || !call.viable(self, &method, depth)
                 {
