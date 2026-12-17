@@ -1,7 +1,7 @@
 //! When resolving calls across many documents, most files in the program
 //! cannot contribute a declaration for a particular receiver. Index their
 //! owners once for the search, then intersect with each caller's own imports.
-use super::{Analysis, Receiver};
+use super::{Ctx, Receiver};
 use crate::index::Index;
 use std::{
     borrow::Cow,
@@ -54,7 +54,7 @@ pub(super) struct Visible<'a> {
     order: HashMap<&'a str, usize>,
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub fn use_program(&mut self, program: &'a crate::macros::Live) {
         if program.matches(&self.program.files, self.program.target) {
             self.queries.names.program = Some(&program.owners);
@@ -152,7 +152,7 @@ mod tests {
             (vec![files[1], files[0]], &DEFAULT_TARGET, false),
             (vec![files[0]], &DEFAULT_TARGET, false),
         ] {
-            let mut a = Analysis::new("type", &doc, scope, target);
+            let mut a = Ctx::new("type", &doc, scope, target);
             a.use_program(&program);
             assert_eq!(a.queries.names.program.is_some(), shared);
             let expected: Vec<_> = a.program.files.iter().map(|f| f.0).collect();
@@ -207,7 +207,7 @@ mod tests {
         ] {
             let mut files = order.to_vec();
             files.extend(unrelated.iter().map(|(name, idx)| (name.as_str(), idx)));
-            let a = Analysis::new("main", &doc, files, &DEFAULT_TARGET);
+            let a = Ctx::new("main", &doc, files, &DEFAULT_TARGET);
             let recv = a.paths.member("Box(Int32)");
             let targets = || {
                 a.lookup(&recv, "put", true)

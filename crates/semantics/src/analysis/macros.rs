@@ -1,4 +1,4 @@
-use super::{Analysis, Declaration, Node, Receiver, ancestors, in_text, named_key};
+use super::{Ctx, Declaration, Node, Receiver, ancestors, in_text, named_key};
 use crate::{document::Span, index::macros::Source};
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ pub struct Binding<'a> {
     pub ty: Option<Receiver>,
 }
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     pub(super) fn injected(&self, id: Node) -> Option<Binding<'_>> {
         if id.kind() != "identifier"
             || named_key(id)
@@ -143,7 +143,7 @@ pub(super) struct Expansion<'a> {
     remaining: &'a std::cell::Cell<u8>,
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn binding_type_at(
         &self,
         id: Node<'a>,
@@ -293,7 +293,7 @@ impl<'a> Analysis<'a> {
         if root.has_error() || !fragment.recovered_dots.is_empty() {
             return None;
         }
-        let mut generated = Analysis::new(
+        let mut generated = Ctx::new(
             self.uri,
             fragment,
             self.program.files.clone(),

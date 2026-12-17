@@ -1,8 +1,8 @@
 //! A class can satisfy a contract entirely through its parent and mixins,
 //! without declaring any of the methods itself.
-use super::{Analysis, BTreeSet};
+use super::{BTreeSet, Ctx};
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     pub(super) fn add_mixin_candidates(&self, candidates: &mut BTreeSet<String>) -> Option<()> {
         // A class can only inherit a single parent. A new combination of
         // operations from separate owners must therefore add a module.

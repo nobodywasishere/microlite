@@ -1,7 +1,7 @@
 //! A lookup failure is not a contradiction. Check complete calls against
 //! all available declarations before navigation applies its fallbacks.
 use super::{
-    Analysis, Declaration, Node, Receiver, ancestors, declared_checks, forall, literal_spelling,
+    Ctx, Declaration, Node, Receiver, ancestors, declared_checks, forall, literal_spelling,
     numbers, unions,
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     parameters::{Call, SlotError, match_slots},
 };
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub fn semantic_problems(&self, issues: &mut Vec<Problem>, limit: usize, edit: Option<usize>) {
         let root = self.doc.tree.root_node();
         let focus = edit.and_then(|at| {

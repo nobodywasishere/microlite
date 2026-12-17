@@ -1,5 +1,5 @@
 use super::generics::{any_part, applied, expanded_arms, named_field};
-use super::{Analysis, Declaration, Receiver, Summary, TypeRef, unions};
+use super::{Ctx, Declaration, Receiver, Summary, TypeRef, unions};
 use crate::types::generics::application;
 use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
@@ -102,7 +102,7 @@ impl<'d> Bindings<'d> {
         any_name(ty, |name| self.0.contains_key(name))
     }
 
-    fn assign(analysis: &Analysis, slot: &mut Option<TypeRef>, actual: &str) -> Option<()> {
+    fn assign(analysis: &Ctx, slot: &mut Option<TypeRef>, actual: &str) -> Option<()> {
         if actual.len() > 4096 {
             return None;
         }
@@ -126,13 +126,13 @@ impl<'d> Bindings<'d> {
 
     // Walk a constructor once for all variables, so repeated and fixed
     // slots constrain the very same argument (e.g. Pair(T, Pair(T, U))).
-    fn bind(&mut self, analysis: &Analysis, pattern: &str, actual: &str, depth: u8) -> Option<()> {
+    fn bind(&mut self, analysis: &Ctx, pattern: &str, actual: &str, depth: u8) -> Option<()> {
         self.bind_syntax(analysis, &Syntax::parse(pattern)?, actual, depth)
     }
 
     fn bind_syntax(
         &mut self,
-        analysis: &Analysis,
+        analysis: &Ctx,
         pattern: &Syntax<'_>,
         actual: &str,
         depth: u8,
@@ -235,7 +235,7 @@ impl<'d> Bindings<'d> {
     // variable acts as a fixed restriction, e.g. in a block result V | W.
     fn bind_union(
         &mut self,
-        analysis: &Analysis,
+        analysis: &Ctx,
         alternatives: Vec<&Syntax<'_>>,
         actual: &str,
         depth: u8,
@@ -277,7 +277,7 @@ impl<'d> Bindings<'d> {
     // after all the arguments and (if needed) the block result have bound.
     fn resolve(
         &self,
-        analysis: &Analysis,
+        analysis: &Ctx,
         recv: &Receiver,
         method: &Declaration,
         ty: &str,
@@ -307,7 +307,7 @@ impl<'d> Bindings<'d> {
 
     fn constrain(
         &mut self,
-        analysis: &Analysis,
+        analysis: &Ctx,
         recv: &Receiver,
         method: &Declaration,
         ty: &str,
@@ -330,7 +330,7 @@ pub(crate) fn free_parameter(method: &Declaration, slot: usize) -> bool {
         .is_some_and(|ty| ty.is_parameter())
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     // Reverse the usual substitution along an inheritance/include edge.
     // For Wrapper(U) < Reader(Array(U)), Reader(Array(Int32)) selects
     // Wrapper(Int32). Repeated variables must agree, as in a forall call.
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn named_fields_match_by_label_and_bind_nested_types() {
         let doc = Document::new(&mut crate::parser(), String::new(), 0);
-        let analysis = Analysis::new("main", &doc, vec![], &DEFAULT_TARGET);
+        let analysis = Ctx::new("main", &doc, vec![], &DEFAULT_TARGET);
         let params = ["T", "U"];
         let mut vars = Bindings::empty(&params);
         vars.bind(

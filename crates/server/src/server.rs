@@ -13,7 +13,7 @@ mod sync;
 use crate::occurrences::{Source, Spellings};
 use crate::world::{MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
 use crate::{
-    analysis::Analysis,
+    analysis::Ctx,
     document::Document,
     index::Index,
     project::{Project, ProjectImports},
@@ -231,7 +231,7 @@ impl Server {
         Some((p.entries.first()?.strip_prefix("./"), &p.target.flags))
     }
 
-    pub(crate) fn analysis<'a>(&'a self, uri: &'a str, doc: &'a Document) -> Analysis<'a> {
+    pub(crate) fn analysis<'a>(&'a self, uri: &'a str, doc: &'a Document) -> Ctx<'a> {
         self.analysis_in(uri, doc, self.reachable(uri), false)
     }
 
@@ -241,8 +241,8 @@ impl Server {
         doc: &'a Document,
         files: Scope<'a>,
         renaming: bool,
-    ) -> Analysis<'a> {
-        let mut analysis = Analysis::new(uri, doc, files, self.target(uri));
+    ) -> Ctx<'a> {
+        let mut analysis = Ctx::new(uri, doc, files, self.target(uri));
         analysis.use_program(&self.live);
         analysis.prepare_request(
             &self.snapshot(),

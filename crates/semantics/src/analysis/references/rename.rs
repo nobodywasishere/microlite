@@ -1,6 +1,6 @@
 //! Guarded rename. A reference result may be partial. An edit must have
 //! one editable declaration and one unambiguous answer at every affected use.
-use super::{Analysis, Location, Symbol, in_text, named_key};
+use super::{Ctx, Location, Symbol, in_text, named_key};
 use crate::{
     analysis::constant,
     index::{Declaration, Index},
@@ -34,7 +34,7 @@ pub fn valid(name: &str, is_constant: bool, method: bool) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || (c >= '\u{a0}' && !c.is_whitespace()))
 }
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     pub fn local_replacement(
         &self,
         symbol: &Symbol,
@@ -68,7 +68,7 @@ impl Analysis<'_> {
         target: &Declaration,
         new: Option<&str>,
         others: impl Iterator<Item = (&'a str, &'a Index)>,
-        scope_for: impl Fn(&'a str) -> Option<Analysis<'a>>,
+        scope_for: impl Fn(&'a str) -> Option<Ctx<'a>>,
     ) -> Checked<bool> {
         let is_type = constant(target);
         if target.generated || (!is_type && target.kind != 6) || target.kind == 22 {
@@ -83,7 +83,7 @@ impl Analysis<'_> {
             let name = base(d);
             (name == old || Some(name) == new) && !std::ptr::eq(d, target) && constant(d) == is_type
         };
-        let check = |scope: &Analysis<'_>, d: &Declaration| {
+        let check = |scope: &Ctx<'_>, d: &Declaration| {
             let inherits = |child: &Declaration, parent: &Declaration| {
                 scope
                     .method_scopes(&Receiver {

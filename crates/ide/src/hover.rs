@@ -1,5 +1,5 @@
 use microlite_index::Declaration;
-use microlite_semantics::analysis::{Analysis, hints::parameter};
+use microlite_semantics::analysis::{Ctx, hints::parameter};
 use microlite_syntax::document::Span;
 use tree_sitter::Node;
 
@@ -9,7 +9,7 @@ pub struct Hover<'a> {
     pub documentation: Option<&'a str>,
 }
 
-pub fn hover<'a>(ctx: &'a Analysis<'_>, byte: usize) -> Option<Hover<'a>> {
+pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
     let node = ctx.token(byte)?;
     let mut docs = None;
     let content = if let Some(ty) = ctx.macro_local_type(node) {
@@ -63,7 +63,7 @@ pub fn hover<'a>(ctx: &'a Analysis<'_>, byte: usize) -> Option<Hover<'a>> {
 }
 
 fn signature<'a>(
-    ctx: &Analysis<'a>,
+    ctx: &Ctx<'a>,
     method: &Declaration,
     name: Node<'a>,
     definition: Option<Node<'a>>,

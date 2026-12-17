@@ -5,7 +5,7 @@ mod blocks;
 mod forward;
 mod mixins;
 
-use super::{Analysis, Node, Receiver, unions};
+use super::{Ctx, Node, Receiver, unions};
 use crate::{index::Declaration, parameters::Call};
 use microlite_types::traced_type;
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ struct Requirement<'a> {
     owners: BTreeSet<&'a str>,
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn structural_receiver(&self, id: Node<'a>) -> Option<Receiver> {
         self.solve_receiver(id, Goal::Binding)
     }

@@ -1,8 +1,8 @@
 //! Completion after a single dot in a runtime or macro expression.
 use super::{
-    Analysis, Candidates,
+    Candidates,
     CompletionKind::{Constructor, Method},
-    Document,
+    Ctx, Document,
 };
 use microlite_syntax::{ancestors, in_text};
 use tree_sitter::Node;
@@ -45,7 +45,7 @@ fn receiver<'a>(doc: &Document, leaf: Node<'a>, end: usize) -> Option<Node<'a>> 
         .last()
 }
 
-pub(super) fn complete(ctx: &Analysis<'_>, left: &str, out: &mut Candidates<'_>) {
+pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
     let end = left.trim_end().len();
     if end == 0 || left.ends_with('.') {
         return;
@@ -78,7 +78,7 @@ pub(super) fn complete(ctx: &Analysis<'_>, left: &str, out: &mut Candidates<'_>)
     runtime_members(ctx, obj, out);
 }
 
-fn runtime_members<'a>(ctx: &Analysis<'a>, obj: Node<'a>, out: &mut Candidates<'_>) {
+fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, out: &mut Candidates<'_>) {
     let Some(recv) = ctx.receiver(obj, 0) else {
         return;
     };

@@ -1,9 +1,9 @@
 //! A directly forwarded parameter must support the operations the helper
 //! performs on that slot. Only look one hop into the active syntax tree.
-use super::{Analysis, BTreeSet, Call, Node, unions};
+use super::{BTreeSet, Call, Ctx, Node, unions};
 use crate::index::ParameterKind;
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn forward_input_operations(
         &self,
         id: Node<'a>,

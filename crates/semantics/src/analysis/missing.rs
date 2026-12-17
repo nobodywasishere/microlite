@@ -1,6 +1,6 @@
 //! Crystal gives method_missing a call on implicit self. Its arguments are
 //! names of generated parameters, never the caller's source expressions.
-use super::{Analysis, Declaration, Document, Node, Receiver, in_text, named_key, super_calls};
+use super::{Ctx, Declaration, Document, Node, Receiver, in_text, named_key, super_calls};
 use crate::types::unions::UNKNOWN;
 use crate::{index::Index, macros, parameters::Call};
 
@@ -55,7 +55,7 @@ fn invocation<'a>(call: &Call<'a>, name: &str) -> Option<(String, Bindings<'a>)>
     Some((source, bindings))
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn has_missing_hooks(&self) -> bool {
         *self.queries.missing_hooks.get_or_init(|| {
             self.program

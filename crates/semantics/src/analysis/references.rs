@@ -1,7 +1,7 @@
 //! Resolve occurrences against the same declarations as F12.
 mod rename;
 use super::{
-    Analysis, Location, Node, Outcome, Position, Span, ancestors, conditions, in_text, is_scope,
+    Ctx, Location, Node, Outcome, Position, Span, ancestors, conditions, in_text, is_scope,
     named_key,
 };
 use crate::{index::Index, syntax::word};
@@ -48,7 +48,7 @@ pub struct ReferenceFile<'a> {
     pub imports: &'a dyn Fn(&str) -> Vec<String>,
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     // F12 jumps to the most recent assignment. Find references groups
     // reassignments with the original variable, respecting block parameters.
     pub(super) fn first_binding(&self, id: Node<'a>) -> Node<'a> {

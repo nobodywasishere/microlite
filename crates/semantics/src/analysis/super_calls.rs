@@ -1,6 +1,6 @@
 //! Crystal looks up the enclosing method on an ancestor. Only lookup moves
 //! up the hierarchy. An inherited body still runs with the original self.
-use super::{Analysis, Declaration, Node, Receiver, ancestors};
+use super::{Ctx, Declaration, Node, Receiver, ancestors};
 pub(crate) use crate::index::calls::is_super;
 
 fn takes_block(expr: Node) -> bool {
@@ -11,7 +11,7 @@ fn takes_block(expr: Node) -> bool {
         })
 }
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     pub(super) fn super_target(
         &self,
         recv: &Receiver,

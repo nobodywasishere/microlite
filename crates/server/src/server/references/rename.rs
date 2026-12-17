@@ -3,7 +3,7 @@ use super::super::SpanExt;
 use super::{Checked, Document, Server};
 use crate::{
     analysis::{
-        Analysis,
+        Ctx,
         references::{AMBIGUOUS, selection, valid},
     },
     project::Project,
@@ -69,7 +69,7 @@ impl Server {
                 context
                     .iter()
                     .any(|(source, _)| *source == path)
-                    .then(|| Analysis::new(analysis.uri, analysis.doc, context, self.target(uri)))
+                    .then(|| Ctx::new(analysis.uri, analysis.doc, context, self.target(uri)))
             })?;
             (None, is_constant)
         };

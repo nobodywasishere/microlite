@@ -1,6 +1,6 @@
 //! Search only workspace sources containing the spelling, one tree at a time.
 mod rename;
-use super::{Analysis, Document, Server, protocol};
+use super::{Ctx, Document, Server, protocol};
 use crate::analysis::{
     Location, Owners,
     references::{Checked, ReferenceFile, Symbol, offsets},
@@ -26,7 +26,7 @@ impl CachedReferences {
 }
 
 impl Server {
-    fn selected_symbol(&self, analysis: &Analysis<'_>, byte: usize) -> Option<Symbol> {
+    fn selected_symbol(&self, analysis: &Ctx<'_>, byte: usize) -> Option<Symbol> {
         let uri = analysis.uri;
         analysis.symbol(
             byte,

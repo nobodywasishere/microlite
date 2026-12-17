@@ -1,4 +1,4 @@
-use super::{Analysis, Declaration, Receiver, Summary, unions};
+use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::returns::{Constructor, Exit, Source};
 use crate::types::unions::UNKNOWN;
 use microlite_types::traced_type;
@@ -12,7 +12,7 @@ pub(super) struct Inputs<'a, 'd> {
     pub dispatch: &'d crate::parameters::Dispatch<'d>,
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     fn member_type(
         &self,
         target: &Receiver,

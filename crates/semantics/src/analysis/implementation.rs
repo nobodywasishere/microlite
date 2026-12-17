@@ -1,8 +1,6 @@
 //! Go to implementation follows the current program's declarations. The
 //! receiver selects possible runtime types, then each type dispatches the call.
-use super::{
-    Analysis, Declaration, Node, Receiver, generics, in_text, named_key, super_calls, unions,
-};
+use super::{Ctx, Declaration, Node, Receiver, generics, in_text, named_key, super_calls, unions};
 use std::collections::BTreeSet;
 
 type Target<'a> = (&'a str, &'a Declaration);
@@ -16,7 +14,7 @@ fn concrete_type(d: &Declaration) -> bool {
                 .any(|word| matches!(word, "class" | "struct" | "enum")))
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     // Only the active require graph and open overlays participate.
     // Reopened types share the same cached lineage.
     pub(super) fn implementation_types(&self) -> BTreeSet<&str> {

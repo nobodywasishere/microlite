@@ -1,4 +1,4 @@
-use super::{Analysis, Declaration, Receiver, Summary, unions};
+use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::{ParameterKind, YieldSite};
 use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
@@ -123,7 +123,7 @@ pub(super) fn signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
     }
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn block_parameter_type(
         &self,
         param: Node<'a>,

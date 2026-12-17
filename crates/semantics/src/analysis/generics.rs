@@ -1,6 +1,6 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
-use super::{Analysis, Receiver, TypeRef, numbers, unions};
+use super::{Ctx, Receiver, TypeRef, numbers, unions};
 use crate::types::generics::{application, parameters};
 pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
 use crate::types::parse::{Kind, List, Syntax};
@@ -36,7 +36,7 @@ pub(super) fn any_part(syntax: &Syntax<'_>, test: &dyn Fn(&Kind<'_>) -> bool) ->
         }
 }
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     pub(super) fn collection_element(&self, target: &Receiver) -> Option<String> {
         if target.class {
             return None;
@@ -362,7 +362,7 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
     u8::from(parent.and_then(numbers::parent) == Some(restriction)) * 2
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn type_parameters(&self, owner: &str) -> Option<Vec<&'a str>> {
         self.contributing(owner).find_map(|(_, index)| {
             index.constants.get(owner)?.iter().find_map(|id| {
@@ -608,7 +608,7 @@ mod tests {
         let mut parser = crate::parser();
         let doc = Document::new(&mut parser, "class Box(T); end".into(), 0);
         let index = Index::collect(&doc);
-        let analysis = Analysis::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
+        let analysis = Ctx::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
         let substitute = |ty| analysis.substitute(Some("Box(Int32)"), "Box", ty, 0);
         assert_eq!(
             substitute("{item: Hash(String, T?), other: {T*[4], T[4]*}}").as_deref(),

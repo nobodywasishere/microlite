@@ -1,11 +1,11 @@
 //! Resolve instance storage once for variable reads, getters and return paths.
 //! A field restriction constrains every constructor. Without one, compatible
 //! constructor paths contribute their evidence independently.
-use super::{Analysis, Declaration, Receiver, Summary, unions::Results};
+use super::{Ctx, Declaration, Receiver, Summary, unions::Results};
 use crate::index::LazyField;
 use crate::types::unions::UNKNOWN;
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
         let mut fields = vec![];
         for owner in self.lineage(target) {

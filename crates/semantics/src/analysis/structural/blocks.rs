@@ -1,10 +1,10 @@
 //! A block that receives the original object can constrain that same
 //! binding. Require all viable public implementations to agree on the
 //! forwarding, including methods that never invoke their block.
-use super::{Analysis, BTreeSet, Call, Node, Receiver, Requirement, unions};
+use super::{BTreeSet, Call, Ctx, Node, Receiver, Requirement, unions};
 use crate::index::{BlockInputs, ParameterKind, Summary};
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn forward_yielded_operations(&self, uses: &mut Vec<Node<'a>>) -> Option<()> {
         let mut remaining = 128usize;
         let mut i = 0;

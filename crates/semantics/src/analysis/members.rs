@@ -1,7 +1,7 @@
 //! Visibility and intersection of methods across possible receiver types.
-use super::{Analysis, Declaration, Node, Receiver, hide_overridden_predicates};
+use super::{Ctx, Declaration, Node, Receiver, hide_overridden_predicates};
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub fn namespace(&self, node: Node, name: &str) -> String {
         self.resolve_path(&self.owner(node), name, true)
     }

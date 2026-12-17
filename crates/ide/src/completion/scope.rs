@@ -1,11 +1,11 @@
 //! Bare names, qualified paths and identifiers inside a macro or template.
-use super::{Analysis, Candidates, CompletionKind::*};
+use super::{Candidates, CompletionKind::*, Ctx};
 use microlite_semantics::analysis::{MACRO_VARIABLES, constant};
 use microlite_syntax::{ancestors, word};
 use microlite_types::Receiver;
 use tree_sitter::Node;
 
-fn context_at<'a>(ctx: &Analysis<'a>, byte: usize) -> Option<Node<'a>> {
+fn context_at<'a>(ctx: &Ctx<'a>, byte: usize) -> Option<Node<'a>> {
     let root = ctx.doc.tree.root_node();
     // Trailing whitespace belongs to the outer syntax node. Anchor
     // completion to the preceding statement list when still inside it.
@@ -21,12 +21,7 @@ fn context_at<'a>(ctx: &Analysis<'a>, byte: usize) -> Option<Node<'a>> {
         .or_else(|| ctx.token(byte))
 }
 
-pub(super) fn complete(
-    ctx: &Analysis<'_>,
-    byte: usize,
-    path: Option<&str>,
-    out: &mut Candidates<'_>,
-) {
+pub(super) fn complete(ctx: &Ctx<'_>, byte: usize, path: Option<&str>, out: &mut Candidates<'_>) {
     let context = context_at(ctx, byte);
     let namespace = path.map(|left| namespace(ctx, context, left));
     let macro_node = context.filter(|n| ctx.doc.macro_context(*n));
@@ -71,7 +66,7 @@ pub(super) fn complete(
     );
 }
 
-fn namespace(ctx: &Analysis<'_>, context: Option<Node<'_>>, left: &str) -> String {
+fn namespace(ctx: &Ctx<'_>, context: Option<Node<'_>>, left: &str) -> String {
     let offset = left.trim_end_matches(|c| word(c) || c == ':').len();
     let scope = &left[offset..];
     if scope.is_empty() {
@@ -89,7 +84,7 @@ fn literals(out: &mut Candidates<'_>) {
     }
 }
 
-fn macro_names<'a>(ctx: &Analysis<'a>, node: Node<'a>, byte: usize, out: &mut Candidates<'_>) {
+fn macro_names<'a>(ctx: &Ctx<'a>, node: Node<'a>, byte: usize, out: &mut Candidates<'_>) {
     for (name, ty) in MACRO_VARIABLES {
         out.add(name, Variable, ty, None);
     }
@@ -109,7 +104,7 @@ fn macro_names<'a>(ctx: &Analysis<'a>, node: Node<'a>, byte: usize, out: &mut Ca
     }
 }
 
-fn locals<'a>(ctx: &Analysis<'a>, node: Node<'a>, byte: usize, out: &mut Candidates<'_>) {
+fn locals<'a>(ctx: &Ctx<'a>, node: Node<'a>, byte: usize, out: &mut Candidates<'_>) {
     for id in ctx.bindings(node, byte) {
         out.add(ctx.doc.source(id), Variable, "local", None);
     }
@@ -128,7 +123,7 @@ fn locals<'a>(ctx: &Analysis<'a>, node: Node<'a>, byte: usize, out: &mut Candida
 
 // Constants, fields and top-level methods share source order.
 fn declarations(
-    ctx: &Analysis<'_>,
+    ctx: &Ctx<'_>,
     owner: Option<&Receiver>,
     namespace: Option<&str>,
     in_macro: bool,

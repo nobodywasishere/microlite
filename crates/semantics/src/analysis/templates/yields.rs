@@ -1,6 +1,6 @@
 //! A layout's yield belongs to the enclosing Crystal method. Keep only the
 //! block's result and origin. Its private bindings stay in the calling file.
-use super::{Analysis, Location, Node, Receiver, Snapshot, ancestors};
+use super::{Ctx, Location, Node, Receiver, Snapshot, ancestors};
 use crate::analysis::blocks;
 use crate::document::Document;
 use crate::parameters::Call;
@@ -31,9 +31,9 @@ impl<'a> Callers<'a> {
 
     fn visit(
         &self,
-        layout: &Analysis,
+        layout: &Ctx,
         name: &str,
-        mut inspect: impl FnMut(&Analysis) -> Option<()>,
+        mut inspect: impl FnMut(&Ctx) -> Option<()>,
     ) -> Option<()> {
         inspect(layout)?;
         let members = self
@@ -94,7 +94,7 @@ fn layout_calls(doc: &Document) -> BTreeMap<&str, Vec<Node<'_>>> {
     }
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn layout_yield(&self, callers: &Callers, call: Node<'a>) -> Yield {
         let Some(method) = ancestors(call).find(|n| n.kind() == "method_def") else {
             return match self.hosts.as_slice() {

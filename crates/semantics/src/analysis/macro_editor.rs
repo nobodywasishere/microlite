@@ -1,6 +1,6 @@
 //! Macro expressions manipulate syntax nodes. Keep their SDK methods out of
 //! ordinary Crystal lookup, including when editing an unfinished expression.
-use super::{Analysis, Declaration, Node, Summary, ancestors, in_text, named_key, unions};
+use super::{Ctx, Declaration, Node, Summary, ancestors, in_text, named_key, unions};
 
 pub const VARIABLES: &[(&str, &str)] = &[
     ("@type", "TypeNode"),
@@ -9,7 +9,7 @@ pub const VARIABLES: &[(&str, &str)] = &[
     ("@caller", "ArrayLiteral(Call) | NilLiteral"),
 ];
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub fn macro_api(&self) -> Option<&super::macro_api::MacroApi> {
         self.macro_api
     }

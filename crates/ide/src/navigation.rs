@@ -1,20 +1,20 @@
 //! Present all distinct targets found across a template's render sites.
 pub use microlite_semantics::analysis::Location;
 use microlite_semantics::analysis::{
-    Analysis,
+    Ctx,
     references::{ReferenceFile, offsets},
 };
 use microlite_syntax::document::Span;
 
 pub fn definition(
-    ctx: &mut Analysis<'_>,
+    ctx: &mut Ctx<'_>,
     byte: usize,
     imports: impl Fn(&str, &str) -> Vec<String>,
 ) -> Vec<Location> {
     ctx.locations(|a| a.definition(byte, |path| imports(a.uri, path)))
 }
 
-pub fn type_definition(ctx: &mut Analysis<'_>, byte: usize) -> Vec<Location> {
+pub fn type_definition(ctx: &mut Ctx<'_>, byte: usize) -> Vec<Location> {
     ctx.locations(|a| {
         let mut result = Vec::new();
         for (uri, d) in a.type_targets(byte) {
@@ -27,7 +27,7 @@ pub fn type_definition(ctx: &mut Analysis<'_>, byte: usize) -> Vec<Location> {
     })
 }
 
-pub fn implementation(ctx: &mut Analysis<'_>, byte: usize) -> Vec<Location> {
+pub fn implementation(ctx: &mut Ctx<'_>, byte: usize) -> Vec<Location> {
     ctx.locations(|a| {
         let mut hits = a.implementations_at(byte);
         hits.sort_by_key(|(uri, d)| (*uri, d.start));
@@ -43,11 +43,7 @@ pub struct Highlight {
     pub write: bool,
 }
 
-pub fn reference_highlights(
-    ctx: &Analysis<'_>,
-    byte: usize,
-    file: &ReferenceFile,
-) -> Vec<Highlight> {
+pub fn reference_highlights(ctx: &Ctx<'_>, byte: usize, file: &ReferenceFile) -> Vec<Highlight> {
     let Some(symbol) = ctx.symbol(byte, file, None) else {
         return vec![];
     };

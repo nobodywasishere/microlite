@@ -1,13 +1,13 @@
 use microlite_index::{ParameterKind, calls::Call};
 pub use microlite_semantics::parameters::{HintLabel, InlayHint};
-use microlite_semantics::{analysis::Analysis, parameters::Signature};
+use microlite_semantics::{analysis::Ctx, parameters::Signature};
 
 pub struct SignatureHelp<'a> {
     pub signatures: Vec<Signature<'a>>,
     pub active_signature: Option<usize>,
 }
 
-pub fn signature_help<'a>(ctx: &'a Analysis<'_>, byte: usize) -> Option<SignatureHelp<'a>> {
+pub fn signature_help<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<SignatureHelp<'a>> {
     let call = Call::at(ctx.doc, byte)?;
     if call.method.kind() == "operator" {
         return None;
@@ -20,7 +20,7 @@ pub fn signature_help<'a>(ctx: &'a Analysis<'_>, byte: usize) -> Option<Signatur
     })
 }
 
-pub fn inlay_hints<'a>(ctx: &'a Analysis<'_>, start: usize, end: usize) -> Vec<InlayHint<'a>> {
+pub fn inlay_hints<'a>(ctx: &'a Ctx<'_>, start: usize, end: usize) -> Vec<InlayHint<'a>> {
     let mut hints = Vec::new();
     let mut cursor = ctx.doc.tree.walk();
     loop {
@@ -52,7 +52,7 @@ pub fn inlay_hints<'a>(ctx: &'a Analysis<'_>, start: usize, end: usize) -> Vec<I
 }
 
 fn hints_for_call<'a, 'b>(
-    ctx: &'b Analysis<'a>,
+    ctx: &'b Ctx<'a>,
     call: &Call<'a>,
     start: usize,
     end: usize,

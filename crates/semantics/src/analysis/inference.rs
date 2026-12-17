@@ -2,7 +2,7 @@
 //! A change of tree, imports, macro expansion or target starts a fresh query.
 //! Indexed method summaries survive independently with their source files.
 use super::{
-    Analysis, Node, Receiver, conditions, declared_spelling,
+    Ctx, Node, Receiver, conditions, declared_spelling,
     hints::parameter,
     unions::{self, UNKNOWN},
 };
@@ -58,7 +58,7 @@ fn trace(ty: &Receiver) {
     }
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn summary(
         &self,
         target: &Receiver,
@@ -436,8 +436,8 @@ mod tests {
     use super::*;
     use crate::{document::Document, target::DEFAULT_TARGET};
 
-    fn query(doc: &Document) -> Analysis<'_> {
-        Analysis::new("file:///main.cr", doc, vec![], &DEFAULT_TARGET)
+    fn query(doc: &Document) -> Ctx<'_> {
+        Ctx::new("file:///main.cr", doc, vec![], &DEFAULT_TARGET)
     }
 
     #[test]
@@ -469,7 +469,7 @@ mod tests {
         let doc = Document::new(&mut crate::parser(), "{1, false}".into(), 1);
         let expr = doc.tree.root_node().named_child(0).unwrap();
         let index = crate::index::Index::default();
-        let cold = Analysis::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
+        let cold = Ctx::new("main", &doc, vec![("main", &index)], &DEFAULT_TARGET);
         let ty = cold.receiver(expr, 0).unwrap().name;
         assert_eq!(ty, "{Int32, Bool}");
         assert_eq!(ty.canonical(false).as_deref(), Some("{Int32, Bool}"));

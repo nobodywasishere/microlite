@@ -3,7 +3,7 @@ mod members;
 mod scope;
 
 use microlite_index::Declaration;
-use microlite_semantics::analysis::Analysis;
+use microlite_semantics::analysis::Ctx;
 use microlite_syntax::{
     document::{Document, Span, TextEdit},
     in_text, word,
@@ -34,7 +34,7 @@ pub enum CompletionKind {
 }
 
 // Suggest only members available at every known render site.
-pub fn completion(ctx: &mut Analysis<'_>, byte: usize) -> Vec<Completion> {
+pub fn completion(ctx: &mut Ctx<'_>, byte: usize) -> Vec<Completion> {
     if !ctx.multiple_renderers() {
         return completion_at(ctx, byte);
     }
@@ -53,7 +53,7 @@ pub fn completion(ctx: &mut Analysis<'_>, byte: usize) -> Vec<Completion> {
     result
 }
 
-fn completion_at(ctx: &Analysis<'_>, byte: usize) -> Vec<Completion> {
+fn completion_at(ctx: &Ctx<'_>, byte: usize) -> Vec<Completion> {
     let (left, mut out) = Candidates::at(ctx.doc, byte);
     if let Some(receiver) = left.strip_suffix('.') {
         members::complete(ctx, receiver, &mut out);
@@ -183,7 +183,7 @@ def finish; end"#;
         let doc = Document::new(&mut microlite_syntax::parser(), source.into(), 0);
         let index = Index::collect(&doc);
         let target = Default::default();
-        let mut ctx = Analysis::new("file", &doc, vec![("file", &index)], &target);
+        let mut ctx = Ctx::new("file", &doc, vec![("file", &index)], &target);
         let items = completion(&mut ctx, byte);
         assert_eq!(
             items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),

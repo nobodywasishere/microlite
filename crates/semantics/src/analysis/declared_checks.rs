@@ -1,8 +1,6 @@
 //! Compare actual literals with explicitly declared scalar types. A missing
 //! lookup or one open union member leaves the declaration undecided.
-use super::{
-    Analysis, Node, ancestors, declared_spelling, generics, literal_spelling, numbers, unions,
-};
+use super::{Ctx, Node, ancestors, declared_spelling, generics, literal_spelling, numbers, unions};
 use crate::{analysis::Problem, index::flow::Flow};
 
 pub(super) fn scalar(name: &str) -> bool {
@@ -10,7 +8,7 @@ pub(super) fn scalar(name: &str) -> bool {
         || matches!(numbers::parent(name), Some("Int" | "Float"))
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     // Even a built-in spelling may name a type parameter, a private alias,
     // or a constant inherited from a superclass or an included module.
     fn builtin(&self, owner: &str, arm: &str) -> bool {

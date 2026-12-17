@@ -89,7 +89,7 @@ pub(crate) struct Queries<'a> {
     missing_hooks: std::cell::OnceCell<bool>,
 }
 
-pub struct Analysis<'a> {
+pub struct Ctx<'a> {
     pub doc: &'a Document,
     pub uri: &'a str,
     pub program: crate::world::Program<'a>,
@@ -128,7 +128,7 @@ fn named_key(node: Node) -> bool {
     })
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub fn new(
         uri: &'a str,
         doc: &'a Document,
@@ -169,11 +169,11 @@ impl<'a> Analysis<'a> {
 
     // Captures and layout results must use the same inference rules as
     // the request, even when following nested templates or macro wrappers.
-    pub(super) fn nested<'b>(&self, uri: &'b str, doc: &'b Document) -> Analysis<'b>
+    pub(super) fn nested<'b>(&self, uri: &'b str, doc: &'b Document) -> Ctx<'b>
     where
         'a: 'b,
     {
-        let mut child = Analysis::new(uri, doc, self.program.files.clone(), self.program.target);
+        let mut child = Ctx::new(uri, doc, self.program.files.clone(), self.program.target);
         child.paths = self.paths.clone();
         child.program.inputs = self.program.inputs;
         child.queries.names.program = self.queries.names.program;

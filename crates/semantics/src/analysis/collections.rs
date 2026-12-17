@@ -1,9 +1,9 @@
-use super::{Analysis, Receiver, unions};
+use super::{Ctx, Receiver, unions};
 use crate::types::collection_literal;
 use crate::{index::Declaration, parameters::argument_for};
 use tree_sitter::Node;
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn collection_literal(&self, expr: Node<'a>) -> Option<String> {
         let annotation = |field| {
             let ty = expr

@@ -1,4 +1,4 @@
-use super::{Analysis, Node, Receiver, ancestors, is_scope, unions};
+use super::{Ctx, Node, Receiver, ancestors, is_scope, unions};
 pub(super) use crate::index::conditions::operands;
 use crate::index::{
     conditions::{branch, condition, guards_at, reaching_writes},
@@ -6,7 +6,7 @@ use crate::index::{
 };
 use crate::types::unions::UNKNOWN;
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     // Visit guaranteed evaluations, latest first. A true && and a false ||
     // both require evaluating the right side. Other paths may skip it.
     pub(super) fn condition_bindings(
@@ -288,7 +288,7 @@ pub(super) fn joined_at<'a>(id: Node<'a>, use_site: Node<'a>) -> Option<Node<'a>
         .last()
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     // A guard in a branch can narrow a value without writing it. Read
     // at that branch's exit only when the binding has one path out.
     fn branch_tail(&self, root: Node<'a>, binding: Node<'a>) -> Option<Node<'a>> {

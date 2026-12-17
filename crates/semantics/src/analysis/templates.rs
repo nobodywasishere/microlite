@@ -2,7 +2,7 @@
 //! when the template is queried, so edits to a dependency are visible too.
 mod trace;
 mod yields;
-use super::{Analysis, Location, Receiver, ancestors, in_text, named_key};
+use super::{Ctx, Location, Receiver, ancestors, in_text, named_key};
 use crate::types::unions::UNKNOWN;
 pub(super) use crate::world::templates::Host;
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     fn capture(
         &self,
         callers: &yields::Callers,

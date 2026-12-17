@@ -1,4 +1,4 @@
-use super::{Analysis, Outcome, Reason, Receiver, Summary, returns::Results};
+use super::{Ctx, Outcome, Reason, Receiver, Summary, returns::Results};
 use crate::index::flow::Flow;
 use crate::types::unions::UNKNOWN;
 use tree_sitter::Node;
@@ -8,7 +8,7 @@ use tree_sitter::Node;
 pub(super) type LocalBodies<'a> =
     std::cell::RefCell<std::collections::HashMap<usize, Outcome<Option<Node<'a>>>>>;
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn local_return_hint(
         &self,
         method: &super::Declaration,
@@ -214,7 +214,7 @@ end"#;
             imports: &|_| vec![],
         };
         let scan = |doc: &Document, site: usize, complete: bool| {
-            let query = Analysis::new("file", doc, vec![("file", &index)], &DEFAULT_TARGET);
+            let query = Ctx::new("file", doc, vec![("file", &index)], &DEFAULT_TARGET);
             let mut hits = vec![];
             assert_eq!(
                 query
@@ -228,7 +228,7 @@ end"#;
         scan(&partial, sites[2], false);
         scan(&full, sites[2], true);
 
-        let query = Analysis::new("file", &partial, vec![("file", &index)], &DEFAULT_TARGET);
+        let query = Ctx::new("file", &partial, vec![("file", &index)], &DEFAULT_TARGET);
         // An explicit return type needs no inferred hint. Only a missing
         // declaration warrants a retry, and only within this snapshot.
         let annotated = query.local_return_hint(method("marker"));

@@ -1,7 +1,7 @@
 //! Follow an insertion through ordinary macro calls. A generated file can
 //! identify a template, but its old statements and coordinates are never
 //! substituted for the live editor buffer.
-use super::{Analysis, Document, Host, Node, Site, Snapshot, Span};
+use super::{Ctx, Document, Host, Node, Site, Snapshot, Span};
 use crate::{macros, project::Project, requires};
 use percent_encoding::percent_decode_str;
 use std::collections::BTreeSet;
@@ -158,7 +158,7 @@ impl<'a> Query<'a> {
 
     fn visit(
         &mut self,
-        caller: &Analysis,
+        caller: &Ctx,
         sites: &[Site],
         origin: Option<&Origin>,
         depth: usize,
@@ -329,7 +329,7 @@ impl<'a> Query<'a> {
     }
 }
 
-impl Analysis<'_> {
+impl Ctx<'_> {
     pub(in crate::analysis) fn load_hosts(&mut self, snapshot: &Snapshot) {
         if self.doc.template.is_none() || !snapshot.is_template(self.uri) {
             return;

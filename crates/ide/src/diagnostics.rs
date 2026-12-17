@@ -25,7 +25,7 @@ fn diagnostic(issue: Problem, doc: &Document) -> Diagnostic {
     }
 }
 
-pub fn report(doc: &Document, analysis: Option<&crate::analysis::Analysis>) -> Vec<Diagnostic> {
+pub fn report(doc: &Document, analysis: Option<&crate::analysis::Ctx>) -> Vec<Diagnostic> {
     let mut issues = problems(doc);
     if let Some(analysis) = analysis {
         analysis.semantic_problems(&mut issues, LIMIT, doc.edit_start);

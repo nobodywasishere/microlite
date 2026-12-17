@@ -1,4 +1,4 @@
-use super::{Analysis, Node, Receiver, returns::Results, unions};
+use super::{Ctx, Node, Receiver, returns::Results, unions};
 use crate::{
     index::{ParameterKind, declared_spelling},
     parameters::Call,
@@ -11,7 +11,7 @@ enum Reads {
     UnguardedReceivers,
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub(super) fn hint_parameter(&self, param: Node<'a>) -> Option<Receiver> {
         let params = param.parent()?;
         let method = params.parent()?;

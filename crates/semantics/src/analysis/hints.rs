@@ -1,7 +1,7 @@
 //! Inlay type labels belong to the binding or signature, never its uses.
 //! Keep inference local to the visible request and share results between
 //! labels (a method's tail often points back to a parameter or assignment).
-use super::{Analysis, Node, Receiver, ancestors, in_text};
+use super::{Ctx, Node, Receiver, ancestors, in_text};
 use crate::parameters::{HintLabel, InlayHint};
 use crate::types::display;
 use microlite_types::traced_type;
@@ -13,7 +13,7 @@ pub fn parameter(kind: &str) -> bool {
     )
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     pub fn type_label(&self, ty: Option<Receiver>) -> String {
         let name = display(ty);
         if self.options.compact_unknowns {

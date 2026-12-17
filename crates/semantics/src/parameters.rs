@@ -2,7 +2,7 @@ pub(crate) use crate::index::calls::{
     Call, SlotError, accepts_call, argument_for, map_slots, match_slots,
 };
 use crate::{
-    analysis::{Analysis, free_parameter, macro_api::MacroApi},
+    analysis::{Ctx, free_parameter, macro_api::MacroApi},
     document::Position,
     index::{Declaration, Parameter, ParameterKind},
     types::{
@@ -91,7 +91,7 @@ fn zero_argument_matches(mut candidates: Vec<Mapped<'_>>) -> Vec<Mapped<'_>> {
 // Share the exact same precedence, coverage and projection rules between
 // open expressions and calls in an indexed method contract.
 pub(crate) fn select<'d>(
-    analysis: &Analysis,
+    analysis: &Ctx,
     mut result: Vec<Mapped<'d>>,
     types: &[Option<TypeRef>],
     dispatch: &mut Dispatch<'d>,
@@ -225,7 +225,7 @@ pub(crate) fn select<'d>(
     result
 }
 
-impl<'a> Analysis<'a> {
+impl<'a> Ctx<'a> {
     fn call_macro_api(&self, call: &Call<'a>) -> Option<&'a MacroApi> {
         self.macro_api
             .filter(|_| self.doc.macro_context(call.method))
