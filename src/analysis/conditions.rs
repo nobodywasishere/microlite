@@ -113,14 +113,7 @@ impl<'a> Analysis<'a> {
         {
             return ty;
         }
-        // A positive guard can supply the first known type of a local,
-        // or refine a single declared base class to a subtype.
-        let initial = ty.as_ref().map_or(UNKNOWN, |ty| ty.name.as_str());
-        let mut values = unions::members(initial)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let same = |mut test: Node<'a>| {
+        let same = |mut test: Node<'a>, retested: bool| {
             while test.kind() == "expressions" && test.named_child_count() == 1 {
                 test = test.named_child(0).unwrap();
             }
@@ -128,80 +121,17 @@ impl<'a> Analysis<'a> {
                 "assign" => {
                     id.is_some() && assignments(test).any(|a| a.child_by_field_name("lhs") == id)
                 }
-                "identifier" => self.doc.source(test) == name && self.binding(test, name) == id,
+                "identifier" if self.doc.source(test) == name => {
+                    let binding = self.binding(test, name);
+                    binding == id || retested && binding.is_some()
+                }
                 _ => false,
             }
         };
-        // At a join we are narrowing the incoming binding only. A branch
-        // that always replaces it has the same effect as an early exit.
-        if let Some((test, yes)) = self.doc.continuation(use_site, |arm| {
-            self.doc
-                .reaching_writes(arm, name)
-                .is_some_and(|writes| !writes.contains(&None))
-                || self.ends_in_no_return(arm)
-        }) {
-            self.restrict(test, yes, &same, &mut values);
-            if values.is_empty() {
-                return Some(Receiver::from_member("NoReturn"));
-            }
-        }
-        let byte = use_site.start_byte();
-        for node in ancestors(use_site) {
-            if is_scope(node.kind()) && node.kind() != "block" {
-                break;
-            }
-            if node != use_site
-                && let Some((test, yes)) = condition(node, byte)
-            {
-                self.restrict(test, yes, &same, &mut values);
-            }
-            if node.kind() == "case" {
-                match node.child_by_field_name("cond") {
-                    Some(subject) if same(subject) => self.case_guards(node, byte, &mut values),
-                    None => self.when_guards(node, byte, &same, &mut values),
-                    _ => {}
-                }
-            }
-            // Prior siblings can establish a fact only if the other path exits.
-            if node
-                .parent()
-                .is_some_and(|p| matches!(p.kind(), "expressions" | "then"))
-            {
-                let prior =
-                    std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling());
-                for stmt in prior.take(32) {
-                    if id.is_some_and(|id| stmt.end_byte() <= id.start_byte()) {
-                        break;
-                    }
-                    if self.doc.source(stmt).contains(name)
-                        && let Some((test, yes)) = self.doc.continuation(stmt, |arm| {
-                            Flow::exits(self.doc, arm) || self.ends_in_no_return(arm)
-                        })
-                    {
-                        // After a loop the last test sees writes from the
-                        // body even though they follow the test in source.
-                        let retested = matches!(stmt.kind(), "while" | "until")
-                            && id.is_some_and(|id| stmt.byte_range().contains(&id.start_byte()));
-                        self.restrict(
-                            test,
-                            yes,
-                            &|n| {
-                                same(n)
-                                    || retested
-                                        && n.kind() == "identifier"
-                                        && self.doc.source(n) == name
-                                        && self.binding(n, name).is_some()
-                            },
-                            &mut values,
-                        );
-                    }
-                }
-            }
-        }
-        Some(Receiver {
-            name: unions::join(values)?,
-            class: false,
-        })
+        let guards = self
+            .doc
+            .guards_at(id, use_site, name, same, |arm| self.ends_in_no_return(arm));
+        self.guarded_type(ty, &guards, |name| Some(self.resolve_type(use_site, name)))
     }
 
     // Qualified error helpers can have an explicit or inferred NoReturn
@@ -218,18 +148,6 @@ impl<'a> Analysis<'a> {
             && self
                 .hint_type(arm)
                 .is_some_and(|ty| !ty.class && ty.name == "NoReturn")
-    }
-
-    fn restrict(
-        &self,
-        test: Node<'a>,
-        yes: bool,
-        same: &impl Fn(Node<'a>) -> bool,
-        values: &mut Vec<String>,
-    ) {
-        if let Some(guard) = self.doc.guard(test, yes, same, 0) {
-            self.apply_guard(&guard, values, &|name| Some(self.resolve_type(test, name)));
-        }
     }
 
     pub(super) fn guarded_type(
@@ -272,6 +190,19 @@ impl<'a> Analysis<'a> {
             }
             Guard::Is(name, yes) => {
                 if let Some(target) = resolve(name) {
+                    self.restrict_type(&target, *yes, values);
+                }
+            }
+            Guard::Pattern(name, yes) => {
+                // Constants and enum members can be values. In that case
+                // matching them tests equality, not membership in a type.
+                if let Some(target) = resolve(name)
+                    && !self.contributing(&target).any(|(_, index)| {
+                        index.constants.get(&target).is_some_and(|ids| {
+                            ids.iter().any(|&i| !index.declarations[i].is_type())
+                        })
+                    })
+                {
                     self.restrict_type(&target, *yes, values);
                 }
             }
@@ -333,83 +264,6 @@ impl<'a> Analysis<'a> {
         }
         values.retain(|name| (name != UNKNOWN && covered(name, &targets)) == yes);
         values.extend(narrower);
-    }
-
-    // A case without a subject behaves like if/elsif. Each earlier
-    // condition failed. Within the selected body any one test can hold.
-    fn when_guards(
-        &self,
-        node: Node<'a>,
-        byte: usize,
-        same: &impl Fn(Node<'a>) -> bool,
-        values: &mut Vec<String>,
-    ) {
-        for arm in node
-            .named_children(&mut node.walk())
-            .filter(|n| n.kind() == "when")
-        {
-            if arm.start_byte() > byte {
-                break;
-            }
-            let in_body = arm.end_byte() >= byte
-                && arm
-                    .child_by_field_name("body")
-                    .is_some_and(|b| b.start_byte() <= byte);
-            let mut matched = Vec::new();
-            for cond in arm.children_by_field_name("cond", &mut arm.walk()) {
-                if cond.end_byte() > byte {
-                    return;
-                }
-                if in_body {
-                    let mut branch = values.clone();
-                    self.restrict(cond, true, same, &mut branch);
-                    matched.extend(branch);
-                }
-                self.restrict(cond, false, same, values);
-            }
-            if in_body {
-                *values = matched;
-                return;
-            }
-        }
-    }
-
-    fn case_guards(&self, node: Node<'a>, byte: usize, values: &mut Vec<String>) {
-        for arm in node
-            .named_children(&mut node.walk())
-            .filter(|n| matches!(n.kind(), "when" | "in"))
-        {
-            if arm.start_byte() > byte {
-                break;
-            }
-            let inside = arm.end_byte() >= byte;
-            if inside
-                && arm
-                    .child_by_field_name("body")
-                    .is_none_or(|body| body.start_byte() > byte)
-            {
-                break;
-            }
-            let types = arm
-                .children_by_field_name("cond", &mut arm.walk())
-                .map(|test| match test.kind() {
-                    // A value constant or enum member performs an equality
-                    // check, not a test for a type named after the value.
-                    "constant" | "generic_instance_type" => self
-                        .receiver(test, 0)
-                        .filter(|ty| ty.class)
-                        .map(|ty| ty.name),
-                    "nil" => Some("Nil".into()),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>();
-            if let Some(wanted) = types.and_then(unions::join) {
-                self.restrict_type(&wanted, inside, values);
-            }
-            if inside {
-                break;
-            }
-        }
     }
 }
 
@@ -566,28 +420,204 @@ impl<'a> Analysis<'a> {
     }
 }
 
+// A conjunction requires every available fact. A disjunction
+// has an unrestricted path if one side is unrelated to this binding.
+fn combine(l: Option<Guard>, r: Option<Guard>, both: bool) -> Option<Guard> {
+    match (l, r) {
+        (None, None) => None,
+        (l, r) if !both => Some(Guard::Either(Box::new([l, r]))),
+        (Some(l), Some(r)) => Some(Guard::Both(Box::new([l, r]))),
+        (l, r) => l.or(r),
+    }
+}
+
 impl super::Document {
+    // A subjectless case tests boolean conditions. A case with a
+    // subject can narrow it only when its patterns denote types.
+    fn arm_guard<'a>(
+        &self,
+        arm: Node<'a>,
+        yes: bool,
+        same: &impl Fn(Node<'a>) -> bool,
+        byte: usize,
+    ) -> Option<Guard> {
+        if !matches!(arm.kind(), "when" | "in") {
+            let positive = !matches!(arm.kind(), "unless" | "modifier_unless");
+            return self.guard(arm.child_by_field_name("cond")?, yes == positive, same, 0);
+        }
+        let subject = arm.parent()?.child_by_field_name("cond");
+        if arm.named_child_count() > 33 || subject.is_some_and(|s| !same(s)) {
+            return None;
+        }
+        arm.children_by_field_name("cond", &mut arm.walk())
+            .take_while(|test| test.end_byte() <= byte)
+            .map(|test| {
+                if subject.is_none() {
+                    return self.guard(test, yes, same, 0);
+                }
+                match test.kind() {
+                    "constant" | "generic_instance_type" => {
+                        Some(Guard::Pattern(self.source(test).into(), yes))
+                    }
+                    "nil" => Some(Guard::Is("Nil".into(), yes)),
+                    _ => None,
+                }
+            })
+            .reduce(|l, r| combine(l, r, !yes))
+            .flatten()
+    }
+
+    // Work backwards from the final alternative. Reaching a join
+    // requires a matching arm that did not exit or replace the binding.
     fn continuation<'a>(
         &self,
         stmt: Node<'a>,
+        same: &impl Fn(Node<'a>) -> bool,
         exits: impl Fn(Node<'a>) -> bool,
-    ) -> Option<(Node<'a>, bool)> {
+    ) -> Option<Guard> {
+        let mut arms = vec![];
+        let mut stopped = false;
         match stmt.kind() {
             "while" | "until" if Flow::exits_by_condition(self, stmt) => {
-                Some((stmt.child_by_field_name("cond")?, stmt.kind() == "until"))
-            }
-            "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
-                let yes = stmt.child_by_field_name("then").is_some_and(&exits);
-                let no = stmt.child_by_field_name("else").is_some_and(exits);
-                let unless = matches!(stmt.kind(), "unless" | "modifier_unless");
-                (yes != no).then_some((stmt.child_by_field_name("cond")?, no != unless))
+                return self.guard(
+                    stmt.child_by_field_name("cond")?,
+                    stmt.kind() == "until",
+                    same,
+                    0,
+                );
             }
             "and" | "or" => {
                 let (left, right) = operands(stmt)?;
-                exits(right).then_some((left, stmt.kind() == "or"))
+                return if exits(right) {
+                    self.guard(left, stmt.kind() == "or", same, 0)
+                } else {
+                    None
+                };
             }
-            _ => None,
+            "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
+                let mut branch = stmt;
+                loop {
+                    if arms.len() == 32 {
+                        return None;
+                    }
+                    arms.push((
+                        branch,
+                        branch.child_by_field_name("then").is_some_and(&exits),
+                    ));
+                    let Some(next) = branch.child_by_field_name("else") else {
+                        break;
+                    };
+                    if next.kind() != "elsif" {
+                        stopped = exits(next);
+                        break;
+                    }
+                    branch = next;
+                }
+            }
+            "case" => {
+                for arm in stmt.named_children(&mut stmt.walk()) {
+                    if arms.len() == 32 {
+                        return None;
+                    }
+                    match arm.kind() {
+                        "when" | "in" => {
+                            arms.push((arm, arm.child_by_field_name("body").is_some_and(&exits)));
+                            stopped = arm.kind() == "in";
+                        }
+                        "else" => stopped = exits(arm),
+                        _ => {}
+                    }
+                }
+            }
+            _ => return None,
         }
+        let mut tail = None;
+        for (arm, skips) in arms.into_iter().rev() {
+            if skips && stopped || !skips && !stopped && tail.is_none() {
+                continue;
+            }
+            let guard = self.arm_guard(arm, !skips, same, usize::MAX);
+            tail = if stopped {
+                guard
+            } else {
+                combine(guard, tail, skips)
+            };
+            stopped = false;
+        }
+        tail
+    }
+
+    // Use the same dominating tests on a live syntax tree and while
+    // recording the contract of a method whose tree will be discarded.
+    fn guards_at<'a>(
+        &'a self,
+        id: Option<Node<'a>>,
+        site: Node<'a>,
+        name: &str,
+        matches: impl Fn(Node<'a>, bool) -> bool,
+        no_return: impl Fn(Node<'a>) -> bool,
+    ) -> Vec<Guard> {
+        let same = |n| matches(n, false);
+        let mut guards = vec![];
+        // At the join itself consider only the incoming binding.
+        if let Some(guard) = self.continuation(site, &same, |arm| {
+            self.reaching_writes(arm, name)
+                .is_some_and(|writes| !writes.contains(&None))
+                || no_return(arm)
+        }) {
+            guards.push(guard);
+        }
+        let byte = site.start_byte();
+        for node in ancestors(site) {
+            if is_scope(node.kind()) && node.kind() != "block" {
+                break;
+            }
+            if node != site
+                && let Some((test, yes)) = condition(node, byte)
+                && let Some(guard) = self.guard(test, yes, &same, 0)
+            {
+                guards.push(guard);
+            }
+            if node.kind() == "case" && node != site {
+                for arm in node
+                    .named_children(&mut node.walk())
+                    .take_while(|n| n.start_byte() <= byte)
+                    .filter(|n| matches!(n.kind(), "when" | "in"))
+                {
+                    let in_body = arm
+                        .child_by_field_name("body")
+                        .is_some_and(|b| b.byte_range().contains(&byte));
+                    if let Some(guard) = self.arm_guard(arm, in_body, &same, byte) {
+                        guards.push(guard);
+                    }
+                }
+            }
+            if !node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "expressions" | "then"))
+            {
+                continue;
+            }
+            for stmt in std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling())
+                .take(32)
+            {
+                if id.is_some_and(|id| stmt.end_byte() <= id.start_byte()) {
+                    break;
+                }
+                if !branch(stmt.kind()) || !self.source(stmt).contains(name) {
+                    continue;
+                }
+                // The last loop test also sees the body's writes.
+                let retested = matches!(stmt.kind(), "while" | "until")
+                    && id.is_some_and(|id| stmt.byte_range().contains(&id.start_byte()));
+                if let Some(guard) = self.continuation(stmt, &|n| matches(n, retested), |arm| {
+                    Flow::exits(self, arm) || no_return(arm)
+                }) {
+                    guards.push(guard);
+                }
+            }
+        }
+        guards
     }
 
     fn guard<'a>(
@@ -612,16 +642,7 @@ impl super::Document {
                 let (left, right) = operands(test)?;
                 let left = self.guard(left, yes, same, depth + 1);
                 let right = self.guard(right, yes, same, depth + 1);
-                // A conjunction requires every available fact. A disjunction
-                // has a path without any restriction if one side is unrelated.
-                match (left, right) {
-                    (None, None) => None,
-                    (l, r) if yes != (test.kind() == "and") => {
-                        Some(Guard::Either(Box::new([l, r])))
-                    }
-                    (Some(l), Some(r)) => Some(Guard::Both(Box::new([l, r]))),
-                    (l, r) => l.or(r),
-                }
+                combine(left, right, yes == (test.kind() == "and"))
             }
             "identifier" | "assign" if same(test) => Some(Guard::Truth(yes)),
             "call" if same(test.child_by_field_name("receiver")?) => {
@@ -654,32 +675,13 @@ impl super::Document {
         source: super::Summary,
     ) -> super::Summary {
         let name = self.source(expr);
-        let same = |n: Node| n.kind() == "identifier" && self.source(n) == name;
-        let mut guards = vec![];
-        for node in ancestors(expr).take_while(|n| *n != method) {
-            if let Some((test, yes)) = condition(node, expr.start_byte())
-                && let Some(guard) = self.guard(test, yes, &same, 0)
-            {
-                guards.push(guard);
-            }
-            if node
-                .parent()
-                .is_some_and(|p| matches!(p.kind(), "expressions" | "then"))
-            {
-                for stmt in
-                    std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling())
-                        .take(32)
-                {
-                    if self.source(stmt).contains(name)
-                        && let Some((test, yes)) =
-                            self.continuation(stmt, |arm| Flow::exits(self, arm))
-                        && let Some(guard) = self.guard(test, yes, &same, 0)
-                    {
-                        guards.push(guard);
-                    }
-                }
-            }
-        }
+        let guards = self.guards_at(
+            None,
+            expr,
+            name,
+            |n, _| n.kind() == "identifier" && self.source(n) == name,
+            |_| false,
+        );
         if guards.is_empty()
             || method
                 .child_by_field_name("body")
@@ -897,6 +899,7 @@ impl super::Document {
             {
                 return None;
             }
+            "identifier" if self.source(node) == "raise" => live.clear(),
             "return" => live.clear(),
             "break" => merge(&mut exits.breaks, std::mem::take(live)),
             "next" => merge(&mut exits.nexts, std::mem::take(live)),

@@ -45,6 +45,7 @@ pub(crate) fn exit_tuple(node: Node) -> bool {
 pub enum Guard {
     Truth(bool),
     Is(String, bool),
+    Pattern(String, bool),
     Responds(String, bool),
     Both(Box<[Guard; 2]>),
     Either(Box<[Option<Guard>; 2]>),

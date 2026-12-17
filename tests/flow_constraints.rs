@@ -182,6 +182,28 @@ fn responds_to_filters_receiver_arms_using_the_method_index() {
     );
 }
 
+fn check_indexed_guard(input: &str, body: &str, expected: &str) {
+    let source = format!(
+        "{TYPES}\nmodule App\n def self.select(x : {input})¦\n  {body}\n end\n def self.value : {input}; end\nend\n"
+    );
+    let hints = query("inlayHint", &source, "");
+    assert_eq!(
+        hints[0]["label"],
+        format!(": {expected}"),
+        "{source} {hints}"
+    );
+    let hover = query(
+        "hover",
+        "require \"./lib\"\nresult = App.select(App.value)\n¦result",
+        &source.replace('¦', ""),
+    );
+    assert_eq!(
+        hover["contents"]["value"],
+        format!("result : {expected}"),
+        "{source} {hover}"
+    );
+}
+
 #[test]
 fn unopened_method_summaries_keep_the_same_constraints_as_their_bodies() {
     for (body, expected) in [
@@ -207,25 +229,7 @@ fn unopened_method_summaries_keep_the_same_constraints_as_their_bodies() {
         ),
         ("return if x.is_a?(Data); x = \"new\"; x", "String?"),
     ] {
-        let source = format!(
-            "{TYPES}\nmodule App\n def self.select(x : Input)¦\n  {body}\n end\n def self.value : Input; end\nend\n"
-        );
-        let hints = query("inlayHint", &source, "");
-        assert_eq!(
-            hints[0]["label"],
-            format!(": {expected}"),
-            "{source} {hints}"
-        );
-        let hover = query(
-            "hover",
-            "require \"./lib\"\nresult = App.select(App.value)\n¦result",
-            &source.replace('¦', ""),
-        );
-        assert_eq!(
-            hover["contents"]["value"],
-            format!("result : {expected}"),
-            "{source} {hover}"
-        );
+        check_indexed_guard("Input", body, expected);
     }
 }
 
@@ -244,5 +248,86 @@ fn each_use_of_a_guarded_parameter_gets_an_independent_substitution() {
             format!("result : {expected}"),
             "{src} {hover}"
         );
+    }
+}
+
+#[test]
+fn ordered_guards_narrow_values_only_on_paths_reaching_the_read() {
+    for (body, expected) in [
+        (
+            "case x\nwhen nil; return; when String; return; end; ¦x",
+            "Int32",
+        ),
+        (
+            "case x\nwhen String; flag; when Number; return; end; ¦x",
+            "String?",
+        ),
+        (
+            "case x\nwhen String, Int32; flag; else; return; end; ¦x",
+            "Int32 | String",
+        ),
+        (
+            "case x\nwhen String; return if flag; when Int32; return; end; ¦x",
+            "String?",
+        ),
+        (
+            "case\nwhen x.nil?, x.is_a?(String); return; end; ¦x",
+            "Int32",
+        ),
+        (
+            "case x\nwhen nil; x = \"fallback\"; end; ¦x",
+            "Int32 | String",
+        ),
+        (
+            "case x\nwhen String; x = true; when nil; raise; end; ¦x",
+            "Bool | Int32",
+        ),
+        (
+            "if x.nil?; return; elsif x.is_a?(Int32); return; end; ¦x",
+            "String",
+        ),
+        (
+            "if x.nil?; flag; elsif x.is_a?(Int32); return; end; ¦x",
+            "String?",
+        ),
+        (
+            "if x.nil?; return; elsif x.is_a?(Int32); flag; else; return; end; ¦x",
+            "Int32",
+        ),
+        (
+            "if x.nil?; return; elsif x.is_a?(Int32); return if flag; end; ¦x",
+            "Int32 | String",
+        ),
+        (
+            "if x.nil?; return; elsif x.is_a?(Int32); x = true; end; ¦x",
+            "Bool | String",
+        ),
+    ] {
+        check_guard("String | Int32 | Nil", body, expected);
+    }
+}
+
+#[test]
+fn indexed_case_and_elsif_returns_keep_guards_in_lexical_scope() {
+    for (body, expected) in [
+        (
+            "case x\nwhen Data; x; else; :none; end",
+            "App::Data(Int32) | Symbol",
+        ),
+        ("case x\nwhen Empty; raise; end; x", "App::Data(Int32)?"),
+        (
+            "case\nwhen !x.nil? && x.responds_to?(:read); x; else; :none; end",
+            "App::Data(Int32) | Symbol",
+        ),
+        (
+            "if x.nil?; return; elsif x.is_a?(Empty); raise; end; x",
+            "App::Data(Int32)?",
+        ),
+        (
+            "case x\nwhen nil; return; when Empty; raise; end; x",
+            "App::Data(Int32)?",
+        ),
+    ] {
+        check_indexed_guard("Input?", body, expected);
     }
 }
