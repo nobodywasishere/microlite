@@ -1,10 +1,10 @@
 # Microlite feature inventory
 
-**Microlite 0.31.0 · December 17, 2026**
+**Microlite 0.32.0 · December 17, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
-## Next release
+## Changes in 0.32.0
 
 - Hover keeps a nilable proc grouped. For example, `(Entry -> Int32)?` inside `Data` displays as `(Data::Entry -> Int32)?`. A nilable return still displays as `Data::Entry -> Int32?`.
 
