@@ -2,7 +2,7 @@
   "name": "microlite",
   "displayName": "Microlite",
   "description": "Crystal language support with highlighting, navigation, formatting and compiler checks on save.",
-  "publisher": "net-eowyn",
+  "publisher": "nobodywasishere",
   "version": "0.22.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Formatters"],

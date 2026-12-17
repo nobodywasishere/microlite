@@ -11,7 +11,7 @@ After indexing, the first request can still need time to analyze a program. If a
 Disable the previous extension to avoid duplicate results and build checks. Rename `.uvite.json` to `.microlite.json` in each project. The file contents stay the same.
 
 - If you disabled build checks, set `"microlite.checkOnSave": false` before saving. Checks default to enabled in trusted local folders and can execute project macros.
-- For format on save, set the Crystal default formatter to `net-eowyn.microlite`.
+- For format on save, set the Crystal default formatter to `nobodywasishere.microlite`.
 - Update any entrypoint keybinding to `microlite.selectEntrypoint`.
 
 ## Highlighting
@@ -91,7 +91,7 @@ To format Crystal files on save, merge this into VS Code's settings.
 ```json
 {
   "[crystal]": {
-    "editor.defaultFormatter": "net-eowyn.microlite",
+    "editor.defaultFormatter": "nobodywasishere.microlite",
     "editor.formatOnSave": true
   }
 }
