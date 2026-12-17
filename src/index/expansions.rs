@@ -1,6 +1,7 @@
 //! Import declarations from live or host-compiled macro expansions. The generated text is
 //! transient. All editor locations point into the original document.
 use super::{Declaration, Document, Index, ParameterKind};
+use crate::types::parse::{Kind, Syntax};
 use tree_sitter::{Node, Parser};
 
 fn invocation(doc: &Document, line: usize, column: usize) -> Option<Node<'_>> {
@@ -51,23 +52,58 @@ fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
     let (Some(a), Some(b)) = (a, b) else {
         return false;
     };
-    fn part(mut ty: &str) -> (&str, usize) {
-        let mut depth = 0;
-        ty = ty.trim();
-        while let Some(inner) = ty
-            .strip_suffix('*')
-            .or_else(|| ty.strip_prefix("::Pointer(")?.strip_suffix(')'))
-        {
-            ty = inner.trim();
-            depth += 1;
+    fn pointee<'s, 'a>(ty: &'s Syntax<'a>) -> Option<&'s Syntax<'a>> {
+        match &ty.kind {
+            Kind::Pointer(inner) => Some(inner),
+            Kind::Path {
+                name: "::Pointer",
+                args: Some(args),
+            } => {
+                let [inner] = &*args.items else { return None };
+                Some(inner)
+            }
+            _ => None,
         }
-        (ty, depth)
     }
-    // Don't move a suffix across a union, a parameter list or a nested proc.
-    if a.contains(['|', ',']) || b.contains(['|', ',']) {
-        return false;
+    fn equivalent(a: &Syntax, b: &Syntax) -> bool {
+        if a.text() == b.text() {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (pointee(a), pointee(b)) {
+            return equivalent(a, b);
+        }
+        match (&a.kind, &b.kind) {
+            (
+                Kind::Proc {
+                    params: left,
+                    result: x,
+                    ..
+                },
+                Kind::Proc {
+                    params: right,
+                    result: y,
+                    ..
+                },
+            ) => {
+                left.items.len() == right.items.len()
+                    && left
+                        .items
+                        .iter()
+                        .zip(&right.items)
+                        .all(|(a, b)| equivalent(a, b))
+                    && match (x, y) {
+                        (Some(a), Some(b)) => equivalent(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
     }
-    a.split("->").map(part).eq(b.split("->").map(part))
+    match (Syntax::parse(a), Syntax::parse(b)) {
+        (Some(a), Some(b)) => equivalent(&a, &b),
+        _ => false,
+    }
 }
 
 impl Declaration {
@@ -301,6 +337,22 @@ mod tests {
     use super::*;
     use crate::index::Summary;
     use serde_json::json;
+
+    #[test]
+    fn pointer_normalization_preserves_proc_slots_and_namespaces() {
+        for (a, b, equal) in [
+            ("Byte**", "::Pointer(::Pointer(Byte))", true),
+            ("(A*, B) -> C*", "(::Pointer(A), B) -> ::Pointer(C)", true),
+            ("A ->", "A -> Nil", false),
+            ("A* -> B", "A -> ::Pointer(B)", false),
+            ("A | B*", "::Pointer(A | B)", false),
+            ("A*", "Pointer(A)", false),
+            ("A*", "::Pointer(B)", false),
+            ("A*", "::Pointer(A", false),
+        ] {
+            assert_eq!(same_restriction(Some(a), Some(b)), equal, "{a} vs {b}");
+        }
+    }
 
     #[test]
     fn foreign_fragment_paths_are_rebound_before_merges_and_reopenings() {
