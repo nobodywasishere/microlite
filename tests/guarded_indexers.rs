@@ -102,3 +102,50 @@ fn guarded_locals_cannot_use_a_shadowed_getter_or_a_different_write() {
         assert_eq!(query(&lib, "definition", source), json!([]), "{body}");
     }
 }
+
+#[test]
+fn closed_calls_can_read_a_member_from_a_forwarded_lookup() {
+    let methods = r#"
+class Store::Table
+  def require_entry(name)
+    get(name).not_nil!
+  end
+  def title(name)
+    fetch(name).label
+  end
+end
+"#;
+    let lib = LIB.to_owned() + methods;
+    result(&lib, "require_entry", "Store::Entry");
+    result(&lib, "title", "String");
+    let partial = lib.replace("items[name]?", "parent.try(&.get(name)) || items[name]?");
+    result(&partial, "require_entry", "~Store::Entry");
+    let target = query(
+        &partial,
+        "definition",
+        "row = table.require_entry(\"a\")\n row.la¦bel",
+    );
+    assert_eq!(target[0]["range"]["start"]["line"], 2);
+}
+
+#[test]
+fn detached_lookup_shapes_exclude_shadowed_calls_overload_disagreement_and_cycles() {
+    for body in [
+        "get(name, name).not_nil!",
+        "get(*name).not_nil!",
+        "::get(name).not_nil!",
+        "get = unknown; get(name).not_nil!",
+        "require_entry(name).not_nil!",
+        "get(name).not_nil!\n end\n def get(other : Int) : String?",
+        "alternate(name).not_nil!\n end\n def alternate(name); require_entry(name).not_nil!",
+    ] {
+        let lib =
+            format!("{LIB}\nclass Store::Table\n def require_entry(name)\n {body}\n end\nend");
+        let target = query(
+            &lib,
+            "definition",
+            "row = table.require_entry(\"a\")\n row.la¦bel",
+        );
+        assert_eq!(target, json!([]), "{body}");
+    }
+}

@@ -490,11 +490,19 @@ impl<'a> Analysis<'a> {
             }
             Source::Call {
                 member,
+                arity,
                 name,
                 guarded,
                 block,
             } => {
-                let mut recv = self.member_type(target, member, false, 0, false, budget)?;
+                let mut recv = self.member_type(target, member, false, *arity, false, budget)?;
+                if !*block
+                    && name == "not_nil!"
+                    && !recv.class
+                    && unions::members(&recv.name).contains(&"Nil")
+                {
+                    return unions::non_nil(&recv.name);
+                }
                 if *guarded {
                     recv.name = unions::non_nil(&recv.name)?;
                 }

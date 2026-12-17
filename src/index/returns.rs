@@ -14,6 +14,7 @@ pub enum Source {
     Member(String),
     Call {
         member: String,
+        arity: usize,
         name: String,
         guarded: bool,
         block: bool,
@@ -367,8 +368,28 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
                 .filter(|n| n.kind() == "identifier")?;
             let (recv, guarded) =
                 call_receiver(doc, method, expr.child_by_field_name("receiver")?)?;
+            // A receiver such as find(key) can dispatch on self after the
+            // document closes. Require agreement across all positional matches.
+            let (recv, arity) = if recv.kind() == "call" {
+                let id = recv.child_by_field_name("method")?;
+                let (arity @ 0..=8, false) = projection_shape(doc, recv)? else {
+                    return None;
+                };
+                if recv
+                    .child_by_field_name("receiver")
+                    .is_some_and(|n| n.kind() != "self")
+                    || id.prev_sibling().is_some_and(|n| n.kind() == "::")
+                    || doc.source(id) == doc.source(method.child_by_field_name("name")?)
+                {
+                    return None;
+                }
+                (id, arity)
+            } else {
+                (recv, 0)
+            };
             Source::Call {
                 member: member(recv)?,
+                arity,
                 name: doc.source(accessor).into(),
                 guarded,
                 block,
