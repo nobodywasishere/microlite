@@ -31,6 +31,16 @@ def specific(x : Array(Int32)) : Bool; end
 def lift(x : Array(T?), y : U) : {T, U} forall T, U; end
 def named(x : {left: T, right: U}) : {first: U, second: T} forall T, U; end
 def transform(x : T, & : Proc(T, U)) : {T, U} forall T, U; end
+def residual(x : T | String) : T forall T; end
+def residual_reverse(x : (String | Int32) | T) : T forall T; end
+def residual_nested(x : Array(String | T)) : T forall T; end
+def residual_int(x : Union(Int, T)) : T forall T; end
+def ambiguous(x : T | U) : {T, U} forall T, U; end
+def alternate(x : T | String | Int32) : Array(T) forall T; end
+def alternate(x) : Symbol; end
+class Dictionary(K, V)
+  def merge(other : Dictionary(L, W), & : L, V, W -> V | W) : Dictionary(K | L, V | W) forall L, W; end
+end
 def create(kind : T.class, value : U) : {T, U} forall T, U; end
 "#;
 
@@ -164,4 +174,39 @@ fn proc_block_restrictions_bind_inputs_and_outputs() {
         Some("{Item, Symbol}"),
     );
     check("transform(Item.new, &.code)", Some("{Item, Symbol}"));
+}
+
+#[test]
+fn union_restrictions_bind_the_residual_after_all_fixed_members() {
+    for (expr, ty) in [
+        ("residual(42)", "Int32"),
+        (r#"residual(flag ? "ok" : false)"#, "Bool"),
+        (
+            r#"residual(flag ? "ok" : flag ? 1 : false)"#,
+            "Bool | Int32",
+        ),
+        (
+            r#"residual_reverse(flag ? 1 : flag ? "ok" : :tag)"#,
+            "Symbol",
+        ),
+        (r#"residual_nested(["x", true])"#, "Bool"),
+        ("residual_int(flag ? 1 : true)", "Bool"),
+        (r#"residual(flag ? "ok" : flag ? 1 : unknown)"#, "~Int32"),
+        (r#"alternate(flag ? 1 : "ok")"#, "Symbol"),
+        (r#"alternate(flag ? 1 : false)"#, "Array(Bool)"),
+    ] {
+        check(expr, Some(ty));
+    }
+    check("ambiguous(1)", None);
+    check("ambiguous(flag ? 1 : false)", None);
+}
+
+#[test]
+fn a_block_may_return_either_previously_bound_member() {
+    for body in ["left", "right", "flag ? left : right"] {
+        let expr = format!(
+            "Dictionary(String, Bool).new.merge(Dictionary(Symbol, Int32).new) {{ |key, left, right| {body} }}"
+        );
+        check(&expr, Some("Dictionary(String | Symbol, Bool | Int32)"));
+    }
 }

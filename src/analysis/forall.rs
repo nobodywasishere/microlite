@@ -131,14 +131,9 @@ impl<'d> Bindings<'d> {
         if !self.mentions(pattern) {
             return (actual == pattern).then_some(());
         }
-        if let Some(inner) = pattern.strip_suffix('?') {
-            let value = unions::non_nil(actual);
-            return self.bind(
-                analysis,
-                inner,
-                value.as_deref().unwrap_or(UNKNOWN),
-                depth + 1,
-            );
+        let alternatives = unions::members(pattern);
+        if alternatives.len() > 1 {
+            return self.bind_union(analysis, alternatives, actual, depth);
         }
         let members = unions::members(actual);
         if members.len() > 1 {
@@ -187,6 +182,49 @@ impl<'d> Bindings<'d> {
             }
         }
         Some(())
+    }
+
+    // Crystal matches fixed restrictions first, then binds the remaining
+    // members of a union to a single free variable. A previously bound
+    // variable acts as a fixed restriction, e.g. in a block result V | W.
+    fn bind_union(
+        &mut self,
+        analysis: &Analysis,
+        alternatives: Vec<&str>,
+        actual: &str,
+        depth: u8,
+    ) -> Option<()> {
+        let mut fixed = Vec::new();
+        let mut free = None;
+        for part in alternatives {
+            if let Some(Some(known)) = self.0.get(part) {
+                fixed.extend(unions::members(known));
+            } else if !self.mentions(part) {
+                fixed.push(part);
+            } else if free.replace(part).is_some() {
+                return None;
+            }
+        }
+        let mut arms = unions::members(actual);
+        let direct = free.is_some_and(|name| self.0.contains_key(name));
+        // A non-union argument can itself bind T, even if it also
+        // satisfies another alternative. Only unions have a residual.
+        if arms.len() > 1 || !direct {
+            arms.retain(|ty| !fixed.iter().any(|f| analysis.resolved_rank(ty, f) > 0));
+        }
+        if arms.is_empty() {
+            return (!direct).then_some(());
+        }
+        let Some(free) = free else {
+            return arms.iter().all(|&t| t == UNKNOWN).then_some(());
+        };
+        let value = unions::join(arms);
+        self.bind(
+            analysis,
+            free,
+            value.as_deref().unwrap_or(UNKNOWN),
+            depth + 1,
+        )
     }
 
     // Leave parameters symbolic during pattern matching. Substitute once

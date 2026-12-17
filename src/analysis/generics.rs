@@ -416,12 +416,16 @@ impl<'a> Analysis<'a> {
         wanted: &str,
     ) -> u8 {
         let restriction = self.restriction_type(method, owner, wanted);
-        let score = rank(actual, &restriction, 0);
+        self.resolved_rank(actual, &restriction)
+    }
+
+    pub(super) fn resolved_rank(&self, actual: &str, restriction: &str) -> u8 {
+        let score = rank(actual, restriction, 0);
         if score != 0 {
             return score;
         }
         let parents = self.lineage(&Receiver::from_member(actual));
-        let wanted = unions::members(&restriction);
+        let wanted = unions::members(restriction);
         for &part in &wanted {
             let parent = base(part);
             if !parents.iter().any(|p| p == parent) {
