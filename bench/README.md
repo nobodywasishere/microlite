@@ -1,6 +1,6 @@
 # Comparing Crystal language servers
 
-See the [0.21.1 goals and comparison](0.21.1.md), [0.21.0 editor and navigation results](0.21.0.md), [0.14.0 version guard and navigation results](0.14.0.md), [0.13.0 live macro results](0.13.0.md), [0.12.0 semantic baseline](0.12.0.md) and [reference coverage guide](references.md). Run these commands from Microlite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
+See the [0.22.0 checks](0.22.0.md), [0.21.1 goals and comparison](0.21.1.md), [0.21.0 editor and navigation results](0.21.0.md), [0.14.0 version guard and navigation results](0.14.0.md), [0.13.0 live macro results](0.13.0.md), [0.12.0 semantic baseline](0.12.0.md) and [reference coverage guide](references.md). Run these commands from Microlite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
 
 ## Prepare one shared corpus
 
