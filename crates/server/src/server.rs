@@ -840,4 +840,82 @@ mod expression_cache {
             assert!(server.types.is_some());
         }
     }
+
+    #[test]
+    fn import_graphs_depend_on_edges_they_read_and_on_missing_files() {
+        let mut server = Server::default();
+        open(&mut server, MAIN, "require \"./lib\"");
+        open(&mut server, LIB, "def read; end");
+        let other = "file:///app/other.cr";
+        open(&mut server, other, "");
+        let files = |s: &Server, path: &str| {
+            s.shared_graph(path.to_owned(), None, &mut SearchGraphs::default())
+                .iter()
+                .map(|(uri, _)| (*uri).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let roots = |s: &Server| {
+            s.graphs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|m| m.key.1.clone())
+                .collect::<Vec<_>>()
+        };
+        let change = |s: &mut Server, version: u64, text: &str| {
+            rpc(
+                s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":LIB,"version":version}, "contentChanges":[{"text":text}]
+                }),
+            );
+        };
+        assert_eq!(files(&server, MAIN), [MAIN, LIB]);
+        assert_eq!(files(&server, other), [other]);
+        change(&mut server, 2, "def read; 1; end");
+        assert_eq!(roots(&server), [MAIN, other]);
+        change(&mut server, 3, "require \"./new\"");
+        assert_eq!(roots(&server), [other]);
+        assert_eq!(files(&server, MAIN), [MAIN, LIB]);
+        let path = "file:///app/new.cr";
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":path,"text":"class New; end"}),
+        );
+        assert!(roots(&server).is_empty());
+        assert_eq!(files(&server, MAIN), [MAIN, LIB, path]);
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":path,"text":null}),
+        );
+        assert_eq!(files(&server, MAIN), [MAIN, LIB]);
+    }
+
+    #[test]
+    fn unrelated_identical_overlays_keep_the_active_type_memo() {
+        let mut server = Server::default();
+        let source = "\nanswer = 1\nanswer";
+        rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":""}));
+        open(&mut server, MAIN, source);
+        assert_eq!(hover(&mut server), "answer : Int32");
+        let at = server.types.as_ref().unwrap().at;
+        open(&mut server, LIB, "");
+        rpc(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":LIB}}),
+        );
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":MAIN,"text":source}),
+        );
+        assert_eq!(server.types.as_ref().unwrap().at, at);
+        assert_eq!(hover(&mut server), "answer : Int32");
+        open(&mut server, MAIN, source);
+        assert!(server.types.is_none());
+    }
 }

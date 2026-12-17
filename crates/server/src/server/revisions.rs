@@ -246,3 +246,37 @@ impl Server {
         self.refresh_expansions(uri);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_paths_retire_only_when_the_last_overlay_closes() {
+        let mut server = Server::default();
+        let uri = "file:///app/buffer.cr";
+        server
+            .dispatch("microlite/file", &json!({"uri":uri, "text":"old"}))
+            .unwrap();
+        server
+            .dispatch(
+                "textDocument/didOpen",
+                &json!({"textDocument":{"uri":uri, "version":2,"text":"overlay"}}),
+            )
+            .unwrap();
+        let revision = server.revisions.now;
+        server.dispatch("textDocument/didChange",&json!({"textDocument":{"uri":uri,"version":1},"contentChanges":[{"text":"stale"}]})).unwrap();
+        assert_eq!(server.revisions.now, revision);
+        server
+            .dispatch("microlite/file", &json!({"uri":uri,"text":null}))
+            .unwrap();
+        assert!(server.revisions.files.contains_key(uri));
+        server
+            .dispatch(
+                "textDocument/didClose",
+                &json!({"textDocument":{"uri":uri}}),
+            )
+            .unwrap();
+        assert!(server.revisions.files.is_empty());
+    }
+}
