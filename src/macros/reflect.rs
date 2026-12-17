@@ -121,7 +121,7 @@ fn arguments(name: &str) -> Option<Vec<&str>> {
 
 // Root types Crystal::Program installs even before loading the prelude.
 // Keep lexical lookup first: App::String can shadow ::String.
-fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
+pub(crate) fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
     Some(match name {
         "Object" => (5, None),
         "Reference" => (5, Some("Object")),

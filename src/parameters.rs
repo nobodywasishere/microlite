@@ -575,6 +575,7 @@ impl<'a> Call<'a> {
                 }
                 match analysis.restriction_rank(self.method, &d.owner, ty, restriction) {
                     0 if ty == "Symbol" && analysis.enum_cast(arg, &d.owner, restriction) => 1,
+                    0 if analysis.lib_conversion(d, arg, ty, restriction) => 1,
                     0 => 0,
                     rank => rank + 2,
                 }

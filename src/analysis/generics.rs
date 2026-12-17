@@ -354,6 +354,62 @@ impl<'a> Analysis<'a> {
             })
     }
 
+    // A lib function accepts C conversions that don't participate in
+    // normal method dispatch. Preserve exact matches ahead of conversions.
+    pub(crate) fn lib_conversion(
+        &self,
+        method: &super::Declaration,
+        mut arg: Node<'a>,
+        actual: &str,
+        wanted: &str,
+    ) -> bool {
+        if method.kind != 12
+            || !method.class_method
+            || method.signature.split_whitespace().next() != Some("fun")
+        {
+            return false;
+        }
+        if arg.kind() == "named_expr" {
+            let Some(value) = arg.named_child(1) else {
+                return false;
+            };
+            arg = value;
+        }
+        let original = self.resolve_in(&method.owner, wanted);
+        let mut expected = original.clone();
+        // Simple aliases retain their names for hover. A C parameter
+        // still has the conversion rules of its underlying ABI type.
+        for _ in 0..8 {
+            let Some((scope, target)) = self.alias_target(&expected) else {
+                break;
+            };
+            expected = self.resolve_in(scope, target);
+        }
+        if actual == expected {
+            return true;
+        }
+        if actual == "Nil" {
+            return base(&expected) == "Pointer" || super::blocks::signature(&expected).is_some();
+        }
+        if expected == "Pointer(Void)" {
+            return base(actual) == "Pointer";
+        }
+        if !matches!(arg.kind(), "integer" | "float") {
+            return false;
+        }
+        // Platform guards can hide the storage type of a declared alias.
+        // A missing word size should not erase the declared function result.
+        matches!(numbers::parent(&expected), Some("Int" | "Float"))
+            || (expected != original
+                && expected
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ':' | '_'))
+                && crate::macros::builtin(&expected).is_none()
+                && !self
+                    .contributing(&expected)
+                    .any(|(_, file)| file.constants.contains_key(&expected)))
+    }
+
     fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
         // Use the cached receiver only when a restriction needs substitution.
         if !owner.is_empty()

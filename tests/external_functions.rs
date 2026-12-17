@@ -147,3 +147,107 @@ end
         json!([])
     );
 }
+
+#[test]
+fn library_calls_keep_the_declared_return_across_c_conversions() {
+    let api = r#"struct Pointer(T)
+  def empty? : Bool; end
+end
+class Other
+  def empty? : Bool; end
+end
+lib Native
+  alias Count = UInt64
+  type Context = Void
+  type Handle = Void
+  fun create = create_handle(min : Count, max : Count, ctx : Context*) : Handle*
+  fun destroy(handle : Handle*) : Int32
+  fun callback(fn : Int32 -> Int32) : Int32
+  fun identify(raw : Void*) : Int32
+end"#;
+    for call in [
+        "Native.create(32_768, 1_048_576, nil)",
+        "Native.create(1_u64, 4_u64, nil)",
+        "Native.create(max: 4, ctx: nil, min: 2)",
+    ] {
+        let source = format!("{api}\ndef unused\n  ptr = {call}\n  ptr.em¦pty?\nend");
+        points_to(&source, 1, 6);
+        let hover = query("hover", &source.replace("ptr.em¦pty?", "pt¦r"));
+        assert_eq!(
+            hover["contents"]["value"], "ptr : Pointer(Native::Handle)",
+            "{call} {hover}"
+        );
+    }
+    for call in [
+        "Native.callback(nil)",
+        "Native.destroy(nil)",
+        "Native.identify(raw)",
+    ] {
+        let source = format!("{api}\ndef unused(raw : UInt8*)\n  result = {call}\n  res¦ult\nend");
+        let hover = query("hover", &source);
+        assert_eq!(
+            hover["contents"]["value"], "result : Int32",
+            "{call} {hover}"
+        );
+    }
+}
+
+#[test]
+fn native_conversions_do_not_change_dispatch_for_regular_methods() {
+    let api = r#"class Test
+  def self.create(count : UInt64, ctx : Void*) : String; end
+  def self.create(count : Int32, ctx : Nil) : Bool; end
+end"#;
+    points_to(&format!("{api}\nTest.cre¦ate(3, nil)"), 2, 11);
+    let source = format!("{api}\nresult = Test.create(3, nil)\nres¦ult");
+    assert_eq!(
+        query("hover", &source)["contents"]["value"],
+        "result : Bool"
+    );
+}
+
+#[test]
+fn numeric_literals_follow_declared_c_aliases_even_when_a_target_guard_is_missing() {
+    let api = r#"lib System
+  alias Word = ArchitectureSize
+  alias Length = Word
+end
+lib Native
+  fun allocate(bytes : System::Length) : UInt8*
+end"#;
+    for length in [
+        "",
+        "alias ArchitectureSize = UInt64",
+        "alias ArchitectureSize = Int32",
+    ] {
+        let code = format!("{length}\n{api}\nptr = Native.allocate(64)\np¦tr");
+        let hover = query("hover", &code);
+        assert_eq!(
+            hover["contents"]["value"], "ptr : Pointer(UInt8)",
+            "{code} {hover}"
+        );
+    }
+}
+
+#[test]
+fn a_conversion_must_be_supported_by_the_c_parameter_and_argument() {
+    let api = r#"lib Native
+  alias Flag = Bool
+  alias Number = UInt64
+  type Handle = Void
+  fun read(length : Number, context : Handle*) : Int32
+  fun set(flag : Flag) : Int32
+  fun absent(size : MissingType) : Int32
+end"#;
+    for expr in [
+        "Native.read(false, nil)",
+        "Native.read(nil, nil)",
+        "Native.read(4, true)",
+        "Native.read(4, raw)",
+        "Native.set(1)",
+        "Native.absent(1)",
+    ] {
+        let source = format!("{api}\ndef unused(raw : UInt8*)\n  result = {expr}\n  res¦ult\nend");
+        assert_eq!(query("hover", &source), Value::Null, "{expr}");
+    }
+}
