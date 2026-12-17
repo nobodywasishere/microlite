@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn ask(source: &str, feature: &str) -> Value {
     let uri = "file:///model.cr";

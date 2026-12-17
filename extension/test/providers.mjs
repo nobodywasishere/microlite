@@ -83,7 +83,7 @@ async function activate(t, {
       async readFile(resource) {
         const key = resource.toString();
         reads.push(key);
-        if (wasm && key === new URL("uvite.wasm", root).href) return wasm;
+        if (wasm && key === new URL("microlite.wasm", root).href) return wasm;
         // Synthetic fixtures have an empty manifest. Pass null to use the actual bundle.
         if (manifest && key === new URL("stdlib/index.txt", root).href) {
           return new TextEncoder().encode(manifest.join("\n"));
@@ -98,7 +98,7 @@ async function activate(t, {
       return [...files.keys()].filter(f => /\.(cr|ecr)$/.test(f) && folders.some(dir => f.startsWith(dir + "/")));
     },
     createFileSystemWatcher(pattern) {
-      const key = pattern === "**/.uvite.json" ? "config:" : "";
+      const key = pattern === "**/.microlite.json" ? "config:" : "";
       return {
         onDidCreate: watch(key + "create"), onDidChange: watch(key + "disk"), onDidDelete: watch(key + "delete"),
         dispose() {}
@@ -132,7 +132,7 @@ async function activate(t, {
         } };
       },
       createStatusBarItem(id, alignment) {
-        assert.equal(id, "uvite.indexing");
+        assert.equal(id, "microlite.indexing");
         assert.equal(alignment, vscode.StatusBarAlignment.Left);
         assert.equal(host.indexing, undefined);
         return host.indexing = {
@@ -167,7 +167,7 @@ async function activate(t, {
         return register("tokens")(selector, provider);
       },
       createDiagnosticCollection(name) {
-        assert.equal(name, "uvite");
+        assert.equal(name, "microlite");
         const entries = host.diagnostics = new Map();
         return {
           set(uri, items) { entries.set(String(uri), items); },
@@ -412,12 +412,12 @@ test("compactUnknowns controls partial types separately for each workspace folde
   const folders = ["default", "compact", "verbose"].map(name => "memfs://editor/" + name);
   const documents = folders.map(folder => doc(folder + "/main.cr", source));
   const files = new Map([
-    [folders[1] + "/.uvite.json", '{"compactUnknowns":true,"entrypoints":[{"path":"main.cr"}]}'],
-    [folders[2] + "/.uvite.json", '{"compactUnknowns":false}']
+    [folders[1] + "/.microlite.json", '{"compactUnknowns":true,"entrypoints":[{"path":"main.cr"}]}'],
+    [folders[2] + "/.microlite.json", '{"compactUnknowns":false}']
   ]);
   const host = await activate(t, { folders, files, documents });
   const sent = host.sent[0].params.workspaceFolders;
-  assert.deepEqual(sent.map(folder => folder.uvite?.compactUnknowns), [undefined, true, false]);
+  assert.deepEqual(sent.map(folder => folder.microlite?.compactUnknowns), [undefined, true, false]);
   for (const [i, document] of documents.entries()) {
     const expected = i === 2
       ? ["Int32 | _", "Int32 | String | _", "Int32 | Nil | _", "Array(Int32 | _)"]
@@ -605,7 +605,7 @@ test("concurrent replies are matched by ID, and disposal releases outstanding re
   host.replies[0]();
   assert.equal((await targets)[0].uri.toString(), userUri);
   host.dispose();
-  await assert.rejects(symbols, /Uvite stopped/);
+  await assert.rejects(symbols, /Microlite stopped/);
   host.replies[2]();
 });
 
@@ -627,7 +627,7 @@ test("fast queries stay quiet and slow reference searches clear on completion or
   t.mock.timers.tick(90);
   assert.equal(host.shown, 0);
   t.mock.timers.tick(100);
-  assert.match(host.activity.at(-1).message, /~spin.*Uvite.*Finding references/);
+  assert.match(host.activity.at(-1).message, /~spin.*Microlite.*Finding references/);
   cancel();
   assert.equal(await other, undefined);
   assert.match(host.activity.at(-1).message, /Finding references/);
@@ -647,7 +647,7 @@ test("slow initial analysis shows after indexing and clears if the worker fails"
   host.delay = true;
   const jump = host.providers.get("definition")(a, pos(2, 9), {});
   t.mock.timers.tick(200);
-  assert.match(host.activity.at(-1).message, /~spin.*Uvite.*Finding definition/);
+  assert.match(host.activity.at(-1).message, /~spin.*Microlite.*Finding definition/);
   host.failWorker();
   await assert.rejects(jump, /worker failed/);
   assert.equal(host.activity.length, 0);
@@ -661,7 +661,7 @@ test("one status item combines both scans and advances only after worker replies
   const host = await activate(t, { files, manifest: ["", "", ...names] });
   const status = host.indexing;
   assert.equal(status.visible, true);
-  assert.match(status.text, /~spin.*Uvite.*Indexing… 0%$/);
+  assert.match(status.text, /~spin.*Microlite.*Indexing… 0%$/);
   host.delay = true;
   project.resolve(user);
   await new Promise(resolve => setImmediate(resolve));
@@ -685,7 +685,7 @@ test("one status item combines both scans and advances only after worker replies
 test("desktop reports counts while discovering the SDK and closes after the workspace finishes", { timeout: 5000 }, async t => {
   const sdk = workspaceUri + "/sdk", pending = Promise.withResolvers();
   const files = new Map([
-    [workspaceUri + "/.uvite.json", '{"stdlibPath":"sdk"}'],
+    [workspaceUri + "/.microlite.json", '{"stdlibPath":"sdk"}'],
     [sdk + "/string.cr", "class String; end"],
     [userUri, user]
   ]);
@@ -729,12 +729,12 @@ test("a slow scan pauses between batches and does not invalidate interactive que
   const host = await activate(t, { documents: [a, b], files });
   host.delay = true;
   const query = host.providers.get("hover")(a, pos(2, 8), {});
-  const indexed = () => host.sent.filter(m => m.method === "uvite/file").length;
+  const indexed = () => host.sent.filter(m => m.method === "microlite/file").length;
   slow.resolve("class Dependency\nend");
   await new Promise(resolve => setImmediate(resolve));
   const before = host.refreshes;
   assert.equal(indexed(), 8);
-  assert.equal(host.sent.at(-1).method, "uvite/barrier");
+  assert.equal(host.sent.at(-1).method, "microlite/barrier");
   host.replies.shift()();
   assert.equal((await query).contents.value, "def ready?");
   host.delay = false;
@@ -744,13 +744,13 @@ test("a slow scan pauses between batches and does not invalidate interactive que
   assert.equal(host.refreshes, before + 1);
 });
 
-test("only .uvite.json in each workspace root supplies entrypoint and build flags", async t => {
+test("only .microlite.json in each workspace root supplies entrypoint and build flags", async t => {
   const otherRoot = "memfs://editor/alternate";
   const config = { entrypoints: [{ path: "boot/custom.cr", flags: ["editor"] }] };
   const files = new Map([
-    [workspaceUri + "/.uvite.json", JSON.stringify({ ...config, ignored: true })],
-    [workspaceUri + "/uvite.json", '{"entrypoints":[{"path":"wrong.cr"}]}'],
-    [otherRoot + "/.uvite.json", '{"entrypoints":[{"name":"other","path":"other.cr","crystalVersion":"1.16.0-dev.1+abc"}]}']
+    [workspaceUri + "/.microlite.json", JSON.stringify({ ...config, ignored: true })],
+    [workspaceUri + "/microlite.json", '{"entrypoints":[{"path":"wrong.cr"}]}'],
+    [otherRoot + "/.microlite.json", '{"entrypoints":[{"name":"other","path":"other.cr","crystalVersion":"1.16.0-dev.1+abc"}]}']
   ]);
   const main = doc(sourceUri, "def greet(user : User)\n  user.ready?\nend\n");
   const entry = doc(workspaceUri + "/boot/custom.cr",
@@ -759,16 +759,16 @@ test("only .uvite.json in each workspace root supplies entrypoint and build flag
     folders: [workspaceUri, otherRoot], files, documents: [main, entry, doc(userUri, user)]
   });
   assert.deepEqual(host.sent[0].params.workspaceFolders, [
-    { name: "files0", uri: workspaceUri, uvite: {
+    { name: "files0", uri: workspaceUri, microlite: {
       entrypoints: [{ name: "boot/custom.cr", path: "boot/custom.cr", flags: ["editor"] }],
       activeEntrypoint: "boot/custom.cr"
     } },
-    { name: "files1", uri: otherRoot, uvite: {
+    { name: "files1", uri: otherRoot, microlite: {
       entrypoints: [{ name: "other", path: "other.cr", crystalVersion: "1.16.0-dev.1+abc" }],
       activeEntrypoint: "other"
     } }
   ]);
-  assert.ok(!host.reads.includes(workspaceUri + "/uvite.json"));
+  assert.ok(!host.reads.includes(workspaceUri + "/microlite.json"));
   const [definition] = await host.providers.get("definition")(main, pos(1, 9), {});
   assert.equal(definition.uri.toString(), userUri);
 });
@@ -786,8 +786,8 @@ test("a trusted workspace walks one configured SDK including compiler and platfo
     [sdk + "/lib_c/windows", [["sys.cr", 1]]]
   ]);
   const files = new Map([
-    [workspaceUri + "/.uvite.json", '{"stdlibPath":"crystal sdk/src"}'],
-    ["memfs://editor/second/.uvite.json", '{"stdlibPath":"/other"}'],
+    [workspaceUri + "/.microlite.json", '{"stdlibPath":"crystal sdk/src"}'],
+    ["memfs://editor/second/.microlite.json", '{"stdlibPath":"/other"}'],
     [sdk + "/string.cr", "class String\n  def starts_with?(value); end\nend\n"],
     [sdk + "/string/builder.cr", "class String::Builder\nend\n"],
     [sdk + "/compiler/ast.cr", "class AST\nend\n"],
@@ -802,11 +802,11 @@ test("a trusted workspace walks one configured SDK including compiler and platfo
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(host.probes, [sdk + "/string.cr"]);
   assert.deepEqual(host.directories.sort(), [...tree.keys()].sort());
-  const sources = host.sent.filter(m => m.method === "uvite/stdlib");
+  const sources = host.sent.filter(m => m.method === "microlite/stdlib");
   assert.ok(sources.every(m => m.params.rootUri === sdk));
   assert.deepEqual(sources.map(m => m.params.uri).sort(), [...files.keys()].filter(f => f.endsWith(".cr")).sort());
   assert.ok(!host.reads.some(f => /link\.cr|ignored\.md|bundle-only\.cr/.test(f)));
-  assert.ok(!host.sent.some(m => m.method === "uvite/file"), "duplicate workspace scan of SDK");
+  assert.ok(!host.sent.some(m => m.method === "microlite/file"), "duplicate workspace scan of SDK");
   const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
   assert.equal(definition.uri.toString(), sdk + "/string.cr");
 });
@@ -821,7 +821,7 @@ test("the bundle prioritizes core sources and waits for the worker between backg
   const host = await activate(t, {
     files, manifest: ["core.cr", "", ...rest], documents: [a, doc(userUri, user)]
   });
-  const indexed = () => host.sent.filter(m => m.method === "uvite/stdlib");
+  const indexed = () => host.sent.filter(m => m.method === "microlite/stdlib");
   assert.deepEqual(indexed().map(m => m.params.uri), [sdk + "/core.cr"]);
   assert.ok(host.sent.indexOf(indexed()[0]) < host.sent.findIndex(m => m.method === "textDocument/didOpen"));
   const before = host.refreshes;
@@ -831,7 +831,7 @@ test("the bundle prioritizes core sources and waits for the worker between backg
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indexed().length, 9);
   assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 8);
-  assert.equal(host.sent.at(-1).method, "uvite/barrier");
+  assert.equal(host.sent.at(-1).method, "microlite/barrier");
   host.replies.shift()();
   assert.equal((await hover).contents.value, "def ready?");
   assert.equal(host.refreshes, before);
@@ -840,7 +840,7 @@ test("the bundle prioritizes core sources and waits for the worker between backg
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indexed().length, 18);
   assert.ok(indexed().every(m => m.params.rootUri === sdk));
-  assert.equal(host.sent.filter(m => m.method === "uvite/barrier").length, 3);
+  assert.equal(host.sent.filter(m => m.method === "microlite/barrier").length, 3);
   assert.equal(host.refreshes, before + 1);
   assert.deepEqual(host.directories, []);
 });
@@ -849,7 +849,7 @@ test("disposal cancels SDK traversal even with a directory read outstanding", as
   const sdk = workspaceUri + "/sdk";
   const slow = Promise.withResolvers();
   const files = new Map([
-    [workspaceUri + "/.uvite.json", '{"stdlibPath":"sdk"}'],
+    [workspaceUri + "/.microlite.json", '{"stdlibPath":"sdk"}'],
     [sdk + "/string.cr", "class String\nend\n"]
   ]);
   const host = await activate(t, {
@@ -890,7 +890,7 @@ for (const browser of [true, false]) {
   test((browser ? "untrusted web" : "desktop with a missing SDK") + " navigates to packaged String", async t => {
     const folder = browser ? workspaceUri : "file:///workspace";
     const main = doc(folder + "/main.cr", checkString);
-    const files = new Map([[folder + "/.uvite.json", '{"stdlibPath":"/missing-sdk"}']]);
+    const files = new Map([[folder + "/.microlite.json", '{"stdlibPath":"/missing-sdk"}']]);
     const host = await activate(t, {
       browser, trusted: !browser, folders: [folder], documents: [main], files, manifest: null
     });
@@ -940,15 +940,15 @@ test("explicit SDKs, web, remote and untrusted workspaces never launch a compile
   const options = { browser: false, trusted: true, folders: [folder], env };
   for (const override of [
     { trusted: false }, { browser: true }, { remoteName: "ssh-remote" }, { folders: [workspaceUri] },
-    { env: { ...env, UVITE_STDLIB_PATH: resolve("/opt/custom") } },
-    { files: new Map([[folder + "/.uvite.json", '{"stdlibPath":"custom"}']]) }
+    { env: { ...env, MICROLITE_STDLIB_PATH: resolve("/opt/custom") } },
+    { files: new Map([[folder + "/.microlite.json", '{"stdlibPath":"custom"}']]) }
   ]) {
     const host = await activate(t, { ...options, ...override });
     assert.deepEqual(host.executions, []);
   }
   const host = await activate(t, {
-    ...options, env: { ...env, UVITE_STDLIB_PATH: resolve("/opt/custom") },
-    files: new Map([[folder + "/.uvite.json", '{"stdlibPath":"custom"}']])
+    ...options, env: { ...env, MICROLITE_STDLIB_PATH: resolve("/opt/custom") },
+    files: new Map([[folder + "/.microlite.json", '{"stdlibPath":"custom"}']])
   });
   assert.deepEqual(host.probes, [folder + "/custom/string.cr"]);
 });
@@ -1125,7 +1125,7 @@ for (const [file, language, browser] of [
     host.events.get("save")(template);
     host.events.get("close")(template);
     if (browser) {
-      const saved = host.sent.find(m => m.method === "uvite/file").params;
+      const saved = host.sent.find(m => m.method === "microlite/file").params;
       assert.equal(saved.text, template.getText());
       assert.equal(saved.languageId, "html.ecr");
       assert.equal(host.sent.at(-1).method, "textDocument/didClose");
@@ -1214,16 +1214,16 @@ test("formatting preserves CRLF, respects cancellation and ignores stale or fail
 
 test("save checks share navigation's active entrypoint, flags and compiler discovery", async t => {
   const root = Uri.file(resolve("/ws")), bin = resolve("/opt/bin");
-  const config = root + "/.uvite.json";
-  const uvite = { entrypoints: [
+  const config = root + "/.microlite.json";
+  const microlite = { entrypoints: [
     { name: "app", path: "app.cr" },
     { name: "cli", path: "my target.cr", flags: ["unix", "darwin", "one", "id=two"], crystalVersion: "1.16.0" }
   ], activeEntrypoint: "cli" };
-  const files = new Map([[config, JSON.stringify(uvite)]]);
+  const files = new Map([[config, JSON.stringify(microlite)]]);
   const checked = await activate(t, {
     folders: [root.href], trusted: true, browser: false, env: { PATH: bin }, files
   });
-  assert.deepEqual(await checked.checks.settingsFor(root), uvite);
+  assert.deepEqual(await checked.checks.settingsFor(root), microlite);
   const command = await checked.checks.compiler();
   assert.equal(command.file, resolve(bin, process.platform === "win32" ? "crystal.exe" : "crystal"));
   for (const overrides of [{ trusted: false }, { browser: true }, { remoteName: "ssh-remote" }]) {
@@ -1235,7 +1235,7 @@ test("save checks share navigation's active entrypoint, flags and compiler disco
 test("Select Entrypoint switches the running worker, preserving open unsaved files", async t => {
   const manifest = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
   assert.ok(manifest.contributes.commands.some(c =>
-    c.command === "uvite.selectEntrypoint" && c.category === "Uvite" && c.title === "Select Entrypoint"));
+    c.command === "microlite.selectEntrypoint" && c.category === "Microlite" && c.title === "Select Entrypoint"));
   const entries = [
     { name: "web", path: "boot.cr", flags: ["web"] },
     { name: "cli", path: "boot.cr", crystalVersion: "1.16.0" }
@@ -1246,10 +1246,10 @@ test("Select Entrypoint switches the running worker, preserving open unsaved fil
     '{% if flag?(:web) %}\n  require "./user"\n{% else %}\n  require "./other"\n{% end %}\nrequire "./main"\n');
   const otherUri = workspaceUri + "/other.cr";
   const host = await activate(t, {
-    files: new Map([[workspaceUri + "/.uvite.json", config]]),
+    files: new Map([[workspaceUri + "/.microlite.json", config]]),
     documents: [main, entry, doc(userUri, user), doc(otherUri, user)]
   });
-  const select = host.events.get("uvite.selectEntrypoint");
+  const select = host.events.get("microlite.selectEntrypoint");
   const definition = async () => (await host.providers.get("definition")(main, pos(1, 9), {}))[0].uri.toString();
   assert.equal(await definition(), userUri);
   await select(); // cancelled
@@ -1257,13 +1257,13 @@ test("Select Entrypoint switches the running worker, preserving open unsaved fil
   assert.match(host.choices[1].description, /1\.16\.0/);
   host.pick = 0;
   await select(); // unchanged
-  assert.ok(!host.sent.some(m => m.method === "uvite/selectEntrypoint"));
+  assert.ok(!host.sent.some(m => m.method === "microlite/selectEntrypoint"));
   host.edit(main, main.getText() + "# unsaved\n");
   const before = host.refreshes;
   host.pick = 1;
   await select();
   assert.ok(host.refreshes > before);
-  assert.deepEqual(host.sent.find(m => m.method === "uvite/selectEntrypoint").params,
+  assert.deepEqual(host.sent.find(m => m.method === "microlite/selectEntrypoint").params,
     { rootUri: workspaceUri, name: "cli" });
   assert.equal(await definition(), otherUri);
   host.pick = 0;
@@ -1272,7 +1272,7 @@ test("Select Entrypoint switches the running worker, preserving open unsaved fil
   assert.equal(await definition(), userUri);
   assert.equal(host.sent.filter(m => m.method === "initialize").length, 1);
   assert.equal(host.sent.filter(m => m.method === "textDocument/didOpen").length, 4);
-  assert.equal(host.files.get(workspaceUri + "/.uvite.json"), config);
+  assert.equal(host.files.get(workspaceUri + "/.microlite.json"), config);
 });
 
 test("desktop selections affect builds only in the selected folder and reset on reload", async t => {
@@ -1280,11 +1280,11 @@ test("desktop selections affect builds only in the selected folder and reset on 
   const config = JSON.stringify({ entrypoints: [
     { path: "main.cr" }, { name: "other", path: "other.cr", flags: ["two"], crystalVersion: "1.16.0" }
   ] });
-  const files = new Map(roots.map(root => [root + "/.uvite.json", config]));
+  const files = new Map(roots.map(root => [root + "/.microlite.json", config]));
   const options = { files, browser: false, trusted: true, folders: roots.map(r => r.href) };
   const host = await activate(t, options);
   host.pick = 3;
-  await host.events.get("uvite.selectEntrypoint")();
+  await host.events.get("microlite.selectEntrypoint")();
   assert.match(host.choices[3].description, /files1/);
   const active = async (host, root) => (await host.checks.settingsFor(root)).activeEntrypoint;
   assert.equal(await active(host, roots[0]), "main.cr");
@@ -1297,14 +1297,14 @@ test("desktop selections affect builds only in the selected folder and reset on 
 
 test("config changes pause stale checks and offer a reload only for workspace settings", async t => {
   const roots = ["first", "second"].map(name => Uri.file(resolve("/ws", name)));
-  const config = Uri.joinPath(roots[0], ".uvite.json");
+  const config = Uri.joinPath(roots[0], ".microlite.json");
   const files = new Map();
   const host = await activate(t, { files, browser: false, trusted: true, folders: roots.map(r => r.href) });
   const settings = host.checks.settingsFor;
-  await host.events.get("uvite.selectEntrypoint")();
+  await host.events.get("microlite.selectEntrypoint")();
   assert.match(host.info, /entrypoints/);
   assert.deepEqual(await settings(roots[0]), {});
-  host.events.get("config:disk")(Uri.joinPath(roots[0], "sub/.uvite.json"));
+  host.events.get("config:disk")(Uri.joinPath(roots[0], "sub/.microlite.json"));
   assert.deepEqual(host.warnings, []);
   files.set(config.href, JSON.stringify({ entrypoints: [{ path: "cli.cr" }] }));
   assert.equal(await settings(roots[0]), undefined); // ahead of watcher
@@ -1315,7 +1315,7 @@ test("config changes pause stale checks and offer a reload only for workspace se
   assert.deepEqual(host.commands, []);
   assert.deepEqual(await settings(roots[1]), {});
   host.action = "Reload Window";
-  host.events.get("config:delete")(Uri.joinPath(roots[1], ".uvite.json"));
+  host.events.get("config:delete")(Uri.joinPath(roots[1], ".microlite.json"));
   assert.equal(await settings(roots[1]), undefined);
   assert.deepEqual(host.commands, ["workbench.action.reloadWindow"]);
 });
@@ -1338,11 +1338,11 @@ test("invalid configuration disables discovery and builds and reports the offend
       .map(crystalVersion => [JSON.stringify({ entrypoints: [{ path: "a.cr", crystalVersion }] }), /crystalVersion/])
   ];
   const folders = cases.map((_, i) => Uri.file(resolve("/test" + i)).href);
-  const files = new Map(folders.map((folder, i) => [folder + "/.uvite.json", cases[i][0]]));
+  const files = new Map(folders.map((folder, i) => [folder + "/.microlite.json", cases[i][0]]));
   const host = await activate(t, { folders, files, browser: false, trusted: true });
   assert.equal(host.errors.length, cases.length);
   for (const [i, folder] of folders.entries()) {
-    const error = host.errors.find(message => message.includes(folder + "/.uvite.json"));
+    const error = host.errors.find(message => message.includes(folder + "/.microlite.json"));
     assert.match(error, cases[i][1]);
     await assert.rejects(host.checks.settingsFor(uri(folder)), cases[i][1]);
   }
@@ -1376,7 +1376,7 @@ for (const browser of [true, false]) {
     };
     const issues = await checked();
     assert.equal(issues.length, 1);
-    assert.equal(issues[0].source, "Uvite");
+    assert.equal(issues[0].source, "Microlite");
     assert.equal(issues[0].severity, 0);
     const actions = host.providers.get("actions");
     const [fix] = await actions(a, span(0, 0, 5), {}, {});

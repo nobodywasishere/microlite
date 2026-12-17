@@ -1,7 +1,7 @@
 //! Each candidate defines the same class. Its definition locations tell us
 //! which require edges the editor actually follows.
+use microlite::Server;
 use serde_json::json;
-use uvite::Server;
 
 fn selected(source: &str, flags: &[&str]) -> Vec<String> {
     selected_files(source, flags, &["on", "off", "common"])
@@ -10,10 +10,10 @@ fn selected(source: &str, flags: &[&str]) -> Vec<String> {
 fn selected_files(source: &str, flags: &[&str], files: &[&str]) -> Vec<String> {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":flags}]}}
+        {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":flags}]}}
     ]}}));
     for file in files {
-        server.request(json!({"method":"uvite/file","params":{
+        server.request(json!({"method":"microlite/file","params":{
             "uri":format!("file:///app/{file}.cr"), "text":"class Marker\nend\n"
         }}));
     }

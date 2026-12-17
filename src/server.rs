@@ -121,11 +121,11 @@ impl Server {
                         "codeActionProvider":{"codeActionKinds":["quickfix"]},
                         "semanticTokensProvider":{"legend":syntax::legend(),"full":true},
                         "signatureHelpProvider":{"triggerCharacters":["(",",",":"],"retriggerCharacters":[")"]},"completionProvider":{"triggerCharacters":[".",":","\"","/","@"]}},
-                    "serverInfo":{"name":"Uvite","version":env!("CARGO_PKG_VERSION")}
+                    "serverInfo":{"name":"Microlite","version":env!("CARGO_PKG_VERSION")}
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
-            "uvite/selectEntrypoint" => {
+            "microlite/selectEntrypoint" => {
                 let root = format!(
                     "{}/",
                     params["rootUri"]
@@ -150,16 +150,16 @@ impl Server {
                 self.sdk = Default::default();
                 return Ok(Value::Bool(true));
             }
-            "uvite/beginExpansions" | "uvite/expansions" => {
+            "microlite/beginExpansions" | "microlite/expansions" => {
                 return self.expansion_request(method, params).ok_or(invalid);
             }
-            "uvite/indexing" => {
+            "microlite/indexing" => {
                 self.indexing = params["active"].as_bool().ok_or(invalid)?;
                 return Ok(Value::Null);
             }
-            "uvite/file" | "uvite/stdlib" => {
+            "microlite/file" | "microlite/stdlib" => {
                 let uri = params["uri"].as_str().ok_or(invalid)?;
-                if method == "uvite/file"
+                if method == "microlite/file"
                     && params["text"].as_str().is_some_and(|text| {
                         self.sources.get(uri).is_some_and(|last| last.text == *text)
                     })
@@ -168,14 +168,14 @@ impl Server {
                 }
                 // A save confirming the current buffer changes the disk
                 // fallback, but didChange already updated the active program.
-                let current = method == "uvite/file"
+                let current = method == "microlite/file"
                     && self
                         .open
                         .get(uri)
                         .is_some_and(|f| params["text"].as_str() == Some(&f.doc.text));
                 if !current {
                     self.clear_program();
-                    if method == "uvite/stdlib"
+                    if method == "microlite/stdlib"
                         || self
                             .stdlib_root
                             .as_ref()
@@ -184,13 +184,13 @@ impl Server {
                         self.sdk = Default::default();
                     }
                 }
-                if method == "uvite/file"
+                if method == "microlite/file"
                     && let Some(project) = Project::find(&self.projects, uri)
                 {
                     self.invalidate_expansions(&project.root.clone());
                 }
                 let macro_sdk =
-                    method == "uvite/stdlib" && uri.ends_with("/compiler/crystal/macros.cr");
+                    method == "microlite/stdlib" && uri.ends_with("/compiler/crystal/macros.cr");
                 match params.get("text") {
                     Some(Value::String(text)) => {
                         let doc = if self.parse_as_template(uri, &params["languageId"], text) {
@@ -204,7 +204,7 @@ impl Server {
                         }
                         self.disk
                             .insert(uri.into(), Project::collect(&self.projects, &doc));
-                        if method == "uvite/file" {
+                        if method == "microlite/file" {
                             if let Some(old) = self.sources.get(uri) {
                                 self.spellings.remove(uri, old);
                             }
@@ -212,7 +212,7 @@ impl Server {
                             self.spellings.insert(uri, &source);
                             self.sources.insert(uri.to_owned(), source);
                         }
-                        if method == "uvite/stdlib" && self.stdlib_root.is_none() {
+                        if method == "microlite/stdlib" && self.stdlib_root.is_none() {
                             // A nested file can arrive first. Hosts know the root,
                             // older clients only sent the original core files.
                             self.stdlib_root = params["rootUri"]

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const MAIN: &str = "file:///app/main.cr";
 const MODEL: &str = "file:///app/model.cr";
@@ -34,10 +34,10 @@ fn workspace(lib: &str, model: &str, body: &str) -> Server {
     request(
         &mut s,
         "initialize",
-        json!({"workspaceFolders":[{"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}}]}),
+        json!({"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}}]}),
     );
     for (uri, text) in [(LIB, lib), (MODEL, model)] {
-        request(&mut s, "uvite/file", json!({"uri":uri,"text":text}));
+        request(&mut s, "microlite/file", json!({"uri":uri,"text":text}));
     }
     open(&mut s, MAIN, &format!("require \"./model\"\n{body}\n"));
     s
@@ -279,12 +279,12 @@ fn recursion_unknown_host_operations_and_bad_output_are_isolated() {
 fn pending_saved_build_cannot_shadow_an_edit_in_a_different_file() {
     let mut s = workspace(EMIT, USE, "Scores.first_score(1)\nScores.first_rank(1)");
     let root = "file:///app";
-    let ticket = request(&mut s, "uvite/beginExpansions", json!({"rootUri":root}));
+    let ticket = request(&mut s, "microlite/beginExpansions", json!({"rootUri":root}));
     open(&mut s, LIB, &EMIT.replace("_score", "_rank"));
     assert_eq!(
         request(
             &mut s,
-            "uvite/expansions",
+            "microlite/expansions",
             json!({"rootUri":root,"ticket":ticket,"records":[
                 [MODEL,3,8,"Scores","def self.first_score(count : Int32) : Int32; end"]
             ]})
@@ -359,7 +359,7 @@ fn cached_sdk_macros_follow_each_targets_flags_and_the_unsaved_sdk() {
         &mut s,
         "initialize",
         json!({"workspaceFolders":[
-            {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}},
+            {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}},
             {"uri":"file:///other"}
         ]}),
     );
@@ -376,7 +376,7 @@ macro describe(name)
 end"#;
     request(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":sdk,"text":source}),
     );
     let other = "file:///other/main.cr";

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn query(method: &str, marked: &str) -> Value {
     let mut server = Server::default();

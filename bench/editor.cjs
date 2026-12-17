@@ -10,7 +10,7 @@ exports.run = async () => {
   const main = vscode.Uri.joinPath(root, "main.cr");
   const entry = vscode.Uri.joinPath(root, "src", "compiler", "crystal.cr");
   const doc = await vscode.workspace.openTextDocument(main);
-  assert.match(doc.getText(), /^require "\.\/src\/compiler\/crystal"\n\ndef uvite_editor_probe/);
+  assert.match(doc.getText(), /^require "\.\/src\/compiler\/crystal"\n\ndef microlite_editor_probe/);
   const editor = await vscode.window.showTextDocument(doc);
   await vscode.workspace.openTextDocument(entry);
   const run = vscode.commands.executeCommand;
@@ -20,7 +20,7 @@ exports.run = async () => {
     assert.ok(performance.now() - start < 120000, "indexing timed out");
     try {
       const plan = await run("vscode.executeDocumentRenameProvider", main,
-        new vscode.Position(2, 7), "uvite_editor_probe_renamed");
+        new vscode.Position(2, 7), "microlite_editor_probe_renamed");
       if (plan?.size === 1) break;
     } catch (error) {
       if (!String(error).includes("complete workspace index")) throw error;
@@ -33,7 +33,7 @@ exports.run = async () => {
       "missing uncalled union on line " + (line + 1));
   }
   const samples = [], saves = [];
-  const errorName = "uvite_deliberately_missing";
+  const errorName = "microlite_deliberately_missing";
   const errors = () => vscode.languages.getDiagnostics(main).filter(d => d.source === "Crystal");
   for (const broken of [true, false]) {
     assert.ok(await editor.edit(edit => edit.replace(doc.lineAt(6).range, broken ? errorName + "()" : "")));

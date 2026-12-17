@@ -1,6 +1,6 @@
 //! Follow assignments generated for a macro block's parameters at its body splice.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"class Row
   def title : String; "title"; end
@@ -20,7 +20,7 @@ end
 
 fn query(lib: &str, source: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{
+    server.request(json!({"method":"microlite/file","params":{
         "uri":"file:///lib.cr", "text":lib
     }}));
     let uri = "file:///client.cr";

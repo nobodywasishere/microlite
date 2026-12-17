@@ -1,4 +1,4 @@
 /target/
-/extension/uvite.wasm
+/extension/microlite.wasm
 /extension/*.vsix
 /extension/stdlib/

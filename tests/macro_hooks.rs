@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const URI: &str = "file:///app/main.cr";
 
@@ -194,7 +194,7 @@ fn hooks_installed_by_dependencies_observe_reopened_types_only_in_the_reachable_
 end"#;
     rpc(
         &mut s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":"file:///app/queue.cr","text":dependency}),
     );
     let source = "require \"./queue\"\nclass Queue\n  def push; end\nend\nQueue.on_push";
@@ -214,7 +214,7 @@ fn hooks_do_not_replay_methods_from_already_loaded_files() {
     let mut s = Server::default();
     rpc(
         &mut s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":"file:///app/base.cr","text":"class Root\n  def initial; end\nend"}),
     );
     let source = r#"require "./base"

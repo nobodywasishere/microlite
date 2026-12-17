@@ -1,7 +1,7 @@
 //! Macro-generated declarations must work from a closed dependency. All
 //! returned locations must still be valid positions in the original file.
+use microlite::{Server, document::Document, index::Index, parser};
 use serde_json::{Value, json};
-use uvite::{Server, document::Document, index::Index, parser};
 
 const LIB: &str = "file:///app/client.cr";
 const MAIN: &str = "file:///app/main.cr";
@@ -27,7 +27,7 @@ end"#;
 
 fn request(source: &str, marked: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":LIB,"text":source}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":source}}));
     let (left, right) = marked.split_once('¦').unwrap();
     let text = format!("require \"./client\"\n{left}{right}");
     server.request(json!({"method":"textDocument/didOpen","params":{

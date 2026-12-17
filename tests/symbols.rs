@@ -1,8 +1,8 @@
 //! Exercise the editor-facing outline, including nesting, exact selections
 //! and signatures. Every selection must point back to the advertised name.
+use microlite::{Server, document::Document};
 use serde_json::{Value, json};
 use std::ops::Range;
-use uvite::{Server, document::Document};
 
 const URI: &str = "file:///src/main.cr";
 
@@ -20,7 +20,7 @@ fn symbols(server: &mut Server, source: &str) -> Value {
         .unwrap();
     assert!(reply.get("error").is_none(), "{reply}");
     let result = &reply["result"];
-    let doc = Document::new(&mut uvite::parser(), source.into(), 1);
+    let doc = Document::new(&mut microlite::parser(), source.into(), 1);
     check_ranges(&doc, result, 0..source.len());
     result.clone()
 }
@@ -344,7 +344,7 @@ fn a_dangling_dot_cannot_swallow_the_next_method() {
 #[test]
 fn edits_replace_the_outline_without_leaking_imports_or_stale_symbols() {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{
+    server.request(json!({"method":"microlite/file","params":{
         "uri":"file:///src/user.cr","text":"class User; end"
     }}));
     let saved = "require \"./user\"\nmodule App\n  def run; end\nend";
@@ -435,7 +435,7 @@ fn comments_between_parameters_do_not_truncate_the_signature() {
 #[test]
 fn visibility_and_method_ownership_do_not_leak_into_siblings() {
     let doc = Document::new(
-        &mut uvite::parser(),
+        &mut microlite::parser(),
         "module App
   private class Box(T)
     private def self.make; new; end
@@ -447,7 +447,7 @@ end"
         .into(),
         1,
     );
-    let index = uvite::index::Index::collect(&doc);
+    let index = microlite::index::Index::collect(&doc);
     let methods: Vec<_> = index
         .declarations
         .iter()

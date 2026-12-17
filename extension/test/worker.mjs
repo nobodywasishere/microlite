@@ -8,7 +8,7 @@ async function workspace(t) {
   const worker = new Worker(new URL("../worker.js", import.meta.url));
   t.after(() => worker.terminate());
 
-  const bytes = await readFile(new URL("../uvite.wasm", import.meta.url));
+  const bytes = await readFile(new URL("../microlite.wasm", import.meta.url));
   const url = new URL("../engine.js", import.meta.url).href;
   let id = 0;
   const notify = (method, params) => worker.postMessage({ jsonrpc: "2.0", method, params });
@@ -36,7 +36,7 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
   const text = 'class User\n  def name : String\n    "hello"\n  end\nend\n';
   const at = character => ({ textDocument: { uri: main }, position: { line: 2, character } });
   const names = async () => (await query("textDocument/completion", at(5))).map(i => i.label);
-  notify("uvite/file", { uri: user, text });
+  notify("microlite/file", { uri: user, text });
   notify("textDocument/didOpen", { textDocument: {
     uri: main, version: 1, languageId: "crystal",
     text: 'require "./user"\nuser = User.new\nuser.name\n'
@@ -51,7 +51,7 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
     textDocument: { uri: user, version: 2 },
     contentChanges: [{ text: text.replace("name", "nickname") }]
   });
-  await query("uvite/barrier");
+  await query("microlite/barrier");
   const changed = await names();
   assert.ok(changed.includes("nickname"));
   assert.ok(!changed.includes("name"));
@@ -104,7 +104,7 @@ test("the SDK forwards a missing call through a generated method after edits", {
   const { query, notify } = await workspace(t);
   const sdk = new URL("../stdlib/", import.meta.url);
   const object = new URL("object.cr", sdk);
-  notify("uvite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
+  notify("microlite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
   const uri = "file:///workspace/reader.cr";
   const source = `require "object"
 class Row
@@ -155,7 +155,7 @@ test("Crystal's delegate preserves the receiver type through a splat and block",
   const { query, notify } = await workspace(t);
   const sdk = new URL("../stdlib/", import.meta.url);
   const object = new URL("object.cr", sdk);
-  notify("uvite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
+  notify("microlite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
   const uri = "file:///workspace/books.cr";
   const text = `require "object"
 class Book
@@ -193,7 +193,7 @@ test("macro editing follows the bundled SDK through incomplete and unsaved expre
   const sdk = new URL("../stdlib/", import.meta.url);
   const file = new URL("compiler/crystal/macros.cr", sdk);
   const text = await readFile(file, "utf8");
-  notify("uvite/stdlib", { rootUri: sdk.href, uri: file.href, text });
+  notify("microlite/stdlib", { rootUri: sdk.href, uri: file.href, text });
   const uri = "file:///workspace/macros.cr";
   let version = 0;
   async function at(method, source) {

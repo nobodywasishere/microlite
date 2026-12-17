@@ -9,8 +9,8 @@
 # method. The host keeps any existing type declaration in preference.
 # Escape raw JSON fields because Crystal literals also escape interpolation.
 macro finished
-  {% root = "UVITE_PROJECT_ROOT" %}
-  {% marker = "UVITE_MACRO_RECORD" %}
+  {% root = "MICROLITE_PROJECT_ROOT" %}
+  {% marker = "MICROLITE_MACRO_RECORD" %}
   {% escapes = {"\"" => "\\\"", "\\" => "\\\\", "\n" => "\\n", "\t" => "\\t", "\r" => "\\r", "\b" => "\\b", "\f" => "\\f"} %}
 
   {% literals = %w(NumberLiteral StringLiteral BoolLiteral NilLiteral CharLiteral ArrayLiteral HashLiteral NamedTupleLiteral TupleLiteral RegexLiteral) %}

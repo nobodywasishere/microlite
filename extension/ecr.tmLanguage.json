@@ -1,9 +1,9 @@
 {
   "name": "Embedded Crystal",
-  "scopeName": "text.html.uvite-ecr",
+  "scopeName": "text.html.microlite-ecr",
   "patterns": [{ "include": "text.html.basic" }],
   "injections": {
-    "L:text.html.uvite-ecr - (meta.embedded.crystal | comment.block.ecr | constant.character.escape.ecr)": {
+    "L:text.html.microlite-ecr - (meta.embedded.crystal | comment.block.ecr | constant.character.escape.ecr)": {
       "patterns": [
         { "name": "constant.character.escape.ecr", "begin": "<%-?%", "end": "-?%>" },
         { "name": "comment.block.ecr", "begin": "<%-?#", "end": "-?%>" },

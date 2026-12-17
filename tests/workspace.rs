@@ -1,8 +1,8 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn disk(server: &mut Server, uri: &str, text: Option<&str>) {
-    server.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
 }
 
 fn open(server: &mut Server, uri: &str, text: &str) {
@@ -145,7 +145,7 @@ fn configured_entrypoints_use_the_same_uri_encoding_as_requires() {
     for boot in ["%2B", "+"] {
         let mut server = Server::default();
         server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-            {"uri":"file:///app", "uvite":{"entrypoints":[{"path":"src/空 + %.cr"}]}}
+            {"uri":"file:///app", "microlite":{"entrypoints":[{"path":"src/空 + %.cr"}]}}
         ]}}));
         disk(
             &mut server,
@@ -206,7 +206,7 @@ end"#,
         ),
         ("object", "class Object\n def not_nil!; self; end\nend"),
     ] {
-        server.request(json!({"method":"uvite/stdlib","params":{
+        server.request(json!({"method":"microlite/stdlib","params":{
             "uri":format!("file:///sdk/{name}.cr"),"text":text
         }}));
     }

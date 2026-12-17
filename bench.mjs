@@ -8,7 +8,7 @@ const [, , root, location] = process.argv;
 const match = /^(.*):(\d+):(\d+)$/.exec(location);
 if (!match) throw new Error("usage: node bench.mjs ROOT RELATIVE_PATH:LINE:COLUMN");
 const [, path, line, column] = match;
-const run = await createEngine(readFileSync(new URL("./extension/uvite.wasm", import.meta.url)));
+const run = await createEngine(readFileSync(new URL("./extension/microlite.wasm", import.meta.url)));
 const start = performance.now();
 let files = 0;
 function scan(dir) {
@@ -17,7 +17,7 @@ function scan(dir) {
     if (item.isDirectory() && !["node_modules", ".git"].includes(item.name)) scan(file);
     if (!item.isFile() || !file.endsWith(".cr")) continue;
     const uri = pathToFileURL(file).href;
-    run({ method: "uvite/file", params: { uri, text: readFileSync(file, "utf8") } });
+    run({ method: "microlite/file", params: { uri, text: readFileSync(file, "utf8") } });
     files++;
   }
 }

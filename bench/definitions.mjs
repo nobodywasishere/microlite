@@ -17,11 +17,11 @@ try {
   console.error(client.info.serverInfo || program, client.ready || "fixed wait", queries.length, "queries");
   // Offline replay keeps both runs on the same compiler input. No server
   // needs to execute code from the benchmark project during a lookup.
-  if (process.env.UVITE_EXPANSIONS) {
+  if (process.env.MICROLITE_EXPANSIONS) {
     const rootUri = pathToFileURL(root).href;
-    const records = JSON.parse(readFileSync(process.env.UVITE_EXPANSIONS, "utf8"));
-    const ticket = await client.request("uvite/beginExpansions", { rootUri });
-    const accepted = await client.request("uvite/expansions", { rootUri, ticket, records });
+    const records = JSON.parse(readFileSync(process.env.MICROLITE_EXPANSIONS, "utf8"));
+    const ticket = await client.request("microlite/beginExpansions", { rootUri });
+    const accepted = await client.request("microlite/expansions", { rootUri, ticket, records });
     if (!accepted) throw Error("stale expansion snapshot");
   }
   const totals = Object.create(null);

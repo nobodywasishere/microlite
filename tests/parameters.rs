@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const URI: &str = "file:///src/main.cr";
 const SERVICE: &str = "# Parse a lucky query.\n#\n# Returns *text* and a flag.\ndef detect_feeling_lucky(q : String) : {String, Bool}\n  {q, false}\nend\n";
@@ -297,7 +297,7 @@ fn cross_file_docs_and_hints_refresh_with_the_declaration_index() {
         (SERVICE.replace("q : String", "query : String"), "query"),
     ] {
         server.request(
-            json!({"method":"uvite/file","params":{"uri":"file:///src/api.cr","text":text}}),
+            json!({"method":"microlite/file","params":{"uri":"file:///src/api.cr","text":text}}),
         );
         let result = run(&mut server, "signatureHelp", &caller.replace("\"x\"", "¦"));
         assert_eq!(
@@ -324,7 +324,7 @@ fn docs_do_not_cross_blank_lines_or_pick_up_trailing_comments() {
 #[test]
 fn partial_receiver_call_immediately_before_end_survives_a_deleted_argument() {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{
+    server.request(json!({"method":"microlite/file","params":{
         "uri":"file:///src/user.cr","text":"class User\n  def search(q : String, limit : Int32); end\nend"
     }}));
     let prefix = "require \"./user\"\r\ndef greet(user : User)\r\n  user.search(\"🔍\", ";

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn query(method: &str, source: &str) -> Value {
     let uri = "file:///app/main.cr";

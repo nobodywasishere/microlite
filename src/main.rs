@@ -1,4 +1,5 @@
 //! Native hosts for the same JSON-RPC engine used by the editor worker.
+use microlite::Server;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -7,7 +8,6 @@ use std::{
     sync::mpsc,
 };
 use url::Url;
-use uvite::Server;
 
 mod mcp;
 mod native_macros;
@@ -26,12 +26,12 @@ fn main() -> io::Result<()> {
         [cmd, location] if cmd == "inspect" => inspect(location),
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "uvite [--stdio] [--macros]\n  --macros runs project macros after indexing and on save. Use only with trusted workspaces.\nuvite --mcp [ROOT]\nuvite inspect PATH:LINE:COLUMN (1-based UTF-16)"
+                "microlite [--stdio] [--macros]\n  --macros runs project macros after indexing and on save. Use only with trusted workspaces.\nmicrolite --mcp [ROOT]\nmicrolite inspect PATH:LINE:COLUMN (1-based UTF-16)"
             );
             Ok(())
         }
         _ => Err(io::Error::other(
-            "usage: uvite [--stdio] [--macros] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
+            "usage: microlite [--stdio] [--macros] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
         )),
     }
 }
@@ -123,7 +123,7 @@ fn normalize_drives(params: &mut Value) {
 }
 
 fn config(root: &Path) -> Option<Value> {
-    let path = root.join(".uvite.json");
+    let path = root.join(".microlite.json");
     if !path.is_file() {
         return None;
     }
@@ -168,7 +168,7 @@ fn workspace(params: &mut Value) -> (Vec<PathBuf>, Value) {
                 if stdlib.is_null() {
                     stdlib = options["stdlibPath"].clone();
                 }
-                folder["uvite"] = options;
+                folder["microlite"] = options;
             }
             roots.push(root);
         }
@@ -239,7 +239,7 @@ fn stdlib_root(setting: &Value, workspaces: &[PathBuf]) -> Option<PathBuf> {
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            env::var_os("UVITE_STDLIB_PATH")
+            env::var_os("MICROLITE_STDLIB_PATH")
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from)
         })
@@ -330,9 +330,9 @@ fn disk_file(
     let loaded = deleted || text.is_some();
     let message = match sdk {
         Some(root) => {
-            json!({"method":"uvite/stdlib", "params":{"rootUri":root.as_str(), "uri":uri, "text":text}})
+            json!({"method":"microlite/stdlib", "params":{"rootUri":root.as_str(), "uri":uri, "text":text}})
         }
-        None => json!({"method":"uvite/file", "params":{"uri":uri, "text":text}}),
+        None => json!({"method":"microlite/file", "params":{"uri":uri, "text":text}}),
     };
     server.request(message);
     loaded
@@ -403,7 +403,7 @@ fn index(server: &mut Server, path: &Path, sdk: Option<&Url>) -> bool {
 }
 
 fn indexing_state(server: &mut Server, active: bool) {
-    server.request(json!({"method":"uvite/indexing", "params":{"active":active}}));
+    server.request(json!({"method":"microlite/indexing", "params":{"active":active}}));
 }
 
 fn update(server: &mut Server, message: &Value) -> bool {
@@ -438,7 +438,7 @@ fn update(server: &mut Server, message: &Value) -> bool {
 
 // The native host scans lazily, so the final file count is unknown until
 // both iterators finish. Never pause the scan for the client's token reply.
-const INDEX_TOKEN: &str = "uvite/indexing";
+const INDEX_TOKEN: &str = "microlite/indexing";
 
 enum Progress {
     Off,
@@ -468,7 +468,7 @@ fn progress(output: &mut impl Write, kind: &str, files: usize) -> io::Result<()>
     let unit = if files == 1 { "file" } else { "files" };
     let mut value = json!({"kind":kind,"message":format!("{files} {unit}")});
     if kind == "begin" {
-        value["title"] = json!("Uvite · Indexing…");
+        value["title"] = json!("Microlite · Indexing…");
         value["cancellable"] = json!(false);
     }
     work_done(output, &json!(INDEX_TOKEN), value)
@@ -659,7 +659,7 @@ fn serve(macros: bool) -> io::Result<()> {
             work_done(
                 &mut output,
                 token,
-                json!({"kind":"begin","title":"Uvite · Finding references…","cancellable":false}),
+                json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":false}),
             )?;
         }
         let response = server.request(message);
@@ -706,7 +706,7 @@ fn inspect(location: &str) -> io::Result<()> {
         .or_else(|| {
             parent
                 .ancestors()
-                .find(|dir| dir.join(".uvite.json").is_file())
+                .find(|dir| dir.join(".microlite.json").is_file())
         })
         .unwrap_or(parent);
     let mut server = Server::default();
@@ -747,22 +747,22 @@ mod tests {
 
     #[test]
     fn native_workspace_forwards_compact_unknowns_without_requiring_entrypoints() {
-        let root = env::temp_dir().join(format!("uvite config {}", std::process::id()));
+        let root = env::temp_dir().join(format!("microlite config {}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        fs::write(root.join(".uvite.json"), r#"{"compactUnknowns":false}"#).unwrap();
+        fs::write(root.join(".microlite.json"), r#"{"compactUnknowns":false}"#).unwrap();
         let uri = Url::from_file_path(&root).unwrap();
         let mut params = json!({"rootUri":uri.as_str()});
         workspace(&mut params);
         fs::remove_dir_all(root).unwrap();
         assert_eq!(
-            params["workspaceFolders"][0]["uvite"],
+            params["workspaceFolders"][0]["microlite"],
             json!({"compactUnknowns":false})
         );
     }
 
     #[test]
     fn workspace_scans_include_templates_and_report_failures_and_truncation() {
-        let root = env::temp_dir().join(format!("uvite scan {}", std::process::id()));
+        let root = env::temp_dir().join(format!("microlite scan {}", std::process::id()));
         fs::create_dir(&root).unwrap();
         for name in ["view.html.ecr", "main.cr", "ignored.txt"] {
             fs::write(root.join(name), "").unwrap();

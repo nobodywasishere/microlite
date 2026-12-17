@@ -1,6 +1,6 @@
 //! Exercise the public protocol with the same unsaved document across switches.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const ROOT: &str = "file:///app";
 const DOC: &str = "file:///app/view.cr";
@@ -18,7 +18,7 @@ fn start(settings: Value) -> Server {
     rpc(
         &mut s,
         "initialize",
-        json!({"workspaceFolders":[{"uri":ROOT,"uvite":settings}]}),
+        json!({"workspaceFolders":[{"uri":ROOT,"microlite":settings}]}),
     );
     s
 }
@@ -27,7 +27,7 @@ fn select(s: &mut Server, name: &str) {
     assert_eq!(
         rpc(
             s,
-            "uvite/selectEntrypoint",
+            "microlite/selectEntrypoint",
             json!({"rootUri":"file:///app/", "name":name})
         ),
         true
@@ -37,7 +37,7 @@ fn select(s: &mut Server, name: &str) {
 fn file(s: &mut Server, name: &str, text: &str) {
     rpc(
         s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":format!("{ROOT}/{name}.cr"),"text":text}),
     );
 }
@@ -176,7 +176,7 @@ end"#,
     ] {
         rpc(
             &mut s,
-            "uvite/stdlib",
+            "microlite/stdlib",
             json!({"rootUri":"file:///sdk","uri":format!("file:///sdk/{name}.cr"),"text":text}),
         );
     }
@@ -233,9 +233,9 @@ fn failed_selection_preserves_the_active_program_and_switching_rejects_old_ticke
         {"path":"first.cr","flags":["preview"]},
         {"path":"second.cr","crystalVersion":"1.23.0-dev"}
     ]}));
-    let ticket = rpc(&mut s, "uvite/beginExpansions", json!({"rootUri":ROOT}));
+    let ticket = rpc(&mut s, "microlite/beginExpansions", json!({"rootUri":ROOT}));
     for (root, name) in [(ROOT, "missing"), ("file:///other", "second.cr")] {
-        let err = s.request(json!({"id":2,"method":"uvite/selectEntrypoint","params":{"rootUri":root,"name":name}})).unwrap();
+        let err = s.request(json!({"id":2,"method":"microlite/selectEntrypoint","params":{"rootUri":root,"name":name}})).unwrap();
         assert_eq!(err["error"]["code"], -32602);
         let (path, flags) = s.reflection_inputs(ROOT).unwrap();
         assert_eq!(path, Some("first.cr"));
@@ -244,13 +244,13 @@ fn failed_selection_preserves_the_active_program_and_switching_rejects_old_ticke
     select(&mut s, "second.cr");
     assert!(s.reflection_inputs(ROOT).is_none());
     let denied = s
-        .request(json!({"id":3,"method":"uvite/beginExpansions","params":{"rootUri":ROOT}}))
+        .request(json!({"id":3,"method":"microlite/beginExpansions","params":{"rootUri":ROOT}}))
         .unwrap();
     assert_eq!(denied["error"]["code"], -32602);
     assert_eq!(
         rpc(
             &mut s,
-            "uvite/expansions",
+            "microlite/expansions",
             json!({"rootUri":ROOT,"ticket":ticket,"records":[]})
         ),
         false

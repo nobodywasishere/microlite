@@ -1,7 +1,7 @@
 //! Replay the same edits a client sends. A fresh parse is an oracle for stale
 //! state only. Feature tests separately assert the meaning of each result.
+use microlite::Server;
 use serde_json::json;
-use uvite::Server;
 
 const URI: &str = "file:///edit.cr";
 

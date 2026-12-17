@@ -1,11 +1,13 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn query(lib: &str, source: &str, method: &str) -> Value {
     let mut server = Server::default();
     let uri = "file:///app/main.cr";
     let (prefix, rest) = source.split_once('¦').unwrap();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///app/lib.cr","text":lib}}));
+    server.request(
+        json!({"method":"microlite/file","params":{"uri":"file:///app/lib.cr","text":lib}}),
+    );
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"version":1,"text":format!("require \"./lib\"\n{prefix}{rest}\n")}
     }}));

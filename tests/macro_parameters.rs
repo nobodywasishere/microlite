@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const API: &str = r#"{% skip_file unless flag?(:docs) %}
 module Crystal::Macros
@@ -59,7 +59,7 @@ fn query(source: &str, method: &str) -> Value {
     );
     send(
         &mut server,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk", "uri":"file:///sdk/compiler/crystal/macros.cr","text":API}),
     );
     let text = format!("{RUNTIME}{}", source.replace('¦', ""));

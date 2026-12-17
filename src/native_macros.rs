@@ -38,7 +38,7 @@ impl Builds {
             let Some(path) = file_path(uri) else { continue };
             let stdlib = params["initializationOptions"]
                 .get("stdlibPath")
-                .or_else(|| folder["uvite"].get("stdlibPath"))
+                .or_else(|| folder["microlite"].get("stdlibPath"))
                 .and_then(Value::as_str)
                 .map(PathBuf::from);
             folders.push(Folder {
@@ -144,20 +144,19 @@ impl Builds {
             }
         }
         let uri = folder.uri.clone();
-        let ticket =
-            server.request(
-                json!({"method":"uvite/beginExpansions","id":0,"params":{"rootUri":uri}}),
-            )?["result"]
-                .as_u64()?;
-        let marker = format!("UVITE_{:016x}_", RandomState::new().hash_one(ticket));
+        let ticket = server.request(
+            json!({"method":"microlite/beginExpansions","id":0,"params":{"rootUri":uri}}),
+        )?["result"]
+            .as_u64()?;
+        let marker = format!("MICROLITE_{:016x}_", RandomState::new().hash_one(ticket));
         let prefix = format!(
             "{}/",
             root.to_str()?.replace('\\', "/").trim_end_matches('/')
         );
         let suffix = include_str!("../extension/expansions.cr")
-            .replace("\"UVITE_MACRO_RECORD\"", &json!(marker).to_string())
+            .replace("\"MICROLITE_MACRO_RECORD\"", &json!(marker).to_string())
             .replace(
-                "\"UVITE_PROJECT_ROOT\"",
+                "\"MICROLITE_PROJECT_ROOT\"",
                 &json!(prefix).to_string().replace("#{", "\\#{"),
             );
         let mut child = command
@@ -178,7 +177,7 @@ impl Builds {
         let (tx, result) = mpsc::channel();
         thread::spawn(move || {
             if let Some(records) = records(stdout, &marker, &roots[i]) {
-                let _ = tx.send(json!({"method":"uvite/expansions","params":{"rootUri":uri,"ticket":ticket,"records":records}}));
+                let _ = tx.send(json!({"method":"microlite/expansions","params":{"rootUri":uri,"ticket":ticket,"records":records}}));
             }
         });
         Some(Job {

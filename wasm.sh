@@ -7,4 +7,4 @@ export AR_wasm32_wasip1="${AR_wasm32_wasip1:-llvm-ar}"
 export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SYSROOT -DNDEBUG"
 cargo build --locked --release --target wasm32-wasip1 --lib
 mkdir -p extension
-cp target/wasm32-wasip1/release/uvite.wasm extension/
+cp target/wasm32-wasip1/release/microlite.wasm extension/

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const MAIN: &str = "file:///app/main.cr";
 const API: &str = "file:///sdk/compiler/crystal/macros.cr";
@@ -60,12 +60,12 @@ fn server() -> Server {
     );
     send(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":API,"text":DOCS}),
     );
     send(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":"file:///sdk/prelude.cr",
         "text":"class String\n def runtime_only; end\nend\nclass ASTNode\n def unrelated; end\nend"}),
     );
@@ -222,7 +222,7 @@ end
     let gone = DOCS.replace("stringify", "transformed");
     send(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":API,"text":gone}),
     );
     let current = body(&mut s, "{{ foo.¦ }}", "completion");
@@ -353,7 +353,7 @@ fn macro_collections_preserve_syntax_kinds_and_common_methods() {
     let sdk = DOCS.replace("    def upcase : StringLiteral; end", "    def upcase : StringLiteral; end\n    def size : NumberLiteral; end\n  end\n  class SymbolLiteral < ASTNode\n    def upcase : SymbolLiteral; end\n  end\n  class HashLiteral < ASTNode\n    def map(&) : ArrayLiteral; end");
     send(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":API,"text":sdk}),
     );
     for (expr, kind) in [
@@ -429,7 +429,7 @@ fn combining_macro_collections_preserves_both_sides_after_reassignment() {
     let sdk = DOCS.replace("    def map(&)", "    def +(other : ArrayLiteral) : ArrayLiteral; end\n    def reject(&) : ArrayLiteral; end\n    def map(&)");
     send(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":API,"text":sdk}),
     );
     let expr = "{% list = @type.methods.select(&.name)\n list = list.reject(&.name) + list.select(&.name) %}\n{% for item in list %}{{ item.¦ }}{% end %}";

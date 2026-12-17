@@ -1,10 +1,10 @@
 //! Calls whose result is supplied by a different overload or its fallback block.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn query(lib: &str, source: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{
+    server.request(json!({"method":"microlite/file","params":{
         "uri":"file:///lib.cr", "text":lib
     }}));
     let uri = "file:///client.cr";

@@ -1,6 +1,6 @@
 //! A nil receiver and a missing key are independent paths in a closed method.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"module Store
   class Entry
@@ -26,7 +26,7 @@ end"#;
 
 fn query(lib: &str, method: &str, body: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr","text":lib}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":lib}}));
     let source = format!("require \"./lib\"\ntable = Store::Table.new\n{body}");
     let (left, right) = source.split_once('¦').unwrap();
     let uri = "file:///view.cr";

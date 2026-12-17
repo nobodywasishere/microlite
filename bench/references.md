@@ -4,8 +4,8 @@ Prepare a [trusted compiler export](README.md#prepare-one-shared-corpus). Use th
 
 ```sh
 probes=bench/crystal-1.22.3.txt
-node bench/references.mjs "$project" "$probes" target/uvite-before-refs --stdio > "$stage/refs-before.jsonl"
-node bench/references.mjs "$project" "$probes" target/release/uvite --stdio > "$stage/refs-after.jsonl"
+node bench/references.mjs "$project" "$probes" target/microlite-before-refs --stdio > "$stage/refs-before.jsonl"
+node bench/references.mjs "$project" "$probes" target/release/microlite --stdio > "$stage/refs-after.jsonl"
 node bench/references.mjs --compare "$probes" "$stage/refs-before.jsonl" "$stage/refs-after.jsonl"
 ```
 

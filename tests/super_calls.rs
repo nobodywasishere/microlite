@@ -1,7 +1,7 @@
 //! super looks up an ancestor implementation with the enclosing method name.
 //! The child declaration and top-level methods are never fallback candidates.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn ask(source: &str, method: &str, parents: &str) -> Value {
     let (before, after) = source.split_once('¦').unwrap();
@@ -12,7 +12,7 @@ fn ask(source: &str, method: &str, parents: &str) -> Value {
     );
     if !parents.is_empty() {
         server.request(
-            json!({"method":"uvite/file","params":{"uri":"file:///app/parent.cr","text":parents}}),
+            json!({"method":"microlite/file","params":{"uri":"file:///app/parent.cr","text":parents}}),
         );
     }
     server.request(

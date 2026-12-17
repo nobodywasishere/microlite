@@ -13,7 +13,7 @@ use std::{
 };
 use url::Url;
 
-const UVITE: &str = env!("CARGO_BIN_EXE_uvite");
+const MICROLITE: &str = env!("CARGO_BIN_EXE_microlite");
 
 struct Client {
     root: PathBuf,
@@ -25,16 +25,16 @@ impl Client {
     fn start(explicit: bool) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "uvite mcp 💎 {}-{}",
+            "microlite mcp 💎 {}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&dir).unwrap();
         let root = dir.canonicalize().unwrap();
-        let mut command = Command::new(UVITE);
+        let mut command = Command::new(MICROLITE);
         command
             .arg("--mcp")
-            .env("UVITE_STDLIB_PATH", root.join("missing-sdk"));
+            .env("MICROLITE_STDLIB_PATH", root.join("missing-sdk"));
         if explicit {
             command.arg(&root);
         } else {
@@ -132,7 +132,7 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
     assert_eq!(c.reply()["error"]["code"], -32600);
     assert_eq!(c.request("tools/list", json!({}))["error"]["code"], -32002);
     let result = c.initialize("future");
-    assert_eq!(result["serverInfo"]["name"], "uvite");
+    assert_eq!(result["serverInfo"]["name"], "microlite");
     assert_eq!(result["protocolVersion"], "2025-11-25");
     assert_eq!(result["capabilities"], json!({"tools":{}}));
     let response = c.request("tools/list", json!({}));
@@ -152,7 +152,7 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
 fn queries_project_graph_templates_and_utf16_positions_and_refreshes_disk_sources() {
     let mut c = Client::start(true);
     assert_eq!(c.initialize("2025-06-18")["protocolVersion"], "2025-06-18");
-    c.write(".uvite.json", r#"{"entrypoints":[{"path":"other.cr"},{"name":"dev","path":"boot.cr","flags":["dev"],"crystalVersion":"1.21.0"}],"activeEntrypoint":"dev"}"#);
+    c.write(".microlite.json", r#"{"entrypoints":[{"path":"other.cr"},{"name":"dev","path":"boot.cr","flags":["dev"],"crystalVersion":"1.21.0"}],"activeEntrypoint":"dev"}"#);
     c.write(
         "boot.cr",
         "{% if flag?(:dev) && compare_versions(Crystal::VERSION, \"1.22.0\") < 0 %}\nrequire \"./user\"\n{% end %}\nrequire \"./page\"\n",

@@ -1,9 +1,9 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn returned(source: &str, call: &str, expected: &str) {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{
+    server.request(json!({"method":"microlite/file","params":{
         "uri":"file:///lib.cr","text":source
     }}));
     let uri = "file:///demo.cr";

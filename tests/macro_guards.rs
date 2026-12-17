@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::json;
-use uvite::Server;
 
 fn generated(source: &str) -> Vec<String> {
     let uri = "file:///app/main.cr";

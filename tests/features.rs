@@ -1,7 +1,7 @@
 //! Expectations use the editor's coordinates. ¦ is the cursor and «…» is the
 //! exact destination of a definition request, including operator punctuation.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const URI: &str = "file:///project/main.cr";
 

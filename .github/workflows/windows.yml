@@ -28,4 +28,4 @@ jobs:
       - name: Build the release executable
         run: cargo +stable build --locked --release --target x86_64-pc-windows-msvc
       - name: Run the release executable
-        run: .\target\x86_64-pc-windows-msvc\release\uvite.exe --help
+        run: .\target\x86_64-pc-windows-msvc\release\microlite.exe --help

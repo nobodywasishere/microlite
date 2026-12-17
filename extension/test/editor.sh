@@ -5,13 +5,13 @@ cd "$(dirname "$0")/../.."
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor.XXXXXX")
 mkdir -p "$dir/sample/.vscode"
-printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.uvite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
+printf '%s\n' '{"[crystal]":{"editor.defaultFormatter":"nobodywasishere.microlite","editor.formatOnSave":true}}' >"$dir/sample/.vscode/settings.json"
 printf '%s\n' 'p = title' >"$dir/sample/view.slang"
 printf '\n' >"$dir/sample/format.cr"
 # Exercise the bundled fallback by default or verify automatic discovery.
 sdk=''
-if [ -z "${UVITE_TEST_SDK:-}" ]; then sdk='"stdlibPath":"missing-sdk",'; fi
-cat >"$dir/sample/.uvite.json" <<JSON
+if [ -z "${MICROLITE_TEST_SDK:-}" ]; then sdk='"stdlibPath":"missing-sdk",'; fi
+cat >"$dir/sample/.microlite.json" <<JSON
 {
   $sdk
   "entrypoints": [
@@ -125,7 +125,7 @@ def label_for(model : Edition)
   model.label
 end
 CR
-"${CODE:-code}" --extensionDevelopmentPath="${UVITE_EXTENSION:-$PWD/extension}" \
+"${CODE:-code}" --extensionDevelopmentPath="${MICROLITE_EXTENSION:-$PWD/extension}" \
   --extensionTestsPath="$PWD/extension/test/editor.cjs" \
   --user-data-dir="$dir/profile" --extensions-dir="$dir/extensions" \
   --disable-extensions --disable-workspace-trust --skip-welcome --skip-release-notes \

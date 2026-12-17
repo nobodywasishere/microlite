@@ -62,13 +62,13 @@ function settingsForProject(config) {
 
 // A malformed target can still allow editing, but must never silently build a different program.
 async function projectSettings(root, strict = false) {
-  const file = Uri.joinPath(root, ".uvite.json");
+  const file = Uri.joinPath(root, ".microlite.json");
   try {
     return settingsForProject(JSON.parse(await read(file)));
   } catch (error) {
     if (error.code === "FileNotFound") return;
     if (strict) throw error;
-    vscode.window.showErrorMessage("Uvite could not load " + file.toString() + ". " + error.message);
+    vscode.window.showErrorMessage("Microlite could not load " + file.toString() + ". " + error.message);
     // Tell the worker the target is invalid so automatic discovery stays off.
     return { entrypoints: [] };
   }
@@ -77,7 +77,7 @@ async function projectSettings(root, strict = false) {
 async function project(folder) {
   const result = { uri: folder.uri.toString(), name: folder.name };
   const settings = await projectSettings(folder.uri);
-  if (settings) result.uvite = settings;
+  if (settings) result.microlite = settings;
   return result;
 }
 
@@ -149,10 +149,10 @@ function formatter(folders) {
 
 async function libraryCandidates(folders) {
   if (!workspace.isTrusted) return [];
-  const configured = folders.find(f => f.uvite?.stdlibPath);
+  const configured = folders.find(f => f.microlite?.stdlibPath);
   if (configured) {
     const folder = Uri.parse(configured.uri);
-    const path = configured.uvite.stdlibPath;
+    const path = configured.microlite.stdlibPath;
     if (!absolute(path)) return [Uri.joinPath(folder, path)];
     return [folder.scheme === "file" ? Uri.file(path) : folder.with({ path })];
   }
@@ -160,8 +160,8 @@ async function libraryCandidates(folders) {
       folders.some(f => Uri.parse(f.uri).scheme !== "file")) return [];
 
   const path = require("node:path");
-  const { CRYSTAL_PATH = "", HOMEBREW_PREFIX, UVITE_STDLIB_PATH } = process.env;
-  if (UVITE_STDLIB_PATH) return path.isAbsolute(UVITE_STDLIB_PATH) ? [Uri.file(UVITE_STDLIB_PATH)] : [];
+  const { CRYSTAL_PATH = "", HOMEBREW_PREFIX, MICROLITE_STDLIB_PATH } = process.env;
+  if (MICROLITE_STDLIB_PATH) return path.isAbsolute(MICROLITE_STDLIB_PATH) ? [Uri.file(MICROLITE_STDLIB_PATH)] : [];
   const detected = process.env.PATH ? await compilerPath(folders, path).catch(() => "") : "";
   const roots = [...CRYSTAL_PATH.split(path.delimiter), ...detected.split(path.delimiter)];
   if (HOMEBREW_PREFIX) roots.push(HOMEBREW_PREFIX + "/share/crystal/src", HOMEBREW_PREFIX + "/opt/crystal/share/crystal/src");
@@ -186,7 +186,7 @@ async function* installedFiles(root, client) {
     try {
       entries = await workspace.fs.readDirectory(uri);
     } catch (error) {
-      if (!client.stopped) console.warn("Uvite:", uri.toString(), error);
+      if (!client.stopped) console.warn("Microlite:", uri.toString(), error);
       continue;
     }
     for (const [name, type] of entries) {
@@ -201,9 +201,9 @@ async function* installedFiles(root, client) {
 // The two scans run concurrently. A local SDK is discovered lazily, so
 // show a count until both totals are known instead of revising a percentage.
 function indexingStatus() {
-  let item = vscode.window.createStatusBarItem("uvite.indexing", vscode.StatusBarAlignment.Left);
-  item.name = "Uvite indexing";
-  const title = "$(loading~spin) Uvite · Indexing…";
+  let item = vscode.window.createStatusBarItem("microlite.indexing", vscode.StatusBarAlignment.Left);
+  item.name = "Microlite indexing";
+  const title = "$(loading~spin) Microlite · Indexing…";
   item.text = title;
   item.tooltip = "Discovering workspace and Crystal standard library files";
   item.show();
@@ -254,10 +254,10 @@ async function loadLibrary(context, client) {
     const uri = Uri.joinPath(root, name);
     try {
       const text = await read(uri);
-      client.notify("uvite/stdlib", { rootUri, uri: uri.toString(), text }, true);
+      client.notify("microlite/stdlib", { rootUri, uri: uri.toString(), text }, true);
       loaded++;
     } catch (error) {
-      if (!client.stopped && error.code !== "FileNotFound") console.warn("Uvite:", uri.toString(), error);
+      if (!client.stopped && error.code !== "FileNotFound") console.warn("Microlite:", uri.toString(), error);
     }
   }
   for (let i = 0; i < priority.length && !client.stopped; i += 8) {
@@ -277,7 +277,7 @@ async function loadLibrary(context, client) {
       await Promise.all(batch.map(send));
       batch.length = 0;
       if (client.stopped) return;
-      await client.request("uvite/barrier");
+      await client.request("microlite/barrier");
       client.indexing.library(loaded, total);
     }
     for await (const name of files) {
@@ -311,7 +311,7 @@ const activity = {
 
 async function connect(context) {
   const resource = name => Uri.joinPath(context.extensionUri, name);
-  const bytes = await workspace.fs.readFile(resource("uvite.wasm"));
+  const bytes = await workspace.fs.readFile(resource("microlite.wasm"));
   const pending = new Map();
   let worker, url, failure, indexing, id = 0, revision = 0;
 
@@ -346,10 +346,10 @@ async function connect(context) {
     worker = new Worker(context.asAbsolutePath("worker.js"));
     worker.on("message", receive);
     worker.on("error", fail);
-    worker.on("exit", code => fail(new Error("Uvite worker exited with code " + code)));
+    worker.on("exit", code => fail(new Error("Microlite worker exited with code " + code)));
   }
   const hints = new vscode.EventEmitter();
-  context.subscriptions.push(hints, { dispose: () => fail(new Error("Uvite stopped")) });
+  context.subscriptions.push(hints, { dispose: () => fail(new Error("Microlite stopped")) });
 
   // A reply may refer to a different document than the one under the cursor.
   // Background indexing and disk updates hidden by open buffers don't
@@ -380,7 +380,7 @@ async function connect(context) {
     const label = activity[method];
     let status;
     const timer = label && setTimeout(() => {
-      status = vscode.window.setStatusBarMessage("$(loading~spin) Uvite · " + label + "…");
+      status = vscode.window.setStatusBarMessage("$(loading~spin) Microlite · " + label + "…");
     }, 150);
     return response.finally(() => {
       clearTimeout(timer);
@@ -393,8 +393,8 @@ async function connect(context) {
   let legend;
   const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
   try {
-    const uviteHost = browser ? undefined : { arch: process.arch, platform: process.platform };
-    const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders, uviteHost });
+    const microliteHost = browser ? undefined : { arch: process.arch, platform: process.platform };
+    const { capabilities } = await request("initialize", { processId: null, capabilities: {}, workspaceFolders, microliteHost });
     legend = capabilities.semanticTokensProvider.legend;
     notify("initialized", {});
     indexing = indexingStatus();
@@ -435,7 +435,7 @@ function syncFiles(context, client, library) {
       } catch (error) {
         if (error.code !== "FileNotFound") {
           client.scanFailed = true;
-          console.warn("Uvite:", key, error);
+          console.warn("Microlite:", key, error);
         }
       }
     }
@@ -445,7 +445,7 @@ function syncFiles(context, client, library) {
     // in the middle of a request for another file, long after the save.
     const shadowed = indexing || workspace.textDocuments.some(doc =>
       !doc.isClosed && languageId(doc) && doc.uri.toString() === key);
-    client.notify("uvite/file", { uri: key, text }, shadowed);
+    client.notify("microlite/file", { uri: key, text }, shadowed);
   }
 
   context.subscriptions.push(watcher,
@@ -456,7 +456,7 @@ function syncFiles(context, client, library) {
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
       reading.delete(uri);
-      client.notify("uvite/file", { uri, text: doc.getText(), languageId: languageId(doc) }, true);
+      client.notify("microlite/file", { uri, text: doc.getText(), languageId: languageId(doc) }, true);
     }),
     watcher.onDidCreate(uri => refresh(uri)),
     watcher.onDidChange(uri => refresh(uri)),
@@ -469,14 +469,14 @@ function syncFiles(context, client, library) {
     const files = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;
     if (found.length > limit) {
       client.scanFailed = true;
-      console.warn("Uvite: indexing the first " + limit + " files. Rename is disabled.");
+      console.warn("Microlite: indexing the first " + limit + " files. Rename is disabled.");
     }
     const total = Math.min(limit, files.length);
     client.indexing.workspace(0, total);
     for (let i = 0; i < total && !stopped && !client.stopped; i += 8) {
       const end = Math.min(i + 8, total);
       await Promise.all(files.slice(i, end).map(uri => refresh(uri, false, true)));
-      await client.request("uvite/barrier");
+      await client.request("microlite/barrier");
       client.indexing.workspace(end, total);
     }
     if (!stopped && total) client.hints.fire();
@@ -504,7 +504,7 @@ function symbol(item) {
 // Live parser diagnostics own a separate collection from Crystal's save checks.
 // A reply is valid only for this particular open buffer and edit.
 function liveDiagnostics(context, client) {
-  const collection = languages.createDiagnosticCollection("uvite");
+  const collection = languages.createDiagnosticCollection("microlite");
   const pending = new Map();
   function clear(doc) {
     const key = doc.uri.toString();
@@ -522,7 +522,7 @@ function liveDiagnostics(context, client) {
           collection.set(doc.uri, items.map(diagnostic));
         }
       } catch (error) {
-        if (!client.stopped) console.warn("Uvite:", error);
+        if (!client.stopped) console.warn("Microlite:", error);
       } finally {
         if (pending.get(uri) === timer) pending.delete(uri);
       }
@@ -562,15 +562,15 @@ function configureProjects(context, client) {
   let checks;
 
   function changed(uri) {
-    const folder = folders.find(f => Uri.joinPath(Uri.parse(f.uri), ".uvite.json").toString() === uri.toString());
+    const folder = folders.find(f => Uri.joinPath(Uri.parse(f.uri), ".microlite.json").toString() === uri.toString());
     if (!folder || stale.has(folder.uri)) return;
     stale.add(folder.uri);
     if (checks) {
       checks.clear(folder.uri);
-      client.notify("uvite/beginExpansions", { rootUri: folder.uri });
+      client.notify("microlite/beginExpansions", { rootUri: folder.uri });
     }
     vscode.window.showWarningMessage(
-      "Uvite: .uvite.json changed in " + folder.name + ". Reload the window to update analysis and resume build checks.",
+      "Microlite: .microlite.json changed in " + folder.name + ". Reload the window to update analysis and resume build checks.",
       "Reload Window"
     ).then(action => {
       if (action === "Reload Window") vscode.commands.executeCommand("workbench.action.reloadWindow");
@@ -583,8 +583,8 @@ function configureProjects(context, client) {
     const settings = await projectSettings(root, true);
     // A save can reach us before its config watcher event.
     const folder = folders.find(f => f.uri === key);
-    if (folder && JSON.stringify(settings) !== JSON.stringify(folder.uvite)) {
-      changed(Uri.joinPath(root, ".uvite.json"));
+    if (folder && JSON.stringify(settings) !== JSON.stringify(folder.microlite)) {
+      changed(Uri.joinPath(root, ".microlite.json"));
       return;
     }
     if (stale.has(key)) return;
@@ -596,8 +596,8 @@ function configureProjects(context, client) {
     const choices = [];
     for (const folder of folders) {
       if (stale.has(folder.uri)) continue;
-      for (const entry of folder.uvite?.entrypoints || []) {
-        const current = selected.get(folder.uri) ?? folder.uvite.activeEntrypoint;
+      for (const entry of folder.microlite?.entrypoints || []) {
+        const current = selected.get(folder.uri) ?? folder.microlite.activeEntrypoint;
         const description = [
           folders.length > 1 && folder.name, entry.name !== entry.path && entry.path,
           entry.crystalVersion && "Crystal " + entry.crystalVersion, current === entry.name && "active"
@@ -606,25 +606,25 @@ function configureProjects(context, client) {
       }
     }
     if (!choices.length) return vscode.window.showInformationMessage(stale.size
-      ? "Reload the window to use the updated .uvite.json."
-      : "Add entrypoints to .uvite.json to select a Crystal program.");
+      ? "Reload the window to use the updated .microlite.json."
+      : "Add entrypoints to .microlite.json to select a Crystal program.");
     const choice = await vscode.window.showQuickPick(choices, {
-      title: "Uvite: Select Entrypoint", matchOnDescription: true
+      title: "Microlite: Select Entrypoint", matchOnDescription: true
     });
     if (!choice || choice.label === choice.current || stale.has(choice.rootUri)) return;
     const { rootUri, label: name } = choice;
-    if (await client.request("uvite/selectEntrypoint", { rootUri, name }) !== true) {
-      throw new Error("Uvite could not select " + name + ".");
+    if (await client.request("microlite/selectEntrypoint", { rootUri, name }) !== true) {
+      throw new Error("Microlite could not select " + name + ".");
     }
     selected.set(rootUri, name);
     checks?.clear(rootUri);
     client.refresh();
   }
 
-  const watcher = workspace.createFileSystemWatcher("**/.uvite.json");
+  const watcher = workspace.createFileSystemWatcher("**/.microlite.json");
   context.subscriptions.push(watcher,
     watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed),
-    vscode.commands.registerCommand("uvite.selectEntrypoint", select)
+    vscode.commands.registerCommand("microlite.selectEntrypoint", select)
   );
   if (workspace.isTrusted && typeof Worker === "undefined" && !vscode.env.remoteName &&
       client.workspaceFolders.every(folder => Uri.parse(folder.uri).scheme === "file")) {
@@ -636,7 +636,7 @@ function configureProjects(context, client) {
 
 exports.activate = async context => {
   const client = await connect(context);
-  const library = await loadLibrary(context, client).catch(error => console.warn("Uvite:", error));
+  const library = await loadLibrary(context, client).catch(error => console.warn("Microlite:", error));
   if (client.stopped) return;
   const live = liveDiagnostics(context, client);
   const documentId = doc => ({ uri: doc.uri.toString() });

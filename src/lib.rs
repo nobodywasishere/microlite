@@ -1,4 +1,4 @@
-//! Uvite's host-independent Crystal analysis.
+//! Microlite's host-independent Crystal analysis.
 use tree_sitter::Parser;
 use tree_sitter_language::LanguageFn;
 

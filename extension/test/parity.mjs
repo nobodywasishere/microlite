@@ -14,7 +14,7 @@ function native(messages) {
     const body = JSON.stringify(message);
     return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
   }).join("");
-  const { status, error, stderr, stdout } = spawnSync(process.env.UVITE, ["--stdio"], { input, timeout: 10000 });
+  const { status, error, stderr, stdout } = spawnSync(process.env.MICROLITE, ["--stdio"], { input, timeout: 10000 });
   assert.ifError(error);
   assert.equal(status, 0, stderr.toString());
   const replies = [];
@@ -33,8 +33,8 @@ function native(messages) {
   return replies;
 }
 
-test("native and WASM agree through unsaved edits and undo", { skip: !process.env.UVITE }, async () => {
-  const bytes = await readFile(new URL("../uvite.wasm", import.meta.url));
+test("native and WASM agree through unsaved edits and undo", { skip: !process.env.MICROLITE }, async () => {
+  const bytes = await readFile(new URL("../microlite.wasm", import.meta.url));
   const run = await createEngine(bytes);
   const main = "file:///workspace/main.cr", user = "file:///workspace/user.cr";
   const caller = 'require "./user"\ndef unused(person : User)\n  person.name\nend\n';
@@ -97,7 +97,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
 });
 
 test("type and argument hints agree on UTF-16 positions and unsaved changes across WASM and native", async () => {
-  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
   const textDocument = { uri: "file:///workspace/hints.cr" };
   const lines = [
     "def stamp(code : Int32) : Int32", "  typed : Int32 = code", "  typed", "end",
@@ -124,7 +124,7 @@ test("type and argument hints agree on UTF-16 positions and unsaved changes acro
     { jsonrpc: "2.0", method: "exit" }
   ];
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.UVITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
   const type = (line, character, name) => ({
     position: { line, character }, kind: 1, label: ": " + name, paddingLeft: true
   });
@@ -145,11 +145,11 @@ test("type and argument hints agree on UTF-16 positions and unsaved changes acro
 });
 
 test("all seven providers agree across native stdio and the WASM worker as the cursor moves", {
-  skip: !process.env.UVITE, timeout: 15000,
+  skip: !process.env.MICROLITE, timeout: 15000,
 }, async t => {
   const worker = new Worker(new URL("../worker.js", import.meta.url));
   t.after(() => worker.terminate());
-  const bytes = await readFile(new URL("../uvite.wasm", import.meta.url));
+  const bytes = await readFile(new URL("../microlite.wasm", import.meta.url));
   const url = new URL("../engine.js", import.meta.url).href;
   const messages = [], replies = [];
   const main = "file:///workspace/caller.cr";
@@ -241,7 +241,7 @@ test("all seven providers agree across native stdio and the WASM worker as the c
 });
 
 test("bundled standard library imports and navigation agree across WASM and native", async () => {
-  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
   const library = new URL("../stdlib/", import.meta.url);
   const rootUri = library.href.slice(0, -1);
   const messages = [], replies = [];
@@ -255,7 +255,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
     replies.push(reply);
     return reply.result;
   }
-  send("initialize", { ...isolated, workspaceFolders: [{ uri: "file:///reports" }], uviteHost: { platform: "darwin", arch: "arm64" } }, true);
+  send("initialize", { ...isolated, workspaceFolders: [{ uri: "file:///reports" }], microliteHost: { platform: "darwin", arch: "arm64" } }, true);
   send("initialized", {});
   const index = await readFile(new URL("index.txt", library), "utf8");
   const files = new Map();
@@ -263,7 +263,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
     const url = new URL(name, library);
     const source = { uri: url.href, text: await readFile(url, "utf8") };
     files.set(name, source);
-    send("uvite/stdlib", { ...source, rootUri });
+    send("microlite/stdlib", { ...source, rootUri });
   }
   const file = name => files.get(name + ".cr");
   const textDocument = { uri: "file:///workspace/client.cr" };
@@ -416,18 +416,18 @@ test("bundled standard library imports and navigation agree across WASM and nati
     [": Array(Float64)", ": Array(Float64)", ": Sample"]);
   send("shutdown", null, true);
   send("exit");
-  if (process.env.UVITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
 });
 
 test("Path.each_parent chooses the non-block String overload and Tuple's Enumerable method", async () => {
-  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
   const root = new URL("../stdlib/", import.meta.url);
   const lines = new Map();
   for (const name of ["path", "string", "tuple", "indexable", "enumerable"]) {
     const uri = new URL(name + ".cr", root).href;
     const text = await readFile(new URL(uri), "utf8");
     lines.set(uri, text.split("\n"));
-    run({ method: "uvite/stdlib", params: { uri, rootUri: root.href.slice(0, -1), text } });
+    run({ method: "microlite/stdlib", params: { uri, rootUri: root.href.slice(0, -1), text } });
   }
   const uri = new URL("path.cr", root).href;
   const text = lines.get(uri).join("\n");
@@ -449,8 +449,8 @@ test("Path.each_parent chooses the non-block String overload and Tuple's Enumera
   }
 });
 
-test("macro block bindings follow unsaved library edits and undo in native and WASM", { skip: !process.env.UVITE }, async () => {
-  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+test("macro block bindings follow unsaved library edits and undo in native and WASM", { skip: !process.env.MICROLITE }, async () => {
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
   const main = "file:///macro-client.cr", lib = "file:///builder.cr";
   const source = [
     "module Builder", "  class Row", "    def render : String; end", "  end",
@@ -489,7 +489,7 @@ test("macro block bindings follow unsaved library edits and undo in native and W
 });
 
 test("early return unions keep known paths through edits and undo", async () => {
-  const run = await createEngine(await readFile(new URL("../uvite.wasm", import.meta.url)));
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
   const uri = "file:///workspace/unused.cr";
   const messages = [];
   const send = (method, params, id) => messages.push({ jsonrpc: "2.0", method, params, id });
@@ -511,7 +511,7 @@ test("early return unions keep known paths through edits and undo", async () => 
   send("shutdown", null, edits.length + 1);
   send("exit", {});
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.UVITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
   for (const [i, [last, expected]] of edits.entries()) {
     assert.deepEqual(replies[i + 1].result.map(h => [h.position.line, h.position.character, h.label]),
       [[0, "def unused(a : Bool)".length, ": " + expected]], last);

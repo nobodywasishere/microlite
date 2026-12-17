@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r##"class Object
   def try(&); yield self; end
@@ -52,7 +52,7 @@ fn query(lib: &str, text: &str, method: &str) -> Value {
     let root = "file:///app";
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":root}]}}));
     server.request(
-        json!({"method":"uvite/file","params":{"uri":"file:///app/src/entrypoint.cr","text":lib}}),
+        json!({"method":"microlite/file","params":{"uri":"file:///app/src/entrypoint.cr","text":lib}}),
     );
     let uri = "file:///app/src/view.html";
     let (left, right) = text.split_once('¦').unwrap();

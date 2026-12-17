@@ -1,7 +1,7 @@
 //! Untyped getter blocks have an inferred result but no declared signature.
 //! Keep a closed module and its consuming class in separate files.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"class Hash(K, V)
   def empty? : Bool; end
@@ -26,7 +26,7 @@ end"#;
 
 fn query(lib: &str, method: &str, body: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr","text":lib}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":lib}}));
     let source = format!(
         "require \"./lib\"\nclass Store\n include Model::Storage\n def read\n{body}\n end\nend"
     );

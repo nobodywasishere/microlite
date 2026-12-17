@@ -1,5 +1,5 @@
+use microlite::{Server, document::Document, index::Index, parser};
 use serde_json::json;
-use uvite::{Server, document::Document, index::Index, parser};
 
 const SOURCE: &str = r#"class File
   {% begin %}
@@ -15,7 +15,7 @@ fn literal_method_in_an_unconditional_template_has_real_parameters_and_source_lo
     let mut server = Server::default();
     let file = "file:///sdk/file.cr";
     let uri = "file:///app/main.cr";
-    server.request(json!({"method":"uvite/stdlib","params":{"uri":file,"rootUri":"file:///sdk","text":SOURCE}}));
+    server.request(json!({"method":"microlite/stdlib","params":{"uri":file,"rootUri":"file:///sdk","text":SOURCE}}));
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":uri,"text":"File.read(\"hello\")","version":1
@@ -190,7 +190,7 @@ fn primitive_lookup_uses_the_concrete_owner_and_declared_return_type() {
     let mut server = Server::default();
     let sdk = "file:///sdk/primitives.cr";
     let uri = "file:///app/main.cr";
-    server.request(json!({"method":"uvite/stdlib","params":{"uri":sdk,"rootUri":"file:///sdk","text":PRIMITIVES}}));
+    server.request(json!({"method":"microlite/stdlib","params":{"uri":sdk,"rootUri":"file:///sdk","text":PRIMITIVES}}));
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
           "uri":uri,"text":"require \"primitives\"\na = 1.codepoint\na\n1.0.codepoint\n1.as_byte!.codepoint","version":1
     }}}));

@@ -1,6 +1,6 @@
 //! Exercise pull diagnostics and quick fixes over the same protocol as the editor.
+use microlite::{Server, document::Document};
 use serde_json::{Value, json};
-use uvite::{Server, document::Document};
 
 const CR: &str = "file:///app/example.cr";
 const ECR: &str = "file:///app/example.html.ecr";
@@ -73,7 +73,7 @@ fn recovered_dots_stay_visible_and_edits_clear_them_without_saving() {
     assert_eq!(first.len(), 1);
     assert_eq!(first[0]["range"], range(1, 6, 7));
     assert_eq!(first[0]["severity"], 1);
-    assert_eq!(first[0]["source"], "Uvite");
+    assert_eq!(first[0]["source"], "Microlite");
     assert_eq!(first[0]["code"], "missing-method");
     assert_eq!(actions(&mut s, CR, &first[0]), json!([]));
 
@@ -203,7 +203,7 @@ fn quick_fixes_round_trip_in_utf16_without_mutating_the_buffer() {
         let edits = changes[0]["edits"].as_array().unwrap();
         assert_eq!(edits.len(), 1);
         let edit = &edits[0];
-        let doc = Document::new(&mut uvite::parser(), source.into(), 12);
+        let doc = Document::new(&mut microlite::parser(), source.into(), 12);
         let start = doc.offset(&edit["range"]["start"]).unwrap();
         let end = doc.offset(&edit["range"]["end"]).unwrap();
         let mut patched = source.to_owned();

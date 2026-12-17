@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createEngine } from "../extension/engine.js";
 
-const bytes = readFileSync(new URL("../extension/uvite.wasm", import.meta.url));
+const bytes = readFileSync(new URL("../extension/microlite.wasm", import.meta.url));
 const [crystal = "../crystal", ameba = "../ameba"] = process.argv.slice(2);
 
 function* sources(root) {
@@ -56,7 +56,7 @@ for (const [root, entry, anchor, target, signature] of [
     for (const url of sources(join(root, "src"))) {
       const uri = url.href, text = readFileSync(url, "utf8");
       const lines = text.split(/\r?\n/);
-      run({ method: "uvite/file", params: { uri, text } });
+      run({ method: "microlite/file", params: { uri, text } });
       open(uri, text);
       symbols += checkOutline(uri, lines, query(uri, "documentSymbol"), {
         start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: lines.at(-1).length }
@@ -110,7 +110,7 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
   const app = pathToFileURL(ameba).href;
   const sdk = new URL("../extension/stdlib/", import.meta.url);
   run({ id: 1, method: "initialize", params: {
-    workspaceFolders: [{ uri: app, uvite: {
+    workspaceFolders: [{ uri: app, microlite: {
       entrypoints: [
         { name: "next", path: "src/ameba.cr", crystalVersion: "1.23.0-dev", flags: ["preview"] },
         { name: "stable", path: "src/ameba.cr", crystalVersion: "1.22.3", flags: [] }
@@ -119,12 +119,12 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
     } }]
   } });
   for (const url of sources(fileURLToPath(sdk))) {
-    run({ method: "uvite/stdlib", params: {
+    run({ method: "microlite/stdlib", params: {
       rootUri: sdk.href, uri: url.href, text: readFileSync(url, "utf8")
     } });
   }
   for (const url of sources(join(ameba, "src"))) {
-    run({ method: "uvite/file", params: { uri: url.href, text: readFileSync(url, "utf8") } });
+    run({ method: "microlite/file", params: { uri: url.href, text: readFileSync(url, "utf8") } });
   }
   const file = pathToFileURL(join(ameba, "src/ameba/rule/naming/binary_operator_parameter_name.cr"));
   const uri = file.href;
@@ -194,7 +194,7 @@ end
       textDocument: { uri, version: 4 }, contentChanges: [{ text }]
     } });
     function select(name) {
-      const reply = run({ id: 3, method: "uvite/selectEntrypoint", params: { rootUri: app, name } });
+      const reply = run({ id: 3, method: "microlite/selectEntrypoint", params: { rootUri: app, name } });
       assert.ifError(reply.error);
       assert.equal(reply.result, true);
     }
@@ -230,7 +230,7 @@ test("real macro members resolve before and after deleting the method in an unsa
   const api = new URL("compiler/crystal/macros.cr", sdk);
   const lines = readFileSync(api, "utf8").split(/\r?\n/);
   send("initialize", { workspaceFolders: [crystal, ameba].map(root => ({ uri: pathToFileURL(root).href })) });
-  send("uvite/stdlib", { rootUri: sdk.href, uri: api.href, text: lines.join("\n") });
+  send("microlite/stdlib", { rootUri: sdk.href, uri: api.href, text: lines.join("\n") });
 
   for (const [root, file, anchor, method, owner] of [
     [crystal, "reference.cr", "@type.instance_vars.map(&.name).sort", "name", "MetaVar"],

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"class Hash(K, V)
   def [](key); end
@@ -29,7 +29,8 @@ def take(item : Entry, label); end
 
 fn query(method: &str, expression: &str, probe: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///hash.cr","text":LIB}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///hash.cr","text":LIB}}));
     let uri = "file:///loader.cr";
     let source = format!(
         r#"require "./hash"

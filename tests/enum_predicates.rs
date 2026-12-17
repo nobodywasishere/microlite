@@ -1,5 +1,5 @@
+use microlite::{Server, document::Document, index::Index, parser};
 use serde_json::{Value, json};
-use uvite::{Server, document::Document, index::Index, parser};
 
 const URI: &str = "file:///app/model.cr";
 
@@ -10,7 +10,7 @@ fn query(model: &str, source: &str, method: &str) -> Value {
     let text = format!("require \"./model\"\n{left}{right}");
     let position = json!({"line":1 + left.matches('\n').count(),
         "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
-    server.request(json!({"method":"uvite/file","params":{"uri":URI,"text":model}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":URI,"text":model}}));
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"version":1,"text":text}
     }}));

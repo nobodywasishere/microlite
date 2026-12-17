@@ -1,4 +1,4 @@
-# Third-party notices for Uvite
+# Third-party notices for Microlite
 
 ## Crystal standard library
 
@@ -6,7 +6,7 @@ This package includes all unmodified `.cr` files from the [Crystal 1.22.3 source
 
 ## Crystal macro interpreter
 
-Uvite adapts behavior from the [Crystal macro interpreter and methods](https://github.com/crystal-lang/crystal/tree/1.22.3/src/compiler/crystal/macros) to Rust. The implementation uses tree-sitter nodes and Uvite’s declaration index, limits evaluation and omits access to the host. The [Crystal license](stdlib/LICENSE) and [notices](stdlib/NOTICE.md) accompany the package.
+Microlite adapts behavior from the [Crystal macro interpreter and methods](https://github.com/crystal-lang/crystal/tree/1.22.3/src/compiler/crystal/macros) to Rust. The implementation uses tree-sitter nodes and Microlite’s declaration index, limits evaluation and omits access to the host. The [Crystal license](stdlib/LICENSE) and [notices](stdlib/NOTICE.md) accompany the package.
 
 ## Crystal grammar and scanner
 

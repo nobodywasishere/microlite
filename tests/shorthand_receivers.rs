@@ -1,7 +1,7 @@
 //! A shorthand can receive a block of its own. Each &. starts at the
 //! first argument yielded to *that* block, including inside uncalled code.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"class Object
   def try(&); yield self; end
@@ -31,7 +31,8 @@ end"#;
 
 fn query(method: &str, body: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":LIB}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":LIB}}));
     let source = format!(
         "require \"./model\"\nclass Child\n def read(items : Array(Model::Item)?, shelf : Shelf?)\n {body}\n end\nend"
     );

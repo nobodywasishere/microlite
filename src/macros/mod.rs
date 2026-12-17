@@ -415,7 +415,7 @@ impl<'a> Eval<'a> {
                 }
                 let n = self.temps.len();
                 let id = *self.temps.entry(key).or_insert(n);
-                self.write(&format!("__uvite_macro_{}_{id}", self.ctx.before))?;
+                self.write(&format!("__microlite_macro_{}_{id}", self.ctx.before))?;
             }
             _ => return None,
         }
@@ -626,8 +626,8 @@ mod tests {
         {% end %}
         end"#;
         let text = render(template, "each(:a, :b) { |x| use({{x}}) }").unwrap();
-        assert_eq!(text.matches("__uvite_macro_0_0").count(), 2, "{text}");
-        assert_eq!(text.matches("__uvite_macro_0_1").count(), 2, "{text}");
+        assert_eq!(text.matches("__microlite_macro_0_0").count(), 2, "{text}");
+        assert_eq!(text.matches("__microlite_macro_0_1").count(), 2, "{text}");
         assert!(
             text.contains("use(:a)") && text.contains("use(:b)"),
             "{text}"

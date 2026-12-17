@@ -1,7 +1,7 @@
 //! Assert the actual LSP representation, including relative token positions,
 //! non-overlap, UTF-16 scalar boundaries and behavior after buffer edits.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 const URI: &str = "file:///app/main.cr";
 
 fn request(s: &mut Server, method: &str, params: Value) -> Value {

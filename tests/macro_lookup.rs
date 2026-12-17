@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const MAIN: &str = "file:///app/main.cr";
 const SDK: &str = "file:///sdk/prelude.cr";
@@ -21,7 +21,7 @@ fn lookup(sdk: &str, source: &str, query: &str) -> Value {
     );
     rpc(
         &mut server,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"uri":SDK, "rootUri":"file:///sdk", "text":sdk}),
     );
     let (before, after) = source.split_once('¦').unwrap();

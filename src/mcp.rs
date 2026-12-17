@@ -1,6 +1,7 @@
 //! Read-only MCP adapter. The client can ask typed questions about project
 //! files, never supply JSON-RPC methods, change the root or execute a build.
 use super::{config, disk_file, files, index, rpc_error, source, stdlib_files};
+use microlite::Server;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -10,7 +11,6 @@ use std::{
     time::SystemTime,
 };
 use url::Url;
-use uvite::Server;
 
 const VERSION: &str = "2025-11-25";
 
@@ -98,12 +98,12 @@ fn uri(path: &Path) -> io::Result<String> {
 impl Project {
     fn load(root: &Path) -> io::Result<Self> {
         let mut project = Self::default();
-        let settings = if root.join(".uvite.json").is_symlink() {
+        let settings = if root.join(".microlite.json").is_symlink() {
             Value::Null
         } else {
             config(root).unwrap_or_default()
         };
-        let folder = json!({"uri":uri(root)?,"uvite":settings});
+        let folder = json!({"uri":uri(root)?,"microlite":settings});
         project
             .server
             .request(json!({"method":"initialize", "params":{"workspaceFolders":[folder]}}));
@@ -298,7 +298,7 @@ impl Session {
                 };
                 Ok(
                     json!({"protocolVersion":version, "capabilities":{"tools":{}},
-                    "serverInfo":{"name":"uvite","version":env!("CARGO_PKG_VERSION")},
+                    "serverInfo":{"name":"microlite","version":env!("CARGO_PKG_VERSION")},
                     "instructions":"Use workspace-relative Crystal and ECR paths. Inputs use 1-based lines and UTF-16 columns. Results are LSP JSON with 0-based UTF-16 positions."}),
                 )
             }

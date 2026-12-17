@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 test("reference coverage scores exact UTF-16 spans, accounts for duplicates and ignores ambiguous dispatch", t => {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "uvite-coverage-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-coverage-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "src"));
   const main = join(root, "src/main.cr"), model = join(root, "src/model.cr");

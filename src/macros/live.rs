@@ -608,7 +608,7 @@ impl Live {
             }
             bytes -= source.len();
             // Hygienic temporary names include the invocation byte offset.
-            if source.contains("__uvite_macro_") {
+            if source.contains("__microlite_macro_") {
                 live.position_sensitive.insert(uri.into());
             }
             let Some(mut fragment) = Index::fragment(&mut parser, source, owner) else {

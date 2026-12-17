@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const BASE: &str = r#"module Draw
   class Canvas
@@ -17,7 +17,8 @@ end"#;
 
 fn lookup(lib: &str, source: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr", "text":lib}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr", "text":lib}}));
     let uri = "file:///main.cr";
     let (before, after) = source.split_once('¦').unwrap();
     server.request(

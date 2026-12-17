@@ -10,7 +10,7 @@ function listen(port) {
         data = data.request;
       }
       const dispatch = await engine;
-      if (data.method === "uvite/barrier") {
+      if (data.method === "microlite/barrier") {
         // Backpressure for the background indexer. Earlier notifications are done.
         port.postMessage({ jsonrpc: "2.0", id: data.id, result: null });
         return;

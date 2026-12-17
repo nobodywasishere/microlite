@@ -1,9 +1,9 @@
 {
-  "name": "uvite",
-  "displayName": "Uvite",
+  "name": "microlite",
+  "displayName": "Microlite",
   "description": "Crystal language support with highlighting, navigation, formatting and compiler checks on save.",
   "publisher": "nobodywasishere",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Formatters"],
   "type": "module",
@@ -12,12 +12,12 @@
   "activationEvents": ["onLanguage:crystal", "onLanguage:html.ecr", "onLanguage:ecr"],
   "contributes": {
     "commands": [
-      { "command": "uvite.selectEntrypoint", "title": "Select Entrypoint", "category": "Uvite" }
+      { "command": "microlite.selectEntrypoint", "title": "Select Entrypoint", "category": "Microlite" }
     ],
     "configuration": {
-      "title": "Uvite",
+      "title": "Microlite",
       "properties": {
-        "uvite.checkOnSave": {
+        "microlite.checkOnSave": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
@@ -37,7 +37,7 @@
       { "language": "crystal", "scopeName": "source.crystal", "path": "./crystal.tmLanguage.json" },
       {
         "language": "html.ecr",
-        "scopeName": "text.html.uvite-ecr",
+        "scopeName": "text.html.microlite-ecr",
         "path": "./ecr.tmLanguage.json",
         "embeddedLanguages": {
           "source.crystal.embedded.ecr": "crystal",
@@ -56,7 +56,7 @@
         }
       },
       {
-        "scopeName": "markup.fenced_code.block.uvite",
+        "scopeName": "markup.fenced_code.block.microlite",
         "path": "./markdown.tmLanguage.json",
         "injectTo": ["text.html.markdown"],
         "embeddedLanguages": { "meta.embedded.block.crystal": "crystal" }

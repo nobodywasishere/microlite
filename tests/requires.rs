@@ -1,11 +1,11 @@
 //! Resolve accepted path edits through the same public API as the editor.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const MAIN: &str = "file:///app/src/main.cr";
 
 fn add(s: &mut Server, uri: &str) {
-    s.request(json!({"method":"uvite/file","params":{"uri":uri,"text":"class User; end"}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":uri,"text":"class User; end"}}));
 }
 
 fn open(s: &mut Server, uri: &str, text: &str) {
@@ -97,7 +97,7 @@ fn package_paths_are_resolved_in_the_current_workspaces_lib_and_indexed_sdk() {
         add(&mut s, key);
     }
     s.request(
-        json!({"method":"uvite/stdlib","params":{"uri":builder,"text":"class Builder; end"}}),
+        json!({"method":"microlite/stdlib","params":{"uri":builder,"text":"class Builder; end"}}),
     );
     assert_eq!(
         labels(&complete(&mut s, "require \"we¦\"")),
@@ -244,7 +244,7 @@ fn shard_layout_collisions_follow_crystal_search_order_and_update_on_delete() {
                 .count(),
             1
         );
-        s.request(json!({"method":"uvite/file","params":{"uri":key,"text":null}}));
+        s.request(json!({"method":"microlite/file","params":{"uri":key,"text":null}}));
     }
     assert_eq!(complete(&mut s, "require \"pkg/mo¦\""), json!([]));
 }
@@ -300,7 +300,7 @@ fn unsaved_siblings_can_be_required_until_closed() {
 fn sdk(s: &mut Server, name: &str, source: &str) {
     let root = "file:///SDK%20root/src";
     let name = name.replace('λ', "%CE%BB");
-    s.request(json!({"method":"uvite/stdlib","params":{
+    s.request(json!({"method":"microlite/stdlib","params":{
         "rootUri":root, "uri":format!("{root}/{name}.cr"),"text":source
     }}));
 }
@@ -334,7 +334,7 @@ fn a_nonrecursive_glob_stops_at_the_first_indexed_directory_even_without_direct_
     open(&mut s, direct, "class Local; end");
     resolves(&mut s, "json/*", direct);
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":direct}}}));
-    s.request(json!({"method":"uvite/file","params":{"uri":nested,"text":null}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":nested,"text":null}}));
     resolves(&mut s, "json/*", sdk_file);
 }
 
@@ -368,7 +368,7 @@ fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedenc
             .unwrap()
             .is_empty()
     );
-    s.request(json!({"method":"uvite/file","params":{"uri":shard,"text":null}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":shard,"text":null}}));
     let defs = query(&mut s, MAIN, "require \"alpha\"\nCli¦ent", "definition");
     assert_eq!(
         defs[0]["uri"],
@@ -380,7 +380,7 @@ fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedenc
 fn prelude_imports_follow_the_requesting_workspace_flags_and_live_edits() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["unix"]}]}},{"uri":"file:///other"}
+        {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["unix"]}]}},{"uri":"file:///other"}
     ]}}));
     sdk(&mut s, "prelude", "require \"core\"\nrequire \"base/*\"");
     sdk(&mut s, "base/shared", "require \"core\"\nclass Common; end");
@@ -430,10 +430,10 @@ require "./prelude""#,
 fn c_imports_use_one_target_per_project_including_in_the_prelude() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{
-        "uviteHost":{"platform":"darwin","arch":"arm64"},
+        "microliteHost":{"platform":"darwin","arch":"arm64"},
         "workspaceFolders":[
-            {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["linux","x86_64","musl"]}]}},
-            {"uri":"file:///windows","uvite":{"entrypoints":[{"path":"main.cr","flags":["win32"]}]}},
+            {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["linux","x86_64","musl"]}]}},
+            {"uri":"file:///windows","microlite":{"entrypoints":[{"path":"main.cr","flags":["win32"]}]}},
             {"uri":"file:///mac"}
         ]
     }}));
@@ -494,7 +494,7 @@ fn c_imports_use_one_target_per_project_including_in_the_prelude() {
 fn workspace_prelude_members_keep_the_active_programs_order_across_file_switches() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"entrypoints":[
+        {"uri":"file:///app","microlite":{"entrypoints":[
             {"path":"src/main.cr","flags":["preview"]}, {"path":"src/other.cr"}
         ]}}, {"uri":"file:///second"}
     ]}}));
@@ -516,9 +516,9 @@ fn workspace_prelude_members_keep_the_active_programs_order_across_file_switches
     ] {
         let text = format!("{body}\n{source}");
         s.request(
-            json!({"method":"uvite/stdlib","params":{"uri":uri(name),"rootUri":sdk,"text":text}}),
+            json!({"method":"microlite/stdlib","params":{"uri":uri(name),"rootUri":sdk,"text":text}}),
         );
-        s.request(json!({"method":"uvite/file","params":{"uri":uri(name),"text":text}}));
+        s.request(json!({"method":"microlite/file","params":{"uri":uri(name),"text":text}}));
     }
     let locations = |s: &mut Server, path: &str| {
         let result = query(s, path, "class Marker; end\nMa¦rker.new\n", "definition");
@@ -550,7 +550,7 @@ fn workspace_prelude_members_keep_the_active_programs_order_across_file_switches
         locations(&mut s, &uri("optional")),
         ["optional", "prelude", "base", "shared", "preview"].map(uri)
     );
-    s.request(json!({"method":"uvite/selectEntrypoint","params":{"rootUri":"file:///app","name":"src/other.cr"}}));
+    s.request(json!({"method":"microlite/selectEntrypoint","params":{"rootUri":"file:///app","name":"src/other.cr"}}));
     assert_eq!(
         locations(&mut s, &uri("shared")),
         ["other", "explicit", "prelude", "base", "shared"].map(uri)

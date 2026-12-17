@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const URI: &str = "file:///app/main.cr";
 const API: &str = "file:///sdk/compiler/crystal/macros.cr";
@@ -31,14 +31,14 @@ fn setup() -> Server {
     rpc(
         &mut server,
         "initialize",
-        json!({"workspaceFolders":[{"uri":"file:///app","uvite":{"entrypoints":[
+        json!({"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[
             {"name":"stable", "path":"main.cr","crystalVersion":"1.22.3"},
             {"name":"next", "path":"main.cr","crystalVersion":"1.23.0-dev", "flags":["preview", "nested"]}
         ]}}]}),
     );
     rpc(
         &mut server,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":"file:///sdk","uri":API,"text":r#"module Crystal::Macros
   # Tests a flag.
   def flag?(name) : BoolLiteral; end
@@ -108,7 +108,7 @@ fn only_active_bodies_and_their_nested_guards_follow_entrypoint_changes() {
     ] {
         rpc(
             &mut s,
-            "uvite/selectEntrypoint",
+            "microlite/selectEntrypoint",
             json!({"rootUri":"file:///app", "name":name}),
         );
         for &line in active {
@@ -149,7 +149,7 @@ fn nonliteral_arms_keep_complete_splices_in_the_selected_branch_only() {
     for (name, active) in [("stable", 5), ("next", 1)] {
         rpc(
             &mut s,
-            "uvite/selectEntrypoint",
+            "microlite/selectEntrypoint",
             json!({"rootUri":"file:///app", "name":name}),
         );
         for line in [1, 3, 5] {

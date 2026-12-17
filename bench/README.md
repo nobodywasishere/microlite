@@ -1,6 +1,6 @@
 # Comparing Crystal language servers
 
-See the [0.21.1 goals and comparison](0.21.1.md), [0.21.0 editor and navigation results](0.21.0.md), [0.14.0 version guard and navigation results](0.14.0.md), [0.13.0 live macro results](0.13.0.md), [0.12.0 semantic baseline](0.12.0.md) and [reference coverage guide](references.md). Run these commands from Uvite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
+See the [0.21.1 goals and comparison](0.21.1.md), [0.21.0 editor and navigation results](0.21.0.md), [0.14.0 version guard and navigation results](0.14.0.md), [0.13.0 live macro results](0.13.0.md), [0.12.0 semantic baseline](0.12.0.md) and [reference coverage guide](references.md). Run these commands from Microlite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
 
 ## Prepare one shared corpus
 
@@ -15,7 +15,7 @@ project=$(cd "$stage/crystal" && pwd -P)
 export CRYSTAL_PATH="lib:$project/src"
 ```
 
-The export contains 1,646 Crystal files under `src/` and 662 under `spec/`, plus dependencies. Both Uvite and Crystalline receive the same compiler entrypoint and build flag. The script requires a matching `shard.lock` and runs `shards check` before building the offline trace tool.
+The export contains 1,646 Crystal files under `src/` and 662 under `spec/`, plus dependencies. Both Microlite and Crystalline receive the same compiler entrypoint and build flag. The script requires a matching `shard.lock` and runs `shards check` before building the offline trace tool.
 
 * [24 reviewed probes](crystal-1.22.3.txt) cover class and instance methods, inherited and included methods, overloads, nested receivers and calls inside blocks. Each line contains a source location with a one-based UTF-16 column, the method name, and its expected declaration file and line. The runner verifies both source anchors before starting the server.
 * [The compiler visitor](targets.cr) records typed call targets using the same traversal as `crystal tool implementations`. This happens offline, before any LSP runs. [The sampler](sample.mjs) keeps named calls with a single visible declaration in `src/`, combining repeated specializations. It excludes ambiguous dispatch, operators, synthetic targets, and calls or declarations that cannot be matched to a physical token. This measures navigation in reachable code. Uncalled code and general inference need separate checks.
@@ -28,7 +28,7 @@ The export contains 1,646 Crystal files under `src/` and 662 under `spec/`, plus
 # export SDK_COPY=/opt/homebrew/share/crystal/src
 for probes in bench/crystal-1.22.3.txt "$stage/probes.txt"; do
   name=$(basename "$probes")
-  node bench/definitions.mjs "$project" "$probes" target/release/uvite --stdio > "$stage/uvite-$name.jsonl"
+  node bench/definitions.mjs "$project" "$probes" target/release/microlite --stdio > "$stage/microlite-$name.jsonl"
   node bench/definitions.mjs "$project" "$probes" crystalline > "$stage/crystalline-$name.jsonl"
 done
 ```
@@ -38,7 +38,7 @@ The score is the number of exact declaration file and line matches divided by **
 Compare complete runs with the same anchors in the same order. The comparison reports how many previously correct locations were retained, gained or lost. It rejects partial runs and mismatched expected targets.
 
 ```sh
-node bench/compare.mjs "$stage/probes.txt" "$stage/crystalline-probes.txt.jsonl" "$stage/uvite-probes.txt.jsonl"
+node bench/compare.mjs "$stage/probes.txt" "$stage/crystalline-probes.txt.jsonl" "$stage/microlite-probes.txt.jsonl"
 ```
 
 Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
@@ -48,9 +48,9 @@ Each JSONL record preserves the query, expected and returned targets, verdict an
 Replay the saved cross-file misses from one or more disjoint compiler samples in a fresh, untimed server. Pass each probe file followed by its complete definition results. Use the same export and server settings as the original run. Keep the saved inputs fixed to check a newer executable.
 
 ```sh
-node bench/receivers.mjs "$project" "$stage/probes.txt" "$stage/uvite-probes.txt.jsonl" \
-  -- target/release/uvite --stdio > "$stage/receivers.jsonl"
-UVITE=target/release/uvite node --test bench/receivers.test.mjs
+node bench/receivers.mjs "$project" "$stage/probes.txt" "$stage/microlite-probes.txt.jsonl" \
+  -- target/release/microlite --stdio > "$stage/receivers.jsonl"
+MICROLITE=target/release/microlite node --test bench/receivers.test.mjs
 ```
 
 Each row records the call line and current verdict. When a name immediately precedes the dot, the row also includes its UTF-16 position, first hover line and definition locations. The summary on stderr groups still-unanswered calls by receiver shape, available evidence and frequent targets. Binding labels use the source line at an exact same-file definition. These are diagnostic clues. A method signature can omit the result type and a missing hover alone cannot establish why inference failed. Shorthand, closing delimiters and other receivers without an adjacent name stay in the counts without a hover request.
@@ -64,8 +64,8 @@ Run only on a trusted export. The [capture script](reflect.mjs) executes project
 ```sh
 node bench/sample.mjs "$project" "$stage/calls.jsonl" 12669 --generated > "$stage/generated.txt"
 node bench/reflect.mjs "$project" src/compiler/crystal.cr i_know_what_im_doing > "$stage/expansions.json"
-node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/uvite --stdio > "$stage/static.jsonl"
-UVITE_EXPANSIONS="$stage/expansions.json" node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/uvite --stdio > "$stage/reflected.jsonl"
+node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/microlite --stdio > "$stage/static.jsonl"
+MICROLITE_EXPANSIONS="$stage/expansions.json" node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/microlite --stdio > "$stage/reflected.jsonl"
 node bench/compare.mjs "$stage/generated.txt" "$stage/static.jsonl" "$stage/reflected.jsonl"
 ```
 
@@ -83,7 +83,7 @@ reduced=$(cd "$stage/reduced" && pwd -P)
 (cd "$reduced" && CRYSTAL_PATH="lib:$reduced/src" ../targets src/compiler/crystal.cr i_know_what_im_doing > ../reduced.jsonl)
 node bench/unreached.mjs "$reduced" "$stage/reduced.jsonl" "$stage/probes.txt" > "$stage/reduced.txt"
 for root in "$project" "$reduced"; do
-  CRYSTAL_PATH="lib:$root/src" node bench/definitions.mjs "$root" "$stage/reduced.txt" target/release/uvite --stdio \
+  CRYSTAL_PATH="lib:$root/src" node bench/definitions.mjs "$root" "$stage/reduced.txt" target/release/microlite --stdio \
     > "$stage/retention-$(basename "$root").jsonl"
 done
 ```
@@ -92,11 +92,11 @@ done
 
 ```sh
 export ROUNDS=3
-node bench/latency.mjs "$project" bench/crystal-1.22.3.txt target/release/uvite --stdio \
-  -- src/compiler/crystal.cr -D i_know_what_im_doing > "$stage/uvite.jsonl"
+node bench/latency.mjs "$project" bench/crystal-1.22.3.txt target/release/microlite --stdio \
+  -- src/compiler/crystal.cr -D i_know_what_im_doing > "$stage/microlite.jsonl"
 node bench/latency.mjs "$project" bench/crystal-1.22.3.txt crystalline \
   -- src/compiler/crystal.cr -D i_know_what_im_doing > "$stage/crystalline.jsonl"
-node bench/paired.mjs "$stage/uvite.jsonl" "$stage/crystalline.jsonl"
+node bench/paired.mjs "$stage/microlite.jsonl" "$stage/crystalline.jsonl"
 ```
 
 Replace the server and its arguments to test other stdio LSPs. By default the client waits for the initial work progress end. For servers without that signal set `WAIT_MS` explicitly and verify readiness in their logs. Crystalline 0.20.0 lacks references. Lattice 0.8.3 supports references and requires a fixed wait.
@@ -112,16 +112,16 @@ When available, `ps` samples server RSS every 500 ms after initialization. These
 ## Long edit and save run
 
 ```sh
-node bench/stress.mjs "$project" target/release/uvite 2000 > "$stage/stress.jsonl"
+node bench/stress.mjs "$project" target/release/microlite 2000 > "$stage/stress.jsonl"
 ```
 
-This runs one native Uvite process against its own disposable copy of the prepared project. Each cycle opens a file, asks for a definition, removes the rest of the call line, requests completion, saves a valid buffer with shifted line numbers, checks definition locations, closes and reopens, requests hover, saves the original text, verifies the original definition result and closes again. The 24 reviewed locations rotate across six files. Every 25 cycles it also verifies that reference ranges move with the edited lines. Both saves write to the temporary copy and send save and file watcher notifications. The script rejects stale answers, including changed or missing results after reverting, and reports how many initial targets were correct.
+This runs one native Microlite process against its own disposable copy of the prepared project. Each cycle opens a file, asks for a definition, removes the rest of the call line, requests completion, saves a valid buffer with shifted line numbers, checks definition locations, closes and reopens, requests hover, saves the original text, verifies the original definition result and closes again. The 24 reviewed locations rotate across six files. Every 25 cycles it also verifies that reference ranges move with the edited lines. Both saves write to the temporary copy and send save and file watcher notifications. The script rejects stale answers, including changed or missing results after reverting, and reports how many initial targets were correct.
 
 The JSONL stream records RSS every 100 cycles when available. Stderr includes the executable SHA-256, peak sampled RSS, and timing distributions. Save and revert latency run from the save notification through the definition response, including queued edit and file processing. This measures native service responsiveness in isolation. VS Code, the extension's compiler subprocess and editor UI timing are outside this run.
 
 ## VS Code during actual save checks
 
-Use a **trusted** prepared compiler export. The script creates a new project and VS Code profile under `target/`. Set `UVITE_EXTENSION` to an extracted VSIX's `extension` directory to exercise a package. The default uses the local extension and its current WASM build.
+Use a **trusted** prepared compiler export. The script creates a new project and VS Code profile under `target/`. Set `MICROLITE_EXTENSION` to an extracted VSIX's `extension` directory to exercise a package. The default uses the local extension and its current WASM build.
 
 ```sh
 sh bench/editor.sh "$project"

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const MAIN: &str = "file:///app/src/main.cr";
 const USER: &str = "file:///app/user.cr";
@@ -9,7 +9,7 @@ fn open(server: &mut Server, uri: &str, text: &str) {
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
 }
 fn disk(server: &mut Server, uri: &str, text: &str) {
-    server.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
 }
 fn at(server: &mut Server, method: &str, line: u32, character: u32) -> Value {
     let response = server

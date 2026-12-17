@@ -12,14 +12,14 @@ import { probes } from "./probes.mjs";
 import { scorer } from "./score.mjs";
 
 const [, , folder, program, count = "1000"] = process.argv;
-if (!program || !/^[1-9]\d*$/.test(count)) throw Error("usage: node bench/stress.mjs PREPARED_ROOT UVITE [CYCLES]");
+if (!program || !/^[1-9]\d*$/.test(count)) throw Error("usage: node bench/stress.mjs PREPARED_ROOT MICROLITE [CYCLES]");
 const binary = realpathSync(program);
 const sha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
-const root = mkdtempSync(join(realpathSync(tmpdir()), "uvite-stress-"));
+const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-stress-"));
 const times = new Map();
 let client, rss;
 try {
-  for (const part of ["src", "spec", "lib", "shard.yml", "shard.lock", ".uvite.json"]) {
+  for (const part of ["src", "spec", "lib", "shard.yml", "shard.lock", ".microlite.json"]) {
     cpSync(join(folder, part), join(root, part), {
       recursive: true, filter: path => !lstatSync(path).isSymbolicLink()
     });

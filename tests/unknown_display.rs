@@ -1,6 +1,6 @@
 //! Presentation settings never feed back into semantic queries.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const SOURCE: &str = r#"class Item
   def title : String; "hello"; end
@@ -34,8 +34,8 @@ fn shorthand_is_local_to_each_workspace_and_preserves_lookup_and_uncertainty() {
     s.request(
         json!({"id":1,"method":"initialize","params":{"workspaceFolders":[
             {"uri":"file:///default"},
-            {"uri":"file:///short","uvite":{"compactUnknowns":true}},
-            {"uri":"file:///long","uvite":{"compactUnknowns":false}}
+            {"uri":"file:///short","microlite":{"compactUnknowns":true}},
+            {"uri":"file:///long","microlite":{"compactUnknowns":false}}
         ]}}),
     );
     for folder in ["default", "short", "long"] {

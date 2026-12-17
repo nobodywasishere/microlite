@@ -1,13 +1,13 @@
 //! Backing fields must work across files, even when the declaring file is closed.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = "file:///models.cr";
 const MAIN: &str = "file:///main.cr";
 
 fn query(lib: &str, usage: &str, method: &str) -> Value {
     let mut s = Server::default();
-    s.request(json!({"method":"uvite/file","params":{"uri":LIB,"text":lib}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
     let source = format!("require \"./models\"\n{usage}");
     let (prefix, _) = source.split_once('¦').unwrap();
     let line = prefix.matches('\n').count();

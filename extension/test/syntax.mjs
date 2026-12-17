@@ -15,7 +15,7 @@ test("language grammars are self-contained", () => {
     assert.equal(json(syntax.path).scopeName, syntax.scopeName);
   }
   assert.equal(contributes.snippets, undefined);
-  assert.deepEqual(contributes.commands.map(c => c.command), ["uvite.selectEntrypoint"]);
+  assert.deepEqual(contributes.commands.map(c => c.command), ["microlite.selectEntrypoint"]);
 });
 
 test("the Crystal grammar is byte-identical to vscode-crystal-lang 0.10.0-alpha15", () => {
@@ -215,7 +215,7 @@ test("multiline regex and division stay distinct throughout a large document", o
 });
 
 test("ECR stops even a broken Crystal literal at the template boundary", options, async () => {
-  const check = await tokenize("text.html.uvite-ecr", [
+  const check = await tokenize("text.html.microlite-ecr", [
     '<a href="<%= path.url() %>"><%- if ready? -%>', '<%= "oops %>outside</a>',
     "<%# hidden %> <%%= escaped %>", "<% if ok # comment %><%= user.name() %>"
   ]);

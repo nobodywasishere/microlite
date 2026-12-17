@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { scorer } from "./score.mjs";
 
 function fixture(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "uvite-bench-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-bench-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "src"));
   return root;

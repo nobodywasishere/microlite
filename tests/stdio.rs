@@ -13,7 +13,7 @@ use std::{
 };
 use url::Url;
 
-const UVITE: &str = env!("CARGO_BIN_EXE_uvite");
+const MICROLITE: &str = env!("CARGO_BIN_EXE_microlite");
 const SOURCE: &str = "require \"./user\"\r\ndef unused(x : User)\r\n  x.name\r\nend\r\n";
 const USER: &str = "class User\n  def name : String\n    \"hello\"\n  end\nend\n";
 
@@ -23,7 +23,7 @@ impl Project {
     fn new() -> Self {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "uvite test 💎 {}-{}",
+            "microlite test 💎 {}-{}",
             std::process::id(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -45,7 +45,7 @@ impl Project {
     fn inspect(&self, pos: &str) -> Value {
         self.inspect_with(
             pos,
-            Command::new(UVITE).env("UVITE_STDLIB_PATH", self.0.join("absent")),
+            Command::new(MICROLITE).env("MICROLITE_STDLIB_PATH", self.0.join("absent")),
         )
     }
 
@@ -74,7 +74,7 @@ struct Client {
 
 impl Client {
     fn start() -> Self {
-        Self::start_with(&mut Command::new(UVITE))
+        Self::start_with(&mut Command::new(MICROLITE))
     }
 
     fn start_with(command: &mut Command) -> Self {
@@ -308,8 +308,8 @@ fn inspect_rejects_bad_locations_and_missing_files() {
         "main.cr::",
         "missing.cr:1:1",
     ] {
-        let output = Command::new(UVITE)
-            .env("UVITE_STDLIB_PATH", project.0.join("absent"))
+        let output = Command::new(MICROLITE)
+            .env("MICROLITE_STDLIB_PATH", project.0.join("absent"))
             .current_dir(&project.0)
             .args(["inspect", arg])
             .output()
@@ -340,7 +340,7 @@ fn invalid_or_truncated_framing_is_rejected_before_dispatch() {
         "Content-Length: 9999999999\r\n\r\n",
         "Content-Length: 5\r\nContent-Length: 2\r\n\r\n{}",
     ] {
-        let mut child = Command::new(UVITE)
+        let mut child = Command::new(MICROLITE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -529,7 +529,7 @@ fn native_and_inspect_resolve_the_selected_standard_library_without_a_require() 
     let main = project.write("main.cr", STRING_CALL);
     let result = project.inspect_with(
         "main.cr:1:8",
-        Command::new(UVITE).env("UVITE_STDLIB_PATH", &sdk.0),
+        Command::new(MICROLITE).env("MICROLITE_STDLIB_PATH", &sdk.0),
     );
     assert_eq!(
         result["definition"],
@@ -573,7 +573,7 @@ fn nested_sdk_sources_are_importable_from_the_project_and_the_prelude() {
     // No priority files yet. The explicit SDK URI must suffice to find imports.
     let inspected = project.inspect_with(
         "main.cr:3:6",
-        Command::new(UVITE).env("UVITE_STDLIB_PATH", &sdk.0),
+        Command::new(MICROLITE).env("MICROLITE_STDLIB_PATH", &sdk.0),
     );
     assert_eq!(inspected["definition"][0]["uri"], tool);
 
@@ -624,9 +624,9 @@ fn stdio_prefers_absolute_crystal_path_entries_and_respects_overrides_and_opt_ou
         (json!({"stdlibPath":sdk.0.join("absent")}), Value::Null),
     ] {
         let mut client = Client::start_with(
-            Command::new(UVITE)
+            Command::new(MICROLITE)
                 .current_dir(&sdk.0)
-                .env_remove("UVITE_STDLIB_PATH")
+                .env_remove("MICROLITE_STDLIB_PATH")
                 .env("CRYSTAL_PATH", &paths),
         );
         client.call("initialize", json!({"initializationOptions":options}));
@@ -650,8 +650,8 @@ fn inspect_finds_an_installation_under_a_custom_homebrew_prefix() {
     project.write("main.cr", STRING_CALL);
     let result = project.inspect_with(
         "main.cr:1:8",
-        Command::new(UVITE)
-            .env_remove("UVITE_STDLIB_PATH")
+        Command::new(MICROLITE)
+            .env_remove("MICROLITE_STDLIB_PATH")
             .env_remove("CRYSTAL_PATH")
             .env("PATH", sdk.0.join("missing"))
             .env("HOMEBREW_PREFIX", &sdk.0),
@@ -663,7 +663,7 @@ fn inspect_finds_an_installation_under_a_custom_homebrew_prefix() {
 fn project_entrypoint_connects_sibling_files_in_inspect_and_both_stdio_root_forms() {
     let project = Project::new();
     project.write(
-        ".uvite.json",
+        ".microlite.json",
         r#"{"entrypoints":[{"path":"boot/app.cr","flags":["custom"],"crystalVersion":"1.19.0"},{"path":"boot/other.cr"}],"unknown":true}"#,
     );
     project.write(
@@ -717,7 +717,7 @@ require "../views/card"
         client.finish();
     }
 
-    fs::remove_file(project.0.join(".uvite.json")).unwrap();
+    fs::remove_file(project.0.join(".microlite.json")).unwrap();
     assert_eq!(
         project.inspect("views/card.cr:2:6")["definition"],
         json!([])
@@ -729,7 +729,7 @@ fn project_stdlib_paths_are_folder_relative_and_initialization_options_take_prio
     let project = Project::new();
     let override_sdk = Project::new();
     project.write(
-        ".uvite.json",
+        ".microlite.json",
         r#"{"stdlibPath":"toolchain/src","unknown":"invalid"}"#,
     );
     let local = project.write("toolchain/src/string.cr", STRING);
@@ -774,10 +774,10 @@ printf 'lib:%s/absent:%s/crystal sdk/src\n' "$SDK" "$SDK"
     }
     let marker = project.0.join("ran");
     let command = || {
-        let mut cmd = Command::new(UVITE);
+        let mut cmd = Command::new(MICROLITE);
         cmd.current_dir(&project.0)
             .env_remove("CRYSTAL_PATH")
-            .env_remove("UVITE_STDLIB_PATH")
+            .env_remove("MICROLITE_STDLIB_PATH")
             .env("SDK", &sdk.0)
             .env("PROJECT", &project.0)
             .env("PROJECT_MARKER", &marker)
@@ -841,7 +841,7 @@ fn stdio_index_progress_needs_both_client_support_and_creation_approval() {
     assert_eq!(begin["method"], "$/progress");
     assert_eq!(&begin["params"]["token"], token);
     assert_eq!(begin["params"]["value"]["kind"], "begin");
-    assert_eq!(begin["params"]["value"]["title"], "Uvite · Indexing…");
+    assert_eq!(begin["params"]["value"]["title"], "Microlite · Indexing…");
     assert_eq!(begin["params"]["value"]["cancellable"], false);
     assert!(begin["params"]["value"].get("percentage").is_none());
     let end = c.recv();
@@ -1049,7 +1049,7 @@ if [ -f .wait ]; then
   exec /bin/sleep 30
 fi
 for entry do :; done
-marker=$(sed -n 's/.*marker = "\(UVITE_[^"]*\)".*/\1/p' .input)
+marker=$(sed -n 's/.*marker = "\(MICROLITE_[^"]*\)".*/\1/p' .input)
 echo other-output
 printf '%s["%s",2,3,"Item","def %s : String; end"]\n' "$marker" "$entry" "$(cat .method)"
 exit 1
@@ -1067,7 +1067,7 @@ exit 1
             fs::Permissions::from_mode(0o755),
         )
         .unwrap();
-        let mut command = Command::new(UVITE);
+        let mut command = Command::new(MICROLITE);
         command
             .env(
                 "PATH",
@@ -1105,7 +1105,7 @@ exit 1
         let app = project.write("custom/app.cr", TEXT);
         project.write("main.cr", "wrong entry");
         project.write("sdk/prelude.cr", "");
-        project.write(".uvite.json",json!({"entrypoints":[{"path":"other.cr"},{"name":"custom","path":"custom\\app.cr","flags":["unix","darwin","feature","linux","x86_64"]}],"activeEntrypoint":"custom","stdlibPath":"sdk","macros":true}).to_string());
+        project.write(".microlite.json",json!({"entrypoints":[{"path":"other.cr"},{"name":"custom","path":"custom\\app.cr","flags":["unix","darwin","feature","linux","x86_64"]}],"activeEntrypoint":"custom","stdlibPath":"sdk","macros":true}).to_string());
         project.write(".method", "title");
         let params = json!({"rootUri":project.uri(""),"initializationOptions":{"macros":true}});
         let mut cmd = compiler(&tools, &project);
@@ -1142,7 +1142,7 @@ exit 1
         assert!(
             input.starts_with(TEXT)
                 && input.contains("macro finished")
-                && !input.contains("UVITE_PROJECT_ROOT")
+                && !input.contains("MICROLITE_PROJECT_ROOT")
         );
         assert_eq!(
             fs::read_to_string(project.0.join(".sdk")).unwrap(),
@@ -1267,7 +1267,7 @@ fn client_reference_progress_is_independent_of_server_index_progress() {
                 .to_string(),
             );
             for value in [
-                json!({"kind":"begin","title":"Uvite · Finding references…","cancellable":false}),
+                json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":false}),
                 json!({"kind":"end"}),
             ] {
                 assert_eq!(

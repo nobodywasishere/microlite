@@ -5,7 +5,7 @@ const { readFile, stat } = require("node:fs/promises");
 const { runBuild } = require("./build-process.cjs");
 const { reflection, declarations } = require("./expansions.cjs");
 
-// These names can describe the target to Uvite's static analysis. Passing
+// These names can describe the target to Microlite's static analysis. Passing
 // them as -D would force foreign platform branches on a different machine.
 // Crystal::Program#flags_for_target already supplies them to the compiler.
 const targetFlags = new Set([
@@ -112,8 +112,8 @@ async function failure(vscode, root, entry, result) {
 function register(context, vscode, settingsFor, compiler, build = runBuild, client) {
   const { workspace, languages, Uri } = vscode;
   const projects = new Map();
-  const log = vscode.window.createOutputChannel("Uvite Build");
-  const enabled = uri => workspace.isTrusted && workspace.getConfiguration("uvite", uri).get("checkOnSave", true);
+  const log = vscode.window.createOutputChannel("Microlite Build");
+  const enabled = uri => workspace.isTrusted && workspace.getConfiguration("microlite", uri).get("checkOnSave", true);
 
   function cancel(state) {
     clearTimeout(state.timer);
@@ -122,7 +122,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
 
   async function check(state, root, saved, signal) {
     const cwd = root.fsPath;
-    let anchor = path.join(cwd, ".uvite.json");
+    let anchor = path.join(cwd, ".microlite.json");
     let report;
     try {
       const settings = await settingsFor(root);
@@ -162,7 +162,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
         try {
           await client.filesReady;
           if (signal.aborted || !enabled(root)) return;
-          const ticket = await client.request("uvite/beginExpansions", { rootUri });
+          const ticket = await client.request("microlite/beginExpansions", { rootUri });
           const probe = await reflection(entry, cwd);
           if (signal.aborted || !enabled(root)) return;
           const instrumented = [...args.slice(0, -1), "--stdin-filename", entry];
@@ -176,7 +176,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
             result = undefined;
           } else {
             const records = declarations(result.stdout, probe.marker, cwd, Uri);
-            client.notify("uvite/expansions", { rootUri, ticket, records });
+            client.notify("microlite/expansions", { rootUri, ticket, records });
           }
         } catch (error) {
           if (signal.aborted) return;
@@ -220,7 +220,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   }
 
   function remove(key, state) {
-    client?.notify("uvite/beginExpansions", { rootUri: key });
+    client?.notify("microlite/beginExpansions", { rootUri: key });
     cancel(state);
     state.diagnostics.dispose();
     projects.delete(key);
@@ -228,7 +228,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
 
   context.subscriptions.push(log, workspace.onDidSaveTextDocument(save),
     workspace.onDidChangeConfiguration(change => {
-      if (!change.affectsConfiguration("uvite.checkOnSave")) return;
+      if (!change.affectsConfiguration("microlite.checkOnSave")) return;
       for (const [key, state] of projects) if (!enabled(state.root)) remove(key, state);
     }),
     workspace.onDidChangeWorkspaceFolders(({ removed }) => {

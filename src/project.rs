@@ -165,7 +165,7 @@ impl Project {
             // Malformed settings still allow editing the file and its own
             // imports. Never choose a different build by accident.
             let project =
-                Self::configured(params, &folder["uvite"], &root, id).unwrap_or_else(|| Self {
+                Self::configured(params, &folder["microlite"], &root, id).unwrap_or_else(|| Self {
                     root,
                     active: 0,
                     programs: vec![Program {
@@ -385,7 +385,7 @@ pub(crate) fn libc_target(params: &Value, flags: &[String]) -> Option<String> {
         flags
             .iter()
             .map(String::as_str)
-            .chain(params["uviteHost"][key].as_str())
+            .chain(params["microliteHost"][key].as_str())
             .chain((!cfg!(target_arch = "wasm32")).then_some(default))
     };
     let arch = choices("arch", std::env::consts::ARCH).find_map(|name| {
@@ -427,17 +427,17 @@ mod tests {
     fn compact_unknowns_applies_to_every_entrypoint_in_its_workspace() {
         let mut server = Server::default();
         server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-            {"uri":"file:///app", "uvite":{"compactUnknowns":false,
+            {"uri":"file:///app", "microlite":{"compactUnknowns":false,
                 "entrypoints":[{"path":"one.cr"},{"path":"two.cr","flags":["preview"]}]}},
             {"uri":"file:///app/tools"},
-            {"uri":"file:///lib", "uvite":{"compactUnknowns":false}}
+            {"uri":"file:///lib", "microlite":{"compactUnknowns":false}}
         ]}}));
         let doc = "file:///app/view.cr";
         assert!(!server.target(doc).compact_unknowns);
         assert!(!server.target("file:///lib/main.cr").compact_unknowns);
         assert!(server.target("file:///app/tools/tool.cr").compact_unknowns);
         assert!(server.target("untitled:example").compact_unknowns);
-        server.request(json!({"method":"uvite/selectEntrypoint","params":{
+        server.request(json!({"method":"microlite/selectEntrypoint","params":{
             "rootUri":"file:///app", "name":"two.cr"
         }}));
         assert!(server.target(doc).flag("preview"));
@@ -450,7 +450,7 @@ mod tests {
         let init = |value| {
             json!({"method":"initialize","params":{
                 "initializationOptions":{"compactUnknowns":value},
-                "workspaceFolders":[{"uri":"file:///app","uvite":{
+                "workspaceFolders":[{"uri":"file:///app","microlite":{
                     "compactUnknowns":false,"entrypoints":[{"path":"main.cr"}]
                 }}]
             }})

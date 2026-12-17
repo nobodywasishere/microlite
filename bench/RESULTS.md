@@ -1,6 +1,6 @@
-# Uvite 0.10.0 preview measurements
+# Microlite 0.10.0 preview measurements
 
-Measured locally on 2026-12-16 on arm64 macOS 27.0.1, Rust 1.93.1, Node 26.14.0 and Crystal 1.22.3. Uvite revision `340b6e5` used the default release profile. See the [reproduction instructions](README.md). No numbers below establish a general speed or accuracy multiplier.
+Measured locally on 2026-12-16 on arm64 macOS 27.0.1, Rust 1.93.1, Node 26.14.0 and Crystal 1.22.3. Microlite revision `340b6e5` used the default release profile. See the [reproduction instructions](README.md). No numbers below establish a general speed or accuracy multiplier.
 
 ## Go to Definition
 
@@ -10,18 +10,18 @@ The first 1,024 sampled positions span 248 caller files. Exact answers contain j
 
 | Native server | Exact | Incorrect | Empty | Contains target |
 | --- | ---: | ---: | ---: | ---: |
-| Uvite 0.9.0 (`7c1acc8`) | 656 | 95 | 273 | 743 |
-| Uvite 0.10.0 | 766 | 51 | 207 | 810 |
+| Microlite 0.9.0 (`7c1acc8`) | 656 | 95 | 273 | 743 |
+| Microlite 0.10.0 | 766 | 51 | 207 | 810 |
 | Crystalline 0.20.0 | 730 | 260 | 34 | 969 |
 | Lattice 0.8.3 | 360 | 658 | 6 | 360 |
 
-Uvite kept all 656 previously correct answers and added 110. At 74.8% vs 71.3%, its exact hit rate was 1.05× Crystalline's. Even a perfect score could only reach 1.40× on this measure. Crystalline returned the expected target somewhere more often. Uvite missed 142 calls that Crystalline got exactly right. Remaining errors include abstract dispatch, specialized overrides and methods on untyped receivers.
+Microlite kept all 656 previously correct answers and added 110. At 74.8% vs 71.3%, its exact hit rate was 1.05× Crystalline's. Even a perfect score could only reach 1.40× on this measure. Crystalline returned the expected target somewhere more often. Microlite missed 142 calls that Crystalline got exactly right. Remaining errors include abstract dispatch, specialized overrides and methods on untyped receivers.
 
-The 24 manually reviewed probes scored 24/24 for Uvite and 16/24 for Crystalline. They were used during development. The larger sample above gives a more representative picture.
+The 24 manually reviewed probes scored 24/24 for Microlite and 16/24 for Crystalline. They were used during development. The larger sample above gives a more representative picture.
 
 ### Additional sample
 
-The next 4,096 positions by hash span 377 caller files and have no overlap with the first sample. Uvite answered 3,197 exactly before the root-qualified call fix and 3,200 (78.1%) after it. The final version returned 169 incorrect answers and 727 empty answers. Crystalline exited with SIGILL after 3,601 responses in the single-process comparison. The partial run was discarded.
+The next 4,096 positions by hash span 377 caller files and have no overlap with the first sample. Microlite answered 3,197 exactly before the root-qualified call fix and 3,200 (78.1%) after it. The final version returned 169 incorrect answers and 727 empty answers. Crystalline exited with SIGILL after 3,601 responses in the single-process comparison. The partial run was discarded.
 
 We retried the affected quarter in fresh processes. Crystalline exited with the same signal after the same last successful site, 529 responses into this batch. The whole 4,096-site comparison is excluded. No sites were removed to produce a competing score.
 
@@ -37,13 +37,13 @@ grep -Fvx -f "$stage/probes.txt" "$stage/expanded.txt" > "$stage/additional.txt"
 
 ### Uncalled code
 
-Removing `Crystal::Command.run` dropped 120 sampled calls from the compiler trace. Uvite kept all 88 of its previously exact answers, with 7 incorrect and 25 empty. Crystalline retained 60 of 77. This compares against the old dispatch targets. It does not prove an unreachable method has a unique type. The editor test separately verified `: Int32 | String` hints on an uncalled method and its local variable.
+Removing `Crystal::Command.run` dropped 120 sampled calls from the compiler trace. Microlite kept all 88 of its previously exact answers, with 7 incorrect and 25 empty. Crystalline retained 60 of 77. This compares against the old dispatch targets. It does not prove an unreachable method has a unique type. The editor test separately verified `: Int32 | String` hints on an uncalled method and its local variable.
 
 ## First pass during a build
 
 The native stdio harness used `REBUILD_FIRST=1 ROUNDS=1` after indexing, with a concurrent `crystal build --no-codegen`. Each row compares only the positions where both servers returned a hit. Values are p50 / p95 in milliseconds. Crystalline lacks references. Lattice 0.8.3 used a 12-second readiness wait.
 
-| Request | Compared with | Paired hits | Uvite | Other server |
+| Request | Compared with | Paired hits | Microlite | Other server |
 | --- | --- | ---: | ---: | ---: |
 | Definition | Crystalline | 16/24 | 1.17 / 17.60 | 23.33 / 1257.74 |
 | Hover | Crystalline | 24/24 | 1.01 / 3.57 | 17.95 / 60.15 |
@@ -53,9 +53,9 @@ The native stdio harness used `REBUILD_FIRST=1 ROUNDS=1` after indexing, with a 
 | Completion | Lattice | 14/19 | 1.93 / 10.59 | 188.06 / 301.40 |
 | References | Lattice | 16/24 | 53.28 / 247.66 | 1.76 / 11.85 |
 
-Uvite answered all 91 queries before the concurrent build finished. One Lattice hover outlasted a build and remained in the sample. A successful hover or reference query here only means a nonempty answer. The comparison does not check those answers for completeness. The samples are small, and some p95 values represent the single slowest observation.
+Microlite answered all 91 queries before the concurrent build finished. One Lattice hover outlasted a build and remained in the sample. A successful hover or reference query here only means a nonempty answer. The comparison does not check those answers for completeness. The samples are small, and some p95 values represent the single slowest observation.
 
-First-pass references remain expensive. Across all 24 positions Uvite took 100.95 / 414.87 ms. The subsequent warm pass on the 16 shared hits took 0.07 / 0.18 ms for Uvite and 1.78 / 4.84 ms for Lattice. Uvite caches repeated queries until a workspace change. A new search may reparse many closed files and resolve every matching use.
+First-pass references remain expensive. Across all 24 positions Microlite took 100.95 / 414.87 ms. The subsequent warm pass on the 16 shared hits took 0.07 / 0.18 ms for Microlite and 1.78 / 4.84 ms for Lattice. Microlite caches repeated queries until a workspace change. A new search may reparse many closed files and resolve every matching use.
 
 ## Repeated edits and saves
 

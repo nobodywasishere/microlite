@@ -12,19 +12,19 @@ function run(...args) {
 }
 
 function fixture(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "uvite-refs-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-refs-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const probes = join(root, "probes.txt");
   writeFileSync(probes, "main.cr:2:1 ping model.cr:1 implicit\n");
   return { root, probes };
 }
 
-test("first pass opens the source in both fresh servers and records exact ranges", { skip: !process.env.UVITE }, t => {
+test("first pass opens the source in both fresh servers and records exact ranges", { skip: !process.env.MICROLITE }, t => {
   const { root, probes } = fixture(t);
   writeFileSync(join(root, "main.cr"), 'require "./model"\nping\n');
   writeFileSync(join(root, "model.cr"), "def ping; end\n");
-  writeFileSync(join(root, ".uvite.json"), '{"stdlibPath":"missing"}');
-  const rows = run(root, probes, process.env.UVITE, "--stdio").trim().split("\n").map(line => JSON.parse(line));
+  writeFileSync(join(root, ".microlite.json"), '{"stdlibPath":"missing"}');
+  const rows = run(root, probes, process.env.MICROLITE, "--stdio").trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(rows.map(row => row.includeDeclaration), [true, false]);
   const call = {
     uri: pathToFileURL(join(root, "main.cr")).href,
@@ -34,7 +34,7 @@ test("first pass opens the source in both fresh servers and records exact ranges
     uri: pathToFileURL(join(root, "model.cr")).href,
     range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }
   };
-  const callers = JSON.parse(execFileSync(process.execPath, [script, root, probes, process.env.UVITE, "--stdio"], {
+  const callers = JSON.parse(execFileSync(process.execPath, [script, root, probes, process.env.MICROLITE, "--stdio"], {
     env: { ...process.env, CALLERS_ONLY: "1" }, encoding: "utf8", stdio: "pipe"
   }));
   assert.equal(callers.includeDeclaration, false);

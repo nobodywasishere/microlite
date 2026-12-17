@@ -11,10 +11,10 @@ import { runBuild } from "../build-process.cjs";
 // Exercise child processes only in disposable directories, using Node as a
 // stand-in for the compiler. No Crystal installation or workspace required.
 async function fixture(t) {
-  const cwd = await realpath(await mkdtemp(join(tmpdir(), "uvite build 💎 ")));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "microlite build 💎 ")));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const options = { cwd: tmpdir(), shell: false, windowsHide: true,
-    env: { ...process.env, PWD: tmpdir(), UVITE_TEST: "compiler environment" } };
+    env: { ...process.env, PWD: tmpdir(), MICROLITE_TEST: "compiler environment" } };
   return { command: { file: process.execPath, options }, cwd };
 }
 
@@ -24,7 +24,7 @@ test("preserves argv, the project working directory, UTF-8 and the compiler's ex
   for (const code of [0, 19]) {
     const signal = new AbortController().signal;
     const result = await runBuild(command, ["-e", [
-      "console.log(JSON.stringify([process.cwd(),process.env.PWD,process.env.UVITE_TEST,...process.argv.slice(1)]));",
+      "console.log(JSON.stringify([process.cwd(),process.env.PWD,process.env.MICROLITE_TEST,...process.argv.slice(1)]));",
       "const data=Buffer.from('error 💎');",
       "process.stderr.write(data.subarray(0,7),()=>setTimeout(()=>process.stderr.write(data.subarray(7)),10));",
       "process.exitCode=" + code

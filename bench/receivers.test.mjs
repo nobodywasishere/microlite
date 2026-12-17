@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./receivers.mjs", import.meta.url));
 function fixture(t, source) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "uvite-receivers-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-receivers-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, "model.cr"), "class User\n def ping; end\nend");
   writeFileSync(join(root, "main.cr"), source);
-  writeFileSync(join(root, ".uvite.json"), '{"stdlibPath":"missing"}');
+  writeFileSync(join(root, ".microlite.json"), '{"stdlibPath":"missing"}');
   function call(line, overrides = {}) {
     const col = source.split("\n")[line - 1].indexOf("ping") + 1;
     return { source: `main.cr:${line}:${col}`, name: "ping", kind: "receiver",
@@ -58,7 +58,7 @@ test("stale, duplicate, inconsistent and incomplete replies fail before starting
 });
 
 test("fresh replay separates binding origins, unprobeable receivers and fixed calls",
-  { skip: !process.env.UVITE }, t => {
+  { skip: !process.env.MICROLITE }, t => {
     const source = `require "./model"
 def dispatch(x)
   "💎"; x.ping
@@ -74,7 +74,7 @@ def working(user : User)
 end`;
     const { call, pair, run } = fixture(t, source);
     const result = run([...pair("one", [call(3), call(5), call(6)]),
-      ...pair("two", [call(7), call(8), call(9), call(12)])], process.env.UVITE);
+      ...pair("two", [call(7), call(8), call(9), call(12)])], process.env.MICROLITE);
     assert.equal(result.status, 0, result.stderr);
     const rows = result.stdout.trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(rows[0].receiver.position, { line: 2, character: 8 });

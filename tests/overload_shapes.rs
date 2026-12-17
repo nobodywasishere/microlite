@@ -1,7 +1,7 @@
 //! Calls can have zero arguments without parentheses. A block attached to
 //! the outer expression never belongs to the bare call used as its receiver.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn ask(source: &str, method: &str) -> Value {
     let (before, after) = source.split_once('¦').unwrap();

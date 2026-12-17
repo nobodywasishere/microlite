@@ -9,10 +9,10 @@ async function reflection(entry, root) {
   const [original, hook] = await Promise.all([
     readFile(entry, "utf8"), readFile(path.join(__dirname, "expansions.cr"), "utf8")
   ]);
-  const marker = "UVITE_" + randomUUID();
+  const marker = "MICROLITE_" + randomUUID();
   const directory = root.split(path.sep).join("/").replace(/\/?$/, "/");
   // JSON strings share Crystal's escapes, except interpolation.
-  const suffix = hook.replace(/"UVITE_(PROJECT_ROOT|MACRO_RECORD)"/g, (_, key) =>
+  const suffix = hook.replace(/"MICROLITE_(PROJECT_ROOT|MACRO_RECORD)"/g, (_, key) =>
     JSON.stringify(key === "PROJECT_ROOT" ? directory : marker).replaceAll("#{", "\\#{"));
   return { input: original + "\n\n" + suffix, marker, lines: original.split("\n").length };
 }

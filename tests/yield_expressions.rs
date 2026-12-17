@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const SDK: &str = r#"module Indexable(T)
   def [](index : Int); end
@@ -19,7 +19,7 @@ end
 
 fn lookup(lib: &str, src: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr","text":format!("{SDK}{lib}")}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":format!("{SDK}{lib}")}}));
     let uri = "file:///main.cr";
     let (left, right) = src.split_once('¦').unwrap();
     let pos = json!({"line":1+left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()});

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"class Book
   def title : String; end
@@ -35,7 +35,7 @@ end"#;
 
 fn lookup(lib: &str, source: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr","text":lib}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":lib}}));
     let uri = "file:///main.cr";
     let (left, right) = source.split_once('¦').unwrap();
     let before = format!("require \"./lib\"\ndef demo(shelf : Shelf)\n  {left}");

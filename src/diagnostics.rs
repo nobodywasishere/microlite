@@ -42,7 +42,7 @@ impl Problem {
     fn diagnostic(&self, doc: &Document) -> Value {
         json!({
             "range": doc.edit_range(self.span.start, self.span.end),
-            "source": "Uvite", "severity": 1, "code": self.code, "message": self.message
+            "source": "Microlite", "severity": 1, "code": self.code, "message": self.message
         })
     }
 }

@@ -12,11 +12,11 @@ exports.run = async function () {
   const template = await vscode.workspace.openTextDocument(view);
   assert.equal(template.languageId, "html.ecr");
   await vscode.window.showTextDocument(template, { preview: false });
-  const extension = vscode.extensions.getExtension("nobodywasishere.uvite");
+  const extension = vscode.extensions.getExtension("nobodywasishere.microlite");
   for (let i = 0; i < 100 && !extension.isActive; i++) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  assert.ok(extension.isActive, "opening an ECR file did not activate Uvite");
+  assert.ok(extension.isActive, "opening an ECR file did not activate Microlite");
   const doc = await vscode.workspace.openTextDocument(main);
   assert.equal(doc.languageId, "crystal");
   await vscode.window.showTextDocument(doc);
@@ -25,7 +25,7 @@ exports.run = async function () {
   assert.ok(!vscode.extensions.getExtension("crystal-lang-tools.crystal-lang"), "companion extension present");
   assert.equal(extension.packageJSON.contributes.snippets, undefined);
   const run = vscode.commands.executeCommand;
-  assert.ok((await vscode.commands.getCommands(true)).includes("uvite.selectEntrypoint"));
+  assert.ok((await vscode.commands.getCommands(true)).includes("microlite.selectEntrypoint"));
   const legend = await run("vscode.provideDocumentSemanticTokensLegend", main);
   const tokens = await run("vscode.provideDocumentSemanticTokens", main);
   const kinds = [...tokens.data].filter((_, i) => i % 5 === 3).map(k => legend.tokenTypes[k]);
@@ -84,7 +84,7 @@ exports.run = async function () {
     return definitions.length && definitions;
   }, "No definition for Edition#label");
   assert.deepEqual(edition.map(d => d.uri.toString()), [vscode.Uri.joinPath(root, "preview.cr").toString()]);
-  const sdk = process.env.UVITE_TEST_SDK ? vscode.Uri.file(process.env.UVITE_TEST_SDK)
+  const sdk = process.env.MICROLITE_TEST_SDK ? vscode.Uri.file(process.env.MICROLITE_TEST_SDK)
     : vscode.Uri.joinPath(extension.extensionUri, "stdlib");
   const library = vscode.Uri.joinPath(sdk, "string.cr");
   const overloads = await at("Definition", 7, 14);
@@ -159,7 +159,7 @@ exports.run = async function () {
   assert.deepEqual(await fromDisk(), original);
 
   const broken = await vscode.workspace.openTextDocument({ language: "crystal", content: "foo(1" });
-  const live = () => vscode.languages.getDiagnostics(broken.uri).filter(d => d.source === "Uvite");
+  const live = () => vscode.languages.getDiagnostics(broken.uri).filter(d => d.source === "Microlite");
   const issue = await waitFor(() => live()[0], "No live diagnostics on an unsaved buffer");
   const fixes = await run("vscode.executeCodeActionProvider", broken.uri, issue.range, "quickfix", 1);
   const close = fixes.find(fix => fix.edit);
@@ -281,7 +281,7 @@ exports.run = async function () {
   // Only boot.cr with -Deditor calls this method. The helper builds on its own.
   const saved = vscode.Uri.joinPath(root, "saved.cr");
   const helper = await vscode.workspace.openTextDocument(saved);
-  assert.equal(vscode.workspace.getConfiguration("uvite", helper).get("checkOnSave"), true);
+  assert.equal(vscode.workspace.getConfiguration("microlite", helper).get("checkOnSave"), true);
   const errors = uri => vscode.languages.getDiagnostics(uri).filter(d =>
     d.source === "Crystal" && d.severity === vscode.DiagnosticSeverity.Error);
   await edit(saved, new vscode.Range(1, 7, 1, 11), "missing_for_check");

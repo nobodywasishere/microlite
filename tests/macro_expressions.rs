@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const CLIENT: &str = "file:///app/main.cr";
 const LIBRARY: &str = "file:///app/tools.cr";
@@ -57,9 +57,9 @@ fn query(server: &mut Server, method: &str, marked: &str) -> Value {
 fn run(method: &str, source: &str) -> Value {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app","uvite":{"entrypoints":[{"path":"main.cr","flags":["active"]}]}}
+        {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["active"]}]}}
     ]}}));
-    server.request(json!({"method":"uvite/file","params":{"uri":LIBRARY,"text":LIB}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":LIBRARY,"text":LIB}}));
     let marked = format!("require \"./tools\"\n{source}\n");
     open(&mut server, CLIENT, &marked.replace('¦', ""));
     query(&mut server, method, &marked)

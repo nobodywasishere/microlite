@@ -136,7 +136,7 @@ impl Server {
     pub(super) fn expansion_request(&mut self, method: &str, params: &Value) -> Option<Value> {
         let root = format!("{}/", params["rootUri"].as_str()?.trim_end_matches('/'));
         self.projects.iter().find(|p| p.root == root)?;
-        if method == "uvite/beginExpansions" {
+        if method == "microlite/beginExpansions" {
             // The installed compiler may have taken a different version arm.
             self.reflection_inputs(&root)?;
             self.invalidate_expansions(&root);

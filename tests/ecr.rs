@@ -1,6 +1,6 @@
 //! Exercise template queries through the public server using the original ECR coordinates.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const VIEW: &str = "file:///app/views/show.ecr";
 const ENTRY: &str = "file:///app/src/entrypoint.cr";
@@ -8,7 +8,7 @@ const MODEL: &str = "file:///app/src/user.cr";
 const HOST: &str = "file:///app/src/pages.cr";
 
 fn disk(s: &mut Server, uri: &str, text: &str) {
-    s.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
 }
 
 fn project() -> Server {
@@ -474,7 +474,7 @@ fn language_associations_keep_captures_and_searchable_code_after_close() {
     assert_eq!(at(&mut s, uri, "definition", 1, 10)[0]["uri"], MODEL);
     assert!(at(&mut s, uri, "hover", 0, 3).is_null());
     s.request(
-        json!({"method":"uvite/file","params":{"uri":uri,"text":text,"languageId":"html.ecr"}}),
+        json!({"method":"microlite/file","params":{"uri":uri,"text":text,"languageId":"html.ecr"}}),
     );
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
     open(&mut s, HOST, "crystal", host);

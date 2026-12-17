@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::json;
-use uvite::Server;
 
 const LIB: &str = r#"module Enumerable(T)
   def map_with_index(offset = 0, & : T, Int32 -> U) : Array(U) forall U; end
@@ -49,7 +49,8 @@ def unrelated(x : T) : Text forall T; end
 
 fn check(expression: &str, expected: Option<&str>) {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":LIB}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":LIB}}));
     let uri = "file:///use.cr";
     let text = format!(
         "require \"./model\"\ndef show(samples : Array(Station::Sample))\n  data = {expression}\n  data\nend\n"
@@ -205,7 +206,8 @@ class Group < Item
   def self.new(name, member : Item); new(name, [member]); end
 end"#
     );
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":lib}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":lib}}));
     let uri = "file:///use.cr";
     let src = r#"require "./model"
 class Builder < Item

@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn hint(source: &str, expected: &str) {
     let uri = "file:///app.cr";

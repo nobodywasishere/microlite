@@ -1,37 +1,47 @@
-# Uvite
+# Microlite
 
-Crystal highlighting and navigation for VS Code. Uvite bundles the Crystal extension’s TextMate grammar and a WebAssembly worker. Highlighting and navigation work without an installed compiler or another Crystal extension.
+Crystal highlighting and navigation for VS Code. Microlite bundles the Crystal extension’s TextMate grammar and a WebAssembly worker. Highlighting and navigation work without an installed compiler or another Crystal extension.
 
-The **Uvite · Indexing…** status bar item shows a file count while Uvite discovers files and a percentage once both totals are known. Hover to see the workspace and standard library counts separately. You can keep editing while Uvite indexes files in the background.
+The **Microlite · Indexing…** status bar item shows a file count while Microlite discovers files and a percentage once both totals are known. Hover to see the workspace and standard library counts separately. You can keep editing while Microlite indexes files in the background.
+
+After indexing, the first request can still need time to analyze a program. If a search, rename or type query takes more than 150 ms, the status bar shows the current operation until it finishes or you cancel it.
+
+## Upgrading
+
+Disable the previous extension to avoid duplicate results and build checks. Rename `.uvite.json` to `.microlite.json` in each project. The file contents stay the same.
+
+- If you disabled build checks, set `"microlite.checkOnSave": false` before saving. Checks default to enabled in trusted local folders and can execute project macros.
+- For format on save, set the Crystal default formatter to `nobodywasishere.microlite`.
+- Update any entrypoint keybinding to `microlite.selectEntrypoint`.
 
 ## Highlighting
 
 Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Themes with semantic highlighting enabled can distinguish declarations, parameters, local variables, properties, methods and macros in Crystal and ECR. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
 
-Uvite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Uvite supplies the ECR, Slang and Markdown wrappers.
+Microlite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Microlite supplies the ECR, Slang and Markdown wrappers.
 
 ## Macros and blocks
-Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.
+Inside `{{ ... }}` and `{% ... %}`, Microlite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.
 
 - A parameter in `macro name(foo)` starts as an `ASTNode`. Type `foo.` for methods such as `id` and `stringify`, or `foo.id.` for `MacroId` methods.
-- In `foo.is_a?(StringLiteral | SymbolLiteral)`, completion and F12 use the macro node types. Inside the positive branch, Uvite offers methods shared by both kinds.
+- In `foo.is_a?(StringLiteral | SymbolLiteral)`, completion and F12 use the macro node types. Inside the positive branch, Microlite offers methods shared by both kinds.
 - In `@type.methods.map { |m| m.name }`, hover on `m` shows `Def`. F12 on `name` also works in `@type.methods.map(&.name)`. A variable assigned from `@type.methods.first` keeps the type `Def | NilLiteral`.
 
-For optional macro values, completion includes the methods available when a value is present. Check for `nil` before relying on those methods. Uvite cannot always infer the concrete node passed by a caller.
+For optional macro values, completion includes the methods available when a value is present. Check for `nil` before relying on those methods. Microlite cannot always infer the concrete node passed by a caller.
 
-Uvite keeps the fields of a splat parameter separate. For example, `[1].zip?(["x"])` produces `Array({Int32, String?})`. In the block form, hover on the second block parameter shows `String?`. A dynamic spread with an unknown number of values can still leave later parameters unresolved.
+Microlite keeps the fields of a splat parameter separate. For example, `[1].zip?(["x"])` produces `Array({Int32, String?})`. In the block form, hover on the second block parameter shows `String?`. A dynamic spread with an unknown number of values can still leave later parameters unresolved.
 
-Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
+Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Microlite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Microlite can infer its parameters if the candidate signatures agree.
 
-When another file reopens a class, Uvite can follow arguments from its callers into a helper. It also follows public calls from inherited methods. For example, a base class can call `emit(Writer.new)` and an override can use `def emit(io)` without a restriction. A hint of `: ~Writer` means Uvite found evidence for `Writer` but cannot rule out other callers. An ambiguous overload can leave this unknown.
+When another file reopens a class, Microlite can follow arguments from its callers into a helper. It also follows public calls from inherited methods. For example, a base class can call `emit(Writer.new)` and an override can use `def emit(io)` without a restriction. A hint of `: ~Writer` means Microlite found evidence for `Writer` but cannot rule out other callers. An ambiguous overload can leave this unknown.
 
-Uvite can infer block parameters from assignments a macro generates before inserting `{{ block.body }}`. If the macro inserts the body more than once, the parameter may have a different type each time and Uvite leaves it unresolved.
+Microlite can infer block parameters from assignments a macro generates before inserting `{{ block.body }}`. If the macro inserts the body more than once, the parameter may have a different type each time and Microlite leaves it unresolved.
 
-Uvite also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.
+Microlite also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.
 
-Uvite follows chained assignments such as `cache[key] = item = build` and nested shorthand calls such as `items.try &.[0]?.try &.name`. If a wrapper yields an inner block parameter to its caller, Uvite can trace it through one call with an explicit receiver and no arguments, such as `value.tap { |instance| yield instance }`.
+Microlite follows chained assignments such as `cache[key] = item = build` and nested shorthand calls such as `items.try &.[0]?.try &.name`. If a wrapper yields an inner block parameter to its caller, Microlite can trace it through one call with an explicit receiver and no arguments, such as `value.tap { |instance| yield instance }`.
 
-Even in an uncalled method, Uvite follows a single expression through forwarded positional or named arguments, a yielded block result, literals, tuples, zero-argument calls and simple fallbacks. For example, `{{ item }}.title` calls `title` on the argument at runtime. The compile-time operation `{{ item.title }}` can remain unknown. Bare calls inside instance methods also find macros on the surrounding class, included modules and parent classes.
+Even in an uncalled method, Microlite follows a single expression through forwarded positional or named arguments, a yielded block result, literals, tuples, zero-argument calls and simple fallbacks. For example, `{{ item }}.title` calls `title` on the argument at runtime. The compile-time operation `{{ item.title }}` can remain unknown. Bare calls inside instance methods also find macros on the surrounding class, included modules and parent classes.
 
 The WASM worker evaluates user-defined macros as you type, including in other open files. It uses the current declaration index for type, method and annotation reflection. There’s no need to install Crystal, save the file or configure a target to try the following example.
 
@@ -54,34 +64,34 @@ end
 
 Before saving, hover over `journal_score` in the uncalled method or press F12 to reach `expose :book, :journal`. Change `:journal` to `:news` and request completion after `Catalog.`. The list should now contain `news_score` and `book_score`. Rename is disabled for generated declarations.
 
-Go to Definition on `super` opens the ancestor method. Uvite follows implicit forwarding and can infer return types and block arguments through simple wrappers such as `delegate fetch, to: @reader`. If a call resolves through `method_missing`, Go to Definition opens the macro or the call that generated it, such as `forward_missing_to @reader`. A following call like `proxy.fetch(1).title` can still navigate to the concrete `title` method. Dynamic calls cannot be renamed safely.
+Go to Definition on `super` opens the ancestor method. Microlite follows implicit forwarding and can infer return types and block arguments through simple wrappers such as `delegate fetch, to: @reader`. If a call resolves through `method_missing`, Go to Definition opens the macro or the call that generated it, such as `forward_missing_to @reader`. A following call like `proxy.fetch(1).title` can still navigate to the concrete `title` method. Dynamic calls cannot be renamed safely.
 
-A `method_added` hook can inspect the signature, annotations and visibility of a newly added instance method. It can emit more definitions as you type. Uvite suppresses recursive notifications and leaves unsupported reflection unresolved.
+A `method_added` hook can inspect the signature, annotations and visibility of a newly added instance method. It can emit more definitions as you type. Microlite suppresses recursive notifications and leaves unsupported reflection unresolved.
 
 Live expansion supports nested calls, arguments, splats, block syntax, conditionals, loops, collections, common string and regex operations and several hooks. It has work and output limits. Incomplete syntax, unsupported operations and missing type information can leave an invocation unresolved. It never runs external commands or reads project files from inside a macro.
 
-For unpinned entrypoints in trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"uvite.checkOnSave": false` to disable it. The live interpreter keeps working.
+For unpinned entrypoints in trusted local workspaces with Crystal installed, the optional [build check](#build-checks-on-save) can supplement these results with compiler-generated methods and selected constants. Use `"microlite.checkOnSave": false` to disable it. The live interpreter keeps working.
 
 ## Live diagnostics and quick fixes
 
-While you edit Crystal or ECR, Uvite checks the current buffer for syntax errors, incomplete expressions, unclosed tags and duplicate names. In VS Code these appear in **Problems** after a short pause. Try typing `foo(1` and open **Quick Fix** to insert the missing delimiter. Uvite checks the proposed edit against the current buffer before offering it. Compiler diagnostics from saved files are tracked separately.
+While you edit Crystal or ECR, Microlite checks the current buffer for syntax errors, incomplete expressions, unclosed tags and duplicate names. In VS Code these appear in **Problems** after a short pause. Try typing `foo(1` and open **Quick Fix** to insert the missing delimiter. Microlite checks the proposed edit against the current buffer before offering it. Compiler diagnostics from saved files are tracked separately.
 
 ## References and rename
 
-Use **Shift+F12** to find uses across workspace files, including embedded Crystal in ECR. Uvite resolves each occurrence against its declaration and prefers unsaved text. Results can be partial where types or macro expansions are unknown.
+Use **Shift+F12** to find uses across workspace files, including embedded Crystal in ECR. Microlite resolves each occurrence against its declaration and prefers unsaved text. Results can be partial where types or macro expansions are unknown.
 
-After indexing, use **F2** on a local variable, parameter, method or constant. Renaming a method parameter preserves its external named-argument label. Uvite refuses edits when it detects ambiguous uses, unsafe overrides, conflicts, generated declarations or targets outside the workspace. Review the preview before applying a project-wide change. Dynamic references and generated code can escape static analysis.
+After indexing, use **F2** on a local variable, parameter, method or constant. Renaming a method parameter preserves its external named-argument label. Microlite refuses edits when it detects ambiguous uses, unsafe overrides, conflicts, generated declarations or targets outside the workspace. Review the preview before applying a project-wide change. Dynamic references and generated code can escape static analysis.
 
 ## Formatting
 
-With Crystal on PATH in a trusted local desktop workspace, use **Format Document** on a `.cr` file. Uvite sends the current buffer to `crystal tool format -`. If parsing fails or you edit the document during formatting, Uvite leaves the buffer alone.
+With Crystal on PATH in a trusted local desktop workspace, use **Format Document** on a `.cr` file. Microlite sends the current buffer to `crystal tool format -`. If parsing fails or you edit the document during formatting, Microlite leaves the buffer alone.
 
 To format Crystal files on save, merge this into VS Code's settings.
 
 ```json
 {
   "[crystal]": {
-    "editor.defaultFormatter": "nobodywasishere.uvite",
+    "editor.defaultFormatter": "nobodywasishere.microlite",
     "editor.formatOnSave": true
   }
 }
@@ -89,13 +99,13 @@ To format Crystal files on save, merge this into VS Code's settings.
 
 ## Build checks on save
 
-In a trusted local VS Code workspace with `crystal` on PATH, saving a `.cr` or `.ecr` file runs `crystal build --no-codegen` in the background by default. Errors appear in **Problems** with links to the call chain. A successful check clears them. Saves within 300 ms are grouped per folder, and a newer save cancels the previous check. Uvite uses files on disk and leaves unsaved tabs alone.
+In a trusted local VS Code workspace with `crystal` on PATH, saving a `.cr` or `.ecr` file runs `crystal build --no-codegen` in the background by default. Errors appear in **Problems** with links to the call chain. A successful check clears them. Saves within 300 ms are grouped per folder, and a newer save cancels the previous check. Microlite uses files on disk and leaves unsaved tabs alone.
 
-The active entrypoint in the folder’s `.uvite.json` wins, even for specs and templates. Without one, a saved `_spec.cr` checks itself. Otherwise Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order, then the saved Crystal file. ECR needs a host program that renders the template.
+The active entrypoint in the folder’s `.microlite.json` wins, even for specs and templates. Without one, a saved `_spec.cr` checks itself. Otherwise Microlite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order, then the saved Crystal file. ECR needs a host program that renders the template.
 
-Custom flags such as `preview` and `mode=dev` go to Crystal as `-D` arguments. Platform flags such as `unix`, `darwin` and `win32` guide Uvite's static analysis only. Crystal determines its own target. If `stdlibPath` contains `prelude.cr`, Uvite adds it to the compiler's search path after `lib`.
+Custom flags such as `preview` and `mode=dev` go to Crystal as `-D` arguments. Platform flags such as `unix`, `darwin` and `win32` guide Microlite's static analysis only. Crystal determines its own target. If `stdlibPath` contains `prelude.cr`, Microlite adds it to the compiler's search path after `lib`.
 
-The compiler checks code reachable from the target and can **run compile-time macros**. It skips code generation and linking, so those errors still require a full build. To disable checks, set `"uvite.checkOnSave": false` in VS Code.
+The compiler checks code reachable from the target and can **run compile-time macros**. It skips code generation and linking, so those errors still require a full build. To disable checks, set `"microlite.checkOnSave": false` in VS Code.
 
 ## Try it
 
@@ -119,20 +129,20 @@ def greet(user : User)
 end
 ```
 
-Press F12 on `name` to jump to its definition. Rename it to `nickname` in the definition, leave that tab unsaved and return to `main.cr`. Delete `name` after the dot and invoke completion. Uvite should suggest `nickname` even though nothing calls `greet`.
+Press F12 on `name` to jump to its definition. Rename it to `nickname` in the definition, leave that tab unsaved and return to `main.cr`. Delete `name` after the dot and invoke completion. Microlite should suggest `nickname` even though nothing calls `greet`.
 
 ## While typing
 
-Use `::` for names inside a module or type and `.` for methods on a receiver. Suggestions show signatures and available documentation. Uvite switches off VS Code's word suggestions by default for Crystal. Override `editor.wordBasedSuggestions` under `[crystal]` to restore them.
+Use `::` for names inside a module or type and `.` for methods on a receiver. Suggestions show signatures and available documentation. Microlite switches off VS Code's word suggestions by default for Crystal. Override `editor.wordBasedSuggestions` under `[crystal]` to restore them.
 
 Type `greet(` for signature help. Set `editor.inlayHints.enabled` to `on` to see inferred types and argument names. Hints never edit the file.
 
-* In the original example, `greet` shows `: String` after the closing parenthesis. Uvite also labels untyped method and block parameters, variables, fields and constants. It skips explicit types and repeated assignments.
-* A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Uvite shows `: ~Int32`, short for `: Int32 | _`. A standalone `: _` means there is no known type. A suffix like `: String?` means `String` or `nil`.
-* Completion offers methods shared by the known types. Inside `if value.is_a?(String)`, Uvite can suggest string methods and follow them to their definitions. Guards and early returns also narrow the types visible on later lines.
-* At a call site, `greet(User.new)` shows `user:` before the argument. Uvite skips named arguments, matching names, splats and ambiguous argument names.
+* In the original example, `greet` shows `: String` after the closing parenthesis. Microlite also labels untyped method and block parameters, variables, fields and constants. It skips explicit types and repeated assignments.
+* A method returning `1` or `""` shows `: Int32 | String`. If the second path is unfinished, Microlite shows `: ~Int32`, short for `: Int32 | _`. A standalone `: _` means there is no known type. A suffix like `: String?` means `String` or `nil`.
+* Completion offers methods shared by the known types. Inside `if value.is_a?(String)`, Microlite can suggest string methods and follow them to their definitions. Guards and early returns also narrow the types visible on later lines.
+* At a call site, `greet(User.new)` shows `user:` before the argument. Microlite skips named arguments, matching names, splats and ambiguous argument names.
 
-A `~` prefix means Uvite knows some possible types and could not infer the rest. Its position shows which part of the type is incomplete.
+A `~` prefix means Microlite knows some possible types and could not infer the rest. Its position shows which part of the type is incomplete.
 
 | Default display | With `"compactUnknowns": false` |
 | --- | --- |
@@ -143,9 +153,9 @@ A `~` prefix means Uvite knows some possible types and could not infer the rest.
 
 ## Project settings
 
-Open the project root. For navigation, Uvite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
+Open the project root. For navigation, Microlite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
 
-Put `.uvite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. For example, this configuration covers Ameba’s CLI and schema builder.
+Put `.microlite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. For example, this configuration covers Ameba’s CLI and schema builder.
 
 ```json
 {
@@ -160,31 +170,31 @@ Put `.uvite.json` in each workspace folder. Give each entrypoint a unique name t
 }
 ```
 
-Run **Uvite: Select Entrypoint** in VS Code to switch programs without saving your buffers. The choice lasts for the current window and leaves the JSON file unchanged. Editing the JSON itself requires a window reload or server restart. VS Code pauses build checks for that folder until reload.
+Run **Microlite: Select Entrypoint** in VS Code to switch programs without saving your buffers. The choice lasts for the current window and leaves the JSON file unchanged. Editing the JSON itself requires a window reload or server restart. VS Code pauses build checks for that folder until reload.
 
 * `entrypoints` replaces the old top-level `entrypoint`, `flags` and `crystalVersion` settings. Each entry needs a workspace-relative `path`. Its `name` defaults to that path. Without `activeEntrypoint`, the first entry is active. Omit the entire list for automatic discovery.
 * `crystalVersion` sets `Crystal::VERSION` in the live interpreter. Use a full semantic version, including a prerelease suffix if needed. The default is `1.22.3`, matching the bundled SDK. For example, `compare_versions(Crystal::VERSION, "1.23.0-dev") >= 0` selects only the `next` entry’s newer code in this example.
-* `flags` accepts names or `name=value` strings without `-D`. Missing flags are false, including platform flags. Conditions can combine literal version comparisons and `flag?` checks with `!`, `&&`, `||` and parentheses. Uvite follows literal requires in the selected arm and resolves calls inside ordinary guarded Crystal code. Dynamic imports and mixed template splices can remain unresolved.
-* `compactUnknowns` applies to every entrypoint in the folder. By default, `~A` means `A | _`. Set `"compactUnknowns": false` at the top level to show the full union. This changes only how Uvite displays types.
+* `flags` accepts names or `name=value` strings without `-D`. Missing flags are false, including platform flags. Conditions can combine literal version comparisons and `flag?` checks with `!`, `&&`, `||` and parentheses. Microlite follows literal requires in the selected arm and resolves calls inside ordinary guarded Crystal code. Dynamic imports and mixed template splices can remain unresolved.
+* `compactUnknowns` applies to every entrypoint in the folder. By default, `~A` means `A | _`. Set `"compactUnknowns": false` at the top level to show the full union. This changes only how Microlite displays types.
 * `stdlibPath` stays at the top level. It can point to a Crystal source directory containing `string.cr` using an absolute or folder-relative path. One source tree serves the session. The first configured folder wins.
 
 A pin controls analysis only. It does not install or switch compilers or change the SDK sources. Save checks use the installed Crystal compiler with the selected path and custom flags. Pinned programs skip compiler reflection so a different installed version cannot add declarations from the wrong branch.
 
-The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `UVITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
+The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `MICROLITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
 
 ## Standard library
 
-Uvite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy. The prelude and common types load first. Other results become available as background indexing progresses.
+Microlite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy. The prelude and common types load first. Other results become available as background indexing progresses.
 
 The prelude supplies types such as `String` and `Deque`. Add `require "http/client"` or `require "json"` to bring optional APIs into scope. Completion inside a require string searches the whole index. F12 opens the matching source in that same installation. Local shards take precedence.
 
-For paths such as `c/string`, Uvite uses the project's architecture and platform flags, falling back to the desktop host. Specify `musl` for a musl target on a GNU/Linux host. This lookup leaves the configured analysis flags and compiler arguments unchanged.
+For paths such as `c/string`, Microlite uses the project's architecture and platform flags, falling back to the desktop host. Specify `musl` for a musl target on a GNU/Linux host. This lookup leaves the configured analysis flags and compiler arguments unchanged.
 
 ## Requires and templates
 
-* Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Uvite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
+* Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Microlite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.
 * Open a `.ecr` or `.html.ecr` file to use completion, hover, F12, signatures, type and argument hints and symbols in embedded Crystal. Control and output tags share scope, including across markup on the same line. HTML, escaped tags and ECR comments are ignored.
-* For templates, Uvite uses the selected program and the template's own relative requires. It resolves a leading `#{__DIR__}/` relative to the calling file and otherwise uses the longest matching literal suffix. `ECR.def_to_s` uses the instance being rendered. To edit templates with other extensions, associate the matching files with `html.ecr` in VS Code, for example `"files.associations": {"**/views/*.html": "html.ecr"}`. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. For a parameter declared as `items : Array(String?)`, hovering `items` shows the full type and `items[0]` yields `String?`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
+* For templates, Microlite uses the selected program and the template's own relative requires. It resolves a leading `#{__DIR__}/` relative to the calling file and otherwise uses the longest matching literal suffix. `ECR.def_to_s` uses the instance being rendered. To edit templates with other extensions, associate the matching files with `html.ecr` in VS Code, for example `"files.associations": {"**/views/*.html": "html.ecr"}`. It can follow parameters and simple locals from calls such as `ECR.render("views/show.ecr")` and `render("show.ecr")`. For a parameter declared as `items : Array(String?)`, hovering `items` shows the full type and `items[0]` yields `String?`. Shared templates can have multiple valid F12 targets. Dynamic filenames and arbitrary macro-generated locals may remain unresolved.
 
 ## Scope
 

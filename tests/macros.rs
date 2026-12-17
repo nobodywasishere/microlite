@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"module Render
   class Item
@@ -64,8 +64,9 @@ alias R = Render
 
 fn query(method: &str, marked: &str) -> Value {
     let mut server = Server::default();
-    server
-        .request(json!({"method":"uvite/file","params":{"uri":"file:///render.cr", "text": LIB}}));
+    server.request(
+        json!({"method":"microlite/file","params":{"uri":"file:///render.cr", "text": LIB}}),
+    );
     let uri = "file:///main.cr";
     let text = format!("require \"./render\"\n{marked}\n");
     let (before, after) = text.split_once('¦').unwrap();

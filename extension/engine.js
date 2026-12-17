@@ -25,7 +25,7 @@ export async function createEngine(bytes) {
         memory().setBigUint64(out, BigInt(Math.floor(ms * 1e6)), true);
         return 0;
       },
-      proc_exit(code) { throw new Error("Uvite exited with code " + code); }
+      proc_exit(code) { throw new Error("Microlite exited with code " + code); }
     }
   });
 

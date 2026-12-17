@@ -1,6 +1,6 @@
 //! Exercise the same dynamic call through navigation and type inference.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const URI: &str = "file:///app/main.cr";
 const LIB_URI: &str = "file:///app/proxy.cr";

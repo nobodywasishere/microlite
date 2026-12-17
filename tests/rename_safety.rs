@@ -1,6 +1,6 @@
 //! Rename must preserve Crystal's call and binding semantics.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const MAIN: &str = "file:///app/main.cr";
 
@@ -12,7 +12,7 @@ fn rename(source: &str, importer: &str, name: &str) -> Value {
     );
     if !importer.is_empty() {
         server.request(
-            json!({"method":"uvite/file","params":{"uri":"file:///app/consumer.cr",
+            json!({"method":"microlite/file","params":{"uri":"file:///app/consumer.cr",
                 "text":format!("require \"./main\"\n{importer}")
             }}),
         );

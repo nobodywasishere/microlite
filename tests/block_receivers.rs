@@ -1,10 +1,10 @@
 //! Block arguments derived from untyped expressions in a closed file.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 fn query(lib: &str, marked: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{
+    server.request(json!({"method":"microlite/file","params":{
         "uri":"file:///lib.cr", "text":lib
     }}));
     let uri = "file:///client.cr";

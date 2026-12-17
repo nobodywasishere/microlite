@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const ENTRY: &str = "file:///app/main.cr";
 const MODEL: &str = "file:///app/model.cr";
@@ -20,7 +20,7 @@ fn workspace() -> Server {
 }
 
 fn disk(server: &mut Server, uri: &str, text: &str) {
-    server.request(json!({"method":"uvite/file","params":{"uri":uri,"text":text}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
 }
 
 fn open(server: &mut Server, uri: &str, text: &str) {
@@ -77,7 +77,7 @@ fn unsaved_edits_supersede_disk_and_closing_or_deleting_restores_the_right_hits(
         refs(&mut server, MODEL, 1, 6, false),
         [location(ENTRY, 2, 4, 9)]
     );
-    server.request(json!({"method":"uvite/file","params":{"uri":ENTRY,"text":null}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":ENTRY,"text":null}}));
     assert!(refs(&mut server, MODEL, 1, 6, false).is_empty());
 }
 
@@ -133,7 +133,7 @@ fn namespace_segments_and_overloads_keep_distinct_identities() {
 #[test]
 fn unopened_dependencies_are_resolved_per_program_and_stdlib_is_searchable_from_workspace() {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
+    server.request(json!({"method":"microlite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
     open(&mut server, ENTRY, "\"abc\".ready?");
     disk(
         &mut server,
@@ -195,12 +195,12 @@ fn rename_rechecks_a_changed_workspace_and_never_returns_a_partial_edit() {
     let mut server = workspace();
     open(&mut server, MODEL, TYPES);
     assert!(rename(&mut server, MODEL, 1, 7, None)["result"].is_object());
-    server.request(json!({"method":"uvite/indexing","params":{"active":true}}));
+    server.request(json!({"method":"microlite/indexing","params":{"active":true}}));
     assert_eq!(
         rename(&mut server, MODEL, 1, 7, Some("caption"))["error"]["code"],
         -32803
     );
-    server.request(json!({"method":"uvite/indexing","params":{"active":false}}));
+    server.request(json!({"method":"microlite/indexing","params":{"active":false}}));
     for bad in [
         "def render(p)\n  p.title\nend",
         "def render(p : Post | Other)\n  p.title\nend",
@@ -321,7 +321,7 @@ fn reject_generated_ambiguous_conflicting_and_stdlib_targets() {
         assert_eq!(reply["error"]["code"], -32803, "{source}: {reply}");
     }
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
+    server.request(json!({"method":"microlite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
     open(&mut server, ENTRY, "\"abc\".ready?");
     assert_eq!(
         rename(&mut server, ENTRY, 0, 7, None)["error"]["code"],
@@ -463,7 +463,7 @@ fn rename_checks_both_spellings_in_responds_to_predicates() {
 fn one_search_resolves_a_shared_import_with_each_callers_flags() {
     let mut server = Server::default();
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
-        {"uri":"file:///app/a","uvite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}},
+        {"uri":"file:///app/a","microlite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}},
         {"uri":"file:///app/b"}
     ]}}));
     let preview = "file:///app/preview.cr";
@@ -814,7 +814,7 @@ end"#;
 
 fn macro_server() -> Server {
     let mut s = Server::default();
-    s.request(json!({"method":"uvite/stdlib","params":{"uri":MACROS, "rootUri":"file:///sdk", "text":CATALOG}}));
+    s.request(json!({"method":"microlite/stdlib","params":{"uri":MACROS, "rootUri":"file:///sdk", "text":CATALOG}}));
     s
 }
 
@@ -861,7 +861,7 @@ end"#;
             );
         }
     }
-    s.request(json!({"method":"uvite/stdlib","params":{"uri":MACROS,"text":null}}));
+    s.request(json!({"method":"microlite/stdlib","params":{"uri":MACROS,"text":null}}));
     assert!(refs(&mut s, ENTRY, 5, 10, true).is_empty());
 }
 
@@ -901,7 +901,7 @@ module Crystal::Macros
     string_methods MacroId
   end
 end"#;
-    s.request(json!({"method":"uvite/stdlib","params":{"uri":MACROS,"text":catalog}}));
+    s.request(json!({"method":"microlite/stdlib","params":{"uri":MACROS,"text":catalog}}));
     let library = "class Record\n  def self.loud; end\nend\nRecord.loud\nmacro show\n  {{ Record.loud }}\nend";
     disk(&mut s, MODEL, library);
     open(&mut s, MACROS, catalog);
@@ -981,7 +981,7 @@ fn word_index_follows_guarded_disk_changes_and_open_buffers_without_disk_hits() 
         refs(&mut s, MODEL, 1, 8, false),
         [location(ENTRY, 1, 9, 14)]
     );
-    s.request(json!({"method":"uvite/file","params":{"uri":ENTRY,"text":null}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":ENTRY,"text":null}}));
     assert!(refs(&mut s, MODEL, 1, 8, false).is_empty());
 }
 
@@ -1020,7 +1020,7 @@ end"#,
 fn closed_reference_candidates_follow_flag_and_version_switches_and_overlays() {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[{
-        "uri":"file:///app","uvite":{"entrypoints":[
+        "uri":"file:///app","microlite":{"entrypoints":[
             {"name":"default","path":"main.cr","crystalVersion":"1.22.3"},
             {"name":"preview","path":"main.cr","crystalVersion":"1.23.0","flags":["preview"]}
         ]}
@@ -1039,7 +1039,7 @@ fn closed_reference_candidates_follow_flag_and_version_switches_and_overlays() {
     disk(&mut s, ENTRY, &source);
     let switch = |s: &mut Server, name| {
         let response = s
-            .request(json!({"id": 2,"method":"uvite/selectEntrypoint",
+            .request(json!({"id": 2,"method":"microlite/selectEntrypoint",
             "params":{"rootUri":"file:///app","name":name}}))
             .unwrap();
         assert_eq!(response["result"], true, "{response}");

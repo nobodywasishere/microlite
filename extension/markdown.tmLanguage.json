@@ -1,6 +1,6 @@
 {
   "name": "Crystal fences",
-  "scopeName": "markup.fenced_code.block.uvite",
+  "scopeName": "markup.fenced_code.block.microlite",
   "injectionSelector": "L:text.html.markdown - (markup.fenced_code | markup.raw | comment)",
   "patterns": [
     {

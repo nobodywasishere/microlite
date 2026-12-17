@@ -1,5 +1,5 @@
+use microlite::{Server, document::Document, index::Index, parser};
 use serde_json::json;
-use uvite::{Server, document::Document, index::Index, parser};
 
 // Smaller version of the numeric template in Crystal's primitives.cr.
 const TEMPLATE: &str = r#"{% begin %}
@@ -33,7 +33,7 @@ fn checked_and_unchecked_conversions_use_the_source_table() {
     let mut server = Server::default();
     let file = "file:///sdk/other.cr";
     let uri = "file:///app/main.cr";
-    server.request(json!({"method":"uvite/stdlib","params":{"uri":file,"rootUri":"file:///sdk","text":TEMPLATE}}));
+    server.request(json!({"method":"microlite/stdlib","params":{"uri":file,"rootUri":"file:///sdk","text":TEMPLATE}}));
     let text = "x = 1.0.to_i\ny = x.to_f32!\nz = y.to_u8\nx\ny\nz\n1.0.to_f64\n1_i64.to_i\nrequire \"other\"\n";
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"text":text,"version":1}
@@ -122,7 +122,7 @@ fn numeric_operators_have_typed_overloads_and_point_at_their_source() {
         ),
     ] {
         server.request(
-            json!({"method":"uvite/stdlib","params":{"uri":uri,"rootUri":sdk,"text":text}}),
+            json!({"method":"microlite/stdlib","params":{"uri":uri,"rootUri":sdk,"text":text}}),
         );
     }
     let uri = "file:///app/main.cr";

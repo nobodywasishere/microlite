@@ -1,7 +1,7 @@
 //! Lazy field defaults from a closed base class can supply methods on a
 //! reopened or derived class, without overriding explicit declarations.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"class Object
   def try(&); yield self; end
@@ -26,7 +26,8 @@ end"#;
 
 fn query(lib: &str, method: &str, body: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///model.cr","text":lib}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":lib}}));
     let (left, right) = body.split_once('¦').unwrap();
     let uri = "file:///view.cr";
     let source = format!(

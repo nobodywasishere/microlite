@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = r#"module Shop
   class Product
@@ -34,7 +34,8 @@ end
 
 fn query(lib: &str, main: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///shop.cr","text":lib}}));
+    server
+        .request(json!({"method":"microlite/file","params":{"uri":"file:///shop.cr","text":lib}}));
     let uri = "file:///app.cr";
     let (left, right) = main.split_once('¦').unwrap();
     let pos = json!({"line":1+left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()});

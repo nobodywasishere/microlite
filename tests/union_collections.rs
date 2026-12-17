@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::json;
-use uvite::Server;
 
 const LIB: &str = r#"module Indexable(T)
   def [](index : Int); fetch(index) { raise "missing" }; end
@@ -44,7 +44,7 @@ end
 // Use the same declarations from a closed file for hover and type hints.
 fn check(expr: &str, ty: &str) {
     let mut server = Server::default();
-    server.request(json!({"method":"uvite/file","params":{"uri":"file:///lib.cr","text":LIB}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":LIB}}));
     let uri = "file:///demo.cr";
     let text = format!(
         r#"require "./lib"

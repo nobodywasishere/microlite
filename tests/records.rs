@@ -1,5 +1,5 @@
+use microlite::{Server, document::Document, index::Index, parser};
 use serde_json::{Value, json};
-use uvite::{Server, document::Document, index::Index, parser};
 
 const URI: &str = "file:///app/model.cr";
 const MODEL: &str = r#"module Feed
@@ -39,7 +39,7 @@ fn request(method: &str, marked: &str) -> Value {
     let (before, after) = marked.split_once('¦').unwrap();
     let source =
         format!("require \"./model\"\nh = Feed::Hour.new(Feed::Stamp.new)\n{before}{after}");
-    server.request(json!({"method":"uvite/file","params":{"uri":URI,"text":MODEL}}));
+    server.request(json!({"method":"microlite/file","params":{"uri":URI,"text":MODEL}}));
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"version":1,"text":source}
     }}));

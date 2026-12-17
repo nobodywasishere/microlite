@@ -17,7 +17,7 @@ crystalline:
   main: src/compiler/crystal.cr
   flags: [i_know_what_im_doing]
 YAML
-cat >.uvite.json <<'JSON'
+cat >.microlite.json <<'JSON'
 {"entrypoints":[{"path":"src/compiler/crystal.cr","flags":["i_know_what_im_doing"]}],"stdlibPath":"src"}
 JSON
 

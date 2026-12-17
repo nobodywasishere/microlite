@@ -1,5 +1,5 @@
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const ROOT: &str = "file:///app";
 const SOURCE: &str = "file:///app/widget.cr";
@@ -29,7 +29,7 @@ fn setup() -> Server {
         "initialize",
         json!({"workspaceFolders":[{"uri":ROOT},{"uri":"file:///app/other"}]}),
     );
-    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":CODE}));
+    rpc(&mut s, "microlite/file", json!({"uri":SOURCE,"text":CODE}));
     open(
         &mut s,
         MAIN,
@@ -39,12 +39,12 @@ fn setup() -> Server {
 }
 
 fn begin(s: &mut Server) -> Value {
-    rpc(s, "uvite/beginExpansions", json!({"rootUri":ROOT}))
+    rpc(s, "microlite/beginExpansions", json!({"rootUri":ROOT}))
 }
 fn apply(s: &mut Server, ticket: Value) -> Value {
     rpc(
         s,
-        "uvite/expansions",
+        "microlite/expansions",
         json!({"rootUri":"file:///app/", "ticket":ticket,"records":[
             [SOURCE,2,3,"Widget","def price(count : Int32) : Float64; 1.0; end"],
             [SOURCE,2,3,"Widget","def price(currency : String) : String; currency; end"],
@@ -125,20 +125,20 @@ fn disk_changes_supersede_compilation_and_open_edits_hide_generated_bindings() {
     assert_eq!(query(&mut s, "definition", 9), hits);
     rpc(
         &mut s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":"file:///app/other/types.cr","text":"class Box; end"}),
     );
     assert_eq!(query(&mut s, "definition", 9), hits);
     rpc(
         &mut s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":"file:///app/macros.cr","text":"# new"}),
     );
     assert_eq!(query(&mut s, "definition", 9), json!([]));
     let ticket = begin(&mut s);
     rpc(
         &mut s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":SOURCE,"text":"class Widget; end"}),
     );
     assert_eq!(apply(&mut s, ticket), false);
@@ -151,7 +151,7 @@ fn a_reflected_owner_does_not_shadow_its_real_type_declaration_in_another_file()
     let origin = "file:///app/emit.cr";
     rpc(
         &mut s,
-        "uvite/file",
+        "microlite/file",
         json!({"uri":origin,"text":"generate\n"}),
     );
     open(
@@ -162,7 +162,7 @@ fn a_reflected_owner_does_not_shadow_its_real_type_declaration_in_another_file()
     let ticket = begin(&mut s);
     rpc(
         &mut s,
-        "uvite/expansions",
+        "microlite/expansions",
         json!({"rootUri":ROOT,"ticket":ticket,"records":[
             [origin,1,1,"","class Widget; end"],
             [origin,1,1,"Widget","def total; 10; end"]
@@ -178,7 +178,7 @@ fn a_reflected_owner_does_not_shadow_its_real_type_declaration_in_another_file()
 fn a_partial_call_after_a_multiline_invocation_keeps_its_generated_members() {
     let mut s = setup();
     let code = "class Widget\n  add_fields(\n    :price\n  )\nend\nWidget.new.price(1)\n";
-    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":code}));
+    rpc(&mut s, "microlite/file", json!({"uri":SOURCE,"text":code}));
     open(&mut s, SOURCE, code);
     let ticket = begin(&mut s);
     let partial = code.replace("price(1)", "");
@@ -235,7 +235,11 @@ fn saved_and_live_declarations_share_the_literal_location_and_keep_distinct_over
     def size; end
   {% end %}
 end"#;
-    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":source}));
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":SOURCE,"text":source}),
+    );
     open(
         &mut s,
         MAIN,
@@ -264,7 +268,7 @@ end"#;
     assert_eq!(
         rpc(
             &mut s,
-            "uvite/expansions",
+            "microlite/expansions",
             json!({"rootUri":ROOT,"ticket":ticket,"records":records})
         ),
         true
@@ -287,10 +291,14 @@ fn a_workspace_sdk_drops_compiled_declarations_on_refresh_and_save() {
         format!("{CODE}\nmacro stamp\n  def self.stamped; end\nend\nclass Widget\n  stamp\nend");
     rpc(
         &mut s,
-        "uvite/stdlib",
+        "microlite/stdlib",
         json!({"rootUri":ROOT,"uri":SOURCE,"text":source}),
     );
-    rpc(&mut s, "uvite/file", json!({"uri":SOURCE,"text":source}));
+    rpc(
+        &mut s,
+        "microlite/file",
+        json!({"uri":SOURCE,"text":source}),
+    );
     let text = "require \"./widget\"\nwidget = Widget.new\nwidget.price(2)\n";
     open(&mut s, MAIN, text);
     let has_price = |s: &mut Server| !query(s, "definition", 9).as_array().unwrap().is_empty();
@@ -302,6 +310,6 @@ fn a_workspace_sdk_drops_compiled_declarations_on_refresh_and_save() {
     assert!(!has_price(&mut s));
     assert_eq!(apply(&mut s, ticket), true);
     assert!(has_price(&mut s));
-    rpc(&mut s, "uvite/file", json!({"uri":MAIN,"text":text}));
+    rpc(&mut s, "microlite/file", json!({"uri":MAIN,"text":text}));
     assert!(!has_price(&mut s));
 }

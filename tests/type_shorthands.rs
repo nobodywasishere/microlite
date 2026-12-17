@@ -1,6 +1,6 @@
 // Both spellings must reach the same closed-file declarations.
+use microlite::Server;
 use serde_json::{Value, json};
-use uvite::Server;
 
 const LIB: &str = "file:///types.cr";
 const URI: &str = "file:///main.cr";
@@ -27,7 +27,7 @@ def consume(value : String*) : String; end
 
 fn query(source: &str, method: &str) -> Value {
     let mut s = Server::default();
-    s.request(json!({"method":"uvite/file","params":{"uri":LIB,"text":TYPES}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":TYPES}}));
     let code = format!("require \"./types\"\n{source}");
     let (left, _) = code.split_once('¦').unwrap();
     let pos = json!({"line":left.matches('\n').count(), "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
