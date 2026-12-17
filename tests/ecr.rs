@@ -916,3 +916,54 @@ end"##,
     open(&mut s, nested, "ecr", "<%= user.name %>");
     assert_eq!(at(&mut s, nested, "definition", 0, 5), json!([]));
 }
+
+#[test]
+fn guards_in_a_wrapper_narrow_the_inherited_binding() {
+    let mut s = project();
+    disk(
+        &mut s,
+        HOST,
+        r#"macro guarded(path)
+  if user
+    ECR.render({{path}})
+  end
+end
+def page(user : User?)
+  guarded("views/show.ecr")
+end"#,
+    );
+    open(&mut s, VIEW, "ecr", "<%= user.name %>");
+    assert_eq!(
+        at(&mut s, VIEW, "hover", 0, 5)["contents"]["value"],
+        "user : User"
+    );
+    assert_eq!(at(&mut s, VIEW, "definition", 0, 10)[0]["uri"], MODEL);
+}
+
+#[test]
+fn windows_generated_paths_normalize_before_uri_encoding() {
+    let mut s = Server::default();
+    let root = "file:///c%3A/work%20tree";
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":root}]}}));
+    let entry = format!("{root}/main.cr");
+    let view = format!("{root}/views/show.ecr");
+    let generated = format!("{root}/out/card%201.cr");
+    disk(
+        &mut s,
+        &generated,
+        &OUTPUT.replace("views/show.ecr", r"C:\\work tree\\views\\show.ecr"),
+    );
+    open(&mut s, &view, "ecr", "<%= user %>");
+    for filename in [r"out\\card 1.cr", "C:/work tree/out/card 1.cr"] {
+        let host = r#"def show(user : User)
+  {{read_file("FILE").id}}
+end"#
+            .replace("FILE", filename);
+        disk(&mut s, &entry, &host);
+        assert_eq!(
+            at(&mut s, &view, "definition", 0, 5)[0]["uri"],
+            entry,
+            "{filename}"
+        );
+    }
+}

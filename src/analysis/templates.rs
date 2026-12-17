@@ -256,7 +256,15 @@ impl<'a> Analysis<'a> {
         {
             partial = outer.partial;
             for (name, value) in &outer.locals {
-                locals.entry(name.clone()).or_insert_with(|| value.clone());
+                locals.entry(name.clone()).or_insert_with(|| {
+                    let mut capture = value.clone();
+                    let prior = capture
+                        .ty
+                        .take()
+                        .map(|name| Receiver { name, class: false });
+                    capture.ty = self.narrow_named(None, call, prior, name).map(|r| r.name);
+                    capture
+                });
             }
         }
         Host {

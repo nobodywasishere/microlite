@@ -98,6 +98,16 @@ impl<'a> Analysis<'a> {
         use_site: Node<'a>,
         ty: Option<Receiver>,
     ) -> Option<Receiver> {
+        self.narrow_named(id, use_site, ty, self.doc.source(id.unwrap_or(use_site)))
+    }
+
+    pub(super) fn narrow_named(
+        &self,
+        id: Option<Node<'a>>,
+        use_site: Node<'a>,
+        ty: Option<Receiver>,
+        name: &str,
+    ) -> Option<Receiver> {
         if ty.as_ref().is_some_and(|ty| ty.class)
             || id.is_some_and(|n| n == use_site || n.kind() != "identifier")
         {
@@ -110,7 +120,6 @@ impl<'a> Analysis<'a> {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let name = self.doc.source(id.unwrap_or(use_site));
         let same = |mut test: Node<'a>| {
             while test.kind() == "expressions" && test.named_child_count() == 1 {
                 test = test.named_child(0).unwrap();
