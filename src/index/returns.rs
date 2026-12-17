@@ -339,17 +339,28 @@ fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
 }
 
 pub(super) fn constant(doc: &Document, node: Node, owner: &str) -> Option<Summary> {
-    let rhs = node.child_by_field_name("rhs")?;
+    constant_value(doc, node.child_by_field_name("rhs")?, owner, 0)
+}
+
+fn constant_value(doc: &Document, rhs: Node, owner: &str, depth: u8) -> Option<Summary> {
+    if depth > 4 {
+        return None;
+    }
     if let Some(ty) = super::literal_summary(doc, rhs, 0) {
         return Some(Summary::Named(ty));
     }
-    if !matches!(rhs.kind(), "call" | "identifier")
-        || doc.source(rhs.child_by_field_name("method").unwrap_or(rhs)) != "new"
-    {
+    if !matches!(rhs.kind(), "call" | "identifier") {
         return None;
     }
+    // Reuse method return summaries so a closed file keeps the chain of
+    // factory calls, while actual lookup still sees the current declarations.
+    if doc.source(rhs.child_by_field_name("method").unwrap_or(rhs)) != "new" {
+        return super::projection(doc, rhs, |obj| constant_value(doc, obj, owner, depth + 1));
+    }
     let class = match rhs.child_by_field_name("receiver") {
-        Some(n) if n.kind() == "constant" => doc.source(n).to_owned(),
+        Some(n) if matches!(n.kind(), "constant" | "generic_instance_type") => {
+            doc.source(n).to_owned()
+        }
         None if !owner.is_empty() => format!("::{owner}"),
         _ => return None,
     };

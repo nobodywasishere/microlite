@@ -385,3 +385,80 @@ fn yielded_local_types_track_unsaved_library_edits_and_restore_on_close() {
         .request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":USER}}}));
     assert_eq!(hover(&mut server), "v : Int32");
 }
+
+#[test]
+fn constant_factory_results_keep_their_declaration_scope_and_follow_unsaved_changes() {
+    let mut s = Server::default();
+    let library = r#"module Transport
+  class Port
+    def self.open(index : Int32) : self; new; end
+    def send; end
+    def self.open(index : Int32, &) : String; yield; ""; end
+  end
+  STD = Port.open(2)
+  LINE = Port.open(2) { }
+end
+class Port
+  def self.open(index) : String; ""; end
+end
+class String
+  def trim; end
+end"#;
+    disk(&mut s, USER, library);
+    open(
+        &mut s,
+        MAIN,
+        "require \"../user\"\nport = Transport::STD\nport.send\nTransport::STD.send\nTransport::LINE.trim\n",
+    );
+    assert_eq!(
+        at(&mut s, "hover", 2, 0)["contents"]["value"],
+        "port : Transport::Port"
+    );
+    for (line, col, dest) in [(2, 6, 3), (3, 16, 3), (4, 17, 13)] {
+        let targets = at(&mut s, "definition", line, col);
+        assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+        assert_eq!(targets[0]["uri"], USER);
+        assert_eq!(targets[0]["range"]["start"]["line"], dest, "{targets}");
+    }
+    open(
+        &mut s,
+        USER,
+        &library.replace(" : self; new", " : String; \"\""),
+    );
+    assert_eq!(
+        at(&mut s, "hover", 2, 0)["contents"]["value"],
+        "port : String"
+    );
+    assert_eq!(at(&mut s, "definition", 2, 6), json!([]));
+}
+
+#[test]
+fn chained_constant_factories_follow_results_without_guessing_an_overload() {
+    let mut s = Server::default();
+    disk(
+        &mut s,
+        USER,
+        r#"class Factory
+  def self.select(value : String) : Ticket; Ticket.new; end
+  def self.select(value : Bool) : Other; Other.new; end
+  def self.create : self; new; end
+  def ticket : Ticket; Ticket.new; end
+end
+class Ticket
+  def read; end
+end
+class Other; end
+ONE = Factory.create.ticket
+AMBIGUOUS = Factory.select(unknown)"#,
+    );
+    open(
+        &mut s,
+        MAIN,
+        "require \"../user\"\nONE.read\nAMBIGUOUS.read\n",
+    );
+    assert_eq!(
+        at(&mut s, "definition", 1, 5)[0]["range"]["start"]["line"],
+        7
+    );
+    assert_eq!(at(&mut s, "definition", 2, 11), json!([]));
+}
