@@ -1,11 +1,13 @@
 //! Run native requests serially, interleaving edits with indexing and background work.
 use super::{
-    Server, Value, disk_file, file_path, files, index, indexing_state, json, native_inputs,
+    Server, Url, Value, disk_file, file_path, files, index, indexing_state, json, native_inputs,
     native_macros, rpc_error, source, stdlib_files, transport::write_message, workspace,
 };
 use std::{
     collections::BTreeMap,
     io::{self, Write},
+    iter::Peekable,
+    path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -244,281 +246,395 @@ impl Diagnostics {
     }
 }
 
+struct Scheduler<W> {
+    output: W,
+    rx: mpsc::Receiver<io::Result<Vec<u8>>>,
+    server: Server,
+    diagnostics: Diagnostics,
+    inputs: native_inputs::Inputs,
+    builds: native_macros::Builds,
+    macros: bool,
+    building: bool,
+    indicator: Progress,
+    indexed: usize,
+    complete_on_finish: bool,
+}
+
 pub(super) fn run(
     macros: bool,
     rx: mpsc::Receiver<io::Result<Vec<u8>>>,
-    mut output: impl Write,
+    output: impl Write,
 ) -> io::Result<()> {
-    enum State {
-        Starting,
-        Running,
-        Shutdown,
+    Scheduler {
+        output,
+        rx,
+        server: Server::default(),
+        diagnostics: Diagnostics::default(),
+        inputs: native_inputs::Inputs::default(),
+        builds: native_macros::Builds::default(),
+        macros,
+        building: false,
+        indicator: Progress::Off,
+        indexed: 0,
+        complete_on_finish: false,
     }
-    let mut state = State::Starting;
-    let mut builds = native_macros::Builds::default();
-    let mut inputs = native_inputs::Inputs::default();
-    let mut diagnostics = Diagnostics::default();
-    let mut building = false;
-    let mut indicator = Progress::Off;
-    let mut indexed = 0;
-    let mut complete_on_finish = false;
-    let mut server = Server::default();
-    let mut pending = files(Vec::new()).peekable();
-    let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
-    loop {
-        for entry in stdlib.by_ref().take(2) {
-            if entry.is_ok_and(|(root, path)| index(&mut server, &path, Some(&root))) {
-                indexed += 1;
-            } else {
-                complete_on_finish = false;
+    .run()
+}
+
+impl<W: Write> Scheduler<W> {
+    fn run(&mut self) -> io::Result<()> {
+        enum State {
+            Starting,
+            Running,
+            Shutdown,
+        }
+        let mut state = State::Starting;
+        let mut pending = files(Vec::new()).peekable();
+        let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
+        while let Some((mut message, indexing)) = self.next(&mut stdlib, &mut pending)? {
+            #[cfg(windows)]
+            if let Some(params) = message.get_mut("params") {
+                super::normalize_drives(params);
             }
-        }
-        for file in pending.by_ref().take(8) {
-            if file.is_ok_and(|path| index(&mut server, &path, None)) {
-                indexed += 1;
-            } else {
-                complete_on_finish = false;
+            let Some(method) = message["method"].as_str() else {
+                self.reply(&message)?;
+                continue;
+            };
+            match (&state, method) {
+                (State::Shutdown, "exit") => break,
+                (_, "exit") => return Err(io::Error::other("exit before shutdown")),
+                (State::Starting, "initialize") if message.get("id").is_some() => {
+                    if message["params"]["capabilities"]["window"]["workDoneProgress"] == true {
+                        self.indicator = Progress::Ready;
+                    }
+                    let (roots, setting) = workspace(&mut message["params"]);
+                    self.diagnostics.initialize(&message["params"]);
+                    self.inputs = native_inputs::Inputs::new(&roots);
+                    if self.macros {
+                        self.inputs.generators.folders =
+                            native_macros::Folder::all(&message["params"]);
+                        self.builds = native_macros::Builds::new(&message["params"]);
+                    }
+                    stdlib = stdlib_files(setting, roots.clone()).peekable();
+                    pending = files(roots).peekable();
+                    indexing_state(&mut self.server, true);
+                    self.complete_on_finish = true;
+                    state = State::Running;
+                }
+                (State::Starting, _) => {
+                    if let Some(id) = message.get("id") {
+                        write_message(
+                            &mut self.output,
+                            &rpc_error(id, -32002, "Server not initialized"),
+                        )?;
+                    }
+                    continue;
+                }
+                (State::Shutdown, _) | (_, "initialize") => {
+                    if let Some(id) = message.get("id") {
+                        write_message(&mut self.output, &rpc_error(id, -32600, "Invalid request"))?;
+                    }
+                    continue;
+                }
+                (State::Running, "initialized") => {
+                    self.builds.ready = true;
+                    self.inputs.generators.ready = self.macros;
+                    if matches!(self.indicator, Progress::Ready) && (indexing || self.indexed != 0)
+                    {
+                        write_message(
+                            &mut self.output,
+                            &json!({"jsonrpc":"2.0","id":INDEX_TOKEN,
+                                "method":"window/workDoneProgress/create","params":{"token":INDEX_TOKEN}}),
+                        )?;
+                        self.indicator = Progress::Requested;
+                    }
+                }
+                (_, "shutdown") if message.get("id").is_some() => {
+                    self.indicator
+                        .update(&mut self.output, self.indexed, false)?;
+                    self.indicator = Progress::Off;
+                    state = State::Shutdown;
+                    self.builds = native_macros::Builds::default();
+                    self.inputs = native_inputs::Inputs::default();
+                    self.diagnostics = Diagnostics::default();
+                    pending = files(Vec::new()).peekable();
+                    stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
+                }
+                _ if self.observe(method, &message)? => continue,
+                _ => {}
             }
+            self.respond(message)?;
         }
-        let indexing = stdlib.peek().is_some() || pending.peek().is_some();
-        if !indexing && complete_on_finish {
-            indexing_state(&mut server, false);
-            diagnostics.invalidate(&server, None);
-            complete_on_finish = false;
+        Ok(())
+    }
+
+    // A queued message always wins over a deferred diagnostic refresh.
+    // While there are files to index, take only one batch between reads.
+    fn next(
+        &mut self,
+        stdlib: &mut Peekable<impl Iterator<Item = io::Result<(Url, PathBuf)>>>,
+        pending: &mut Peekable<impl Iterator<Item = io::Result<PathBuf>>>,
+    ) -> io::Result<Option<(Value, bool)>> {
+        loop {
+            for entry in stdlib.by_ref().take(2) {
+                if entry.is_ok_and(|(root, path)| index(&mut self.server, &path, Some(&root))) {
+                    self.indexed += 1;
+                } else {
+                    self.complete_on_finish = false;
+                }
+            }
+            for file in pending.by_ref().take(8) {
+                if file.is_ok_and(|path| index(&mut self.server, &path, None)) {
+                    self.indexed += 1;
+                } else {
+                    self.complete_on_finish = false;
+                }
+            }
+            let indexing = stdlib.peek().is_some() || pending.peek().is_some();
+            let wake = self.poll(indexing)?;
+            let bytes = if indexing {
+                match self.rx.try_recv() {
+                    Ok(message) => message?,
+                    Err(mpsc::TryRecvError::Empty) => continue,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            } else if let Some(wait) = wake {
+                match self.rx.recv_timeout(wait) {
+                    Ok(message) => message?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        self.diagnostics.refresh(
+                            &mut self.server,
+                            &mut self.inputs,
+                            &mut self.output,
+                        )?;
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                let Ok(message) = self.rx.recv() else { break };
+                message?
+            };
+            let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+                write_message(
+                    &mut self.output,
+                    &rpc_error(&Value::Null, -32700, "Parse error"),
+                )?;
+                continue;
+            };
+            return Ok(Some((message, indexing)));
         }
-        indicator.update(&mut output, indexed, indexing)?;
+        Ok(None)
+    }
+
+    fn poll(&mut self, indexing: bool) -> io::Result<Option<Duration>> {
+        if !indexing && self.complete_on_finish {
+            indexing_state(&mut self.server, false);
+            self.diagnostics.invalidate(&self.server, None);
+            self.complete_on_finish = false;
+        }
+        self.indicator
+            .update(&mut self.output, self.indexed, indexing)?;
         if !indexing {
-            let active = builds.poll(&mut server);
-            if active != building {
-                building = active;
-                diagnostics.invalidate(&server, None);
+            let active = self.builds.poll(&mut self.server);
+            if active != self.building {
+                self.building = active;
+                self.diagnostics.invalidate(&self.server, None);
             }
         }
-        if inputs.poll(&mut server) | inputs.generators.poll(&mut server) {
-            diagnostics.invalidate(&server, None);
+        if self.inputs.poll(&mut self.server) | self.inputs.generators.poll(&mut self.server) {
+            self.diagnostics.invalidate(&self.server, None);
         }
-        let wake = [
-            diagnostics.wait(),
-            inputs.wait(),
-            inputs.generators.wait(),
-            building.then_some(Duration::from_millis(25)),
+        Ok([
+            self.diagnostics.wait(),
+            self.inputs.wait(),
+            self.inputs.generators.wait(),
+            self.building.then_some(Duration::from_millis(25)),
         ]
         .into_iter()
         .flatten()
-        .min();
-        let bytes = if indexing {
-            match rx.try_recv() {
-                Ok(message) => message?,
-                Err(mpsc::TryRecvError::Empty) => continue,
-                Err(mpsc::TryRecvError::Disconnected) => break,
-            }
-        } else if let Some(wait) = wake {
-            match rx.recv_timeout(wait) {
-                Ok(message) => message?,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    diagnostics.refresh(&mut server, &mut inputs, &mut output)?;
-                    continue;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        } else {
-            let Ok(message) = rx.recv() else { break };
-            message?
-        };
-        let Ok(mut message) = serde_json::from_slice::<Value>(&bytes) else {
-            write_message(&mut output, &rpc_error(&Value::Null, -32700, "Parse error"))?;
-            continue;
-        };
-        #[cfg(windows)]
-        if let Some(params) = message.get_mut("params") {
-            super::normalize_drives(params);
+        .min())
+    }
+
+    fn reply(&mut self, message: &Value) -> io::Result<()> {
+        if message["id"] == REFRESH_ID {
+            self.diagnostics.awaiting_reply = false;
+            return Ok(());
         }
-        let Some(method) = message["method"].as_str() else {
-            if message["id"] == REFRESH_ID {
-                diagnostics.awaiting_reply = false;
-                continue;
+        if message["id"] == INDEX_TOKEN {
+            // Accept only a successful create response. A rejection,
+            // duplicate or late reply must not trigger a JSON-RPC error.
+            if matches!(self.indicator, Progress::Requested) {
+                self.indicator = if message.get("result") == Some(&Value::Null)
+                    && message.get("error").is_none()
+                {
+                    progress(&mut self.output, "begin", self.indexed)?;
+                    Progress::Active(self.indexed)
+                } else {
+                    Progress::Off
+                };
             }
-            if message["id"] == INDEX_TOKEN {
-                // Accept only a successful create response. A rejection,
-                // duplicate or late reply must not trigger a JSON-RPC error.
-                if matches!(indicator, Progress::Requested) {
-                    indicator = if message.get("result") == Some(&Value::Null)
-                        && message.get("error").is_none()
-                    {
-                        progress(&mut output, "begin", indexed)?;
-                        Progress::Active(indexed)
-                    } else {
-                        Progress::Off
-                    };
+            return Ok(());
+        }
+        write_message(
+            &mut self.output,
+            &rpc_error(&Value::Null, -32600, "Invalid request"),
+        )
+    }
+
+    // Return true for messages handled entirely by the native host.
+    fn observe(&mut self, method: &str, message: &Value) -> io::Result<bool> {
+        if matches!(
+            method,
+            "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
+        ) {
+            if let Some(id) = message.get("id") {
+                write_message(&mut self.output, &rpc_error(id, -32601, "Method not found"))?;
+            }
+            return Ok(true);
+        }
+        if message.get("id").is_none()
+            && self.inputs.observe(
+                &mut self.server,
+                method,
+                &message["params"],
+                &mut self.diagnostics,
+            )
+        {
+            return Ok(true);
+        }
+        if self.macros
+            && method == "textDocument/didSave"
+            && let Some(file) = message["params"]["textDocument"]["uri"]
+                .as_str()
+                .and_then(file_path)
+        {
+            self.builds.save(file);
+        }
+        if !update(
+            &mut self.server,
+            message,
+            &mut self.diagnostics,
+            &self.inputs,
+        ) {
+            indexing_state(&mut self.server, true);
+            self.diagnostics.invalidate(&self.server, None);
+            self.complete_on_finish = false;
+        }
+        let params = &message["params"];
+        if let Some(versioned) = self.diagnostics.push
+            && message.get("id").is_none()
+            && matches!(
+                method,
+                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+            )
+        {
+            if let Some(mut report) = self.server.sync_and_publish(method, params, versioned) {
+                if self.inputs.drain(&mut self.server)
+                    && let Some(mut current) = self.inputs.request(
+                        &mut self.server,
+                        json!({"id":0, "method":"textDocument/diagnostic",
+                        "params":{"textDocument":{"uri":params["textDocument"]["uri"]}}}),
+                    )
+                    && let Some(items) = current.pointer_mut("/result/items")
+                {
+                    report["params"]["diagnostics"] = items.take();
                 }
-                continue;
+                write_message(&mut self.output, &report)?;
+                self.diagnostics.observe(
+                    &self.server,
+                    method,
+                    params,
+                    report["params"]["diagnostics"].take(),
+                );
             }
-            write_message(
-                &mut output,
-                &rpc_error(&Value::Null, -32600, "Invalid request"),
-            )?;
-            continue;
-        };
-        let initialize = method == "initialize";
+            return Ok(true);
+        }
+        self.diagnostics
+            .observe(&self.server, method, params, Value::Null);
+        Ok(false)
+    }
+
+    fn respond(&mut self, message: Value) -> io::Result<()> {
+        let initialize = message["method"] == "initialize";
         // The client already owns request progress. Never wait for the
         // separate, server-initiated indexing indicator to be acknowledged.
-        let reference_token = (method == "textDocument/references" && message.get("id").is_some())
-            .then(|| &message["params"]["workDoneToken"])
-            .filter(|token| token.is_string() || token.is_i64())
-            .cloned();
-        match (&state, method) {
-            (State::Shutdown, "exit") => break,
-            (_, "exit") => return Err(io::Error::other("exit before shutdown")),
-            (State::Starting, "initialize") if message.get("id").is_some() => {
-                if message["params"]["capabilities"]["window"]["workDoneProgress"] == true {
-                    indicator = Progress::Ready;
-                }
-                let (roots, setting) = workspace(&mut message["params"]);
-                diagnostics.initialize(&message["params"]);
-                inputs = native_inputs::Inputs::new(&roots);
-                if macros {
-                    inputs.generators.folders = native_macros::Folder::all(&message["params"]);
-                    builds = native_macros::Builds::new(&message["params"]);
-                }
-                stdlib = stdlib_files(setting, roots.clone()).peekable();
-                pending = files(roots).peekable();
-                indexing_state(&mut server, true);
-                complete_on_finish = true;
-                state = State::Running;
-            }
-            (State::Starting, _) => {
-                if let Some(id) = message.get("id") {
-                    write_message(
-                        &mut output,
-                        &rpc_error(id, -32002, "Server not initialized"),
-                    )?;
-                }
-                continue;
-            }
-            (State::Shutdown, _) | (_, "initialize") => {
-                if let Some(id) = message.get("id") {
-                    write_message(&mut output, &rpc_error(id, -32600, "Invalid request"))?;
-                }
-                continue;
-            }
-            (State::Running, "initialized") => {
-                builds.ready = true;
-                inputs.generators.ready = macros;
-                if matches!(indicator, Progress::Ready) && (indexing || indexed != 0) {
-                    write_message(
-                        &mut output,
-                        &json!({"jsonrpc":"2.0","id":INDEX_TOKEN,
-                        "method":"window/workDoneProgress/create","params":{"token":INDEX_TOKEN}}),
-                    )?;
-                    indicator = Progress::Requested;
-                }
-            }
-            (_, "shutdown") if message.get("id").is_some() => {
-                indicator.update(&mut output, indexed, false)?;
-                indicator = Progress::Off;
-                state = State::Shutdown;
-                builds = native_macros::Builds::default();
-                inputs = native_inputs::Inputs::default();
-                diagnostics = Diagnostics::default();
-                pending = files(Vec::new()).peekable();
-                stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
-            }
-            _ => {
-                if matches!(
-                    method,
-                    "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
-                ) {
-                    if let Some(id) = message.get("id") {
-                        write_message(&mut output, &rpc_error(id, -32601, "Method not found"))?;
-                    }
-                    continue;
-                }
-                if message.get("id").is_none()
-                    && inputs.observe(&mut server, method, &message["params"], &mut diagnostics)
-                {
-                    continue;
-                }
-                if macros
-                    && method == "textDocument/didSave"
-                    && let Some(file) = message["params"]["textDocument"]["uri"]
-                        .as_str()
-                        .and_then(file_path)
-                {
-                    builds.save(file);
-                }
-                if !update(&mut server, &message, &mut diagnostics, &inputs) {
-                    indexing_state(&mut server, true);
-                    diagnostics.invalidate(&server, None);
-                    complete_on_finish = false;
-                }
-                let params = &message["params"];
-                if let Some(versioned) = diagnostics.push
-                    && message.get("id").is_none()
-                    && matches!(
-                        method,
-                        "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
-                    )
-                {
-                    if let Some(mut report) = server.sync_and_publish(method, params, versioned) {
-                        if inputs.drain(&mut server)
-                            && let Some(mut current) = inputs.request(
-                                &mut server,
-                                json!({"id":0, "method":"textDocument/diagnostic",
-                                "params":{"textDocument":{"uri":params["textDocument"]["uri"]}}}),
-                            )
-                            && let Some(items) = current.pointer_mut("/result/items")
-                        {
-                            report["params"]["diagnostics"] = items.take();
-                        }
-                        write_message(&mut output, &report)?;
-                        diagnostics.observe(
-                            &server,
-                            method,
-                            params,
-                            report["params"]["diagnostics"].take(),
-                        );
-                    }
-                    continue;
-                }
-                diagnostics.observe(&server, method, params, Value::Null);
-            }
-        }
+        let reference_token = (message["method"] == "textDocument/references"
+            && message.get("id").is_some())
+        .then(|| &message["params"]["workDoneToken"])
+        .filter(|token| token.is_string() || token.is_i64())
+        .cloned();
         if let Some(token) = &reference_token {
             work_done(
-                &mut output,
+                &mut self.output,
                 token,
                 json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":false}),
             )?;
         }
-        let response = inputs.request(&mut server, message);
+        let response = self.inputs.request(&mut self.server, message);
         if let Some(token) = &reference_token {
-            work_done(&mut output, token, json!({"kind":"end"}))?;
+            work_done(&mut self.output, token, json!({"kind":"end"}))?;
         }
         if let Some(mut response) = response {
             if initialize {
                 let capabilities = &mut response["result"]["capabilities"];
                 capabilities["referencesProvider"] = json!({"workDoneProgress":true});
-                if diagnostics.push.is_some() {
+                if self.diagnostics.push.is_some() {
                     capabilities
                         .as_object_mut()
                         .unwrap()
                         .remove("diagnosticProvider");
                 }
-                if macros {
+                if self.macros {
                     capabilities["textDocumentSync"] =
                         json!({"openClose":true,"change":1,"save":true});
                 }
             }
-            write_message(&mut output, &response)?;
+            write_message(&mut self.output, &response)?;
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transport::read_frame;
+
+    #[test]
+    fn queued_frames_keep_their_order_up_to_exit_or_a_reader_error() {
+        for exit in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok(b"{".to_vec())).unwrap();
+            for message in [
+                json!({"id":1,"method":"initialize","params":{"initializationOptions":{"stdlibPath":false}}}),
+                json!({"id":2,"method":"shutdown"}),
+            ] {
+                tx.send(Ok(serde_json::to_vec(&message).unwrap())).unwrap();
+            }
+            if exit {
+                tx.send(Ok(br#"{"method":"exit"}"#.to_vec())).unwrap();
+            }
+            tx.send(Err(io::ErrorKind::UnexpectedEof.into())).unwrap();
+            drop(tx);
+
+            let mut bytes = Vec::new();
+            let result = run(false, rx, &mut bytes);
+            if exit {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            }
+            let mut input = bytes.as_slice();
+            let mut next = || {
+                serde_json::from_slice::<Value>(&read_frame(&mut input).unwrap().unwrap()).unwrap()
+            };
+            assert_eq!(next()["error"]["code"], -32700);
+            assert_eq!(next()["id"], 1);
+            assert_eq!(next()["id"], 2);
+            assert!(input.is_empty());
+        }
+    }
 
     #[test]
     fn progress_reports_are_batched_and_finish_exactly_once() {
