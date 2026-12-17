@@ -282,3 +282,63 @@ fn local_writes_and_unknown_yields_have_separate_slots() {
         );
     }
 }
+
+#[test]
+fn a_chained_operation_can_distinguish_two_compatible_readers() {
+    let lib = r#"class Packet
+  def decode(bits : Int32) : String; end
+end
+class Frame
+  def decode(bits : Bool) : String; end
+end
+class Decoder
+  getter payload : Packet
+end
+class Display
+  getter payload : Frame
+end"#;
+    inferred(lib, "writer.payload", None);
+    inferred(lib, "writer.payload.decode(32)", Some("~Decoder"));
+    inferred(lib, "writer.payload.decode(false)", Some("~Display"));
+    inferred(lib, "writer.payload.decode(unknown)", None);
+    inferred(lib, "writer.payload.dec", None);
+    inferred(
+        lib,
+        "writer.payload.decode(32); writer.payload.decode(false)",
+        None,
+    );
+    let jump = query(lib, "def f(w); w.pa¦yload.decode(32); end", "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 7, "{jump}");
+}
+
+#[test]
+fn shared_result_projections_do_not_pick_an_arbitrary_provider() {
+    let lib = r#"class Packet
+  def send; end
+end
+class HTTP
+  getter payload : Packet
+end
+class File
+  def payload : Packet; end
+end"#;
+    inferred(lib, "writer.payload.send", None);
+    let jump = query(lib, "def f(w); w.pa¦yload.send; end", "definition");
+    assert_eq!(jump, json!([]));
+    let jump = query(lib, "def f(w); w.payload.se¦nd; end", "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 1, "{jump}");
+    let src = "def f(w); p = w.payload; ¦p; end";
+    let hover = query(lib, src, "hover");
+    assert_eq!(hover["contents"]["value"], "p : ~Packet");
+    let conflicting = lib.replace("payload : Packet;", "payload : String;");
+    assert!(query(&conflicting, src, "hover").is_null());
+    let missing = lib.replace("payload : Packet;", "payload;");
+    assert!(query(&missing, src, "hover").is_null());
+    for src in [
+        "def f; unknown.payload.se¦nd; end",
+        "def f(w : String); w.payload.se¦nd; end",
+        "def f(w); w.payload(1).se¦nd; end",
+    ] {
+        assert_eq!(query(lib, src, "definition"), json!([]), "{src}");
+    }
+}

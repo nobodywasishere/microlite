@@ -56,7 +56,7 @@ impl<'a> Analysis<'a> {
     // A projection has no argument expressions to rank overloads or bind a
     // method variable. Only export a result all viable declarations agree on.
     // Check the original restriction before a same-named constant can bind it.
-    fn detached_result(
+    pub(super) fn detached_result(
         &self,
         target: &Receiver,
         matches: &[(&str, &Declaration)],

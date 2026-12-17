@@ -9,6 +9,25 @@ use std::collections::BTreeSet;
 
 impl<'a> Analysis<'a> {
     pub(super) fn structural_receiver(&self, id: Node<'a>) -> Option<Receiver> {
+        self.solve_receiver(id, None)
+    }
+
+    // Even when two implementations are indistinguishable, they may
+    // agree on the type of an operation. Project only an actual use of
+    // an open input. Missing names and failed explicit types stay unknown.
+    pub(super) fn structural_result(&self, expr: Node<'a>) -> Option<Receiver> {
+        let id = self.local(expr.child_by_field_name("receiver")?)?;
+        let param = id.parent()?;
+        if param.kind() != "param"
+            || param.child_by_field_name("default").is_some()
+            || super::declared_type(self.doc, param).is_some_and(|t| t != unions::UNKNOWN)
+        {
+            return None;
+        }
+        self.solve_receiver(id, Some(expr))
+    }
+
+    fn solve_receiver(&self, id: Node<'a>, projection: Option<Node<'a>>) -> Option<Receiver> {
         if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
             return None;
         }
@@ -29,6 +48,7 @@ impl<'a> Analysis<'a> {
 
         let mut requirements = Vec::new();
         let mut remaining = 1024usize;
+        let mut seen = BTreeSet::new();
         for (offset, _) in source.match_indices(spelling) {
             let start = body.start_byte() + offset;
             let Some(read) = body.named_descendant_for_byte_range(start, start + spelling.len())
@@ -69,6 +89,14 @@ impl<'a> Analysis<'a> {
                 name.as_str(),
                 "is_a?" | "responds_to?" | "nil?" | "as" | "as?"
             ) {
+                continue;
+            }
+            // Repeated identical sends consume only one requirement. Keep
+            // distinct continuations, which may ask for different results.
+            let next = expr
+                .parent()
+                .filter(|n| n.child_by_field_name("receiver") == Some(expr));
+            if !seen.insert(self.doc.source(next.unwrap_or(expr))) && projection != Some(expr) {
                 continue;
             }
             let mut owners = BTreeSet::new();
@@ -120,6 +148,65 @@ impl<'a> Analysis<'a> {
             }
         }
 
+        // One more operation can distinguish otherwise identical reader
+        // signatures. Check every chain against the original set, so two
+        // conflicting uses have the same effect in either source order.
+        let mut fuel = 64;
+        if (2..=16).contains(&matches.len()) {
+            let mut rejected = BTreeSet::new();
+            for (name, call, _) in &requirements {
+                let expr = call.method.parent()?;
+                let Some(next) = expr
+                    .parent()
+                    .filter(|n| n.child_by_field_name("receiver") == Some(expr))
+                    .and_then(|n| Call::from_expr(self.doc, n))
+                else {
+                    continue;
+                };
+                let next_name = self.call_name(next.method.parent()?, next.method);
+                let mut misses = Vec::new();
+                let mut supported = false;
+                for owner in &matches {
+                    let Some(value) = self.project(owner, name, call, &mut fuel) else {
+                        continue;
+                    };
+                    if self
+                        .lookup(&value, &next_name, true)
+                        .iter()
+                        .any(|(_, d)| !d.protected && self.accepts_operation(&next, d))
+                    {
+                        supported = true;
+                    } else if !unions::members(&value.name).contains(&unions::UNKNOWN) {
+                        misses.push(owner.clone());
+                    }
+                }
+                if supported {
+                    rejected.extend(misses);
+                }
+            }
+            matches.retain(|name| !rejected.contains(name));
+        }
+
+        if let Some(expr) = projection {
+            if !(2..=16).contains(&matches.len()) {
+                return None;
+            }
+            let (name, call, _) = requirements
+                .iter()
+                .find(|(_, c, _)| c.method.parent() == Some(expr))?;
+            let mut values = matches
+                .iter()
+                .map(|owner| self.project(owner, name, call, &mut fuel));
+            let value = values.next()??;
+            if !values.all(|ty| ty.as_ref() == Some(&value)) {
+                return None;
+            }
+            let mut result = unions::Results::default();
+            result.add_type(Some(value))?;
+            result.add(unions::UNKNOWN, false)?;
+            return result.finish();
+        }
+
         // A descendant adding no required capability is not a second
         // independent solution. Keep the least restrictive contract.
         let mut roots = matches.iter().filter(|name| {
@@ -137,6 +224,19 @@ impl<'a> Analysis<'a> {
             found.as_str(),
             unions::UNKNOWN,
         ])?))
+    }
+
+    fn project(
+        &self,
+        owner: &str,
+        member: &str,
+        call: &Call<'a>,
+        fuel: &mut u8,
+    ) -> Option<Receiver> {
+        let recv = Receiver::from_member(owner);
+        let mut methods = self.lookup(&recv, member, true);
+        methods.retain(|(_, d)| !d.protected && self.accepts_operation(call, d));
+        self.detached_result(&recv, &methods, fuel)
     }
 
     // Only use independent argument evidence. Asking for the type of

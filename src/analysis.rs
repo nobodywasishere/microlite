@@ -862,7 +862,9 @@ impl<'a> Analysis<'a> {
     }
 
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
-        let (target, name, external) = self.dispatch(node, depth)?;
+        let Some((target, name, external)) = self.dispatch(node, depth) else {
+            return self.structural_result(node);
+        };
         let result =
             target.distribute_call(&name, node.child_by_field_name("block").is_some(), |arm| {
                 self.call_on(node, arm, &name, external, depth)
