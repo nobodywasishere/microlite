@@ -120,6 +120,19 @@ impl<'a> Analysis<'a> {
                 format!("{name} {reason}"),
             ));
         }
+        // A block's declared input count alone is not an arity bound.
+        // Only a single explicit result contract can establish this error.
+        if let (Some(block), [(d, _)]) = (call.block, mapped.as_slice())
+            && let Some(p) = d
+                .parameters
+                .iter()
+                .find(|p| p.kind == crate::index::ParameterKind::Block)
+            && let Some((_, expected)) = p.ty.as_deref().and_then(super::blocks::signature)
+            && !forall::mentions(d, expected)
+            && let Some(issue) = self.block_mismatch(&d.owner, expected, block)
+        {
+            return Verdict::Contradiction(issue);
+        }
         self.check_arguments(&call, &name, &mapped)
     }
 
@@ -244,7 +257,12 @@ impl<'a> Analysis<'a> {
                 if let Some(expected) = param.ty.as_deref() {
                     for (j, &actual) in arms.iter().enumerate() {
                         if !forall::mentions(d, expected)
-                            && self.scalar_mismatch(&d.owner, expected, actual)
+                            && self.argument_mismatch(
+                                call.args[i].value(),
+                                &d.owner,
+                                expected,
+                                actual,
+                            )
                         {
                             axis[j] = 0;
                         } else {

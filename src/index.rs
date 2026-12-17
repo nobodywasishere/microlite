@@ -142,6 +142,7 @@ pub struct Declaration {
     pub(crate) field_restriction: bool,
     pub(crate) lazy_field: Option<LazyField>,
     pub(crate) enum_predicate: bool,
+    pub(crate) literal_enum: bool,
     pub(crate) extends_self: bool,
     pub signature: String,
     // Relative to the signature, before any forall clause. Only real
@@ -318,8 +319,26 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
 // Inference and diagnostics must agree on signed minima and the unsigned
 // fallback for positive literals larger than Int64::MAX.
 pub(crate) fn integer_type(source: &str) -> Result<&'static str, &'static str> {
-    let negative = source.starts_with('-');
     let (literal, suffix) = source.split_at(source.find(['i', 'u']).unwrap_or(source.len()));
+    checked_integer(literal, suffix)
+}
+
+// Calls can narrow a literal to a smaller integer, but only if it fits.
+// Use the parser's radix and signed-minimum rules for the destination.
+pub(crate) fn integer_out_of_range(source: &str, expected: &str) -> bool {
+    let suffix = if let Some(bits) = expected.strip_prefix("UInt") {
+        format!("u{bits}")
+    } else if let Some(bits) = expected.strip_prefix("Int") {
+        format!("i{bits}")
+    } else {
+        return false;
+    };
+    let literal = source.split(['i', 'u']).next().unwrap();
+    checked_integer(literal, &suffix).is_err()
+}
+
+fn checked_integer(literal: &str, suffix: &str) -> Result<&'static str, &'static str> {
+    let negative = literal.starts_with('-');
     let digits = literal.trim_start_matches(['+', '-']);
     let (digits, radix) = match digits.get(..2) {
         Some("0x") => (&digits[2..], 16),
@@ -1606,6 +1625,13 @@ impl Index {
             field_restriction: kind == 8 && node.kind() == "type_declaration",
             lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
             enum_predicate: false,
+            literal_enum: node.kind() == "enum_def"
+                && !node.has_error()
+                && body.is_some_and(|b| {
+                    b.named_children(&mut b.walk()).all(|child| {
+                        child.is_extra() || matches!(child.kind(), "constant" | "const_assign")
+                    })
+                }),
             extends_self: node.kind() == "module_def"
                 && body.is_some_and(|b| {
                     b.named_children(&mut b.walk()).any(|child| {

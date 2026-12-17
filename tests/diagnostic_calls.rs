@@ -1,5 +1,7 @@
 //! Protocol regressions from isolated Crystal 1.22.3 --no-codegen programs.
 //! Crystal does not instantiate the uncalled methods. We check their bodies too.
+//! A missing method is intentionally silent. No entry in a partial index
+//! can establish the absence of inherited or generated methods.
 use microlite::Server;
 use serde_json::{Value, json};
 
@@ -185,5 +187,56 @@ fn flow_guards_reassignment_partial_types_and_convertible_free_variables() {
         let items = report(&mut open(&format!("def take(x : Int32); end\n{body}")));
         assert_eq!(items.len(), errors, "{body}: {items:?}");
         assert!(items.iter().all(|p| p["code"] == "argument-type"));
+    }
+}
+
+#[test]
+fn literal_conversions_respect_bounds_overloads_flags_and_collections() {
+    for (ty, arg, bad) in [
+        ("Int8", "-128", false),
+        ("Int8", "-129", true),
+        ("Int8", "0x7f", false),
+        ("Int8", "0x80", true),
+        ("UInt8", "255", false),
+        ("UInt8", "256", true),
+        ("Int8 | Int32", "500", false),
+        ("Choice", ":red_color", false),
+        ("Choice", ":RedColor", false),
+        ("Choice", ":redColor", false),
+        ("Choice", ":unknown", true),
+        ("Choice", ":none", false),
+        ("Choice", ":all", false),
+        ("Choice", ":\"red\\x5fcolor\"", false),
+        ("Symbol | Choice", ":other", false),
+        ("Array(Int32 | String)", "[1]", false),
+        ("Array(Int64)", "[1] of Int64", false),
+        ("Array(Int32)", "[\"x\"]", true),
+        ("Array(String?)", "[\"x\"]", false),
+        ("Array(Int32)", "[unknown]", false),
+    ] {
+        let src = format!(
+            "@[Flags]\nenum Choice\nRedColor\nBlue\nend\ndef take(x : {ty}); end\ntake({arg})"
+        );
+        let items = report(&mut open(&src));
+        assert_eq!(items.len(), usize::from(bad), "{src}: {items:?}");
+        assert!(items.iter().all(|p| p["code"] == "argument-type"));
+    }
+}
+
+#[test]
+fn block_outputs_are_checked_independently_of_yield_arity() {
+    for (ty, body, bad) in [
+        ("Int32 -> Bool", "{ |n| 1 }", true),
+        ("Proc(Int32, Bool)", "{ |n| \"x\" }", true),
+        ("Int32 -> Nil", "{ |n| 1 }", false),
+        ("Int32 -> Void", "{ |n| 1 }", false),
+        ("Int32 -> Bool", "{ |n| true }", false),
+        ("Int32 -> Bool", "{ |n| raise \"oops\" }", false),
+        ("Int32 ->", "{ |a,b| a }", false),
+    ] {
+        let src = format!("def take(& : {ty}); yield 1, 2; end\ntake {body}");
+        let items = report(&mut open(&src));
+        assert_eq!(items.len(), usize::from(bad), "{src}: {items:?}");
+        assert!(items.iter().all(|p| p["code"] == "block-return"));
     }
 }

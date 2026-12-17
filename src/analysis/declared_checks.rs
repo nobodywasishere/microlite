@@ -15,7 +15,7 @@ impl<'a> Analysis<'a> {
     // or a constant inherited from a superclass or an included module.
     fn builtin(&self, owner: &str, arm: &str) -> bool {
         let name = arm.trim_start_matches("::");
-        if !scalar(name) {
+        if !scalar(name) && name != "Array" {
             return false;
         }
         if arm.starts_with("::") {
@@ -38,8 +38,84 @@ impl<'a> Analysis<'a> {
         })
     }
 
-    pub(crate) fn scalar_mismatch(&self, owner: &str, expected: &str, actual: &str) -> bool {
-        self.disjoint(owner, expected, actual, false)
+    pub(super) fn argument_mismatch(
+        &self,
+        value: Node<'a>,
+        owner: &str,
+        expected: &str,
+        actual: &str,
+    ) -> bool {
+        if self.disjoint(owner, expected, actual, false) {
+            return true;
+        }
+        let name = expected.trim_start_matches("::");
+        match value.kind() {
+            "integer" if numbers::parent(name) == Some("Int") && self.builtin(owner, expected) => {
+                crate::index::integer_out_of_range(self.doc.source(value), name)
+            }
+            "symbol"
+                if self
+                    .doc
+                    .source(value)
+                    .strip_prefix(':')
+                    .is_some_and(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) =>
+            {
+                let path = self.resolve_in(owner, expected);
+                matches!(self.constant_targets(&path).as_slice(), [(_, d)] if d.literal_enum && !d.generated)
+                    && !self.enum_cast(value, owner, expected)
+            }
+            "array" if value.child_by_field_name("of").is_none() => {
+                let Some((outer, params)) = generics::applied(expected) else {
+                    return false;
+                };
+                let [element] = params.as_slice() else {
+                    return false;
+                };
+                // A literal array can match an abstract element type or a
+                // wider union. Only reject disjoint concrete elements.
+                outer.trim_start_matches("::") == "Array"
+                    && self.builtin(owner, outer)
+                    && value
+                        .named_children(&mut value.walk())
+                        .filter(|n| !n.is_extra())
+                        .all(|n| {
+                            literal_type(self.doc, n)
+                                .is_some_and(|ty| self.disjoint(owner, element, ty, false))
+                        })
+                    && value.named_child_count() > 0
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn block_mismatch(
+        &self,
+        owner: &str,
+        expected: &str,
+        block: Node<'a>,
+    ) -> Option<Problem> {
+        if block.kind() != "block" {
+            return None;
+        }
+        // A break or non-local return exits the call's enclosing context.
+        // A simple literal tail is unambiguous even for an unused block.
+        let body = block.child_by_field_name("body")?;
+        let mut values = body
+            .named_children(&mut body.walk())
+            .filter(|n| !n.is_extra())
+            .collect::<Vec<_>>();
+        if values.len() != 1 {
+            return None;
+        }
+        let value = values.pop()?;
+        let actual = literal_type(self.doc, value)?;
+        self.disjoint(owner, expected, actual, true).then(|| {
+            Problem::new(
+                value.byte_range(),
+                "block-return",
+                format!("Expected block to return {expected}, got {actual}"),
+            )
+        })
     }
 
     fn disjoint(&self, owner: &str, expected: &str, actual: &str, returning: bool) -> bool {
@@ -54,7 +130,8 @@ impl<'a> Analysis<'a> {
         }
         arms.iter().all(|arm| {
             let name = arm.trim_start_matches("::");
-            name != actual
+            scalar(name)
+                && name != actual
                 && (returning
                     || numbers::parent(actual).is_none()
                     || numbers::parent(name).is_none())
