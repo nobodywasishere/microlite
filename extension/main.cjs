@@ -311,11 +311,116 @@ const activity = {
   "textDocument/inlayHint": "Inferring types"
 };
 
+// Macro inputs share one watch per file. A negative lookup is a dependency
+// too. The worker owns the ticket until the last consumer releases it.
+function macroInputs(context, client) {
+  const files = new Map();
+  const limit = 4 * 1024 * 1024;
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const unavailable = { state: "unavailable" };
+  // There is still positive existence evidence when we cannot use the contents.
+  const present = { state: "file" };
+
+  // Check every component on each read. A parent can become a symlink
+  // between two events, including while a previously missing file appears.
+  async function snapshot({ root, relative, uri, key }) {
+    if (!workspace.isTrusted || !folder(root)) return unavailable;
+    let stat, current = root;
+    try {
+      for (const part of relative.split("/")) {
+        current = Uri.joinPath(current, part);
+        stat = await workspace.fs.stat(current);
+        if (stat.type & vscode.FileType.SymbolicLink) return unavailable;
+      }
+    } catch (error) {
+      if (error.code !== "FileNotFound") throw error;
+      stat = undefined;
+    }
+    const open = workspace.textDocuments.find(d => !d.isClosed && d.uri.toString() === key);
+    if (open) {
+      const text = open.getText();
+      if (text.length > limit || new TextEncoder().encode(text).length > limit) return present;
+      return { state: "file", text };
+    }
+    if (!stat) return { state: "missing" };
+    if (stat.type === vscode.FileType.Directory) return { state: "directory" };
+    if (stat.type !== vscode.FileType.File) return unavailable;
+    if (stat.size > limit) return present;
+    const bytes = await workspace.fs.readFile(uri);
+    if (bytes.byteLength > limit) return present;
+    try { return { state: "file", text: utf8.decode(bytes) }; }
+    catch { return present; }
+  }
+
+  function folder(uri) {
+    const key = uri.toString().replace(/\/?$/, "/");
+    return workspace.workspaceFolders?.find(f => f.uri.toString().replace(/\/?$/, "/") === key)?.uri;
+  }
+
+  function send(ticket, result) {
+    client.notify("microlite/macroInput", { ticket, ...result });
+  }
+
+  async function update(file) {
+    const revision = ++file.revision;
+    if (revision > 1) send(file.ticket, { state: "pending" });
+    const result = await snapshot(file).catch(error =>
+      error.code === "FileNotFound" ? { state: "missing" } : unavailable);
+    if (files.get(file.key) !== file || revision !== file.revision) return;
+    send(file.ticket, workspace.isTrusted && folder(file.root) ? result : unavailable);
+  }
+
+  function changed(uri) {
+    if (!uri || !files.size) return;
+    const file = files.get(uri.toString());
+    if (file) return update(file);
+  }
+
+  function accept({ kind, rootUri, uri: raw, ticket }) {
+    const uri = Uri.parse(raw), key = uri.toString();
+    const previous = files.get(key);
+    if (kind === "drop" && previous?.ticket !== ticket) return;
+    if (previous) {
+      previous.watcher?.dispose();
+      files.delete(key);
+    }
+    if (kind === "drop") return;
+    const root = folder(Uri.parse(rootUri));
+    if (kind !== "read" || !root || !workspace.isTrusted || files.size >= 512 ||
+        root.scheme !== uri.scheme || root.authority !== uri.authority || uri.query || uri.fragment) {
+      return send(ticket, unavailable);
+    }
+    const prefix = root.path.replace(/\/?$/, "/");
+    const relative = uri.path.slice(prefix.length);
+    if (!uri.path.startsWith(prefix) || /[\0\\:]/.test(relative) ||
+        relative.split("/").some(p => !p || p === "." || p === "..")) return send(ticket, unavailable);
+
+    const file = { key, root, relative, uri, ticket, revision: 0 };
+    // Crystal and ECR already have a workspace watcher in syncFiles.
+    if (!/\.(cr|ecr)$/.test(relative)) {
+      const literal = relative.replace(/[\[\]*?{}]/g, "[$&]");
+      const pattern = new vscode.RelativePattern(root, literal);
+      const watcher = file.watcher = workspace.createFileSystemWatcher(pattern);
+      watcher.onDidCreate(changed);
+      watcher.onDidChange(changed);
+      watcher.onDidDelete(changed);
+    }
+    files.set(key, file);
+    return update(file);
+  }
+
+  context.subscriptions.push({ dispose() {
+    for (const file of files.values()) file.watcher?.dispose();
+    files.clear();
+  } });
+  return { accept, changed };
+}
+
 async function connect(context) {
   const resource = name => Uri.joinPath(context.extensionUri, name);
   const bytes = await workspace.fs.readFile(resource("microlite.wasm"));
   const pending = new Map();
-  let worker, url, failure, indexing, id = 0, revision = 0;
+  let worker, url, failure, indexing, inputs, id = 0, revision = 0;
 
   function fail(error) {
     if (failure) return;
@@ -328,6 +433,10 @@ async function connect(context) {
 
   function receive(message) {
     if (message.fatal) return fail(new Error(message.fatal));
+    if (message.macroRequests) {
+      for (const item of message.macroRequests) inputs.accept(item);
+      return;
+    }
     const entry = pending.get(message.id);
     if (!entry) return;
     pending.delete(message.id);
@@ -373,7 +482,7 @@ async function connect(context) {
     const message = { jsonrpc: "2.0", id: ++id, method, params };
     const response = new Promise((resolve, reject) => {
       pending.set(message.id, { resolve, reject });
-      if (method === "initialize") worker.postMessage({ request: message, bytes, url });
+      if (method === "initialize") worker.postMessage({ request: message, bytes, url, macroInputs: true });
       else worker.postMessage(message);
     });
     // Starting reflection removes the previous compiler snapshot, even if
@@ -405,11 +514,13 @@ async function connect(context) {
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
-  return {
+  const client = {
     notify, request, refresh, hints, changed, workspaceFolders, indexing, stale: new Set(),
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
+  client.inputs = inputs = macroInputs(context, client);
+  return client;
 }
 
 const selector = ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }];
@@ -432,6 +543,7 @@ function syncFiles(context, client, library) {
 
   async function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
+    if (!indexing) client.inputs.changed(uri);
     const ticket = {};
     reading.set(key, ticket);
     if (!indexing && !overlaid(key)) client.changed.fire(key);
@@ -456,6 +568,7 @@ function syncFiles(context, client, library) {
   context.subscriptions.push(watcher,
     { dispose: () => { stopped = true; } },
     workspace.onDidSaveTextDocument(doc => {
+      client.inputs.changed(doc.uri);
       if (!languageId(doc)) return;
       if (doc.isDirty) return refresh(doc.uri);
       const uri = doc.uri.toString();
@@ -713,6 +826,7 @@ exports.activate = async context => {
   const live = liveDiagnostics(context, client);
   const documentId = doc => ({ uri: doc.uri.toString() });
   const opened = doc => {
+    client.inputs.changed(doc.uri);
     const id = languageId(doc);
     if (!id) return;
     client.notify("textDocument/didOpen", {
@@ -763,6 +877,7 @@ exports.activate = async context => {
     }),
     workspace.onDidOpenTextDocument(opened),
     workspace.onDidChangeTextDocument(({ document: doc, contentChanges }) => {
+      if (contentChanges.length) client.inputs.changed(doc.uri);
       if (languageId(doc) && contentChanges.length) {
         client.notify("textDocument/didChange", {
           textDocument: { ...documentId(doc), version: doc.version },
@@ -772,6 +887,7 @@ exports.activate = async context => {
       }
     }),
     workspace.onDidCloseTextDocument(doc => {
+      client.inputs.changed(doc.uri);
       if (languageId(doc)) {
         live.clear(doc);
         client.notify("textDocument/didClose", { textDocument: documentId(doc) });
