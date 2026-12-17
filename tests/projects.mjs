@@ -120,6 +120,32 @@ for (const [root, entry, anchor, target, signature] of [
   });
 }
 
+test("Crystal AST implementations agree with the source for an uncalled structural method", async () => {
+  const run = await createEngine(bytes);
+  const file = pathToFileURL(join(crystal, "src/compiler/crystal/syntax/ast.cr"));
+  const text = readFileSync(file, "utf8") + "\ndef preview(node)\n  node.clone_without_location\n  node.single_expression?\nend\n";
+  const lines = text.split(/\r?\n/);
+  const textDocument = { uri: file.href };
+  run({ method: "textDocument/didOpen", params: { textDocument: { ...textDocument, version: 1, text } } });
+  function implementations(anchor, name) {
+    const line = lines.findLastIndex(row => row.trim() === anchor);
+    assert.ok(line >= 0, anchor);
+    const position = { line, character: lines[line].indexOf(name) + 1 };
+    const reply = run({ id: 1, method: "textDocument/implementation", params: { textDocument, position } });
+    assert.ifError(reply.error);
+    return reply.result.map(hit => {
+      assert.equal(hit.uri, file.href);
+      return [hit.range.start.line, selected(lines, hit.range)];
+    });
+  }
+  const types = implementations("abstract class ASTNode", "ASTNode").map(([, name]) => name);
+  for (const name of ["Nop", "Expressions", "StringLiteral"]) assert.ok(types.includes(name), name);
+  assert.ok(!types.includes("ASTNode"));
+  const methods = lines.flatMap((line, i) => /^    def clone_without_location\b/.test(line) ? [[i, "clone_without_location"]] : []);
+  assert.ok(methods.length > 50);
+  assert.deepEqual(implementations("node.clone_without_location", "clone_without_location"), methods);
+});
+
 test("Crystal Expressions.from hovers follow the selected overload during unsaved edits", async () => {
   const run = await createEngine(bytes);
   const file = pathToFileURL(join(crystal, "src/compiler/crystal/syntax/ast.cr"));
