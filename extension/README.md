@@ -19,6 +19,8 @@ Inside `{{ ... }}` and `{% ... %}`, Uvite uses the active SDK's `compiler/crysta
 
 For optional macro values, completion includes the methods available when a value is present. Check for `nil` before relying on those methods. Uvite cannot always infer the concrete node passed by a caller.
 
+Uvite keeps the fields of a splat parameter separate. For example, `[1].zip?(["x"])` produces `Array({Int32, String?})`. In the block form, hover on the second block parameter shows `String?`. A dynamic spread with an unknown number of values can still leave later parameters unresolved.
+
 Hover, Go to Definition and completion follow namespace aliases, typed block parameters and values passed to untyped blocks through simple yields. This includes common array and hash blocks and the standard `String.build` and `JSON.build` builders. For macros that wrap a caller's block, Uvite can trace typed proc parameters and simple assignments through a single unconditional `{{ yield }}` or `{{ block.body }}`. Go to Definition on those variables opens the macro source. When a macro forwards the entire block to a literal method call, Uvite can infer its parameters if the candidate signatures agree.
 
 For an unambiguous private helper, Uvite can use callers in another file that reopens the same class. It also follows block parameters through shorthand calls such as `items.try &.each do |item|`, resolves lazy accessor bodies in the reader’s scope and shows positional arguments for `lib` functions.
