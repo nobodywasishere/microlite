@@ -1067,9 +1067,34 @@ impl<'a> Analysis<'a> {
                 }
                 None => false,
             },
-            None => self
-                .host_owner()
-                .map_or(!name.is_empty(), |owner| owner.class),
+            // Lazy accessors splice the block into a generated reader.
+            // Only the declaration indexed for this exact invocation can
+            // change the receiver of a type-level block.
+            None => ancestors(node)
+                .take_while(|n| !is_namespace(n.kind()))
+                .filter(|n| n.kind() == "block")
+                .find_map(|block| {
+                    let call = block.parent()?;
+                    if call.kind() != "call" || call.child_by_field_name("receiver").is_some() {
+                        return None;
+                    }
+                    let full = call
+                        .parent()
+                        .filter(|n| n.kind() == "visibility_modifier")
+                        .unwrap_or(call);
+                    let index = self.files.iter().find(|(uri, _)| *uri == self.uri)?.1;
+                    index.methods.get(&name)?.iter().find_map(|&i| {
+                        let d = &index.declarations[i];
+                        (d.generated
+                            && d.kind == 6
+                            && d.parameters.is_empty()
+                            && d.start == full.start_byte()
+                            && d.range == self.doc.span(full))
+                        .then_some(d.class_method)
+                    })
+                })
+                .or_else(|| self.host_owner().map(|owner| owner.class))
+                .unwrap_or(!name.is_empty()),
         };
         Receiver { name, class }
     }

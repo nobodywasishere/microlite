@@ -360,3 +360,41 @@ fn logical_assignment_summaries_join_only_possible_values_and_keep_unknown_paths
         "result : String",
     );
 }
+
+#[test]
+fn lazy_accessors_use_the_generated_readers_receiver_including_nested_blocks() {
+    let header = "class Card
+  getter title : String
+  def label : String; end
+  def self.label : Bool; end";
+    for body in [
+        "getter row : String { la¦bel }",
+        "property row : String do\n    self.la¦bel\n  end",
+        "private getter? ready : Bool do\n    items.any? { |item| item == la¦bel }\n  end",
+        "protected property? ready : Bool { !!la¦bel }",
+    ] {
+        let usage = format!("{header}\n  {body}\nend");
+        hover("", &usage, "def label : String");
+    }
+    let field = format!("{header}\n  getter row : String {{ @ti¦tle }}\nend");
+    assert_eq!(
+        query("", &field, "definition")[0]["range"]["start"],
+        json!({"line":2,"character":9})
+    );
+}
+
+#[test]
+fn unrelated_type_level_blocks_and_class_accessors_stay_in_class_scope() {
+    for body in [
+        "class_getter row : Bool { la¦bel }",
+        "class_property row : Bool { self.la¦bel }",
+        "build(:row) { la¦bel }",
+        "Other.getter(:row) { la¦bel }",
+        "getter(:row)\n  configure do\n    la¦bel\n  end",
+    ] {
+        let usage = format!(
+            "class Card\n  def label : String; end\n  def self.label : Bool; end\n  {body}\nend"
+        );
+        hover("", &usage, "def self.label : Bool");
+    }
+}
