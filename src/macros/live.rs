@@ -662,6 +662,18 @@ impl Live {
         target: &crate::project::Target,
         cached: Option<&str>,
     ) -> Self {
+        Self::collect_with(files, target, |_, uri| {
+            cached.is_some_and(|root| uri.starts_with(root))
+        })
+    }
+
+    // Alternative imports can use macros from the program, but must
+    // never change the declarations available to normal lookup.
+    pub(crate) fn collect_with(
+        files: &[(&str, &Index)],
+        target: &crate::project::Target,
+        cached: impl Fn(usize, &str) -> bool,
+    ) -> Self {
         let mut live = Self {
             target: target.clone(),
             paths: files.iter().map(|f| f.0.to_owned()).collect(),
@@ -677,7 +689,7 @@ impl Live {
         for (i, &(uri, index)) in files.iter().enumerate() {
             let added = register(&mut macros, i, index, 0);
             owners.register(i, index, 0);
-            if cached.is_some_and(|root| uri.starts_with(root)) {
+            if cached(i, uri) {
                 install(&mut hooks, added);
                 continue;
             }

@@ -299,3 +299,28 @@ fn inherited_macros_and_generic_type_variables_can_supply_names() {
         expect(&mut s, &["Undefined method 'nonesuch' for Int32"]);
     }
 }
+
+#[test]
+fn conditional_imports_can_generate_reopenings() {
+    let mut s = ready(
+        r#"
+macro add
+  class String; def drink; end; end
+end
+{% if env("FEATURE") %}
+  require "./other"
+{% end %}
+"tea".drink
+1.drink"#,
+    );
+    let other = "file:///app/src/other.cr";
+    open(&mut s, other, "add");
+    expect(&mut s, &["Undefined method 'drink' for Int32"]);
+    edit(
+        &mut s,
+        other,
+        2,
+        "macro add_any; {{ read_file(\"extra\") }}; end\nadd_any",
+    );
+    expect(&mut s, &[]);
+}

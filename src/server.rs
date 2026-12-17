@@ -42,13 +42,23 @@ pub(crate) struct MethodEvidence<'a> {
     live: &'a crate::macros::Live,
     sdk: &'a crate::macros::Live,
     alternatives: Scope<'a>,
+    expansions: Option<Box<crate::macros::Live>>,
 }
 
 impl MethodEvidence<'_> {
     pub(crate) fn complete_for(&self, owner: &str) -> bool {
         self.live.complete_for(owner)
             && self.sdk.complete_for(owner)
-            && !self.alternatives.iter().any(|(_, index)| {
+            && self
+                .expansions
+                .as_ref()
+                .is_none_or(|extra| extra.complete_for(owner))
+            && !self.alternatives.iter().any(|(path, index)| {
+                let (_, index) = self
+                    .expansions
+                    .as_ref()
+                    .and_then(|extra| extra.get(path))
+                    .unwrap_or((path, index));
                 index.constants.contains_key(owner) || index.methods.contains_key(owner)
             })
     }
@@ -785,13 +795,16 @@ impl Server {
         files: &Scope<'a>,
         graph: &mut SearchGraphs<'a>,
     ) -> Option<MethodEvidence<'a>> {
+        if !self.live.complete_for("") || !self.sdk.complete_for("") {
+            return None;
+        }
         let project = Project::find(&self.projects, uri)?;
         let target = &project.program().target;
         target.arch?;
         target.os?;
         let project = Some(project);
         let mut alternatives = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<_> = files.iter().map(|(path, _)| *path).collect();
         for &(path, index) in files {
             if index.incomplete || index.skipped(project) {
                 return None;
@@ -806,7 +819,9 @@ impl Server {
                         if !seen.insert(path) {
                             continue;
                         }
-                        if extra.incomplete
+                        if extra.incomplete || !extra.incomplete_sites.is_empty()
+                            // A new macro could change any existing invocation.
+                            || extra.declarations.iter().any(|d| d.macro_scope.is_some())
                             || extra
                                 .possible_imports(project)
                                 .is_none_or(|n| !n.is_empty())
@@ -818,10 +833,25 @@ impl Server {
                 }
             }
         }
-        (!graph.incomplete).then_some(MethodEvidence {
+        if graph.incomplete {
+            return None;
+        }
+        let expansions = alternatives
+            .iter()
+            .any(|(_, index)| !index.sites.is_empty())
+            .then(|| {
+                let mut inputs = alternatives.clone();
+                inputs.extend_from_slice(files);
+                let extra = crate::macros::Live::collect_with(&inputs, target, |i, _| {
+                    i >= alternatives.len()
+                });
+                Box::new(extra)
+            });
+        Some(MethodEvidence {
             live: &self.live,
             sdk: &self.sdk,
             alternatives,
+            expansions,
         })
     }
 
