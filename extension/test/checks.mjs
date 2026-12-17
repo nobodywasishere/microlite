@@ -47,6 +47,7 @@ async function host(t, client) {
       u.fsPath === f.uri.fsPath || u.fsPath.startsWith(f.uri.fsPath + path.sep)),
     getConfiguration: () => ({ get: name => { assert.equal(name, "checkOnSave"); return h.enabled; } }),
     onDidSaveTextDocument(fn) { h.save = file => fn({ uri: uri(file) }); h.saveDoc = fn; return disposable; },
+    onDidChangeTextDocument(fn) { h.change = fn; return disposable; },
     onDidChangeWorkspaceFolders(fn) { h.remove = folder => fn({ removed: [{ uri: uri(folder) }] }); return disposable; },
     onDidChangeConfiguration(fn) { h.configure = () => fn({ affectsConfiguration: () => true }); return disposable; }
   };
@@ -75,7 +76,12 @@ async function host(t, client) {
     languages: { createDiagnosticCollection() {
       const files = new Set();
       const clear = () => { for (const file of files) h.errors.delete(file); files.clear(); };
-      return { clear, dispose: clear, set(u, list) { files.add(u.fsPath); h.errors.set(u.fsPath, list); } };
+      return {
+        clear, dispose: clear,
+        has(u) { return files.has(u.fsPath); },
+        delete(u) { if (files.delete(u.fsPath)) h.errors.delete(u.fsPath); },
+        set(u, list) { files.add(u.fsPath); h.errors.set(u.fsPath, list); }
+      };
     } },
     DiagnosticSeverity: { Error: 0 },
     Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
@@ -250,6 +256,42 @@ test("a bad target never builds an unrelated file; specs and ordinary files use 
   test.resolve({ code: 1, stderr: "compiler failed before producing JSON", stdout: "" });
   await until(() => h.errors.has(spec));
   assert.match(h.errors.get(spec)[0].message, /compiler failed/);
+});
+
+test("unsaved edits clear only the affected compiler error and a late build cannot restore it", async t => {
+  const h = await host(t);
+  const app = await h.write(h.a, "src/main.cr", "render");
+  const view = await h.write(h.a, "card.ecr", "<%= bad %>");
+  const other = await h.write(h.b, "src/main.cr", "broken");
+  const first = await h.next(app);
+  first.resolve(failure(frame(view, "bad value")));
+  const second = await h.next(other);
+  second.resolve(failure(frame(other, "other error")));
+  await until(() => h.errors.size === 2);
+
+  const document = { uri: uri(view), isDirty: false };
+  h.workspace.textDocuments.push(document);
+  h.change({ document, contentChanges: [] });
+  const contentChanges = [{ text: "fixed" }];
+  h.change({ document: { uri: uri(app) }, contentChanges });
+  assert.equal(h.errors.size, 2);
+
+  const pending = await h.next(app);
+  document.isDirty = true;
+  h.change({ document, contentChanges });
+  assert.ok(!h.errors.has(view));
+  assert.equal(h.errors.get(other)[0].message, "other error");
+  assert.equal(pending.signal.aborted, false);
+  pending.resolve(failure(frame(view, "stale")));
+  await until(() => !h.items.at(-1).visible);
+  assert.ok(!h.errors.has(view));
+  assert.equal(h.errors.get(other)[0].message, "other error");
+
+  document.isDirty = false;
+  const next = await h.next(view);
+  next.resolve(failure(frame(view, "new error")));
+  await until(() => h.errors.has(view));
+  assert.equal(h.errors.get(view)[0].message, "new error");
 });
 
 test("generated locations and edited buffers do not receive misleading ranges", async t => {

@@ -257,6 +257,14 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
   }
 
   context.subscriptions.push(log, workspace.onDidSaveTextDocument(save),
+    workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+      if (!contentChanges.length || document.uri.scheme !== "file") return;
+      // The compiler can point into an imported file or a template shared by
+      // several projects. Only that file's saved ranges are now stale.
+      for (const { diagnostics } of projects.values()) {
+        if (diagnostics.has(document.uri)) diagnostics.delete(document.uri);
+      }
+    }),
     vscode.commands.registerCommand("microlite.cancelBuild", (key, id) => {
       const state = projects.get(key);
       if (state?.status && state.buildId === id) cancel(state);
