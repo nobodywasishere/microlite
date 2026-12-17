@@ -206,3 +206,18 @@ end",
         "result : Bool | Symbol"
     );
 }
+
+#[test]
+fn hitting_the_comparison_budget_does_not_make_a_common_return_type_certain() {
+    // 129 candidates and four positions exceed the pairwise work limit
+    // even with no union in sight. Keep the shared hint as partial.
+    let mut source = String::from("def pick(x : Int32, a, b, c) : Symbol; end\n");
+    for i in 0..128 {
+        source.push_str(&format!("def pick(x : Item{i}, a, b, c) : Symbol; end\n"));
+    }
+    source.push_str("result = pick(1, 2, 3, 4)\nresult");
+    let mut server = Server::default();
+    open(&mut server, &source);
+    let result = query(&mut server, "hover", 130, 2);
+    assert_eq!(result["contents"]["value"], "result : ~Symbol", "{result}");
+}

@@ -904,11 +904,11 @@ impl<'a> Analysis<'a> {
         }
         let scope = super_calls::is_super(self.doc, node).then(|| self.implicit(node));
         let target = scope.as_ref().unwrap_or(target);
+        let mut result = unions::Results::default();
+        if dispatch.partial {
+            result.add(UNKNOWN, false)?;
+        }
         if dispatch.distributed {
-            let mut result = unions::Results::default();
-            if dispatch.partial {
-                result.add(UNKNOWN, false)?;
-            }
             for method in &matches {
                 result.add_type(self.selected_result(
                     node,
@@ -919,9 +919,14 @@ impl<'a> Analysis<'a> {
                     depth,
                 ))?;
             }
-            return result.finish();
+        } else {
+            let agreed = self.selected_result(node, target, name, &matches, &dispatch, depth);
+            if !dispatch.partial {
+                return agreed;
+            }
+            result.add_type(agreed)?;
         }
-        self.selected_result(node, target, name, &matches, &dispatch, depth)
+        result.finish()
     }
 
     fn selected_result(
