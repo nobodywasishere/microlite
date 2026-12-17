@@ -1398,15 +1398,36 @@ impl<'a> Analysis<'a> {
                     )
                 }
             });
-            if namespace.is_none()
-                && let Some(node) = context.filter(|n| self.doc.macro_context(*n))
-                && let Some(api) = self.macro_api
-            {
-                for id in self.bindings(node, byte) {
-                    add(self.doc.source(id), 6, "macro variable", None);
+            let macro_node = context.filter(|n| self.doc.macro_context(*n));
+            if let Some(node) = macro_node {
+                if self.macro_kind_position(node) {
+                    if let Some(api) = self.macro_api
+                        && namespace.as_deref().unwrap_or("").is_empty()
+                    {
+                        for (_, d) in api.types() {
+                            add(&d.name, 7, &d.signature, d.documentation.as_deref());
+                        }
+                    }
+                    return Value::Array(items);
                 }
-                for (_, d) in api.methods("Crystal::Macros") {
-                    add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                if namespace.is_none() {
+                    for (name, ty) in macro_editor::VARIABLES {
+                        add(name, 6, ty, None);
+                    }
+                    for id in self.bindings(node, byte) {
+                        let ty = self.macro_local_type(id);
+                        add(
+                            self.doc.source(id),
+                            6,
+                            ty.as_deref().unwrap_or("macro variable"),
+                            None,
+                        );
+                    }
+                    if let Some(api) = self.macro_api {
+                        for (_, d) in api.methods("Crystal::Macros") {
+                            add(&d.name, 2, &d.signature, d.documentation.as_deref());
+                        }
+                    }
                 }
             }
             if namespace.is_none() && !prefix.is_empty() {
@@ -1415,7 +1436,7 @@ impl<'a> Analysis<'a> {
                 }
             }
             let owner = context.map(|node| {
-                if namespace.is_none() {
+                if namespace.is_none() && macro_node.is_none() {
                     for id in self.bindings(node, byte) {
                         add(self.doc.source(id), 6, "local", None);
                     }
@@ -1449,7 +1470,9 @@ impl<'a> Analysis<'a> {
                     let mut items = self
                         .owner_methods(scope, recv.class, true)
                         .filter(|(_, d)| {
-                            d.name.starts_with(prefix) && (!macros_only || d.macro_scope.is_some())
+                            d.name.starts_with(prefix)
+                                && ((!macros_only && macro_node.is_none())
+                                    || d.macro_scope.is_some())
                         })
                         .collect::<Vec<_>>();
                     items.sort_by_key(|(_, d)| d.macro_scope.is_none());
@@ -1484,6 +1507,8 @@ impl<'a> Analysis<'a> {
                         };
                         add(leaf, kind, &d.signature, d.documentation.as_deref());
                     }
+                } else if macro_node.is_some() && d.macro_scope.is_none() {
+                    continue;
                 } else if let Some(scope) = &namespace {
                     if scope.is_empty() && d.owner.is_empty() && d.callable() {
                         add(&d.name, 2, &d.signature, d.documentation.as_deref());

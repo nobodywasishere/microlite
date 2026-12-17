@@ -223,3 +223,56 @@ end
     assert!(labels(&current).contains(&"transformed"));
     assert!(!labels(&current).contains(&"stringify"));
 }
+
+#[test]
+fn macro_guards_use_the_sdk_type_table_and_preserve_union_members() {
+    let mut s = server();
+    let expr = "{% if foo.is_a?(Str¦ingLiteral | MacroId) %} ok {% end %}";
+    let completions = body(&mut s, expr, "completion");
+    assert_eq!(labels(&completions), ["StringLiteral"]);
+    let guard = body(&mut s, expr, "definition");
+    assert_eq!(guard[0]["uri"], API);
+    assert_eq!(
+        guard[0]["range"]["start"],
+        json!({"line":13, "character":8})
+    );
+    assert!(
+        body(&mut s, expr, "hover")["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("class StringLiteral")
+    );
+    for expr in ["{{ foo.is_a?(¦) }}", "{{ foo.is_a?(::¦StringLiteral) }}"] {
+        let items = body(&mut s, expr, "completion");
+        assert!(labels(&items).contains(&"Def"), "{expr}: {items}");
+        assert!(!labels(&items).contains(&"String"));
+    }
+    let code = "{% if foo.is_a?(MacroId | StringLiteral) %} {{ fo¦o }} {% end %}";
+    assert_eq!(
+        body(&mut s, code, "hover")["contents"]["value"],
+        "foo : MacroId | StringLiteral"
+    );
+    let items = body(&mut s, &code.replace("fo¦o", "foo.¦"), "completion");
+    assert!(labels(&items).contains(&"id"));
+    assert!(!labels(&items).contains(&"upcase"));
+    for expr in [
+        "{{ foo.is_a?(St¦ring) }}",
+        "{{ foo.is_a?(Lib::Str¦ingLiteral) }}",
+    ] {
+        assert_eq!(body(&mut s, expr, "definition"), json!([]));
+    }
+    let runtime = body(&mut s, "{{ A¦STNode }}", "definition");
+    assert_eq!(runtime[0]["uri"], "file:///sdk/prelude.cr");
+}
+
+#[test]
+fn macro_completion_includes_macro_variables_without_unrelated_runtime_methods() {
+    let mut s = server();
+    let code = "def foo_runtime; end\nmacro name(foo)\n {{ fo¦ }}\nend";
+    assert_eq!(labels(&query(&mut s, code, "completion")), ["foo"]);
+    let items = body(&mut s, "{{ @t¦ }}", "completion");
+    assert_eq!(labels(&items), ["@type", "@top_level"]);
+    assert_eq!(items[0]["detail"], "TypeNode");
+    assert_eq!(items[0]["textEdit"]["newText"], "@type");
+    assert_eq!(items[0]["textEdit"]["range"]["start"]["character"], 5);
+}

@@ -2,7 +2,29 @@
 //! ordinary Crystal lookup, including when editing an unfinished expression.
 use super::{Analysis, Declaration, Node, Summary, ancestors, in_text, named_key, unions};
 
+pub(super) const VARIABLES: &[(&str, &str)] = &[
+    ("@type", "TypeNode"),
+    ("@top_level", "TypeNode"),
+    ("@def", "Def | NilLiteral"),
+    ("@caller", "ArrayLiteral(Call) | NilLiteral"),
+];
+
 impl<'a> Analysis<'a> {
+    // Crystal resolves the argument of a macro is_a? in its own table of
+    // unqualified AST node kinds. Ordinary constants are still project paths.
+    pub(super) fn macro_kind_position(&self, node: Node<'a>) -> bool {
+        let Some(args) =
+            ancestors(node).find(|n| !matches!(n.kind(), "constant" | "union_type" | "proc_type"))
+        else {
+            return false;
+        };
+        args.kind() == "argument_list"
+            && args
+                .parent()
+                .and_then(|call| call.child_by_field_name("method"))
+                .is_some_and(|name| self.doc.source(name) == "is_a?")
+    }
+
     fn api_members(&self, ty: &str) -> Vec<(&str, &Declaration)> {
         let Some(api) = self.macro_api else {
             return vec![];
@@ -22,6 +44,14 @@ impl<'a> Analysis<'a> {
     }
 
     pub(crate) fn macro_targets(&self, id: Node<'a>) -> Option<Vec<(&str, &Declaration)>> {
+        if id.kind() == "constant" && self.doc.macro_context(id) && self.macro_kind_position(id) {
+            let name = self.doc.source(id).trim_start_matches("::");
+            let decl = self
+                .macro_api
+                .filter(|_| !name.contains("::"))
+                .and_then(|api| api.type_decl(name));
+            return Some(decl.into_iter().collect());
+        }
         if !matches!(id.kind(), "identifier" | "operator")
             || named_key(id)
             || in_text(id)
@@ -60,12 +90,7 @@ impl<'a> Analysis<'a> {
         let name = self.doc.source(node);
         Some(
             match node.kind() {
-                "instance_var" => match name {
-                    "@type" | "@top_level" => "TypeNode",
-                    "@def" => "Def | NilLiteral",
-                    "@caller" => "ArrayLiteral(Call) | NilLiteral",
-                    _ => return None,
-                },
+                "instance_var" => VARIABLES.iter().find(|(var, _)| *var == name)?.1,
                 "identifier" if self.local(node).is_some() => {
                     let id = self.local(node)?;
                     let def = id.parent()?;
@@ -165,9 +190,17 @@ impl<'a> Analysis<'a> {
                     .is_some_and(|m| self.doc.source(m) == "is_a?")
                 && self.local(obj) == Some(id)
                 && let Some(kind) = cond.child_by_field_name("arguments")?.named_child(0)
-                && kind.kind() == "constant"
+                && matches!(kind.kind(), "constant" | "union_type")
             {
-                return Some(self.doc.source(kind).to_owned());
+                let api = self.macro_api?;
+                let mut types = unions::members(self.doc.source(kind));
+                for ty in &mut types {
+                    *ty = ty.trim_start_matches("::");
+                    if ty.contains("::") || api.type_decl(ty).is_none() {
+                        return None;
+                    }
+                }
+                return unions::join(types);
             }
         }
         None
