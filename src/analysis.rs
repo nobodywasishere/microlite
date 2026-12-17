@@ -1127,6 +1127,17 @@ impl<'a> Analysis<'a> {
         &name[..end]
     }
 
+    // A method can have a unique origin even if other required methods
+    // have overrides. Use this evidence only to locate declarations.
+    fn navigation_dispatch(&self, expr: Node<'a>) -> Option<(Receiver, String, bool)> {
+        self.dispatch(expr, 0).or_else(|| {
+            let id = self.open_parameter(expr)?;
+            let target = self.solve_receiver(id, structural::Goal::Operation(expr))?;
+            let name = self.call_name(expr, expr.child_by_field_name("method")?);
+            Some((target, name, true))
+        })
+    }
+
     pub(crate) fn targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
         if !matches!(
             node.kind(),
@@ -1164,7 +1175,7 @@ impl<'a> Analysis<'a> {
             .parent()
             .filter(|p| p.child_by_field_name("method") == Some(node))
             .unwrap_or(node);
-        let Some((target, name, external)) = self.dispatch(expr, 0) else {
+        let Some((target, name, external)) = self.navigation_dispatch(expr) else {
             return vec![];
         };
         self.call_targets(expr, &target, &name, external)

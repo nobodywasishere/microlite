@@ -160,23 +160,27 @@ impl<'a> Analysis<'a> {
         if !(2..=64).contains(&matches.len()) {
             return None;
         }
-        let mut origin: Option<&crate::index::Declaration> = None;
+        let mut origin = None;
         for owner in matches {
             let recv = Receiver::from_member(owner);
             let mut methods = self.lookup(&recv, &req.name, true);
             methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
-            let [(_, method)] = methods.as_slice() else {
-                return None;
-            };
-            if method.signature.starts_with("abstract def ")
-                || origin.is_some_and(|prev| !std::ptr::eq(prev, *method))
-            {
+            // Every candidate must find the same defining owner. Ordinary
+            // overload resolution can then rank its signatures as usual.
+            if methods.is_empty() {
                 return None;
             }
-            origin = Some(*method);
+            for (_, method) in methods {
+                if method.signature.starts_with("abstract def ")
+                    || origin.is_some_and(|prev| prev != method.owner)
+                {
+                    return None;
+                }
+                origin = Some(method.owner.as_str());
+            }
         }
         Some(Receiver::from_member(&unions::join([
-            origin?.owner.as_str(),
+            origin?,
             unions::UNKNOWN,
         ])?))
     }

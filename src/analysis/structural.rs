@@ -415,7 +415,19 @@ impl<'a> Analysis<'a> {
         let recv = self.open_receiver(owner);
         let mut methods = self.lookup(&recv, &req.name, true);
         methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
-        self.detached_result(&recv, &methods, fuel)
+        if methods.len() <= 1 {
+            return self.detached_result(&recv, &methods, fuel);
+        }
+        // Keep independent known exits even if an overloaded reader
+        // also delegates through a method we cannot yet summarize.
+        let mut result = unions::Results::default();
+        for method in methods {
+            result.add_type(self.detached_result(&recv, &[method], fuel))?;
+            if *fuel == 0 {
+                return None;
+            }
+        }
+        result.finish()
     }
 
     // Only use independent argument evidence. Asking for the type of

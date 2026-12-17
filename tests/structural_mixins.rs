@@ -108,14 +108,22 @@ end"#;
 }
 
 #[test]
-fn unrelated_mixed_or_direct_implementations_remain_ambiguous() {
-    for other in [
-        "class Other; include Input; include Output; end",
-        "class Other; def read; end; def write(x : Int32); end; end",
-    ] {
-        let mut s = workspace(&format!("{MEMBERS}{PIPE}{other}"));
-        check(&mut s, None);
-        assert_eq!(query(&mut s, "definition", 2, 8), json!([]));
+fn ambiguous_owners_can_still_agree_on_individual_methods() {
+    let other = "class Other; include Input; include Output; end";
+    let mut s = workspace(&format!("{MEMBERS}{PIPE}{other}"));
+    check(&mut s, None);
+    for (line, target) in [(2, 1), (3, 4)] {
+        let jump = query(&mut s, "definition", line, 8);
+        assert_eq!(jump.as_array().unwrap().len(), 1);
+        assert_eq!(jump[0]["uri"], LIB);
+        assert_eq!(jump[0]["range"]["start"]["line"], target);
+    }
+
+    let other = "class Other; def read; end; def write(x : Int32); end; end";
+    let mut s = workspace(&format!("{MEMBERS}{PIPE}{other}"));
+    check(&mut s, None);
+    for line in [2, 3] {
+        assert_eq!(query(&mut s, "definition", line, 8), json!([]));
     }
 }
 

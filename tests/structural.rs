@@ -622,3 +622,66 @@ end"#;
         }
     }
 }
+
+#[test]
+fn an_unknown_owner_argument_accepts_partial_values_without_erasing_real_restrictions() {
+    let lib = r#"class Bag(T)
+  def put(value : T); end
+  def remove(value); end
+end
+class Message
+  def send; end
+end"#;
+    let source = "def f(bag, entry); bag.p¦ut(entry); entry.send; bag.remove(entry); end";
+    let jump = query(lib, source, "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 1, "{jump}");
+
+    let lib = format!("{lib}\nclass Bag(T); def put(value : Message); end; end");
+    let jump = query(&lib, source, "definition");
+    assert_eq!(jump.as_array().unwrap().len(), 1, "{jump}");
+    assert_eq!(jump[0]["range"]["start"]["line"], 7, "{jump}");
+}
+
+#[test]
+fn inherited_operation_can_be_unique_even_when_another_method_has_overrides() {
+    let lib = r#"class Base
+  def header; end
+  def send; end
+end
+class Child < Base
+  def send; end
+end
+class Other
+  def header; end
+end"#;
+    inferred(lib, "writer.header; writer.send", None);
+    let source = "def f(input); input.hea¦der; input.send; end";
+    let target = query(lib, source, "definition");
+    assert_eq!(target[0]["range"]["start"]["line"], 1, "{target}");
+    // The same inherited overload set is safe too. Normal overload
+    // ordering picks the exact arity over an optional keyword.
+    let overloaded = format!("{lib}\nclass Base; def header(*, raw = false); end; end");
+    assert_eq!(query(&overloaded, source, "definition"), target);
+    let overridden = format!("{lib}\nclass Child; def header; end; end");
+    assert_eq!(query(&overridden, source, "definition"), json!([]));
+    let source = "def f(input); input.header; input.se¦nd; end";
+    assert_eq!(query(lib, source, "definition"), json!([]));
+}
+
+#[test]
+fn a_reader_with_an_unresolved_overload_still_has_a_known_path_through_its_result() {
+    let lib = r#"class Record
+  def label; end
+end
+class First
+  def item : Record; end
+end
+class Second
+  def item : Record; end
+  def item(extra = false); unknown; end
+end"#;
+    let jump = query(lib, "def f(it); it.item.la¦bel; end", "definition");
+    assert_eq!(jump[0]["range"]["start"]["line"], 1, "{jump}");
+    let jump = query(lib, "def f(it); it.it¦em.label; end", "definition");
+    assert_eq!(jump, json!([]));
+}

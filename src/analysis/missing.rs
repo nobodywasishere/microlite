@@ -230,7 +230,7 @@ impl<'a> Analysis<'a> {
             .parent()
             .filter(|p| p.child_by_field_name("method") == Some(node))
             .unwrap_or(node);
-        let Some((target, name, external)) = self.dispatch(expr, 0) else {
+        let Some((target, name, external)) = self.navigation_dispatch(expr) else {
             return vec![];
         };
         let resolve = |arm: &Receiver| {

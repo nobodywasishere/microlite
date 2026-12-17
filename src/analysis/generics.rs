@@ -420,12 +420,18 @@ impl<'a> Analysis<'a> {
                 .parent()
                 .and_then(|call| call.child_by_field_name("receiver"))
             && let Some(recv) = self.hint_type(node)
-            && let Some(ty) = self.specialize(&recv, owner, wanted)
         {
-            ty
-        } else {
-            self.resolve_in(owner, wanted)
+            // The unknown arm carries no generic bindings. Project the
+            // known receiver in a partial type such as Bag(Int32) | _.
+            let concrete = match unions::members(&recv.name).as_slice() {
+                [ty, UNKNOWN] => Receiver::from_member(ty),
+                _ => recv,
+            };
+            if let Some(ty) = self.specialize(&concrete, owner, wanted) {
+                return ty;
+            }
         }
+        self.resolve_in(owner, wanted)
     }
 
     fn is_abstract_type(&self, ty: &str) -> bool {
@@ -489,6 +495,11 @@ impl<'a> Analysis<'a> {
         wanted: &str,
     ) -> u8 {
         let restriction = self.restriction_type(method, owner, wanted);
+        // Substitution on an open receiver can turn T into _. It can
+        // accept a value but must lose to a concrete restriction.
+        if restriction == UNKNOWN {
+            return 1;
+        }
         self.resolved_rank(actual, &restriction)
     }
 
