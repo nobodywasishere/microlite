@@ -4,6 +4,7 @@ mod conditions;
 mod declared_checks;
 mod fields;
 mod forall;
+pub(crate) use forall::free_parameter;
 mod generics;
 mod hint_params;
 mod hints;

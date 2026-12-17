@@ -2,7 +2,7 @@ pub(crate) use crate::index::calls::{
     Call, SlotError, accepts_call, argument_for, map_slots, match_slots,
 };
 use crate::{
-    analysis::{Analysis, macro_api::MacroApi},
+    analysis::{Analysis, free_parameter, macro_api::MacroApi},
     document::Position,
     index::{Declaration, Parameter, ParameterKind},
     types::{
@@ -131,7 +131,7 @@ pub(crate) fn select<'d>(
             }
             // A free variable on a single declaration binds the
             // entire argument. Keep unknowns inside that slot.
-            if result.len() == 1 && first.free_parameter(slots[i]) {
+            if result.len() == 1 && free_parameter(first, slots[i]) {
                 return vec![Some(name.as_str())];
             }
             let arms = unions::members(name);

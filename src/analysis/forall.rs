@@ -320,13 +320,11 @@ impl<'d> Bindings<'d> {
     }
 }
 
-impl Declaration {
-    pub(crate) fn free_parameter(&self, slot: usize) -> bool {
-        self.parameters[slot]
-            .ty
-            .as_deref()
-            .is_some_and(|ty| variables(self).is_some_and(|vars| vars.contains(&ty)))
-    }
+pub(crate) fn free_parameter(method: &Declaration, slot: usize) -> bool {
+    method.parameters[slot]
+        .ty
+        .as_deref()
+        .is_some_and(|ty| variables(method).is_some_and(|vars| vars.contains(&ty)))
 }
 
 impl<'a> Analysis<'a> {
