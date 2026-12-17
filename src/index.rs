@@ -130,7 +130,7 @@ impl Declaration {
     }
 
     pub(crate) fn callable(&self) -> bool {
-        self.kind == 6 || self.macro_scope.is_some()
+        matches!(self.kind, 6 | 12)
     }
 
     pub fn is_type(&self) -> bool {
@@ -210,7 +210,7 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
     };
     let mut after_splat = false;
     let mut result = Vec::new();
-    for param in params.named_children(&mut params.walk()) {
+    for param in params.children(&mut params.walk()) {
         let kind = match param.kind() {
             "param" if after_splat => Named,
             "param" | "fun_param" => Positional,
@@ -223,6 +223,19 @@ fn parameters(doc: &Document, method: Node) -> Vec<Parameter> {
             }
             "double_splat_param" => Keywords,
             "block_param" => Block,
+            "..." => Splat,
+            // An unnamed lib argument is a bare type node. Keep its slot
+            // so hints for later named arguments line up with the call.
+            _ if method.kind() == "fun_def" && param.is_named() && !param.is_extra() => {
+                result.push(Parameter {
+                    name: String::new(),
+                    label: doc.source(param).into(),
+                    ty: Some(doc.source(param).into()),
+                    required: true,
+                    kind: Positional,
+                });
+                continue;
+            }
             _ => continue,
         };
         let name = param
@@ -281,6 +294,7 @@ fn integer_type(source: &str) -> Option<&'static str> {
 pub fn literal_type(doc: &Document, node: Node) -> Option<&'static str> {
     Some(match node.kind() {
         "integer" => return integer_type(doc.source(node)),
+        "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
         "float" if doc.source(node).ends_with("f32") => "Float32",
         "float" => "Float64",
         "string" => "String",
@@ -1262,7 +1276,7 @@ impl Index {
                             && child.named_child(0).is_some_and(|t| t.kind() == "self")
                     })
                 }),
-            class_method: class.is_some() || (is_macro && !owner.is_empty()),
+            class_method: class.is_some() || (kind == 12 && !owner.is_empty()),
             signature: signature.to_string(),
             documentation: docs,
             yields,

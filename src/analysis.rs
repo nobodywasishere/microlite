@@ -120,7 +120,11 @@ pub(crate) fn in_text(node: Node) -> bool {
 }
 
 fn is_scope(kind: &str) -> bool {
-    is_namespace(kind) || matches!(kind, "method_def" | "block" | "proc" | "macro_def")
+    is_namespace(kind)
+        || matches!(
+            kind,
+            "method_def" | "fun_def" | "block" | "proc" | "macro_def"
+        )
 }
 
 impl<'a> Analysis<'a> {
@@ -360,7 +364,7 @@ impl<'a> Analysis<'a> {
     fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
         if let Some(def) = node.parent() {
             let field = match def.kind() {
-                "param" | "block_body_param" => "name",
+                "param" | "fun_param" | "block_body_param" => "name",
                 "rescue" => "variable",
                 "assign" => "lhs",
                 "type_declaration" | "macro_for" => "var",
