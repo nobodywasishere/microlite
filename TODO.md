@@ -4,8 +4,8 @@
 
 - [ ] Resolve the native and WASM handling of HTML macro data. Opening `_macros_inherited.html` over stdio returns `-32602`. Verify all 28 excluded definition sites before comparing the two hosts on the full corpus.
 - [ ] Profile completion on an incomplete line. The [Phase 2 comparison](bench/phase-baseline.md#phase-2-edit-measurements) found two half-second sites in the compiler probes. Recheck both when instrumenting Phase 6.
-  - `src/compiler/crystal.cr:15:18` removes a live `record` invocation. Measure the cost of refreshing macro expansions.
-  - `src/compiler/crystal/command.cr:380:16` leaves `Crystal::Command.` incomplete. Check that edits still reuse unrelated expansions after `684154d`.
+  - [Probe 1](bench/crystal-1.22.3.txt#L1) at `src/compiler/crystal.cr:15:18` leaves `Crystal::Command.` incomplete. Check that edits still reuse unrelated expansions after `684154d`.
+  - [Probe 5](bench/crystal-1.22.3.txt#L5) at `src/compiler/crystal/command.cr:380:16` truncates `compiler.compile`. Parser recovery loses a live `record` invocation. Measure the cost of refreshing macro expansions.
 
 ## Live ECR in the caller’s scope
 
