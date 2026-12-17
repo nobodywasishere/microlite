@@ -128,6 +128,32 @@ already interned names from the server and keep only new names in the
 revision table. That would add a lookup on each miss. Revisit it if peak
 memory becomes a problem.
 
+## 0.31.0 to 0.32.0
+
+The December 17, 2026 comparison of 0.31.0 and 0.32.0 (`5e5561d`) used three alternating rounds per build on the same Apple Silicon host. All 30,636 paired definition responses matched, including target order and ranges. Per round, native stdio returned 4,632 exact, 122 incorrect and 338 empty. The WASM engine returned 4,659 exact, 122 incorrect and 339 empty.
+
+Each entry shows the median of three run p50 values followed by the median of three run p95 values in milliseconds.
+
+| Workload | Per build per round | 0.31.0 | 0.32.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.560 / 6.894 | 0.567 / 7.000 |
+| Native definitions, additional | 4,072 | 0.451 / 3.782 | 0.454 / 3.852 |
+| WASM definitions, initial | 1,024 | 1.430 / 5.034 | 1.454 / 5.310 |
+| WASM definitions, additional | 4,096 | 1.397 / 3.915 | 1.426 / 4.011 |
+| Open to definition | 240 | 3.195 / 8.877 | 3.183 / 8.588 |
+| References | 20 | 18.720 / 53.809 | 18.831 / 52.775 |
+| Incomplete line completion | 240 | 2.099 / 434.882 | 2.033 / 27.972 |
+| Save to definition | 240 | 4.990 / 29.627 | 4.312 / 29.202 |
+| Reopen to hover | 240 | 2.571 / 12.716 | 2.560 / 12.263 |
+| Revert to definition | 240 | 3.727 / 13.975 | 3.727 / 13.643 |
+
+All 20 latency checks passed the 15% threshold. The largest increase was 5.5% in p95 on the initial WASM definition sample. All six serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 209.83 MiB for 0.31.0 and 210.33 MiB for 0.32.0.
+
+Incomplete completion p95 fell 93.6%. Each round had 20 responses above 400 ms on 0.31.0 and 10 on 0.32.0. The improvement comes from `src/compiler/crystal.cr:15:18`, where the median of three per-site p50s fell from 433.82 to 0.70 ms. At `src/compiler/crystal/command.cr:380:16` it rose from 438.05 to 446.80 ms. That site still accounts for 10 of the 240 requests, enough to keep completion p99 high (441.96 to 448.32 ms). This replay measures completion timing. See [the individual probes](../TODO.md) for the next investigation.
+
+- 0.31.0 used native SHA-256 `2f1339bd25db0329153425f89b3b1b808b3d132627ffde4fcddff9070cd41b75` and WASM SHA-256 `8be546f15bd99119b8b97c5192a2dda4e1efbbb5c37805a1d9744f530eebaa04`.
+- 0.32.0 used native SHA-256 `216f16d5d8e9b88dbb692b97a45389a3486c68f9d711c13960f30dc18db6528f` and WASM SHA-256 `a0ad810950d522ef8c9594ae6c709e1cb7fef2f30ece2a44689b3e21d159cca6`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
