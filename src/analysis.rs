@@ -835,13 +835,10 @@ impl<'a> Analysis<'a> {
 
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
         let (target, name, external) = self.dispatch(node, depth)?;
-        if !target.class && name == "not_nil!" && unions::members(&target.name).contains(&"Nil") {
-            return Some(Receiver {
-                name: unions::non_nil(&target.name)?,
-                class: false,
+        let result =
+            target.distribute_call(&name, node.child_by_field_name("block").is_some(), |arm| {
+                self.call_on(node, arm, &name, external, depth)
             });
-        }
-        let result = target.distribute(|arm| self.call_on(node, arm, &name, external, depth));
         if let Some(block) = node
             .child_by_field_name("block")
             .filter(|n| n.kind() == "block")
@@ -971,16 +968,16 @@ impl<'a> Analysis<'a> {
                 class: false,
             });
         }
+        let indexed = self.call_summary_result(target, method, (node, dispatch), depth);
         // A partial body summary can identify a fallback block but miss
         // the element returned on a hit. Prefer the collection contract then.
-        if (method.ty.is_none()
+        if (indexed.is_none()
             || matches!(&method.ty, Some(Summary::Alternatives(arms)) if arms.contains(&Summary::Unknown)))
             && !method.generated
             && let Some(ty) = self.collection_result(node, target, method, depth + 1)
         {
             return Some(ty);
         }
-        let indexed = self.call_summary_result(target, method, (node, dispatch), depth);
         // A closed-file summary may omit a calculation or the guard on a
         // returned parameter. In the current file we can query the actual
         // method, keeping a more specific call-site result when available.

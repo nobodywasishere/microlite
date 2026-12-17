@@ -452,3 +452,13 @@ def flip(x, y); pair(x, y); end"#;
         returned(lib, expr, expected);
     }
 }
+
+#[test]
+fn forwarded_nil_assertions_keep_other_members_and_unknowns() {
+    let lib = r#"def maybe(x); flag ? x : nil; end
+def require_value(x); maybe(x).not_nil!; end
+def uncertain(x); flag ? x : missing; end
+def forward(x); require_value(uncertain(x)); end"#;
+    returned(lib, "require_value(:key)", "Symbol");
+    returned(lib, "forward(:key)", "~Symbol");
+}

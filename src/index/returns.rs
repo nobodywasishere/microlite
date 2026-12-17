@@ -308,30 +308,32 @@ pub(super) fn projection_shape(doc: &Document, expr: Node) -> Option<(usize, boo
     Some((count, has_block))
 }
 
+pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<String> {
+    if !matches!(id.kind(), "identifier" | "instance_var") {
+        return None;
+    }
+    let name = doc.source(id);
+    if let Some(params) = method.child_by_field_name("params")
+        && params.named_children(&mut params.walk()).any(|p| {
+            p.child_by_field_name("name")
+                .is_some_and(|n| doc.source(n) == name)
+        })
+    {
+        return None;
+    }
+    if id.kind() == "identifier"
+        && doc
+            .writes_before(method.child_by_field_name("body")?, id, &mut 64)?
+            .as_slice()
+            != [None]
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
 fn source(doc: &Document, method: Node, expr: Node) -> Option<Source> {
-    let member = |id: Node| {
-        if !matches!(id.kind(), "identifier" | "instance_var") {
-            return None;
-        }
-        let name = doc.source(id);
-        if let Some(params) = method.child_by_field_name("params")
-            && params.named_children(&mut params.walk()).any(|p| {
-                p.child_by_field_name("name")
-                    .is_some_and(|n| doc.source(n) == name)
-            })
-        {
-            return None;
-        }
-        if id.kind() == "identifier"
-            && doc
-                .writes_before(method.child_by_field_name("body")?, id, &mut 64)?
-                .as_slice()
-                != [None]
-        {
-            return None;
-        }
-        Some(name.to_owned())
-    };
+    let member = |id| member_name(doc, method, id);
     let indexed = |index: Node, guarded| {
         let (arity, false) = projection_shape(doc, index)? else {
             return None;

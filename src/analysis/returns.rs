@@ -389,7 +389,9 @@ impl<'a> Analysis<'a> {
                 block,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
-                recv.distribute(|arm| self.member_type(arm, name, true, *arity, *block, budget))
+                recv.distribute_call(name, *block, |arm| {
+                    self.member_type(arm, name, true, *arity, *block, budget)
+                })
             }
             Summary::Indexed { operands, optional } => {
                 let recv = self.summary_result(target, method, &operands[0], call, budget)?;
@@ -696,18 +698,13 @@ impl<'a> Analysis<'a> {
                 block,
             } => {
                 let mut recv = self.member_type(target, member, false, *arity, false, budget)?;
-                if !*block
-                    && name == "not_nil!"
-                    && !recv.class
-                    && unions::members(&recv.name).contains(&"Nil")
-                {
-                    return unions::non_nil(&recv.name);
-                }
                 if *guarded {
                     recv.name = unions::non_nil(&recv.name)?;
                 }
-                recv.distribute(|arm| self.member_type(arm, name, true, 0, *block, budget))?
-                    .name
+                recv.distribute_call(name, *block, |arm| {
+                    self.member_type(arm, name, true, 0, *block, budget)
+                })?
+                .name
             }
             Source::Index {
                 member,

@@ -201,6 +201,20 @@ impl Receiver {
         })
     }
 
+    // A nil assertion removes a path before per-arm method lookup. Apply
+    // the same rule to live code and indexed projections.
+    pub(super) fn distribute_call(
+        &self,
+        name: &str,
+        block: bool,
+        infer: impl FnMut(&Receiver) -> Option<Receiver>,
+    ) -> Option<Receiver> {
+        if !block && !self.class && name == "not_nil!" && members(&self.name).contains(&"Nil") {
+            return Some(Receiver::from_member(&non_nil(&self.name)?));
+        }
+        self.distribute(infer)
+    }
+
     // Retain the uncertainty of a call whose result is known for only
     // some possible receivers. Never dispatch on the placeholder itself.
     pub(super) fn distribute(

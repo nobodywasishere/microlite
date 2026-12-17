@@ -136,7 +136,7 @@ fn detached_lookup_shapes_exclude_shadowed_calls_overload_disagreement_and_cycle
         "::get(name).not_nil!",
         "get = unknown; get(name).not_nil!",
         "require_entry(name).not_nil!",
-        "get(name).not_nil!\n end\n def get(other : Int) : String?",
+        "get(unknown).not_nil!\n end\n def get(other : Int) : String?",
         "alternate(name).not_nil!\n end\n def alternate(name); require_entry(name).not_nil!",
     ] {
         let lib =
@@ -148,4 +148,20 @@ fn detached_lookup_shapes_exclude_shadowed_calls_overload_disagreement_and_cycle
         );
         assert_eq!(target, json!([]), "{body}");
     }
+}
+
+#[test]
+fn forwarded_lookup_resolves_the_overload_for_each_concrete_input() {
+    let lib = format!(
+        "{LIB}\nclass Store::Table\n def require_entry(name)\n get(name).not_nil!\n end\n def get(other : Int) : String?; end\nend"
+    );
+    result(&lib, "require_entry", "Store::Entry");
+    let v = query(&lib, "hover", "v = table.require_entry(1)\n ¦v");
+    assert_eq!(v["contents"]["value"], "v : String");
+    let target = query(
+        &lib,
+        "definition",
+        "row = table.require_entry(\"a\")\n row.la¦bel",
+    );
+    assert_eq!(target[0]["range"]["start"]["line"], 2);
 }

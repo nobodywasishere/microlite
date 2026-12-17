@@ -851,7 +851,7 @@ fn summarize_value(doc: &Document, method: Node, expr: Node, depth: u8) -> Optio
             if args.has_error() || args.named_child_count() > 16 {
                 return None;
             }
-            let name = doc.source(expr.child_by_field_name("method")?).to_owned();
+            let name = returns::member_name(doc, method, expr.child_by_field_name("method")?)?;
             let mut inputs = vec![];
             for arg in args
                 .named_children(&mut args.walk())
