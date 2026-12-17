@@ -1559,3 +1559,115 @@ fn a_failed_sdk_read_cannot_certify_a_wildcard_require() {
         c.finish();
     }
 }
+
+const INPUT_MACRO: &str = r#"class Catalogue
+  macro install
+    {% if read_file?("names/method 💎.txt") %}
+      def self.{{read_file("names/method 💎.txt").strip.id}}; end
+    {% else %}
+      def self.absent; end
+    {% end %}
+    {% if file_exists?("names") %}
+      def self.folder; end
+    {% end %}
+  end
+  install
+end
+Catalogue.absent
+Catalogue.saved
+Catalogue.draft
+Catalogue.other
+Catalogue.folder
+"#;
+const METHOD_FILE: &str = "names/method 💎.txt";
+
+#[test]
+fn native_macro_files_observe_create_overlay_late_save_discard_delete_and_denied_reads() {
+    let project = Project::new();
+    let main = project.write("main.cr", INPUT_MACRO);
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    c.open(&main, INPUT_MACRO);
+    let has = |c: &mut Client, line| c.at(&main, "definition", line, 11)[0]["uri"] == main;
+    assert!(has(&mut c, 13));
+    assert!(!has(&mut c, 17));
+    let file = project.write(METHOD_FILE, " saved\n");
+    c.watched(&project.uri("names"), 1);
+    c.watched(&file, 1);
+    assert!(has(&mut c, 14));
+    assert!(has(&mut c, 17));
+    assert!(!has(&mut c, 13));
+    assert_eq!(
+        project.inspect("main.cr:15:12")["definition"][0]["uri"],
+        main
+    );
+    c.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":file,"version":1,"languageId":"plaintext","text":"other"}}),
+    );
+    assert!(has(&mut c, 16));
+    c.change(&file, 3, "draft");
+    c.change(&file, 2, "saved");
+    project.write(METHOD_FILE, "other");
+    c.watched(&file, 2);
+    assert!(has(&mut c, 15));
+    assert!(!has(&mut c, 14));
+    assert!(!has(&mut c, 16));
+    c.close(&file);
+    assert!(!has(&mut c, 15));
+    assert!(has(&mut c, 16));
+    for unreadable in [vec![0xff], vec![b's'; 4 * 1024 * 1024 + 1]] {
+        project.write(METHOD_FILE, unreadable);
+        c.watched(&file, 2);
+        assert!(!has(&mut c, 16));
+        assert!(!has(&mut c, 13));
+    }
+    fs::remove_file(project.0.join(METHOD_FILE)).unwrap();
+    c.watched(&file, 3);
+    assert!(has(&mut c, 13));
+    c.finish();
+}
+
+#[test]
+fn native_macro_inputs_poll_only_requested_paths_even_without_client_events() {
+    let project = Project::new();
+    let main = project.write("main.cr", INPUT_MACRO);
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    let file = project.uri(METHOD_FILE);
+    c.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":file,"version":1,"languageId":"plaintext","text":"draft"}}),
+    );
+    c.open(&main, INPUT_MACRO);
+    assert_eq!(c.at(&main, "definition", 15, 11)[0]["uri"], main);
+    c.close(&file);
+    assert_eq!(c.at(&main, "definition", 13, 11)[0]["uri"], main);
+    project.write(METHOD_FILE, "other");
+    let start = std::time::Instant::now();
+    while c.at(&main, "definition", 16, 11)[0]["uri"] != main {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(c.at(&main, "definition", 13, 11), json!([]));
+    c.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn native_macro_inputs_check_symlink_targets_on_every_refresh() {
+    let project = Project::new();
+    let outside = Project::new();
+    let main = project.write("main.cr", INPUT_MACRO);
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    let file = project.write(METHOD_FILE, "saved");
+    c.open(&main, INPUT_MACRO);
+    assert_eq!(c.at(&main, "definition", 14, 11)[0]["uri"], main);
+    fs::remove_dir_all(project.0.join("names")).unwrap();
+    std::os::unix::fs::symlink(&outside.0, project.0.join("names")).unwrap();
+    c.watched(&file, 3);
+    assert_eq!(c.at(&main, "definition", 13, 11), json!([]));
+    assert_eq!(c.at(&main, "definition", 14, 11), json!([]));
+    outside.write("method 💎.txt", "draft");
+    c.watched(&file, 1);
+    assert_eq!(c.at(&main, "definition", 15, 11), json!([]));
+    c.finish();
+}

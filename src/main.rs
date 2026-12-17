@@ -12,6 +12,7 @@ use std::{
 use url::Url;
 
 mod mcp;
+mod native_inputs;
 mod native_macros;
 
 fn main() -> io::Result<()> {
@@ -596,7 +597,12 @@ impl Diagnostics {
     }
 
     // At most one check per idle turn. A queued edit always goes first.
-    fn refresh(&mut self, server: &mut Server, output: &mut impl Write) -> io::Result<()> {
+    fn refresh(
+        &mut self,
+        server: &mut Server,
+        inputs: &mut native_inputs::Inputs,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
         if self.wait() != Some(Duration::ZERO) {
             return Ok(());
         }
@@ -610,9 +616,11 @@ impl Diagnostics {
             );
         }
         if let Some((uri, version)) = self.pending.pop_first()
-            && let Some(mut response) = server
-                .request(json!({"id":0,"method":"textDocument/diagnostic",
-                "params":{"textDocument":{"uri":uri}}}))
+            && let Some(mut response) = inputs.request(
+                server,
+                json!({"id":0,"method":"textDocument/diagnostic",
+                "params":{"textDocument":{"uri":uri}}}),
+            )
             && let Some(items) = response.pointer_mut("/result/items")
             && self.reports.get(&uri) != Some(items)
         {
@@ -660,6 +668,7 @@ fn serve(macros: bool) -> io::Result<()> {
     }
     let mut state = State::Starting;
     let mut builds = native_macros::Builds::default();
+    let mut inputs = native_inputs::Inputs::default();
     let mut diagnostics = Diagnostics::default();
     let mut building = false;
     let mut indicator = Progress::Off;
@@ -698,19 +707,28 @@ fn serve(macros: bool) -> io::Result<()> {
                 diagnostics.invalidate(&server, None);
             }
         }
+        if inputs.poll(&mut server) {
+            diagnostics.invalidate(&server, None);
+        }
+        let wake = [
+            diagnostics.wait(),
+            inputs.wait(),
+            building.then_some(Duration::from_millis(25)),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let bytes = if indexing {
             match rx.try_recv() {
                 Ok(message) => message?,
                 Err(mpsc::TryRecvError::Empty) => continue,
                 Err(mpsc::TryRecvError::Disconnected) => break,
             }
-        } else if building || diagnostics.wait().is_some() {
-            let poll = Duration::from_millis(25);
-            let wait = diagnostics.wait().unwrap_or(poll);
-            match rx.recv_timeout(if building { wait.min(poll) } else { wait }) {
+        } else if let Some(wait) = wake {
+            match rx.recv_timeout(wait) {
                 Ok(message) => message?,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    diagnostics.refresh(&mut server, &mut output)?;
+                    diagnostics.refresh(&mut server, &mut inputs, &mut output)?;
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -769,6 +787,7 @@ fn serve(macros: bool) -> io::Result<()> {
                 }
                 let (roots, setting) = workspace(&mut message["params"]);
                 diagnostics.initialize(&message["params"]);
+                inputs = native_inputs::Inputs::new(&roots);
                 if macros {
                     builds = native_macros::Builds::new(&message["params"]);
                 }
@@ -809,11 +828,26 @@ fn serve(macros: bool) -> io::Result<()> {
                 indicator = Progress::Off;
                 state = State::Shutdown;
                 builds = native_macros::Builds::default();
+                inputs = native_inputs::Inputs::default();
                 diagnostics = Diagnostics::default();
                 pending = files(Vec::new()).peekable();
                 stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
             }
             _ => {
+                if matches!(
+                    method,
+                    "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
+                ) {
+                    if let Some(id) = message.get("id") {
+                        write_message(&mut output, &rpc_error(id, -32601, "Method not found"))?;
+                    }
+                    continue;
+                }
+                if message.get("id").is_none()
+                    && inputs.observe(&mut server, method, &message["params"], &mut diagnostics)
+                {
+                    continue;
+                }
                 if macros
                     && method == "textDocument/didSave"
                     && let Some(file) = message["params"]["textDocument"]["uri"]
@@ -836,6 +870,11 @@ fn serve(macros: bool) -> io::Result<()> {
                     )
                 {
                     if let Some(mut report) = server.sync_and_publish(method, params, versioned) {
+                        if inputs.drain(&mut server)
+                            && let Some(mut current) = inputs.request(&mut server,json!({"id":0,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":params["textDocument"]["uri"]}}}))
+                            && let Some(items) = current.pointer_mut("/result/items") {
+                                report["params"]["diagnostics"] = items.take();
+                        }
                         write_message(&mut output, &report)?;
                         diagnostics.observe(
                             &server,
@@ -856,7 +895,7 @@ fn serve(macros: bool) -> io::Result<()> {
                 json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":false}),
             )?;
         }
-        let response = server.request(message);
+        let response = inputs.request(&mut server, message);
         if let Some(token) = &reference_token {
             work_done(&mut output, token, json!({"kind":"end"}))?;
         }
@@ -913,6 +952,7 @@ fn inspect(location: &str) -> io::Result<()> {
     let root_uri = Url::from_file_path(root).map_err(|_| io::Error::other("invalid root path"))?;
     let mut params = json!({"rootUri":root_uri.as_str()});
     let (roots, setting) = workspace(&mut params);
+    let mut inputs = native_inputs::Inputs::new(&roots);
     server.request(json!({"id":0,"method":"initialize","params":params}));
     for (root, file) in stdlib_files(setting, roots.clone()).flatten() {
         index(&mut server, &file, Some(&root));
@@ -929,7 +969,7 @@ fn inspect(location: &str) -> io::Result<()> {
     );
     let mut result = json!({});
     for (id, method) in [(1, "definition"), (2, "hover")] {
-        let response = server.request(json!({"id":id,"method":format!("textDocument/{method}"),
+        let response = inputs.request(&mut server,json!({"id":id,"method":format!("textDocument/{method}"),
             "params":{"textDocument":{"uri":uri.as_str()},"position":{"line":line,"character":character}}}))
             .ok_or_else(|| io::Error::other("missing response"))?;
         if let Some(error) = response.get("error") {
