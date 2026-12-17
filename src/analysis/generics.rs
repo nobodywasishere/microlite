@@ -1,7 +1,7 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
 use super::{Analysis, Receiver, numbers, unions};
-use crate::types::generics::{application, types};
+use crate::types::generics::{application, parameters};
 pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
@@ -361,19 +361,17 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
 }
 
 impl<'a> Analysis<'a> {
-    pub(super) fn type_parameters(&self, owner: &str) -> Option<&'a str> {
+    pub(super) fn type_parameters(&self, owner: &str) -> Option<Vec<&'a str>> {
         self.contributing(owner).find_map(|(_, index)| {
             index.constants.get(owner)?.iter().find_map(|id| {
                 let decl = &index.declarations[*id];
-                let (_, tail) = decl.signature.split_once(&decl.name)?;
-                let (params, _) = tail.strip_prefix('(')?.split_once(')')?;
-                Some(params)
+                parameters(&decl.signature, &decl.name)
             })
         })
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
-        types(self.type_parameters(owner)?)?
+        self.type_parameters(owner)?
             .into_iter()
             .position(|p| p == name)
     }

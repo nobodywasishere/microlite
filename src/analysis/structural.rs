@@ -526,9 +526,9 @@ impl<'a> Analysis<'a> {
     fn open_receiver(&self, owner: &str) -> Receiver {
         let mut recv = Receiver::from_member(owner);
         if let Some(vars) = self.type_parameters(owner)
-            && !vars.contains('*')
+            && !vars.iter().any(|p| p.starts_with('*'))
         {
-            let slots = vars.split(',').map(|_| unions::UNKNOWN).collect::<Vec<_>>();
+            let slots = vec![unions::UNKNOWN; vars.len()];
             recv.name = traced_type!(format!("{owner}({})", slots.join(", ")));
         }
         recv

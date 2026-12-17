@@ -166,7 +166,7 @@ impl<'a> Analysis<'a> {
             for mut child in self.concrete_implementors(&parent) {
                 // Compare the two signatures with the same free variables.
                 if let Some(params) = self.type_parameters(&child.name) {
-                    child.name = format!("{}({params})", child.name);
+                    child.name = format!("{}({})", child.name, params.join(", "));
                 }
                 for (uri, d) in self.lookup(&child, &base.name, false) {
                     if d.kind == 6

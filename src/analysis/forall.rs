@@ -1,7 +1,7 @@
 use super::generics::{any_part, applied, expanded_arms, named_field};
 use super::{Analysis, Declaration, Receiver, Summary, unions};
 use crate::types::generics::{application, types};
-use crate::types::parse::{Kind, List, Syntax};
+use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
 use crate::{
     index::ParameterKind,
@@ -340,8 +340,10 @@ impl<'a> Analysis<'a> {
         let Some(params) = self.type_parameters(child) else {
             return (self.resolved_rank(child, parent) > 0).then(|| child.to_owned());
         };
-        let pattern = self.as_ancestor(&traced_type!(format!("{child}({params})")), base)?;
-        let params = types(params)?;
+        let pattern = self.as_ancestor(
+            &traced_type!(format!("{child}({})", params.join(", "))),
+            base,
+        )?;
         let mut vars = Bindings::empty(&params);
         vars.bind(self, &pattern, parent, 0)?;
         Some(traced_type!(format!(
@@ -360,12 +362,16 @@ impl<'a> Analysis<'a> {
         {
             return None;
         }
-        let params = List::parse_items(self.type_parameters(d.owner())?)?;
+        let params = self.type_parameters(d.owner())?;
         params
-            .items
             .iter()
-            .map(|param| matches!(param.kind, Kind::Path { args: None, .. }).then(|| param.text()))
-            .collect()
+            .all(|p| {
+                matches!(
+                    Syntax::parse(p).map(|s| s.kind),
+                    Some(Kind::Path { args: None, .. })
+                )
+            })
+            .then_some(params)
     }
 
     fn input_variables<'d>(&self, recv: &Receiver, d: &'d Declaration) -> Option<Bindings<'d>>
