@@ -271,7 +271,9 @@ impl<'a> Analysis<'a> {
         if let Some((name, at, identifiers)) = binding {
             // Only a binding in the generated code can supply this slot.
             // A caller local of the same name is not evidence.
-            let start = root.named_descendant_for_byte_range(at, at + 1)?;
+            // Read at the first token, before any exit guards in the
+            // spliced statement have narrowed its continuation.
+            let start = root.descendant_for_byte_range(at, at + 1)?;
             if start.start_byte() != at || start.parent().is_some_and(in_text) {
                 return None;
             }

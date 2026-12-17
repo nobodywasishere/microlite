@@ -102,3 +102,18 @@ end"#;
     let hover = query(&guarded, source, "hover");
     assert_eq!(hover["contents"]["value"], "item : String", "{hover}");
 }
+
+#[test]
+fn the_first_statement_in_the_splice_has_not_executed_yet() {
+    let source = r#"def read(rows : Array(Row))
+  bind_rows do |item|
+    unless item.is_a?(String)
+      raise item.ti¦tle
+    end
+    item
+  end
+end"#;
+    let target = query(LIB, source, "definition");
+    assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+    assert_eq!(target[0]["range"]["start"], json!({"line":1,"character":6}));
+}
