@@ -9,6 +9,17 @@ const root = new URL("../", import.meta.url);
 const json = path => JSON.parse(readFileSync(new URL(path, root), "utf8"));
 const { contributes } = json("package.json");
 
+test("Enter is opt-in and only binds a plain Crystal caret", () => {
+  assert.equal(contributes.configuration.properties["microlite.autoEnd"].default, false);
+  const [binding] = contributes.keybindings.filter(b => b.key === "enter");
+  assert.equal(binding.command, "microlite.enter");
+  for (const guard of ["config.microlite.autoEnd", "editorTextFocus", "editorLangId == crystal",
+    "!editorReadonly", "!editorHasSelection", "!editorHasMultipleSelections", "!suggestWidgetVisible",
+    "!inlineSuggestionVisible", "!inSnippetMode"]) {
+    assert.ok(binding.when.split(" && ").includes(guard), guard);
+  }
+});
+
 test("language grammars are self-contained", () => {
   for (const { id } of contributes.languages) {
     const syntax = contributes.grammars.find(g => g.language === id);

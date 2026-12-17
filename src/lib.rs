@@ -31,6 +31,7 @@ pub mod document;
 pub mod index;
 
 mod analysis;
+mod auto_end;
 mod diagnostics;
 mod ecr;
 mod macros;

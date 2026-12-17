@@ -49,6 +49,24 @@ exports.run = async function () {
     }
     assert.fail(message + " " + JSON.stringify(vscode.languages.getDiagnostics()));
   };
+  // Enter should be a single undoable action with the caret in the body.
+  const config = vscode.workspace.getConfiguration("microlite");
+  assert.equal(config.get("autoEnd"), false);
+  const draft = await vscode.workspace.openTextDocument({ language: "crystal", content: "class Item\n  def total\nend" });
+  const draftEditor = await vscode.window.showTextDocument(draft);
+  draftEditor.options = { tabSize: 2, insertSpaces: true };
+  const header = draft.lineAt(1).range.end;
+  draftEditor.selection = new vscode.Selection(header, header);
+  await config.update("autoEnd", true, vscode.ConfigurationTarget.Workspace);
+  await run("microlite.enter");
+  assert.equal(draft.getText(), "class Item\n  def total\n    \n  end\nend");
+  await waitFor(() => draftEditor.selection.active.isEqual(new vscode.Position(2, 4)), "Wrong body position");
+  await run("undo");
+  assert.equal(draft.getText(), "class Item\n  def total\nend");
+  await config.update("autoEnd", undefined, vscode.ConfigurationTarget.Workspace);
+  await run("microlite.enter");
+  assert.equal(draft.getText().trimEnd().split("\n").length, 4);
+  await vscode.window.showTextDocument(doc);
   const scratch = vscode.Uri.joinPath(root, "format.cr");
   const formatting = await vscode.workspace.openTextDocument(scratch);
   await edit(scratch, new vscode.Range(0, 0, 0, 0), "def number;42;end");

@@ -632,6 +632,34 @@ function configureProjects(context, client) {
   }
 }
 
+// A scoped Enter binding distinguishes typing from paste, undo and programmatic
+// changes. Let VS Code handle the newline immediately, even if the worker is busy.
+async function enter(client) {
+  const editor = vscode.window.activeTextEditor;
+  const doc = editor?.document;
+  const enabled = () => workspace.getConfiguration("microlite", doc.uri).get("autoEnd", false);
+  const single = () => editor.selections.length === 1 && editor.selection.isEmpty;
+  const before = editor && languageId(doc) === "crystal" && single() && enabled()
+    ? editor.selection.active : undefined;
+  await vscode.commands.executeCommand("type", { text: "\n" });
+  if (!before || editor !== vscode.window.activeTextEditor || !single()) return;
+  const caret = editor.selection.active;
+  const version = doc.version;
+  if (caret.line !== before.line + 1 || !doc.lineAt(caret.line).isEmptyOrWhitespace) return;
+  const { tabSize, insertSpaces } = editor.options;
+  const edit = await client.request("microlite/autoEnd", {
+    textDocument: { uri: doc.uri.toString() }, position: point(caret), options: { tabSize, insertSpaces }
+  });
+  if (!edit || editor !== vscode.window.activeTextEditor || doc.isClosed || version !== doc.version ||
+      !single() || !caret.isEqual(editor.selection.active) || !enabled()) return;
+  const applied = await editor.edit(builder => builder.replace(range(edit.range), edit.newText),
+    { undoStopBefore: false, undoStopAfter: true });
+  if (applied && editor === vscode.window.activeTextEditor && doc.version === version + 1) {
+    const body = doc.lineAt(caret.line).range.end;
+    editor.selection = new vscode.Selection(body, body);
+  }
+}
+
 exports.activate = async context => {
   const client = await connect(context);
   const library = await loadLibrary(context, client).catch(error => console.warn("Microlite:", error));
@@ -677,6 +705,7 @@ exports.activate = async context => {
   };
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("microlite.enter", () => enter(client)),
     workspace.onDidChangeConfiguration(change => {
       if (change.affectsConfiguration("microlite.inlayHints.enabled") ||
           change.affectsConfiguration("microlite.compactUnknowns")) client.hints.fire();

@@ -14,9 +14,20 @@
     "commands": [
       { "command": "microlite.selectEntrypoint", "title": "Select Entrypoint", "category": "Microlite" }
     ],
+    "keybindings": [{
+      "key": "enter",
+      "command": "microlite.enter",
+      "when": "config.microlite.autoEnd && editorTextFocus && editorLangId == crystal && !editorReadonly && !editorHasSelection && !editorHasMultipleSelections && !suggestWidgetVisible && !inlineSuggestionVisible && !inSnippetMode && !renameInputVisible"
+    }],
     "configuration": {
       "title": "Microlite",
       "properties": {
+        "microlite.autoEnd": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Insert a missing end on Enter after a complete Crystal block header."
+        },
         "microlite.inlayHints.enabled": {
           "type": "boolean",
           "default": false,

@@ -120,7 +120,10 @@ async function activate(t, {
     workspace: ws,
     commands: {
       registerCommand(name, action) { return watch(name)(action); },
-      executeCommand(name) { host.commands.push(name); }
+      executeCommand(name, params) {
+        host.commands.push(name);
+        if (name === "type") host.onType?.(params);
+      }
     },
     StatusBarAlignment: { Left: 1 },
     window: {
@@ -226,7 +229,7 @@ async function activate(t, {
   };
   const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
-    files, events, providers, sent, replies, probes, reads, directories, executions,
+    window: vscode.window, files, events, providers, sent, replies, probes, reads, directories, executions,
     activity: [], shown: 0, errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
     configure(key, value, folder = "") {
       settings.set(folder, { ...settings.get(folder), [key]: value });
@@ -1558,3 +1561,48 @@ for (const browser of [true, false]) {
     assert.equal(a.getText(), caller.replace("ready?", "debug"));
   });
 }
+
+test("automatic end ignores stale worker replies and never intercepts other document edits", async t => {
+  const file = doc(sourceUri, "def run");
+  file.lineAt = line => ({ isEmptyOrWhitespace: !file.getText().split("\n")[line].trim() });
+  const host = await activate(t, { documents: [file] });
+  await host.indexing.closed.promise;
+  const enter = host.events.get("microlite.enter");
+  const caret = { ...pos(1, 0), isEqual(other) { return this === other; } };
+  const editor = {
+    document: file, selections: [{}], selection: { isEmpty: true, active: pos(0, 7) },
+    options: { insertSpaces: true, tabSize: 2 }, edit() { assert.fail("stale edit"); }
+  };
+  host.window.activeTextEditor = editor;
+  host.onType = ({ text }) => {
+    assert.equal(text, "\n");
+    host.edit(file, "def run\n");
+    editor.selection.active = caret;
+  };
+  const requests = () => host.sent.filter(m => m.method === "microlite/autoEnd");
+  await enter();
+  host.configure("autoEnd", true);
+  host.edit(file, "def run\n");
+  editor.selections.push({});
+  await enter();
+  editor.selections.pop();
+  assert.equal(requests().length, 0);
+
+  for (const invalidate of [
+    () => { editor.selection.active = pos(0, 1); },
+    () => { host.edit(file, "def run\n  1"); },
+    () => { host.window.activeTextEditor = undefined; },
+    () => { host.configure("autoEnd", false); }
+  ]) {
+    editor.selection.active = pos(0, 7);
+    host.window.activeTextEditor = editor;
+    host.delay = true;
+    const pending = enter();
+    await new Promise(resolve => setImmediate(resolve));
+    host.delay = false;
+    invalidate();
+    host.replies.shift()();
+    await pending;
+  }
+  assert.equal(requests().length, 4);
+});

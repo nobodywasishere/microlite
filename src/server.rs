@@ -144,6 +144,12 @@ impl Server {
                 }));
             }
             "initialized" | "shutdown" | "exit" => return Ok(Value::Null),
+            "microlite/autoEnd" => {
+                let uri = params["textDocument"]["uri"].as_str().ok_or(invalid)?;
+                let file = self.open.get(uri).ok_or(invalid)?;
+                let byte = file.doc.offset(&params["position"]).ok_or(invalid)?;
+                return Ok(crate::auto_end::edit(&file.doc, byte, &params["options"]));
+            }
             "workspace/symbol" => {
                 return Ok(self.workspace_symbols(params["query"].as_str().ok_or(invalid)?));
             }
