@@ -73,7 +73,11 @@ The eight read-only tools are `definition`, `hover`, `completion`, `references`,
 
 ## Live diagnostics and quick fixes
 
-While you edit Crystal or ECR, Microlite checks the current buffer for syntax errors, incomplete expressions, unclosed tags and duplicate names. In VS Code these appear in **Problems** after a short pause. Try typing `foo(1` and open **Quick Fix** to insert the missing delimiter. Microlite checks the proposed edit against the current buffer before offering it. Compiler diagnostics from saved files are tracked separately.
+Microlite checks the current Crystal or ECR buffer as you type. It catches incomplete expressions, unclosed tags, invalid method signatures, misplaced declarations, duplicate names and constant branches, argument order errors and out-of-range integer literals. These checks work without Crystal, even in methods that nobody calls.
+
+In VS Code, type `foo(1` and open **Quick Fix** to insert the closing parenthesis. Microlite checks the proposed edit against the current buffer before offering it.
+
+**Problems** labels live errors as **Microlite**. Errors from a build on save appear under **Crystal**. Editing a file clears its saved errors immediately. Use a build to check types, overload resolution and expanded macros across the program.
 
 ## References and rename
 
@@ -89,7 +93,7 @@ The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. 
 
 ## Build checks on save
 
-With Crystal on PATH, trusted local VS Code workspaces check saved Crystal and ECR files using `crystal build --no-codegen`. Checks use the active entrypoint and its custom flags. Crystal supplies platform flags such as `unix` and `darwin` itself. The compiler can **run compile-time macros**. Set `"microlite.checkOnSave": false` to opt out. See [target selection and diagnostics](../extension/README.md#build-checks-on-save).
+With Crystal on PATH, VS Code checks files saved inside an open, trusted local workspace folder using `crystal build --no-codegen`. Checks use the active entrypoint and its custom flags. Crystal supplies platform flags such as `unix` and `darwin` itself. The compiler can **run compile-time macros**. Set `"microlite.checkOnSave": false` to opt out. See [target selection and diagnostics](../extension/README.md#build-checks-on-save).
 
 ## Project settings
 

@@ -97,7 +97,11 @@ For unpinned entrypoints in trusted local workspaces with Crystal installed, the
 
 ## Live diagnostics and quick fixes
 
-While you edit Crystal or ECR, Microlite checks the current buffer for syntax errors, incomplete expressions, unclosed tags and duplicate names. In VS Code these appear in **Problems** after a short pause. Try typing `foo(1` and open **Quick Fix** to insert the missing delimiter. Microlite checks the proposed edit against the current buffer before offering it. Compiler diagnostics from saved files are tracked separately.
+Microlite checks the current Crystal or ECR buffer as you type. It catches incomplete expressions, unclosed tags, invalid method signatures, misplaced declarations, duplicate names and constant branches, argument order errors and out-of-range integer literals. These checks work without Crystal, even in methods that nobody calls.
+
+In VS Code, type `foo(1` and open **Quick Fix** to insert the closing parenthesis. Microlite checks the proposed edit against the current buffer before offering it.
+
+**Problems** labels live errors as **Microlite**. Errors from a build on save appear under **Crystal**. Editing a file clears its saved errors immediately. Use a build to check types, overload resolution and expanded macros across the program.
 
 ## References and rename
 

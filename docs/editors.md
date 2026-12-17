@@ -59,7 +59,7 @@ grammar = "embedded-template"
 language-servers = ["microlite"]
 ```
 
-Run `hx --health crystal` from the project root. After the server starts, use `gd` for definition and `gi` for implementation. Both worked in Crystal and ECR on Helix 25.07.1. The ECR entry enables navigation. Highlighting and indentation depend on Helix’s grammar queries.
+Run `hx --health crystal` from the project root. After the server starts, use `gd` for definition and `gi` for implementation. Both worked in Crystal and ECR on Helix 25.07.1. To check live diagnostics, type `foo(1` and then close the parenthesis. The error clears before you save. Helix receives diagnostics from Microlite on open and edit. Clients that support pulling diagnostics can request them directly. The ECR entry enables navigation. Highlighting and indentation depend on Helix’s grammar queries.
 
 ## Vim
 
