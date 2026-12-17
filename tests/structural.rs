@@ -21,6 +21,9 @@ const WRITERS: &str = r#"module Docs
 end
 class Docs::Encoder
   getter ready : Bool
+end
+class Array(T)
+  def each(& : T ->); end
 end"#;
 
 fn setup(lib: &str, marked: &str) -> (Server, Value) {
@@ -241,4 +244,41 @@ fn structural_navigation_does_not_authorize_a_rename() {
     );
     let reply = request(&mut s, "rename", &pos);
     assert!(reply.get("result").is_none(), "{reply}");
+}
+
+#[test]
+fn local_writes_and_unknown_yields_have_separate_slots() {
+    for (src, expected) in [
+        (
+            "def f; output = source; output.ready; out¦put.group { }; end",
+            "output : ~Docs::Encoder",
+        ),
+        (
+            "def f; output = source; output.ready; output = another; out¦put.put(\"a\", 1); end",
+            "",
+        ),
+        (
+            "def f; output = Docs::Reader.new; out¦put.ready; end",
+            "output : Docs::Reader",
+        ),
+        (
+            "def f; source.each { |output| output.group { }; out¦put.put(\"a\", 1) }; end",
+            "output : ~Docs::Encoder",
+        ),
+        (
+            "def f; [Docs::Reader.new].each { |output| output.ready; out¦put.group { } }; end",
+            "output : Docs::Reader",
+        ),
+        (
+            "def f; output = source; items.each { |output| output.ready }; out¦put.put(\"a\", 1); end",
+            "",
+        ),
+    ] {
+        let hover = query(WRITERS, src, "hover");
+        assert_eq!(
+            hover["contents"]["value"].as_str().unwrap_or(""),
+            expected,
+            "{src}: {hover}"
+        );
+    }
 }

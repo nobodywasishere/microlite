@@ -273,6 +273,15 @@ impl<'a> Analysis<'a> {
                 if def.kind() == "rescue" {
                     return value("Exception".into());
                 }
+                if def.kind() == "assign" && id.kind() == "identifier" {
+                    // Cache the value of this write once, before per-read narrowing.
+                    if expr != id {
+                        return narrow(infer(id));
+                    }
+                    return self
+                        .assignment_type(def, id, infer)
+                        .or_else(|| self.structural_receiver(id));
+                }
                 narrow(self.assignment_type(def, id, infer))
             }
             "call"

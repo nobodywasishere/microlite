@@ -202,6 +202,8 @@ impl<'a> Analysis<'a> {
                     }
                     let ty = if node.kind() == "op_assign" || lhs.kind() == "splat" {
                         None
+                    } else if id.kind() == "identifier" {
+                        self.hint_type(id)
                     } else {
                         self.assignment_type(node, lhs, |rhs| self.hint_type(rhs))
                     };

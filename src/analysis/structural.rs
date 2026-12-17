@@ -6,11 +6,19 @@ use crate::{index::Declaration, parameters::Call};
 use std::collections::BTreeSet;
 
 impl<'a> Analysis<'a> {
-    pub(super) fn structural_receiver(&self, method: Node<'a>, id: Node<'a>) -> Option<Receiver> {
+    pub(super) fn structural_receiver(&self, id: Node<'a>) -> Option<Receiver> {
         if self.renaming || id.kind() != "identifier" || self.expansion.is_some() {
             return None;
         }
-        let body = method.child_by_field_name("body")?;
+        // Each assignment starts a fresh slot. Only reads whose reaching
+        // write is this exact binding may constrain it.
+        let scope =
+            ancestors(id).find(|n| matches!(n.kind(), "method_def" | "block" | "macro_def"))?;
+        if scope.kind() == "macro_def" {
+            return None;
+        }
+        let body = scope.child_by_field_name("body")?;
+        let write = (id.parent()?.kind() == "assign").then_some(id);
         let spelling = self.doc.source(id);
         let source = self.doc.source(body);
         if source.len() > 65536 || spelling.is_empty() {
@@ -35,9 +43,9 @@ impl<'a> Analysis<'a> {
             if expr.child_by_field_name("receiver") != Some(read)
                 || self.local(read) != Some(id)
                 || ancestors(expr)
-                    .take_while(|&n| n != method)
+                    .take_while(|&n| n != scope)
                     .any(|n| n.kind().starts_with("macro_"))
-                || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[None])
+                || self.doc.writes_before(body, read, &mut 512).as_deref() != Some(&[write])
                 || !self
                     .doc
                     .guards_at(

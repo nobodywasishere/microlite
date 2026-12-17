@@ -412,6 +412,8 @@ class Bucket(T)
   end
 end
 class Text
+  # A local send alone cannot distinguish Buffer from Text.
+  def grow; end
   def trim; end
 end"#;
     for write in [

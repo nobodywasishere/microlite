@@ -10,10 +10,17 @@ impl<'a> Analysis<'a> {
         let params = param.parent()?;
         let method = params.parent()?;
         if method.kind() == "block" {
-            return Some(Receiver {
-                name: self.block_parameter_type(param, 0)?,
-                class: false,
-            });
+            if let Some(name) = self.block_parameter_type(param, 0) {
+                return Some(Receiver { name, class: false });
+            }
+            // A failed projection from a known yield can mean the block has
+            // the wrong arity or incompatible overloads. Do not guess past
+            // that contract. A call on an open receiver has none yet.
+            let receiver = method.parent()?.child_by_field_name("receiver")?;
+            if self.hint_type(receiver).is_some() {
+                return None;
+            }
+            return self.structural_receiver(param.child_by_field_name("name")?);
         }
         if method.kind() != "method_def" || param.kind() != "param" {
             return None;
@@ -40,7 +47,7 @@ impl<'a> Analysis<'a> {
             return Some(ty);
         }
         self.parameter_requirement(method, id)
-            .or_else(|| self.structural_receiver(method, id))
+            .or_else(|| self.structural_receiver(id))
     }
 
     // A typed operation in this body restricts its input even if no one
