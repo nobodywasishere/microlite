@@ -383,9 +383,9 @@ impl<'a> Ctx<'a> {
         let scope = assign
             .parent()
             .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
-        let mut writes = Limits::DIAGNOSTIC_WRITES;
+        let mut writes = crate::index::Steps::new(Limits::DIAGNOSTIC_WRITES, "DIAGNOSTIC_WRITES");
         if !scope.byte_range().contains(&value.start_byte())
-            || crate::index::conditions::writes_before(self.doc, scope, value, &mut writes)?
+            || crate::index::conditions::writes(self.doc, scope, value, &mut writes, false)?
                 .as_slice()
                 != [Some(id)]
         {
@@ -410,7 +410,11 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let flow = Flow::collect(self.doc, source, Limits::DIAGNOSTIC_FLOW)?;
+        let flow = Flow::collect_with(
+            self.doc,
+            source,
+            crate::index::Steps::new(Limits::DIAGNOSTIC_FLOW, "DIAGNOSTIC_FLOW"),
+        )?;
         if flow.incomplete {
             return None;
         }

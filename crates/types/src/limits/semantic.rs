@@ -35,6 +35,66 @@ impl Limits {
     /// Arguments inspected to specialize a block.
     pub const BLOCK_ARGUMENTS: usize = 32;
 
+    /// Distinct implicit receiver scopes visited in method lookup.
+    pub const OWNER_SCOPES: usize = 64;
+    /// Namespace aliases followed when resolving a constant.
+    pub const ALIASES: usize = 16;
+    /// Alias hops when comparing a C parameter to a literal.
+    pub const C_ALIASES: usize = 8;
+    /// Source bytes inspected when collecting local parameter reads.
+    pub const HINT_BODY_BYTES: usize = 65_536;
+    /// Flow visits per read when tracing an untyped parameter.
+    pub const HINT_FLOW: usize = 512;
+    /// Reads of a single parameter used to derive its bounds.
+    pub const HINT_READS: usize = 128;
+    /// Statements in a body used to infer input requirements.
+    pub const HINT_STATEMENTS: usize = 128;
+    /// Overloads considered when deriving an input restriction.
+    pub const HINT_CANDIDATES: usize = 128;
+    /// Union arms considered for an input requirement.
+    pub const HINT_ARMS: usize = 64;
+    /// Local copies followed to identify a structural receiver.
+    pub const STRUCTURAL_COPIES: usize = 16;
+    /// Statements and mixin paths traversed per structural walk.
+    pub const STRUCTURAL_VISITS: usize = 1024;
+    /// Operations used to constrain a receiver by its uses.
+    pub const STRUCTURAL_REQUIREMENTS: usize = 32;
+    /// Structural witnesses compared when refining a chain.
+    pub const STRUCTURAL_MATCHES: usize = 64;
+    /// Summary steps shared by all structural candidates.
+    pub const STRUCTURAL_FUEL: u8 = 128;
+    /// Successive operations examined on a structural result.
+    pub const STRUCTURAL_CHAIN: u8 = 4;
+    /// Steps tracing block arguments from a structural send.
+    pub const STRUCTURAL_BLOCK_VISITS: usize = 128;
+    /// Block parameters considered when matching a structural send.
+    pub const STRUCTURAL_BLOCK_PARAMS: usize = 16;
+
+    /// Nested templates or generated fragments traced from one renderer.
+    pub const TEMPLATE_DEPTH: usize = 8;
+    /// Parent template visits per host search.
+    pub const TEMPLATE_PARENTS: usize = 32;
+    /// Distinct insertion sites traced per renderer.
+    pub const TEMPLATE_SITES: usize = 64;
+    /// Host captures kept before a search is treated as ambiguous.
+    pub const TEMPLATE_HOSTS: usize = 64;
+    /// Candidates inspected to resolve a layout yield.
+    pub const TEMPLATE_YIELDS: usize = 64;
+    /// Steps for a single layout flow walk.
+    pub const TEMPLATE_FLOW: usize = 64;
+    /// Macro definitions followed through forwarding calls.
+    pub const MACRO_CHAIN: usize = 8;
+    /// Generated expressions analyzed across nested macro invocations.
+    pub const MACRO_FRAGMENTS: u8 = 8;
+    /// Nested receivers and variables in macro editor queries.
+    pub const MACRO_EDITOR_DEPTH: u8 = 16;
+    /// Source bytes copied when instantiating shared macro methods.
+    pub const MACRO_API_BYTES: usize = 256 * 1024;
+    /// Nesting inspected when comparing constant branch patterns.
+    pub const CONSTANT_PATTERN_DEPTH: u8 = 8;
+    /// Previous siblings checked for dominating exits in a diagnostic.
+    pub const EXIT_LOOKBACK: usize = 64;
+
     /// Record the bound only on the path that actually stops the query.
     pub fn reached(name: &'static str, reached: bool) -> bool {
         if reached {
@@ -63,66 +123,37 @@ impl Limits {
     pub fn depth_from_budget(remaining: u8) -> u8 {
         Self::EXPRESSION_DEPTH.saturating_sub(remaining)
     }
-    /// Distinct implicit receiver scopes visited in method lookup.
-    pub const OWNER_SCOPES: usize = 64;
-    /// Namespace aliases followed when resolving a constant.
-    pub const ALIASES: usize = 16;
-    /// Alias hops when comparing a C parameter to a literal.
-    pub const C_ALIASES: usize = 8;
-    /// Source bytes inspected when collecting local parameter reads.
-    pub const HINT_BODY_BYTES: usize = 65536;
-    /// Flow visits per read when tracing an untyped parameter.
-    pub const HINT_FLOW: usize = 512;
-    /// Reads of a single parameter used to derive its bounds.
-    pub const HINT_READS: usize = 128;
-    /// Statements in a body used to infer input requirements.
-    pub const HINT_STATEMENTS: usize = 128;
-    /// Overloads considered when deriving an input restriction.
-    pub const HINT_CANDIDATES: usize = 128;
-    /// Union arms considered for an input requirement.
-    pub const HINT_ARMS: usize = 64;
-    /// Local copies followed to identify a structural receiver.
-    pub const STRUCTURAL_COPIES: usize = 16;
-    /// Statements and mixin paths traversed per structural walk.
-    pub const STRUCTURAL_VISITS: usize = 1024;
-    /// Operations used to constrain a receiver by its uses.
-    pub const STRUCTURAL_REQUIREMENTS: usize = 32;
-    /// Structural witnesses compared when refining a chain.
-    pub const STRUCTURAL_MATCHES: usize = 64;
-    /// Summary steps shared by all structural candidates.
-    pub const STRUCTURAL_FUEL: u8 = 128;
-    /// Successive operations examined on a structural result.
-    pub const STRUCTURAL_CHAIN: u8 = 4;
-    /// Steps tracing block arguments from a structural send.
-    pub const STRUCTURAL_BLOCK_VISITS: usize = 128;
-    /// Block parameters considered when matching a structural send.
-    pub const STRUCTURAL_BLOCK_PARAMS: usize = 16;
 
     pub fn refine_structural(count: usize) -> bool {
         count >= 2 && !Self::reached("STRUCTURAL_MATCHES", count > Self::STRUCTURAL_MATCHES)
     }
-    /// Nested templates or generated fragments traced from one renderer.
-    pub const TEMPLATE_DEPTH: usize = 8;
-    /// Parent template visits per host search.
-    pub const TEMPLATE_PARENTS: usize = 32;
-    /// Distinct insertion sites traced per renderer.
-    pub const TEMPLATE_SITES: usize = 64;
-    /// Host captures kept before a search is treated as ambiguous.
-    pub const TEMPLATE_HOSTS: usize = 64;
-    /// Candidates inspected to resolve a layout yield.
-    pub const TEMPLATE_YIELDS: usize = 64;
-    /// Steps for a single layout flow walk.
-    pub const TEMPLATE_FLOW: usize = 64;
-    /// Macro definitions followed through forwarding calls.
-    pub const MACRO_CHAIN: usize = 8;
-    /// Generated expressions analyzed across nested macro invocations.
-    pub const MACRO_FRAGMENTS: u8 = 8;
-    /// Nested receivers and variables in macro editor queries.
-    pub const MACRO_EDITOR_DEPTH: u8 = 16;
-    /// Source bytes copied when instantiating shared macro methods.
-    pub const MACRO_API_BYTES: usize = 256 * 1024;
-    /// Nesting inspected when comparing constant branch patterns.
-    pub const CONSTANT_PATTERN_DEPTH: u8 = 8;
-    /// Previous siblings checked for dominating exits in a diagnostic.
-    pub const EXIT_LOOKBACK: usize = 64;
+
+    pub fn consume_summary(remaining: u8) -> Option<u8> {
+        remaining.checked_sub(1).or_else(|| {
+            Self::hit("SUMMARY_BUDGET");
+            None
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Limits;
+
+    #[test]
+    fn detached_search_fuel_can_exceed_the_expression_depth() {
+        assert_eq!(Limits::depth_from_budget(Limits::STRUCTURAL_FUEL), 0);
+        for depth in 0..=Limits::EXPRESSION_DEPTH {
+            let available = Limits::summary_budget(depth).unwrap();
+            assert_eq!(Limits::depth_from_budget(available), depth);
+        }
+        assert_eq!(
+            Limits::capture(|| Limits::consume_summary(0)),
+            (None, Some("SUMMARY_BUDGET"))
+        );
+        assert_eq!(
+            Limits::capture(|| Limits::consume_summary(1)),
+            (Some(0), None)
+        );
+    }
 }

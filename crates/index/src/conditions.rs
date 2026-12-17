@@ -410,26 +410,16 @@ pub fn writes_before<'a>(
     read: Node<'a>,
     budget: &mut usize,
 ) -> Option<Writes<'a>> {
-    writes_at_read(doc, scope, read, budget, false)
+    let mut steps = Steps::new(*budget, "INDEX_WRITE_STEPS");
+    let result = writes(doc, scope, read, &mut steps, false);
+    *budget = steps.remaining;
+    result
 }
 
 // A send before the first update constrains the incoming value,
 // even if a later iteration may receive a different type. Continue
 // to check every intervening assignment in the current iteration.
-pub fn writes_at_read<'a>(
-    doc: &Document,
-    scope: Node<'a>,
-    read: Node<'a>,
-    budget: &mut usize,
-    first_iteration: bool,
-) -> Option<Writes<'a>> {
-    let mut steps = Steps::new(*budget, "INDEX_WRITE_STEPS");
-    let result = writes(doc, scope, read, &mut steps, first_iteration);
-    *budget = steps.remaining;
-    result
-}
-
-pub(super) fn writes<'a>(
+pub fn writes<'a>(
     doc: &Document,
     mut scope: Node<'a>,
     read: Node<'a>,

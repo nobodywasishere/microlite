@@ -107,7 +107,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn block_result(&self, node: Node<'a>) -> Option<Receiver> {
-        let flow = Flow::collect(self.doc, node, Limits::DECLARED_FLOW)?;
+        let flow = Flow::collect_with(
+            self.doc,
+            node,
+            crate::index::Steps::new(Limits::DECLARED_FLOW, "DECLARED_FLOW"),
+        )?;
         let mut result = Results::new(&self.paths);
         if flow.incomplete {
             result.add(UNKNOWN, false)?;
@@ -148,7 +152,11 @@ impl<'a> Ctx<'a> {
         if !self.doc.source(block).contains("break") {
             return normal;
         }
-        let flow = Flow::collect(self.doc, block, Limits::DECLARED_FLOW)?;
+        let flow = Flow::collect_with(
+            self.doc,
+            block,
+            crate::index::Steps::new(Limits::DECLARED_FLOW, "DECLARED_FLOW"),
+        )?;
         if flow.breaks.is_empty() {
             return normal;
         }

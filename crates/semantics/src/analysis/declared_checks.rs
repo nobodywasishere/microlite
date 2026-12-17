@@ -214,7 +214,11 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let flow = Flow::collect(self.doc, node, Limits::DECLARED_FLOW)?;
+        let flow = Flow::collect_with(
+            self.doc,
+            node,
+            crate::index::Steps::new(Limits::DECLARED_FLOW, "DECLARED_FLOW"),
+        )?;
         if flow.incomplete {
             return None;
         }

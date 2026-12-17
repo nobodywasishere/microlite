@@ -106,7 +106,7 @@ impl<'a> Flow<'a> {
         )
     }
 
-    fn collect_with(doc: &'a Document, node: Node<'a>, budget: Steps) -> Option<Self> {
+    pub fn collect_with(doc: &'a Document, node: Node<'a>, budget: Steps) -> Option<Self> {
         // An unfinished expression can swallow the closing end. Only
         // collect explicit exits from intact statements after the signature.
         if node.is_error() && node.child(0)?.kind() == "def" {

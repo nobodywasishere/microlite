@@ -86,7 +86,7 @@ impl<'a> Ctx<'a> {
                 && let Some(Summary::Alternatives(arms)) = &method.ty
                 && arms.contains(&Summary::Recursion)
             {
-                *budget = budget.checked_sub(1)?;
+                *budget = Limits::consume_summary(*budget)?;
                 let exits = recursive.get_or_insert_with(|| Results::new(&self.paths));
                 for arm in arms.iter().filter(|arm| **arm != Summary::Recursion) {
                     exits.add_type(Some(
@@ -157,7 +157,7 @@ impl<'a> Ctx<'a> {
             .dependencies
             .read_summary(method.summary_limited);
         if let Some(summary) = &method.ty {
-            budget = budget.checked_sub(1)?;
+            budget = Limits::consume_summary(budget)?;
             let value = self.summary_result(
                 target,
                 method,
@@ -297,7 +297,7 @@ impl<'a> Ctx<'a> {
                 {
                     return None;
                 }
-                *budget = budget.checked_sub(1)?;
+                *budget = Limits::consume_summary(*budget)?;
                 let arms = match callee.ty.as_ref()? {
                     Summary::Alternatives(arms) => arms.as_ref(),
                     arm => std::slice::from_ref(arm),
@@ -365,7 +365,7 @@ impl<'a> Ctx<'a> {
                 // A detached block may itself delegate recursively. Only
                 // cross this boundary from an actual, known call site.
                 call?;
-                *budget = budget.checked_sub(1)?;
+                *budget = Limits::consume_summary(*budget)?;
                 let recv = self.summary_result(target, method, source, call, budget)?;
                 recv.distribute(&self.paths, |arm| {
                     let methods = self
@@ -386,7 +386,7 @@ impl<'a> Ctx<'a> {
                 })
             }
             Summary::Send { name, args } => {
-                *budget = budget.checked_sub(1)?;
+                *budget = Limits::consume_summary(*budget)?;
                 let types = args
                     .iter()
                     .map(|(_, arg)| {

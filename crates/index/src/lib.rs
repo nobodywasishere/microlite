@@ -592,13 +592,13 @@ fn yields(
 
 // Nested scans borrow the caller's remaining steps, including the limit
 // name, so a write inside a yield is charged to that yield.
-struct Steps {
+pub struct Steps {
     remaining: usize,
     name: &'static str,
 }
 
 impl Steps {
-    fn new(remaining: usize, name: &'static str) -> Self {
+    pub fn new(remaining: usize, name: &'static str) -> Self {
         Self { remaining, name }
     }
 

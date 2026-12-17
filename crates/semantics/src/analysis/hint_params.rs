@@ -132,11 +132,11 @@ impl<'a> Ctx<'a> {
                 || super::ancestors(read)
                     .take_while(|&n| n != scope)
                     .any(|n| n.kind().starts_with("macro_"))
-                || crate::index::conditions::writes_at_read(
+                || crate::index::conditions::writes(
                     self.doc,
                     body,
                     read,
-                    &mut { Limits::HINT_FLOW },
+                    &mut crate::index::Steps::new(Limits::HINT_FLOW, "HINT_FLOW"),
                     structural,
                 )
                 .as_deref()
