@@ -1,4 +1,6 @@
 //! Local diagnostics from the current buffer. Never run macros or a compiler.
+mod parameters;
+
 use crate::document::Document;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -110,6 +112,7 @@ fn problems(doc: &Document) -> Vec<Problem> {
                 issues.push(issue);
             }
         } else {
+            parameters::check(doc, node, &mut issues);
             match node.kind() {
                 "param_list" | "argument_list" | "named_tuple"
                     if !node.has_error() && node.named_child_count() > 1 =>
