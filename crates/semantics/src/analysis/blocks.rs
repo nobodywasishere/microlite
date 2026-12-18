@@ -140,7 +140,7 @@ pub(super) fn enumerable_zip(method: &Declaration) -> bool {
                 .all(|name| matches!(*name, "Indexable" | "Iterable" | "Iterator"))
         })
         && match rest {
-            [] => !method.yields && !matches!(method.ty, Some(Summary::Named(_))),
+            [] => !method.yields && !matches!(method.summary().0, Some(Summary::Named(_))),
             [block] => block.kind == ParameterKind::Block && block.ty.is_none(),
             _ => false,
         }
@@ -349,7 +349,7 @@ impl<'a> Ctx<'a> {
                 .filter(|ty| !ty.class);
         }
         if let [(_, wrapper)] = candidates.as_slice()
-            && matches!(wrapper.ty, Some(Summary::Forward { .. }))
+            && matches!(wrapper.summary().0, Some(Summary::Forward { .. }))
             && !wrapper
                 .parameters
                 .iter()
@@ -523,10 +523,9 @@ impl<'a> Ctx<'a> {
         depth: u8,
     ) -> Option<String> {
         use crate::index::BlockInputs;
-        self.queries
-            .dependencies
-            .read_summary(method.block_inputs_limited);
-        let sites = match &method.block_inputs {
+        let (inputs, limited) = method.yield_inputs();
+        self.queries.dependencies.read_summary(limited);
+        let sites = match inputs {
             BlockInputs::Unknown => return None,
             BlockInputs::Unused => return Some("NoReturn".into()),
             BlockInputs::Sites(sites) => sites,

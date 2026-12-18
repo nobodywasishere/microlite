@@ -96,7 +96,7 @@ fn literal(text: &str) -> Option<Value> {
 impl Eval<'_> {
     pub(super) fn resolve(&mut self, path: &str, optional: bool, depth: usize) -> Option<Value> {
         self.ctx.resolve_with(path, optional, |uri, d| {
-            let text = d.value.as_deref()?;
+            let text = d.initializer()?;
             let doc = syntax(text);
             let node = expression(&doc)?;
             if !node.kind().starts_with("macro_") {
@@ -315,7 +315,7 @@ impl Context<'_> {
     }
 
     pub(super) fn resolve(&self, path: &str) -> Option<Value> {
-        self.resolve_with(path, false, |_, d| literal(d.value.as_deref()?))
+        self.resolve_with(path, false, |_, d| literal(d.initializer()?))
     }
 
     fn resolve_with(
@@ -975,7 +975,7 @@ impl Context<'_> {
             ("annotations" | "annotation", _) => {
                 return self.annotations(
                     self.definitions(path)
-                        .filter_map(|d| d.annotations.as_deref().map(|a| (d.owner(), a))),
+                        .filter_map(|d| d.annotations().map(|a| (d.owner(), a))),
                     name,
                     args,
                 );
@@ -1075,7 +1075,7 @@ impl Context<'_> {
         }
         if matches!(name, "annotation" | "annotations") && !matches!(recv, Arg(..)) {
             return self.annotations(
-                d.annotations.as_deref().map(|a| (d.owner(), a)).into_iter(),
+                d.annotations().map(|a| (d.owner(), a)).into_iter(),
                 name,
                 args,
             );
@@ -1134,9 +1134,9 @@ impl Context<'_> {
                     };
                     Type(self.lookup(d.owner(), ty).unwrap_or_else(|| ty.to_string()))
                 }
-                "has_default_value?" => Bool(d.value.is_some()),
+                "has_default_value?" => Bool(d.initializer().is_some()),
                 "default_value" => {
-                    if let Some(text) = &d.value {
+                    if let Some(text) = d.initializer() {
                         literal(text)?
                     } else {
                         Nil

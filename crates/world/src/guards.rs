@@ -96,3 +96,24 @@ impl View {
         })
     }
 }
+
+#[test]
+fn deferred_methods_keep_the_selected_arm_after_the_tree_is_dropped() {
+    use crate::index::{Index, Summary};
+
+    let src = format!(
+        "def mode\n{}{{% if flag?(:preview) %}}\n  :new\n{{% else %}}\n  false\n{{% end %}}\nend",
+        "  1\n".repeat(72)
+    );
+    let doc = Document::new(&mut crate::parser(), src, 0);
+    for (preview, expected) in [(false, "Bool"), (true, "Symbol")] {
+        let mut target = Target::default();
+        if preview {
+            target.flags.push("preview".into());
+        }
+        let idx = Index::collect(&View::select(&target, &doc).unwrap().doc);
+        let d = &idx.declarations[0];
+        assert!(d.summary_limited);
+        assert!(matches!(d.summary(), (Some(Summary::Named(t)), false) if t.as_str()==expected));
+    }
+}

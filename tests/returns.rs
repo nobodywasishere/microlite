@@ -841,3 +841,18 @@ end"#;
         );
     }
 }
+
+#[test]
+fn factory_shape_still_ranks_unrestricted_fixed_slots_ahead_of_splats() {
+    let lib = r#"class Maker
+  def self.pick(x) : String; end
+  def self.pick(*xs) : Bool; end
+end
+def make
+  Maker.pick(1)
+end"#;
+    assert_eq!(
+        query(lib, "result = make\nres¦ult", "hover")["contents"]["value"],
+        "result : String"
+    );
+}

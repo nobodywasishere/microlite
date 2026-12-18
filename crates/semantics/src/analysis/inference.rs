@@ -274,7 +274,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn initializer(&self, uri: &str, declaration: &Declaration) -> Option<Receiver> {
-        let value = declaration.value.as_deref()?;
+        let value = declaration.initializer()?;
         fn rhs_at(doc: &Document, at: usize) -> Option<Node<'_>> {
             let lhs = doc
                 .tree

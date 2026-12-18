@@ -76,6 +76,7 @@ pub struct Document {
     pub text: String,
     pub tree: Tree,
     lines: OnceLock<Vec<usize>>,
+    hidden: Box<[std::ops::Range<usize>]>,
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
     pub recovered_dots: Vec<usize>,
@@ -110,6 +111,7 @@ impl Document {
         };
         if !hidden.is_empty() {
             original.clone_into(&mut selected.text);
+            selected.hidden = hidden.into();
         }
         selected
     }
@@ -126,6 +128,7 @@ impl Document {
             tree,
             lines: OnceLock::new(),
             original: None,
+            hidden: Box::default(),
             recovered_dots: Vec::new(),
             edit_start: None,
             template: None,
@@ -174,6 +177,7 @@ impl Document {
             return;
         }
 
+        self.hidden = Box::default();
         self.lines.take();
         if let Some(template) = &self.template {
             // A delimiter edit can change the meaning of the rest of the file.
@@ -502,6 +506,30 @@ impl Document {
             "; end"
         };
         Some((dot, at, suffix))
+    }
+
+    /// Recover parser input for a detached syntax fragment without reviving
+    /// inactive branches or template markup from the editor buffer.
+    pub fn fragment(&self, node: Node) -> Box<str> {
+        let range = node.byte_range();
+        let mut bytes = match &self.template {
+            Some(template) => template.crystal(&self.text).as_bytes()[range.clone()].to_vec(),
+            None => self.text.as_bytes()[range.clone()].to_vec(),
+        };
+        for hidden in &self.hidden {
+            let start = hidden.start.max(range.start);
+            let end = hidden.end.min(range.end);
+            if start < end {
+                for b in &mut bytes[start - range.start..end - range.start] {
+                    if !matches!(*b, b'\r' | b'\n') {
+                        *b = b' ';
+                    }
+                }
+            }
+        }
+        String::from_utf8(bytes)
+            .expect("projected source")
+            .into_boxed_str()
     }
 
     pub fn source(&self, node: Node) -> &str {

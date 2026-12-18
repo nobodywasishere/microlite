@@ -162,8 +162,8 @@ impl Index {
                         && a.superclass() == b.superclass()
                         && a.mixins(false).eq(b.mixins(false))
                         && a.mixins(true).eq(b.mixins(true))
-                        && a.annotations == b.annotations
-                        && a.value == b.value
+                        && a.annotations() == b.annotations()
+                        && a.initializer() == b.initializer()
                         && (a.kind == 6 || a.ty == b.ty)
                         && a.macro_scope.as_ref().map(|s| &s.template)
                             == b.macro_scope.as_ref().map(|s| &s.template)
@@ -302,8 +302,11 @@ impl Index {
                 let old = &mut self.declarations[i];
                 // A verbatim name can already be indexed inside a macro
                 // begin. Its RHS still needs the bindings of the whole site.
-                if d.kind == 14 && site.contains(&old.start) && d.value.is_some() {
-                    old.value = d.value.take();
+                if d.kind == 14
+                    && site.contains(&old.start)
+                    && let Some(value) = d.saved.as_mut().and_then(|s| s.value.take())
+                {
+                    old.saved.get_or_insert_default().value = Some(value);
                     old.ty = d.ty.take();
                     old.summary_limited = d.summary_limited;
                 }

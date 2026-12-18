@@ -43,12 +43,12 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
     let (input, output) = super::blocks::signature(block.ty.as_deref()?)?;
     let (other, var) = super::blocks::signature(expected.ty.as_deref()?)?;
     let vars = variables(parent)?;
-    let Summary::Named(result) = parent.ty.as_ref()? else {
+    let Summary::Named(result) = parent.summary().0? else {
         return None;
     };
     // A constructor with a block identifies the container, but the
     // matching inherited contract can also bind its element type.
-    let compatible = match implementation.ty.as_ref() {
+    let compatible = match implementation.summary().0 {
         None => true,
         Some(Summary::ClassCall { owner, name, call }) => {
             call.block
@@ -545,7 +545,7 @@ impl<'a> Ctx<'a> {
         if Limits::expression(depth) {
             return None;
         }
-        let Some(Summary::Named(result)) = &method.ty else {
+        let Some(Summary::Named(result)) = self.indexed_summary(method) else {
             return self.call_summary_result(target, method, (node, dispatch), depth);
         };
         let mut vars = self.bind_inputs(node, target, method, dispatch, depth)?;

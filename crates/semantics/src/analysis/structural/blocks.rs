@@ -61,7 +61,9 @@ impl<'a> Ctx<'a> {
                     if !self.accepts_operation(&call, d) {
                         continue;
                     }
-                    match &d.block_inputs {
+                    let (inputs, limited) = d.yield_inputs();
+                    self.queries.dependencies.read_summary(limited);
+                    match inputs {
                         BlockInputs::Unused => continue,
                         BlockInputs::Sites(sites)
                             if sites.iter().all(|site| {

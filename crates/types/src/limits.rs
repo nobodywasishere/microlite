@@ -61,6 +61,13 @@ impl Limits {
         (value, Some(name))
     }
 
+    /// Deferred evidence has independent consumers. Record its own limit and
+    /// let the reader propagate it, including on subsequent cache hits.
+    pub fn isolated<T>(f: impl FnOnce() -> T) -> (T, Option<&'static str>) {
+        let _parent = Restore(FIRST.replace(Capture::Off));
+        Self::capture(f)
+    }
+
     // A label can fall back to its original spelling without losing evidence,
     // even if the failure happens while reparsing it for abbreviation.
     pub(crate) fn rendering<T>(f: impl FnOnce() -> T) -> T {

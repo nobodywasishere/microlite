@@ -4,6 +4,9 @@ use super::Limits;
 impl Limits {
     /// Bytes of unannotated method body considered for a return summary.
     pub const INDEX_BODY_BYTES: usize = 8192;
+    /// Maximum retained source for one deferred method, including its signature.
+    pub const RETRY_BODY_BYTES: usize =
+        Self::INDEX_BODY_BYTES * Self::DECLARED_FLOW / Self::INDEX_FLOW_STEPS;
     /// Visits for a method's return paths or a guard's exit test.
     pub const INDEX_FLOW_STEPS: usize = 64;
     /// Visits for an assignment's values or a projected call's block exits.

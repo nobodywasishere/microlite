@@ -9,6 +9,7 @@ use microlite_types::{Limits, traced_type};
 mod begin;
 pub mod calls;
 pub mod conditions;
+mod deferred;
 mod enums;
 pub mod expansions;
 pub mod flow;
@@ -206,11 +207,19 @@ pub enum LazyField {
     Getter,
 }
 
+// Most declarations need no source after indexing. Share a single
+// optional allocation for annotations, initializers and retry metadata.
+#[derive(Clone, Default)]
+struct SavedSource {
+    annotations: Option<Box<str>>,
+    value: Option<Box<str>>,
+    deferred: Option<Box<deferred::Deferred>>,
+}
+
 #[derive(Clone)]
 pub struct Declaration {
     pub start: usize,
-    pub annotations: Option<Box<str>>,
-    pub value: Option<Box<str>>,
+    saved: Option<Box<SavedSource>>,
     pub name: String,
     pub(crate) paths: Interner,
     owner: PathId,
@@ -247,6 +256,22 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    pub fn annotations(&self) -> Option<&str> {
+        self.saved.as_ref()?.annotations.as_deref()
+    }
+
+    pub fn initializer(&self) -> Option<&str> {
+        self.saved.as_ref()?.value.as_deref()
+    }
+
+    fn deferred(&self) -> Option<&deferred::Deferred> {
+        self.saved.as_ref()?.deferred.as_deref()
+    }
+
+    fn deferred_mut(&mut self) -> Option<&mut deferred::Deferred> {
+        self.saved.as_mut()?.deferred.as_deref_mut()
+    }
+
     pub fn owner(&self) -> &str {
         self.paths.resolve(self.owner)
     }
@@ -258,6 +283,9 @@ impl Declaration {
     // A generated declaration may have originated in a standalone index.
     fn rebind(&mut self, paths: &Interner) {
         if !self.paths.shared_with(paths) {
+            if let Some(fragment) = self.deferred_mut() {
+                fragment.reset(None);
+            }
             self.owner = paths.intern(self.owner());
             for ty in self.parameters.iter_mut().filter_map(|p| p.ty.as_mut()) {
                 ty.rebind(paths);
@@ -546,7 +574,7 @@ fn yields(
             if block.is_some_and(|p| p.ty.is_some()) {
                 return (true, BlockInputs::Unknown);
             }
-            if sites.len() >= Limits::INDEX_YIELD_SITES {
+            if sites.len() >= crate::deferred::budget(Limits::INDEX_YIELD_SITES) {
                 Limits::hit("INDEX_YIELD_SITES");
                 return (true, BlockInputs::Unknown);
             }
@@ -574,7 +602,10 @@ fn yields(
                 } else {
                     arg
                 };
-                let mut budget = Steps::new(Limits::INDEX_INPUT_STEPS, "INDEX_INPUT_STEPS");
+                let mut budget = Steps::new(
+                    crate::deferred::budget(Limits::INDEX_INPUT_STEPS),
+                    "INDEX_INPUT_STEPS",
+                );
                 let value = summarize_input(paths, doc, method, body, expr, 0, &mut budget)
                     .unwrap_or(Summary::Unknown);
                 values.push(YieldInput { value, splat });
@@ -634,7 +665,7 @@ fn summarize_input<'a>(
     depth: u8,
     budget: &mut Steps,
 ) -> Option<Summary> {
-    if depth > Limits::INDEX_INPUT_DEPTH {
+    if depth > crate::deferred::depth(Limits::INDEX_INPUT_DEPTH) {
         Limits::hit("INDEX_INPUT_DEPTH");
         return None;
     }
@@ -740,11 +771,15 @@ fn summarize_input<'a>(
 
 fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> {
     let body = method.child_by_field_name("body")?;
-    if body.byte_range().len() > Limits::INDEX_BODY_BYTES {
+    if body.byte_range().len() > deferred::budget(Limits::INDEX_BODY_BYTES) {
         Limits::hit("INDEX_BODY_BYTES");
         return None;
     }
-    let flow = flow::Flow::collect(doc, method, Limits::INDEX_FLOW_STEPS)?;
+    let flow = flow::Flow::collect(
+        doc,
+        method,
+        crate::deferred::budget(Limits::INDEX_FLOW_STEPS),
+    )?;
     if flow.values.is_empty() {
         return (!flow.incomplete).then(|| Summary::Named(paths.typed("NoReturn")));
     }
@@ -801,7 +836,7 @@ fn add_alternative<T: Eq>(arms: &mut Vec<T>, value: T) -> Option<()> {
     if !arms.contains(&value) {
         if Limits::reached(
             "INDEX_ALTERNATIVES",
-            arms.len() == Limits::INDEX_ALTERNATIVES,
+            arms.len() == crate::deferred::budget(Limits::INDEX_ALTERNATIVES),
         ) {
             return None;
         }
@@ -979,13 +1014,13 @@ fn receiver_projection(
     expr: Node,
     depth: u8,
 ) -> Option<Summary> {
-    if depth > Limits::INDEX_VALUE_DEPTH {
+    if depth > crate::deferred::depth(Limits::INDEX_VALUE_DEPTH) {
         Limits::hit("INDEX_VALUE_DEPTH");
         return None;
     }
     match expr.kind() {
         "identifier" => {
-            let mut budget = Limits::INDEX_WRITE_STEPS;
+            let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
             let writes = conditions::writes_before(
                 doc,
                 method.child_by_field_name("body")?,
@@ -1025,7 +1060,7 @@ fn summarize_value(
     expr: Node,
     depth: u8,
 ) -> Option<Summary> {
-    if depth > Limits::INDEX_VALUE_DEPTH {
+    if depth > crate::deferred::depth(Limits::INDEX_VALUE_DEPTH) {
         Limits::hit("INDEX_VALUE_DEPTH");
         return None;
     }
@@ -1142,8 +1177,10 @@ fn summarize_value(
             let operand = |node: Node| {
                 let value = match node.kind() {
                     "identifier" | "instance_var" => {
-                        let mut budget =
-                            Steps::new(Limits::INDEX_OPERAND_STEPS, "INDEX_OPERAND_STEPS");
+                        let mut budget = Steps::new(
+                            crate::deferred::budget(Limits::INDEX_OPERAND_STEPS),
+                            "INDEX_OPERAND_STEPS",
+                        );
                         summarize_input(paths, doc, method, body, node, depth + 1, &mut budget)
                     }
                     _ => summarize_value(paths, doc, method, node, depth + 1),
@@ -1656,6 +1693,9 @@ impl Index {
             if let Some(Summary::Named(ty)) = &mut declaration.ty {
                 ty.bind(scope, &vars);
             }
+            if let Some(fragment) = declaration.deferred_mut() {
+                fragment.reset(Some(scope));
+            }
         }
         self.by_member.take();
         self.by_mixin.take();
@@ -1809,10 +1849,21 @@ impl Index {
             .or_else(|| node.child_by_field_name("value"))
             .filter(|_| matches!(kind, 8 | 13 | 14 | 22))
             .map(|rhs| doc.source(rhs).into());
+        let deferred = if summary_limit.is_some() || block_limit.is_some() {
+            deferred::Deferred::new(doc, node)
+        } else {
+            None
+        };
+        let saved = (annotations.is_some() || value.is_some() || deferred.is_some()).then(|| {
+            Box::new(SavedSource {
+                annotations,
+                value,
+                deferred,
+            })
+        });
         let declaration = Declaration {
             start: full.start_byte(),
-            annotations,
-            value,
+            saved,
             superclass: node.child_by_field_name("superclass").map(type_name),
             includes: mixins("include"),
             extends: mixins("extend").into(),

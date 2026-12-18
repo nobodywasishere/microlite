@@ -19,10 +19,9 @@ impl<'a> Ctx<'a> {
     // Even an absent summary can be the result of truncation. Propagate
     // that dependency before trying a fallback or selecting a single arm.
     pub(super) fn indexed_summary<'d>(&self, method: &'d Declaration) -> Option<&'d Summary> {
-        self.queries
-            .dependencies
-            .read_summary(method.summary_limited);
-        method.ty.as_ref()
+        let (summary, limited) = method.summary();
+        self.queries.dependencies.read_summary(limited);
+        summary
     }
 
     fn member_type(
@@ -637,9 +636,8 @@ impl<'a> Ctx<'a> {
                 },
             );
             self.queries.dependencies.read_summary(limited);
-            if types.iter().any(Option::is_some) {
-                shapes = self.select_indexed(class, shapes, &types, &mut dispatch);
-            }
+            // Even without type restrictions a fixed slot outranks a splat.
+            shapes = self.select_indexed(class, shapes, &types, &mut dispatch);
         }
         let matches = shapes.into_iter().map(|(uri, d, _)| (uri, d)).collect();
         (matches, dispatch.uncovered || dispatch.open_input)
@@ -973,7 +971,7 @@ mod tests {
 
     #[test]
     fn absent_block_and_generic_summaries_propagate_the_reason() {
-        let long = "x".repeat(Limits::INDEX_BODY_BYTES);
+        let long = "x".repeat(Limits::RETRY_BODY_BYTES);
         let source = format!(
             "def emit\n  \"{long}\"\n  yield\nend\n\
              def wrapper\n  emit {{ 1 }}\nend\n\

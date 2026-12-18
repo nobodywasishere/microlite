@@ -284,7 +284,7 @@ pub fn guards_at<'a>(
             if id.is_some_and(|id| stmt.end_byte() <= id.start_byte()) {
                 break;
             }
-            if distance == Limits::INDEX_GUARD_LOOKBACK {
+            if distance == crate::deferred::budget(Limits::INDEX_GUARD_LOOKBACK) {
                 Limits::hit("INDEX_GUARD_LOOKBACK");
                 break;
             }
@@ -371,7 +371,7 @@ pub(crate) fn guarded_argument(
         |n, _| n.kind() == "identifier" && doc.source(n) == name,
         |_| false,
     );
-    let mut budget = Limits::INDEX_WRITE_STEPS;
+    let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
     if guards.is_empty()
         || method
             .child_by_field_name("body")
@@ -391,7 +391,10 @@ pub(crate) fn guarded_argument(
 // assignments can still reach a read after a branch.
 pub fn reaching_writes<'a>(doc: &Document, root: Node<'a>, name: &str) -> Option<Writes<'a>> {
     let mut writes = vec![None];
-    let mut budget = Steps::new(Limits::INDEX_REACHING_STEPS, "INDEX_REACHING_STEPS");
+    let mut budget = Steps::new(
+        crate::deferred::budget(Limits::INDEX_REACHING_STEPS),
+        "INDEX_REACHING_STEPS",
+    );
     follow(
         doc,
         root,

@@ -88,7 +88,10 @@ impl<'a> Flow<'a> {
         Self::new(
             doc,
             Scope::Method,
-            Steps::new(Limits::INDEX_FLOW_STEPS, "INDEX_FLOW_STEPS"),
+            Steps::new(
+                crate::deferred::budget(Limits::INDEX_FLOW_STEPS),
+                "INDEX_FLOW_STEPS",
+            ),
         )
         .return_paths(Some(node), false)
             == Some(false)
@@ -102,7 +105,10 @@ impl<'a> Flow<'a> {
         Self::collect_with(
             doc,
             node,
-            Steps::new(Limits::INDEX_EXPRESSION_STEPS, "INDEX_EXPRESSION_STEPS"),
+            Steps::new(
+                crate::deferred::budget(Limits::INDEX_EXPRESSION_STEPS),
+                "INDEX_EXPRESSION_STEPS",
+            ),
         )
     }
 
@@ -154,7 +160,10 @@ impl<'a> Flow<'a> {
                 || Self::new(
                     doc,
                     Scope::Method,
-                    Steps::new(Limits::INDEX_FLOW_STEPS, "INDEX_FLOW_STEPS"),
+                    Steps::new(
+                        crate::deferred::budget(Limits::INDEX_FLOW_STEPS),
+                        "INDEX_FLOW_STEPS",
+                    ),
                 )
                 .loop_body(node)
                 .is_some_and(|b| b.is_empty()))

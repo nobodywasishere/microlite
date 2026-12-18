@@ -119,7 +119,7 @@ impl CallShape {
                 {
                     let pending = shape.pending.get_or_insert_with(|| {
                         Box::new(Pending {
-                            source: doc.source(method).into(),
+                            source: doc.fragment(method),
                             depth,
                             slots: Vec::new(),
                         })
@@ -195,8 +195,16 @@ impl CallShape {
                     else {
                         return (None, true);
                     };
-                    let (value, limit) = Limits::capture(|| {
-                        super::receiver_projection(&method.paths, doc, body, expr, pending.depth)
+                    let (value, limit) = Limits::isolated(|| {
+                        super::deferred::wider(|| {
+                            super::receiver_projection(
+                                &method.paths,
+                                doc,
+                                body,
+                                expr,
+                                pending.depth,
+                            )
+                        })
                     });
                     (value.map(Box::new), limit.is_some())
                 });
@@ -278,7 +286,7 @@ pub(super) fn forward(doc: &Document, method: Node, expr: Node) -> Option<Summar
     if count == 0 || args.named_child_count() != count {
         return None;
     }
-    if count > Limits::INDEX_FORWARD_ARGS {
+    if count > crate::deferred::budget(Limits::INDEX_FORWARD_ARGS) {
         Limits::hit("INDEX_FORWARD_ARGS");
         return None;
     }
@@ -371,7 +379,7 @@ pub(super) fn guarded_local(
     {
         return None;
     }
-    let mut budget = Limits::INDEX_WRITE_STEPS;
+    let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
     let writes = super::conditions::writes_before(
         doc,
         method.child_by_field_name("body")?,
@@ -401,7 +409,7 @@ fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option
         return Some((recv, false));
     }
     let body = method.child_by_field_name("body")?;
-    let mut budget = Limits::INDEX_WRITE_STEPS;
+    let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
     let writes = super::conditions::writes_before(doc, body, recv, &mut budget)?;
     let id = match writes.as_slice() {
         [None] => return Some((recv, false)),
@@ -517,7 +525,7 @@ pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<Stri
     {
         return None;
     }
-    let mut budget = Limits::INDEX_WRITE_STEPS;
+    let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
     if id.kind() == "identifier"
         && super::conditions::writes_before(
             doc,

@@ -1156,11 +1156,11 @@ impl<'a> Ctx<'a> {
         // Agreement and inherited contracts inspect the whole overload set.
         self.queries
             .dependencies
-            .read_summary(matches.iter().any(|(_, d)| d.summary_limited));
+            .read_summary(matches.iter().any(|(_, d)| d.summary().1));
         if let Some(contract) = forall::contract(matches) {
             return self.forall_result(node, target, contract, dispatch, depth + 1);
         }
-        let Some(method) = Self::unique_result(matches) else {
+        let Some(method) = self.unique_result(matches) else {
             // Equivalent results can arise from different bodies. Reuse
             // only a result every overload proves without call inputs.
             if matches.iter().any(|(_, d)| d.macro_scope.is_some()) {
@@ -1189,7 +1189,7 @@ impl<'a> Ctx<'a> {
         // A partial body summary can identify a fallback block but miss
         // the element returned on a hit. Prefer the collection contract then.
         if (indexed.is_none()
-            || matches!(&method.ty, Some(Summary::Alternatives(arms)) if arms.contains(&Summary::Unknown)))
+            || matches!(method.summary().0, Some(Summary::Alternatives(arms)) if arms.contains(&Summary::Unknown)))
             && !method.generated
             && let Some(ty) = self.collection_result(node, target, method, depth + 1)
         {
@@ -1206,7 +1206,7 @@ impl<'a> Ctx<'a> {
             && method.name == name
             && (indexed.is_none()
                 || matches!(
-                    method.ty,
+                    method.summary().0,
                     Some(Summary::Alternatives(_) | Summary::Named(_) | Summary::Tuple(_))
                 ))
             && let Some(local) = self
@@ -1226,11 +1226,11 @@ impl<'a> Ctx<'a> {
         indexed
     }
 
-    fn unique_result<'b>(matches: &[(&str, &'b Declaration)]) -> Option<&'b Declaration> {
+    fn unique_result<'b>(&self, matches: &[(&str, &'b Declaration)]) -> Option<&'b Declaration> {
         let (_, first) = *matches.first()?;
         matches
             .iter()
-            .all(|(_, d)| d.ty == first.ty)
+            .all(|(_, d)| self.indexed_summary(d) == self.indexed_summary(first))
             .then_some(first)
     }
 
