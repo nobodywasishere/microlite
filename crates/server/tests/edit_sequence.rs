@@ -6,6 +6,25 @@ use serde_json::{Value, json};
 const ROOT: &str = "file:///app";
 const MAIN: &str = "file:///app/main.cr";
 const CODE: &str = r#"require "./route"
+require "./report"
+class Report
+  {% for method in @type.methods %}
+    def self.reflect_{{method.name}}_{{method.args.size}}; end
+  {% end %}
+  {% if Box.has_method?(:answer) %}
+    def self.has_answer; end
+  {% end %}
+  macro finished
+    {% for method in @type.methods %}
+      {% if method.accepts_block? %}
+        def self.yields_{{method.name}}; end
+      {% elsif method.args.size > 0 %}
+        def self.default_{{method.args.first.default_value}}; end
+      {% end %}
+    {% end %}
+  end
+end
+Report.reflect_read_1
 macro install(file)
   {% if read_file?(file) %}
     def self.{{read_file(file).strip.id}} : Bool; true; end
@@ -33,6 +52,17 @@ const BOXES: &[&str] = &[
     "class Box\n  def answer : Int32; 42; end\nend",
     "class Box\n  def answer : String; \"ok\"; end\nend",
     "class Box\n  def different : Bool; false; end\nend",
+];
+
+// Keep the reflected method in a separate file so a signature edit can
+// leave the consumer and its generated completion list cached.
+const REPORTS: &[&str] = &[
+    "class Report; def read(count = 1); end; end",
+    "class Report; def read(count = 2); end; end",
+    "class Report; def read(count); end; end",
+    "class Report; def read; end; end",
+    "class Report; def fetch(count = 1); end; end",
+    "class Report; def read(count = 1, &block); end; end",
 ];
 
 fn rpc(s: &mut Server, method: &str, params: Value) -> Value {
@@ -199,8 +229,8 @@ fn edits(mut seed: u32, steps: usize) -> Vec<Edit> {
                 14 => Edit::Main("box.different"),
                 15 => Edit::Main("box.answer"),
                 op => {
-                    let index = (seed >> 16) as usize % 3;
-                    let variants = if index == 0 { ROUTES } else { BOXES };
+                    let index = (seed >> 16) as usize % 4;
+                    let variants = [ROUTES, BOXES, BOXES, REPORTS][index];
                     Edit::File(index, op, variants[(seed >> 24) as usize % variants.len()])
                 }
             }
@@ -225,6 +255,11 @@ fn replay(edits: &[Edit]) -> Result<(), (&'static str, usize, String)> {
             disk: Some(BOXES[1]),
             overlay: None,
         },
+        File {
+            uri: "file:///app/report.cr",
+            disk: Some(REPORTS[0]),
+            overlay: None,
+        },
     ];
     let mut input = Some("alpha");
     let mut target = "stable";
@@ -235,6 +270,17 @@ fn replay(edits: &[Edit]) -> Result<(), (&'static str, usize, String)> {
         request(&mut warm, &text, "definition", "box.an")[0]["uri"],
         files[1].uri
     );
+    let members = request(&mut warm, &text, "completion", "Report.");
+    for name in ["reflect_read_1", "default_1", "has_answer"] {
+        assert!(
+            members
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["label"] == name),
+            "{name}: {members}"
+        );
+    }
     let mut watch = None;
     for (step, &edit) in edits.iter().enumerate() {
         match edit {
@@ -312,6 +358,7 @@ sample = local_answer
             ("references", method_anchor),
             ("completion", expr),
             ("completion", "box."),
+            ("completion", "Report."),
             ("inlayHint", ""),
             ("diagnostic", ""),
             ("documentLink", ""),
