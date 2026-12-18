@@ -856,3 +856,36 @@ end"#;
         "result : String"
     );
 }
+
+#[test]
+fn uninitialized_locals_contribute_to_closed_factory_summaries() {
+    let lib = r#"struct Buffer(T)
+  def self.new(& : Int32 -> T)
+    storage = uninitialized self
+    2.times do |index|
+      storage.put(index, yield index)
+    end
+    storage
+  end
+  def self.new(value : T)
+    new { value }
+  end
+  def address; end
+end"#;
+    for expr in ["Buffer(Int32).new(1)", "Buffer(Int32).new { 1 }"] {
+        let usage = format!("value = {expr}\n¦value");
+        assert_eq!(
+            query(lib, &usage, "hover")["contents"]["value"],
+            "value : Buffer(Int32)"
+        );
+        assert_eq!(
+            query(lib, &format!("{expr}.ad¦dress"), "definition")[0]["range"]["start"]["line"],
+            11
+        );
+    }
+    let other = lib.replace("uninitialized self", "uninitialized String");
+    assert_eq!(
+        query(&other, "Buffer(Int32).new(1).ad¦dress", "definition"),
+        json!([])
+    );
+}

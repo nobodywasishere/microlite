@@ -1271,6 +1271,9 @@ fn literal_at_depth(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> 
         Some(doc.source(ty))
     };
     match expr.kind() {
+        "uninitialized_var" if !expr.has_error() => {
+            Some(paths.typed(doc.source(expr.named_child(0)?)))
+        }
         "array" | "hash" | "range" => {
             if let Some(ty) = annotation("of") {
                 return Some(paths.typed(&format!("Array({ty})")));
@@ -1289,9 +1292,6 @@ fn literal_at_depth(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> 
 }
 
 fn initializer_type(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
-    if expr.kind() == "uninitialized_var" && !expr.has_error() {
-        return Some(paths.typed(doc.source(expr.named_child(0)?)));
-    }
     if expr.kind() == "call" && doc.source(expr.child_by_field_name("method")?) == "new" {
         let receiver = expr.child_by_field_name("receiver")?;
         if matches!(receiver.kind(), "constant" | "generic_instance_type") {
