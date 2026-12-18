@@ -49,7 +49,7 @@ Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test
 Keep the version bump, release notes and benchmark results in one commit.
 
 1. Change `workspace.package.version` in `Cargo.toml` and the version in `extension/package.json`. Update `Cargo.lock` with `cargo metadata --offline --format-version 1 > /dev/null`.
-2. Build both hosts and run the [phase gate](../bench/phase-baseline.md#phase-release-gate) against the previous release. Record the versions, digests, native and WASM results, edit timings and timing verdict there. Review every changed definition and flag regressions before tagging.
+2. Build both hosts and run the [phase gate](../bench/phase-baseline.md#running-the-gate) against the previous release. Record the versions, digests, native and WASM results, edit timings and timing verdict there. Review every changed definition and flag regressions before tagging.
 3. Update the banner and add the newest changes first in [FEATURES.md](../FEATURES.md). Run `cargo test --locked --test release` to check the release record. Native LSP, MCP and the packaged worker also check the version during initialization.
 
 ## Reusing query results
@@ -116,15 +116,19 @@ To exercise the native server in a real editor, put `microlite` on `PATH` and ru
 nvim --clean --headless -l tests/neovim.lua
 ```
 
+## Project-specific behavior
+
+Keep project names, path conventions and custom rewrites out of the server. Template resolution, for example, should work from what the Crystal program itself says, not from knowledge of a particular framework's layout. An opt-in external preprocessor is worth considering only if real projects need exact regeneration. Reading project files and executing project code are separate permissions. Changing either needs its own decision.
+
 ## Measure
 
-Before committing changes to editor behavior, run `python3 bench/snapshot.py --trace-types --diagnose-all` to compare pinned responses and record [work limits](../bench/limits.md). [Review any differences](../bench/snapshot/README.md#reviewing-changes) and commit intentional snapshot updates with the change that caused them. The per-project counters are in `target/snapshot/limits.json`.
+Before committing changes to editor behavior, run `python3 bench/snapshot.py --trace-types --diagnose-all` to compare pinned responses and record work limits. [Review any differences](../bench/snapshot/README.md#reviewing-changes) and commit intentional snapshot updates with the change that caused them. The per-project counters are in `target/snapshot/limits.json`.
 
 The [call fixtures](../tests/fixtures/semantic_calls.json) contain isolated programs checked with Crystal 1.22.3. Run `cargo test --locked --test diagnostic_calls` to exercise them through the server without a compiler. A null code expects silence, including the missing-method case. The compiler can skip uncalled bodies, so test those separately from instantiated calls. When adding a diagnostic, include a valid near miss and check that correcting the error clears it without a save.
 
 [Replay the Crystal parser examples](../bench/README.md#live-diagnostics) to track missed errors and false alarms in the WASM build.
 
-See the [0.22.0 checks](../bench/0.22.0.md) and the [0.21.1 goals and comparison](../bench/0.21.1.md) for definition coverage, unsaved edits and remaining gaps. The [comparison guide](../bench/README.md) covers compiler-derived definition targets, uncalled code, paired requests during builds and repeated edit/save cycles.
+The [benchmark tools](../bench/README.md) cover compiler-derived definition targets, uncalled code, latency during builds and repeated edit and save cycles.
 
 `bench.mjs` indexes a directory and times three queries at one position in the WASM module. Give it the first character of a method name. These examples assume sibling checkouts of Ameba and Crystal. Check the source positions if the files have changed.
 

@@ -2,12 +2,6 @@
 
 [Installation](../README.md) · [Other editors](editors.md) · [Project settings](#project-settings) · [Coding agents](#coding-agents) · [Feature inventory](../FEATURES.md) · [Development](development.md)
 
-## Upgrading to Microlite
-
-Rename `.uvite.json` to `.microlite.json`. The entries, versions and flags keep their existing format. Change editor and MCP launch commands to `microlite`. If you set a custom SDK environment variable, use `MICROLITE_STDLIB_PATH`. Earlier benchmark reports describe builds made under the previous name.
-
-VS Code treats Microlite as a separate extension. [Migrate your settings](../extension/README.md#upgrading) before saving files in a trusted project.
-
 ## Use it
 
 Try the [VS Code walkthrough](../extension/README.md) to see unsaved changes and completion in an uncalled method.
@@ -178,6 +172,7 @@ The VS Code worker shares a cancellation flag on desktop and in isolated web hos
 * Microlite follows `ECR.render`, `ECR.embed`, `ECR.def_to_s` and macro wrappers in the selected program. Templates inherit the receiver and variables visible at the insertion point, including block parameters and narrowing. F12 can show several callers. Member completion keeps only names shared by those callers. In layouts, `yield` uses the declared block result or infers it from matching blocks in the active program, including unsaved callers in other files. F12 jumps to those blocks. If the search exceeds 64 candidate files or 64 block calls, only an explicit result type remains available.
 * Paths relative to the project root or `#{__DIR__}` take precedence. When there is no precise match, Microlite can still use an unresolved render helper or a matching path suffix. For other template extensions, set `"files.associations": {"**/views/*.html": "html.ecr"}` in VS Code.
 * If a macro inserts generated Crystal with `{{ read_file(path).id }}`, Microlite can follow balanced Crystal location markers in an already indexed file back to the original template. Hover, completion, hints and navigation use the unsaved template. A leading `~` marks partial type information because a generator may rewrite the code. Microlite does not rerun an external preprocessor that produced the file. Missing markers, dynamic paths and unsupported macro operations can leave the caller unknown.
+* When several templates contribute to one generated file, Microlite identifies each contributor but marks custom results as partial. Paths that a wrapper builds entirely from a non-path argument can remain unresolved.
 
 ## Type inference
 
@@ -189,7 +184,7 @@ The search uses public instance methods, inherited methods and mixins from the c
 
 Go to Implementation can return several [structural matches](../tests/structural_implementation.rs) even when Go to Definition has no unique answer. The search uses operations on the same binding, typed arguments it flows into and branch guards. It works in uncalled methods and never samples callers. Results are limited to visible declarations and can be incomplete when an operation exceeds the analysis budget or a macro cannot be expanded.
 
-The solver follows one unambiguous call to a helper in the same file. It checks operations on individual block parameters, including destructured pairs and nested blocks. For example, `table.each { |key, value| value.changed? }` constrains the second input. An unrelated implementation of `each` can still make the table type ambiguous. See the [navigation and latency measurements](../bench/structural.md) for real examples and remaining limits.
+The solver follows one unambiguous call to a helper in the same file. It checks operations on individual block parameters, including destructured pairs and nested blocks. For example, `table.each { |key, value| value.changed? }` constrains the second input. An unrelated implementation of `each` can still make the table type ambiguous.
 
 Hover, navigation and hints request expression types on demand. Microlite keeps a bounded cache for the active Crystal tree and clears it when documents or project inputs change. Indexed method summaries live with their source files. Recursive summaries use reachable exits to refine the result within a work limit.
 

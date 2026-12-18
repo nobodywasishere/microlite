@@ -11,12 +11,6 @@ cmp "$stage/crystal/shard.lock" "$repo/shard.lock"
 cp -R "$repo/lib" "$stage/crystal/"
 cd "$stage/crystal"
 shards check
-cat >>shard.yml <<'YAML'
-
-crystalline:
-  main: src/compiler/crystal.cr
-  flags: [i_know_what_im_doing]
-YAML
 cat >.microlite.json <<'JSON'
 {"entrypoints":[{"path":"src/compiler/crystal.cr","flags":["i_know_what_im_doing"]}],"stdlibPath":"src"}
 JSON
