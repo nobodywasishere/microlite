@@ -616,6 +616,21 @@ struct FileEffects {
     finished: bool,
 }
 
+// Keep just one unpublished graph across a burst of editor changes.
+struct Replay {
+    graph: Live,
+    changed: HashSet<usize>,
+}
+
+// Body and location reads are tracked separately by the macro host. Macro
+// templates can also observe their definition line without a host read.
+fn same_definition_lines(old: &Index, next: &Index) -> bool {
+    old.declarations
+        .iter()
+        .zip(&next.declarations)
+        .all(|(a, b)| a.macro_scope.is_none() || a.range.start_line() == b.range.start_line())
+}
+
 #[derive(Default)]
 pub struct Live {
     // Reflection and runtime lookup share the same require order and
@@ -632,9 +647,7 @@ pub struct Live {
     source_gaps: HashMap<String, HashSet<String>>,
     effects: Vec<FileEffects>,
     order: Vec<usize>,
-    // Keep at most one unpublished graph and the count of reusable files.
-    // Consecutive edits can shorten the prefix before the next query.
-    prefix: Option<(Box<Live>, usize)>,
+    replay: Option<Box<Replay>>,
 }
 
 impl Live {
@@ -673,13 +686,13 @@ impl Live {
         self.displaced(uri, old, next).is_none()
     }
 
-    // An incompatible edit displaces the graph. If we can keep a prefix,
-    // return an empty graph instead of retaining a second copy for undo.
+    // An incompatible edit displaces the graph. During a replay, return an
+    // empty graph instead of retaining a second copy for undo.
     pub fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
-        let graph = self.prefix.as_ref().map_or(&*self, |(old, _)| old.as_ref());
+        let graph = self.replay.as_ref().map_or(&*self, |old| &old.graph);
         let file = graph.paths.iter().position(|path| path == uri)?;
         let same = old.same_macro_declarations(next);
-        if self.prefix.is_none() && same
+        if self.replay.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
             // Hygienic names embed invocation offsets. Body edits can
             // reuse them when every expansion starts at the same byte.
@@ -701,32 +714,19 @@ impl Live {
         }
         // All physical declarations are registered before the first call.
         // Earlier files can read them (including macro definition lines), but
-        // cannot see later generated declarations. Finished hooks, including
-        // generated ones, run last and can observe the entire suffix.
-        if same
-            && old
-                .declarations
-                .iter()
-                .zip(&next.declarations)
-                .all(|(a, b)| {
-                    a.macro_scope.is_none() || a.range.start_line() == b.range.start_line()
-                })
-            && let Some(edit) = graph.order.iter().position(|&i| i == file)
-        {
-            let end = graph.order[..edit]
-                .iter()
-                .position(|&i| graph.effects[i].finished)
-                .unwrap_or(edit);
-            if end > 0 {
-                if let Some((_, retained)) = &mut self.prefix {
-                    *retained = (*retained).min(end);
-                } else {
-                    self.prefix = Some((Box::new(std::mem::take(self)), end));
-                }
-                return Some(Self::default());
+        // cannot see later generated declarations during ordinary expansion.
+        if same && graph.order.contains(&file) && same_definition_lines(old, next) {
+            if let Some(old) = &mut self.replay {
+                old.changed.insert(file);
+            } else {
+                self.replay = Some(Box::new(Replay {
+                    graph: std::mem::take(self),
+                    changed: HashSet::from([file]),
+                }));
             }
+            return Some(Self::default());
         }
-        self.prefix = None;
+        self.replay = None;
         Some(std::mem::take(self))
     }
 
@@ -770,10 +770,10 @@ impl Live {
         inputs: Option<super::Inputs<'_>>,
         order: Vec<usize>,
     ) -> Self {
-        let prefix = self
-            .prefix
+        let mut replay = self
+            .replay
             .take()
-            .filter(|(old, _)| old.matches(files, target) && old.order == order);
+            .filter(|old| old.graph.matches(files, target) && old.graph.order == order);
         drop(self);
         let mut live = Self {
             effects: (0..files.len()).map(|_| FileEffects::default()).collect(),
@@ -808,26 +808,10 @@ impl Live {
         for cached in added {
             install(&mut hooks, cached);
         }
-        // Reinstall generated definitions and hooks at their original point
-        // in require order. No macro evaluation or fragment parsing here.
-        if let Some((mut old, end)) = prefix {
-            live.location_macros = old.location_macros;
-            for &i in &order[..end] {
-                let (_, added) = sources.pop().unwrap();
-                install(&mut hooks, added);
-                let (uri, source) = files[i];
-                live.effects[i] = std::mem::take(&mut old.effects[i]);
-                if old.position_sensitive.contains(uri) {
-                    live.position_sensitive.insert(uri.to_owned());
-                }
-                if let Some(index) = old.indexes.remove(uri) {
-                    let from = source.declarations.len();
-                    install(&mut hooks, register(&mut macros, i, &index, from));
-                    owners.register(i, &index, from);
-                    overlays[i] = Some(index);
-                }
-            }
+        if let Some(old) = &mut replay {
+            live.location_macros = std::mem::take(&mut old.graph.location_macros);
         }
+        let mut edited: Option<usize> = None;
         live.order = order;
         let mut parser = crate::parser();
         loop {
@@ -837,7 +821,45 @@ impl Live {
                 && let Some((i, added)) = sources.pop()
             {
                 install(&mut hooks, added);
-                let index = files[i].1;
+                let (uri, index) = files[i];
+                // The previous file and all its nested invocations are done.
+                // Resume reuse only when the next file sees the same declarations.
+                if let Some(last) = edited.take()
+                    && let Some(old) = &replay
+                {
+                    let (path, source) = files[last];
+                    let before = old.graph.indexes.get(path).unwrap_or(source);
+                    let after = overlays[last].as_ref().unwrap_or(source);
+                    if old.graph.effects[last].finished
+                        || live.effects[last].finished
+                        || !before.same_macro_declarations(after)
+                        || !same_definition_lines(before, after)
+                    {
+                        replay = None;
+                    }
+                }
+                // Finished hooks can observe every file. Replay them and the
+                // files that generate them, even if their source did not change.
+                if let Some(old) = &mut replay
+                    && old.changed.contains(&i)
+                {
+                    edited = Some(i);
+                } else if let Some(old) = &mut replay
+                    && !old.graph.effects[i].finished
+                {
+                    let old = &mut old.graph;
+                    live.effects[i] = std::mem::take(&mut old.effects[i]);
+                    if old.position_sensitive.contains(uri) {
+                        live.position_sensitive.insert(uri.to_owned());
+                    }
+                    if let Some(saved) = old.indexes.remove(uri) {
+                        let from = index.declarations.len();
+                        install(&mut hooks, register(&mut macros, i, &saved, from));
+                        owners.register(i, &saved, from);
+                        overlays[i] = Some(saved);
+                    }
+                    continue;
+                }
                 for site in index.sites.iter().rev().filter(|s| !s.finished()) {
                     pending.push(Work::source(i, site));
                 }
@@ -1530,16 +1552,81 @@ end"#,
         let old = index("class Item\n  {% if true %}def added; end{% end %}\nend");
         let next = index("class Item\n  {% if false %}def added; end{% end %}\nend");
         let mut live = Live::collect(
-            &[("main", &old), ("hook", &hook), ("lib", &lib)],
+            &[("main", &old), ("lib", &lib), ("hook", &hook)],
             &DEFAULT_TARGET,
         );
         assert_eq!(generated(&live, "hook"), ["seen"]);
         let retained = live.get("lib").unwrap().1.paths.clone();
         assert!(!live.refresh("main", &old, &next));
-        let files = [("main", &next), ("hook", &hook), ("lib", &lib)];
+        let files = [("main", &next), ("lib", &lib), ("hook", &hook)];
         let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
         assert!(retained.shared_with(&live.get("lib").unwrap().1.paths));
         assert!(generated(&live, "hook").is_empty());
+    }
+
+    #[test]
+    fn generated_finished_hooks_see_the_new_suffix_without_rerunning_the_files_between() {
+        let hook = index(
+            r#"class Item
+  macro install
+    macro finished
+      def seen_\{{ @type.methods.size }}; end
+    end
+  end
+  install
+end"#,
+        );
+        let middle = index(
+            "{% if Item.has_method?(:seen_1) %}def premature; end{% else %}def retained; end{% end %}",
+        );
+        let old = index("class Item\n  {% if true %}def added; end{% end %}\nend");
+        let next = index("class Item\n  {% if false %}def added; end{% end %}\nend");
+        let mut live = Live::collect(
+            &[("main", &old), ("middle", &middle), ("hook", &hook)],
+            &DEFAULT_TARGET,
+        );
+        assert_eq!(generated(&live, "hook"), ["finished", "seen_1"]);
+        assert_eq!(generated(&live, "middle"), ["retained"]);
+        let retained = live.get("middle").unwrap().1.paths.clone();
+        assert!(!live.refresh("main", &old, &next));
+        let files = [("main", &next), ("middle", &middle), ("hook", &hook)];
+        let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+        let fresh = Live::collect(&files, &DEFAULT_TARGET);
+        assert!(retained.shared_with(&live.get("middle").unwrap().1.paths));
+        assert_eq!(generated(&live, "hook"), ["finished", "seen_0"]);
+        for path in ["main", "middle", "hook"] {
+            assert_eq!(generated(&live, path), generated(&fresh, path));
+        }
+    }
+
+    #[test]
+    fn unchanged_generated_signatures_keep_later_invocations_but_use_the_new_body() {
+        let old = index("{% if true %}def result; return 1; end{% end %}");
+        let next = index(r#"{% if true %}def result; return "ok"; end{% end %}"#);
+        let consumer = index("{% if true %}def stable; end{% end %}");
+        let mut live = Live::collect(&[("main", &consumer), ("dep", &old)], &DEFAULT_TARGET);
+        let retained = live.get("main").unwrap().1.paths.clone();
+        assert!(!live.refresh("dep", &old, &next));
+        let files = [("main", &consumer), ("dep", &next)];
+        let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![1, 0]);
+        assert!(retained.shared_with(&live.get("main").unwrap().1.paths));
+        let fresh = Live::collect(&files, &DEFAULT_TARGET);
+        let result = |live: &Live| live.get("dep").unwrap().1.declarations[0].ty.clone();
+        assert!(result(&fresh).is_some());
+        assert_eq!(result(&live), result(&fresh));
+    }
+
+    #[test]
+    fn a_generated_macro_with_the_same_name_can_change_its_output() {
+        let old = index("{% if true %}macro expose; def original; end; end{% end %}");
+        let next = index("{% if true %}macro expose; def updated; end; end{% end %}");
+        let consumer = index("expose");
+        let mut live = Live::collect(&[("main", &consumer), ("dep", &old)], &DEFAULT_TARGET);
+        assert_eq!(generated(&live, "main"), ["original"]);
+        assert!(!live.refresh("dep", &old, &next));
+        let files = [("main", &consumer), ("dep", &next)];
+        let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![1, 0]);
+        assert_eq!(generated(&live, "main"), ["updated"]);
     }
 
     #[test]

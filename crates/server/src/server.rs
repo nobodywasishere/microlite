@@ -701,6 +701,52 @@ mod expression_cache {
     }
 
     #[test]
+    fn replay_rechecks_raw_method_bodies_and_locations_in_dependencies() {
+        let mut s = Server::default();
+        rpc(
+            &mut s,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr"}]}}]}),
+        );
+        let lib = "class Item\n  def value; 42; end\nend\n{% if true %}def marker; 1; end{% end %}";
+        open(&mut s, LIB, lib);
+        open(
+            &mut s,
+            MAIN,
+            r#"require "./lib"
+{% begin %}
+  {% method = Item.methods.first %}
+  def read_{{method.line_number}}_{{method.body}}; end
+{% end %}"#,
+        );
+        let observed = |s: &mut Server| {
+            s.prepare_live(MAIN);
+            s.live
+                .get(MAIN)
+                .unwrap()
+                .1
+                .declarations
+                .last()
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(observed(&mut s), "read_2_42");
+        let changed = format!(
+            "\n{}",
+            lib.replace("42", "17").replace("marker; 1", "marker; 2")
+        );
+        rpc(
+            &mut s,
+            "textDocument/didChange",
+            json!({
+                "textDocument":{"uri":LIB,"version":2}, "contentChanges":[{"text":changed}]
+            }),
+        );
+        assert_eq!(observed(&mut s), "read_3_17");
+    }
+
+    #[test]
     fn editing_a_macro_block_keeps_required_expansions_in_the_sdk_and_project() {
         let lib = r#"macro wrap(&block)
   class Tool
