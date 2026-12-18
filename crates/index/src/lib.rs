@@ -467,7 +467,7 @@ pub fn literal_spelling(doc: &Document, node: Node) -> Option<&'static str> {
         "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
         "float" if doc.source(node).ends_with("f32") => "Float32",
         "float" => "Float64",
-        "string" => "String",
+        "string" | "heredoc_start" => "String",
         "char" => "Char",
         "regex" => "Regex",
         "tuple" => "Tuple",

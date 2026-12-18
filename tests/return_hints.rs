@@ -73,6 +73,19 @@ fn proc_call_uses_the_callable_result_on_each_receiver_arm() {
 }
 
 #[test]
+fn heredoc_expressions_have_string_type_before_the_extra_body_node() {
+    hint("msg¦ = <<-TEXT\n  hello\n  TEXT", "String");
+    hint(
+        "def render(name : String)¦\n  <<-HTML\n    <b>#{name}</b>\n    HTML\nend",
+        "String",
+    );
+    hint(
+        "def template\n  <<-'RAW'\n    #{unchanged}\n    RAW\nend\nraw¦ = template",
+        "String",
+    );
+}
+
+#[test]
 fn method_tails_use_local_evidence_and_the_signature_end() {
     for (source, expected) in [
         ("def empty¦\n # no result\nend", "Nil"),
