@@ -149,6 +149,19 @@ Use a **trusted** prepared compiler export. The script creates a new project and
 sh bench/editor.sh "$project"
 ```
 
-The test waits for a rename proposal to establish that indexing finished and checks inferred union hints on an uncalled method and its local variable. It saves an intentionally invalid call, waits for the real Crystal diagnostic, removes the call and waits for the diagnostic to clear. While waiting, it asks VS Code for a definition in the compiler source and verifies the exact destination on every reply.
+The test waits for a rename proposal to establish that indexing finished and checks inferred union hints on an uncalled method and its local variable. It adds a require for a file containing an invalid call and waits for a Crystal build diagnostic there. It then removes the require and waits for the next build to clear that diagnostic. Keeping the error in another file avoids counting the immediate removal of stale errors in the edited document. While waiting, it asks VS Code for a definition in the compiler source and verifies the exact destination on every reply.
 
 Save time runs through the editor's save promise. Diagnostic time includes the debounce, compilation and polling. The definition sample includes the whole wait, including time before the compiler starts. It measures VS Code command latency. UI frame rate is outside the test. Each invocation leaves an isolated profile with logs and a report in `target/editor-bench.*/`.
+
+## Unsaved typing in VS Code
+
+Use a trusted export. Pass a cycle count and one or more call sites after the project directory. The following command uses the same compiler locations as the [native edit sessions](edit-sessions.md).
+
+```sh
+sh bench/editor.sh "$project" 30 \
+  src/compiler/crystal/command.cr:380:16 src/path.cr:278:24 src/uri.cr:208:13
+```
+
+The script copies Crystal and ECR sources, manifests and Microlite configuration to a temporary project. It disables autosave and build checks. A site identifies the first character of a method after a dot with a one-based UTF-16 column. Choose a first site that resolves. Its initial definition request waits for indexing before the timed cycles start.
+
+The [runner](editor-session.cjs) opens documents in the editor, rotates through sites, types a dot and a partial method name, restores the line and checks the buffers against disk. It reports counts of missing answers by zero-based site and operation, without logging source text. Timing includes the editor command, document updates and the WASM worker. It excludes switching tabs and measuring when the UI paints.
