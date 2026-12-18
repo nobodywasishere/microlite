@@ -4,7 +4,7 @@ Crystal highlighting and navigation for VS Code. Microlite bundles the Crystal e
 
 The **Microlite · Indexing…** status bar item shows a file count while Microlite discovers files and a percentage once both totals are known. Hover to see the workspace and standard library counts separately. You can keep editing while Microlite indexes files in the background.
 
-After indexing, the first request can still need time to analyze a program. If a search, rename or type query takes more than 150 ms, the status bar shows the current operation until it finishes or you cancel it.
+Hover, completion, navigation and workspace searches wait for both scans to finish. Syntax diagnostics, quick fixes, outlines, folding and selection stay available. If a search, rename or type query takes more than 150 ms after indexing, the status bar shows the current operation until it finishes or you cancel it.
 
 ## Upgrading
 
@@ -240,7 +240,7 @@ The native server and trusted local VS Code sessions use an explicit `stdlibPath
 
 ## Standard library
 
-Microlite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy. The prelude and common types load first. Other results become available as background indexing progresses.
+Microlite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy.
 
 The prelude supplies types such as `String` and `Deque`. Add `require "http/client"` or `require "json"` to bring optional APIs into scope. Completion inside a require string searches the whole index. F12 opens the matching source in that same installation. Local shards take precedence.
 
@@ -256,6 +256,6 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 ## Scope
 
-This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document and workspace symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. Results can be incomplete during indexing.
+This preview provides highlighting, formatting, compiler checks on save, live diagnostics, quick fixes, references, guarded rename, definition, hover, completion, signature help, type and argument hints and document and workspace symbols. It follows relative requires, including `/*` and `/**`, and uses open buffers in preference to disk. Background discovery covers up to 10,000 Crystal files. If a scan hits that limit or a read fails, navigation can be incomplete and rename stays disabled.
 
 Type inference and overload selection are partial. Compiler reflection needs trusted local save checks. Running other generators during analysis requires separate session permission. Other installed Crystal language servers can supply additional or duplicate results.

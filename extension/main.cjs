@@ -217,6 +217,7 @@ async function* installedFiles(root, client) {
 // show a count until both totals are known instead of revising a percentage.
 function indexingStatus() {
   let item = vscode.window.createStatusBarItem("microlite.indexing", vscode.StatusBarAlignment.Left);
+  const waiting = new Set();
   item.name = "Microlite indexing";
   const title = "$(loading~spin) Microlite · Indexing…";
   item.text = title;
@@ -243,7 +244,25 @@ function indexingStatus() {
   return {
     workspace: (done, total) => report(workspace, done, total),
     library: (done, total) => report(library, done, total),
-    dispose() { item?.dispose(); item = undefined; }
+    get active() { return !!item; },
+    wait(token) {
+      // Drop cancelled providers immediately, even if a disk read is stuck.
+      return new Promise(resolve => {
+        let cancellation;
+        const finish = ready => {
+          waiting.delete(finish);
+          cancellation?.dispose();
+          resolve(ready);
+        };
+        waiting.add(finish);
+        cancellation = token.onCancellationRequested?.(() => finish(false));
+      });
+    },
+    dispose() {
+      item?.dispose();
+      item = undefined;
+      for (const finish of waiting) finish(true);
+    }
   };
 }
 
@@ -283,8 +302,7 @@ async function loadLibrary(context, client) {
     await Promise.all(priority.slice(i, i + 8).map(send));
   }
 
-  // Only the small priority set precedes the first editor request. Then wait
-  // for the worker after each batch so interactive requests can pass through.
+  // Yield between batches so edits and syntax queries can pass through.
   async function index() {
     const bundledFiles = root === bundled ? rest.split(/\r?\n/).filter(Boolean) : undefined;
     const files = bundledFiles ?? installedFiles(root, client);
@@ -310,7 +328,6 @@ async function loadLibrary(context, client) {
     // Even a priority-only SDK needs an acknowledgement from the worker.
     if (batch.length || (seen.size === priority.length && loaded)) await flush();
     client.indexing.library(loaded, loaded);
-    if (seen.size > priority.length && !client.stopped) client.hints.fire();
   }
   return { rootUri, index };
 }
@@ -760,7 +777,6 @@ function syncFiles(context, client, library) {
       await client.request("microlite/barrier");
       client.indexing.workspace(end, total);
     }
-    if (!stopped && total) client.hints.fire();
   }
   return index();
 }
@@ -1004,16 +1020,17 @@ exports.activate = async context => {
     const renaming = method === "rename" || method === "prepareRename";
     const incomplete = () => !client.indexed || client.scanFailed || client.reading.size;
     if (renaming && incomplete()) throw new Error("Rename requires a complete workspace index.");
-    const revision = client.revision, version = doc.version;
+    const local = ["documentSymbol", "foldingRange", "selectionRange", "codeAction"].includes(method);
+    const version = doc.version;
+    const stale = () => token.isCancellationRequested || doc.isClosed || version !== doc.version;
+    if (!local && client.indexing.active && (!await client.indexing.wait(token) || stale())) return;
+    const revision = client.revision;
     const result = await client.request("textDocument/" + method, {
       textDocument: documentId(doc), ...params
     }, token);
-    if (token.isCancellationRequested || doc.isClosed || version !== doc.version) return;
+    if (stale()) return;
     if (renaming && incomplete()) return;
-    // Syntax queries only depend on this document.
-    if (revision === client.revision || ["documentSymbol", "foldingRange", "selectionRange"].includes(method)) {
-      return result;
-    }
+    if (local || revision === client.revision) return result;
   };
 
   const goTo = method => async (doc, pos, token) => {
@@ -1160,11 +1177,6 @@ exports.activate = async context => {
     }),
     languages.registerDocumentLinkProvider(selector, {
       async provideDocumentLinks(doc, token) {
-        // VS Code can request links just once on open, before the SDK or
-        // imported files have arrived. Wait off the interactive request path.
-        const version = doc.version;
-        await client.ready;
-        if (doc.isClosed || version !== doc.version) return;
         const items = await request("documentLink", doc, token);
         return items?.map(item => new vscode.DocumentLink(range(item.range), Uri.parse(item.target)));
       }
@@ -1186,6 +1198,7 @@ exports.activate = async context => {
     languages.registerWorkspaceSymbolProvider({
       async provideWorkspaceSymbols(query, token) {
         if (token.isCancellationRequested) return;
+        if (client.indexing.active && !await client.indexing.wait(token)) return;
         const revision = client.revision;
         const items = await client.request("workspace/symbol", { query }, token);
         if (token.isCancellationRequested || revision !== client.revision) return;
@@ -1203,7 +1216,7 @@ exports.activate = async context => {
   workspace.textDocuments.forEach(opened);
   if (!library) client.indexing.library(0, 0);
   client.filesReady = syncFiles(context, client, library);
-  client.ready = Promise.allSettled([client.filesReady, library?.index()]).then(results => {
+  Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
     client.indexing.dispose();
     live.refresh();
