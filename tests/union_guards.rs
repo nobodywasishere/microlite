@@ -498,3 +498,91 @@ def run(flag)
         }
     }
 }
+
+#[test]
+fn abstract_receiver_calls_join_inferred_defaults_and_overrides_without_callers() {
+    let program = r#"abstract class Parent
+  def data; nil; end
+  def base
+    value = data
+    va¦lue
+  end
+end
+class Basic < Parent
+end
+class Detailed < Parent
+  def data; "content"; end
+end
+class Unrelated
+  def data; 42; end
+end
+class Child < Parent
+  def data(other); true; end
+end"#;
+    for call in ["data", "self.data", "data()"] {
+        let source = program.replace("value = data", &format!("value = {call}"));
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            "value : String?",
+            "{call}"
+        );
+    }
+    for (ty, expected) in [
+        ("Parent", "String?"),
+        ("Basic", "Nil"),
+        ("Detailed", "String"),
+    ] {
+        let source = format!(
+            "{}\ndef test(x : {ty}); v = x.data; ¦v; end",
+            program.replace('¦', "")
+        );
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            format!("v : {expected}")
+        );
+    }
+    let unknown = program.replace(
+        "class Basic < Parent",
+        "class Basic < Parent\n  def data; missing; end",
+    );
+    assert_eq!(
+        query("hover", &unknown)["contents"]["value"],
+        "value : ~String?"
+    );
+    let contract = program.replace("def data; nil;", "def data : String?; nil;");
+    assert_eq!(
+        query("hover", &contract)["contents"]["value"],
+        "value : String?"
+    );
+    let inherited = program
+        .replace(
+            "def data; \"content\"; end",
+            "def data; val = super; val; end",
+        )
+        .replace('¦', "")
+        .replace("super; val", "super; v¦al");
+    assert_eq!(query("hover", &inherited)["contents"]["value"], "val : Nil");
+}
+
+#[test]
+fn an_untyped_virtual_reader_preserves_block_receivers_across_a_nil_default() {
+    let source = r#"class Object
+  def pass(&); yield self; end
+end
+class Nil
+  def pass(&); nil; end
+end
+abstract class Base
+  def parent; nil; end
+  def find; parent.pass(&.la¦bel); end
+end
+class Branch < Base
+  def parent : Node; Node.new; end
+end
+class Node
+  def label : String; end
+end"#;
+    let target = query("definition", source);
+    assert_eq!(target.as_array().unwrap().len(), 1, "{target}");
+    assert_eq!(target[0]["range"]["start"]["line"], 14);
+}

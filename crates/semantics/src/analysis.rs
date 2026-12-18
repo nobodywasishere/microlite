@@ -1154,7 +1154,15 @@ impl<'a> Ctx<'a> {
             }
         } else {
             let agreed = self.selected_result(node, target, name, &matches, &dispatch, depth);
-            if !partial {
+            if let [(_, method)] = matches.as_slice()
+                && !target.class
+                && scope.is_none()
+                && method.return_slot.is_some()
+                && !method.private
+                && self.is_abstract_type(&target.name)
+            {
+                self.add_override_results(target, method, &mut result, depth)?;
+            } else if !partial {
                 return agreed;
             }
             result.add_type(agreed)?;

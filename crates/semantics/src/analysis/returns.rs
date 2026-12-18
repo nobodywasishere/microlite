@@ -132,6 +132,42 @@ impl<'a> Ctx<'a> {
         Some(agreed)
     }
 
+    // A subclass can replace an inferred default result. Collect overrides
+    // from the method index, including generated readers.
+    pub(super) fn add_override_results(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        result: &mut Results<'_>,
+        depth: u8,
+    ) -> Option<()> {
+        let base = super::generics::base(&target.name);
+        let mut budget = Limits::summary_budget(depth)?;
+        for (uri, file) in &self.program.files {
+            for child in file.instance_methods(&method.name) {
+                if child.owner() == base
+                    || child.is_abstract()
+                    || !self.overrides(target, child, method)
+                    || !self
+                        .lineage(&self.paths.member(child.owner()))
+                        .iter()
+                        .any(|ty| ty == base)
+                {
+                    continue;
+                }
+                let Some(name) = self.implementing_type(child.owner(), &target.name) else {
+                    continue;
+                };
+                let recv = self.paths.member(&name);
+                result.add_type(self.detached_result(&recv, &[(*uri, child)], &mut budget))?;
+                if budget == 0 {
+                    return result.add(UNKNOWN, false);
+                }
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn method_result(
         &self,
         target: &Receiver,
