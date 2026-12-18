@@ -39,8 +39,11 @@ jobs:
           # 0.29.1 was 12,148,923 bytes. Allow 5% growth.
           wc -c extension/microlite.wasm
           test "$(wc -c < extension/microlite.wasm)" -le 12756369
-      - name: Load the built module in the extension worker and query unsaved files
-        run: node --test --test-name-pattern='^the packaged worker answers' extension/test/worker.mjs
+      - name: Check unsaved files, shard visibility, scheduling and cancellation in the WASM worker
+        run: >-
+          node --test
+          --test-name-pattern='^(the packaged worker answers|interactive reads pass queued|WASM observes cancellation|nodoc completion)'
+          extension/test/worker.mjs extension/test/providers.mjs
       - name: Run release tests with LTO and longer edit histories
         env:
           EDIT_SEEDS: "64"

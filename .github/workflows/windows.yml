@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - name: Check build arguments, timeouts and process tree cancellation
+        run: node --test extension/test/build-process.mjs
       - uses: tree-sitter/setup-action/cli@v1
         with:
           tree-sitter-ref: v0.27.2
