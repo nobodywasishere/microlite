@@ -667,6 +667,50 @@ mod expression_cache {
     }
 
     #[test]
+    fn member_completion_reuses_inherited_methods_across_edits() {
+        let mut s = Server::default();
+        let lib = "abstract struct Base\n  macro inherited\n    def title; end\n  end\nend";
+        rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":lib}));
+        let source = |expr: &str| {
+            format!(
+                "require \"./lib\"\nstruct Card < Base\n  def show(item : Card)\n    {expr}\n\n    if item\n      1\n    end\n  end\nend"
+            )
+        };
+        open(&mut s, MAIN, &source("item"));
+        let offers = |s: &mut Server, expr: &str, label: &str| {
+            let items = rpc(
+                s,
+                "textDocument/completion",
+                json!({
+                    "textDocument":{"uri":MAIN}, "position":{"line":3,"character":4 + expr.len()}
+                }),
+            );
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == label)
+        };
+        s.prepare_live(MAIN);
+        for (version, expr) in ["item.", "item.t", "item.ti", "item."].iter().enumerate() {
+            rpc(
+                &mut s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":MAIN,"version":version + 2},
+                    "contentChanges":[{"text":source(expr)}]
+                }),
+            );
+            // A query can silently rebuild a discarded graph. Check before asking.
+            assert!(s.live.get(MAIN).is_some(), "{expr}");
+            assert!(offers(&mut s, expr, "title"), "{expr}");
+        }
+        open(&mut s, LIB, &lib.replace("title", "name"));
+        assert!(!offers(&mut s, "item.", "title"));
+        assert!(offers(&mut s, "item.", "name"));
+    }
+
+    #[test]
     fn indexed_paths_survive_edits_and_are_local_to_one_server() {
         let mut s = Server::default();
         let class = "class Shop::Item\n  def price; 1; end\nend";
