@@ -218,7 +218,7 @@ impl<'a> Ctx<'a> {
     // the input. Missing SDK types and open interfaces cannot be ruled out.
     pub(super) fn matching_bound(&self, read: Node<'a>, bounds: Vec<String>) -> Option<String> {
         let requirements = self.requirements(self.local(read)?, Goal::Binding)?;
-        let mut matched = None;
+        let mut matched = Vec::new();
         for bound in bounds {
             let base = super::generics::base(&bound);
             if !self.contributing(base).any(|(_, index)| {
@@ -231,11 +231,33 @@ impl<'a> Ctx<'a> {
             }) {
                 return None;
             }
-            if self.satisfies(&bound, &requirements) && matched.replace(bound).is_some() {
-                return None;
+            if self.satisfies(&bound, &requirements) {
+                matched.push(bound);
             }
         }
-        matched
+        if matched.len() == 1 {
+            return matched.pop();
+        }
+        // Overloads can still impose a common restriction. Keep the
+        // nearest shared class, excluding universal roots and raw generics.
+        let mut parents = self.lineage(&self.paths.member(matched.first()?));
+        for ty in &matched[1..] {
+            let lineage = self.lineage(&self.paths.member(ty));
+            parents.retain(|name| lineage.contains(name));
+        }
+        parents
+            .into_iter()
+            .find(|name| {
+                !matches!(name.as_str(), "Object" | "Value" | "Reference")
+                    && self.type_parameters(name).is_none()
+                    && self.contributing(name).any(|(_, index)| {
+                        index.constants.get(name).is_some_and(|ids| {
+                            ids.iter()
+                                .any(|&i| matches!(index.declarations[i].kind, 5 | 23))
+                        })
+                    })
+            })
+            .map(|ty| ty.to_string())
     }
 
     // F12 needs a single defining owner. Go to Implementation can keep all

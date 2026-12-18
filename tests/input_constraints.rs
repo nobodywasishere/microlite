@@ -288,6 +288,30 @@ fn independent_input_bounds_select_the_most_specific_known_restriction() {
 }
 
 #[test]
+fn overloads_constrain_an_input_to_their_nearest_shared_class() {
+    let lib = r#"class Root; end
+class Payload < Root; end
+class Header < Payload; end
+class Body < Payload; end
+def write(value : Header); end
+def write(value : Body); end"#;
+    for calls in ["", "render(Header.new)", "render(false)"] {
+        let source = format!("{lib}\ndef render(¦part); write(part); end\n{calls}");
+        assert_eq!(
+            query(&source, "hover")["contents"]["value"],
+            "part : ~Payload"
+        );
+    }
+    for more in [
+        "class Other; end\ndef write(value : Other); end",
+        "def write(value); end",
+    ] {
+        let source = format!("{lib}\n{more}\ndef render(¦part); write(part); end");
+        assert_eq!(query(&source, "hover")["contents"]["value"], "part : _");
+    }
+}
+
+#[test]
 fn intersect_operations_with_available_argument_restrictions() {
     let lib = r#"class Needle
   def width; end
