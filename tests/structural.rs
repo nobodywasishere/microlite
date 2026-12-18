@@ -773,3 +773,30 @@ end"#;
         assert_eq!(target[0]["range"]["start"]["line"], line, "{target}");
     }
 }
+
+#[test]
+fn a_self_result_can_preserve_the_shared_receiver_bound_across_overrides() {
+    let lib = r#"class Source
+  def ready? : Bool; end
+  def copy : self; end
+end
+class Local < Source
+  def copy : Local; end
+  def render : String; end
+end
+class Remote < Source
+  def copy : Remote; end
+  def render : String; end
+end"#;
+    inferred(
+        lib,
+        "writer.ready?; copy = writer.copy; copy.render",
+        Some("~Source"),
+    );
+    let different = lib.replace("copy : self", "copy : String");
+    inferred(
+        &different,
+        "writer.ready?; copy = writer.copy; copy.render",
+        None,
+    );
+}

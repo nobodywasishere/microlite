@@ -565,12 +565,22 @@ impl<'a> Ctx<'a> {
             // interface that supplies part of the required protocol.
             let mut shared = self.lineage(&self.paths.member(first));
             shared.retain(|parent| {
-                // A continuation can rule out a base implementation while
-                // several overrides still agree on the projected type.
-                (matches.contains(parent.as_str()) || !self.satisfies(parent, &requirements))
-                    && requirements
-                        .iter()
-                        .any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
+                if !matches.contains(parent.as_str()) && self.satisfies(parent, &requirements) {
+                    // A base returning self can still describe descendants
+                    // whose result supports more operations. An unrelated
+                    // result would hide what the viable overrides return.
+                    return distinct
+                        && requirements.iter().all(|req| {
+                            req.owners.contains(parent.as_str())
+                                && (self.continuations(req.expr).is_empty()
+                                    || self
+                                        .project(parent, req, &mut fuel)
+                                        .is_some_and(|r| !r.class && r.name == parent.as_str()))
+                        });
+                }
+                requirements
+                    .iter()
+                    .any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
             });
             for owner in &matches {
                 let parents = self.lineage(&self.paths.member(owner));
