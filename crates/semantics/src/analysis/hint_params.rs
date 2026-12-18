@@ -129,6 +129,9 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let write = (id.parent()?.kind() == "assign").then_some(id);
+        let structural = matches!(kind, Reads::Operations);
+        let mut writes =
+            crate::index::conditions::ordered_writes(self.doc, body, spelling, structural);
         let mut reads = Vec::new();
         for (offset, _) in source.match_indices(spelling) {
             let start = body.start_byte() + offset;
@@ -148,7 +151,6 @@ impl<'a> Ctx<'a> {
             // Spend the flow budget on the requested kind of evidence.
             // A keyword label is never a read of the same-named binding.
             let parent = read.parent()?;
-            let structural = matches!(kind, Reads::Operations);
             let relevant = match kind {
                 Reads::Operations | Reads::UnguardedReceivers => {
                     parent.child_by_field_name("receiver") == Some(read)
@@ -172,15 +174,7 @@ impl<'a> Ctx<'a> {
                 || super::ancestors(read)
                     .take_while(|&n| n != scope)
                     .any(|n| n.kind().starts_with("macro_"))
-                || crate::index::conditions::writes(
-                    self.doc,
-                    body,
-                    read,
-                    &mut crate::index::Steps::new(Limits::HINT_FLOW, "HINT_FLOW"),
-                    structural,
-                )
-                .as_deref()
-                    != Some(&[write])
+                || writes(read).as_deref() != Some(&[write])
                 || !crate::index::conditions::guards_at(
                     self.doc,
                     Some(id),

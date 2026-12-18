@@ -441,13 +441,67 @@ pub fn writes_before<'a>(
 // to check every intervening assignment in the current iteration.
 pub fn writes<'a>(
     doc: &Document,
-    mut scope: Node<'a>,
+    scope: Node<'a>,
     read: Node<'a>,
     budget: &mut Steps,
     first_iteration: bool,
 ) -> Option<Writes<'a>> {
+    writes_from(doc, scope, read, budget, first_iteration, vec![None])
+}
+
+// Reads of one binding arrive in source order. Each completed statement
+// contributes the same writes and costs the same number of steps to every
+// later read. Keep that prefix and fork only inside the current statement.
+pub fn ordered_writes<'a>(
+    doc: &'a Document,
+    body: Node<'a>,
+    name: &'a str,
+    first_iteration: bool,
+) -> impl FnMut(Node<'a>) -> Option<Writes<'a>> {
+    let mut steps = Steps::new(Limits::HINT_FLOW, "HINT_FLOW");
+    let mut prefix = Some(vec![None]);
+    let mut cursor = body.walk();
+    move |read| {
+        debug_assert_eq!(doc.source(read), name);
+        if body.kind() != "expressions" {
+            return writes(doc, body, read, &mut steps.clone(), first_iteration);
+        }
+        let target = body.child_containing_descendant(read).unwrap_or(read);
+        let mut live = prefix.take()?;
+        if cursor.node() == body {
+            steps.visit()?;
+            cursor.goto_first_child();
+        }
+        while cursor.node() != target {
+            let stmt = cursor.node();
+            if stmt.is_named() && !stmt.is_extra() {
+                follow(
+                    doc,
+                    stmt,
+                    name,
+                    &mut live,
+                    &mut LoopExits::default(),
+                    &mut steps,
+                )?;
+            }
+            if !cursor.goto_next_sibling() {
+                return None;
+            }
+        }
+        prefix = Some(live.clone());
+        writes_from(doc, target, read, &mut steps.clone(), first_iteration, live)
+    }
+}
+
+fn writes_from<'a>(
+    doc: &Document,
+    mut scope: Node<'a>,
+    read: Node<'a>,
+    budget: &mut Steps,
+    first_iteration: bool,
+    mut live: Writes<'a>,
+) -> Option<Writes<'a>> {
     let name = doc.source(read);
-    let mut live = vec![None];
     while scope != read && !live.is_empty() {
         budget.visit()?;
         // Tree-sitter returns None for an immediate child.
@@ -728,6 +782,88 @@ fn follow<'a>(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    // Compare every use to an independent walk from the method start.
+    // A read inside a branch must not advance the enclosing prefix.
+    fn check_reads(source: &str) {
+        let doc = Document::new(
+            &mut crate::parser(),
+            format!("def run(item)\n{source}\nend"),
+            0,
+        );
+        let body = doc
+            .tree
+            .root_node()
+            .named_child(0)
+            .unwrap()
+            .child_by_field_name("body")
+            .unwrap();
+        assert_eq!(body.kind(), "expressions");
+        let reads = doc
+            .source(body)
+            .match_indices("item")
+            .filter_map(|(offset, _)| {
+                let start = body.start_byte() + offset;
+                body.named_descendant_for_byte_range(start, start + 4)
+                    .filter(|n| n.kind() == "identifier")
+            })
+            .collect::<Vec<_>>();
+        assert!(reads.len() >= 2);
+        for first in [true, false] {
+            let expected = Limits::capture(|| {
+                reads
+                    .iter()
+                    .map(|&read| {
+                        writes(
+                            &doc,
+                            body,
+                            read,
+                            &mut Steps::new(Limits::HINT_FLOW, "HINT_FLOW"),
+                            first,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let actual = Limits::capture(|| {
+                reads
+                    .iter()
+                    .copied()
+                    .map(ordered_writes(&doc, body, "item", first))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(actual, expected, "first iteration = {first}, {source}");
+        }
+    }
+
+    #[test]
+    fn ordered_flow_matches_independent_walks_through_branches_and_rebindings() {
+        for code in [
+            "item; f(item, item); item = copy(item); use(item)",
+            "if item; item = other; use(item); else; item; end; item",
+            "case item; when Nil; return; else; f(item); end; item",
+            "while active; use(item); item = other; next; end; item",
+            "list.each { |item| item = other; use(item) }; item",
+            "list.each { use(item); item = other; break }; item",
+            "begin; use(item); item = other; rescue; recover(item); ensure; reset(item); end; item",
+            "item; item += 1; item; item",
+            "item; raise; item; use(item)",
+            "item; # item\nitem; if ready; item.; end; item",
+        ] {
+            check_reads(code);
+        }
+    }
+
+    #[test]
+    fn ordered_flow_charges_the_prefix_but_shares_no_budget_between_reads() {
+        check_reads(&format!(
+            "item; {} item; f(item); item; item",
+            "tick; ".repeat(Limits::HINT_FLOW - 4)
+        ));
+        check_reads(&format!(
+            "item; {} item; item",
+            "tick; ".repeat(Limits::HINT_FLOW)
+        ));
+    }
 
     fn after_branch(text: &str) -> (usize, Vec<Guard>) {
         let doc = Document::new(&mut crate::parser(), format!("{text}\nitem"), 0);

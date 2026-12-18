@@ -927,3 +927,45 @@ end"#;
         "item : ~Record"
     );
 }
+
+#[test]
+fn untyped_parameter_uses_independent_receiver_evidence_across_statements() {
+    let lib = r#"
+class Payload
+end
+class Left
+  def first?; end
+  def consume(value : Payload); end
+end
+class Right
+  def second?; end
+  def consume(value : Payload); end
+end
+class Other
+  def consume(value : String); end
+end"#;
+    let src = r#"def render(wri¦ter)
+  left = source_one
+  if left.first?
+    left.consume(writer)
+  end
+  right = source_two
+  if right.second?
+    right.consume(writer)
+  end
+end"#;
+    for calls in ["", "\nrender(true)", "\nrender(unknown)\nrender(1)"] {
+        let hover = query(lib, &format!("{src}{calls}"), "hover");
+        assert_eq!(hover["contents"]["value"], "writer : ~Payload");
+    }
+    let nilable = src.replace("wri¦ter)", "wri¦ter = nil)");
+    assert_eq!(
+        query(lib, &nilable, "hover")["contents"]["value"],
+        "writer : ~Payload?"
+    );
+    let conflicting = lib.replacen("value : Payload", "value : String", 1);
+    assert_eq!(
+        query(&conflicting, src, "hover")["contents"]["value"],
+        "writer : _"
+    );
+}

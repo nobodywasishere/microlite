@@ -636,6 +636,7 @@ fn yields(
 
 // Nested scans borrow the caller's remaining steps, including the limit
 // name, so a write inside a yield is charged to that yield.
+#[derive(Clone)]
 pub struct Steps {
     remaining: usize,
     name: &'static str,
