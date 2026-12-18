@@ -514,10 +514,10 @@ impl Context<'_> {
     }
 
     fn members(&self, path: &str, class: bool, name: &str, args: &[Value]) -> Option<Value> {
-        let fields = name == "instance_vars";
+        let fields = matches!(name, "instance_vars" | "class_vars");
         let mut seen = BTreeSet::new();
         let mut out = vec![];
-        let scopes = if name == "methods" {
+        let scopes = if matches!(name, "methods" | "class_vars") {
             vec![path.into()]
         } else {
             self.hierarchy(path)?
@@ -539,7 +539,10 @@ impl Context<'_> {
                         continue;
                     }
                     if fields {
-                        if !d.name.starts_with('@') || !seen.insert(&d.name) {
+                        if (d.kind == 13) != (name == "class_vars")
+                            || !d.name.starts_with('@')
+                            || !seen.insert(&d.name)
+                        {
                             continue;
                         }
                         out.push(Value::Field(f, i));
@@ -935,25 +938,9 @@ impl Context<'_> {
                     Nil
                 }
             }
-            ("methods" | "all_methods" | "instance_vars", []) | ("has_method?", [_]) => {
+            ("methods" | "all_methods" | "instance_vars" | "class_vars", [])
+            | ("has_method?", [_]) => {
                 return self.members(path, class, name, args);
-            }
-            ("class_vars", []) => {
-                let mut vars = vec![];
-                let mut seen = BTreeSet::new();
-                for (f, uri, idx) in self.files_for(path) {
-                    for (i, d) in idx.declarations.iter().enumerate() {
-                        if d.kind == 13
-                            && d.owner() == path
-                            && d.name.starts_with("@@")
-                            && self.visible(uri, d)
-                            && seen.insert(&d.name)
-                        {
-                            vars.push(Field(f, i));
-                        }
-                    }
-                }
-                Array(vars)
             }
             ("ancestors", []) => Array(
                 self.hierarchy(path)?

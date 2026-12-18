@@ -180,7 +180,7 @@ impl<'a> Ctx<'a> {
                 .files
                 .iter()
                 .flat_map(|(_, index)| &index.declarations)
-                .filter(|d| d.field_restriction || d.kind == 13 && d.ty.is_some())
+                .filter(|d| d.field_restriction)
                 .map(|d| (d.owner(), d.name.as_str()))
                 .collect()
         });

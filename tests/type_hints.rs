@@ -212,6 +212,8 @@ fn class_fields_are_visible_after_assignment_and_not_reannotated() {
         r#"class Store
   @@total«Int32» = 0
   @@total = 1
+  @@label : String
+  @@label = "store"
   count«Int32» = @@total
 end
 "#,
