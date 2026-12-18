@@ -27,7 +27,7 @@ use record::record_name;
 pub mod returns;
 #[cfg(feature = "trace-types")]
 mod trace;
-use crate::document::{Document, Span, documentation};
+use crate::document::{Document, Span, doc_comment};
 use crate::types::{Interner, PathId, TypeRef, numbers::integer_type, unions::UNKNOWN};
 use std::collections::BTreeMap;
 use tree_sitter::Node;
@@ -239,6 +239,7 @@ pub struct Declaration {
     // relative to the signature and before any forall clause.
     pub return_slot: Option<u32>,
     pub documentation: Option<String>,
+    pub nodoc: bool,
     pub yields: bool,
     pub block_inputs: BlockInputs,
     /// A bound was reached while collecting the method's yield sites.
@@ -1382,10 +1383,36 @@ impl Index {
         index
     }
 
-    fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
-        if let Some(site) = sites::Site::collect(doc, node, owner, &mut self.incomplete_sites) {
-            self.sites.push(site);
+    // Scope the directive to this declaration and its lexical children. A
+    // reopening of the same type can introduce its own public declarations.
+    fn hide_since(&mut self, declarations: usize, sites: usize) {
+        for d in &mut self.declarations[declarations..] {
+            d.nodoc = true;
         }
+        for site in &mut self.sites[sites..] {
+            site.nodoc = true;
+        }
+    }
+
+    pub fn hide_in_completion(&mut self) {
+        self.hide_since(0, 0);
+    }
+
+    fn visit(&mut self, doc: &Document, node: Node, owner: &str) {
+        let Some(site) = sites::Site::collect(doc, node, owner, &mut self.incomplete_sites) else {
+            return self.visit_node(doc, node, owner);
+        };
+        let first = self.declarations.len();
+        let sites = self.sites.len();
+        let hidden = site.nodoc;
+        self.sites.push(site);
+        self.visit_node(doc, node, owner);
+        if hidden {
+            self.hide_since(first, sites);
+        }
+    }
+
+    fn visit_node(&mut self, doc: &Document, node: Node, owner: &str) {
         let in_enum = || {
             node.parent()
                 .and_then(|n| n.parent())
@@ -1802,10 +1829,11 @@ impl Index {
         };
         // Crystal's :ditto: copies the preceding documentation, optionally
         // appending a paragraph. A copied comment does not replace the original.
-        let mut docs = documentation(doc, full);
+        let (mut docs, mut nodoc) = doc_comment(doc, full);
         if let Some(text) = docs.as_deref().map(str::trim)
             && (text == ":ditto:" || text.starts_with(":ditto:\n"))
         {
+            nodoc = self.last_doc.is_some_and(|i| self.declarations[i].nodoc);
             let previous = self
                 .last_doc
                 .and_then(|i| self.declarations[i].documentation.as_deref())
@@ -1904,6 +1932,7 @@ impl Index {
                 None
             },
             documentation: docs,
+            nodoc,
             yields,
             block_inputs,
             block_inputs_limited: block_limit.is_some(),
@@ -1958,9 +1987,13 @@ impl Index {
             }
         }
         if let (Some(owner), Some(body)) = (nested, body) {
+            let sites = self.sites.len();
             self.visit(doc, body, &owner);
             if kind == 10 {
                 self.enum_predicates(doc, full, body, id, &owner);
+            }
+            if nodoc {
+                self.hide_since(pos + 1, sites);
             }
         }
         self.declarations[pos].descendants = self.declarations.len() - pos - 1;
@@ -2008,6 +2041,44 @@ fn index_uses_owners_and_real_source_spans() {
 #[cfg(test)]
 mod member_tests {
     use super::*;
+
+    #[test]
+    fn nodoc_follows_declarations_and_their_children_but_not_reopenings() {
+        let text = r#"# :nodoc:
+class Client
+  getter internal : Int32
+  generate
+end
+class Client
+  # :nodoc:
+  @[Deprecated]
+  def old; end
+  # :ditto:
+  def older; end
+  # Description mentioning :nodoc: is ordinary prose.
+  def current; end
+end"#;
+        let mut parser = crate::parser();
+        let doc = Document::new(&mut parser, text.into(), 1);
+        let mut index = Index::collect(&doc);
+        assert!(index.add_expansion(
+            &doc,
+            &mut parser,
+            (4, 3),
+            "Client",
+            "def generated; end",
+            &Default::default(),
+        ));
+        let public: Vec<_> = index
+            .declarations
+            .iter()
+            .filter(|d| !d.nodoc)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(public, ["Client", "current"]);
+        let edited = Document::new(&mut parser, text.replace("# :nodoc:", ""), 2);
+        assert!(!Index::collect(&doc).same_macro_declarations(&Index::collect(&edited)));
+    }
 
     #[test]
     fn importing_a_declaration_rebinds_nested_returns_and_yield_inputs() {

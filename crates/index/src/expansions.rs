@@ -155,6 +155,7 @@ impl Index {
                         && a.class_method == b.class_method
                         && a.signature == b.signature
                         && a.documentation == b.documentation
+                        && a.nodoc == b.nodoc
                         && a.generated == b.generated
                         && a.private == b.private
                         && a.protected == b.protected
@@ -233,16 +234,15 @@ impl Index {
         let Some(anchor) = invocation(doc, line, column) else {
             return false;
         };
-        let Some(generated) = Self::fragment_in(&self.paths, parser, source.to_owned(), owner)
+        let Some(mut generated) = Self::fragment_in(&self.paths, parser, source.to_owned(), owner)
         else {
             return false;
         };
-        self.merge_generated(
-            generated,
-            doc.span(anchor),
-            anchor.start_byte(),
-            known_types,
-        )
+        let span = doc.span(anchor);
+        if self.sites.iter().any(|s| s.nodoc && s.anchor == span) {
+            generated.hide_in_completion();
+        }
+        self.merge_generated(generated, span, anchor.start_byte(), known_types)
     }
 
     pub fn fragment(parser: &mut Parser, source: String, owner: &str) -> Option<Self> {

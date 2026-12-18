@@ -843,6 +843,7 @@ impl Live {
                             anchor,
                             origin: (0, 0),
                             code: parsed.text.as_str().into(),
+                            nodoc: false,
                         }
                     }
                 };
@@ -869,6 +870,9 @@ impl Live {
                 }
                 continue;
             };
+            if matches!(&job, Job::Site(site) if site.nodoc) {
+                fragment.hide_in_completion();
+            }
             live.open_owners
                 .extend(fragment.incomplete_sites.iter().cloned());
             live.incomplete |= fragment.requires.iter().any(|path| {

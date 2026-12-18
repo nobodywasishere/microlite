@@ -9,6 +9,7 @@ pub struct Site {
     pub name: Option<String>,
     pub hook: Option<String>,
     pub start: usize,
+    pub nodoc: bool,
     pub anchor: Span,
     pub origin: (usize, usize),
     pub code: Box<str>,
@@ -20,6 +21,7 @@ impl Site {
             && self.owner == other.owner
             && self.name == other.name
             && self.hook == other.hook
+            && self.nodoc == other.nodoc
     }
 
     pub fn finished(&self) -> bool {
@@ -120,6 +122,7 @@ impl Site {
             name: name.map(Into::into),
             hook,
             start: node.start_byte(),
+            nodoc: super::doc_comment(doc, node).1,
             anchor: doc.span(anchor),
             origin: crate::document::crystal_position(
                 doc,

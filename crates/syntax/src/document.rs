@@ -629,7 +629,7 @@ fn normalize_cr(text: &mut String) -> Option<String> {
 
 // A comment on the first member can sit outside its body node. Read the
 // adjacent source lines so the same rule works for first and later members.
-pub fn documentation(doc: &Document, mut node: Node) -> Option<String> {
+fn comment(doc: &Document, mut node: Node) -> Option<String> {
     while let Some(annotation) = node.prev_named_sibling().filter(|n| {
         n.kind() == "annotation" && n.end_position().row + 1 >= node.start_position().row
     }) {
@@ -648,7 +648,20 @@ pub fn documentation(doc: &Document, mut node: Node) -> Option<String> {
     }
     comments.reverse();
     let text = comments.join("\n");
-    (!text.trim().is_empty() && !text.trim_start().starts_with(":nodoc:")).then_some(text)
+    (!text.trim().is_empty()).then_some(text)
+}
+
+// A hidden declaration has no display documentation, but the directive
+// must survive indexing so completion can distinguish it from a missing doc.
+pub fn doc_comment(doc: &Document, node: Node) -> (Option<String>, bool) {
+    match comment(doc, node) {
+        Some(text) if text.trim_start().starts_with(":nodoc:") => (None, true),
+        text => (text, false),
+    }
+}
+
+pub fn documentation(doc: &Document, node: Node) -> Option<String> {
+    doc_comment(doc, node).0
 }
 
 // Crystal reports one-based character coordinates and an inclusive end.
