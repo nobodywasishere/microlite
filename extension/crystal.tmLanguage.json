@@ -1,7 +1,8 @@
 {
 	"$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
 	"information_for_contributors": [
-		"This file is based on https://github.com/Microsoft/vscode/blob/master/extensions/ruby/syntaxes/ruby.tmLanguage.json"
+		"This file is based on https://github.com/Microsoft/vscode/blob/master/extensions/ruby/syntaxes/ruby.tmLanguage.json",
+		"Microlite modified https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json. Rules starting with a \"Microlite:\" comment changed."
 	],
 	"version": "https://github.com/Microsoft/vscode/blob/3f1f36333d3453f67a36b6bfb1206e9159e9c4f0/extensions/ruby/syntaxes/ruby.tmLanguage.json",
 	"name": "Crystal",
@@ -156,8 +157,17 @@
 		},
 		{
 			"comment": "Just as above but being not a logical operation",
-			"match": "(?<!\\.)\\b(pointerof|typeof|sizeof|instance_sizeof|offsetof|previous_def|forall|out|uninitialized)\\b(?![?!:])|\\.(is_a\\?|nil\\?|responds_to\\?|as\\?|as\b)",
+			"match": "(?<!\\.)\\b(pointerof|typeof|sizeof|instance_sizeof|alignof|instance_alignof|offsetof|previous_def|forall|out|uninitialized)\\b(?![?!:])|\\.(is_a\\?|nil\\?|responds_to\\?|as\\?|as\b)",
 			"name": "keyword.control.pseudo-method.crystal"
+		},
+		{
+			"comment": "Microlite: `verbatim` is only a keyword directly inside {% %}",
+			"match": "(?<=\\{%)\\s*(verbatim)\\b",
+			"captures": {
+				"1": {
+					"name": "keyword.control.crystal"
+				}
+			}
 		},
 		{
 			"match": "\\bnil\\b(?![?!:])",
@@ -254,6 +264,21 @@
 					"include": "$self"
 				}
 			]
+		},
+		{
+			"comment": "Microlite: `T.class` names a metaclass. `value.class` stays an ordinary method call.",
+			"match": "\\b([A-Z\\x{80}-\\x{10FFFF}][\\w\\x{80}-\\x{10FFFF}]*(?:::[A-Z\\x{80}-\\x{10FFFF}][\\w\\x{80}-\\x{10FFFF}]*)*)(\\.)(class)\\b(?![?!:])",
+			"captures": {
+				"1": {
+					"name": "support.class.crystal"
+				},
+				"2": {
+					"name": "punctuation.separator.method.crystal"
+				},
+				"3": {
+					"name": "keyword.control.crystal"
+				}
+			}
 		},
 		{
 			"match": "\\b[A-Z\\x{80}-\\x{10FFFF}][\\w\\x{80}-\\x{10FFFF}]*",
@@ -1045,25 +1070,28 @@
 			"name": "comment.unused.crystal"
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)HTML)\\b\\1)",
+			"comment": "heredoc with embedded HTML and indented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)HTML)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.html.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded HTML and indented terminator",
-			"contentName": "text.html.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.html.crystal text.html.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.html.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.html.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "text.html.basic"
 				},
@@ -1076,25 +1104,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)SQL)\\b\\1)",
+			"comment": "heredoc with embedded SQL and indented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)SQL)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.sql.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded SQL and indented terminator",
-			"contentName": "text.sql.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.sql.crystal text.sql.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.sql.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.sql.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.sql"
 				},
@@ -1107,25 +1138,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)CSS)\\b\\1)",
+			"comment": "heredoc with embedded css and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)CSS)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.css.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded css and intented terminator",
-			"contentName": "text.css.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.css.crystal text.css.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.css.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.css.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.css"
 				},
@@ -1138,25 +1172,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)CPP)\\b\\1)",
+			"comment": "heredoc with embedded c++ and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)CPP)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.cplusplus.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded c++ and intented terminator",
-			"contentName": "text.c++.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.cplusplus.crystal text.c++.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.cplusplus.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.cplusplus.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.c++"
 				},
@@ -1169,25 +1206,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)C)\\b\\1)",
+			"comment": "heredoc with embedded c++ and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)C)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.c.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded c++ and intented terminator",
-			"contentName": "text.c.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.c.crystal text.c.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.c.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.c.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.c"
 				},
@@ -1200,25 +1240,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)(?:JS|JAVASCRIPT))\\b\\1)",
+			"comment": "heredoc with embedded javascript and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)(?:JS|JAVASCRIPT))\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.js.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded javascript and intented terminator",
-			"contentName": "text.js.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.js.crystal text.js.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.js.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.js.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.js"
 				},
@@ -1231,25 +1274,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)JQUERY)\\b\\1)",
+			"comment": "heredoc with embedded javascript and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)JQUERY)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.js.jquery.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded javascript and intented terminator",
-			"contentName": "text.js.jquery.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.js.jquery.crystal text.js.jquery.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.js.jquery.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.js.jquery.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.js.jquery"
 				},
@@ -1262,25 +1308,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)(?:SH|SHELL))\\b\\1)",
+			"comment": "heredoc with embedded shell and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)(?:SH|SHELL))\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.shell.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded shell and intented terminator",
-			"contentName": "text.shell.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.shell.crystal text.shell.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.shell.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.shell.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.shell"
 				},
@@ -1293,25 +1342,28 @@
 			]
 		},
 		{
-			"begin": "(?><<-('?)((?:[_\\w]+_|)CRYSTAL)\\b\\1)",
+			"comment": "heredoc with embedded crystal and intented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-('?)((?:[_\\w]+_|)CRYSTAL)\\b\\2)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.embedded.crystal.crystal punctuation.definition.string.begin.crystal"
+				},
+				"4": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with embedded crystal and intented terminator",
-			"contentName": "text.crystal.embedded.crystal",
-			"end": "\\s*\\2\\b",
+			"contentName": "string.unquoted.embedded.crystal.crystal text.crystal.embedded.crystal",
+			"end": "^[\\t ]*\\3(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.embedded.crystal.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.embedded.crystal.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "source.crystal"
 				},
@@ -1324,48 +1376,51 @@
 			]
 		},
 		{
-			"begin": "(?><<-'(\\w+)')",
+			"comment": "heredoc with indented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-'(\\w+)')(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.heredoc.crystal punctuation.definition.string.begin.crystal"
+				},
+				"3": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with indented terminator",
-			"end": "\\s*\\1\\b",
+			"contentName": "string.unquoted.heredoc.crystal",
+			"end": "^[\\t ]*\\2(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.heredoc.crystal punctuation.definition.string.end.crystal"
 				}
-			},
-			"name": "string.unquoted.heredoc.crystal",
-			"patterns": [
-				{
-					"include": "#heredoc"
-				},
-				{
-					"include": "#escaped_char"
-				}
-			]
+			}
 		},
 		{
-			"begin": "(?><<-(\\w+)\\b)",
+			"comment": "heredoc with indented terminator. Microlite: the body starts on the next line and the terminator must be alone on its line.",
+			"begin": "(<<-(\\w+)\\b)(.*)$",
 			"beginCaptures": {
-				"0": {
-					"name": "punctuation.definition.string.begin.crystal"
+				"1": {
+					"name": "string.unquoted.heredoc.crystal punctuation.definition.string.begin.crystal"
+				},
+				"3": {
+					"patterns": [
+						{
+							"include": "$self"
+						}
+					]
 				}
 			},
-			"comment": "heredoc with indented terminator",
-			"end": "\\s*\\1\\b",
+			"contentName": "string.unquoted.heredoc.crystal",
+			"end": "^[\\t ]*\\2(?=\\r?$)",
 			"endCaptures": {
 				"0": {
-					"name": "punctuation.definition.string.end.crystal"
+					"name": "string.unquoted.heredoc.crystal punctuation.definition.string.end.crystal"
 				}
 			},
-			"name": "string.unquoted.heredoc.crystal",
 			"patterns": [
-				{
-					"include": "#heredoc"
-				},
 				{
 					"include": "#interpolated_crystal"
 				},
@@ -1475,7 +1530,8 @@
 			"name": "meta.function-call.crystal",
 			"patterns": [
 				{
-					"match": "([a-zA-Z0-9_!?]+)(?=\\()",
+					"comment": "Microlite: pseudo-methods and yield keep their keyword scope inside call arguments",
+					"match": "(?!(?:pointerof|typeof|sizeof|instance_sizeof|alignof|instance_alignof|offsetof|yield)\\()([a-zA-Z0-9_!?]+)(?=\\()",
 					"name": "entity.name.function.crystal"
 				},
 				{

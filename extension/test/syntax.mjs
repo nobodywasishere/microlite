@@ -105,13 +105,23 @@ test("language grammars are self-contained", () => {
   assert.deepEqual(contributes.commands.map(c => c.command), ["microlite.allowMacroGenerators", "microlite.selectEntrypoint"]);
 });
 
-test("the Crystal grammar is byte-identical to vscode-crystal-lang 0.10.0-alpha15", () => {
-  // crystal-lang-tools/vscode-crystal-lang@a1c667147fdb818181df34f0ecaf6e5a716f2a2b, syntaxes/crystal.json
-  const entry = contributes.grammars.find(g => g.language === "crystal");
-  assert.equal(entry.scopeName, "source.crystal");
-  const bytes = readFileSync(new URL(entry.path, root));
-  assert.equal(createHash("sha256").update(bytes).digest("hex"),
-    "90d15d6d9c956ede32e4867ba1c2eadbb9eb8acd0e43feddb3734535f3de0c9e");
+// All four grammars come from crystal-lang-tools/vscode-crystal-lang@a1c667147fdb818181df34f0ecaf6e5a716f2a2b
+// (0.10.0-alpha15). Upstream SHA-256: crystal.json 90d15d6d…, ecr.json 42e00415…, slang.json e8c64548….
+// Crystal and ECR rules that Microlite changed carry a "Microlite:" comment. Slang renames one attribute scope.
+test("grammars keep upstream scope names and record their upstream source", () => {
+  const scopes = Object.fromEntries(contributes.grammars.map(g => [g.path, g.scopeName]));
+  assert.deepEqual(scopes, {
+    "./crystal.tmLanguage.json": "source.crystal",
+    "./ecr.tmLanguage.json": "text.html.ecr",
+    "./slang.tmLanguage.json": "text.slang",
+    "./markdown.tmLanguage.json": "source.markdown.crystal.codeblock"
+  });
+  for (const path of ["crystal.tmLanguage.json", "ecr.tmLanguage.json"]) {
+    assert.ok(json(path).information_for_contributors.some(line => line.includes("a1c667147fdb818181df34f0ecaf6e5a716f2a2b")), path);
+  }
+  const markdown = readFileSync(new URL("markdown.tmLanguage.json", root));
+  assert.equal(createHash("sha256").update(markdown).digest("hex"),
+    "8e48bcee686d9816ec32e40b7efedce0dbb8712faee441d751e0b3349b2fe1eb", "Markdown fences stay unmodified");
 });
 
 // Optional test dependencies only. From the project root:
@@ -119,7 +129,9 @@ test("the Crystal grammar is byte-identical to vscode-crystal-lang 0.10.0-alpha1
 // NODE_PATH="$PWD/target/grammar-tests/node_modules" node --test extension/test/syntax.mjs
 // VSCODE_APP may point to the installed resources/app directory for real host grammars.
 const require = createRequire(import.meta.url);
-let registry;
+// VS Code starts each window with an empty registry. Tests that depend on which
+// grammars load must call newRegistry(), since `registry` is shared and warm.
+let registry, newRegistry;
 try {
   const tm = require("vscode-textmate");
   const onig = require("vscode-oniguruma");
@@ -130,7 +142,7 @@ try {
     "source.js": "javascript/syntaxes/JavaScript.tmLanguage.json",
     "source.css": "css/syntaxes/css.tmLanguage.json"
   };
-  registry = new tm.Registry({
+  newRegistry = () => new tm.Registry({
     onigLib: Promise.resolve({
       createOnigScanner: patterns => new onig.OnigScanner(patterns),
       createOnigString: text => new onig.OnigString(text)
@@ -145,14 +157,15 @@ try {
       return tm.parseRawGrammar(readFileSync(file, "utf8"), file);
     }
   });
+  registry = newRegistry();
 } catch (error) {
   if (error.code !== "MODULE_NOT_FOUND") throw error;
 }
 
 const options = { skip: !registry && "Install optional syntax test dependencies as described in this file" };
 
-async function tokenize(id, lines) {
-  const grammar = await registry.loadGrammar(id);
+async function tokenize(id, lines, from = registry) {
+  const grammar = await from.loadGrammar(id);
   let state = null;
   const stamps = lines.map(line => {
     const result = grammar.tokenizeLine(line, state);
@@ -301,8 +314,47 @@ test("multiline regex and division stay distinct throughout a large document", o
   }
 });
 
+test("Crystal pseudo-methods, metaclasses and verbatim match the tree-sitter grammar", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "io.write Slice.new(pointerof(byte), sizeof(Int32))", "x = typeof(yield(value))",
+    "def cast(t : T.class) forall T", "value.class", "y = alignof(Int64) + instance_alignof(Foo)",
+    "{% verbatim do %}", "verbatim = 1"
+  ]);
+  check(0, "pointerof", "keyword.control.pseudo-method.crystal");
+  check(0, "sizeof", "keyword.control.pseudo-method.crystal");
+  check(1, "typeof", "keyword.control.pseudo-method.crystal");
+  check(1, "yield", "keyword.control.primary.crystal");
+  check(2, "class", "keyword.control.crystal");
+  check(3, "class", "keyword.control.crystal", false);
+  check(4, "alignof", "keyword.control.pseudo-method.crystal");
+  check(4, "instance_alignof", "keyword.control.pseudo-method.crystal");
+  check(5, "verbatim", "keyword.control.crystal");
+  check(6, "verbatim", "keyword.control.crystal", false);
+});
+
+test("heredoc bodies start on the next line and end only at a terminator alone on its line", options, async () => {
+  const check = await tokenize("source.crystal", [
+    "count = db.query_one(<<-SQL, as: Int64) == 1", "  SELECT count(*) FROM SQL_TABLE -- SQL", "  SQL",
+    "html = <<-HTML", "  #{if ready", "      label", "    end}", "  HTML", "done = true",
+    "raw = <<-'RAW'", "  #{value} \\n", "  RAW", "return :ok"
+  ]);
+  check(0, "<<-SQL", "punctuation.definition.string.begin.crystal");
+  check(0, "Int64", "support.class.crystal");
+  check(0, "Int64", "string.unquoted.embedded.sql.crystal", false);
+  check(1, "SELECT", "string.unquoted.embedded.sql.crystal");
+  check(1, "-- SQL", "string.unquoted.embedded.sql.crystal");
+  check(2, "SQL", "punctuation.definition.string.end.crystal");
+  check(4, "if", "keyword.control.crystal");
+  check(6, "end", "keyword.control.crystal");
+  check(7, "HTML", "punctuation.definition.string.end.crystal");
+  check(8, "true", "constant.language.boolean.crystal");
+  check(10, "value", "string.unquoted.heredoc.crystal");
+  check(10, "value", "variable.other.crystal", false);
+  check(12, "return", "keyword.control.primary.crystal");
+});
+
 test("ECR stops even a broken Crystal literal at the template boundary", options, async () => {
-  const check = await tokenize("text.html.microlite-ecr", [
+  const check = await tokenize("text.html.ecr", [
     '<a href="<%= path.url() %>"><%- if ready? -%>', '<%= "oops %>outside</a>',
     "<%# hidden %> <%%= escaped %>", "<% if ok # comment %><%= user.name() %>"
   ]);
@@ -310,26 +362,50 @@ test("ECR stops even a broken Crystal literal at the template boundary", options
   check(0, "url", "entity.name.function.crystal");
   check(0, "if", "keyword.control.crystal");
   check(1, "oops", "string.quoted.double.interpolated.crystal");
-  check(1, "outside", "meta.embedded.crystal", false);
+  check(1, "outside", "source.crystal.embedded.ecr", false);
   check(2, "hidden", "comment.block.ecr");
   check(2, "escaped", "constant.character.escape.ecr");
   check(3, "comment", "comment.line.number-sign.crystal");
   check(3, "name", "entity.name.function.crystal");
 });
 
+test("ECR tags follow the Crystal ECR lexer", options, async () => {
+  const check = await tokenize("text.html.ecr", [
+    "<%-= trimmed -%> <%-% literal %> <%-# note -%>", "<% if ready", "     label", "   end %><p>after</p>"
+  ]);
+  check(0, "<%-=", "punctuation.section.embedded.begin.ecr");
+  check(0, "trimmed", "source.crystal.embedded.ecr");
+  check(0, "literal", "constant.character.escape.ecr");
+  check(0, "literal", "source.crystal.embedded.ecr", false);
+  check(0, "note", "comment.block.ecr");
+  check(1, "if", "keyword.control.crystal");
+  check(3, "end", "keyword.control.crystal");
+  check(3, "after", "source.crystal.embedded.ecr", false);
+});
+
+test("ECR and Slang highlight Crystal in a new window before any Crystal file opens", options, async () => {
+  const ecr = await tokenize("text.html.ecr",
+    ["<% answers.each do |ans| %>", "<%= ans.url %>"], newRegistry());
+  ecr(0, "do", "keyword.control.start-block.crystal");
+  ecr(0, "ans|", "variable.other.block.crystal");
+  const slang = await tokenize("text.slang", ["- if ready?", "  = title"], newRegistry());
+  slang(0, "if", "keyword.control.crystal");
+});
+
 test("Slang distinguishes classes, attributes, inline output, interpolation and blocks", options, async () => {
-  const check = await tokenize("source.slang", [
+  const check = await tokenize("text.slang", [
     'a.button#login href="/sign-in" = user.name()', "  - if ready?", "    p Hi #{user.email()}",
     "javascript:", "  alert(1)", "h1 Title", "/ hidden", "  span note", "p Visible"
   ]);
-  check(0, "button", "entity.other.attribute-name.class.slang");
-  check(0, "login", "entity.other.attribute-name.id.slang");
+  check(0, "button", "entity.other.attribute-name.html");
+  check(0, "login", "entity.other.attribute-name.html");
   check(0, "href", "entity.other.attribute-name.slang");
+  check(0, "name", "source.crystal.embedded.slang");
   check(0, "name", "entity.name.function.crystal");
   check(1, "if", "keyword.control.crystal");
-  check(2, "email", "meta.embedded.line.crystal");
+  check(2, "email", "source.crystal.embedded.html");
   check(2, "email", "entity.name.function.crystal");
-  check(4, "alert", "meta.embedded.block.javascript");
+  check(4, "alert", "source.js.filter.slang");
   check(5, "h1", "entity.name.tag.slang");
   check(7, "note", "comment.block.slang");
   check(8, "Visible", "comment.block.slang", false);

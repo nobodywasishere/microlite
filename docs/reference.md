@@ -105,7 +105,7 @@ After indexing, use **F2** on a local variable, parameter, method or constant. R
 
 ## Highlighting and formatting
 
-The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. Crystal syntax highlighting uses the unmodified TextMate grammar from [vscode-crystal-lang 0.10.0-alpha15](../extension/THIRD_PARTY_NOTICES.md#crystal-textmate-grammar). The [extension guide](../extension/README.md#formatting) covers optional format on save.
+The VS Code extension includes Crystal, ECR, Slang and Markdown fence grammars. Highlighting uses modified copies of the TextMate grammars from [vscode-crystal-lang 0.10.0-alpha15](../extension/THIRD_PARTY_NOTICES.md#crystal-textmate-grammar). The [extension guide](../extension/README.md#formatting) covers optional format on save.
 
 ## Build checks on save
 

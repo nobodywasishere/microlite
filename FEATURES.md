@@ -4,6 +4,13 @@
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
 
+## Unreleased
+
+- Crystal inside ECR and Slang templates is highlighted even when no `.cr` file has been opened in the window yet.
+- ECR highlighting follows Crystal's ECR lexer. A tag ends at the first `%>`, `<%%` and `<%-%` are literal escapes, and `<%-=` trims and outputs. Multi-line tags keep their Crystal highlighting.
+- Slang and Markdown fences use the grammars from the Crystal extension for VS Code, so Slang files get its filters and attribute syntax.
+- In Crystal, `pointerof`, `sizeof`, `typeof`, `alignof` and `yield` stay keywords inside call arguments, and `T.class` highlights as a metaclass. Code after a heredoc marker on the same line, such as `query(<<-SQL, as: Int64)`, highlights as Crystal, and a heredoc ends only at a terminator alone on its line.
+
 ## Changes in 0.42.0
 
 - VS Code pairs brackets and quotes, indents Crystal blocks and aligns branches such as `else` and `rescue`. Automatic insertion of `end` remains optional.

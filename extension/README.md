@@ -18,7 +18,7 @@ Disable the previous extension to avoid duplicate results and build checks. Rena
 
 Open a Crystal, ECR or Slang file, or use a Markdown fence marked `crystal` or `cr`. Your theme colors the TextMate scopes, including Crystal expressions inside ECR tags. Disable other Crystal extensions if they provide conflicting colors or duplicate completions.
 
-Microlite ships the [Crystal extension’s TextMate grammar](https://github.com/crystal-lang-tools/vscode-crystal-lang/blob/a1c667147fdb818181df34f0ecaf6e5a716f2a2b/syntaxes/crystal.json) unchanged from version 0.10.0-alpha15. Its syntax limitations also apply here, including some percent literals and heredocs. Microlite supplies the ECR, Slang and Markdown wrappers.
+Microlite ships modified copies of the [Crystal extension’s TextMate grammars](../extension/THIRD_PARTY_NOTICES.md#crystal-textmate-grammar) from version 0.10.0-alpha15. The changes follow Crystal’s own parsers. `pointerof`, `sizeof`, `typeof` and `yield` stay keywords inside call arguments. `T.class` highlights as a metaclass. A heredoc body starts on the next line and ends only at a terminator alone on its line. ECR tags end at the first `%>`, as the ECR lexer does, and `<%%` is a literal escape. TextMate grammars still approximate Crystal, so some macros inside comments and strings highlight as plain text.
 
 ## Navigation and editing
 

@@ -65,7 +65,7 @@
       { "language": "crystal", "scopeName": "source.crystal", "path": "./crystal.tmLanguage.json" },
       {
         "language": "html.ecr",
-        "scopeName": "text.html.microlite-ecr",
+        "scopeName": "text.html.ecr",
         "path": "./ecr.tmLanguage.json",
         "embeddedLanguages": {
           "source.crystal.embedded.ecr": "crystal",
@@ -75,16 +75,22 @@
       },
       {
         "language": "slang",
-        "scopeName": "source.slang",
+        "scopeName": "text.slang",
         "path": "./slang.tmLanguage.json",
         "embeddedLanguages": {
-          "meta.embedded.line.crystal": "crystal",
-          "meta.embedded.block.javascript": "javascript",
-          "meta.embedded.block.css": "css"
+          "source.crystal.embedded.slang": "crystal",
+          "source.crystal.embedded.html": "crystal",
+          "text.crystal.filter.slang": "crystal",
+          "source.js.filter.slang": "javascript",
+          "text.css.filter.slang": "css",
+          "text.scss.filter.slang": "scss",
+          "text.less.filter.slang": "less",
+          "text.markdown.filter.slang": "markdown",
+          "text.coffeescript.filter.slang": "coffeescript"
         }
       },
       {
-        "scopeName": "markup.fenced_code.block.microlite",
+        "scopeName": "source.markdown.crystal.codeblock",
         "path": "./markdown.tmLanguage.json",
         "injectTo": ["text.html.markdown"],
         "embeddedLanguages": { "meta.embedded.block.crystal": "crystal" }

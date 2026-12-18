@@ -1368,9 +1368,13 @@ test("ECR activation and syntax share the existing Crystal and HTML grammar scop
   const grammar = JSON.parse(await readFile(new URL(syntax.path, root), "utf8"));
   assert.equal(syntax.scopeName, grammar.scopeName);
   assert.equal(grammar.patterns[0].include, "text.html.basic");
-  const tag = Object.values(grammar.injections)[0].patterns.find(p => p.contentName);
-  assert.equal(syntax.embeddedLanguages[tag.contentName], "crystal");
-  assert.ok(tag.patterns[0].captures[1].patterns.some(p => p.include === "source.crystal"));
+  assert.ok(Object.values(grammar.injections)[0].patterns.some(p => p.include === "#tags"));
+  for (const tag of grammar.repository.tags.patterns) {
+    assert.equal(syntax.embeddedLanguages[tag.contentName], "crystal");
+    // Crystal is retokenized up to the delimiter, and a pattern include lets VS Code load it.
+    assert.ok(tag.patterns.some(p => p.captures?.[1]?.patterns?.some(q => q.include === "source.crystal")));
+    assert.ok(tag.patterns.some(p => p.patterns?.some(q => q.include === "source.crystal")));
+  }
 });
 
 test("ECR.render preserves generic and nilable array types through indexed template expressions", async t => {
