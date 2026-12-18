@@ -263,7 +263,10 @@ pub(super) fn branch_bindings<'a>(
                 }
             }
             k if branch(k)
-                || matches!(k, "expressions" | "then" | "elsif" | "else" | "when" | "in") =>
+                || matches!(
+                    k,
+                    "expressions" | "then" | "elsif" | "else" | "when" | "in" | "rescue" | "ensure"
+                ) =>
             {
                 let start = stack.len();
                 stack.extend(node.named_children(&mut node.walk()));

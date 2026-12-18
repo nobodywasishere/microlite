@@ -52,6 +52,7 @@ pub fn branch(kind: &str) -> bool {
             | "modifier_unless"
             | "conditional"
             | "case"
+            | "begin"
             | "while"
             | "until"
             | "and"
@@ -540,6 +541,44 @@ fn follow<'a>(
                 run(no, &mut other)?;
             }
             merge(live, other);
+        }
+        "begin" => {
+            // An exception can interrupt the protected body before or
+            // after a write. Only normal completion continues into else.
+            let mut local = LoopExits::default();
+            let mut visit =
+                |n, path: &mut Writes<'a>| follow(doc, n, name, path, &mut local, budget);
+            let mut interrupted = live.clone();
+            if let Some(body) = node.child_by_field_name("body") {
+                for stmt in body
+                    .named_children(&mut body.walk())
+                    .filter(|n| !n.is_extra())
+                {
+                    visit(stmt, live)?;
+                    merge(&mut interrupted, live.clone());
+                }
+            }
+            if let Some(otherwise) = node.child_by_field_name("else") {
+                visit(otherwise, live)?;
+            }
+            for rescue in node.children_by_field_name("rescue", &mut node.walk()) {
+                let mut path = interrupted.clone();
+                if let Some(body) = rescue.child_by_field_name("body") {
+                    visit(body, &mut path)?;
+                }
+                merge(live, path);
+            }
+            // Even break and next run the cleanup before leaving.
+            if let Some(cleanup) = node
+                .child_by_field_name("ensure")
+                .and_then(|n| n.child_by_field_name("body"))
+            {
+                for path in [live, &mut local.breaks, &mut local.nexts] {
+                    follow(doc, cleanup, name, path, exits, budget)?;
+                }
+            }
+            merge(&mut exits.breaks, local.breaks);
+            merge(&mut exits.nexts, local.nexts);
         }
         "case" => {
             if let Some(cond) = node.child_by_field_name("cond") {

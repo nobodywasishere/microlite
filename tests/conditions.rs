@@ -162,6 +162,43 @@ fn joined_values_respect_prior_writes_and_subsequent_assignments() {
 }
 
 #[test]
+fn protected_writes_reach_reads_after_the_whole_statement() {
+    for (body, ty) in [
+        ("begin; x = 1; end", "Int32"),
+        (
+            "begin; x = 1; rescue ex : Exception; x = ex; ensure; clean = true; end",
+            "Exception | Int32",
+        ),
+        (
+            "begin; x = 1; rescue; x = true; else; x = \"ok\"; end",
+            "Bool | String",
+        ),
+        ("begin; x = 1; rescue; return; end", "Int32"),
+        ("begin; x = 1; rescue; end", "Int32?"),
+        ("begin; work; rescue; x = false; end", "Bool?"),
+        ("x = \"old\"; begin; x = 1; rescue; end", "Int32 | String"),
+        (
+            "begin; x = 1; rescue; x = true; ensure; x = \"done\"; end",
+            "String",
+        ),
+        ("begin; work; ensure; x = true; end", "Bool"),
+        (
+            "x = nil; while true; begin; x = 1; break; ensure; x = false; end; end",
+            "Bool",
+        ),
+    ] {
+        let source = format!("def read\n {body}\n ¦x\nend");
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            format!("x : {ty}"),
+            "{source}"
+        );
+    }
+    let source = "def read\n begin\n  user = User.new\n rescue\n  return\n end\n user.re¦ady?\nend";
+    assert_eq!(query("definition", source)[0]["uri"], "file:///lib.cr");
+}
+
+#[test]
 fn fallback_values_preserve_agreeing_types_and_remove_only_the_left_nil() {
     let source = "def show(items : Array(Range(Int64, Int64))?, a : Int64, b : Int64)\n list = items || [a..b]\n ¦list\nend";
     assert_eq!(
