@@ -2,6 +2,19 @@
 //! and closed-file summaries. None is a real Nil path, e.g. a missing else.
 use super::{Document, Limits, Node, Steps};
 
+pub(super) fn raises(doc: &Document, node: Node) -> bool {
+    match node.kind() {
+        "identifier" => doc.source(node) == "raise",
+        "call" => {
+            node.child_by_field_name("receiver").is_none()
+                && node
+                    .child_by_field_name("method")
+                    .is_some_and(|m| doc.source(m) == "raise")
+        }
+        _ => false,
+    }
+}
+
 // In a = cache[key] = b = value every write receives the same value.
 // Follow only a single RHS, never calls, block bodies or conditional writes.
 pub fn assignments(node: Node) -> impl Iterator<Item = Node> {
@@ -307,15 +320,7 @@ impl<'a> Flow<'a> {
                 }
                 self.return_paths(Some(rhs), true)
             }
-            "identifier" if self.doc.source(node) == "raise" => Some(false),
-            "call"
-                if node.child_by_field_name("receiver").is_none()
-                    && node
-                        .child_by_field_name("method")
-                        .is_some_and(|m| self.doc.source(m) == "raise") =>
-            {
-                Some(false)
-            }
+            _ if raises(self.doc, node) => Some(false),
             // Only blocks can return from the enclosing scope. Looking
             // through a namespace spends the caller's budget on unrelated
             // declarations and cannot establish an exit.

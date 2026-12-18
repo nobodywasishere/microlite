@@ -539,6 +539,11 @@ fn collect_expr(
             depth + 1,
         );
     }
+    // Match ordinary return flow. An exiting fallback contributes no
+    // value. Parentheses and predicate suffixes turn a getter into a call.
+    if depth > 0 && super::flow::raises(doc, expr) {
+        return Some(());
+    }
     // A fallback we cannot summarize still leaves the other operands
     // available for dispatch. Keep its uncertainty in the result.
     let source = match source(types, doc, method, expr) {
@@ -632,6 +637,15 @@ fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<
         "constant" => Source::Constant(types.typed(doc.source(expr))),
         "identifier" | "instance_var" | "class_var" => Source::Member(member(expr)?),
         "index_call" => indexed(expr, false)?,
+        "call"
+            if expr
+                .child_by_field_name("receiver")
+                .is_none_or(|n| n.kind() == "self")
+                && expr.child(0)?.kind() != "::"
+                && projection_shape(doc, expr)? == (0, false) =>
+        {
+            Source::Member(member(expr.child_by_field_name("method")?)?)
+        }
         "call" if doc.source(expr.child_by_field_name("method")?) == "try" => {
             // @items.try &.[key]? guards the receiver and sends []?.
             let block = single(expr.child_by_field_name("arguments")?)?;

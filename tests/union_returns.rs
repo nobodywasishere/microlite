@@ -458,3 +458,31 @@ def forward(x); require_value(uncertain(x)); end"#;
     returned(lib, "require_value(:key)", "Symbol");
     returned(lib, "forward(:key)", "~Symbol");
 }
+
+#[test]
+fn closed_fallbacks_retain_implicit_calls_and_ignore_exiting_paths() {
+    let lib = r#"class Entry
+  @label : String?
+  def fallback; nil; end
+  def label?; @label || fallback; end
+  def checked; label? || ::raise "missing"; end
+  def checked_local; label? || raise "missing"; end
+  def with_default; label? || 0; end
+  def unresolved; label? || unknown(1); end
+  def explicit; self.label? || false; end
+  def qualified; ::label? || 0; end
+  def consume(n); 1; end
+  def not_a_getter; consume(1) || 0; end
+end"#;
+    for (name, ty) in [
+        ("checked", "String"),
+        ("checked_local", "String"),
+        ("with_default", "Int32 | String"),
+        ("unresolved", "~String"),
+        ("explicit", "Bool | String"),
+        ("qualified", "~Int32"),
+        ("not_a_getter", "~Int32"),
+    ] {
+        returned(lib, &format!("Entry.new.{name}"), ty);
+    }
+}
