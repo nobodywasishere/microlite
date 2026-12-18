@@ -723,7 +723,7 @@ function languageId(doc) {
 }
 
 function syncFiles(context, client, library) {
-  const pattern = "**/*.{cr,ecr}";
+  const pattern = "**/{*.cr,*.ecr,shard.yml}";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
   client.reading = reading;
@@ -750,7 +750,10 @@ function syncFiles(context, client, library) {
     let text = null;
     if (!deleted) {
       try {
-        text = await read(uri);
+        // A manifest marks a shard boundary. Its contents stay on the host.
+        if (key.endsWith("/shard.yml")) {
+          if ((await workspace.fs.stat(uri)).type === vscode.FileType.File) text = "";
+        } else text = await read(uri);
       } catch (error) {
         if (reading.get(key) === ticket && error.code !== "FileNotFound") {
           client.scanFailed = true;
@@ -784,13 +787,19 @@ function syncFiles(context, client, library) {
 
   async function index() {
     const limit = 10000;
-    const found = await workspace.findFiles(pattern, "**/{.git,node_modules}/**", limit + 1);
-    const files = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;
+    const exclude = "**/{.git,node_modules}/**";
+    // Keep the existing source budget independent of the dependency count.
+    const [found, manifests] = await Promise.all([
+      workspace.findFiles("**/*.{cr,ecr}", exclude, limit + 1),
+      workspace.findFiles("**/shard.yml", exclude)
+    ]);
+    const sources = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;
+    const files = manifests.concat(sources.slice(0, limit));
     if (found.length > limit) {
       client.scanFailed = true;
       console.warn("Microlite: indexing the first " + limit + " files. Rename is disabled.");
     }
-    const total = Math.min(limit, files.length);
+    const total = files.length;
     client.indexing.workspace(0, total);
     for (let i = 0; i < total && !stopped && !client.stopped; i += 8) {
       const end = Math.min(i + 8, total);

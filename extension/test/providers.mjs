@@ -104,8 +104,10 @@ async function activate(t, {
         return new TextEncoder().encode(value);
       }
     },
-    async findFiles() {
-      return [...files.keys()].filter(f => /\.(cr|ecr)$/.test(f) && folders.some(dir => f.startsWith(dir + "/")));
+    async findFiles(pattern) {
+      return [...files.keys()].filter(f =>
+        (pattern === "**/shard.yml" ? f.endsWith("/shard.yml") : /\.(cr|ecr)$/.test(f)) &&
+        folders.some(dir => f.startsWith(dir + "/")));
     },
     createFileSystemWatcher(pattern) {
       const key = pattern === "**/.microlite.json" ? "config:" : "";
@@ -1454,6 +1456,32 @@ for (const [file, language, browser] of [
     }
   });
 }
+
+test("nodoc completion respects nested shards and unsaved overrides in the WASM worker", async t => {
+  const shard = workspaceUri + "/packages/account";
+  const manifest = shard + "/shard.yml";
+  const model = shard + "/src/user.cr";
+  const library = [
+    "class User", "  # :nodoc:", "  def ready?; end", "  # :nodoc:", "  def hidden; end",
+    "  def visible; end", "end"
+  ].join("\n");
+  const source = caller.replace("./user", "./packages/account/src/user");
+  const a = doc(sourceUri, source);
+  const spec = doc(shard + "/spec/main.cr", caller.replace("./user", "../src/user"));
+  const files = new Map([[manifest, "name: account"], [model, library]]);
+  const host = await activate(t, { documents: [a, spec], files });
+  assert.deepEqual(await host.labels(a), ["visible"]);
+  assert.deepEqual((await host.labels(spec)).sort(), ["hidden", "ready?", "visible"]);
+  assert.ok(!host.reads.includes(manifest));
+  assert.equal((await host.providers.get("definition")(a, pos(2, 9), {}))[0].uri.toString(), model);
+  host.edit(a, source + "class User\n  # :nodoc:\n  def ready?; end\n  # :nodoc:\n  def own; end\nend\n");
+  assert.deepEqual((await host.labels(a)).sort(), ["own", "ready?", "visible"]);
+  host.edit(a, source);
+  await host.events.get("delete")(manifest);
+  assert.deepEqual((await host.labels(a)).sort(), ["hidden", "ready?", "visible"]);
+  await host.events.get("create")(manifest);
+  assert.deepEqual(await host.labels(a), ["visible"]);
+});
 
 test("require completion replaces the path and leaves exactly one closing quote", async t => {
   const main = doc(sourceUri, "");
