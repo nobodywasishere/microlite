@@ -287,3 +287,23 @@ fn a_conditional_write_only_refines_the_unchanged_alternative() {
         );
     }
 }
+
+#[test]
+fn case_subject_assignment_is_visible_without_assuming_truth() {
+    for (source, expected) in [
+        ("case u = find; when nil; ¦u; end", "u : Nil"),
+        ("case (u = find); when User; ¦u; end", "u : User"),
+        ("case u = find; when User; true; else; ¦u; end", "u : Nil"),
+        ("case u = find; in User; ¦u; in nil; false; end", "u : User"),
+        ("case x = value; when User; ¦x; end", "x : User"),
+        ("case x = value; when User; x = 3; ¦x; end", "x : Int32"),
+    ] {
+        let hover = query("hover", source);
+        assert_eq!(hover["contents"]["value"], expected, "{source}");
+    }
+    // A write in the subject is not visible on its own right-hand side.
+    assert_eq!(
+        query("definition", "case x = ¦x; when User; x; end"),
+        json!([])
+    );
+}

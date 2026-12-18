@@ -16,10 +16,18 @@ impl<'a> Ctx<'a> {
         byte: usize,
         visible: &mut Vec<Node<'a>>,
     ) {
-        let Some((test, yes)) = condition(outer, byte) else {
-            return;
+        // Every arm evaluates after the case subject. Its truth value
+        // is unconstrained here. The selected pattern narrows it later.
+        let initial = if outer.kind() == "case" {
+            outer
+                .child_by_field_name("cond")
+                .filter(|n| n.end_byte() <= byte)
+                .map(|n| (n, None))
+        } else {
+            condition(outer, byte).map(|(test, yes)| (test, Some(yes)))
         };
-        let mut pending = vec![(test, Some(yes))];
+        let Some(initial) = initial else { return };
+        let mut pending = vec![initial];
         while let Some((n, truth)) = pending.pop() {
             match n.kind() {
                 "expressions" if n.named_child_count() == 1 => {
