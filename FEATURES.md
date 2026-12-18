@@ -1,8 +1,14 @@
 # Microlite features and release notes
 
-**Microlite 0.42.1 · December 18, 2026**
+**Microlite 0.42.2 · December 18, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
+
+## Changes in 0.42.2
+
+- Template text with combining accents, such as `é` written as `e` plus U+0301, expands exactly as Crystal's ECR processor writes it. Before, a server built with Rust 1.100 or later escaped the accent.
+- Building from source on Windows finds the tree-sitter CLI installed with npm.
+- The Marketplace listing has an icon, a preview badge and links to the repository and issue tracker.
 
 ## Changes in 0.42.1
 

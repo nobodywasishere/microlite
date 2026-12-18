@@ -4,7 +4,7 @@
   "description": "Crystal language support with highlighting, navigation, formatting and compiler checks on save.",
   "publisher": "nobodywasishere",
   "license": "MIT",
-  "version": "0.42.1",
+  "version": "0.42.2",
   "preview": true,
   "icon": "icon.png",
   "repository": { "type": "git", "url": "https://github.com/nobodywasishere/microlite.git", "directory": "extension" },
