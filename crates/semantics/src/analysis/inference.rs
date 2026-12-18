@@ -291,7 +291,15 @@ impl<'a> Ctx<'a> {
         let infer = |node| self.hint_type(node);
         let next = |node| infer(node).map(|t| display(Some(t)));
         match expr.kind() {
-            "yield" => self.template_yield_type(expr),
+            "yield" => self.template_yield_type(expr).or_else(|| {
+                let method = super::ancestors(expr).find(|n| n.kind() == "method_def")?;
+                let params = method.child_by_field_name("params")?;
+                let block = params
+                    .named_children(&mut params.walk())
+                    .find(|n| n.kind() == "block_param")?;
+                let (_, output) = super::blocks::signature(declared_spelling(self.doc, block)?)?;
+                (!output.is_empty()).then(|| self.paths.member(&self.resolve_type(expr, output)))
+            }),
             "constant" => {
                 let name = self.resolve_type(expr, self.doc.source(expr));
                 for (uri, index) in self.contributing(&name) {

@@ -55,8 +55,8 @@ fn check(lib: &str, expression: &str, expected: Option<&str>) {
     let source = format!("data = {expression}\n  da¦ta");
     let reply = lookup(lib, &source, "hover");
     assert_eq!(
-        reply["contents"]["value"].as_str(),
-        expected.map(|name| format!("data : {name}")).as_deref(),
+        reply["contents"]["value"],
+        format!("data : {}", expected.unwrap_or("_")),
         "{source}: {reply}"
     );
 }

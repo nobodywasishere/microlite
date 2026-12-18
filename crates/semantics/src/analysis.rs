@@ -178,6 +178,7 @@ impl<'a> Ctx<'a> {
         child.paths = self.paths.clone();
         child.program.inputs = self.program.inputs;
         child.queries.names.program = self.queries.names.program;
+        child.queries.inference.constants = self.queries.inference.constants.clone();
         child.options.renaming = self.options.renaming;
         child
     }
@@ -449,7 +450,7 @@ impl<'a> Ctx<'a> {
     fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
         if let Some(def) = node.parent() {
             let field = match def.kind() {
-                "param" | "fun_param" | "block_body_param" => "name",
+                kind if hints::parameter(kind) || kind == "fun_param" => "name",
                 "rescue" => "variable",
                 "assign" => "lhs",
                 "type_declaration" | "macro_for" => "var",

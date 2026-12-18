@@ -77,5 +77,8 @@ end"#;
         );
     }
     let source = "Store(Item).new.visit(missing) { |item| it¦em }";
-    assert!(lookup(lib, source, "hover").is_null());
+    assert_eq!(
+        lookup(lib, source, "hover")["contents"]["value"],
+        "item : _"
+    );
 }

@@ -125,8 +125,10 @@ fn interpolation_and_actual_calls_are_code() {
 
 #[test]
 fn named_keys_never_jump_to_a_method_or_local_of_the_same_name() {
-    for expr in ["foo(he¦llo: hello)", "{he¦llo: hello}"] {
-        query(&format!("def hello\nend\nhello = 1\n{expr}")).unresolved();
+    for expr in ["foo(he¦llo: 1)", "{he¦llo: 1}"] {
+        let result = query(&format!("def hello; true; end\nhello = \"local\"\n{expr}"));
+        assert_eq!(result.definition, json!([]));
+        assert_eq!(result.hover["contents"]["value"], "hello : Int32");
     }
 }
 
@@ -253,7 +255,7 @@ fn definition_and_hover_follow_the_selected_qualification_segment() {
         ("Models::Mo¦re::Extra", "More", "module More"),
         ("Models::More::E¦xtra", "Extra", "class Extra"),
         ("::Models::Us¦er.new", "User", "class User"),
-        ("Models::V¦ERSION", "VERSION", "VERSION = 1"),
+        ("Models::V¦ERSION", "VERSION", "VERSION : Int32 = 1"),
     ] {
         let marked = NAMES.replacen(target, &format!("«{target}»"), 1);
         let source = format!("{marked}{expr}");
@@ -774,7 +776,10 @@ fn forwarded_callers_do_not_change_declaration_completion_or_hover() {
     }
     let partial = format!("{src}def run(arg : One); helper(arg); end\nhelper(unknown)");
     assert!(query(&partial).items.is_empty());
-    assert!(query(&partial.replace("value.¦", "¦value")).hover.is_null());
+    assert_eq!(
+        query(&partial.replace("value.¦", "¦value")).hover["contents"]["value"],
+        "value : _"
+    );
     let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
     assert!(query(&cycle).items.is_empty());
 }
@@ -876,7 +881,9 @@ struct Path
 end"#;
     resolves(src, "def includes?(obj) : Bool");
     query(&src.replace("incl¦udes?('a')", "¦")).completion("includes?");
-    query(&src.replace("{'/'}", "42")).unresolved();
+    let partial = query(&src.replace("{'/'}", "42"));
+    assert_eq!(partial.definition, json!([]));
+    assert_eq!(partial.hover["contents"]["value"], "includes? : ~Bool");
     query(
         &src.replace("Path.separators(@kind)", "Path.loop(@kind)")
             .replace(

@@ -200,7 +200,10 @@ fn open_arguments_do_not_widen_fixed_initializer_results() {
             "{expr}"
         );
     }
-    assert!(query("hover", "Entry.new(false)", "res¦ult").is_null());
+    assert_eq!(
+        query("hover", "Entry.new(false)", "res¦ult")["contents"]["value"],
+        "result : _"
+    );
 }
 
 #[test]
@@ -293,8 +296,9 @@ fn malformed_calls_and_unrelated_methods_do_not_guess_the_hit_type() {
         "@cache.fetch(*args)",
         "Other(String, Entry).new.fetch(key) { Entry.new(key) }",
     ] {
-        assert!(
-            query("hover", expression, "res¦ult").is_null(),
+        assert_eq!(
+            query("hover", expression, "res¦ult")["contents"]["value"],
+            "result : _",
             "{expression}"
         );
     }

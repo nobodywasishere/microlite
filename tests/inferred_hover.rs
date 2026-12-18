@@ -26,6 +26,7 @@ fn hover(source: &str, lib: &str, compact: bool) -> Value {
 fn constant_hover_types_preserve_documentation_visibility_and_explicit_annotations() {
     for (source, expected) in [
         ("private D¦EF = 7", "private DEF : Int32 = 7"),
+        ("D¦EF       = 7", "DEF : Int32 = 7"),
         ("SIZE : Int64 = 7\nSI¦ZE", "SIZE : Int64 = 7"),
         ("SIZE : Int64 = 7\nx¦ = SIZE", "x : Int64"),
         ("VAL¦UE = missing", "VALUE : _ = missing"),

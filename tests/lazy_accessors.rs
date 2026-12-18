@@ -103,8 +103,8 @@ fn inferred_defaults_do_not_restrict_setters_or_override_declared_types() {
     ] {
         let lib = LIB.replace("{} of String => Row", body);
         assert_eq!(
-            query(&lib, "hover", "copy = rows\n co¦py"),
-            Value::Null,
+            query(&lib, "hover", "copy = rows\n co¦py")["contents"]["value"],
+            "copy : _",
             "{body}"
         );
     }

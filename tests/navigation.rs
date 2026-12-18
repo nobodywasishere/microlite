@@ -427,7 +427,7 @@ fn yielded_local_types_track_unsaved_library_edits_and_restore_on_close() {
         "textDocument":{"uri":USER,"version":2},
         "contentChanges":[{"text":lib.replace('1',"missing")}]
     }}));
-    assert!(hover(&mut server).is_null());
+    assert_eq!(hover(&mut server), "v : _");
     server
         .request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":USER}}}));
     assert_eq!(hover(&mut server), "v : Int32");

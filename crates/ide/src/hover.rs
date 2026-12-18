@@ -11,16 +11,34 @@ pub struct Hover<'a> {
 
 pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
     let node = ctx.token(byte)?;
+    if node.is_missing() || microlite_syntax::in_text(node) {
+        return None;
+    }
+    let name = if node.kind() == "yield" {
+        "yield"
+    } else {
+        ctx.doc.source(node)
+    };
+    let value = |expr| format!("{name} : {}", ctx.type_label(ctx.receiver(expr, 0)));
     let mut docs = None;
     let content = if let Some(ty) = ctx.macro_local_type(node) {
-        format!("{} : {ty}", ctx.doc.source(node))
-    } else if matches!(node.kind(), "instance_var" | "class_var" | "yield")
-        && let Some(ty) = ctx.receiver(node, 0)
+        format!("{name} : {ty}")
+    } else if ctx.type_variable(node) {
+        format!("{name} : {}", ctx.type_label(None))
+    } else if let Some(parent) = node
+        .parent()
+        .filter(|n| n.kind() == "named_expr" && n.child_by_field_name("name") == Some(node))
     {
-        format!("{} : {}", ctx.doc.source(node), ctx.type_label(Some(ty)))
-    } else if ctx.local_value(node) {
-        let recv = ctx.receiver(node, 0)?;
-        format!("{} : {}", ctx.doc.source(node), ctx.type_label(Some(recv)))
+        value(parent.named_child(1)?)
+    } else if let Some(param) = node
+        .parent()
+        .filter(|n| n.child_by_field_name("extern_name") == Some(node))
+    {
+        value(param.child_by_field_name("name")?)
+    } else if matches!(node.kind(), "instance_var" | "class_var" | "yield" | "self")
+        || ctx.local_value(node)
+    {
+        value(node)
     } else if let Some(def) = node.parent().filter(|n| {
         matches!(n.kind(), "method_def" | "abstract_method_def")
             && n.child_by_field_name("name") == Some(node)
@@ -31,7 +49,27 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
     } else {
         let targets = ctx.navigation_targets(node, byte);
         docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
-        if let [(_, method)] = targets.as_slice() {
+        if targets.is_empty()
+            // With no declaration, .new only guesses the receiver's instance
+            // type. That also happens for private or unavailable constructors.
+            && name != "new"
+            && let Some(call) = node
+                .parent()
+                .filter(|n| n.child_by_field_name("method") == Some(node))
+            && let Some(ty) = ctx.receiver(call, 0)
+        {
+            // Language operations such as casts have results without declarations.
+            let name = if call.kind() == "index_call" {
+                if ctx.doc.source(call).ends_with('?') {
+                    "[]?"
+                } else {
+                    "[]"
+                }
+            } else {
+                name
+            };
+            format!("{name} : {}", ctx.type_label(Some(ty)))
+        } else if let [(_, method)] = targets.as_slice() {
             signature(ctx, method, node, None)
         } else {
             // Reopenings and union members can share a signature but have distinct locations.
@@ -52,6 +90,9 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
         let end = node.start_byte() + path.len();
         let leaf = path.rsplit("::").next().unwrap();
         ctx.doc.byte_span(end - leaf.len(), end)
+    } else if node.kind() == "yield" {
+        ctx.doc
+            .byte_span(node.start_byte(), node.start_byte() + name.len())
     } else {
         ctx.doc.span(node)
     };
@@ -82,8 +123,17 @@ fn signature<'a>(
                 .unwrap_or(name);
             ctx.receiver(call, 0)
         };
-        if let Some(ty) = ty {
-            signature.insert_str(slot as usize, &format!(" : {}", ctx.type_label(Some(ty))));
+        if ty.is_some() || method.kind == 14 {
+            let slot = slot as usize;
+            let mut label = format!(" : {}", ctx.type_label(ty));
+            if method.kind == 14 && signature[slot..].trim_start().starts_with('=') {
+                let tail = signature[slot..].trim_start();
+                let end = signature.len() - tail.len();
+                label.push(' ');
+                signature.replace_range(slot..end, &label);
+            } else {
+                signature.insert_str(slot, &label);
+            }
         }
     }
     // Only a declaration has the original parameter syntax. Insert

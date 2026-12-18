@@ -78,7 +78,7 @@ fn infer(helper: &str, operation: &str) -> Value {
 fn map_only_the_selected_input_including_named_slots_and_copied_values() {
     let named = "def paint(key, *, value obj); copy = obj; copy.width; end\ndef paint(key); end";
     assert_eq!(infer(named, "paint(1, value: item)"), "item : ~Button");
-    assert!(infer(named, "paint(item, value: other)").is_null());
+    assert_eq!(infer(named, "paint(item, value: other)"), "item : _");
     assert_eq!(
         infer("def paint(obj); obj.width; end", "process(paint(item))"),
         "item : ~Button"
@@ -97,7 +97,7 @@ fn reject_ambiguous_or_nonlocal_helpers_changed_bindings_and_indirect_calls() {
         "draw(item)",
         "external_helper(item)",
     ] {
-        assert!(infer(helper, statement).is_null(), "{statement}");
+        assert_eq!(infer(helper, statement), "item : _", "{statement}");
     }
     for body in [
         "def paint(obj); obj = other; obj.width; end",
@@ -108,6 +108,6 @@ fn reject_ambiguous_or_nonlocal_helpers_changed_bindings_and_indirect_calls() {
         "def paint(obj); obj.width; end\ndef paint(obj, flag = false); end",
         "def paint(*args); args.width; end",
     ] {
-        assert!(infer(body, "paint(item)").is_null(), "{body}");
+        assert_eq!(infer(body, "paint(item)"), "item : _", "{body}");
     }
 }

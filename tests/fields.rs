@@ -178,7 +178,10 @@ end"#;
     ] {
         hover(lib, &usage(expr), &format!("value : {ty}"));
     }
-    assert_eq!(query(lib, &usage("@total"), "hover"), Value::Null);
+    assert_eq!(
+        query(lib, &usage("@total"), "hover")["contents"]["value"],
+        "value : _"
+    );
     assert_eq!(
         query(lib, "class Other\n def x; @us¦er; end\nend", "definition"),
         json!([])
@@ -289,8 +292,8 @@ end"#;
             lib,
             "class Data\n def test; c = @count; ¦c; end\nend",
             "hover"
-        ),
-        Value::Null
+        )["contents"]["value"],
+        "c : _"
     );
 }
 

@@ -282,7 +282,7 @@ impl<'a> Ctx<'a> {
     }
 
     // A type variable can shadow an indexed type of the same name.
-    fn type_variable(&self, path: Node) -> bool {
+    pub fn type_variable(&self, path: Node) -> bool {
         if path.kind() != "constant" {
             return false;
         }

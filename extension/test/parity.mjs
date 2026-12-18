@@ -732,7 +732,7 @@ test("structural constraints follow unsaved provider edits and undo without call
   assert.deepEqual(results[1].map(d => [d.uri, d.range.start.line]), [[lib, 2]]);
   assert.equal(results[2].contents.value, "sink : ~FileSink");
   assert.deepEqual(results[3], []);
-  assert.equal(results[4], null);
+  assert.equal(results[4].contents.value, "sink : _");
   assert.deepEqual(results.slice(5, 7), results.slice(1, 3));
 });
 

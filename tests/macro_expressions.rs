@@ -211,6 +211,6 @@ end"#;
         "Tools.field(1)",
     ] {
         let code = format!("{templates}\nx = {expr}\n¦x");
-        assert!(run("hover", &code).is_null(), "{expr}");
+        assert_eq!(run("hover", &code)["contents"]["value"], "x : _", "{expr}");
     }
 }

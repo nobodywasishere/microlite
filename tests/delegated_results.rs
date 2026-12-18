@@ -201,6 +201,6 @@ fn ambiguous_or_unsupported_fallback_calls_do_not_produce_a_result() {
         LIST.replace("shift { nil }", "shift { unknown }"),
     ] {
         let result = query(&lib, source, "hover");
-        assert!(result.is_null(), "{lib}: {result}");
+        assert_eq!(result["contents"]["value"], "result : _", "{lib}: {result}");
     }
 }

@@ -64,10 +64,9 @@ fn check(expression: &str, expected: Option<&str>) {
         }}))
         .unwrap();
     assert!(reply.get("error").is_none(), "{reply}");
-    let expected = expected.map(|name| format!("data : {name}"));
     assert_eq!(
-        reply["result"]["contents"]["value"].as_str(),
-        expected.as_deref(),
+        reply["result"]["contents"]["value"],
+        format!("data : {}", expected.unwrap_or("_")),
         "{expression}\n{reply}"
     );
 }

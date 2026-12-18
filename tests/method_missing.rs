@@ -196,7 +196,11 @@ end"#;
     for body in ["self.{{call}}", "secret", "broken("] {
         let lib = LIB.replace("@store.{{call}}", body);
         let code = "secret = 42\nresult = Proxy.new(Store.new).fetch(1)\nres¦ult";
-        assert_eq!(run(&lib, "hover", code), Value::Null, "{body}");
+        assert_eq!(
+            run(&lib, "hover", code)["contents"]["value"],
+            "result : _",
+            "{body}"
+        );
     }
 }
 
@@ -295,7 +299,10 @@ end"#;
     let code = "éé = 1; res = Proxy.new.dynamic(1, item: true)\nre¦s";
     let result = run(lib, "hover", code);
     assert_eq!(result["contents"]["value"], "res : Bool", "{result}");
-    assert_eq!(run(lib, "hover", &format!("\n{code}")), Value::Null);
+    assert_eq!(
+        run(lib, "hover", &format!("\n{code}"))["contents"]["value"],
+        "res : _"
+    );
 }
 
 #[test]

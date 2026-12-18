@@ -63,7 +63,7 @@ fn inferred(lib: &str, body: &str, expected: Option<&str>) {
     let hover = query(lib, &src, "hover");
     assert_eq!(
         hover["contents"]["value"],
-        expected.map_or(Value::Null, |ty| json!(format!("writer : {ty}"))),
+        format!("writer : {}", expected.unwrap_or("_")),
         "{body}: {hover}"
     );
 }
@@ -255,7 +255,7 @@ fn local_writes_and_unknown_yields_have_separate_slots() {
         ),
         (
             "def f; output = source; output.ready; output = another; out¦put.put(\"a\", 1); end",
-            "",
+            "output : _",
         ),
         (
             "def f; output = Docs::Reader.new; out¦put.ready; end",
@@ -271,15 +271,11 @@ fn local_writes_and_unknown_yields_have_separate_slots() {
         ),
         (
             "def f; output = source; items.each { |output| output.ready }; out¦put.put(\"a\", 1); end",
-            "",
+            "output : _",
         ),
     ] {
         let hover = query(WRITERS, src, "hover");
-        assert_eq!(
-            hover["contents"]["value"].as_str().unwrap_or(""),
-            expected,
-            "{src}: {hover}"
-        );
+        assert_eq!(hover["contents"]["value"], expected, "{src}: {hover}");
     }
 }
 
@@ -331,9 +327,12 @@ end"#;
     let hover = query(lib, src, "hover");
     assert_eq!(hover["contents"]["value"], "p : ~Packet");
     let conflicting = lib.replace("payload : Packet;", "payload : String;");
-    assert!(query(&conflicting, src, "hover").is_null());
+    assert_eq!(
+        query(&conflicting, src, "hover")["contents"]["value"],
+        "p : _"
+    );
     let missing = lib.replace("payload : Packet;", "payload;");
-    assert!(query(&missing, src, "hover").is_null());
+    assert_eq!(query(&missing, src, "hover")["contents"]["value"], "p : _");
     for src in [
         "def f; unknown.payload.se¦nd; end",
         "def f(w : String); w.payload.se¦nd; end",
@@ -476,7 +475,11 @@ end"#;
     );
     for other in ["String", "Buffer(String).class"] {
         let changed = lib.replace("Buffer(String)", other);
-        assert!(query(&changed, source, "hover").is_null(), "{other}");
+        assert_eq!(
+            query(&changed, source, "hover")["contents"]["value"],
+            "outbox : _",
+            "{other}"
+        );
     }
 }
 
@@ -514,7 +517,7 @@ fn unrelated_reads_and_named_labels_do_not_exhaust_receiver_evidence() {
         assert_eq!(result[0]["uri"], LIB, "{line} {result}");
     }
     let source = "def save(item : String); end\ndef render(it¦em); save(item: other); end";
-    assert!(query("", source, "hover").is_null());
+    assert_eq!(query("", source, "hover")["contents"]["value"], "item : _");
 }
 
 #[test]
@@ -543,7 +546,11 @@ end"#;
         let recv = source
             .replace("wi¦dth", "width")
             .replace("work(items)", "work(ite¦ms)");
-        assert!(query(lib, &recv, "hover").is_null(), "{recv}");
+        assert_eq!(
+            query(lib, &recv, "hover")["contents"]["value"],
+            "items : _",
+            "{recv}"
+        );
         let conflict = format!("{lib}\nclass Label; def start; end; end");
         assert_eq!(query(&conflict, &source, "definition"), json!([]));
     }

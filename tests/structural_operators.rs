@@ -52,7 +52,7 @@ fn check(lib: &str, body: &str, expected: Option<&str>) {
     let result = query(lib, &source, "hover");
     assert_eq!(
         result["contents"]["value"],
-        expected.map_or(Value::Null, |ty| json!(format!("item : ~{ty}"))),
+        expected.map_or_else(|| "item : _".to_owned(), |ty| format!("item : ~{ty}")),
         "{source}: {result}"
     );
 }

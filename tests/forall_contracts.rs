@@ -73,8 +73,8 @@ end"#
         .unwrap();
     assert!(hover.get("error").is_none(), "{hover}");
     assert_eq!(
-        hover["result"]["contents"]["value"].as_str(),
-        expected.map(|ty| format!("answer : {ty}")).as_deref(),
+        hover["result"]["contents"]["value"],
+        format!("answer : {}", expected.unwrap_or("_")),
         "{expr}: {hover}"
     );
     let hints = server.request(json!({"id":2,"method":"textDocument/inlayHint","params":{

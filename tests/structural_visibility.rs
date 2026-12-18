@@ -53,7 +53,11 @@ fn completion(source: &str, visible: bool) {
 fn protected_accessors_cannot_identify_a_receiver() {
     for op in ["token", "secret", "secret = 1", "send(\"a\")"] {
         let source = format!("def run(ch¦annel)\n channel.{op}\nend");
-        assert!(query(&source, "hover").is_null(), "{source}");
+        assert_eq!(
+            query(&source, "hover")["contents"]["value"],
+            "channel : _",
+            "{source}"
+        );
     }
 }
 

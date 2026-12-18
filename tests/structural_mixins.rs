@@ -38,7 +38,7 @@ fn check(s: &mut Server, ty: Option<&str>) {
     let hover = query(s, "hover", 1, 10);
     assert_eq!(
         hover["contents"]["value"],
-        ty.map_or(Value::Null, |name| json!(format!("port : ~{name}"))),
+        ty.map_or_else(|| "port : _".to_owned(), |name| format!("port : ~{name}")),
         "{hover}"
     );
 }

@@ -152,7 +152,11 @@ end"#;
         "va¦lue.rows.visit { |row| row = replacement; row.display(2) }",
         "va¦lue.rows.visit { |row| row.display(2) }; value.rows.visit(&.display(\"x\"))",
     ] {
-        assert!(query(providers, body, "hover").is_null(), "{body}");
+        assert_eq!(
+            query(providers, body, "hover")["contents"]["value"],
+            "value : _",
+            "{body}"
+        );
     }
 }
 
@@ -191,15 +195,15 @@ end"#
         ),
         json!([])
     );
-    assert!(
+    assert_eq!(
         query(
             &providers,
             &body
                 .replace("pr¦obe", "probe")
                 .replacen("value", "va¦lue", 1),
             "hover"
-        )
-        .is_null()
+        )["contents"]["value"],
+        "value : _"
     );
 }
 
@@ -287,7 +291,11 @@ end"#;
         "va¦lue.rows.visit { |key, row| key.changed?; row.changed? }",
         "va¦lue.rows.visit { |key, row| list.visit { |row| row.changed? } }",
     ] {
-        assert!(query(lib, body, "hover").is_null(), "{body}");
+        assert_eq!(
+            query(lib, body, "hover")["contents"]["value"],
+            "value : _",
+            "{body}"
+        );
     }
 }
 
@@ -306,7 +314,11 @@ fn block_overloads_preserve_uncertainty_when_all_known_inputs_agree() {
         assert_eq!(locs[0]["range"]["start"]["line"], 1, "{locs}");
         for conflict in ["Other.new", "nil", "Parcel.new; yield Other.new"] {
             let different = lib.replace("yield Parcel.new", &format!("yield {conflict}"));
-            assert!(query(&different, hover, "hover").is_null(), "{different}");
+            assert_eq!(
+                query(&different, hover, "hover")["contents"]["value"],
+                "item : _",
+                "{different}"
+            );
             assert_eq!(query(&different, jump, "definition"), json!([]));
         }
     }

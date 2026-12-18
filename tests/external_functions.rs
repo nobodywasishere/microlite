@@ -248,6 +248,10 @@ end"#;
         "Native.absent(1)",
     ] {
         let source = format!("{api}\ndef unused(raw : UInt8*)\n  result = {expr}\n  res¦ult\nend");
-        assert_eq!(query("hover", &source), Value::Null, "{expr}");
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            "result : _",
+            "{expr}"
+        );
     }
 }

@@ -172,7 +172,10 @@ end"
             query(&mut server, "hover", 4, 3)["contents"]["value"],
             "partial : ~Symbol"
         );
-        assert!(query(&mut server, "hover", 6, 3).is_null());
+        assert_eq!(
+            query(&mut server, "hover", 6, 3)["contents"]["value"],
+            "bad : _"
+        );
     }
 }
 

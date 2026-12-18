@@ -377,9 +377,9 @@ fn parameters_are_stable_across_entrypoint_and_unsaved_caller_edits() {
     file(&mut s, "view", view);
     open(&mut s, view);
     let hover = |s: &mut Server| at(s, "hover", 2, 4)["contents"]["value"].clone();
-    assert!(hover(&mut s).is_null());
+    assert_eq!(hover(&mut s), "value : _");
     select(&mut s, "two");
-    assert!(hover(&mut s).is_null());
+    assert_eq!(hover(&mut s), "value : _");
     let uri = "file:///app/two.cr";
     rpc(
         &mut s,
@@ -391,15 +391,15 @@ fn parameters_are_stable_across_entrypoint_and_unsaved_caller_edits() {
         "textDocument/didChange",
         json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":caller("\"changed\"")}]}),
     );
-    assert!(hover(&mut s).is_null());
+    assert_eq!(hover(&mut s), "value : _");
     select(&mut s, "one");
-    assert!(hover(&mut s).is_null());
+    assert_eq!(hover(&mut s), "value : _");
     select(&mut s, "two");
-    assert!(hover(&mut s).is_null());
+    assert_eq!(hover(&mut s), "value : _");
     rpc(
         &mut s,
         "textDocument/didClose",
         json!({"textDocument":{"uri":uri}}),
     );
-    assert!(hover(&mut s).is_null());
+    assert_eq!(hover(&mut s), "value : _");
 }

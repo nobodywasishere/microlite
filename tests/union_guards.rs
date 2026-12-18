@@ -282,7 +282,11 @@ fn guards_supply_types_for_unresolved_values_without_leaking_across_paths() {
         "if x; ¦x; end",
     ] {
         let text = format!("def read(x)\n  {body}\nend\n");
-        assert!(query("hover", &text).is_null(), "{text}");
+        assert_eq!(
+            query("hover", &text)["contents"]["value"],
+            "x : _",
+            "{text}"
+        );
     }
 }
 
@@ -316,7 +320,11 @@ fn case_value_constants_are_not_types() {
         let text = format!(
             "ANSWER = 42\nenum State; Ready; end\ndef read(x)\n case x\n when {pattern} then ¦x\n end\nend\n"
         );
-        assert!(query("hover", &text).is_null(), "{text}");
+        assert_eq!(
+            query("hover", &text)["contents"]["value"],
+            "x : _",
+            "{text}"
+        );
     }
 }
 

@@ -24,13 +24,9 @@ fn returned(source: &str, call: &str, expected: &str) {
             }),
         ))
         .unwrap();
-    let label = if expected == "_" {
-        Value::Null
-    } else {
-        json!(format!("result : {expected}"))
-    };
     assert_eq!(
-        hover["result"]["contents"]["value"], label,
+        hover["result"]["contents"]["value"],
+        format!("result : {expected}"),
         "{source}\n{call}\n{hover}"
     );
     let hints = server.request(answer("inlayHint", json!({

@@ -61,6 +61,40 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
   assert.ok((await names()).includes("name"));
 });
 
+test("the worker keeps hover and predicate completion while editing a case arm", async t => {
+  const { query, notify } = await workspace(t);
+  const uri = "file:///workspace/example.cr";
+  const rows = Array(128).fill('{"key", "value"}').join(", ");
+  const text = [
+    "enum Kind; Foo; Bar; Baz; end",
+    "TABLE = begin",
+    `  rows = [${rows}]`,
+    "  rows",
+    "end",
+    "def show(raw); raw; end",
+    "name = Kind::Foo",
+    "case name",
+    "when .foo?",
+    "when .",
+    "end"
+  ].join("\n");
+  notify("textDocument/didOpen", { textDocument: { uri, version: 1, languageId: "crystal", text } });
+  const at = (line, character) => ({ textDocument: { uri }, position: { line, character } });
+  const hover = async (line, col) => (await query("textDocument/hover", at(line, col))).contents.value;
+  assert.equal(await hover(1, 0), "TABLE : Array({String, String})");
+  assert.equal(await hover(3, 2), "rows : Array({String, String})");
+  assert.equal(await hover(5, 15), "raw : _");
+  assert.equal(await hover(8, 6), "def foo? : Bool");
+  const labels = (await query("textDocument/completion", at(9, 6))).map(item => item.label);
+  for (const name of ["foo?", "bar?", "baz?"]) assert.ok(labels.includes(name), name);
+  notify("textDocument/didChange", {
+    textDocument: { uri, version: 2 },
+    contentChanges: [{ text: text.replace(rows, "1, 2").replace("when .\n", "when .bar?\n") }]
+  });
+  assert.equal(await hover(1, 0), "TABLE : Array(Int32)");
+  assert.equal(await hover(9, 6), "def bar? : Bool");
+});
+
 test("the worker updates generated definitions across unsaved files", { timeout: 10000 }, async t => {
   const { query, notify } = await workspace(t);
   const scores = "file:///workspace/scores.cr";

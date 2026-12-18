@@ -787,7 +787,7 @@ mod expression_cache {
         let source = "require \"./lib\"\nanswer = read(1)\nanswer";
         let lib = "def read(value); false; end";
         open(&mut server, MAIN, source);
-        assert!(hover(&mut server).is_null());
+        assert_eq!(hover(&mut server), "answer : _");
         assert!(server.types.is_some());
         rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":lib}));
         assert!(server.types.is_none());
@@ -823,7 +823,7 @@ mod expression_cache {
             json!({"uri":LIB,"text":null}),
         );
         assert!(server.types.is_none());
-        assert!(hover(&mut server).is_null());
+        assert_eq!(hover(&mut server), "answer : _");
     }
 
     #[test]

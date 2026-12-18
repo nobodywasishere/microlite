@@ -384,7 +384,10 @@ end"#;
             "{call}"
         );
     }
-    assert!(query(lib, "value = replaced(Entry.new)\nval¦ue", "hover").is_null());
+    assert_eq!(
+        query(lib, "value = replaced(Entry.new)\nval¦ue", "hover")["contents"]["value"],
+        "value : _"
+    );
 }
 
 #[test]
@@ -441,7 +444,11 @@ end"#;
     );
     for name in ["bad", "named", "splat", "stale"] {
         let source = format!("{prefix}result = page.{name}\nres¦ult\nend");
-        assert!(query(lib, &source, "hover").is_null(), "{name}");
+        assert_eq!(
+            query(lib, &source, "hover")["contents"]["value"],
+            "result : _",
+            "{name}"
+        );
     }
 }
 
@@ -487,7 +494,7 @@ end"#;
     ] {
         let source = format!("result = Logger.new(Sink.new).{call}\nres¦ult");
         let hover = query(lib, &source, "hover");
-        assert!(hover.is_null(), "{call}: {hover}");
+        assert_eq!(hover["contents"]["value"], "result : _", "{call}: {hover}");
     }
     // Stable results don't require a choice of type variable or overload.
     for (call, expected) in [("ok", "Bool"), ("many", "String")] {

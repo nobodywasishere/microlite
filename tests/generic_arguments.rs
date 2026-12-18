@@ -19,8 +19,8 @@ def visit(items : Feed(U), & : U ->) forall U; end"#;
 fn check(expression: &str, expected: Option<&str>) {
     let value = hover(&format!("result = {expression}\n res¦ult"));
     assert_eq!(
-        value.as_deref(),
-        expected.map(|ty| format!("result : {ty}")).as_deref(),
+        value.unwrap(),
+        format!("result : {}", expected.unwrap_or("_")),
         "{expression}"
     );
 }
@@ -50,7 +50,10 @@ fn nested_method_arguments_also_bind_yielded_types() {
         hover("visit(items) { |item| it¦em.key }").as_deref(),
         Some("item : Item")
     );
-    assert!(hover("visit(mixed) { |item| it¦em.key }").is_none());
+    assert_eq!(
+        hover("visit(mixed) { |item| it¦em.key }").unwrap(),
+        "item : _"
+    );
 }
 
 #[test]
