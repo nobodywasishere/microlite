@@ -94,6 +94,31 @@ The [disk replay](README.md#long-edit-and-save-run) on D took 97.17 seconds for 
 
 A separate [randomized test](../crates/server/tests/edit_sequence.rs) compared each step with a fresh workspace. All 25,600 steps matched with `EDIT_SEED_BASE=6c1b74c0 EDIT_SEEDS=64 EDIT_STEPS=400 cargo test --locked --release -p microlite-server --test edit_sequence`.
 
+## Desktop VS Code
+
+The [editor replay](README.md#unsaved-typing-in-vs-code) ran on December 18 in VS Code 1.150.0 on Apple Silicon macOS. It used the extension at `11d5e7f` and a fresh WASM build (SHA-256 prefix `c759f372ec84`). Each project had its own profile and disposable working copy. The runner typed in the editor and called the registered providers, with no think time between actions. It confirmed the final contents of every open test buffer against disk.
+
+Each row covers 120 cycles across the same three sites as the native replay. The first time runs from requesting activation through opening the test documents and getting the first definition. All other times are p50 / p95 in milliseconds, including misses. Typing and restoring include the edit and completion request. Tab switches and screen painting are excluded.
+
+| Project | First, s | Definition | Dot | Partial name | Restore | Hover |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Search | 4.97 | 27.56 / 30.12 | 24.99 / 38.12 | 37.10 / 64.28 | 16.06 / 39.46 | 3.56 / 5.67 |
+| Ameba | 3.06 | 24.83 / 29.25 | 16.13 / 26.82 | 13.82 / 22.13 | 9.72 / 18.33 | 2.05 / 6.10 |
+| Crystal | 4.64 | 28.79 / 38.42 | 24.61 / 56.11 | 23.51 / 65.33 | 15.67 / 46.82 | 3.24 / 5.93 |
+
+The same misses recurred on all 40 visits to each affected site. In Search and Crystal, one site each missed the expected `starts_with?` after typing just a dot. The partial name restored it. Ameba's `Argument#ignored?` missed all five checks at one site. The other six sites answered every check. A nonempty definition or hover qualifies here. The [compiler audit](audit-0.40.0.md) checks destination accuracy separately.
+
+### Navigation during compiler checks
+
+The [save replay](README.md#vs-code-during-actual-save-checks) exposed an intermittent empty F12 reply when a build retired the previous macro snapshot. The extension now retries navigation once when the source is unchanged. The [provider tests](../extension/test/providers.mjs) force the timing, move declarations mid-request and check cancellation and pending disk reads.
+
+Both final runs added a require for a broken source file and removed it again. The runner waited for the compiler diagnostic in the separate file to appear and clear. All 692 definition requests during those waits reached the expected compiler file and line. The waits include debounce and polling. Some tests ran concurrently, so these samples include host contention.
+
+| Run | Saves, ms | Diagnostic appears / clears, s | Exact jumps | Definition p50 / p95, ms | Max, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 17.92 / 15.12 | 9.52 / 5.94 | 344 | 2.91 / 5.20 | 71.54 |
+| 2 | 17.71 / 12.75 | 10.41 / 6.06 | 348 | 3.03 / 10.34 | 324.48 |
+
 ## Reproduce
 
 Use trusted native executables and prepared workspaces. Locations are one-based UTF-16 coordinates at the first letter after a dot. The script opens unsaved buffers and leaves source files untouched. Its JSON lines use zero-based site indices for misses. If RSS sampling is unavailable, memory fields are null.
