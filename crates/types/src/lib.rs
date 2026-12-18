@@ -68,12 +68,7 @@ pub fn collection_literal<'a>(
     expr: Node<'a>,
     mut infer: impl FnMut(Node<'a>) -> Option<Receiver>,
 ) -> Option<String> {
-    let count = expr.named_child_count();
-    if count == 0 {
-        return None;
-    }
-    if count > Limits::LITERAL_ITEMS {
-        Limits::hit("LITERAL_ITEMS");
+    if expr.named_child_count() == 0 {
         return None;
     }
     if expr.kind() == "range" {
@@ -84,12 +79,18 @@ pub fn collection_literal<'a>(
         };
         return Some(format!("Range({}, {})", endpoint("begin"), endpoint("end")));
     }
+    // Large tables often have just one element type. Results bounds the
+    // number of distinct alternatives as it joins each row.
     let mut keys = unions::Results::new(paths);
     let mut values = unions::Results::new(paths);
-    for child in expr
+    for (index, child) in expr
         .named_children(&mut expr.walk())
         .filter(|n| !n.is_extra())
+        .enumerate()
     {
+        if Limits::reached("COLLECTION_ITEMS", index >= Limits::COLLECTION_ITEMS) {
+            return None;
+        }
         if expr.kind() == "hash" {
             if child.kind() != "hash_entry" {
                 return None;

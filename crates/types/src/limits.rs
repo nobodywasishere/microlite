@@ -42,7 +42,9 @@ impl Limits {
     pub const TYPE_BYTES: usize = 4096;
     /// Distinct concrete alternatives in a join. Nil and unknown are flags.
     pub const UNION_ARMS: usize = 64;
-    /// Maximum named children visited when inferring a collection literal.
+    /// Rows scanned when joining element types of array and hash literals.
+    pub const COLLECTION_ITEMS: usize = 16_384;
+    /// Width of a positional type or a literal materialized by the macro editor.
     pub const LITERAL_ITEMS: usize = 32;
 
     /// Collect the first semantic limit hit on this thread. A successful

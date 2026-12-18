@@ -164,6 +164,41 @@ pub(super) fn signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
     }
 }
 
+// The grammar flattens |a, (b, c)| into one parameter list. Track the
+// position and arity at each level so (b, c) consumes one yielded value.
+fn block_slots(list: Node, param: Node) -> Option<Vec<(usize, usize)>> {
+    let mut groups = vec![(None, 0)];
+    let mut path = Vec::new();
+    for child in list.children(&mut list.walk()).filter(|n| !n.is_extra()) {
+        match child.kind() {
+            "(" => groups.push((None, 0)),
+            ")" => {
+                let (index, count) = groups.pop()?;
+                let outer = groups.last_mut()?;
+                if let Some(index) = index {
+                    path.push((index, count));
+                    outer.0 = Some(outer.1);
+                }
+                outer.1 += 1;
+            }
+            "param" => {
+                let group = groups.last_mut()?;
+                if child == param {
+                    group.0 = Some(group.1);
+                }
+                group.1 += 1;
+            }
+            "," => {}
+            _ => return None,
+        }
+    }
+    let [(Some(index), count)] = groups.as_slice() else {
+        return None;
+    };
+    path.push((*index, *count));
+    Some(path)
+}
+
 impl<'a> Ctx<'a> {
     pub(super) fn block_parameter_type(
         &self,
@@ -175,15 +210,16 @@ impl<'a> Ctx<'a> {
             .parent()?
             .parent()
             .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
-        if Limits::expression(depth) || self.doc.source(list).contains(['(', '*']) {
+        if Limits::expression(depth) {
             return None;
         }
-        let params = list
-            .named_children(&mut list.walk())
-            .filter(|n| n.kind() != "comment")
-            .collect::<Vec<_>>();
-        let pos = params.iter().position(|n| *n == param)?;
-        self.block_input(call, params.len(), pos, depth)
+        let mut slots = block_slots(list, param)?;
+        let (pos, count) = slots.pop()?;
+        let mut ty = self.block_input(call, count, pos, depth)?;
+        for (pos, count) in slots.into_iter().rev() {
+            ty = self.paths.typed(&tuple_field(&ty, pos, count)?);
+        }
+        Some(ty)
     }
 
     // Both &.a.b and when .a.b start from an implicit value and dispatch

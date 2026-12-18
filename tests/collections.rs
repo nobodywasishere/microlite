@@ -25,6 +25,9 @@ end
 class String
   def size : Int32; 1; end
 end
+class Array(T)
+  def each(& : T ->); end
+end
 struct Range(B, E)
   def lower : B; end
   def upper : E; end
@@ -70,6 +73,74 @@ end
         .unwrap();
     assert!(answer.get("error").is_none(), "{answer}");
     answer["result"].clone()
+}
+
+#[test]
+fn large_tables_keep_element_types_through_iteration_and_join_the_last_row() {
+    let rows = r#"{"key", "value"}, "#.repeat(128);
+    let table = format!("[{rows}]");
+    for (probe, expected) in [
+        ("res¦ult", "result : Array({String, String})"),
+        ("result.each do |ke¦y, value|\n end", "key : String"),
+        (
+            "result.each do |key, value|\n val¦ue\n end",
+            "value : String",
+        ),
+    ] {
+        assert_eq!(query("hover", &table, probe)["contents"]["value"], expected);
+    }
+    let entries = (0..2048)
+        .map(|n| format!("{n} => true, "))
+        .collect::<String>();
+    for (literal, expected) in [
+        (
+            format!("[{}false]", "1, ".repeat(2048)),
+            "Array(Bool | Int32)",
+        ),
+        (
+            format!("{{{entries}:last => 0}}"),
+            "Hash(Int32 | Symbol, Bool | Int32)",
+        ),
+        (format!("[{rows}unknown]"), "Array(~{String, String})"),
+    ] {
+        assert_eq!(
+            query("hover", &literal, "res¦ult")["contents"]["value"],
+            format!("result : {expected}")
+        );
+    }
+}
+
+#[test]
+fn grouped_block_arguments_keep_their_position_and_nested_shape() {
+    let rows = r#"[{true, {"left", 1}}]"#;
+    for (pattern, expected) in [
+        ("(¦flag, rest)", "flag : Bool"),
+        ("(flag, (text, ¦number))", "number : Int32"),
+        ("(flag, (¦text, number))", "text : String"),
+    ] {
+        let probe = format!("result.each do |{pattern}|\n nil\n end");
+        assert_eq!(query("hover", rows, &probe)["contents"]["value"], expected);
+    }
+}
+
+#[test]
+fn literal_indexes_select_tuple_slots_with_and_without_field_names() {
+    for (expr, expected) in [
+        (r#"{name: "a", size: 1}[:size]"#, "Int32"),
+        (r#"{name: "a", size: 1}["name"]"#, "String"),
+        ("{enabled: true}[:missing]?", "Nil"),
+        ("{enabled: true}[key]", "_"),
+        ("{1, false}[0]", "Int32"),
+        ("{1, false}[-1]", "Bool"),
+        ("{1, false}[3]?", "Nil"),
+        ("(key ? {v: 1} : {v: true})[:v]", "Bool | Int32"),
+    ] {
+        assert_eq!(
+            query("hover", expr, "¦result")["contents"]["value"],
+            format!("result : {expected}"),
+            "{expr}"
+        );
+    }
 }
 
 #[test]

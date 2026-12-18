@@ -1028,6 +1028,17 @@ impl<'a> Ctx<'a> {
                 class: true,
             });
         }
+        if !target.class
+            && matches!(name, "[]" | "[]?")
+            && node.child_by_field_name("block").is_none()
+            && let Some(args) = node.child_by_field_name("arguments")
+            && args.named_child_count() == 1
+            && let Some(ty) = target
+                .name
+                .tuple_element(self.doc.source(args.named_child(0)?), name == "[]?")
+        {
+            return Some(self.paths.member(&ty));
+        }
         // Primitive arithmetic is more specific than e.g. a Number
         // overload accepting a BigFloat, even if only the latter is indexed.
         if !target.class

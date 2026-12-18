@@ -60,6 +60,43 @@ impl TypeRef {
         self.paths.display(*id, false)
     }
 
+    /// A constant index selects one slot before ordinary method overloads.
+    pub fn tuple_element(&self, key: &str, optional: bool) -> Option<String> {
+        let slot = match self.paths.get(self.id?)? {
+            Ty::Tuple(fields) => {
+                let index = key.parse::<isize>().ok()?;
+                let index = if index < 0 {
+                    fields.len().checked_add_signed(index)
+                } else {
+                    Some(index as usize)
+                };
+                index.and_then(|i| fields.get(i)).copied()
+            }
+            Ty::NamedTuple(fields) => {
+                fn unquote(s: &str) -> Option<&str> {
+                    s.strip_prefix('"')?.strip_suffix('"')
+                }
+                let key = match key.strip_prefix(':') {
+                    Some(symbol) => unquote(symbol).unwrap_or(symbol),
+                    None => unquote(key)?,
+                };
+                if key.contains(['\\', '#']) {
+                    return None;
+                }
+                fields.iter().find_map(|id| match self.paths.get(*id)? {
+                    Ty::Field { name, ty } if self.paths.resolve(*name) == key => Some(*ty),
+                    _ => None,
+                })
+            }
+            _ => return None,
+        };
+        match slot {
+            Some(ty) => self.paths.display(ty, false),
+            None if optional => Some("Nil".to_owned()),
+            None => None,
+        }
+    }
+
     pub fn bind(&mut self, scope: u32, vars: &[&str]) {
         if let Some(syntax) = super::parse::Syntax::parse(self.as_str()) {
             self.id = self
