@@ -20,6 +20,7 @@ The sessions rotate between three sites in an open workspace. Each cycle request
 * **A** used `0551f89` plus the macro changes in `7845c7e`. The executable SHA-256 begins `62d228ff56f3`.
 * **B** used `7845c7e` plus the downstream replay change in `22ad408`, before the final helper cleanup and additional tests. Its SHA-256 begins `78b40093d1fb`. It includes unrelated intervening work such as shard indexing. Use the paired checks above to isolate the cache changes.
 * **C** used the combined native build at `6ef8098`, SHA-256 prefix `a2ba3719eb1c`.
+* **D** used `6c1b74c`, SHA-256 prefix `7877c9be20da`. It also renews a watched macro input when another file consumes it through a constant. The [regression test](../tests/macro_inputs.rs) verifies that the original ticket still works after an unrelated edit and expires when the read is removed.
 
 The inputs were private copies of a search application, [Ameba](ameba.md) at `7df23dba2` and the [Crystal 1.22.3 export](README.md#prepare-one-shared-corpus). The host was Apple Silicon macOS with native release builds. Other builds and measurements ran on the machine, particularly during A and C. The sessions exercise actual source with scripted edits. They do not model think time or a full day of changes.
 
@@ -41,8 +42,13 @@ Each latency cell gives nearest-rank p50 / p95 in milliseconds. Index and edit t
 | Search C | 120 | 3172 | 8.19 | 12.02 | 3.50 / 26.62 | 16.79 / 56.68 | 14.19 / 54.35 | 15.09 / 63.66 | 2.21 / 7.99 |
 | Ameba C | 120 | 2007 | 3.04 | 3.32 | 0.93 / 2.67 | 3.38 / 15.07 | 1.58 / 14.20 | 3.10 / 16.24 | 0.81 / 3.41 |
 | Crystal C | 120 | 4038 | 9.19 | 11.98 | 1.89 / 6.40 | 13.12 / 78.46 | 11.51 / 85.92 | 11.93 / 86.60 | 1.21 / 6.68 |
+| Search D | 600 | 3172 | 3.22 | 24.38 | 0.83 / 7.36 | 8.74 / 27.46 | 7.71 / 26.41 | 8.56 / 27.32 | 0.76 / 1.46 |
+| Ameba D | 600 | 2007 | 1.65 | 6.57 | 0.39 / 0.84 | 1.62 / 8.39 | 0.77 / 6.92 | 1.43 / 8.04 | 0.37 / 0.81 |
+| Crystal D | 600 | 4038 | 4.59 | 24.68 | 0.64 / 1.50 | 7.32 / 30.82 | 5.90 / 32.18 | 6.31 / 30.01 | 0.52 / 0.82 |
 
-All repeated replies were stable within their sessions. Search and Crystal each missed the expected completion after one of the three bare dots. Ameba's second site, `name.starts_with?` in `Argument#ignored?`, missed all five checks. A nonempty definition or hover counts as answered here. Compiler-backed target accuracy is measured separately.
+The slowest definition in each D session occurred in the first 60 cycles. Those requests took 1,070 ms in Search, 607 ms in Ameba and 506 ms in Crystal. Over the remaining 540 cycles per project the maxima were 11.53, 3.38 and 2.61 ms respectively.
+
+All repeated replies were stable within their sessions. Search and Crystal each missed `starts_with?` after one of the three bare dots. Ameba's second site, `name.starts_with?` in `Argument#ignored?`, missed all five checks. A nonempty definition or hover counts as answered here. Compiler-backed target accuracy is measured separately.
 
 ### Resident memory
 
@@ -62,6 +68,9 @@ The runner samples only the server process using `ps` after indexing, every 500 
 | Search C | 120 | 34 | 150.41 | 202.05 | 200.59 | 200.59 | 200.59 |
 | Ameba C | 120 | 17 | 99.64 | 124.17 | 124.16 | 124.16 | 124.17 |
 | Crystal C | 120 | 34 | 160.23 | 187.28 | 160.88 | 139.97 | 140.27 |
+| Search D | 600 | 59 | 151.45 | 204.61 | 204.02 | 204.03 | 204.61 |
+| Ameba D | 600 | 24 | 99.38 | 123.91 | 123.38 | 123.91 | 123.91 |
+| Crystal D | 600 | 60 | 158.31 | 187.17 | 186.78 | 187.17 | 187.17 |
 
 ### Checkpoints
 
@@ -75,6 +84,15 @@ The two series show each 60-cycle window in order, through cycle 600. Shorter va
 | Search B | 202.8, 204.2, 204.2, 204.2, 204.2, 204.2, 204.2, 204.2, 204.2, 204.2 | 30.3, 42.6, 36.5, 41.9, 43.4, 28.5, 37.2, 33.0, 29.6, 26.9 |
 | Ameba B | 123.5, 123.8, 123.8, 123.8, 123.8, 123.8, 123.8, 123.8, 123.8, 123.8 | 8.2, 10.5, 9.3, 9.8, 11.6, 9.9, 11.4, 9.2, 11.8, 10.4 |
 | Crystal B | 186.9, 185.4, 186.0, 186.4, 186.5, 186.7, 120.0, 120.0, 120.0, 120.0 | 37.0, 36.1, 38.0, 56.4, 45.9, 71.3, 95.8, 92.2, 71.4, 62.3 |
+| Search D | 201.5, 204.0, 204.0, 204.0, 204.0, 204.0, 204.0, 204.0, 204.0, 204.6 | 23.0, 22.2, 22.5, 25.6, 30.2, 28.2, 25.6, 22.1, 31.6, 29.6 |
+| Ameba D | 122.5, 122.9, 123.4, 123.4, 123.5, 123.5, 123.5, 123.9, 123.9, 123.9 | 6.2, 6.7, 6.2, 6.2, 8.7, 8.6, 9.7, 9.6, 7.4, 7.2 |
+| Crystal D | 186.6, 186.7, 186.8, 186.8, 186.8, 186.8, 186.8, 187.2, 187.2, 187.2 | 29.8, 31.6, 31.1, 29.6, 29.2, 29.6, 28.6, 33.8, 30.5, 32.7 |
+
+## Saves and cache consistency
+
+The [disk replay](README.md#long-edit-and-save-run) on D took 97.17 seconds for 2,000 cycles. All 24 initial definitions were exact. No stale range or target appeared after saving, reopening and reverting the edits. The 160 reference requests include each sampled search before and after shifting the source by one line. Median / p95 save-to-definition time was 3.89 / 46.51 ms, excluding compiler builds. Process RSS reached 167.64 MiB at cycle 500, peaked at 176.58 MiB across 203 samples and finished at 167.67 MiB.
+
+A separate [randomized test](../crates/server/tests/edit_sequence.rs) compared each step with a fresh workspace. All 25,600 steps matched with `EDIT_SEED_BASE=6c1b74c0 EDIT_SEEDS=64 EDIT_STEPS=400 cargo test --locked --release -p microlite-server --test edit_sequence`.
 
 ## Reproduce
 

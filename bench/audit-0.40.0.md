@@ -20,7 +20,7 @@ The comparison checked destination sets at every site. Only nine changed. The 5,
 
 ## What to investigate next
 
-These are triage groups, not 421 confirmed implementation bugs. Crystal can specialize a method at the caller. A language server analyzing an uncalled body can correctly report several possibilities where this particular executable used one. The labels identify the earliest observed loss of information or the competing declarations. Only the nine regressions above have commit-level causal evidence.
+The 421 remaining differences still need individual review. Crystal can specialize a method at the caller. A language server analyzing an uncalled body can correctly report several possibilities where this particular executable used one. The labels identify the earliest observed loss of information or the competing declarations. Only the nine regressions above have commit-level causal evidence.
 
 **Start with the 25 wrong-only answers.** Twenty are differences between a visible contract and a more specific runtime implementation (`specialization`). Examples include `IO#write` versus the HTTP response override, `Number#abs` versus `Int32#abs`, and the lexer's implicit `next_token` versus the parser override. Check which can safely offer implementations without choosing a caller. The remaining five have more actionable evidence.
 
