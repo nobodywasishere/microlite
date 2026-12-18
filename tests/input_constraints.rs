@@ -42,7 +42,7 @@ fn check(body: &str, expected: Option<&str>) {
     let hover = query(&code, "hover");
     assert_eq!(
         hover["contents"]["value"],
-        expected.map_or(Value::Null, |ty| json!(format!("item : ~{ty}"))),
+        expected.map_or_else(|| "item : _".to_string(), |ty| format!("item : ~{ty}")),
         "{body}: {hover}"
     );
 }
@@ -138,7 +138,7 @@ fn free_type_variables_in_the_body_do_not_denote_shadowed_constants() {
         "class Store(T)\n  def show(it¦em)\n    [item] of Array(T)\n  end\nend",
     ] {
         let hint = query(&format!("class T; end\n{source}"), "hover");
-        assert!(hint.is_null(), "{hint}");
+        assert_eq!(hint["contents"]["value"], "item : _", "{hint}");
     }
 }
 
@@ -254,6 +254,10 @@ def find(value : Pattern); end"#;
         "def find(value : Unrelated); end",
     ] {
         let source = format!("{lib}\n{extra}\ndef show(¦x); find(x); x.width; end");
-        assert!(query(&source, "hover").is_null(), "{extra}");
+        assert_eq!(
+            query(&source, "hover")["contents"]["value"],
+            "x : _",
+            "{extra}"
+        );
     }
 }

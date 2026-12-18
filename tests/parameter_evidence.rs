@@ -75,7 +75,11 @@ fn a_partial_or_conflicting_parent_restriction_cannot_supply_an_unrelated_type()
         "class Painter\n    def paint(canvas : String, item : Circle); end",
     );
     let code = override_method("Draw::Circle | Draw::Square", "can¦vas");
-    assert!(lookup(&lib, &code, "hover").is_null(), "{code}");
+    assert_eq!(
+        lookup(&lib, &code, "hover")["contents"]["value"],
+        "canvas : _",
+        "{code}"
+    );
 }
 
 #[test]
@@ -132,7 +136,11 @@ end"#;
                 } else {
                     format!("{method}\nclass Output\n  def {name}({overload}); end\nend")
                 };
-                assert!(lookup(caller, &body, "hover").is_null(), "{body}");
+                assert_eq!(
+                    lookup(caller, &body, "hover")["contents"]["value"],
+                    "item : _",
+                    "{body}"
+                );
             }
         }
     }
@@ -167,7 +175,11 @@ class Driver(T, U)
   end
 end"#
         );
-        assert!(lookup(&lib, source, "hover").is_null(), "{ty}");
+        assert_eq!(
+            lookup(&lib, source, "hover")["contents"]["value"],
+            "item : _",
+            "{ty}"
+        );
         let call = source.replace("it¦em", "item.ma¦rk");
         assert_eq!(lookup(&lib, &call, "definition"), json!([]), "{ty}");
     }
@@ -196,7 +208,11 @@ end"#;
     for (caller, callee) in [(lib, method), (child.as_str(), base)] {
         for call in ["render(buf)", "self.render(buf)", "render(Buffer.new)"] {
             let caller = caller.replace("render(buf)", call);
-            assert!(lookup(&caller, callee, "hover").is_null(), "{caller}");
+            assert_eq!(
+                lookup(&caller, callee, "hover")["contents"]["value"],
+                "io : _",
+                "{caller}"
+            );
             let use_site = callee.replace("i¦o", "io.te¦xt");
             assert_eq!(
                 lookup(&caller, &use_site, "definition"),
@@ -234,7 +250,11 @@ end"#;
         lib.replace("compiler = make_compiler", "compiler = Engine.new"),
         lib.replace("install(arg)", &"install(arg)\n".repeat(65)),
     ] {
-        assert!(lookup(&candidate, method, "hover").is_null(), "{candidate}");
+        assert_eq!(
+            lookup(&candidate, method, "hover")["contents"]["value"],
+            "opts : _",
+            "{candidate}"
+        );
         let call = method.replace("o¦pts", "opts.de¦bug!");
         assert_eq!(
             lookup(&candidate, &call, "definition"),

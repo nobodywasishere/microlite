@@ -84,7 +84,7 @@ end"#;
         hover(api, "Api.accept(1, value: item) { true }"),
         "item : ~Bool"
     );
-    assert_eq!(hover(api, "Api.accept(1, unknown: item)"), Value::Null);
+    assert_eq!(hover(api, "Api.accept(1, unknown: item)"), "item : _");
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn generic_receiver_specialization_is_lexically_scoped() {
 fn incompatible_overloads_and_unrestricted_fallbacks_keep_the_input_open() {
     for restriction in ["", " : _", " : Bool"] {
         let lib = format!("{API}\nmodule Api\n def self.consume(value{restriction}); end\nend");
-        assert!(hover(&lib, "Api.consume(item)").is_null(), "{lib}");
+        assert_eq!(hover(&lib, "Api.consume(item)"), "item : _", "{lib}");
     }
     let mut server = workspace(API, "def show(item)\n  Api.consume(item)\n  item\nend");
     assert_eq!(
@@ -114,7 +114,10 @@ fn incompatible_overloads_and_unrestricted_fallbacks_keep_the_input_open() {
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
         "uri":LIB,"version":1,"text":format!("{API}\nmodule Api\n def self.consume(value); end\nend")
     }}}));
-    assert!(query(&mut server, "hover", 1, 10).is_null());
+    assert_eq!(
+        query(&mut server, "hover", 1, 10)["contents"]["value"],
+        "item : _"
+    );
     server.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":LIB}}}));
     assert_eq!(
         query(&mut server, "hover", 1, 10)["contents"]["value"],
@@ -140,9 +143,12 @@ fn nested_guards_reassignments_and_free_variables_are_not_global_restrictions() 
         let lib = format!(
             "{API}\nclass Other\n def label : String; end\nend\nmodule Api\n def self.consume_bool(value : Bool); end\nend"
         );
-        assert!(hover(&lib, body).is_null(), "{body}");
+        assert_eq!(hover(&lib, body), "item : _", "{body}");
     }
-    assert!(hover("def consume(value : T) forall T; end", "consume(item)").is_null());
+    assert_eq!(
+        hover("def consume(value : T) forall T; end", "consume(item)"),
+        "item : _"
+    );
 }
 
 #[test]
@@ -166,12 +172,12 @@ fn a_local_receiver_requires_only_its_forwarded_input_and_preserves_call_binding
 
 #[test]
 fn reject_conflicting_repeated_slots_macro_inputs_and_shadowed_type_names() {
-    assert!(
+    assert_eq!(
         hover(
             "def publish(a : Bool, b : String); end",
             "publish(item, item)"
-        )
-        .is_null()
+        ),
+        "item : _"
     );
     assert_eq!(
         hover(
@@ -180,19 +186,19 @@ fn reject_conflicting_repeated_slots_macro_inputs_and_shadowed_type_names() {
         ),
         "item : ~Bool"
     );
-    assert!(
+    assert_eq!(
         hover(
             "macro publish(arg : StringLiteral); nil; end",
             "publish(item)"
-        )
-        .is_null()
+        ),
+        "item : _"
     );
-    assert!(
+    assert_eq!(
         hover(
             "class T; end\ndef publish(arg : Array(T)) forall T; end",
             "publish(item)"
-        )
-        .is_null()
+        ),
+        "item : _"
     );
 }
 
@@ -202,7 +208,13 @@ fn no_evidence_is_taken_from_a_truncated_body_or_unmapped_splat() {
         "Api.consume(item)\n{}Api.other(item)",
         "consume(1)\n".repeat(130)
     );
-    assert!(hover(API, &long).is_null());
-    assert!(hover("def publish(*args : String); end", "publish(item)").is_null());
-    assert!(hover("def publish(**args : Bool); end", "publish(value: item)").is_null());
+    assert_eq!(hover(API, &long), "item : _");
+    assert_eq!(
+        hover("def publish(*args : String); end", "publish(item)"),
+        "item : _"
+    );
+    assert_eq!(
+        hover("def publish(**args : Bool); end", "publish(value: item)"),
+        "item : _"
+    );
 }

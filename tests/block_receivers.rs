@@ -68,12 +68,11 @@ end"#;
         "item : Int32",
     );
     let reassigned = lib.replace("yield copy", "copy = missing\n  yield copy");
-    let result = query(
+    hover(
         &reassigned,
         "def run(box : Box(String))\n unpack(box) { |item| it¦em }\nend",
-        "hover",
+        "item : _",
     );
-    assert!(result.is_null(), "{result}");
 }
 
 #[test]
@@ -93,5 +92,5 @@ forward(Provider.new) { |i, data| d¦ata }
     hover("", source, "data : String");
     hover("", &source.replace("\"ready\"", "false"), "data : Bool");
     let unresolved = source.replace("\"ready\"", "missing");
-    assert!(query("", &unresolved, "hover").is_null());
+    hover("", &unresolved, "data : _");
 }

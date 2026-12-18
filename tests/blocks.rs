@@ -111,8 +111,12 @@ fn generic_inputs_substitute_receiver_arguments_and_unpack_yielded_tuples() {
         "struct Int32\n def times(&block : self ->); end\nend\n3.times { |n| ¦n }",
         "n : Int32",
     );
+    // Only one arm has a result. Report partial evidence without claiming
+    // there is a valid target for the whole union.
+    let partial = "[Person.new, true].each { |p| p.gr¦eet }";
+    hover(partial, "greet : ~String");
+    assert_eq!(query("definition", partial), json!([]));
     for expr in [
-        "[Person.new, true].each { |p| p.gr¦eet }",
         "def demo(rows : Array)\n rows.each { |p| p.gr¦eet }\nend",
         "Array(Person).new.each { |_, p| p.gr¦eet }",
     ] {
@@ -128,12 +132,9 @@ fn overloads_must_agree_after_argument_and_block_matching() {
         "person : Person",
     );
     hover(&format!("{defs}load('i') {{ |n| ¦n }}"), "n : Int32");
-    assert!(
-        query(
-            "hover",
-            &format!("{defs}load(unknown) {{ |record| rec¦ord }}")
-        )
-        .is_null()
+    hover(
+        &format!("{defs}load(unknown) {{ |record| rec¦ord }}"),
+        "record : _",
     );
 }
 
@@ -142,18 +143,15 @@ fn untyped_library_builders_require_the_receiver_and_nested_builder() {
     for owner in ["String", "JSON"] {
         let def = format!("module {owner}\n def self.build(&); end\nend\n");
         let call = format!("{owner}.build do |writer|\n wr¦iter\nend");
-        assert!(query("hover", &format!("{def}{call}")).is_null());
+        hover(&format!("{def}{call}"), "writer : _");
         hover(
             &format!("{def}class {owner}::Builder; end\n{call}"),
             &format!("writer : {owner}::Builder"),
         );
     }
-    assert!(
-        query(
-            "hover",
-            "class Other\n class Builder; end\n def self.build(&); end\nend\nOther.build { |u| ¦u }"
-        )
-        .is_null()
+    hover(
+        "class Other\n class Builder; end\n def self.build(&); end\nend\nOther.build { |u| ¦u }",
+        "u : _",
     );
 }
 
@@ -281,7 +279,7 @@ fn inferred_yield_specializes_the_class_method_call_without_changing_its_signatu
     let source = "class Person\n def pass(&); yield self; end\n def show\n pass { |obj| self.class.fo¦rmat(obj) }\n end\n def self.format(row)\n row\n end\nend";
     hover(source, "def self.format(row) : Person");
     let body = source.replace('¦', "").replace("\n row\n", "\n ro¦w\n");
-    assert!(query("hover", &body).is_null());
+    hover(&body, "row : _");
 }
 
 #[test]
@@ -441,8 +439,9 @@ fn a_whole_block_forwarded_by_an_inherited_macro_uses_the_callers_receiver() {
         assert_eq!(def[0]["range"]["start"], json!({"line":2,"character":8}));
     }
     for params in ["other, key", "key, feed", "feed : String, key"] {
-        assert!(
-            query_with(FORWARD, "hover", &code(params, "it¦em")).is_null(),
+        assert_eq!(
+            query_with(FORWARD, "hover", &code(params, "it¦em"))["contents"]["value"],
+            "item : _",
             "{params}"
         );
     }
@@ -458,7 +457,11 @@ fn forwarded_block_inputs_require_a_literal_call_and_agreeing_restrictions() {
         FORWARD.replace("{{ work }}", "{{ work.body }}"),
         FORWARD.replace("{{ work }}", "{{ work }}\n feed.browse(1) {{ work }}"),
     ] {
-        assert!(query_with(&lib, "hover", call).is_null(), "{lib}");
+        assert_eq!(
+            query_with(&lib, "hover", call)["contents"]["value"],
+            "row : _",
+            "{lib}"
+        );
     }
 }
 
@@ -474,8 +477,9 @@ end"#;
     let item = query_with(lib, "hover", &code("port, tag : Int32"));
     assert_eq!(item["contents"]["value"], "port : ~String");
     for params in ["port, tag", "port, tag : Char", "port, tag, other"] {
-        assert!(
-            query_with(lib, "hover", &code(params)).is_null(),
+        assert_eq!(
+            query_with(lib, "hover", &code(params))["contents"]["value"],
+            "port : _",
             "{params}"
         );
     }
@@ -567,25 +571,24 @@ fn block_only_calls_keep_the_yielded_element_type_across_closed_file_wrappers() 
 #[test]
 fn closed_file_block_calls_do_not_borrow_other_overloads_or_ignore_break() {
     for (expression, expected) in [
-        ("products.choose", Some("result : Symbol")),
+        ("products.choose", "result : Symbol"),
         (
             "products.choose { |item| item.listed? }",
-            Some("result : Array(Shop::Product)"),
+            "result : Array(Shop::Product)",
         ),
         (
             "@products.choose(&.listed?)",
-            Some("result : Array(Shop::Product)"),
+            "result : Array(Shop::Product)",
         ),
-        ("products.choose(3, &.listed?)", None),
-        ("products.choose(limit: 1, &.listed?)", None),
-        ("products.choose { break 1 }", None),
-        ("products.convert(&.price)", None),
+        ("products.choose(3, &.listed?)", "result : _"),
+        ("products.choose(limit: 1, &.listed?)", "result : _"),
+        ("products.choose { break 1 }", "result : _"),
+        ("products.convert(&.price)", "result : _"),
     ] {
         let lib = FILTERED.replace("products.choose(&.listed?)", expression);
         let value = query_with(&lib, "hover", "result = Shop::Store.new.listed\nres¦ult");
         assert_eq!(
-            value["contents"]["value"].as_str(),
-            expected,
+            value["contents"]["value"], expected,
             "{expression}: {value}"
         );
     }
@@ -646,17 +649,15 @@ end"#
             "rest : {Person, Bool}",
         ),
         ("tuple = packed(1, true)\ntu¦ple", "tuple : {Int32, Bool}"),
+        (
+            r#"gather(0, *unknown, tag: "ok") { |row| ro¦w }"#,
+            "row : _",
+        ),
+        ("gather(0, 1) { |row| ro¦w }", "row : _"),
+        ("grouped(0, *unknown) { |n, rest| re¦st }", "rest : _"),
     ] {
         let hint = query_with(&lib, "hover", code);
         assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
-    }
-    for code in [
-        r#"gather(0, *unknown, tag: "ok") { |row| ro¦w }"#,
-        "gather(0, 1) { |row| ro¦w }",
-        "grouped(0, *unknown) { |n, rest| re¦st }",
-    ] {
-        let hint = query_with(&lib, "hover", code);
-        assert!(hint.is_null(), "{code}: {hint}");
     }
 }
 
@@ -731,7 +732,7 @@ end"#
     let hint = query_with(&lib, "hover", user);
     assert_eq!(hint["contents"]["value"], "row : Bool", "{hint}");
     let unknown = query_with(&lib, "hover", "[Person.new].zip(*others) { |p, row| ro¦w }");
-    assert!(unknown.is_null(), "{unknown}");
+    assert_eq!(unknown["contents"]["value"], "row : _", "{unknown}");
 }
 
 #[test]
@@ -777,17 +778,12 @@ end"#
         ("both({1, 'a'}, unresolved) { |i, c| ¦c }", "c : Char"),
         ("branch { |x, y| ¦x }", "x : Bool | Int32"),
         ("branch { |x, y| ¦y }", "y : Char?"),
+        ("forward(*unknown) { |x| ¦x }", "x : _"),
+        ("both([1, 2], {true, false}) { |x, y| ¦x }", "x : _"),
+        ("wrap(0) { |x, y, z| ¦z }", "z : _"),
     ] {
         let hint = query_with(&lib, "hover", code);
         assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
-    }
-    for code in [
-        "forward(*unknown) { |x| ¦x }",
-        "both([1, 2], {true, false}) { |x, y| ¦x }",
-        "wrap(0) { |x, y, z| ¦z }",
-    ] {
-        let hint = query_with(&lib, "hover", code);
-        assert!(hint.is_null(), "{code}: {hint}");
     }
 }
 
@@ -837,7 +833,7 @@ end"#
     let hint = query_with(&lib, "hover", custom);
     assert_eq!(hint["contents"]["value"], "rows : String", "{hint}");
     let unknown = query_with(&lib, "hover", "rows = [Person.new].zip(*others)\nro¦ws");
-    assert!(unknown.is_null(), "{unknown}");
+    assert_eq!(unknown["contents"]["value"], "rows : _", "{unknown}");
 }
 
 #[test]
@@ -951,18 +947,13 @@ end"#
         ),
         ("convert(raw) { |person| per¦son }", "person : Person"),
         ("maybe(raw) { |person| per¦son }", "person : Person?"),
+        ("Cycle.new.stream { |x| ¦x }", "x : _"),
+        ("through(unknown, true) { |x| ¦x }", "x : _"),
     ] {
         let hint = query_with(&lib, "hover", code);
         assert_eq!(hint["contents"]["value"], expected, "{code}: {hint}");
     }
-    for code in [
-        "Cycle.new.stream { |x| ¦x }",
-        "through(unknown, true) { |x| ¦x }",
-    ] {
-        let hint = query_with(&lib, "hover", code);
-        assert!(hint.is_null(), "{code}: {hint}");
-    }
     let changed = lib.replace("yield elem", "elem = changed; yield elem");
     let hint = query_with(&changed, "hover", "through([Person.new], true) { |x| ¦x }");
-    assert!(hint.is_null(), "{hint}");
+    assert_eq!(hint["contents"]["value"], "x : _", "{hint}");
 }
