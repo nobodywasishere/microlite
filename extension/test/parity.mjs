@@ -287,10 +287,8 @@ test("navigation and editing agree across native stdio and the WASM worker as th
   assert.deepEqual(native(messages), replies);
 });
 
-test("bundled standard library imports and navigation agree across WASM and native", async () => {
+async function session() {
   const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
-  const library = new URL("../stdlib/", import.meta.url);
-  const rootUri = library.href.slice(0, -1);
   const messages = [], replies = [];
   function send(method, params, query = false) {
     const message = { jsonrpc: "2.0", method, params };
@@ -302,6 +300,13 @@ test("bundled standard library imports and navigation agree across WASM and nati
     replies.push(reply);
     return reply.result;
   }
+  return { send, messages, replies };
+}
+
+test("bundled standard library imports and navigation agree across WASM and native", async () => {
+  const { send, messages, replies } = await session();
+  const library = new URL("../stdlib/", import.meta.url);
+  const rootUri = library.href.slice(0, -1);
   // Only the inputs sent over the protocol should participate in these programs.
   const root = "memfs:///cases";
   const entrypoints = [
@@ -805,4 +810,36 @@ test("member completion survives typing, closing and reopening a condition above
       start: { line: 5, character: 7 }, end: { line: 5, character: 7 + fragment.split("\n")[0].length }
     });
   }
+});
+
+test("a method missing before a condition body stays diagnosable during completion", async () => {
+  const { send, messages, replies } = await session();
+  const textDocument = { uri: "file:///workspace/boundary.cr" };
+  send("initialize", isolated, true);
+  send("initialized", {});
+  const source = suffix => [
+    "class Sequence", "  def head?; true; end", "  def cut; self; end", "end",
+    "def run(seq)", "  if seq" + suffix, "    seq = seq.cut", "  end", "end"
+  ].join("\r\n");
+  send("textDocument/didOpen", { textDocument: { ...textDocument, version: 1, text: source("") } });
+  const change = (version, suffix) => send("textDocument/didChange", {
+    textDocument: { ...textDocument, version }, contentChanges: [{ text: source(suffix) }]
+  });
+  const diagnostics = () => send("textDocument/diagnostic", { textDocument }, true).items;
+  const position = { line: 5, character: 9 };
+  for (const version of [2, 4]) {
+    change(version, ".");
+    const before = diagnostics();
+    assert.deepEqual(before.map(d => d.code), ["missing-method"]);
+    assert.deepEqual(before[0].range, { start: { line: 5, character: 8 }, end: position });
+    const items = send("textDocument/completion", { textDocument, position }, true);
+    assert.ok(items.some(item => item.label === "head?"));
+    assert.ok(items.every(item => item.label !== "x"));
+    assert.deepEqual(diagnostics(), before);
+    change(version + 1, ".head?");
+    assert.deepEqual(diagnostics(), []);
+  }
+  send("shutdown", null, true);
+  send("exit", {});
+  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
 });
