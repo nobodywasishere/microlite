@@ -903,3 +903,27 @@ end"#;
         4
     );
 }
+
+#[test]
+fn a_nested_block_with_no_source_at_the_projection_cannot_exclude_other_readers() {
+    let lib = r#"class Record
+  def save; end
+end
+class Reader
+  def choose(key, &)
+    available ? Record.new : yield key
+  end
+  def payload
+    choose(1) { fallback }
+  end
+end
+class Other
+  def payload; missing; end
+end"#;
+    inferred(lib, "writer.payload.save", None);
+    let src = "def run(input : Reader); item = input.payload; i¦tem; end";
+    assert_eq!(
+        query(lib, src, "hover")["contents"]["value"],
+        "item : ~Record"
+    );
+}

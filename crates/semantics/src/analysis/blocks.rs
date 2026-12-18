@@ -545,6 +545,7 @@ impl<'a> Ctx<'a> {
                     call.map(|node| super::returns::Inputs {
                         node: Some(node),
                         dispatch: &dispatch,
+                        vars: None,
                     }),
                     &mut budget,
                 );

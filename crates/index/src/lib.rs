@@ -84,7 +84,8 @@ pub enum Summary {
     // An unevaluated send. Parameter references are declaration slots,
     // so the same template can be instantiated with independent inputs.
     Send {
-        name: String,
+        name: Box<str>,
+        block: bool,
         args: returns::Arguments,
     },
     Projection {
@@ -1130,18 +1131,20 @@ fn summarize_value(
             })
         }
         "call"
-            if expr.child_by_field_name("receiver").is_none()
-                && !passes_block(expr)
-                && expr.child(0)?.kind() != "::" =>
+            if expr.child_by_field_name("receiver").is_none() && expr.child(0)?.kind() != "::" =>
         {
+            returns::check_block(doc, expr)?;
             let name = returns::member_name(doc, method, expr.child_by_field_name("method")?)?;
-            let args = returns::CallShape::new(
+            let call = returns::CallShape::new(
                 doc,
                 expr,
                 returns::Evidence::Send(paths, method, depth + 1),
-            )?
-            .args?;
-            Some(Summary::Send { name, args })
+            )?;
+            Some(Summary::Send {
+                name: name.into(),
+                block: call.block,
+                args: call.args?,
+            })
         }
         "call" => {
             let class = expr.child_by_field_name("receiver")?;

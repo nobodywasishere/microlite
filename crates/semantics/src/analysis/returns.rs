@@ -13,6 +13,7 @@ type Candidates<'d> = Vec<(&'d str, &'d Declaration)>;
 pub(super) struct Inputs<'a, 'd> {
     pub node: Option<Node<'a>>,
     pub dispatch: &'d crate::parameters::Dispatch<'d>,
+    pub vars: Option<&'d super::forall::Bindings<'d>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -207,6 +208,7 @@ impl<'a> Ctx<'a> {
                 Some(Inputs {
                     node: Some(call.0),
                     dispatch: call.1,
+                    vars: None,
                 }),
                 &mut budget,
             );
@@ -392,12 +394,18 @@ impl<'a> Ctx<'a> {
                 let name = traced_type!(format!("{{{}}}", names.join(", ")));
                 Limits::fits_type(&name).then(|| self.paths.instance(&name))
             }
-            Summary::Named(ty) => Some(Receiver {
-                name: self
-                    .paths
-                    .resolved(ty, &self.specialize(target, method.owner(), ty)?),
-                class: false,
-            }),
+            Summary::Named(ty) => {
+                if let Some(vars) = call.and_then(|c| c.vars) {
+                    let name = vars.resolve(self, target, method, ty, false)?;
+                    return (name != UNKNOWN).then(|| self.paths.member(&name));
+                }
+                Some(Receiver {
+                    name: self
+                        .paths
+                        .resolved(ty, &self.specialize(target, method.owner(), ty)?),
+                    class: false,
+                })
+            }
             Summary::Paths(paths) => self.path_result(target, method, paths, budget),
             Summary::Yielded {
                 source,
@@ -435,10 +443,15 @@ impl<'a> Ctx<'a> {
                     )
                 })
             }
-            Summary::Send { name, args } => {
+            Summary::Send { name, block, args } => {
+                // A block's body is absent from a detached send. A partial
+                // result there cannot narrow an unrelated structural receiver.
+                if *block && call.is_none() {
+                    return None;
+                }
                 *budget = Limits::consume_summary(*budget)?;
                 let types = self.input_types(target, method, args, call, budget);
-                self.apply(target, method, name, args, &types, budget)
+                self.apply(target, method, (name, *block), args, &types, budget)
             }
             Summary::Projection {
                 source,
@@ -703,7 +716,7 @@ impl<'a> Ctx<'a> {
         &self,
         target: &Receiver,
         caller: &Declaration,
-        name: &str,
+        (name, block): (&str, bool),
         args: &Arguments,
         types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
@@ -713,7 +726,7 @@ impl<'a> Ctx<'a> {
             let mut private = vec![];
             let mut ordinary = vec![];
             for (uri, d) in self.lookup(scope, name, false) {
-                if d.accepts_block() || d.macro_scope.is_some() {
+                if d.accepts_block() != block || d.macro_scope.is_some() {
                     continue;
                 }
                 let Some(map) = map_slots(d, args.labels.iter().map(Option::as_deref), true) else {
@@ -767,6 +780,7 @@ impl<'a> Ctx<'a> {
                     Some(Inputs {
                         node: None,
                         dispatch: &dispatch,
+                        vars: None,
                     }),
                     budget,
                 ),

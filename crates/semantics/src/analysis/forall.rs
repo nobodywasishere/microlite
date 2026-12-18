@@ -80,7 +80,7 @@ pub(super) fn mentions(method: &Declaration, ty: &str) -> bool {
 // Each application of a method gets its own set of type variables. A
 // restriction and its result are resolved in the declaration's namespace,
 // while the types assigned to those variables keep the caller's scope.
-struct Bindings<'d>(BTreeMap<&'d str, Option<TypeRef>>);
+pub(super) struct Bindings<'d>(BTreeMap<&'d str, Option<TypeRef>>);
 
 impl<'d> Bindings<'d> {
     fn new(method: &'d Declaration) -> Option<Self> {
@@ -276,7 +276,7 @@ impl<'d> Bindings<'d> {
 
     // Leave parameters symbolic during pattern matching. Substitute once
     // after all the arguments and (if needed) the block result have bound.
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         analysis: &Ctx,
         recv: &Receiver,
@@ -545,7 +545,11 @@ impl<'a> Ctx<'a> {
         if Limits::expression(depth) {
             return None;
         }
-        let Some(Summary::Named(result)) = self.indexed_summary(method) else {
+        // A block may bind variables used inside a nested call, such as
+        // the K and V in a typed hash passed as an accumulator.
+        let Some(summary @ (Summary::Named(_) | Summary::Send { .. })) =
+            self.indexed_summary(method)
+        else {
             return self.call_summary_result(target, method, (node, dispatch), depth);
         };
         let mut vars = self.bind_inputs(node, target, method, dispatch, depth)?;
@@ -570,8 +574,17 @@ impl<'a> Ctx<'a> {
             };
             vars.constrain(self, target, method, output, actual)?;
         }
-        let name = vars.resolve(self, target, method, result, false)?;
-        (name != UNKNOWN).then(|| self.paths.member(&name))
+        self.summary_result(
+            target,
+            method,
+            summary,
+            Some(super::returns::Inputs {
+                node: Some(node),
+                dispatch,
+                vars: Some(&vars),
+            }),
+            &mut Limits::summary_budget(depth)?,
+        )
     }
 
     // &.field is a call on the first value yielded to the block. Each link

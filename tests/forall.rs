@@ -8,6 +8,28 @@ const LIB: &str = r#"module Enumerable(T)
   def different_container(& : T -> U) : Array(U) forall U; end
   def join(separator : String) : String; end
 end
+class Hash(K, V)
+  def size : Int32; end
+end
+struct Tuple
+  include Enumerable(Union(*T))
+end
+module Enumerable(T)
+  def accumulate(output : X, & : T, X ->) : X forall X; end
+  def accumulate(output) : Bool; end
+  def pairs(& : T -> Tuple(K, V)) forall K, V
+    accumulate({} of K => V) do |item, output|
+      k, v = yield item
+      output[k] = v
+    end
+  end
+  def collect_keys(& : T -> Key) forall Key
+    accumulate([] of Key) { |item, output| output << yield item }
+  end
+  def exits(& : T -> Key) forall Key
+    accumulate([] of Key) { |item, output| break false }
+  end
+end
 class Array(T)
   include Enumerable(T)
   def map_with_index(offset = 0, & : T, Int32 -> _)
@@ -237,4 +259,27 @@ end"#;
             "{method}: {reply}"
         );
     }
+}
+
+#[test]
+fn a_nested_send_can_return_an_accumulator_typed_by_the_outer_block() {
+    check(
+        "samples.pairs { |s| {s, s.reading} }",
+        Some("Hash(Station::Sample, Float64)"),
+    );
+    check(
+        "samples.pairs { |s| {s.describe, s} }",
+        Some("Hash(String, Station::Sample)"),
+    );
+    check(
+        "samples.pairs { |s| {s, missing} }",
+        Some("Hash(Station::Sample, _)"),
+    );
+    check("samples.pairs { |s| {s, s} }.size", Some("Int32"));
+    check("samples.collect_keys(&.reading)", Some("Array(Float64)"));
+    check("samples.exits(&.reading)", None);
+    check(
+        "{'x', 'y'}.pairs { |ch| {ch, \"ok\"} }",
+        Some("Hash(Char, String)"),
+    );
 }
