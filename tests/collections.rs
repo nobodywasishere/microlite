@@ -28,7 +28,18 @@ end
 class String
   def size : Int32; 1; end
 end
+module Indexable(T)
+  def [](index : Int); fetch(index) { raise "bounds" }; end
+  def []?(index : Int); fetch(index, nil); end
+  def fetch(index, default); fetch(index) { default }; end
+  def fetch(index : Int, &)
+    return yield index unless valid
+    unsafe_fetch(index)
+  end
+end
 class Array(T)
+  include Indexable(T)
+  def unsafe_fetch(index : Int) : T; end
   def each(& : T ->); end
 end
 struct Range(B, E)
@@ -344,6 +355,24 @@ fn range_arguments_select_overloads_and_retain_both_endpoint_types() {
             query("hover", expr, "res¦ult")["contents"]["value"],
             format!("result : {ty}"),
             "{expr}"
+        );
+    }
+}
+
+#[test]
+fn partial_nested_sends_preserve_the_known_element_and_fallback_contract() {
+    for (call, expected) in [
+        ("[0]", "String"),
+        ("[0]?", "String?"),
+        (".fetch(0, 'x')", "Char | String"),
+        (".fetch(0, missing)", "~String"),
+        (".fetch(0) { false }", "Bool | String"),
+    ] {
+        let expression = format!("[\"a\"]{call}");
+        assert_eq!(
+            query("hover", &expression, "res¦ult")["contents"]["value"],
+            format!("result : {expected}"),
+            "{expression}"
         );
     }
 }

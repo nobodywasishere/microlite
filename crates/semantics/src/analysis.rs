@@ -1232,7 +1232,9 @@ impl<'a> Ctx<'a> {
         let indexed = self.call_summary_result(target, method, (node, dispatch), depth);
         // A partial body summary can identify a fallback block but miss
         // the element returned on a hit. Prefer the collection contract then.
-        if (indexed.is_none()
+        if (indexed
+            .as_ref()
+            .is_none_or(|value| value.name.has_unknown_arm())
             || matches!(method.summary().0, Some(Summary::Alternatives(arms)) if arms.contains(&Summary::Unknown)))
             && !method.generated
             && let Some(ty) = self.collection_result(node, target, method, depth + 1)
