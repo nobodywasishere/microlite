@@ -301,6 +301,49 @@ end"#;
 }
 
 #[test]
+fn different_overload_bodies_can_establish_the_same_result_without_inputs() {
+    let lib = r#"struct Packet
+  def decode : String; end
+end
+class Source
+  def read(key : String, index = 0)
+    Packet.new
+  end
+  def read(key : String, options : NamedTuple? = nil)
+    return Packet.new if options
+    @raw.as(Packet)
+  end
+end"#;
+    let code = "def test(src : Source)\n  src.read(\"key\").de¦code\nend";
+    assert_eq!(
+        query(lib, code, "definition")[0]["range"]["start"]["line"],
+        1
+    );
+    for other in ["true", "missing"] {
+        let changed = lib.replace("@raw.as(Packet)", other);
+        assert_eq!(query(&changed, code, "definition"), json!([]));
+    }
+}
+
+#[test]
+fn partial_numeric_receiver_keeps_uncertainty_when_overloads_agree() {
+    let lib = r#"struct Int32
+  def write(mode : Int32) : String; end
+  def write(mode : Bool); String.new; end
+end"#;
+    let code = r#"def test(flag : Bool)
+  n = flag ? 10 : missing
+  value = n.write(unknown)
+  val¦ue
+end"#;
+    let hover = query(lib, code, "hover");
+    assert_eq!(hover["contents"]["value"], "value : ~String", "{hover}");
+    let conflict = lib.replace("String.new", "true");
+    let hover = query(&conflict, code, "hover");
+    assert_eq!(hover["contents"]["value"], "value : _", "{hover}");
+}
+
+#[test]
 fn delegated_factories_need_a_compatible_constructor_and_cannot_assume_arbitrary_new_returns_self()
 {
     for body in [

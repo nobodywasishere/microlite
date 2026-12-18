@@ -1150,7 +1150,14 @@ impl<'a> Ctx<'a> {
         if let Some(contract) = forall::contract(matches) {
             return self.forall_result(node, target, contract, dispatch, depth + 1);
         }
-        let method = Self::unique_result(matches)?;
+        let Some(method) = Self::unique_result(matches) else {
+            // Equivalent results can arise from different bodies. Reuse
+            // only a result every overload proves without call inputs.
+            if matches.iter().any(|(_, d)| d.macro_scope.is_some()) {
+                return None;
+            }
+            return self.detached_result(target, matches, &mut Limits::summary_budget(depth)?);
+        };
         if method.macro_scope.is_some() && matches.len() != 1 {
             return None;
         }
