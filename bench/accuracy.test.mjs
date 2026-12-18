@@ -85,6 +85,14 @@ test("definition comparisons require complete runs and matching source and targe
   const output = compare();
   assert.match(output, /exact: 1, incorrect: 1, empty: 0, includes: 2/);
   assert.match(output, /total: 2, retained: 0, gained: 1, lost: 1/);
+  assert.doesNotMatch(output, /shared exact ms/);
+  write(a, [{ ...first, ms: 10 }, { ...second, ms: 0.01 }]);
+  write(b, [{ ...first, ms: 20 }, { ...second, ms: 999, actual: ["b.cr:1"] }]);
+  const timings = compare();
+  assert.match(timings, /shared exact ms .*total: '10.00', p50: '10.00', p95: '10.00'/);
+  assert.match(timings, /shared exact ms .*total: '20.00', p50: '20.00', p95: '20.00'/);
+  write(b, [first, second]);
+  assert.doesNotMatch(compare(), /shared exact ms/);
   write(b, [first]);
   assert.throws(compare, /incomplete/);
   write(b, [first, { ...second, expected: "c.cr:3" }]);

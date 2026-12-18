@@ -9,9 +9,11 @@ if (!program) throw Error("usage: node bench/definitions.mjs ROOT PROBES SERVER 
 const root = realpathSync(folder);
 const score = scorer(root, process.env.SDK_COPY && realpathSync(process.env.SDK_COPY));
 const { queries, open } = probes(root, path);
+const started = performance.now();
 const client = await connect(root, program, args, {
   waitMs: process.env.WAIT_MS && +process.env.WAIT_MS
 });
+const ready = performance.now();
 try {
   if (!client.info.capabilities.definitionProvider) throw Error("server lacks definition support");
   console.error(client.info.serverInfo || program, client.ready || "fixed wait", queries.length, "queries");
@@ -40,6 +42,12 @@ try {
       if (actual.includes(expected)) tally.includesExpected++;
     }
   }
+  const finished = performance.now();
+  console.error({
+    startupMs: ready - started,
+    requestMs: times.reduce((sum, ms) => sum + ms, 0),
+    elapsedMs: finished - started
+  });
   times.sort((a, b) => a - b);
   const percentile = p => times[Math.ceil(times.length * p) - 1].toFixed(2);
   console.error(totals, "ms p50", percentile(.5), "p95", percentile(.95));
