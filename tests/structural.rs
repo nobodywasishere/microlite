@@ -308,6 +308,51 @@ end"#;
 }
 
 #[test]
+fn chained_constraints_follow_reaching_writes_parentheses_and_copies() {
+    let lib = r#"class Letter
+  def envelope : Paper; end
+end
+class Packet
+  def envelope : Frame; end
+end
+class Paper
+  def open(key : Int32) : Page; end
+end
+class Frame
+  def open(key : Int32) : Record; end
+end
+class Page
+  def lines : Int32; end
+end
+class Record
+  def fields : Int32; end
+end"#;
+    for body in [
+        "(writer.envelope.open(2)).lines",
+        "env = writer.envelope; (env.open(2)).lines",
+        "env = writer.envelope; copy = env; result = copy.open(2); result.lines",
+        "env = writer.envelope; (env.open(2)).lines.incompl",
+    ] {
+        inferred(lib, body, Some("~Letter"));
+    }
+    for body in [
+        "env = writer.envelope; env = other; env.open(2).lines",
+        "env = writer.envelope; each { |env| env.open(2).fields }",
+        "env = writer.envelope; env.open(2).lines; env.open(3).fields",
+        "a = writer.envelope; b = writer.envelope; a.open(2).lines; b.open(2).fields",
+        "writer.envelope.open(2).fields; writer.envelope.open(2).lines",
+        "env = writer.envelope; env.open(2).missing",
+    ] {
+        inferred(lib, body, None);
+    }
+    let src = "def run(x); env = x.envelope; page = (env.open(2)); page.fi¦elds; end";
+    assert_eq!(
+        query(lib, src, "definition")[0]["range"]["start"]["line"],
+        16
+    );
+}
+
+#[test]
 fn shared_result_projections_do_not_pick_an_arbitrary_provider() {
     let lib = r#"class Packet
   def send; end

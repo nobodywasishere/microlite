@@ -130,14 +130,16 @@ impl<'a> Ctx<'a> {
             }
             // Repeated identical sends consume only one requirement. Keep
             // distinct continuations, which may ask for different results.
-            let next = expr
-                .parent()
-                .filter(|n| n.child_by_field_name("receiver") == Some(expr));
-            let signature = if name.ends_with('=') {
-                expr.parent()?
-            } else {
-                next.unwrap_or(expr)
-            };
+            let mut signature = expr;
+            while let Some(parent) = signature.parent()
+                && (parent.child_by_field_name("receiver") == Some(signature)
+                    || parent.kind() == "expressions" && parent.named_child_count() == 1)
+            {
+                signature = parent;
+            }
+            if let Some(parent) = signature.parent().filter(|n| n.kind() == "assign") {
+                signature = parent;
+            }
             if !seen.insert(self.doc.source(signature))
                 && goal != Goal::Result(expr)
                 && goal != Goal::Operation(expr)
@@ -370,8 +372,68 @@ impl<'a> Ctx<'a> {
         Some(results)
     }
 
-    // Prefer witnesses for the complete chain when any exist. Each
-    // chain sees the original set, so conflicts are order independent.
+    // Parentheses and a local assignment do not end a chain. Only follow
+    // reads that still see the assigned value.
+    fn continuations(&self, mut expr: Node<'a>) -> Vec<Node<'a>> {
+        while let Some(parent) = expr.parent()
+            && parent.kind() == "expressions"
+            && parent.named_child_count() == 1
+        {
+            expr = parent;
+        }
+        let Some(parent) = expr.parent() else {
+            return Vec::new();
+        };
+        if parent.child_by_field_name("receiver") == Some(expr) {
+            return vec![parent];
+        }
+        if parent.kind() == "assign"
+            && parent.child_by_field_name("rhs") == Some(expr)
+            && parent.named_child_count() == 2
+            && let Some(lhs) = parent
+                .child_by_field_name("lhs")
+                .filter(|n| n.kind() == "identifier")
+        {
+            return self.receiver_uses(lhs).unwrap_or_default();
+        }
+        Vec::new()
+    }
+
+    // Several overloads can supply the same result. Specialize a shared
+    // return annotation once before following the next call in the chain.
+    fn chain_outputs(
+        &self,
+        receiver: &Receiver,
+        call: &Call<'a>,
+        name: &str,
+        fuel: &mut u8,
+    ) -> Option<Vec<Receiver>> {
+        let mut seen = BTreeSet::new();
+        let mut results = Vec::new();
+        for method @ (_, d) in self.lookup(receiver, name, true) {
+            if d.protected || !self.accepts_operation(call, d) {
+                continue;
+            }
+            if let Some(crate::index::Summary::Named(ty)) = self.indexed_summary(d)
+                && !d.signature.contains("forall")
+                && !seen.insert((d.owner(), ty.as_str()))
+            {
+                continue;
+            }
+            if let Some(value) = self.detached_result(receiver, &[method], fuel)
+                && !results.contains(&value)
+            {
+                results.push(value);
+            }
+            if Limits::reached("STRUCTURAL_FUEL", *fuel == 0) {
+                return None;
+            }
+        }
+        Some(results)
+    }
+
+    // Keep the original owner attached to each result. Intersect independent
+    // continuations so conflicting uses are insensitive to their order.
     fn refine_chains(
         &self,
         requirements: &[Requirement<'a>],
@@ -383,42 +445,44 @@ impl<'a> Ctx<'a> {
         }
         let mut viable = matches.clone();
         for req in requirements {
-            let expr = req.expr;
-            let Some(next) = expr
-                .parent()
-                .filter(|n| n.child_by_field_name("receiver") == Some(expr))
-                .and_then(|n| Call::from_expr(self.doc, n))
-            else {
-                continue;
-            };
-            let next_name = self.call_name(next.method.parent()?, next.method);
-            let supported = matches
-                .iter()
-                .filter(|owner| {
-                    // One compatible overload witnesses a chain. Publishing
-                    // its result type still requires agreement below.
-                    let receiver = self.open_receiver(owner);
-                    self.lookup(&receiver, &req.name, true)
-                        .into_iter()
-                        .filter(|(_, d)| !d.protected && self.accepts_operation(&req.call, d))
-                        .any(|method| {
-                            self.detached_result(&receiver, &[method], fuel)
-                                .is_some_and(|value| {
-                                    self.supports_send(
-                                        &value,
-                                        &next,
-                                        &next_name,
-                                        Limits::STRUCTURAL_CHAIN,
-                                    )
-                                })
-                        })
-                })
-                .collect::<BTreeSet<_>>();
-            if Limits::reached("STRUCTURAL_FUEL", *fuel == 0) {
-                return None;
-            }
-            if !supported.is_empty() {
-                viable.retain(|owner| supported.contains(owner));
+            let mut pending = vec![(req.expr, None, Limits::STRUCTURAL_CHAIN)];
+            while let Some((expr, sources, depth)) = pending.pop() {
+                if depth == 0 {
+                    continue;
+                }
+                let next = self.continuations(expr);
+                if next.is_empty() {
+                    continue;
+                }
+                let call = Call::from_expr(self.doc, expr)?;
+                let name = self.call_name(expr, call.method);
+                let mut results = Vec::new();
+                for (owner, receiver) in sources.unwrap_or_else(|| {
+                    matches
+                        .iter()
+                        .map(|owner| (owner, self.open_receiver(owner)))
+                        .collect::<Vec<_>>()
+                }) {
+                    for value in self.chain_outputs(&receiver, &call, &name, fuel)? {
+                        results.push((owner, value));
+                    }
+                }
+                for send in next {
+                    let Some(call) = Call::from_expr(self.doc, send) else {
+                        continue;
+                    };
+                    let name = self.call_name(send, call.method);
+                    let supported = results
+                        .iter()
+                        .filter(|(_, value)| self.supports_send(value, &call, &name, depth))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    // A missing or half-typed method contributes no evidence.
+                    if !supported.is_empty() {
+                        viable.retain(|owner| supported.iter().any(|(key, _)| *key == owner));
+                        pending.push((send, Some(supported), depth - 1));
+                    }
+                }
             }
         }
         *matches = viable;
@@ -501,9 +565,11 @@ impl<'a> Ctx<'a> {
             // interface that supplies part of the required protocol.
             let mut shared = self.lineage(&self.paths.member(first));
             shared.retain(|parent| {
-                requirements
-                    .iter()
-                    .any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
+                requirements.iter().any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
+                    // A continuation can require a concrete implementation
+                    // of a protocol whose base defines all the original sends.
+                    || (distinct && !matches.contains(parent.as_str())
+                        && requirements.iter().all(|req| req.owners.contains(parent.as_str())))
             });
             for owner in &matches {
                 let parents = self.lineage(&self.paths.member(owner));
