@@ -64,6 +64,35 @@ test("Crystal words retain sigils and method suffixes without swallowing operato
   ]) assert.deepEqual(source.match(words), expected, source);
 });
 
+test("Crystal indents declarations, expressions, blocks and branches", () => {
+  const rules = languageConfig("crystal").indentationRules;
+  const increase = new RegExp(rules.increaseIndentPattern);
+  const decrease = new RegExp(rules.decreaseIndentPattern);
+  for (const line of [
+    "class Item", "abstract class Base", "private abstract struct Value", "module JSON",
+    "enum State", "annotation Tag", "lib LibC", "union Data", "macro wrap(name)",
+    "  protected def run", "private def self.call(a : Int32)", "if ready?", "unless(ok)",
+    "until finished?", "while running", "case value", "select", "begin", "out = case x",
+    "@value = if found", "records.each do |key, value| # comment", 'spawn("job") do',
+    "items.map { |item|", "result = [", "method(", "hash = {"
+  ]) {
+    assert.ok(increase.test(line), line);
+    assert.ok(!decrease.test(line), line);
+  }
+  for (const line of ["else", "elsif done?", "when .red?", "in Type", "rescue ex : Error", "ensure"]) {
+    assert.ok(increase.test("  " + line) && decrease.test("  " + line), line);
+  }
+  for (const line of ["end", "  end # if", "\tend.map", "end)", "}", "  ]", ")"]) {
+    assert.ok(!increase.test(line) && decrease.test(line), line);
+  }
+  for (const line of [
+    "return if done", "ok unless bad", "if? value", "value.class", "abstract def foo",
+    "fun puts(str : UInt8*) : Int32", "def run; end", "if ok then run end # done",
+    "elsewhere", "end_of_day", "index", "in", "initialize", "include Foo", "when?",
+    "do_work", "# items.each do", 'x = " do"', 'puts "end"', ":end"
+  ]) assert.ok(!increase.test(line) && !decrease.test(line), line);
+});
+
 test("language grammars are self-contained", () => {
   for (const { id } of contributes.languages) {
     const syntax = contributes.grammars.find(g => g.language === id);

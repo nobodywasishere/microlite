@@ -9,5 +9,9 @@
   "surroundingPairs": [
     ["(", ")"], ["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"], ["|", "|"]
   ],
-  "wordPattern": "\\d[\\d_]*\\.\\d\\w*|(?:@@?|(?<!:):)?[\\w\\u00a0-\\uffff]+(?:\\?|!(?!=))?"
+  "wordPattern": "\\d[\\d_]*\\.\\d\\w*|(?:@@?|(?<!:):)?[\\w\\u00a0-\\uffff]+(?:\\?|!(?!=))?",
+  "indentationRules": {
+    "increaseIndentPattern": "^(?![^#]*(?:;|\\send\\s*(?:#|$)))(?:\\s*(?:(?:private|protected)\\s+)?(?:(?:abstract\\s+)?(?:class|struct)|def|module|enum|lib|union|annotation|macro)\\s+\\S|\\s*(?:[\\w.@]+\\s*=\\s*)?(?:begin|if|unless|while|until|case|select|when|else|elsif|rescue|ensure)(?=[\\s(]|$)|\\s*in\\s|[^#]*(?:(?:\\sdo|\\{)(?:\\s*\\|[^|]*\\|)?|[(\\[])\\s*(?:#.*)?$)",
+    "decreaseIndentPattern": "^\\s*(?:(?:end|else|elsif|when|rescue|ensure)(?=[\\s(),.;]|$)|in\\s|[})\\]])"
+  }
 }

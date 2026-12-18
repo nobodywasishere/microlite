@@ -90,9 +90,12 @@ exports.run = async function () {
   await typeText("|");
   assert.equal(words.document.getText(), "|@@pool.empty?|");
 
-  for (const [prefix, expected] of [["s = ", 's = ""'], ["# ", '# "'], ["'x", "'x\""]]) {
+  for (const [prefix, quote, expected] of [
+    ["s = ", '"', 's = ""'], ["ch = ", "'", "ch = ''"],
+    ["# ", '"', '# "'], ['s = "a ', "'", `s = "a '`]
+  ]) {
     const { document } = await typing("crystal", prefix);
-    await typeText('"');
+    await typeText(quote);
     assert.equal(document.getText(), expected);
   }
 
@@ -103,9 +106,36 @@ exports.run = async function () {
   await typeText("=");
   assert.equal(tag.document.getText(), "<p><%=%></p>");
 
-  // Enter should be a single undoable action with the caret in the body.
   const config = vscode.workspace.getConfiguration("microlite");
   assert.equal(config.get("autoEnd"), false);
+  // With autoEnd off, indentation and outdent are native VS Code edits.
+  for (const [opener, body, branch] of [
+    ["if ready?", "index", "else"],
+    ["case value", "when .red?", "when .green?"],
+    ["case value", "in String", "in Int32"],
+    ["begin", "work", "rescue"]
+  ]) {
+    const editor = await typing("crystal", opener);
+    editor.options = { tabSize: 2, insertSpaces: true };
+    const typeLine = async text => {
+      await typeText("\n");
+      // VS Code skips on-type outdent while tokenization is behind the caret.
+      // Pace input like keystrokes instead of sending a whole block at once.
+      for (const char of text) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        await typeText(char);
+      }
+    };
+    await typeLine(body);
+    if (opener.startsWith("case")) await typeLine("first");
+    await typeLine(branch);
+    await typeLine("other");
+    await typeLine("end");
+    const first = opener.startsWith("case") ? body + "\n  first" : "  " + body;
+    assert.equal(editor.document.getText(), [opener, first, branch, "  other", "end"].join("\n"));
+  }
+
+  // With autoEnd on, the newline and closer are a single undoable edit.
   const draft = await vscode.workspace.openTextDocument({ language: "crystal", content: "class Item\n  def total\nend" });
   const draftEditor = await vscode.window.showTextDocument(draft);
   draftEditor.options = { tabSize: 2, insertSpaces: true };
