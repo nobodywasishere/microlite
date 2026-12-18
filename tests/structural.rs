@@ -859,3 +859,47 @@ fn a_reassignment_in_a_condition_body_is_not_a_setter_on_the_open_parameter() {
         "{items}"
     );
 }
+
+#[test]
+fn an_unbound_result_slot_cannot_rule_out_a_generic_receiver() {
+    let lib = r#"class Record
+  def key : String; end
+end
+class Other
+  def key : Int32; end
+end
+class Concrete
+  def [](name : String) : Record; end
+  def []?(name : String) : Record?; end
+  def current : Record; end
+  def save; end
+end
+class Collection(T)
+  def [](name : String) : T; end
+  def []?(name : String) : T?; end
+  def current : T; end
+end
+class Object
+  def tap(&); yield self; end
+end
+class Nil
+  def tap(&); nil; end
+end"#;
+    for body in [
+        r#"writer["a"].ke¦y"#,
+        r#"writer.current.ke¦y"#,
+        r#"writer["a"]?.tap(&.ke¦y)"#,
+        r#"writer["a"].key; value = writer["a"]?; value.tap(&.ke¦y)"#,
+    ] {
+        inferred(lib, &body.replace('¦', ""), None);
+        let source = format!("def read(writer); {body}; end");
+        assert_eq!(query(lib, &source, "definition"), json!([]), "{body}");
+    }
+    // Independent evidence can still identify the concrete reader.
+    inferred(lib, r#"writer.save; writer["a"].key"#, Some("~Concrete"));
+    let typed = r#"def read(writer : Collection(Other)); writer["a"].ke¦y; end"#;
+    assert_eq!(
+        query(lib, typed, "definition")[0]["range"]["start"]["line"],
+        4
+    );
+}

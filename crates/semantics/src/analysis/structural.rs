@@ -408,6 +408,9 @@ impl<'a> Ctx<'a> {
         name: &str,
         fuel: &mut u8,
     ) -> Option<Vec<Receiver>> {
+        if receiver.name == unions::UNKNOWN {
+            return Some(vec![receiver.clone()]);
+        }
         let mut seen = BTreeSet::new();
         let mut results = Vec::new();
         for method @ (_, d) in self.lookup(receiver, name, true) {
@@ -419,6 +422,11 @@ impl<'a> Ctx<'a> {
                 && !seen.insert((d.owner(), ty.as_str()))
             {
                 continue;
+            }
+            // An unbound result slot could support the rest of the chain.
+            // Don't prefer a concrete reader just because its result is known.
+            if self.open_result_slot(receiver, d) {
+                return Some(vec![self.paths.member(unions::UNKNOWN)]);
             }
             if let Some(value) = self.detached_result(receiver, &[method], fuel)
                 && !results.contains(&value)
@@ -474,11 +482,17 @@ impl<'a> Ctx<'a> {
                     let name = self.call_name(send, call.method);
                     let supported = results
                         .iter()
-                        .filter(|(_, value)| self.supports_send(value, &call, &name, depth))
+                        .filter(|(_, value)| {
+                            value.name == unions::UNKNOWN
+                                || self.supports_send(value, &call, &name, depth)
+                        })
                         .cloned()
                         .collect::<Vec<_>>();
                     // A missing or half-typed method contributes no evidence.
-                    if !supported.is_empty() {
+                    if supported
+                        .iter()
+                        .any(|(_, value)| value.name != unions::UNKNOWN)
+                    {
                         viable.retain(|owner| supported.iter().any(|(key, _)| *key == owner));
                         pending.push((send, Some(supported), depth - 1));
                     }
@@ -594,6 +608,17 @@ impl<'a> Ctx<'a> {
         self.partial_receiver(&found)
     }
 
+    fn open_result_slot(&self, receiver: &Receiver, method: &Declaration) -> bool {
+        let slot = match self.indexed_summary(method) {
+            Some(crate::index::Summary::Named(t)) => self.specialize(receiver, method.owner(), t),
+            _ if matches!(method.name.as_str(), "[]" | "[]?") => {
+                self.index_element(receiver, method)
+            }
+            _ => None,
+        };
+        slot.is_some_and(|ty| unions::members(&ty).contains(&unions::UNKNOWN))
+    }
+
     // If one generic declaration can serve every read, its result slot
     // must support all of their continuations. This constrains T without
     // selecting a particular container or assuming all readers are alike.
@@ -631,15 +656,8 @@ impl<'a> Ctx<'a> {
             self.lookup(&receiver, &reader.name, true)
                 .into_iter()
                 .any(|(_, d)| {
-                    let slot = match self.indexed_summary(d) {
-                        Some(crate::index::Summary::Named(t)) => {
-                            self.specialize(&receiver, d.owner(), t)
-                        }
-                        _ if reader.name == "[]" => self.index_element(&receiver, d),
-                        _ => None,
-                    };
                     !d.protected
-                        && slot.as_deref() == Some(unions::UNKNOWN)
+                        && self.open_result_slot(&receiver, d)
                         && reads.iter().all(|r| self.accepts_operation(&r.call, d))
                 })
         });
@@ -678,6 +696,10 @@ impl<'a> Ctx<'a> {
         let recv = self.open_receiver(owner);
         let mut methods = self.lookup(&recv, &req.name, true);
         methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
+        // An open slot and a known result need not share a method origin.
+        if methods.iter().any(|(_, d)| self.open_result_slot(&recv, d)) {
+            return None;
+        }
         if let Some(block) = req.call.block.filter(|b| b.kind() == "block_argument")
             && let [(_, method)] = methods.as_slice()
             && matches!(
