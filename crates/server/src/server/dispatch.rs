@@ -182,6 +182,9 @@ impl Server {
     fn initialize(&mut self, params: &Value) -> Reply {
         self.invalidate(ChangeSet::Target(None));
         self.projects = Project::folders(params);
+        self.windows_files = params["microliteHost"]["platform"]
+            .as_str()
+            .map_or(cfg!(windows), |host| host == "win32");
         self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
             .as_bool()
             .unwrap_or(true);

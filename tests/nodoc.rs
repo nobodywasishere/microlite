@@ -229,3 +229,74 @@ fn sdk_internals_stay_local_and_unsaved_edits_recheck_the_marker() {
         assert_eq!(labels(&mut s, APP, code), expected);
     }
 }
+
+#[test]
+fn windows_manifest_aliases_share_boundaries_without_folding_crystal_names() {
+    let app = "file:///c%3A/My%20App";
+    let source = "class User\n # :nodoc:\n def internal; end\n def info; end\nend";
+    let caller = "require \"./Packages/Auth/user\"\nUser.new.i¦";
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{
+        "workspaceFolders":[{"uri":app}],"microliteHost":{"platform":"win32"}
+    }}));
+    file(&mut s, &format!("{app}/Packages/Auth/user.cr"), source);
+    let uri = format!("{app}/main.cr");
+    for manifest in [
+        "file:///C:/My%20App/Packages/Auth/shard.yml",
+        "file:///c%3a/my%20app/packages/AUTH/shard.yml",
+        "file:///c%3A/My%20App/Packages/Auth/SHARD.YML",
+    ] {
+        file(&mut s, manifest, "");
+        assert_eq!(labels(&mut s, &uri, caller), ["info"], "{manifest}");
+        assert_eq!(
+            labels(
+                &mut s,
+                &format!("{app}/Packages/Auth/spec.cr"),
+                "require \"./user\"\nUser.new.i¦"
+            ),
+            ["info", "internal"]
+        );
+        assert!(labels(&mut s, &uri, &caller.replace(".i", ".I")).is_empty());
+        s.request(json!({"method":"microlite/file","params":{
+            "uri":"file:///C:/MY%20APP/Packages/Auth/shard.yml","text":null
+        }}));
+        assert_eq!(labels(&mut s, &uri, caller), ["info", "internal"]);
+    }
+}
+
+#[test]
+fn sdk_aliases_fold_case_only_for_windows_file_uris() {
+    for (host, sdk, alias, same_shard) in [
+        (
+            "win32",
+            "file:///C:/Crystal/",
+            "file:///c%3a/CRYSTAL/",
+            true,
+        ),
+        (
+            "win32",
+            "file://server/share/Crystal/",
+            "file://SERVER/SHARE/crystal/",
+            true,
+        ),
+        ("win32", "memfs:/Crystal/", "memfs:/crystal/", false),
+        ("linux", "file:///Crystal/", "file:///crystal/", false),
+    ] {
+        let mut s = Server::default();
+        s.request(json!({"method":"initialize","params":{"microliteHost":{"platform":host}}}));
+        s.request(json!({"method":"microlite/stdlib","params":{
+            "rootUri":sdk, "uri":format!("{sdk}prelude.cr"),
+            "text":"class String\n # :nodoc:\n def test_internal; end\n def test_public; end\nend"
+        }}));
+        let expected = if same_shard {
+            vec!["test_internal", "test_public"]
+        } else {
+            vec!["test_public"]
+        };
+        assert_eq!(
+            labels(&mut s, &format!("{alias}string.cr"), "\"\".test_¦"),
+            expected
+        );
+        assert_eq!(labels(&mut s, APP, "\"\".test_¦"), ["test_public"]);
+    }
+}

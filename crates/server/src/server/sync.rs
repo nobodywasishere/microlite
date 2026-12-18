@@ -14,11 +14,17 @@ impl Server {
         } = file;
         // Only the presence of a manifest matters. It is never a Crystal
         // source and changing the boundary does not invalidate type inference.
-        if let Some(root) = uri.strip_suffix("shard.yml").filter(|r| r.ends_with('/')) {
+        if let Some((_, name)) = uri.rsplit_once('/')
+            && (name == "shard.yml"
+                || (self.windows_files
+                    && uri.starts_with("file://")
+                    && name.eq_ignore_ascii_case("shard.yml")))
+        {
+            let root = self.shard_key(&uri[..uri.len() - name.len()]);
             if text?.is_some() {
-                self.shard_roots.insert(root.into());
+                self.shard_roots.insert(root.into_owned());
             } else {
-                self.shard_roots.remove(root);
+                self.shard_roots.remove(root.as_ref());
             }
             return Ok(Value::Null);
         }

@@ -293,7 +293,7 @@ fn disk_file(
     // Missing, non-regular and unreadable files must not retain stale declarations.
     let text = if deleted || !path.is_file() {
         None
-    } else if uri.ends_with("/shard.yml") {
+    } else if shard_manifest(path) {
         // A boundary needs only the path, never the manifest contents.
         Some(String::new())
     } else {
@@ -315,8 +315,14 @@ fn source(path: &Path, sdk: bool) -> bool {
         .is_some_and(|ext| ext == "cr" || (!sdk && ext == "ecr"))
 }
 
+fn shard_manifest(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name == "shard.yml" || (cfg!(windows) && name.eq_ignore_ascii_case("shard.yml"))
+    })
+}
+
 fn indexed_file(path: &Path, sdk: bool) -> bool {
-    source(path, sdk) || (!sdk && path.ends_with("shard.yml"))
+    source(path, sdk) || (!sdk && shard_manifest(path))
 }
 
 // Surface workspace read failures so an incomplete scan cannot enable rename.
@@ -366,7 +372,7 @@ fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = io::Result<PathBuf>> {
         if *count > LIMIT {
             return None;
         }
-        if !path.as_ref().is_ok_and(|p| p.ends_with("shard.yml")) {
+        if !path.as_ref().is_ok_and(|p| shard_manifest(p)) {
             *count += 1;
         }
         Some(if *count > LIMIT {

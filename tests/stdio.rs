@@ -627,7 +627,12 @@ fn workspace_folders_keep_same_named_models_separate_and_skip_ignored_files() {
 fn nodoc_uses_the_nearest_shard_manifest_through_scans_and_watched_changes() {
     let project = Project::new();
     project.write("shard.yml", "name: app");
-    let manifest = project.write("packages/data/shard.yml", "name: data");
+    let path = if cfg!(windows) {
+        "packages/data/SHARD.YML"
+    } else {
+        "packages/data/shard.yml"
+    };
+    let manifest = project.write(path, "name: data");
     let file = project.write(
         "packages/data/src/user.cr",
         "class User\n # :nodoc:\n def hidden; end\n def visible; end\nend",
@@ -647,11 +652,11 @@ fn nodoc_uses_the_nearest_shard_manifest_through_scans_and_watched_changes() {
     assert_eq!(count(&mut c, &spec), 2);
     assert_eq!(c.at(&client, "definition", 2, 6)[0]["uri"], file);
 
-    fs::remove_file(project.0.join("packages/data/shard.yml")).unwrap();
+    fs::remove_file(project.0.join(path)).unwrap();
     c.watched(&manifest, 3);
     assert_eq!(count(&mut c, &client), 2);
-    project.write("packages/data/shard.yml", "name: data");
-    c.watched(&manifest, 1);
+    let lower = project.write("packages/data/shard.yml", "name: data");
+    c.watched(&lower, 1);
     assert_eq!(count(&mut c, &client), 1);
     c.finish();
 }

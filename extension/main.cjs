@@ -751,7 +751,7 @@ function syncFiles(context, client, library) {
     if (!deleted) {
       try {
         // A manifest marks a shard boundary. Its contents stay on the host.
-        if (key.endsWith("/shard.yml")) {
+        if (/\/shard\.yml$/i.test(key)) {
           if ((await workspace.fs.stat(uri)).type === vscode.FileType.File) text = "";
         } else text = await read(uri);
       } catch (error) {

@@ -2,6 +2,7 @@
 use super::dispatch::{INVALID, Reply};
 use super::params::{Editor, Query, Range};
 use super::*;
+use std::borrow::Cow;
 
 impl Server {
     pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
@@ -55,17 +56,49 @@ impl Server {
         Ok(protocol::actions(uri, f.doc.version, fixes))
     }
 
+    // Watchers and scans can disagree about casing and drive encoding.
+    // Fold only local Windows shard keys. Keep source URIs and symbols exact.
+    pub(super) fn shard_key<'a>(&self, dir: &'a str) -> Cow<'a, str> {
+        if !self.windows_files || !dir.starts_with("file://") {
+            return dir.into();
+        }
+        let key = dir.to_ascii_lowercase();
+        if let Some((drive, rest)) = key
+            .strip_prefix("file:///")
+            .and_then(|s| s.split_once("%3a/"))
+            && drive.len() == 1
+            && drive.as_bytes()[0].is_ascii_alphabetic()
+        {
+            return format!("file:///{drive}:/{rest}").into();
+        }
+        key.into()
+    }
+
     // Use the nearest manifest, even in a monorepo. The SDK and installed
     // shards can also arrive as source-only trees without a manifest.
-    fn shard<'a>(&self, uri: &'a str) -> &'a str {
-        if let Some(root) = self
-            .stdlib_root
-            .as_ref()
-            .filter(|root| uri.starts_with(*root))
-        {
-            return &uri[..root.len()];
+    fn shard<'a>(&self, uri: &'a str) -> Cow<'a, str> {
+        match self.shard_key(uri) {
+            Cow::Borrowed(uri) => self.shard_prefix(uri).into(),
+            Cow::Owned(mut uri) => {
+                uri.truncate(self.shard_prefix(&uri).len());
+                uri.into()
+            }
         }
-        let workspace = Project::find(&self.projects, uri).map_or("", |p| p.root.as_str());
+    }
+
+    fn shard_prefix<'a>(&self, uri: &'a str) -> &'a str {
+        let prefix = |dir: &str| {
+            let root = self.shard_key(dir);
+            uri.starts_with(root.as_ref()).then(|| &uri[..root.len()])
+        };
+        if let Some(root) = self.stdlib_root.as_deref().and_then(prefix) {
+            return root;
+        }
+        let workspace = self
+            .projects
+            .iter()
+            .find_map(|p| prefix(&p.root))
+            .unwrap_or_default();
         let root = uri
             .rmatch_indices('/')
             .map(|(i, _)| &uri[..=i])

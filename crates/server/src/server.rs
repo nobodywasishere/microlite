@@ -72,6 +72,7 @@ pub struct Server {
     graphs: Mutex<Vec<GraphMemo>>,
     pub(crate) projects: Vec<Project>,
     shard_roots: HashSet<String>,
+    windows_files: bool,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
     pub(crate) spellings: Spellings,
@@ -101,6 +102,7 @@ impl Default for Server {
             graphs: Mutex::default(),
             projects: vec![],
             shard_roots: HashSet::new(),
+            windows_files: cfg!(windows),
             sources: BTreeMap::new(),
             spellings: Spellings::default(),
             index_state: IndexState::Ready,
