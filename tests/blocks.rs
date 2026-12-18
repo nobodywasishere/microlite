@@ -1028,3 +1028,82 @@ end"#;
         );
     }
 }
+
+#[test]
+fn block_input_annotations_are_not_distinct_call_signatures() {
+    let lib = r#"module Source(T)
+  def visit(& : T ->) : Int32; 1; end
+  def visit(key : String, & : T ->) : Symbol; :alt; end
+  def visit; false; end
+end
+class Folder
+  include Source(String)
+  def visit(& : String ->) : String; "ok"; end
+end"#;
+    for (call, line, ty) in [
+        ("vi¦sit { |x| x }", 7, "String"),
+        ("vi¦sit(\"x\") { |x| x }", 2, "Symbol"),
+        ("vi¦sit", 3, "Bool"),
+    ] {
+        let usage = format!("result = Folder.new.{call}");
+        let targets = query_with(lib, "definition", &usage);
+        assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+        assert_eq!(targets[0]["range"]["start"]["line"], line);
+        let hover = query_with(
+            lib,
+            "hover",
+            &format!("{}\nres¦ult", usage.replace('¦', "")),
+        );
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {ty}"),
+            "{hover}"
+        );
+    }
+}
+
+#[test]
+fn an_overridden_block_contract_can_still_supply_the_return_type() {
+    let lib = r#"module Source(T)
+  def transform(& : T -> U) : Array(U) forall U; end
+end
+class Sequence(T)
+  include Source(T)
+  def transform(& : T -> _)
+    Array.new(size) { |i| yield @elements[i] }
+  end
+end"#;
+    let usage =
+        "def build(values : Sequence(String))\n  result = values.trans¦form { |item| 1 }\nend";
+    let targets = query_with(lib, "definition", usage);
+    assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+    assert_eq!(targets[0]["range"]["start"]["line"], 5);
+    let hover = query_with(
+        lib,
+        "hover",
+        &usage
+            .replace("trans¦form", "transform")
+            .replace("\nend", "\n  res¦ult\nend"),
+    );
+    assert_eq!(
+        hover["contents"]["value"], "result : Array(Int32)",
+        "{hover}"
+    );
+}
+
+#[test]
+fn implicit_yields_and_captured_blocks_both_override_a_block_contract() {
+    for implementation in [
+        "def visit; yield 1; end",
+        "def visit(&callback : Int32 ->); callback.call(1); end",
+    ] {
+        let lib = format!(
+            "class Parent\n def visit(& : String ->); end\n def visit; end\nend\nclass Child < Parent\n {implementation}\nend"
+        );
+        for (call, line) in [("vi¦sit { |item| item }", 5), ("vi¦sit", 2)] {
+            let targets = query_with(&lib, "definition", &format!("Child.new.{call}"));
+            assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+            assert_eq!(targets[0]["range"]["start"]["line"], line, "{targets}");
+        }
+    }
+}

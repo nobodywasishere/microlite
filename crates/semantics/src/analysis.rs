@@ -810,12 +810,11 @@ impl<'a> Ctx<'a> {
         {
             return false;
         }
-        // An abstract block contract describes the values yielded by the
-        // implementation. The block's annotation isn't a dispatch argument.
+        // Block presence matters. The annotation describes values yielded
+        // by the implementation and is never itself a dispatch argument.
         let contract = inherited.signature.starts_with("abstract def ");
         let arguments = |d: &Declaration| {
-            d.parameters.len()
-                - usize::from(contract && d.parameters.last().is_some_and(|p| p.kind == Block))
+            d.parameters.len() - usize::from(d.parameters.last().is_some_and(|p| p.kind == Block))
         };
         // Crystal stops at the nearest owner that covers the call. A
         // catch-all here covers even a more narrowly typed ancestor, as
@@ -827,6 +826,7 @@ impl<'a> Ctx<'a> {
                 .parameters
                 .iter()
                 .zip(&inherited.parameters)
+                .take(arguments(local))
                 .all(|(a, b)| a.name == b.name && a.ty.as_deref().is_none_or(|ty| ty == UNKNOWN));
         arguments(local) == arguments(inherited)
             && local
@@ -1201,7 +1201,11 @@ impl<'a> Ctx<'a> {
         self.queries
             .dependencies
             .read_summary(matches.iter().any(|(_, d)| d.summary().1));
-        if let Some(contract) = forall::contract(matches) {
+        if let [(_, implementation)] = matches
+            && implementation.yields
+            && let Some(contract) = forall::contract(self, target, implementation)
+        {
+            self.queries.dependencies.read_summary(contract.summary().1);
             return self.forall_result(node, target, contract, dispatch, depth + 1);
         }
         let Some(method) = self.unique_result(matches) else {

@@ -34,13 +34,36 @@ pub(super) fn variables(method: &Declaration) -> Option<Vec<&str>> {
 // Some optimized implementations (e.g. Array#map_with_index) leave the
 // yielded result unrestricted. Use the inherited signature only when the
 // entire call shape agrees and the parent names that result in its return.
-pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a Declaration> {
-    let [(_, implementation), (_, parent)] = matches else {
-        return None;
-    };
+pub(super) fn contract<'a>(
+    ctx: &'a Ctx<'_>,
+    target: &Receiver,
+    implementation: &Declaration,
+) -> Option<&'a Declaration> {
     let (block, args) = implementation.parameters.split_last()?;
-    let (expected, params) = parent.parameters.split_last()?;
+    if block.kind != ParameterKind::Block {
+        return None;
+    }
     let (input, output) = super::blocks::signature(block.ty.as_deref()?)?;
+    if output != UNKNOWN {
+        return None;
+    }
+    // A hidden ancestor can still supply a return contract. It should
+    // not be another jump target for a fully overridden signature.
+    let mut parents = ctx.methods(target).filter_map(|(_, parent)| {
+        (parent.name == implementation.name
+            && parent.owner() != implementation.owner()
+            && parent.accepts_block()
+            && !parent.private
+            && parent.macro_scope.is_none()
+            && parent.signature.contains("forall")
+            && parent.parameters.len() == implementation.parameters.len())
+        .then_some(parent)
+    });
+    let parent = parents.next()?;
+    if parents.next().is_some() {
+        return None;
+    }
+    let (expected, params) = parent.parameters.split_last()?;
     let (other, var) = super::blocks::signature(expected.ty.as_deref()?)?;
     let vars = variables(parent)?;
     let Summary::Named(result) = parent.summary().0? else {
@@ -57,20 +80,16 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
         }
         _ => false,
     };
-    (implementation.owner() != parent.owner()
-        && compatible
-        && implementation.yields
-        && block.kind == ParameterKind::Block
+    (compatible
         && expected.kind == ParameterKind::Block
         && input == other
-        && output == UNKNOWN
         && vars.contains(&var)
         && any_name(result, |s| s == var)
         && args.len() == params.len()
         && args.iter().zip(params).all(|(a, b)| {
             a.kind == b.kind && a.ty == b.ty && a.required == b.required && a.name == b.name
         }))
-    .then_some(*parent)
+    .then_some(parent)
 }
 
 pub(super) fn mentions(method: &Declaration, ty: &str) -> bool {
