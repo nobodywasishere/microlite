@@ -52,40 +52,38 @@ impl<'a> Ctx<'a> {
             let Some(block) = call.block else { continue };
             let name = self.call_name(expr, call.method);
             let mut yields_self = false;
-            for (_, file) in &self.program.files {
-                for d in file.instance_methods(&name) {
-                    remaining = remaining.checked_sub(1).or_else(|| {
-                        Limits::hit("STRUCTURAL_BLOCK_VISITS");
-                        None
-                    })?;
-                    if !self.accepts_operation(&call, d) {
-                        continue;
-                    }
-                    let (inputs, limited) = d.yield_inputs();
-                    self.queries.dependencies.read_summary(limited);
-                    match inputs {
-                        BlockInputs::Unused => continue,
-                        BlockInputs::Sites(sites)
-                            if sites.iter().all(|site| {
-                                site.values.len() == 1
-                                    && !site.values[0].splat
-                                    && matches!(site.values[0].value, Summary::Receiver)
-                            }) =>
-                        {
-                            yields_self = true
-                        }
-                        _ if d.parameters.iter().any(|p| {
-                            p.kind == ParameterKind::Block
-                                && p.ty
-                                    .as_deref()
-                                    .and_then(crate::analysis::blocks::signature)
-                                    .is_some_and(|(inputs, _)| inputs == ["self"])
+            for &d in self.operation_methods(&name).iter() {
+                remaining = remaining.checked_sub(1).or_else(|| {
+                    Limits::hit("STRUCTURAL_BLOCK_VISITS");
+                    None
+                })?;
+                if !self.accepts_operation(&call, d) {
+                    continue;
+                }
+                let (inputs, limited) = d.yield_inputs();
+                self.queries.dependencies.read_summary(limited);
+                match inputs {
+                    BlockInputs::Unused => continue,
+                    BlockInputs::Sites(sites)
+                        if sites.iter().all(|site| {
+                            site.values.len() == 1
+                                && !site.values[0].splat
+                                && matches!(site.values[0].value, Summary::Receiver)
                         }) =>
-                        {
-                            yields_self = true
-                        }
-                        _ => continue 'usage,
+                    {
+                        yields_self = true
                     }
+                    _ if d.parameters.iter().any(|p| {
+                        p.kind == ParameterKind::Block
+                            && p.ty
+                                .as_deref()
+                                .and_then(crate::analysis::blocks::signature)
+                                .is_some_and(|(inputs, _)| inputs == ["self"])
+                    }) =>
+                    {
+                        yields_self = true
+                    }
+                    _ => continue 'usage,
                 }
             }
             if !yields_self {

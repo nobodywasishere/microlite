@@ -9,7 +9,13 @@ use super::{Ctx, Node, Receiver, unions};
 use crate::{index::Declaration, parameters::Call};
 use microlite_types::Limits;
 use microlite_types::traced_type;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
+
+#[derive(Default)]
+pub(super) struct Evidence<'a> {
+    methods: super::outcome::Memo<String, Rc<[&'a Declaration]>>,
+    arguments: super::outcome::Memo<usize, Option<String>>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Goal<'a> {
@@ -113,6 +119,22 @@ impl<'a> Ctx<'a> {
         self.operations(uses, goal)
     }
 
+    // Different receivers often require the same operation. Share the
+    // declarations in program order, but check each call and charge each
+    // walk separately. Keep one extra entry to detect exhaustion.
+    fn operation_methods(&self, name: &str) -> Rc<[&'a Declaration]> {
+        self.queries
+            .dependencies
+            .memo(&self.queries.structural.methods, name.to_owned(), |name| {
+                self.program
+                    .files
+                    .iter()
+                    .flat_map(|&(_, file)| file.instance_methods(name))
+                    .take(Limits::STRUCTURAL_VISITS.max(Limits::STRUCTURAL_BLOCK_VISITS) + 1)
+                    .collect()
+            })
+    }
+
     fn operations(&self, uses: Vec<Node<'a>>, goal: Goal<'a>) -> Option<Vec<Requirement<'a>>> {
         let mut requirements = Vec::new();
         let mut remaining = Limits::STRUCTURAL_VISITS;
@@ -148,16 +170,14 @@ impl<'a> Ctx<'a> {
             }
             let mut owners = BTreeSet::new();
             let mut declared = false;
-            for (_, file) in self.program.files.iter() {
-                for d in file.instance_methods(&name) {
-                    remaining = remaining.checked_sub(1).or_else(|| {
-                        Limits::hit("STRUCTURAL_VISITS");
-                        None
-                    })?;
-                    declared = true;
-                    if self.accepts_operation(&call, d) {
-                        owners.insert(d.owner());
-                    }
+            for &d in self.operation_methods(&name).iter() {
+                remaining = remaining.checked_sub(1).or_else(|| {
+                    Limits::hit("STRUCTURAL_VISITS");
+                    None
+                })?;
+                declared = true;
+                if self.accepts_operation(&call, d) {
+                    owners.insert(d.owner());
                 }
             }
             // A missing declaration (including a half-typed name) says
@@ -727,8 +747,22 @@ impl<'a> Ctx<'a> {
         result.finish()
     }
 
-    // Only use independent argument evidence. Asking for the type of
-    // another expression here can lead straight back to the open slot.
+    // Only literals and explicit restrictions are independent evidence.
+    // An open slot cannot supply its own type, even on a later overload.
+    fn operation_argument(&self, value: Node<'a>) -> Option<String> {
+        self.queries
+            .dependencies
+            .memo(&self.queries.structural.arguments, value.id(), |_| {
+                let param = self
+                    .local(value)?
+                    .parent()
+                    .filter(|n| n.kind() == "param")?;
+                let ty = super::declared_spelling(self.doc, param)?;
+                (ty != unions::UNKNOWN && unions::members(ty).len() == 1)
+                    .then(|| self.resolve_type(param, ty))
+            })
+    }
+
     fn accepts_operation(&self, call: &Call<'a>, method: &Declaration) -> bool {
         let Some(slots) = call.mapping(method, true) else {
             return false;
@@ -746,15 +780,8 @@ impl<'a> Ctx<'a> {
             let typed;
             let actual = if let Some(ty) = super::literal_spelling(self.doc, value) {
                 ty
-            } else if let Some(param) = self
-                .local(value)
-                .and_then(|n| n.parent())
-                .filter(|n| n.kind() == "param")
-                && let Some(ty) = super::declared_spelling(self.doc, param)
-                && ty != unions::UNKNOWN
-                && unions::members(ty).len() == 1
-            {
-                typed = self.resolve_type(param, ty);
+            } else if let Some(ty) = self.operation_argument(value) {
+                typed = ty;
                 typed.as_str()
             } else {
                 return true;
@@ -786,5 +813,77 @@ impl<'a> Ctx<'a> {
                 || self.resolved_rank(actual, &restriction) > 0
                 || actual == "Symbol" && self.enum_cast(value, method.owner(), wanted)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analysis::Reason, document::Document, index::Index, target::DEFAULT_TARGET};
+
+    fn doc(text: &str) -> Document {
+        Document::new(&mut crate::parser(), text.into(), 0)
+    }
+
+    #[test]
+    fn declarations_are_shared_but_argument_evidence_is_local_to_the_expression() {
+        let a = Index::collect(&doc("class Text; def write(value : String); end; end"));
+        let b = Index::collect(&doc("class Count; def write(value : Int32); end; end"));
+        let source = doc(
+            r#"def render(text, count, other, value : String, n : Int32, unknown)
+  text.write(value)
+  count.write(value: n)
+  other.write(unknown)
+end"#,
+        );
+        let ctx = Ctx::new("app", &source, vec![("b", &b), ("a", &a)], &DEFAULT_TARGET);
+        let methods = ctx.operation_methods("write");
+        assert_eq!(
+            methods.iter().map(|d| d.owner()).collect::<Vec<_>>(),
+            ["Count", "Text"]
+        );
+        for (name, expected) in [
+            ("text", Some("Text")),
+            ("count", Some("Count")),
+            ("other", None),
+        ] {
+            let offset = source.text.find(name).unwrap();
+            let id = source
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(offset, offset + name.len())
+                .unwrap();
+            let got = ctx.structural_receiver(id);
+            assert_eq!(
+                got.as_ref().map(|ty| ty.name.as_str()),
+                expected.map(|name| format!("{name} | _")).as_deref(),
+                "{name}"
+            );
+        }
+        assert!(Rc::ptr_eq(&methods, &ctx.operation_methods("write")));
+        assert_eq!(ctx.queries.structural.arguments.borrow().len(), 3);
+    }
+
+    #[test]
+    fn cached_candidates_still_charge_the_full_visit_budget() {
+        let lib = Index::collect(&doc(&format!(
+            "class Writer\n{}end",
+            "def write; end\n".repeat(Limits::STRUCTURAL_VISITS + 1)
+        )));
+        let source = doc("def render(x); x.write; end");
+        let id = source
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(11, 12)
+            .unwrap();
+        let ctx = Ctx::new("app", &source, vec![("lib", &lib)], &DEFAULT_TARGET);
+        for _ in 0..2 {
+            let result = ctx
+                .queries
+                .dependencies
+                .capture(|| ctx.structural_receiver(id));
+            assert_eq!(result.reason, Some(Reason::Limit("STRUCTURAL_VISITS")));
+            assert!(result.value.is_none());
+        }
     }
 }
