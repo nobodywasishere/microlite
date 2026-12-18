@@ -116,3 +116,25 @@ fn nested_write_scans_charge_the_enclosing_yield_budget_once() {
     assert!(!counts.contains_key("INDEX_WRITE_STEPS"));
     assert!(!counts.contains_key("INDEX_FLOW_STEPS"));
 }
+
+#[test]
+fn class_call_shape_keeps_every_slot_without_charging_for_unused_inputs() {
+    let args = ["0"; Limits::INDEX_SEND_ARGS + 1].join(", ");
+    let index = index(format!(
+        "TABLE = Store.literal({args}, last: 1)\nITEM = Store.new({args}, last: 1)\n\
+         def make\n  Store.fetch({args}, last: 1)\nend"
+    ));
+    assert_eq!(index.declarations.len(), 3);
+    for d in &index.declarations {
+        let Some(Summary::ClassCall { call, .. }) = &d.ty else {
+            panic!("{}", d.name)
+        };
+        let args = call.args.as_ref().unwrap();
+        assert_eq!(args.labels.len(), Limits::INDEX_SEND_ARGS + 2);
+        assert_eq!(args.labels.last().unwrap().as_deref(), Some("last"));
+        assert!(!d.summary_limited, "{}", d.name);
+        if d.kind == 14 {
+            assert!(args.inputs.is_empty());
+        }
+    }
+}

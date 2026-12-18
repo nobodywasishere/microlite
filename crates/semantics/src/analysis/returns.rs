@@ -536,6 +536,22 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn input_type(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        arg: &Summary,
+        call: Option<Inputs<'a, '_>>,
+        budget: &mut u8,
+    ) -> Option<crate::types::TypeRef> {
+        let ty = self.summary_result(target, method, arg, call, budget)?;
+        Some(if ty.class {
+            self.paths.typed(&format!("{}.class", ty.name))
+        } else {
+            ty.name
+        })
+    }
+
     fn input_types(
         &self,
         target: &Receiver,
@@ -546,13 +562,7 @@ impl<'a> Ctx<'a> {
     ) -> Vec<Option<crate::types::TypeRef>> {
         let mut types = vec![None; args.labels.len()];
         for (i, arg) in &args.inputs {
-            if let Some(ty) = self.summary_result(target, method, arg, call, budget) {
-                types[*i] = Some(if ty.class {
-                    self.paths.typed(&format!("{}.class", ty.name))
-                } else {
-                    ty.name
-                });
-            }
+            types[*i] = self.input_type(target, method, arg, call, budget);
         }
         types
     }
@@ -606,14 +616,27 @@ impl<'a> Ctx<'a> {
             })
             .collect();
         let mut dispatch = Dispatch::default();
-        if shapes.len() > 1 && *budget > 0 && !args.inputs.is_empty() {
-            *budget -= 1;
-            let mut types = self.input_types(target, method, args, None, budget);
-            for ty in &mut types {
-                if ty.as_ref().is_some_and(|ty| ty.has_unknown_arm()) {
-                    *ty = None;
-                }
-            }
+        if shapes.len() > 1 && *budget > 0 {
+            let mut types = vec![None; args.labels.len()];
+            let mut charged = false;
+            let limited = shape.visit_inputs(
+                method,
+                |i| {
+                    shapes.iter().any(|(_, d, map)| {
+                        crate::parameters::restriction(&d.parameters[map[i]]).is_some()
+                    })
+                },
+                |i, arg| {
+                    if !charged {
+                        *budget -= 1;
+                        charged = true;
+                    }
+                    types[i] = self
+                        .input_type(target, method, arg, None, budget)
+                        .filter(|t| !t.has_unknown_arm());
+                },
+            );
+            self.queries.dependencies.read_summary(limited);
             if types.iter().any(Option::is_some) {
                 shapes = self.select_indexed(class, shapes, &types, &mut dispatch);
             }

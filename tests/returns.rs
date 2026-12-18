@@ -818,3 +818,26 @@ end";
     let hover = query(lib, main, "hover");
     assert_eq!(hover["contents"]["value"], "pair : {String, Bool}");
 }
+
+#[test]
+fn indexed_factories_resolve_local_writes_only_from_their_own_body() {
+    let lib = r#"class Part
+  def self.new(*, data, kind : String) : self; end
+  def self.new(*, data, kind : Bool) : Int32; end
+  def self.pick(kind : Bool)
+    kind = "chosen"
+    new(data: missing, kind: kind)
+  end
+  def self.wrap
+    local = false
+    Part.new(kind: local, data: missing)
+  end
+end"#;
+    for (call, expected) in [("Part.pick(true)", "Part"), ("Part.wrap", "Int32")] {
+        let src = format!("def unused\n  result = {call}\n  res¦ult\nend");
+        assert_eq!(
+            query(lib, &src, "hover")["contents"]["value"],
+            format!("result : {expected}")
+        );
+    }
+}

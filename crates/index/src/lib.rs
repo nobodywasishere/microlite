@@ -132,6 +132,7 @@ impl Summary {
         match self {
             Named(ty) | LiteralBlock { result: ty, .. } => ty.rebind(paths),
             Construct(call) | ClassCall { call, .. } => {
+                call.reset_inputs();
                 if let Some(args) = &mut call.args {
                     for (_, arg) in &mut args.inputs {
                         arg.rebind(paths);
@@ -910,17 +911,28 @@ fn projection<'a>(
     expr: Node<'a>,
     source: impl FnOnce(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
-    let (arity, block) = returns::projection_shape(doc, expr)?;
     let receiver = expr.child_by_field_name("receiver")?;
-    let method = expr
-        .child_by_field_name("method")
-        .filter(|n| n.kind() == "identifier" || (n.kind() == "operator" && arity == 0 && !block))?;
+    let method = expr.child_by_field_name("method")?;
     let name = doc.source(method).to_owned();
-    if matches!(receiver.kind(), "constant" | "generic_instance_type") {
+    let class = matches!(receiver.kind(), "constant" | "generic_instance_type");
+    let (arity, block) = if class && method.kind() == "identifier" {
+        returns::check_block(doc, expr)?;
+        (0, false)
+    } else {
+        returns::projection_shape(doc, expr)?
+    };
+    if !(method.kind() == "identifier" || method.kind() == "operator" && arity == 0 && !block) {
+        return None;
+    }
+    if class {
         return Some(Summary::ClassCall {
             owner: paths.typed(doc.source(receiver)),
             name,
-            call: Box::new(returns::CallShape::new(doc, expr, |_| Summary::Unknown)?),
+            call: Box::new(returns::CallShape::new(
+                doc,
+                expr,
+                returns::Evidence::Shape,
+            )?),
         });
     }
     Some(Summary::Projection {
@@ -934,6 +946,20 @@ fn projection<'a>(
 fn is_cast(doc: &Document, expr: Node) -> bool {
     expr.child_by_field_name("method")
         .is_some_and(|n| matches!(doc.source(n), "as" | "as?"))
+}
+
+fn can_defer(method: Node) -> bool {
+    method.kind() == "method_def"
+        && !method.has_error()
+        && method.byte_range().len() <= Limits::INDEX_BODY_BYTES
+}
+
+fn method_fragment(doc: &Document) -> Option<Node<'_>> {
+    let root = doc.tree.root_node();
+    if root.has_error() || !doc.recovered_dots.is_empty() || root.named_child_count() != 1 {
+        return None;
+    }
+    root.named_child(0).filter(|m| m.kind() == "method_def")
 }
 
 fn receiver_projection(
@@ -993,14 +1019,10 @@ fn summarize_value(
         Limits::hit("INDEX_VALUE_DEPTH");
         return None;
     }
-    let input = |value| {
-        receiver_projection(paths, doc, method, value, depth + 1)
-            .or_else(|| literal_summary(paths, doc, value).map(Summary::Named))
-            .unwrap_or(Summary::Unknown)
-    };
+    let input = || returns::Evidence::Factory(paths, method, depth + 1);
     // A factory can delegate to a different new overload with the same arity.
     if method.child_by_field_name("class").is_some()
-        && let Some(call) = returns::constructor(doc, expr, input)
+        && let Some(call) = returns::constructor(doc, expr, input())
     {
         return Some(Summary::Construct(Box::new(call)));
     }
@@ -1065,8 +1087,13 @@ fn summarize_value(
                 && expr.child(0)?.kind() != "::" =>
         {
             let name = returns::member_name(doc, method, expr.child_by_field_name("method")?)?;
-            let args = returns::CallShape::new(doc, expr, input)?.args?;
-            (args.labels.len() <= Limits::INDEX_SEND_ARGS).then_some(Summary::Send { name, args })
+            let args = returns::CallShape::new(
+                doc,
+                expr,
+                returns::Evidence::Send(paths, method, depth + 1),
+            )?
+            .args?;
+            Some(Summary::Send { name, args })
         }
         "call" => {
             let class = expr.child_by_field_name("receiver")?;
@@ -1094,7 +1121,7 @@ fn summarize_value(
             Some(Summary::ClassCall {
                 owner: paths.typed(doc.source(class)),
                 name: name.to_owned(),
-                call: Box::new(returns::CallShape::new(doc, expr, input)?),
+                call: Box::new(returns::CallShape::new(doc, expr, input())?),
             })
         }
         "self" => Some(Summary::Receiver),

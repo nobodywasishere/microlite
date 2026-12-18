@@ -43,47 +43,177 @@ pub struct Arguments {
 pub struct CallShape {
     pub block: bool,
     pub args: Option<Arguments>,
+    pending: Option<Box<Pending>>,
+    truncated: bool,
+}
+
+// Only a competing restriction needs the reaching writes of a local.
+// Keep one bounded source fragment per such call, never a syntax tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pending {
+    source: Box<str>,
+    depth: u8,
+    slots: Vec<Slot>,
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    index: usize,
+    range: std::ops::Range<usize>,
+    value: std::sync::OnceLock<(Option<Box<Summary>>, bool)>,
+}
+
+impl PartialEq for Slot {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index && self.range == other.range
+    }
+}
+impl Eq for Slot {}
+
+pub(super) enum Evidence<'a> {
+    Shape,
+    Factory(&'a Interner, Node<'a>, u8),
+    Send(&'a Interner, Node<'a>, u8),
 }
 
 impl CallShape {
     pub(super) fn new<'a>(
         doc: &'a Document,
         expr: Node<'a>,
-        input: impl Fn(Node<'a>) -> Summary,
+        evidence: Evidence<'a>,
     ) -> Option<Self> {
         let mut call = super::calls::Call::from_expr(doc, expr)?;
-        let args = call.expand_splats(doc).map(|()| {
-            let labels = call
-                .args
-                .iter()
-                .map(|a| a.name.map(str::to_owned))
-                .collect();
-            let mut inputs = Vec::new();
-            for (i, arg) in call.args.iter().enumerate() {
-                if Limits::reached("INDEX_SEND_ARGS", i == Limits::INDEX_SEND_ARGS) {
-                    break;
+        let mut shape = Self {
+            block: call.block.is_some(),
+            args: None,
+            pending: None,
+            truncated: false,
+        };
+        if call.expand_splats(doc).is_none() {
+            return Some(shape);
+        }
+        let mut inputs = Vec::new();
+        let factory = matches!(evidence, Evidence::Factory(..));
+        if let Evidence::Factory(paths, method, depth) | Evidence::Send(paths, method, depth) =
+            evidence
+        {
+            if call.args.len() > Limits::INDEX_SEND_ARGS {
+                if !factory {
+                    Limits::hit("INDEX_SEND_ARGS");
+                    return None;
                 }
-                let value = input(arg.value());
-                if value != Summary::Unknown {
+                shape.truncated = true;
+            }
+            for (i, arg) in call.args.iter().take(Limits::INDEX_SEND_ARGS).enumerate() {
+                let value = arg.value();
+                let summary = if factory
+                    && value.kind() == "identifier"
+                    && expr.parent() == method.child_by_field_name("body")
+                    && expr.prev_named_sibling().is_none()
+                {
+                    // A parameter used in the first statement has no preceding writes.
+                    super::summarize_expr(paths, doc, method, value)
+                } else if factory
+                    && matches!(value.kind(), "identifier" | "call")
+                    && super::can_defer(method)
+                {
+                    let pending = shape.pending.get_or_insert_with(|| {
+                        Box::new(Pending {
+                            source: doc.source(method).into(),
+                            depth,
+                            slots: Vec::new(),
+                        })
+                    });
+                    let base = method.start_byte();
+                    pending.slots.push(Slot {
+                        index: i,
+                        range: value.start_byte() - base..value.end_byte() - base,
+                        value: Default::default(),
+                    });
+                    None
+                } else {
+                    super::receiver_projection(paths, doc, method, value, depth)
+                        .or_else(|| super::literal_summary(paths, doc, value).map(Summary::Named))
+                };
+                if let Some(value) = summary {
                     inputs.push((i, value));
                 }
             }
-            Arguments {
-                labels,
-                inputs: inputs.into_boxed_slice(),
-            }
+        }
+        shape.args = Some(Arguments {
+            labels: call
+                .args
+                .iter()
+                .map(|a| a.name.map(str::to_owned))
+                .collect(),
+            inputs: inputs.into_boxed_slice(),
         });
-        Some(Self {
-            block: call.block.is_some(),
-            args,
-        })
+        Some(shape)
+    }
+
+    pub(super) fn reset_inputs(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            for slot in &mut pending.slots {
+                slot.value.take();
+            }
+        }
+    }
+
+    /// Resolve only the positions used by viable overloads. Cached values
+    /// are symbolic, so the same body can be queried under different targets.
+    #[must_use]
+    pub fn visit_inputs(
+        &self,
+        method: &super::Declaration,
+        needed: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize, &Summary),
+    ) -> bool {
+        let Some(args) = &self.args else { return false };
+        for (i, arg) in &args.inputs {
+            if needed(*i) {
+                visit(*i, arg);
+            }
+        }
+        let mut limited =
+            self.truncated && (Limits::INDEX_SEND_ARGS..args.labels.len()).any(&needed);
+        if let Some(pending) = &self.pending {
+            let mut parsed = None;
+            for slot in &pending.slots {
+                if !needed(slot.index) {
+                    continue;
+                }
+                let (value, hit) = slot.value.get_or_init(|| {
+                    let doc = parsed.get_or_insert_with(|| {
+                        Document::new(&mut crate::parser(), pending.source.to_string(), 0)
+                    });
+                    let Some(body) = super::method_fragment(doc) else {
+                        return (None, true);
+                    };
+                    let Some(expr) = body
+                        .named_descendant_for_byte_range(slot.range.start, slot.range.end)
+                        .filter(|n| n.byte_range() == slot.range)
+                    else {
+                        return (None, true);
+                    };
+                    let (value, limit) = Limits::capture(|| {
+                        super::receiver_projection(&method.paths, doc, body, expr, pending.depth)
+                    });
+                    (value.map(Box::new), limit.is_some())
+                });
+                limited |= hit;
+                if let Some(value) = value {
+                    visit(slot.index, value);
+                }
+            }
+        }
+        limited
     }
 }
 
 pub(super) fn constructor<'a>(
     doc: &'a Document,
     expr: Node<'a>,
-    input: impl Fn(Node<'a>) -> Summary,
+    evidence: Evidence<'a>,
 ) -> Option<CallShape> {
     let name = match expr.kind() {
         "macro_if" | "macro_unless" => {
@@ -107,7 +237,7 @@ pub(super) fn constructor<'a>(
     if doc.source(name) != "new" || name.prev_sibling().is_some_and(|s| s.kind() == "::") {
         return None;
     }
-    CallShape::new(doc, expr, input)
+    CallShape::new(doc, expr, evidence)
 }
 
 // A version or platform check can wrap two equivalent constructor calls.
@@ -127,7 +257,7 @@ fn static_constructor(text: &str) -> Option<CallShape> {
         return None;
     }
     let expr = node.named_child(0).filter(|n| n.kind() == "call")?;
-    constructor(&branch, expr, |_| Summary::Unknown)
+    constructor(&branch, expr, Evidence::Shape)
 }
 
 // A sole forwarding call can reuse the caller's argument list, even when
@@ -347,16 +477,20 @@ fn collect_expr(
 
 // Retain just enough of a call to distinguish positional overloads.
 // A break in the block can supply a different result.
-pub(super) fn projection_shape(doc: &Document, expr: Node) -> Option<(usize, bool)> {
-    let block = expr.child_by_field_name("block");
-    if let Some(node) = block
+pub(super) fn check_block(doc: &Document, expr: Node) -> Option<()> {
+    if let Some(node) = expr.child_by_field_name("block")
         && doc.source(node).contains("break")
         && !super::flow::Flow::expression(doc, node)?.breaks.is_empty()
     {
         return None;
     }
+    Some(())
+}
+
+pub(super) fn projection_shape(doc: &Document, expr: Node) -> Option<(usize, bool)> {
+    check_block(doc, expr)?;
     let mut count = 0;
-    let mut has_block = block.is_some();
+    let mut has_block = expr.child_by_field_name("block").is_some();
     if let Some(args) = expr.child_by_field_name("arguments") {
         for arg in args
             .named_children(&mut args.walk())
@@ -526,6 +660,42 @@ fn constant_value(
     Some(Summary::ClassCall {
         owner: class,
         name: "new".into(),
-        call: Box::new(CallShape::new(doc, rhs, |_| Summary::Unknown)?),
+        call: Box::new(CallShape::new(doc, rhs, Evidence::Shape)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factory_inputs_are_cached_only_for_requested_positions() {
+        let source = "def make\n  a = :id\n  b = 1\n  Store.build(a, key: b)\nend";
+        let index = crate::Index::fragment(&mut crate::parser(), source.into(), "Shop").unwrap();
+        let d = &index.declarations[0];
+        let Some(Summary::ClassCall { call, .. }) = &d.ty else {
+            panic!()
+        };
+        let original = call.clone();
+        let slots = &call.pending.as_ref().unwrap().slots;
+        assert!(slots.iter().all(|s| s.value.get().is_none()));
+        for _ in 0..2 {
+            let mut seen = Vec::new();
+            assert!(!call.visit_inputs(
+                d,
+                |i| i == 1,
+                |i, v| {
+                    assert!(matches!(v, Summary::Named(t) if t.as_str() == "Int32"));
+                    seen.push(i);
+                }
+            ));
+            assert_eq!(seen, [1]);
+            assert!(slots[0].value.get().is_none());
+            assert!(slots[1].value.get().is_some());
+            assert_eq!(
+                call, &original,
+                "cache state must not affect overload agreement"
+            );
+        }
+    }
 }
