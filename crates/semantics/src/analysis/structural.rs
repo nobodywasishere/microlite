@@ -565,11 +565,12 @@ impl<'a> Ctx<'a> {
             // interface that supplies part of the required protocol.
             let mut shared = self.lineage(&self.paths.member(first));
             shared.retain(|parent| {
-                requirements.iter().any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
-                    // A continuation can require a concrete implementation
-                    // of a protocol whose base defines all the original sends.
-                    || (distinct && !matches.contains(parent.as_str())
-                        && requirements.iter().all(|req| req.owners.contains(parent.as_str())))
+                // A continuation can rule out a base implementation while
+                // several overrides still agree on the projected type.
+                (matches.contains(parent.as_str()) || !self.satisfies(parent, &requirements))
+                    && requirements
+                        .iter()
+                        .any(|req| req.owners.len() == 1 && req.owners.contains(parent.as_str()))
             });
             for owner in &matches {
                 let parents = self.lineage(&self.paths.member(owner));

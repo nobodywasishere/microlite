@@ -737,3 +737,39 @@ end"#;
     let jump = query(lib, "def f(it); it.it¦em.label; end", "definition");
     assert_eq!(jump, json!([]));
 }
+
+#[test]
+fn an_excluded_parent_cannot_hide_the_shared_result_of_its_overrides() {
+    let lib = r#"class Base
+  def items : NoReturn; raise "unsupported"; end
+  def ready? : Bool; end
+end
+class Left < Base
+  def items : Store(String); end
+end
+class Right < Base
+  def items : Store(String); end
+end
+class Store(T)
+  def empty? : Bool; end
+  def values : Array(T); end
+end
+class Other
+  def empty? : Bool; end
+  def values : Array(Int32); end
+end"#;
+    for (body, line) in [
+        (
+            "def read(x); x.ready?; v = x.items; v.em¦pty?; v = v.values; end",
+            11,
+        ),
+        (
+            "def read(x); x.ready?; v = x.items; v.empty?; v = v.val¦ues; end",
+            12,
+        ),
+    ] {
+        let target = query(lib, body, "definition");
+        assert_eq!(target.as_array().unwrap().len(), 1, "{target}");
+        assert_eq!(target[0]["range"]["start"]["line"], line, "{target}");
+    }
+}
