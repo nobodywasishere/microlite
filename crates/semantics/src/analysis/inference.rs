@@ -217,9 +217,6 @@ impl<'a> Ctx<'a> {
         declaration: &Declaration,
         budget: &mut u8,
     ) -> Option<Receiver> {
-        if declaration.ty.is_some() {
-            return self.method_result(&self.paths.class(declaration.owner()), declaration, budget);
-        }
         let slots = &self.queries.inference.constants;
         let key = std::ptr::from_ref(declaration);
         let deps = &self.queries.dependencies;
@@ -227,7 +224,17 @@ impl<'a> Ctx<'a> {
             return deps.read(slot.result());
         }
         slots.borrow_mut().insert(key, Slot::Pending);
-        let result = deps.capture(|| self.initializer(uri, declaration));
+        let result = deps.capture(|| {
+            if let Some(summary) = &declaration.ty {
+                let target = self.paths.class(declaration.owner());
+                let value = self.method_result(&target, declaration, budget);
+                if value.is_some() || matches!(summary, super::Summary::Named(_)) || *budget == 0 {
+                    return value;
+                }
+            }
+            // A projection omits the arguments that can select an overload.
+            self.initializer(uri, declaration)
+        });
         slots
             .borrow_mut()
             .insert(key, Slot::Resolved(result.clone()));

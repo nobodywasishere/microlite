@@ -137,6 +137,26 @@ end"#;
 }
 
 #[test]
+fn constant_factories_resolve_overloads_from_the_initializer_arguments() {
+    let library = r#"class Factory
+  def self.create(x : Int32) : String; ""; end
+  def self.create(x : String) : Int32; 1; end
+end
+NAME = Factory.create(1)
+SIZE = Factory.create("abc")
+OPEN = Factory.create(unknown)"#;
+    for (source, expected) in [
+        ("co¦py = NAME", "copy : String"),
+        ("co¦py = SIZE", "copy : Int32"),
+        ("co¦py = OPEN", "copy : _"),
+    ] {
+        assert_eq!(hover(source, library, true)["contents"]["value"], expected);
+        let active = format!("{library}\n{source}");
+        assert_eq!(hover(&active, "", true)["contents"]["value"], expected);
+    }
+}
+
+#[test]
 fn constant_cycles_stop_at_unknown_without_losing_independent_members() {
     let library = "FIRST = SECOND\nSECOND = FIRST\nROW = {FIRST, 42}";
     for (source, expected) in [
