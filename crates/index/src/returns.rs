@@ -1,8 +1,6 @@
 //! Keep only simple return paths. Resolve their members on the actual
 //! receiver at query time, including overrides from other files.
-use super::{
-    Declaration, Document, Interner, Limits, Node, ParameterKind, Summary, TypeRef, literal_type,
-};
+use super::{Declaration, Document, Interner, Limits, Node, Summary, TypeRef, literal_type};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -31,32 +29,38 @@ pub enum Source {
     Literal(TypeRef),
 }
 
-// A bare new in a class method constructs the dynamic receiver. Keep
-// enough call shape to distinguish other factories and reject cycles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Constructor {
-    count: usize,
-    splat: bool,
-    block: bool,
+// A closed file has no argument nodes. Keep the labels in source order
+// so indexed calls follow the same slot rules as calls in the editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallShape {
+    pub block: bool,
+    pub labels: Option<Box<[Option<String>]>>,
 }
 
-impl Constructor {
+impl CallShape {
+    pub(super) fn new(doc: &Document, expr: Node) -> Option<Self> {
+        let mut call = super::calls::Call::from_expr(doc, expr)?;
+        let labels = call.expand_splats(doc).map(|()| {
+            call.args
+                .iter()
+                .map(|a| a.name.map(str::to_owned))
+                .collect()
+        });
+        Some(Self {
+            block: call.block.is_some(),
+            labels,
+        })
+    }
+
     pub fn accepts(&self, d: &Declaration) -> bool {
-        use ParameterKind::*;
-        if self.block != d.accepts_block() {
-            return false;
-        }
-        let required = d.parameters.iter().filter(|p| p.required).count();
-        let capacity = d.parameters.iter().filter(|p| p.kind != Block).count();
-        (self.splat || self.count >= required)
-            && (self.count <= capacity
-                || d.parameters
-                    .iter()
-                    .any(|p| matches!(p.kind, Splat | Keywords)))
+        self.block == d.accepts_block()
+            && self.labels.as_ref().is_none_or(|labels| {
+                super::calls::map_slots(d, labels.iter().map(Option::as_deref), true).is_some()
+            })
     }
 }
 
-pub(super) fn constructor(doc: &Document, expr: Node) -> Option<Constructor> {
+pub(super) fn constructor(doc: &Document, expr: Node) -> Option<CallShape> {
     let name = match expr.kind() {
         "macro_if" | "macro_unless" => {
             let yes = expr.child_by_field_name("then")?;
@@ -79,29 +83,12 @@ pub(super) fn constructor(doc: &Document, expr: Node) -> Option<Constructor> {
     if doc.source(name) != "new" || name.prev_sibling().is_some_and(|s| s.kind() == "::") {
         return None;
     }
-    let mut call = Constructor {
-        count: 0,
-        splat: false,
-        block: expr.child_by_field_name("block").is_some(),
-    };
-    if let Some(args) = expr.child_by_field_name("arguments") {
-        for arg in args
-            .named_children(&mut args.walk())
-            .filter(|n| !n.is_extra())
-        {
-            match arg.kind() {
-                "splat" | "double_splat" => call.splat = true,
-                "block_argument" => call.block = true,
-                _ => call.count += 1,
-            }
-        }
-    }
-    Some(call)
+    CallShape::new(doc, expr)
 }
 
 // A version or platform check can wrap two equivalent constructor calls.
 // Only reparse one ordinary call per complete, interpolation-free branch.
-fn static_constructor(text: &str) -> Option<Constructor> {
+fn static_constructor(text: &str) -> Option<CallShape> {
     let text = text.trim();
     if text.len() > Limits::INDEX_CONSTRUCTOR_BYTES {
         Limits::hit("INDEX_CONSTRUCTOR_BYTES");
@@ -515,6 +502,6 @@ fn constant_value(
     Some(Summary::ClassCall {
         owner: class,
         name: "new".into(),
-        block: super::passes_block(rhs),
+        call: CallShape::new(doc, rhs)?,
     })
 }

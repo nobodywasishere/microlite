@@ -202,6 +202,42 @@ def read_attached; Source.open { |x| x }; end"#;
 }
 
 #[test]
+fn indexed_class_calls_keep_the_argument_list_when_matching_overloads() {
+    let lib = r#"class Payload
+  def initialize(data); end
+  def self.new(data, size) : Bool; end
+  def self.new(*, key) : String; end
+  def self.load(value, *, raw = false) : Symbol; end
+  def self.load(value, *, key) : String; end
+  DEFAULT = new(1)
+end
+def make; Payload.new(1); end
+def named; Payload.new(key: "test"); end
+def pair; Payload.new(*{1, 2}); end
+def keyed; Payload.load(1, key: "test"); end
+def defaulted; Payload.load(1); end
+def invalid; Payload.new(1, 2, 3); end
+def dynamic(items); Payload.new(*items); end"#;
+    for (expr, expected) in [
+        ("make", "Payload"),
+        ("Payload::DEFAULT", "Payload"),
+        ("named", "String"),
+        ("pair", "Bool"),
+        ("keyed", "String"),
+        ("defaulted", "Symbol"),
+        ("invalid", "_"),
+        ("dynamic(missing)", "_"),
+    ] {
+        let src = format!("copy = {expr}\nco¦py");
+        assert_eq!(
+            query(lib, &src, "hover")["contents"]["value"],
+            format!("copy : {expected}"),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
 fn delegated_constructors_keep_the_class_that_received_the_factory_call() {
     let lib = r#"module Feed
   class Entry

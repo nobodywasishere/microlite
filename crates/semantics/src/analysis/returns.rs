@@ -469,7 +469,11 @@ impl<'a> Ctx<'a> {
                 Some(result)
             }
             Summary::Construct(_) => self.delegated_type(target, method, summary),
-            Summary::ClassCall { owner, name, block } => {
+            Summary::ClassCall {
+                owner,
+                name,
+                call: shape,
+            } => {
                 // Unqualified constants in emitted source bind in the caller's namespace.
                 let class = Receiver {
                     name: self.paths.resolved(
@@ -483,9 +487,10 @@ impl<'a> Ctx<'a> {
                     class: true,
                 };
                 let mut candidates = self.lookup(&class, name, true);
-                candidates.retain(|(_, d)| d.accepts_block() == *block);
+                let implicit = !shape.block && candidates.is_empty();
+                candidates.retain(|(_, d)| shape.accepts(d));
                 if name == "new"
-                    && (!*block || !candidates.is_empty())
+                    && (implicit || !candidates.is_empty())
                     && candidates
                         .iter()
                         .all(|(_, d)| self.constructs_receiver(&class, d))
@@ -670,7 +675,7 @@ impl<'a> Ctx<'a> {
                     pending.extend(arms.iter().map(|arm| (method, arm)));
                     continue;
                 }
-                Summary::Construct(call) => *call,
+                Summary::Construct(call) => call,
                 _ => return None,
             };
             if seen.contains(&call) {

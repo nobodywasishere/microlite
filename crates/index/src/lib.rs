@@ -111,12 +111,12 @@ pub enum Summary {
         operands: Box<[Summary; 2]>,
     },
     Recursion,
-    Construct(returns::Constructor),
+    Construct(returns::CallShape),
     Unknown,
     ClassCall {
         owner: TypeRef,
         name: String,
-        block: bool,
+        call: returns::CallShape,
     },
     Argument {
         index: usize,
@@ -911,7 +911,7 @@ fn projection<'a>(
         return Some(Summary::ClassCall {
             owner: paths.typed(doc.source(receiver)),
             name,
-            block,
+            call: returns::CallShape::new(doc, expr)?,
         });
     }
     Some(Summary::Projection {
@@ -1108,7 +1108,7 @@ fn summarize_value(
             Some(Summary::ClassCall {
                 owner: paths.typed(doc.source(class)),
                 name: name.to_owned(),
-                block: passes_block(expr),
+                call: returns::CallShape::new(doc, expr)?,
             })
         }
         "self" => Some(Summary::Receiver),

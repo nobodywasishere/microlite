@@ -50,11 +50,11 @@ pub(super) fn contract<'a>(matches: &[(&str, &'a Declaration)]) -> Option<&'a De
     // matching inherited contract can also bind its element type.
     let compatible = match implementation.ty.as_ref() {
         None => true,
-        Some(Summary::ClassCall {
-            owner,
-            name,
-            block: true,
-        }) => name == "new" && applied(result).is_some_and(|(base, _)| base == owner.as_str()),
+        Some(Summary::ClassCall { owner, name, call }) => {
+            call.block
+                && name == "new"
+                && applied(result).is_some_and(|(base, _)| base == owner.as_str())
+        }
         _ => false,
     };
     (implementation.owner() != parent.owner()
