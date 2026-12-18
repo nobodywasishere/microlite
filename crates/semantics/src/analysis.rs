@@ -222,6 +222,21 @@ impl<'a> Ctx<'a> {
             .flat_map(|(uri, idx)| idx.declarations.iter().map(move |d| (*uri, d)))
     }
 
+    // A summarized method still sees private definitions in the file
+    // where it was written, even when invoked from another document.
+    fn declaration_uri(&self, method: &Declaration) -> &str {
+        self.program
+            .files
+            .iter()
+            .find(|(_, index)| {
+                index
+                    .declarations
+                    .as_ptr_range()
+                    .contains(&std::ptr::from_ref(method))
+            })
+            .map_or(self.uri, |(uri, _)| *uri)
+    }
+
     fn owner(&self, node: Node) -> String {
         let name = crate::index::lexical_owner(self.doc, node);
         if name.is_empty()
@@ -752,6 +767,25 @@ impl<'a> Ctx<'a> {
         }
         if obj.is_none() && !target.name.is_empty() && name != "new" {
             target = self.implicit_target(target, expr, &name);
+            // A same-named method only shadows a top-level def if the
+            // receiver's overloads can actually accept this bare call.
+            if !target.name.is_empty()
+                && let Some(call) = crate::parameters::Call::from_expr(self.doc, expr)
+                && self
+                    .owner_methods(self.paths.typed(""), false, false)
+                    .any(|(uri, d)| {
+                        d.name == name
+                            && (!d.private || uri == self.uri)
+                            && d.macro_scope.is_none()
+                            && self.viable(&call, d, depth)
+                    })
+                && !self
+                    .lookup(&target, &name, false)
+                    .iter()
+                    .any(|(_, d)| self.viable(&call, d, depth))
+            {
+                target = self.paths.instance("");
+            }
         }
         Some((target, name, obj.is_some_and(|o| o.kind() != "self")))
     }

@@ -402,7 +402,7 @@ impl<'a> Ctx<'a> {
             Summary::Send { name, args } => {
                 *budget = Limits::consume_summary(*budget)?;
                 let types = self.input_types(target, method, args, call, budget);
-                self.apply(target, name, args, &types, budget)
+                self.apply(target, method, name, args, &types, budget)
             }
             Summary::Projection {
                 source,
@@ -658,34 +658,47 @@ impl<'a> Ctx<'a> {
     fn apply(
         &self,
         target: &Receiver,
+        caller: &Declaration,
         name: &str,
         args: &Arguments,
         types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
     ) -> Option<Receiver> {
         let global = self.paths.member("");
-        let mut methods = self.lookup(target, name, false);
-        let target = if methods.is_empty() && !target.name.is_empty() {
-            methods = self.lookup(&global, name, false);
-            &global
-        } else {
-            target
-        };
-        let shapes = methods
-            .into_iter()
-            .filter_map(|(uri, d)| {
+        let applicable = |scope: &Receiver| {
+            let mut private = vec![];
+            let mut ordinary = vec![];
+            for (uri, d) in self.lookup(scope, name, false) {
                 if d.accepts_block() || d.macro_scope.is_some() {
-                    return None;
+                    continue;
                 }
-                let map = map_slots(d, args.labels.iter().map(Option::as_deref), true)?;
-                Some((uri, d, map))
-            })
-            .collect();
-        let mut dispatch = Dispatch::default();
-        let matches = self.select_indexed(target, shapes, types, &mut dispatch);
-        if dispatch.incompatible || matches.is_empty() {
+                let Some(map) = map_slots(d, args.labels.iter().map(Option::as_deref), true) else {
+                    continue;
+                };
+                if scope.name.is_empty() && d.private {
+                    if uri == self.declaration_uri(caller) {
+                        private.push((uri, d, map));
+                    }
+                } else {
+                    ordinary.push((uri, d, map));
+                }
+            }
+            [private, ordinary]
+                .into_iter()
+                .filter(|group| !group.is_empty())
+                .find_map(|group| {
+                    let mut dispatch = Dispatch::default();
+                    let matches = self.select_indexed(scope, group, types, &mut dispatch);
+                    (!dispatch.incompatible && !matches.is_empty()).then_some((matches, dispatch))
+                })
+        };
+        let (target, (matches, mut dispatch)) = if let Some(found) = applicable(target) {
+            (target, found)
+        } else if !target.name.is_empty() {
+            (&global, applicable(&global)?)
+        } else {
             return None;
-        }
+        };
         let mut result = Results::new(&self.paths);
         if dispatch.uncovered || dispatch.open_input {
             result.add(UNKNOWN, false)?;

@@ -11,7 +11,7 @@ fn takes_block(expr: Node) -> bool {
         })
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
     pub(super) fn super_target(
         &self,
         recv: &Receiver,
@@ -33,12 +33,23 @@ impl Ctx<'_> {
 
     pub(crate) fn call_targets(
         &self,
-        expr: Node,
+        expr: Node<'a>,
         target: &Receiver,
         name: &str,
         external: bool,
     ) -> Vec<(&str, &Declaration)> {
         let mut methods = self.lookup(target, name, external);
+        if target.name.is_empty() {
+            methods.retain(|(uri, d)| !d.private || *uri == self.uri);
+            if methods.iter().any(|(_, d)| d.private)
+                && let Some(call) = crate::parameters::Call::from_expr(self.doc, expr)
+                && methods
+                    .iter()
+                    .any(|(_, d)| d.private && self.viable(&call, d, 0))
+            {
+                methods.retain(|(_, d)| d.private);
+            }
+        }
         if external {
             methods.retain(|(_, d)| self.accessible(expr, d));
         }

@@ -130,7 +130,7 @@ fn declarations(
     out: &mut Candidates<'_>,
 ) {
     for (uri, d) in ctx.declarations() {
-        if !(out.include)(uri, d) {
+        if !(out.include)(uri, d) || d.owner().is_empty() && d.private && uri != ctx.uri {
             continue;
         }
         if constant(d) {

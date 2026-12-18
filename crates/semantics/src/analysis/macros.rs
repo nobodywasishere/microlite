@@ -208,16 +208,7 @@ impl<'a> Ctx<'a> {
             .map_or(caller.name.as_str(), |d| d.owner());
         let ctx = crate::macros::Context {
             inputs: self.program.inputs.map(|view| {
-                let origin = method
-                    .and_then(|d| {
-                        self.program.files.iter().find(|(_, index)| {
-                            index
-                                .declarations
-                                .as_ptr_range()
-                                .contains(&std::ptr::from_ref(d))
-                        })
-                    })
-                    .map_or(self.uri, |(uri, _)| *uri);
+                let origin = method.map_or(self.uri, |d| self.declaration_uri(d));
                 view.at(origin)
             }),
             owners: self.queries.names.program,
