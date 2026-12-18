@@ -819,6 +819,19 @@ impl<'a> Ctx<'a> {
         paths: &[Exit],
         budget: &mut u8,
     ) -> Option<Receiver> {
+        if let [
+            Exit {
+                source: Source::Constant(name),
+                ..
+            },
+        ] = paths
+        {
+            let key = self.resolve_in(method.owner(), name);
+            let targets = self.constant_targets(&key);
+            if !targets.is_empty() && targets.iter().all(|(_, d)| d.is_type()) {
+                return Some(self.paths.class(&key));
+            }
+        }
         let mut result = Results::new(&self.paths);
         for path in paths {
             let ty = self.source_result(target, method, &path.source, budget);

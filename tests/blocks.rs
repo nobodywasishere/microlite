@@ -998,3 +998,33 @@ end"#;
     let hint = query_with(lib, "hover", "Reader.splat(3) { |v| ¦v }");
     assert_eq!(hint["contents"]["value"], "v : _");
 }
+
+#[test]
+fn forwarded_yields_distinguish_type_receivers_from_value_constants() {
+    let lib = r#"module Lib
+  class Source
+    def self.read(&); yield 1; end
+    def read(&); yield "value"; end
+  end
+  class Reader
+    DEFAULT = Source.new
+    def self.forward(&)
+      Source.read { |item| yield item }
+    end
+  end
+end"#;
+    for (recv, ty) in [
+        ("Source", "Int32"),
+        ("::Lib::Source", "Int32"),
+        ("DEFAULT", "String"),
+        ("Missing", "_"),
+    ] {
+        let code = lib.replace("Source.read", &format!("{recv}.read"));
+        let hint = query_with(&code, "hover", "Lib::Reader.forward { |v| ¦v }");
+        assert_eq!(
+            hint["contents"]["value"],
+            format!("v : {ty}"),
+            "{recv}: {hint}"
+        );
+    }
+}
