@@ -33,6 +33,7 @@ impl Site {
         incomplete: &mut std::collections::BTreeSet<String>,
     ) -> Option<Self> {
         let mut hook = None;
+        let mut superclass = None;
         let child;
         let mut owner = owner;
         let (anchor, name) = match node.kind() {
@@ -59,6 +60,7 @@ impl Site {
                 };
                 child = super::qualify(owner, doc.source(id));
                 owner = &child;
+                superclass = Some(parent);
                 hook = Some(doc.source(parent).into());
                 (id, Some("inherited"))
             }
@@ -85,16 +87,20 @@ impl Site {
             _ => return None,
         };
         let checked = if hook.is_some() { anchor } else { node };
+        // An inherited hook reads the type header. A recovered dot inside a
+        // method belongs to that method, even when the type spans the file.
+        let last = superclass.unwrap_or(node);
         if checked.has_error()
             || checked.is_missing()
+            || superclass.is_some_and(|n| n.has_error() || n.is_missing())
             || doc.code_end(checked.start_byte())? < checked.end_byte()
-            || node
+            || last
                 .next_named_sibling()
-                .is_some_and(|s| s.is_error() && s.start_position().row == node.end_position().row)
+                .is_some_and(|s| s.is_error() && s.start_position().row == last.end_position().row)
             || doc
                 .recovered_dots
                 .iter()
-                .any(|&pos| (node.start_byte()..=node.end_byte()).contains(&pos))
+                .any(|&pos| (node.start_byte()..=last.end_byte()).contains(&pos))
         {
             let source = doc.source(checked);
             incomplete.insert(if escapes_owner(source) || source.contains("{{") {

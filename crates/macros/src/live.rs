@@ -1302,6 +1302,57 @@ end"#;
     }
 
     #[test]
+    fn inherited_hooks_survive_recovery_inside_method_bodies() {
+        for kind in ["class", "struct"] {
+            let source = format!(
+                "abstract {kind} Base\n  macro inherited\n    def self.installed; end\n  end\nend\n\
+                 {kind} Child < Base\n  def run\n    value\n  end\nend"
+            );
+            let mut parser = crate::parser();
+            let mut doc = Document::new(&mut parser, source.clone(), 1);
+            let mut old = Index::collect(&doc);
+            let mut live = collect(&old);
+            let generated = |graph: &Live| {
+                graph
+                    .get("source")
+                    .unwrap()
+                    .1
+                    .declarations
+                    .iter()
+                    .find(|d| d.generated && d.owner() == "Child" && d.name == "installed")
+                    .unwrap()
+                    .selection
+            };
+            let anchor = generated(&live);
+            for (version, edit) in ["value.", "value.f", "value.", "value"].iter().enumerate() {
+                let text = source.replace("value", edit);
+                doc.change(&mut parser, text.clone(), version as i64 + 2);
+                let next = Index::collect(&doc);
+                assert_eq!(next.incomplete, edit.ends_with('.'));
+                assert!(live.refresh("source", &old, &next), "{kind} {edit}");
+                assert!(live.complete_for("Child"));
+                assert_eq!(generated(&live), anchor);
+                assert_eq!(generated(&collect(&index(&text))), anchor);
+                old = next;
+            }
+        }
+    }
+
+    #[test]
+    fn editing_the_superclass_still_invalidates_inherited_hooks() {
+        let source = "class Base\n  macro inherited\n    def self.installed; end\n  end\nend\n\
+                      class Child < Base\n  def run; end\nend";
+        let old = index(source);
+        for parent in ["Other", "Base."] {
+            let next = index(&source.replace("< Base", &format!("< {parent}")));
+            let mut live = collect(&old);
+            assert!(live.get("source").is_some());
+            assert!(!live.refresh("source", &old, &next));
+            assert!(collect(&next).get("source").is_none(), "{parent}");
+        }
+    }
+
+    #[test]
     fn incomplete_runtime_calls_refresh_coverage_without_replaying_macros() {
         let before = index("App::Command.run\n");
         let after = index("App::Command.\n");
