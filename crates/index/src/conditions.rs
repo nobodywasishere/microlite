@@ -145,6 +145,12 @@ fn arm_guard<'a>(
         .flatten()
 }
 
+// A limited probe is inconclusive. Only charge its limit if we actually
+// need the guard after checking which branches exit.
+fn may_narrow(probe: impl FnOnce() -> bool) -> bool {
+    !matches!(Limits::isolated(probe), (false, None))
+}
+
 // Work backwards from the final alternative. Reaching a join
 // requires a matching arm that did not exit or replace the binding.
 fn continuation<'a>(
@@ -168,8 +174,11 @@ fn continuation<'a>(
         }
         "and" | "or" => {
             let (left, right) = operands(stmt)?;
-            let fact = guard(doc, left, stmt.kind() == "or", same, 0)?;
-            return exits(right).then_some(fact);
+            let fact = || guard(doc, left, stmt.kind() == "or", same, 0);
+            if !may_narrow(|| fact().is_some()) || !exits(right) {
+                return None;
+            }
+            return fact();
         }
         "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
             let mut branch = stmt;
@@ -210,10 +219,10 @@ fn continuation<'a>(
     // Inferring NoReturn can recursively demand the very input being
     // narrowed. Only inspect exits when a test can constrain this binding.
     // Polarity changes the fact, never whether a fact exists.
-    if !arms
-        .iter()
-        .any(|&(arm, _)| arm_guard(doc, arm, true, same, usize::MAX).is_some())
-    {
+    if !may_narrow(|| {
+        arms.iter()
+            .any(|&(arm, _)| arm_guard(doc, arm, true, same, usize::MAX).is_some())
+    }) {
         return None;
     }
     if let Some(otherwise) = fallback {
@@ -882,6 +891,20 @@ mod tests {
             },
         );
         (calls.get(), guards)
+    }
+
+    #[test]
+    fn deep_conditions_only_limit_a_read_when_the_guard_matters() {
+        let test = "ready && ".repeat(usize::from(Limits::INDEX_GUARD_DEPTH) + 1);
+        for (call, expected) in [("use", None), ("stop", Some("INDEX_GUARD_DEPTH"))] {
+            for stmt in [
+                format!("if {test}item; {call}(item); end"),
+                format!("{test}item && {call}(item)"),
+            ] {
+                let (_, limit) = Limits::capture(|| after_branch(&stmt));
+                assert_eq!(limit, expected, "{stmt}");
+            }
+        }
     }
 
     #[test]
