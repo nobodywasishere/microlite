@@ -28,7 +28,7 @@ jobs:
           cargo test --locked --workspace
           cargo test --locked --features trace-types --lib --test inferred_hover
       - name: Check editor responses against the pinned projects
-        run: python3 bench/snapshot.py --trace-types
+        run: python3 bench/snapshot.py --trace-types --diagnose-all
       - name: Build and check WASM size
         run: |
           rustup target add wasm32-wasip1

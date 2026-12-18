@@ -12,6 +12,14 @@ The first run fetches four pinned commits into `target/snapshot/git`. For offlin
 
 Each project gets a fresh server, a Linux x86-64 target, the same virtual paths and the complete Crystal 1.22.3 SDK. The [driver](../../examples/snapshot.rs) calls `Server::request` directly.
 
+### Diagnostic sweep
+
+Linux CI also passes `--diagnose-all`. A separate release process tests a standalone typed local in every workspace, including the folderless SDK session. For each application it opens every unmodified Crystal source under `src/` and fails on any diagnostic. It then inserts a missing String method at the start of each buffer. The scan reports how many errors it can detect, saves the silent paths in `target/snapshot/<project>-silent.json` and fails if coverage falls below the pinned counts.
+
+The current controls fire in all 187 Ameba files, two of 125 Lucky files and zero of 29 Kemal files. The pinned Lucky and Kemal revisions have no `shard.lock`. Unresolved imports prevent a proof of absence in their main programs. Lucky’s two independent generator scripts still exercise the standalone path. The SDK contains mutually exclusive platform implementations, so its own files are covered by targeted probes.
+
+### Reviewing changes
+
 Each position has five [SHA-256 digests](hashes.jsonl), one per JSON-RPC reply. Only object keys are sorted. Array order, text including whitespace, ranges, nulls and diagnostics all participate. A mismatch fails the run. The full responses and candidate hashes are under `target/snapshot/`. Save that directory's `responses.jsonl` from a clean run before changing the code. For an intentional change, review the exact responses before accepting new hashes.
 
 ```sh

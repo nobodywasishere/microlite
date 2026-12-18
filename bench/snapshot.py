@@ -17,6 +17,9 @@ PROJECTS = {
     "ameba": ("crystal-ameba/ameba", "7df23dba2fa90663ad22be7b5c66dc7ec52bc5b1", "src/cli.cr"),
     "lucky": ("luckyframework/lucky", "ef466470e3c0ab9d2b3150da42aebffe6cc43873", "src/lucky.cr"),
 }
+# Lower bounds from the pinned sources without installed shards. Standalone
+# control files are checked separately, even for incomplete projects.
+MIN_CONTROLS = {"ameba": 187, "kemal": 0, "lucky": 2}
 METHODS = ("hover", "definition", "completion", "inlayHint", "diagnostic")
 
 
@@ -90,11 +93,60 @@ def requests(name, sdk, files, probes):
             active = None
 
 
+def diagnose_all(name, sdk, files):
+    # Start a fresh process so the sweep cannot change the pinned replies or traces.
+    messages = list(requests(name, sdk, files, []))
+    paths = sorted(files) if PROJECTS[name][2] else []
+    script = {"uri": f"file:///{name}/standalone.cr"}
+    messages.append({"method": "textDocument/didOpen", "params": {"textDocument": {
+        **script, "version": 1, "languageId": "crystal", "text": "foo : Int32 = 1\nfoo.meow"}}})
+    messages.append({"id": 1, "method": "textDocument/diagnostic", "params": {"textDocument": script}})
+    messages.append({"method": "textDocument/didClose", "params": {"textDocument": script}})
+    probe = '"probe".microlite_missing_method\n'
+    for path in paths:
+        doc = {"uri": f"file:///{name}/{path}"}
+        report = {"id": 1, "method": "textDocument/diagnostic", "params": {"textDocument": doc}}
+        messages.append({"method": "textDocument/didOpen", "params": {"textDocument": {
+            **doc, "version": 1, "languageId": "crystal", "text": files[path]}}})
+        messages.append(report)
+        # Put the control before long bodies that may exhaust the call budget.
+        messages.append({"method": "textDocument/didChange", "params": {
+            "textDocument": {**doc, "version": 2}, "contentChanges": [{"text": probe + files[path]}]}})
+        messages.append(report)
+        messages.append({"method": "textDocument/didClose", "params": {"textDocument": doc}})
+
+    data = "".join(encode(m) + "\n" for m in messages)
+    output = subprocess.check_output(["cargo", "run", "--release", "--locked", "--quiet",
+                                      "--example", "snapshot"], input=data.encode())
+    replies = iter(json.loads(line)["result"]["items"] for line in output.splitlines())
+    control = next(replies)
+    if [d["message"] for d in control] != ["Undefined method 'meow' for Int32"]:
+        raise ValueError(f"{name}: failed standalone control {control}")
+    if not paths:
+        return
+    silent = []
+    for path in paths:
+        if errors := next(replies):
+            raise ValueError(f"{name}/{path}: unexpected diagnostics {errors}")
+        if not any(d["code"] == "undefined-method" and d["range"]["start"]["line"] == 0
+                   for d in next(replies)):
+            silent.append(path)
+    if next(replies, None) is not None:
+        raise ValueError(f"{name}: unexpected extra diagnostic reply")
+    (OUT / f"{name}-silent.json").write_text(json.dumps(silent, indent=2) + "\n")
+    detected = len(paths) - len(silent)
+    print(f"{name}: no unexpected diagnostics, {detected}/{len(paths)} missing-method controls detected",
+          flush=True)
+    if detected < MIN_CONTROLS[name]:
+        raise ValueError(f"{name}: expected at least {MIN_CONTROLS[name]} missing-method controls")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repos", type=Path, help="parent of four local git clones, for offline use")
     parser.add_argument("--update", action="store_true", help="replace reviewed baseline hashes")
     parser.add_argument("--trace-types", action="store_true", help="also record inferred type spellings and limit hits")
+    parser.add_argument("--diagnose-all", action="store_true", help="check each application source and probe missing methods")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     probes = [json.loads(line) for line in (CORPUS / "positions.jsonl").read_text().splitlines()]
@@ -106,6 +158,8 @@ def main():
     with (OUT / "responses.jsonl").open("w") as log:
         for name in PROJECTS:
             files = sdk if name == "crystal" else sources(name, args.repos)
+            if args.diagnose_all:
+                diagnose_all(name, sdk, files)
             group = [q for q in probes if q["project"] == name]
             messages = requests(name, sdk, files, group)
             data = "".join(encode(m) + "\n" for m in messages)
