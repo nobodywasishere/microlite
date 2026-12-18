@@ -487,7 +487,7 @@ impl<'a> Ctx<'a> {
                     .any(|(_, file)| file.constants.contains_key(&expected)))
     }
 
-    fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
+    pub(crate) fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
         // Use the cached receiver only when a restriction needs substitution.
         if !owner.is_empty()
             && Syntax::parse(wanted).is_some_and(|ty| self.needs_receiver(owner, &ty))
@@ -510,6 +510,10 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn is_abstract_type(&self, ty: &str) -> bool {
+        self.dynamic_type(ty, false)
+    }
+
+    fn dynamic_type(&self, ty: &str, include_modules: bool) -> bool {
         let name = base(ty);
         self.contributing(name).any(|(_, index)| {
             let Some(ids) = index.constants.get(name) else {
@@ -518,40 +522,54 @@ impl<'a> Ctx<'a> {
             ids.iter().any(|&id| {
                 let d = &index.declarations[id];
                 matches!(d.kind, 5 | 23) && d.is_abstract()
+                    || include_modules && d.kind == 2 && !d.signature.starts_with("lib ")
             })
         })
     }
 
-    // An abstract argument can select a more specific overload at runtime.
+    // An abstract or module argument can select a narrower overload at runtime.
     // Only consider subtypes named by the candidates, and retain the base
     // arm for all other implementations. No project-wide subclass search.
     pub(crate) fn dispatch_types<'d>(
         &self,
-        method: Node<'a>,
         actual: &str,
-        restrictions: impl Iterator<Item = (&'d str, &'d str)>,
+        restrictions: impl Iterator<Item = (&'d super::Declaration, usize, &'d str)>,
+        resolve: impl Fn(&'d super::Declaration, &str) -> Option<String>,
+        accepts: impl Fn(&'d super::Declaration, usize, &str) -> bool,
     ) -> Option<TypeRef> {
         let mut restrictions = restrictions.peekable();
         restrictions.peek()?;
         let abstract_types: Vec<_> = unions::members(actual)
             .into_iter()
-            .filter(|ty| self.is_abstract_type(ty))
+            .filter(|ty| self.dynamic_type(ty, true))
             .collect();
         if abstract_types.is_empty() {
             return None;
         }
         let mut types = unions::Results::new(&self.paths);
         types.add(actual, false)?;
-        for (owner, wanted) in restrictions {
-            let restriction = self.restriction_type(method, owner, wanted);
+        for (d, slot, wanted) in restrictions {
+            let Some(restriction) = resolve(d, wanted) else {
+                continue;
+            };
             for child in unions::members(&restriction) {
-                if abstract_types.iter().any(|parent| {
-                    base(child) != base(parent)
-                        && self
-                            .as_ancestor(child, base(parent))
-                            .is_some_and(|ty| rank(&ty, parent, 0) > 0)
-                }) {
-                    types.add(child, false)?;
+                for parent in &abstract_types {
+                    if base(child) == base(parent) {
+                        continue;
+                    }
+                    let Some(inherited) = self.as_ancestor(child, base(parent)) else {
+                        continue;
+                    };
+                    if rank(&inherited, parent, 0) > 0 {
+                        types.add(child, false)?;
+                    } else if let Some(bound) = self.implementing_type(base(child), parent)
+                        && accepts(d, slot, &bound)
+                    {
+                        // For a free restriction Ordered(T) that includes
+                        // Source(T), Source(String) can select Ordered(String).
+                        // A fixed slot still has to match before adding the arm.
+                        types.add(&bound, false)?;
+                    }
                 }
             }
         }

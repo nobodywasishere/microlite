@@ -258,7 +258,11 @@ pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Outcome<Ve
     })
 }
 
-pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Coverage> {
+pub(super) fn solve(
+    candidates: &[Candidate],
+    budget: &mut Budget,
+    precedes: impl Fn(usize, usize) -> bool,
+) -> Option<Coverage> {
     let mut formula = Formula::new(budget);
     let choices = formula.choices(candidates.first()?);
     let mut levels = BTreeMap::new();
@@ -308,6 +312,9 @@ pub(super) fn solve(candidates: &[Candidate], budget: &mut Budget) -> Option<Cov
                             _ => {}
                         }
                     }
+                }
+                if other < id && precedes(other, id) {
+                    stronger.push(TRUE);
                 }
                 if !stronger.is_empty() {
                     let improves = formula.any(&stronger);
@@ -404,7 +411,7 @@ mod tests {
                     }
                 }
             }
-            let actual = solve(&candidates, &mut Budget::default()).unwrap();
+            let actual = solve(&candidates, &mut Budget::default(), |_, _| false).unwrap();
             assert_eq!(actual.missing, missing, "case {case}");
             match check(&candidates, &mut Budget::default()).value {
                 Verdict::Satisfied => assert!(!missing, "case {case}"),

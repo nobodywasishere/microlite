@@ -217,3 +217,121 @@ end"#,
     lines.sort_unstable();
     assert_eq!(lines, [1, 4]);
 }
+
+const MIXINS: &str = r#"module Source(T)
+  def build
+    Builder.new(self)
+  end
+end
+module Ordered(T)
+  include Source(T)
+end
+class Sequence
+  include Ordered(String)
+end
+class Bag
+  include Source(String)
+end
+class Builder(T)
+  def self.new(a : Ordered(T)); 1; end
+  def self.new(a : Source(T)); false; end
+end"#;
+
+#[test]
+fn a_module_argument_can_dispatch_to_the_narrower_mixin_or_the_fallback() {
+    for (ty, expected) in [
+        ("Sequence", vec![15]),
+        ("Bag", vec![16]),
+        ("Ordered(String)", vec![15]),
+        ("Source(String)", vec![15, 16]),
+    ] {
+        let source = format!("def visit(x : {ty})\n  Builder.ne¦w(x)\nend");
+        let targets = ask(MIXINS, &source, "definition");
+        let mut lines: Vec<_> = targets
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+            .collect();
+        lines.sort();
+        assert_eq!(lines, expected, "{ty}: {targets}");
+    }
+}
+
+#[test]
+fn a_module_method_body_has_no_evidence_for_one_specific_includer() {
+    let source = MIXINS.replace("Builder.new(self)", "Builder.ne¦w(self)");
+    let targets = ask("", &source, "definition");
+    let mut lines: Vec<_> = targets
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    lines.sort();
+    assert_eq!(lines, [16, 17], "{targets}");
+}
+
+#[test]
+fn generic_mixins_do_not_consume_unknown_arguments_or_incompatible_slots() {
+    let library = format!(
+        "{MIXINS}\ndef pick(x : Ordered(String), y : Int32); 1; end\ndef pick(x : Source, y); false; end"
+    );
+    for (ty, mode, expected) in [
+        ("Source(String)", "1", "Bool | Int32"),
+        ("Source(String)", "false", "Bool"),
+        ("Source(Int32)", "1", "Bool"),
+        ("Sequence", "1", "Int32"),
+        ("Sequence", "false", "Bool"),
+    ] {
+        let source = format!("def visit(x : {ty})\n  result = pick(x, {mode})\n  res¦ult\nend");
+        let hover = ask(&library, &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{ty}: {hover}"
+        );
+    }
+    let targets = ask(MIXINS, "def visit(x)\n  Builder.ne¦w(x)\nend", "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 2, "{targets}");
+}
+
+#[test]
+fn earlier_viable_generic_overloads_win_even_when_the_broader_is_declared_first() {
+    let library = format!(
+        "{MIXINS}\ndef pick(x : Source(T)) forall T; 1; end\ndef pick(x : Ordered(T)) forall T; false; end"
+    );
+    for ty in ["Sequence", "Bag", "Source(String)", "Ordered(String)"] {
+        let source = format!("def visit(x : {ty})\n  result = pick(x)\n  res¦ult\nend");
+        let hover = ask(&library, &source, "hover");
+        assert_eq!(
+            hover["contents"]["value"], "result : Int32",
+            "{ty}: {hover}"
+        );
+    }
+}
+
+#[test]
+fn module_dispatch_preserves_the_actual_binding_and_filters_fixed_slots() {
+    let library =
+        format!("{MIXINS}\ndef pick(x : Ordered(Int32)); 1; end\ndef pick(x : Source); x; end");
+    let source = "def visit(x : Source(String))\n  result = pick(x)\n  res¦ult\nend";
+    let hover = ask(&library, source, "hover");
+    assert_eq!(
+        hover["contents"]["value"], "result : Source(String)",
+        "{hover}"
+    );
+}
+
+#[test]
+fn indexed_sends_dispatch_module_arguments_the_same_way_as_open_calls() {
+    let library = format!(
+        "{MIXINS}\ndef pick(x : Ordered(T)) forall T; 1; end\ndef pick(x : Source(T)) forall T; false; end\ndef wrap(x : Source(String)); pick(x); end"
+    );
+    let source = "def visit(x : Source(String))\n  result = wrap(x)\n  res¦ult\nend";
+    let hover = ask(&library, source, "hover");
+    assert_eq!(
+        hover["contents"]["value"], "result : Bool | Int32",
+        "{hover}"
+    );
+}

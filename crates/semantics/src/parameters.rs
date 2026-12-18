@@ -95,6 +95,7 @@ pub(crate) fn select<'d>(
     mut result: Vec<Mapped<'d>>,
     types: &[Option<TypeRef>],
     dispatch: &mut Dispatch<'d>,
+    resolve: impl Fn(&'d Declaration, &str) -> Option<String>,
     rank: impl Fn(usize, &'d Declaration, usize, &str, bool) -> (u8, Vec<(usize, String)>),
 ) -> Outcome<Vec<Mapped<'d>>> {
     if types.is_empty() {
@@ -115,6 +116,24 @@ pub(crate) fn select<'d>(
                         == restriction(&d.parameters[map[i]])
             })
     });
+    // Expand abstract inputs here so indexed calls and open expressions
+    // explore the same reachable restrictions, without inspecting callers.
+    let mut expanded = std::borrow::Cow::Borrowed(types);
+    for (i, ty) in types.iter().enumerate() {
+        let Some(actual) = ty else { continue };
+        let restrictions = result
+            .iter()
+            .filter_map(|(_, d, map)| Some((*d, map[i], restriction(&d.parameters[map[i]])?)));
+        if let Some(ty) =
+            analysis.dispatch_types(actual, restrictions, &resolve, |d, slot, bound| {
+                rank(i, d, slot, bound, false).0 > 0
+            })
+        {
+            expanded.to_mut()[i] = Some(ty);
+        }
+    }
+    let types = expanded.as_ref();
+
     // An argument with no restrictions never affects selection.
     // Keep its whole type for substitution without splitting it.
     let axes: Vec<Vec<_>> = types
@@ -216,9 +235,45 @@ pub(crate) fn select<'d>(
             }
         }
     }
+    // Generic restrictions with different constructors do not subsume
+    // each other in Crystal. On concrete ties, the earlier overload wins.
+    // Keep both if any differing restriction lacks input evidence.
+    let precedes = |earlier: usize, later: usize| {
+        let (file, a, left) = &result[earlier];
+        let (other, b, right) = &result[later];
+        if file != other || a.owner() != b.owner() || a.name != b.name {
+            return false;
+        }
+        let mut distinct = false;
+        for (i, (&lhs, &rhs)) in left.iter().zip(right).enumerate() {
+            let l = restriction(&a.parameters[lhs]);
+            let r = restriction(&b.parameters[rhs]);
+            if l == r {
+                continue;
+            }
+            let Some(ty) = types[i].as_ref() else {
+                return false;
+            };
+            if ty.contains(UNKNOWN) {
+                return false;
+            }
+            let (Some((x, _)), Some((y, _))) = (
+                l.and_then(crate::types::generics::applied),
+                r.and_then(crate::types::generics::applied),
+            ) else {
+                return false;
+            };
+            if x == y {
+                return false;
+            }
+            distinct = true;
+        }
+        distinct
+    };
     let Some(coverage) = coverage::solve(
         &candidates,
         &mut analysis.queries.solver_budget.borrow_mut(),
+        precedes,
     ) else {
         dispatch.uncovered = true;
         return Outcome::partial(result, Reason::SolverBudget);
@@ -419,28 +474,27 @@ impl<'a> Ctx<'a> {
                 }))
         {
             let api = self.call_macro_api(call);
-            let mut types = self.call_evidence(call, depth, api.is_some());
-            for (i, ty) in types.iter_mut().enumerate() {
-                let Some(actual) = ty else { continue };
-                let restrictions = result.iter().filter_map(|(_, d, map)| {
-                    Some((d.owner(), restriction(&d.parameters[map[i]])?))
-                });
-                if api.is_none()
-                    && let Some(expanded) = self.dispatch_types(call.method, actual, restrictions)
-                {
-                    *actual = expanded;
-                }
-            }
-            let selected = select(self, result, &types, dispatch, |i, d, slot, ty, open| {
-                self.argument_rank(
-                    call,
-                    (d, slot),
-                    call.args[i].node,
-                    (ty, types[i].as_deref(), open),
-                    api,
-                    receiver,
-                )
-            });
+            let types = self.call_evidence(call, depth, api.is_some());
+            let selected = select(
+                self,
+                result,
+                &types,
+                dispatch,
+                |d, pattern| {
+                    api.is_none()
+                        .then(|| self.restriction_type(call.method, d.owner(), pattern))
+                },
+                |i, d, slot, ty, open| {
+                    self.argument_rank(
+                        call,
+                        (d, slot),
+                        call.args[i].node,
+                        (ty, types[i].as_deref(), open),
+                        api,
+                        receiver,
+                    )
+                },
+            );
             return self.queries.dependencies.read(selected);
         }
         if call.args.is_empty() && result.len() > 1 {

@@ -573,20 +573,28 @@ impl<'a> Ctx<'a> {
         types: &[Option<crate::types::TypeRef>],
         dispatch: &mut Dispatch<'d>,
     ) -> Vec<Mapped<'d>> {
-        let matches = select(self, shapes, types, dispatch, |i, d, slot, ty, open| {
-            let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN) else {
-                return (2, vec![]);
-            };
-            if let Some(found) =
-                self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
-            {
-                return found;
-            }
-            let rank = self
-                .specialize(target, d.owner(), pattern)
-                .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
-            (if rank == 0 { 0 } else { rank + 2 }, vec![])
-        });
+        let matches = select(
+            self,
+            shapes,
+            types,
+            dispatch,
+            |d, pattern| self.specialize(target, d.owner(), pattern),
+            |i, d, slot, ty, open| {
+                let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN)
+                else {
+                    return (2, vec![]);
+                };
+                if let Some(found) =
+                    self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
+                {
+                    return found;
+                }
+                let rank = self
+                    .specialize(target, d.owner(), pattern)
+                    .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
+                (if rank == 0 { 0 } else { rank + 2 }, vec![])
+            },
+        );
         self.queries.dependencies.read(matches)
     }
 
