@@ -268,12 +268,23 @@ impl Receiver {
         paths: &Interner,
         name: &str,
         block: bool,
-        infer: impl FnMut(&Receiver) -> Option<Receiver>,
+        mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
         if !block && !self.class && name == "not_nil!" && members(&self.name).contains(&"Nil") {
             return Some(paths.member(&non_nil(&self.name)?));
         }
-        self.distribute(paths, infer)
+        self.distribute(paths, |arm| {
+            // The compiler binds R for the primitive Proc#call. The SDK's
+            // plain `struct Proc` declaration has no type parameters to bind.
+            if !block
+                && !arm.class
+                && name == "call"
+                && let Some(result) = arm.name.proc_result()
+            {
+                return Some(paths.member(&result));
+            }
+            infer(arm)
+        })
     }
 
     // Retain the uncertainty of a call whose result is known for only

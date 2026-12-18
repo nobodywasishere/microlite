@@ -49,6 +49,17 @@ impl TypeRef {
         self.paths.display(self.id?, compact)
     }
 
+    // Both Proc(A, R) and A -> R lower to the same callable type.
+    pub(crate) fn proc_result(&self) -> Option<String> {
+        let Ty::Proc {
+            result: Some(id), ..
+        } = self.paths.get(self.id?)?
+        else {
+            return None;
+        };
+        self.paths.display(*id, false)
+    }
+
     pub fn bind(&mut self, scope: u32, vars: &[&str]) {
         if let Some(syntax) = super::parse::Syntax::parse(self.as_str()) {
             self.id = self

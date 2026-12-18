@@ -36,6 +36,43 @@ fn hint(source: &str, expected: &str) {
 }
 
 #[test]
+fn proc_call_uses_the_callable_result_on_each_receiver_arm() {
+    for (source, expected) in [
+        (
+            "callback = ->(arg : Int32) { \"ok\" }\nresult¦ = callback.call(1)",
+            "String",
+        ),
+        (
+            "def invoke(fn : Int32 -> String)¦; fn.call(1); end",
+            "String",
+        ),
+        ("def invoke(fn : Proc(Bool))¦; fn.call; end", "Bool"),
+        (
+            "def invoke(fn : Proc(String) | Proc(Bool))¦; fn.call; end",
+            "Bool | String",
+        ),
+        (
+            "def invoke(fn : Proc(Proc(Int32)))¦; fn.call.call; end",
+            "Int32",
+        ),
+        (
+            "def invoke(fn : Proc(Int32, String?))¦; fn.call(0); end",
+            "String?",
+        ),
+        (
+            "class Job\n def call : Symbol; :done; end\nend\ndef invoke(fn : Proc(Bool) | Job)¦; fn.call; end",
+            "Bool | Symbol",
+        ),
+        (
+            "struct Proc\n def call(*args : *T) : R; end\nend\ndef invoke(fn : Proc(String))¦; fn.call; end",
+            "String",
+        ),
+    ] {
+        hint(source, expected);
+    }
+}
+
+#[test]
 fn method_tails_use_local_evidence_and_the_signature_end() {
     for (source, expected) in [
         ("def empty¦\n # no result\nend", "Nil"),
