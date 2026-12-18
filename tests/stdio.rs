@@ -1672,7 +1672,7 @@ fn client_reference_progress_is_independent_of_server_index_progress() {
                 .to_string(),
             );
             for value in [
-                json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":false}),
+                json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":true}),
                 json!({"kind":"end"}),
             ] {
                 assert_eq!(

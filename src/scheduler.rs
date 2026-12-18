@@ -1,7 +1,9 @@
 //! Run native requests serially, interleaving edits with indexing and background work.
 use super::{
     Server, Url, Value, disk_file, file_path, files, index, json, native_inputs, native_macros,
-    rpc_error, source, stdlib_files, transport::write_message, workspace,
+    rpc_error, source, stdlib_files,
+    transport::{Frame, Request, write_message},
+    workspace,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -246,9 +248,27 @@ impl Diagnostics {
     }
 }
 
+// User actions precede whole-workspace searches and automatic refreshes.
+// The first equal-priority request wins. An edit or control frame always
+// ends the group, so a read cannot observe a future version of a document.
+fn priority(request: &Request) -> u8 {
+    match request.message["method"].as_str() {
+        Some(
+            "textDocument/diagnostic" | "textDocument/inlayHint" | "textDocument/documentLink",
+        ) => 2,
+        Some("workspace/symbol" | "textDocument/references" | "textDocument/rename") => 1,
+        _ => 0,
+    }
+}
+
+fn frame_priority(frame: &Frame) -> Option<u8> {
+    let request = frame.as_ref().ok()?.as_ref().ok()?;
+    request.cancelled.as_ref().map(|_| priority(request))
+}
+
 struct Scheduler<W> {
     output: W,
-    rx: mpsc::Receiver<io::Result<Vec<u8>>>,
+    rx: mpsc::Receiver<Frame>,
     server: Server,
     diagnostics: Diagnostics,
     inputs: native_inputs::Inputs,
@@ -260,14 +280,11 @@ struct Scheduler<W> {
     // Set only while scanning. A failed read must still release waiting
     // queries once both iterators finish.
     scan_ok: Option<bool>,
-    deferred: VecDeque<Value>,
+    deferred: VecDeque<Request>,
+    queued: VecDeque<Frame>,
 }
 
-pub(super) fn run(
-    macros: bool,
-    rx: mpsc::Receiver<io::Result<Vec<u8>>>,
-    output: impl Write,
-) -> io::Result<()> {
+pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -> io::Result<()> {
     Scheduler {
         output,
         rx,
@@ -281,6 +298,7 @@ pub(super) fn run(
         indexed: 0,
         scan_ok: None,
         deferred: VecDeque::new(),
+        queued: VecDeque::new(),
     }
     .run()
 }
@@ -295,13 +313,14 @@ impl<W: Write> Scheduler<W> {
         let mut state = State::Starting;
         let mut pending = files(Vec::new()).peekable();
         let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
-        while let Some((mut message, indexing)) = self.next(&mut stdlib, &mut pending)? {
+        while let Some((mut request, indexing)) = self.next(&mut stdlib, &mut pending)? {
+            let message = &mut request.message;
             #[cfg(windows)]
             if let Some(params) = message.get_mut("params") {
                 super::normalize_drives(params);
             }
             let Some(method) = message["method"].as_str() else {
-                self.reply(&message)?;
+                self.reply(message)?;
                 continue;
             };
             match (&state, method) {
@@ -369,14 +388,14 @@ impl<W: Write> Scheduler<W> {
                     && Server::defer_during_indexing(method) =>
                 {
                     if message.get("id").is_some() {
-                        self.deferred.push_back(message);
+                        self.deferred.push_back(request);
                     }
                     continue;
                 }
-                _ if self.observe(method, &message)? => continue,
+                _ if self.observe(method, message)? => continue,
                 _ => {}
             }
-            self.respond(message)?;
+            self.respond(request)?;
         }
         Ok(())
     }
@@ -387,7 +406,7 @@ impl<W: Write> Scheduler<W> {
         &mut self,
         stdlib: &mut Peekable<impl Iterator<Item = io::Result<(Url, PathBuf)>>>,
         pending: &mut Peekable<impl Iterator<Item = io::Result<PathBuf>>>,
-    ) -> io::Result<Option<(Value, bool)>> {
+    ) -> io::Result<Option<(Request, bool)>> {
         loop {
             for entry in stdlib.by_ref().take(2) {
                 if entry.is_ok_and(|(root, path)| index(&mut self.server, &path, Some(&root))) {
@@ -407,11 +426,21 @@ impl<W: Write> Scheduler<W> {
             let wake = self.poll(indexing)?;
             // Check for edits and cancellations even at the final batch
             // boundary and between expensive queries.
-            let bytes = if indexing || !self.deferred.is_empty() {
+            let queued = !self.queued.is_empty();
+            let frame = if let Some(frame) = self.queued.pop_front() {
+                frame?
+            } else if indexing || !self.deferred.is_empty() {
                 match self.rx.try_recv() {
                     Ok(message) => message?,
                     Err(_) if !indexing => {
-                        let request = self.deferred.pop_front().unwrap();
+                        let best = self
+                            .deferred
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, r)| priority(r))
+                            .unwrap()
+                            .0;
+                        let request = self.deferred.remove(best).unwrap();
                         self.respond(request)?;
                         continue;
                     }
@@ -436,14 +465,28 @@ impl<W: Write> Scheduler<W> {
                 let Ok(message) = self.rx.recv() else { break };
                 message?
             };
-            let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+            let Ok(request) = frame else {
                 write_message(
                     &mut self.output,
                     &rpc_error(&Value::Null, -32700, "Parse error"),
                 )?;
                 continue;
             };
-            return Ok(Some((message, indexing)));
+            if !queued && !indexing && self.deferred.is_empty() && priority(&request) > 0 {
+                // Never wait for a batch to fill. Drain it before starting the
+                // next so a stream of hovers can't starve an older search.
+                self.queued.push_back(Ok(Ok(request)));
+                self.queued.extend(self.rx.try_iter().take(7));
+                for reads in self
+                    .queued
+                    .make_contiguous()
+                    .split_mut(|r| frame_priority(r).is_none())
+                {
+                    reads.sort_by_key(frame_priority);
+                }
+                continue;
+            }
+            return Ok(Some((request, indexing)));
         }
         Ok(None)
     }
@@ -510,10 +553,13 @@ impl<W: Write> Scheduler<W> {
         code: i32,
         reason: &str,
     ) -> io::Result<()> {
-        for request in self.deferred.iter().filter(|r| matches(r)) {
-            write_message(&mut self.output, &rpc_error(&request["id"], code, reason))?;
+        for request in self.deferred.iter().filter(|r| matches(&r.message)) {
+            write_message(
+                &mut self.output,
+                &rpc_error(&request.message["id"], code, reason),
+            )?;
         }
-        self.deferred.retain(|r| !matches(r));
+        self.deferred.retain(|r| !matches(&r.message));
         Ok(())
     }
 
@@ -621,7 +667,17 @@ impl<W: Write> Scheduler<W> {
         Ok(false)
     }
 
-    fn respond(&mut self, message: Value) -> io::Result<()> {
+    fn respond(&mut self, request: Request) -> io::Result<()> {
+        let Request { message, cancelled } = request;
+        if cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return write_message(
+                &mut self.output,
+                &rpc_error(&message["id"], -32800, "Request cancelled"),
+            );
+        }
         let initialize = message["method"] == "initialize";
         // The client already owns request progress. Never wait for the
         // separate, server-initiated indexing indicator to be acknowledged.
@@ -634,10 +690,12 @@ impl<W: Write> Scheduler<W> {
             work_done(
                 &mut self.output,
                 token,
-                json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":false}),
+                json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":true}),
             )?;
         }
-        let response = self.inputs.request(&mut self.server, message);
+        let response = self
+            .inputs
+            .request_cancellable(&mut self.server, message, cancelled);
         if let Some(token) = &reference_token {
             work_done(&mut self.output, token, json!({"kind":"end"}))?;
         }
@@ -665,7 +723,7 @@ impl<W: Write> Scheduler<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::read_frame;
+    use crate::transport::{Reader, read_frame};
 
     #[test]
     fn only_current_queries_run_after_the_scan_and_local_requests_can_pass_them() {
@@ -686,6 +744,7 @@ mod tests {
             "uri":doc["uri"],"version":1,"text":"def old; true; end"
         }}});
         let (tx, rx) = mpsc::channel();
+        let mut reader = Reader::default();
         for frame in [
             json!({"id":0,"method":"initialize","params":{"rootUri":uri.as_str(),
                 "initializationOptions":{"stdlibPath":false}}}),
@@ -707,7 +766,8 @@ mod tests {
                 "uri":doc["uri"],"version":1},"contentChanges":[{"text":"ignored"}]}}),
             json!({"id":5,"method":"textDocument/documentSymbol","params":{"textDocument":doc}}),
         ] {
-            tx.send(Ok(serde_json::to_vec(&frame).unwrap())).unwrap();
+            tx.send(Ok(reader.decode(&serde_json::to_vec(&frame).unwrap())))
+                .unwrap();
         }
         drop(tx);
         let mut bytes = Vec::new();
@@ -728,8 +788,8 @@ mod tests {
                 json!(3),
                 json!(6),
                 json!(5),
-                json!(1),
-                json!(4)
+                json!(4),
+                json!(1)
             ]
         );
         assert_eq!(replies[1]["error"]["code"], -32800);
@@ -737,23 +797,25 @@ mod tests {
         assert_eq!(replies[3]["error"]["code"], -32801);
         assert_eq!(replies[4]["error"]["code"], -32800);
         assert_eq!(replies[5]["result"][0]["name"], "old");
-        assert_eq!(replies[6]["result"].as_array().unwrap().len(), 96);
-        assert_eq!(replies[7]["result"]["contents"]["value"], "def old : Bool");
+        assert_eq!(replies[6]["result"]["contents"]["value"], "def old : Bool");
+        assert_eq!(replies[7]["result"].as_array().unwrap().len(), 96);
     }
 
     #[test]
     fn queued_frames_keep_their_order_up_to_exit_or_a_reader_error() {
         for exit in [false, true] {
             let (tx, rx) = mpsc::channel();
-            tx.send(Ok(b"{".to_vec())).unwrap();
+            let mut reader = Reader::default();
+            tx.send(Ok(reader.decode(b"{"))).unwrap();
             for message in [
                 json!({"id":1,"method":"initialize","params":{"initializationOptions":{"stdlibPath":false}}}),
                 json!({"id":2,"method":"shutdown"}),
             ] {
-                tx.send(Ok(serde_json::to_vec(&message).unwrap())).unwrap();
+                tx.send(Ok(reader.decode(&serde_json::to_vec(&message).unwrap())))
+                    .unwrap();
             }
             if exit {
-                tx.send(Ok(br#"{"method":"exit"}"#.to_vec())).unwrap();
+                tx.send(Ok(reader.decode(br#"{"method":"exit"}"#))).unwrap();
             }
             tx.send(Err(io::ErrorKind::UnexpectedEof.into())).unwrap();
             drop(tx);
@@ -774,6 +836,60 @@ mod tests {
             assert_eq!(next()["id"], 2);
             assert!(input.is_empty());
         }
+    }
+
+    #[test]
+    fn interactive_requests_pass_queued_searches_but_never_edits() {
+        let (tx, rx) = mpsc::channel();
+        let mut reader = Reader::default();
+        let doc = json!({"uri":"untitled:sample"});
+        let at = json!({"textDocument":doc,"position":{"line":0,"character":5}});
+        for frame in [
+            json!({"id":0,"method":"initialize","params":{"initializationOptions":{"stdlibPath":false}}}),
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":doc["uri"],"version":1,"text":"def old; true; end"
+            }}}),
+            json!({"id":1,"method":"textDocument/diagnostic","params":at}),
+            json!({"id":2,"method":"workspace/symbol","params":{"query":"old"}}),
+            json!({"id":3,"method":"textDocument/hover","params":at}),
+            json!({"id":4,"method":"textDocument/documentSymbol","params":at}),
+            json!({"method":"textDocument/didChange","params":{"textDocument":{
+                "uri":doc["uri"],"version":2},"contentChanges":[{"text":"def edited; end"}]}}),
+            json!({"id":5,"method":"workspace/symbol","params":{"query":"edited"}}),
+            json!({"id":6,"method":"textDocument/documentSymbol","params":at}),
+            json!({"id":"later","method":"textDocument/hover","params":at}),
+            json!({"method":"$/cancelRequest","params":{"id":"later"}}),
+        ] {
+            tx.send(Ok(reader.decode(&serde_json::to_vec(&frame).unwrap())))
+                .unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        run(false, rx, &mut bytes).unwrap();
+        let mut input = bytes.as_slice();
+        let mut replies = Vec::new();
+        while let Some(body) = read_frame(&mut input).unwrap() {
+            replies.push(serde_json::from_slice::<Value>(&body).unwrap());
+        }
+        assert_eq!(
+            replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
+            [
+                json!(0),
+                json!(3),
+                json!(4),
+                json!(2),
+                json!(1),
+                json!(6),
+                json!("later"),
+                json!(5)
+            ]
+        );
+        assert_eq!(replies[1]["result"]["contents"]["value"], "def old : Bool");
+        assert_eq!(replies[2]["result"][0]["name"], "old");
+        assert_eq!(replies[3]["result"][0]["name"], "old");
+        assert_eq!(replies[5]["result"][0]["name"], "edited");
+        assert_eq!(replies[6]["error"]["code"], -32800);
+        assert_eq!(replies[7]["result"][0]["name"], "edited");
     }
 
     #[test]

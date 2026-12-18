@@ -7,6 +7,10 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -150,6 +154,15 @@ impl Inputs {
     // Retry only read-only queries. A small bound lets a macro compute its
     // next file name from the previous read without an unbounded I/O loop.
     pub fn request(&mut self, server: &mut Server, message: Value) -> Option<Value> {
+        self.request_cancellable(server, message, None)
+    }
+
+    pub fn request_cancellable(
+        &mut self,
+        server: &mut Server,
+        message: Value,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Option<Value> {
         let method = message["method"].as_str()?;
         if method == "microlite/selectEntrypoint"
             && let Some(root) = message["params"]["rootUri"].as_str().and_then(file_path)
@@ -161,18 +174,25 @@ impl Inputs {
             }
             return response;
         }
-        if message.get("id").is_none()
-            || !(method.starts_with("textDocument/") || method == "workspace/symbol")
-            || method.starts_with("textDocument/did")
-        {
+        if message.get("id").is_none() || !Server::is_query(method) {
             return server.request(message);
         }
-        let mut response = server.request(message.clone());
+        let query = |server: &mut Server| match cancel.clone() {
+            Some(flag) => {
+                server.request_cancellable(message.clone(), move || flag.load(Ordering::Relaxed))
+            }
+            None => server.request(message.clone()),
+        };
+        let mut response = query(server);
         for _ in 0..4 {
-            if !self.drain(server) {
+            if cancel
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                || !self.drain(server)
+            {
                 break;
             }
-            response = server.request(message.clone());
+            response = query(server);
         }
         response
     }
