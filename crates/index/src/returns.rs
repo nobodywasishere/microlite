@@ -402,6 +402,80 @@ pub(super) fn guarded_local(
     )
 }
 
+// An early return inside a loop can see any earlier iteration. A literal
+// initial value is still a type witness if every write preserves that type.
+// Check nested arguments too, since assignment is an expression in Crystal.
+pub(super) fn invariant_local(
+    types: &Interner,
+    doc: &Document,
+    body: Node,
+    read: Node,
+    writes: &[Node],
+) -> Option<Summary> {
+    let name = doc.source(read);
+    let first = writes.iter().find(|n| {
+        n.child_by_field_name("lhs")
+            .is_some_and(|lhs| doc.source(lhs) == name)
+    })?;
+    if first.kind() != "assign"
+        || first.parent()? != body
+        || first.end_byte() > read.start_byte()
+        || !body.byte_range().contains(&read.start_byte())
+    {
+        return None;
+    }
+    let ty = super::literal_summary(types, doc, first.child_by_field_name("rhs")?)?;
+    let mut budget = super::Steps::new(
+        super::deferred::budget(Limits::INDEX_WRITE_STEPS),
+        "INDEX_WRITE_STEPS",
+    );
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "assign" | "op_assign"
+                if node
+                    .children_by_field_name("lhs", &mut node.walk())
+                    .any(|lhs| doc.source(lhs) == name) =>
+            {
+                let rhs = super::literal_summary(types, doc, node.child_by_field_name("rhs")?)?;
+                if node.kind() == "assign" {
+                    if node.named_child_count() != 2 || ty != rhs {
+                        return None;
+                    }
+                } else {
+                    let op = node
+                        .named_children(&mut node.walk())
+                        .find(|n| n.kind() == "operator")?;
+                    if crate::types::numbers::arithmetic(
+                        ty.as_str(),
+                        doc.source(op).strip_suffix('=')?,
+                        rhs.as_str(),
+                    ) != Some(ty.as_str())
+                    {
+                        return None;
+                    }
+                }
+            }
+            // A shadow, destructuring write or compile-time splice can
+            // change the binding without a simple assignment to its name.
+            "out" | "splat" | "param_list" | "type_declaration" | "rescue" => return None,
+            kind if kind.starts_with("macro_") => return None,
+            _ => {}
+        }
+        for child in node.named_children(&mut node.walk()) {
+            budget.visit()?;
+            if child.named_child_count() != 0 {
+                let src = doc.source(child);
+                // A macro can construct a variable name from fragments.
+                if src.contains(name) || src.contains("{{") || src.contains("{%") {
+                    pending.push(child);
+                }
+            }
+        }
+    }
+    Some(Summary::Named(ty))
+}
+
 // Follow one local alias of a field. A parameter, shadowing block or
 // competing write must not turn into a same-named getter.
 fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option<(Node<'a>, bool)> {

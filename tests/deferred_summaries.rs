@@ -176,3 +176,32 @@ fn fallbacks_join_repeated_yields_with_their_distinct_siblings() {
     );
     expect(&mut s, 3, "item", "Int32 | Symbol");
 }
+
+#[test]
+fn loop_carried_returns_require_a_stable_type_across_all_writes() {
+    for (initial, update, expected) in [
+        ("0", "count += 1", "Int32?"),
+        ("0_i64", "count -= 1_i64", "Int64?"),
+        ("0", "count /= 2", "~Nil"),
+        ("0", "count += 1.0", "~Nil"),
+        ("0", "count = missing", "~Nil"),
+        ("0", "consume(count = false)", "~Nil"),
+        ("0", "head, *count = 1, false, true", "~Nil"),
+        ("0", "count : Float64 = 1.2", "~Nil"),
+        ("0", "populate(out count)", "~Nil"),
+        ("0", r#"{{ ("co" + "unt = false").id }}"#, "~Nil"),
+    ] {
+        let mut s = Server::default();
+        let lib = format!(
+            "def scan(found : Bool)\n{}  count = {initial}\n  while found\n    return count if ready\n    {update}\n  end\n  nil\nend",
+            padding()
+        );
+        s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+        open(
+            &mut s,
+            MAIN,
+            "require \"./lib\"\ndef inspect_values(found : Bool)\n  result = scan(found)\nend",
+        );
+        expect(&mut s, 2, "result", expected);
+    }
+}

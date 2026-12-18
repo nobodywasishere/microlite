@@ -819,7 +819,9 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         } else if local {
             add_alternative(
                 &mut arms,
-                returns::guarded_local(paths, doc, method, expr).unwrap_or(Summary::Unknown),
+                returns::guarded_local(paths, doc, method, expr)
+                    .or_else(|| returns::invariant_local(paths, doc, body, expr, &flow.writes))
+                    .unwrap_or(Summary::Unknown),
             )?;
         } else {
             let summary = summarize_expr(paths, doc, method, expr)

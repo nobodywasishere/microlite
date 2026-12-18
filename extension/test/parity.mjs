@@ -343,6 +343,23 @@ test("bundled standard library imports and navigation agree across WASM and nati
   assert.deepEqual(at("definition", 4, 10).map(d => d.uri), [file("deque").uri]);
   assert.deepEqual(at("definition", 5, 9), []);
 
+  // These closed SDK methods exceed the first return walk. Warm reads
+  // must reuse symbolic exits, including the unknown offset path of index.
+  const large = { uri: "file:///workspace/large.cr" };
+  open({ ...large, text: [
+    "def examine(text : String, pattern : Regex, parser : Time::Format::Parser)",
+    '  position = text.index("abc")',
+    "  zone = parser.time_zone_offset",
+    "  piece = text.split(pattern) { |part| part }",
+    "end"
+  ].join("\n") });
+  for (const [line, expected] of [[1, "position : ~Int32?"], [2, "zone : Time::Location"], [3, "piece : String?"]]) {
+    const params = { textDocument: large, position: { line, character: 3 }, compactUnknowns: true };
+    assert.equal(send("textDocument/hover", params, true).contents.value, expected);
+    assert.equal(send("textDocument/hover", params, true).contents.value, expected);
+  }
+  send("textDocument/didClose", { textDocument: large });
+
   const mixed = { uri: "file:///workspace/mixed.cr" };
   open({ ...mixed, text: [
     "def report(flag : Bool) : Nil", '  values = [1, "ok"]',
