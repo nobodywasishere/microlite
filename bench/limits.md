@@ -1,6 +1,6 @@
 # Work limits in Microlite
 
-Run `python3 bench/snapshot.py --trace-types` from the repository root. Alongside response hashes and type spellings, the driver writes per-project hit counts to `target/snapshot/limits.json`. It starts a fresh server for each project. The 121 positions produce 605 editor responses.
+Run `python3 bench/snapshot.py --trace-types` from the repository root. Alongside response hashes and type spellings, the driver writes per-project hit counts to `target/snapshot/limits.json`. It starts a fresh server for each project. The 122 positions produce 610 editor responses.
 
 A hit is a guard firing, including repeated work. The same SDK files are indexed in several projects. These totals include indexing and live expansion, so dividing by the number of editor responses would give a misleading error rate. The trace covers the thread replaying the editor requests. Normal builds omit the counters.
 
@@ -33,7 +33,7 @@ A separate instrumented release build counted live method fragments on creation,
 
 The compiler peaked at 637 simultaneous fragments (2,015,401 bytes) during edits. The slowest retry, including parsing, took 1.17 ms for `Crystal::Command#create_compiler`. The slowest in the SDK probes was 0.19 ms for `String#index`. These were individual observations from an instrumented run. The end-to-end timings below use normal release builds.
 
-None of the standard snapshot requests needed a retry. In a separate SDK replay the hover for `String#index` improved from `_` to `~Int32?`, `Time::Format::Parser#time_zone_offset` to `Time::Location`, and the block form of `String#split` to `String?`. The result for `String#index` keeps an unknown arm for the unrestricted offset. The [native and WASM test](../extension/test/parity.mjs) checks cold and warm reads. The SDK replay also requested block inputs. `Fiber::List#each` still hit the input-depth limit on a loop-carried cursor.
+None of the original 605 snapshot requests needed a retry. In a separate SDK replay the hover for `String#index` improved from `_` to `~Int32?`, `Time::Format::Parser#time_zone_offset` to `Time::Location`, and the block form of `String#split` to `String?`. The result for `String#index` keeps an unknown arm for the unrestricted offset. The [native and WASM test](../extension/test/parity.mjs) checks cold and warm reads. The SDK replay also requested block inputs. `Fiber::List#each` still hit the input-depth limit on a loop-carried cursor.
 
 ### End-to-end timings
 

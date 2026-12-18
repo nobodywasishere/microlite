@@ -28,6 +28,7 @@
 {"project":"crystal","file":"src/path.cr","line":277,"character":23,"anchor":"char_at(0)","replace":"char_at(index: 1, index: 2)","codes":["duplicate-name"]}
 {"project":"crystal","file":"src/path.cr","line":277,"character":23,"anchor":"char_at(0)","replace":"char_at(0) do","codes":["missing-token"]}
 {"project":"crystal","file":"src/path.cr","line":277,"character":23,"anchor":"char_at(0)","replace":"char_at(0xFFFF_i8)","codes":["invalid-integer"]}
+{"project":"crystal","file":"src/uri.cr","line":644,"character":8,"anchor":"segment_end_idx"}
 {"project":"kemal","file":"src/kemal.cr","line":0,"character":9,"anchor":"http"}
 {"project":"kemal","file":"src/kemal.cr","line":9,"character":22,"anchor":"Int32"}
 {"project":"kemal","file":"src/kemal.cr","line":10,"character":9,"anchor":"run"}
