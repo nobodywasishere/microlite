@@ -668,7 +668,9 @@ impl<W: Write> Scheduler<W> {
     }
 
     fn respond(&mut self, request: Request) -> io::Result<()> {
-        let Request { message, cancelled } = request;
+        let Request {
+            message, cancelled, ..
+        } = request;
         if cancelled
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))

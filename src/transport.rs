@@ -54,9 +54,25 @@ pub(super) fn write_message(output: &mut impl Write, message: &Value) -> io::Res
     output.flush()
 }
 
+// A busy scheduler must still hear cancellation behind a burst of edits.
+// Allow at most 8 MiB of small frames in the channel, while keeping the
+// original eight slots for large documents (up to 64 MiB each).
+const WINDOW: usize = 128;
+const SMALL: usize = 64 * 1024;
+const LARGE_SLOTS: usize = 8;
+
+struct LargeSlot(mpsc::SyncSender<()>);
+
+impl Drop for LargeSlot {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
 pub(super) struct Request {
     pub message: Value,
     pub cancelled: Option<Arc<AtomicBool>>,
+    _slot: Option<LargeSlot>,
 }
 
 pub(super) type Frame = io::Result<serde_json::Result<Request>>;
@@ -98,33 +114,47 @@ impl Reader {
                 }
             }
         }
-        Ok(Request { message, cancelled })
+        Ok(Request {
+            message,
+            cancelled,
+            _slot: None,
+        })
     }
 }
 
 pub(super) fn reader() -> mpsc::Receiver<Frame> {
-    // Only stdin blocks. Bound the queue and give incoming edits priority
-    // between small batches of disk files.
-    let (tx, rx) = mpsc::sync_channel(8);
-    std::thread::spawn(move || {
-        let mut stdin = io::stdin().lock();
-        let mut reader = Reader::default();
-        loop {
-            match read_frame(&mut stdin) {
-                Ok(Some(message)) => {
-                    if tx.send(Ok(reader.decode(&message))).is_err() {
-                        break;
-                    }
+    let (tx, rx) = mpsc::sync_channel(WINDOW);
+    std::thread::spawn(move || pump(io::stdin().lock(), tx));
+    rx
+}
+
+fn pump(mut input: impl BufRead, tx: mpsc::SyncSender<Frame>) {
+    let mut reader = Reader::default();
+    let (release, slots) = mpsc::sync_channel(LARGE_SLOTS);
+    for _ in 0..LARGE_SLOTS {
+        release.send(()).unwrap();
+    }
+    loop {
+        match read_frame(&mut input) {
+            Ok(Some(message)) => {
+                let mut request = reader.decode(&message);
+                if message.len() > SMALL
+                    && let Ok(request) = &mut request
+                {
+                    slots.recv().unwrap();
+                    request._slot = Some(LargeSlot(release.clone()));
                 }
-                Ok(None) => break,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
+                if tx.send(Ok(request)).is_err() {
                     break;
                 }
             }
+            Ok(None) => break,
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                break;
+            }
         }
-    });
-    rx
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +202,63 @@ mod tests {
                 .is_none()
         );
         assert!(reader.active.is_empty());
+    }
+
+    #[test]
+    fn a_burst_can_be_cancelled_while_the_scheduler_is_busy() {
+        let mut input = Vec::new();
+        let mut send = |value| write_message(&mut input, &value).unwrap();
+        send(json!({"id":0,"method":"textDocument/references"}));
+        for id in 1..=32 {
+            send(json!({"id":id,"method":"textDocument/hover"}));
+        }
+        send(json!({"method":"$/cancelRequest","params":{"id":0}}));
+        let (tx, rx) = mpsc::sync_channel(WINDOW);
+        let (done, ready) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            pump(input.as_slice(), tx);
+            done.send(()).unwrap();
+        });
+        let current = rx.recv().unwrap().unwrap().unwrap();
+        // No second receive before the reader sees the cancellation. A
+        // timeout is just a deadlock guard if backpressure regresses.
+        let drained = ready.recv_timeout(std::time::Duration::from_secs(5));
+        let cancelled = current.cancelled.unwrap().load(Ordering::Relaxed);
+        let pending: Vec<_> = rx.into_iter().map(|r| r.unwrap().unwrap()).collect();
+        worker.join().unwrap();
+        drained.unwrap();
+        assert!(cancelled);
+        assert_eq!(pending.len(), 33);
+        for (i, request) in pending[..32].iter().enumerate() {
+            assert_eq!(request.message["id"], i + 1);
+            assert!(!request.cancelled.as_ref().unwrap().load(Ordering::Relaxed));
+        }
+        assert_eq!(pending[32].message["method"], "$/cancelRequest");
+    }
+
+    #[test]
+    fn large_frame_slots_are_released_as_the_scheduler_drops_requests() {
+        let mut input = Vec::new();
+        let text = " ".repeat(SMALL);
+        for version in 1..=LARGE_SLOTS * 2 {
+            write_message(&mut input, &json!({"method":"textDocument/didChange","params":{
+                "textDocument":{"uri":"untitled:doc","version":version},"contentChanges":[{"text":text}]}})).unwrap();
+        }
+        let (tx, rx) = mpsc::sync_channel(WINDOW);
+        let worker = std::thread::spawn(move || pump(input.as_slice(), tx));
+        for version in 1..=LARGE_SLOTS * 2 {
+            let request = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(request._slot.is_some());
+            assert_eq!(
+                request.message["params"]["textDocument"]["version"],
+                version
+            );
+        }
+        worker.join().unwrap();
     }
 
     #[test]
