@@ -44,7 +44,13 @@ Both hosts use the same [server](../crates/server). It owns the workspace and co
 
 Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test --locked -p microlite-types` to test one crate. The workspace root includes every member in a default test run. The native binary and integration tests use the root library's re-exports. Only [the WASM host](../crates/wasm) builds a `cdylib`.
 
-For a release, change `workspace.package.version` in `Cargo.toml`, update the extension manifest and regenerate the lockfile with `cargo metadata --offline --format-version 1 > /dev/null`. Native LSP, MCP and the packaged worker check the version during initialization.
+## Prepare a release
+
+Keep the version bump, release notes and benchmark results in one commit.
+
+1. Change `workspace.package.version` in `Cargo.toml` and the version in `extension/package.json`. Update `Cargo.lock` with `cargo metadata --offline --format-version 1 > /dev/null`.
+2. Build both hosts and run the [phase gate](../bench/phase-baseline.md#phase-release-gate) against the previous release. Record the versions, digests, native and WASM results, edit timings and timing verdict there. Review every changed definition and flag regressions before tagging.
+3. Update the banner and add the newest changes first in [FEATURES.md](../FEATURES.md). Run `cargo test --locked --test release` to check the release record. Native LSP, MCP and the packaged worker also check the version during initialization.
 
 ## Reusing query results
 
