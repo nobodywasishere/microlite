@@ -891,3 +891,23 @@ true.maybe
     edit(&mut s, uri, 2, &splice);
     assert!(report_at(&mut s, uri).is_empty());
 }
+
+#[test]
+fn editing_a_call_after_a_long_body_checks_the_changed_expression_first() {
+    let mut s = Server::default();
+    sdk(&mut s, "prelude", SDK);
+    let uri = "file:///app/test.cr";
+    let source = "\"ok\".size\n".repeat(350);
+    open(&mut s, uri, &source);
+    assert!(report_at(&mut s, uri).is_empty());
+    for (version, suffix, expected) in [
+        (2, "\"ok\".size", 0),
+        (3, "\"ok\".szie", 1),
+        (4, "", 0),
+        (5, "\n  \"ok\".szie\n", 1),
+    ] {
+        edit(&mut s, uri, version, &format!("{source}{suffix}"));
+        let errors = report_at(&mut s, uri);
+        assert_eq!(errors.len(), expected, "{suffix:?}: {errors:?}");
+    }
+}

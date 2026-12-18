@@ -209,7 +209,6 @@ impl Document {
         while !old.is_char_boundary(start) || !text.is_char_boundary(start) {
             start -= 1;
         }
-        self.edit_start = Some(start);
         let suffix: usize = old[start..]
             .chars()
             .rev()
@@ -219,6 +218,9 @@ impl Document {
             .sum();
         let old_end = old.len() - suffix;
         let new_end = text.len() - suffix;
+        // Prioritize the first token of a paste, even after a newline or
+        // indentation. The parser still needs the exact changed range.
+        self.edit_start = Some(new_end - text[start..new_end].trim_start().len());
         if let Some(original) = self.original.take() {
             self.tree = original;
         }
