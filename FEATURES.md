@@ -4,6 +4,13 @@
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
+## Unreleased
+
+- [Nine compiler calls](bench/audit-0.40.0.md) now navigate to the traced declaration again. The regression check also protects the ten earlier gains.
+- Completion hides internal `# :nodoc:` members from other shards. A shard reopening a type still sees its own definitions and overrides.
+- [Editing a macro block](bench/edit-sessions.md) can reuse earlier expansions and skip downstream work when the regenerated declarations agree.
+- Interactive queries take priority over queued searches and diagnostics. Long searches can stop on cancellation.
+
 ## Changes in 0.40.0
 
 - Microlite reuses inherited macro expansions when you type `.` inside a method. In three paired replays on a large Crystal project, the WASM engine’s median time to process the edit and return completions fell from 824 to 9.5 ms after the dot and from 828 to 8.2 ms after the first letter.
@@ -94,7 +101,7 @@ To reproduce this comparison, use `connect(root, program, args, {waitMs: 0})` fr
 | Local desktop | In a trusted folder with Crystal installed, VS Code can format a whole `.cr` buffer, format on save and run cancellable `crystal build --no-codegen` checks for saved Crystal and ECR files. | These are [extension features](extension/README.md#build-checks-on-save). Compiler checks can execute project macros. Native `--macros` enables compiler reflection and on-demand generators for unpinned programs. |
 | Project selection | [Multiple entrypoints](docs/reference.md#project-settings), flags and Crystal version guards per folder. VS Code can switch entrypoints without saving. | A version pin controls analysis only. One active entrypoint per folder, one SDK per server. Reload after project configuration changes. |
 | Sync and indexing | Full-text synchronization uses UTF-16 positions and incremental Tree-sitter edits. VS Code watches project files. Native stdio consumes client file events. Both support multiple initial roots. | No ranged document sync or live root reconfiguration in the engine. Workspace discovery caps at 10,000 files. An incomplete index blocks rename. |
-| Responsiveness | Indexing progress, native reference progress and a VS Code status indicator on slow operations. A newer save supersedes the previous build in that folder. | Build cancellation stops the compiler process tree. Cancelling an interactive VS Code request drops the reply. It does not interrupt a running WASM query. |
+| Responsiveness | Indexing progress, native reference progress and a VS Code status indicator on slow operations. A newer save supersedes the previous build in that folder. | Build cancellation stops the compiler process tree. The native server and hosts with shared memory support [cooperative cancellation](docs/reference.md#cancellation). Other browsers can drop queued work and discard replies. |
 | Agents | [Eight read-only MCP tools](docs/reference.md#coding-agents) and a native `inspect` command. | Separate from the LSP provider count. |
 
 ## How well do results hold up?

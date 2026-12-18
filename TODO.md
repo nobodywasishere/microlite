@@ -3,8 +3,6 @@
 ## Native host and responsiveness
 
 - [ ] Resolve the native and WASM handling of HTML macro data. Opening `_macros_inherited.html` over stdio returns `-32602`. Verify all 28 excluded definition sites before comparing the two hosts on the full corpus.
-- [ ] Reuse independent macro expansions when editing a block. The [two compiler probes](bench/limits.md#two-compiler-edits) show that an edit inside `record CompilerConfig` rebuilds the SDK even when the source parses cleanly.
-
 - [ ] Preserve structural evidence when a trailing dot ends an incomplete `if` condition. In [probes 22 and 23](bench/phase-baseline.md#completion-correctness-on-the-24-compiler-edit-sites), untyped `host.` loses all members. Typing a letter, adding parentheses or supplying a type restores the expected methods.
 
 ## Live ECR in the caller’s scope

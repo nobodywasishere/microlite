@@ -162,6 +162,14 @@ The prelude supplies types such as `String` and `Deque`. Add `require "http/clie
 
 For paths such as `c/string`, Microlite uses the project's architecture and platform flags, falling back to the desktop host. Specify `musl` for a musl target on a GNU/Linux host. This lookup leaves the configured analysis flags and compiler arguments unchanged.
 
+## Cancellation
+
+Hover, completion and navigation can pass queued searches, inlay hints and diagnostic requests. Microlite preserves edit order and processes small batches so searches still make progress.
+
+Native clients can send `$/cancelRequest` or cancel the request’s work progress token. The stdin reader signals the running query as soon as it reads the cancellation. A full input queue can delay that signal. Searches and type inference check for cancellation between steps. A new hover alone does not stop a running search.
+
+The VS Code worker shares a cancellation flag on desktop and in isolated web hosts. Browsers without shared memory can cancel queued requests and discard stale replies, but a running synchronous WASM call must finish first.
+
 ## Requires and templates
 
 * Inside `require "..."`, completion and F12 use the same resolver. Local files use `./` or `../`. A file at `lib/widgets/src/parser.cr` can be imported as `widgets/parser`. Microlite suggests files it can resolve from indexed buffers, the project's `lib` directory and the selected standard library. It does not index every directory on a custom compiler search path.

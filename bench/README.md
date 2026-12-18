@@ -1,5 +1,7 @@
 # Comparing Crystal language servers
 
+Start with the [0.40.0 comparison with Crystalline and Lattice](0.40.0.md), the [430-call audit](audit-0.40.0.md), [edit sessions and memory](edit-sessions.md) and [reference and rename coverage](references.md#generated-methods-and-unrestricted-parameters).
+
 See the [structural inference and latency comparison](structural.md), [caller-independent inference replay](inference.md), [0.22.0 checks](0.22.0.md), [0.21.1 goals and comparison](0.21.1.md), [0.21.0 editor and navigation results](0.21.0.md), [0.14.0 version guard and navigation results](0.14.0.md), [0.13.0 live macro results](0.13.0.md), [0.12.0 semantic baseline](0.12.0.md) and [reference coverage guide](references.md). Run these commands from Microlite's root. Use **trusted checkouts and binaries only**. The compiler executes compile-time code and some servers compile during initialization. The benchmark works on a temporary export. It leaves the original checkout alone.
 
 ## Live diagnostics
@@ -43,7 +45,9 @@ The export contains 1,646 Crystal files under `src/` and 662 under `spec/`, plus
 ```sh
 # Optional when an LSP resolves into a second installation of this same SDK.
 # export SDK_COPY=/opt/homebrew/share/crystal/src
-for probes in bench/crystal-1.22.3.txt "$stage/probes.txt"; do
+# Native stdio treats HTML as macro data. Use one common input for all servers.
+grep -E '^[^:]+\.(cr|ecr):' "$stage/probes.txt" > "$stage/native.txt"
+for probes in bench/crystal-1.22.3.txt "$stage/native.txt"; do
   name=$(basename "$probes")
   node bench/definitions.mjs "$project" "$probes" target/release/microlite --stdio > "$stage/microlite-$name.jsonl"
   node bench/definitions.mjs "$project" "$probes" crystalline > "$stage/crystalline-$name.jsonl"
@@ -52,10 +56,10 @@ done
 
 The score is the number of exact declaration file and line matches divided by **all** probes. Returning extra targets counts as incorrect. Null or empty replies count as unanswered. `includesExpected` separately counts every reply that contains the expected target. With `SDK_COPY` set, two SDK paths count as identical only if their relative paths and file contents agree. The client aborts on timeout, failed RPCs and invalid messages. Discard partial output if a command fails.
 
-Compare complete runs with the same anchors in the same order. The comparison reports how many previously correct locations were retained, gained or lost. It rejects partial runs and mismatched expected targets.
+Compare complete runs with the same anchors in the same order. The comparison reports retained, gained and lost matches. When both runs include timings, it also compares elapsed request time for the calls both got exactly right. It rejects partial runs and mismatched expected targets.
 
 ```sh
-node bench/compare.mjs "$stage/probes.txt" "$stage/crystalline-probes.txt.jsonl" "$stage/microlite-probes.txt.jsonl"
+node bench/compare.mjs "$stage/native.txt" "$stage/crystalline-native.txt.jsonl" "$stage/microlite-native.txt.jsonl"
 ```
 
 Each JSONL record preserves the query, expected and returned targets, verdict and elapsed milliseconds. Summaries on stderr separate same-file and cross-file calls. Compiler traces additionally distinguish implicit and explicit receivers. To change the sample size, run `node bench/sample.mjs "$project" "$stage/calls.jsonl" 4096` and save its stdout.
@@ -65,7 +69,7 @@ Each JSONL record preserves the query, expected and returned targets, verdict an
 Replay the saved cross-file misses from one or more disjoint compiler samples in a fresh, untimed server. Pass each probe file followed by its complete definition results. Use the same export and server settings as the original run. Keep the saved inputs fixed to check a newer executable.
 
 ```sh
-node bench/receivers.mjs "$project" "$stage/probes.txt" "$stage/microlite-probes.txt.jsonl" \
+node bench/receivers.mjs "$project" "$stage/native.txt" "$stage/microlite-native.txt.jsonl" \
   -- target/release/microlite --stdio > "$stage/receivers.jsonl"
 MICROLITE=target/release/microlite node --test bench/receivers.test.mjs
 ```
@@ -79,7 +83,8 @@ Prepare the export above with the current [visitor](targets.cr). It records thre
 Run only on a trusted export. The [capture script](reflect.mjs) executes project macros with the save check's reflection hook. The output contains absolute file URIs and generated source. Keep it local and replay it only on the same unchanged export. Use ordinary stdio for both runs so the second receives exactly the captured declarations.
 
 ```sh
-node bench/sample.mjs "$project" "$stage/calls.jsonl" 12669 --generated > "$stage/generated.txt"
+node bench/sample.mjs "$project" "$stage/calls.jsonl" 12669 --generated > "$stage/generated-all.txt"
+grep -E '^[^:]+\.(cr|ecr):' "$stage/generated-all.txt" > "$stage/generated.txt"
 node bench/reflect.mjs "$project" src/compiler/crystal.cr i_know_what_im_doing > "$stage/expansions.json"
 node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/microlite --stdio > "$stage/static.jsonl"
 MICROLITE_EXPANSIONS="$stage/expansions.json" node bench/definitions.mjs "$project" "$stage/generated.txt" target/release/microlite --stdio > "$stage/reflected.jsonl"
@@ -98,7 +103,7 @@ cp -R "$project"/. "$stage/reduced"
 sed '$d' "$project/src/compiler/crystal.cr" > "$stage/reduced/src/compiler/crystal.cr"
 reduced=$(cd "$stage/reduced" && pwd -P)
 (cd "$reduced" && CRYSTAL_PATH="lib:$reduced/src" ../targets src/compiler/crystal.cr i_know_what_im_doing > ../reduced.jsonl)
-node bench/unreached.mjs "$reduced" "$stage/reduced.jsonl" "$stage/probes.txt" > "$stage/reduced.txt"
+node bench/unreached.mjs "$reduced" "$stage/reduced.jsonl" "$stage/native.txt" > "$stage/reduced.txt"
 for root in "$project" "$reduced"; do
   CRYSTAL_PATH="lib:$root/src" node bench/definitions.mjs "$root" "$stage/reduced.txt" target/release/microlite --stdio \
     > "$stage/retention-$(basename "$root").jsonl"
