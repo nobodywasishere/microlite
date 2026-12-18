@@ -204,7 +204,7 @@ impl<'a> Ctx<'a> {
     // A hook explains a dynamic call, but its signature is not the call's
     // signature. Keep it out of rename, parameter hints and overload selection.
     pub fn navigation_targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
-        self.resolved_targets(node, byte, self.has_missing_hooks())
+        self.resolved_targets(node, byte, !self.options.renaming)
     }
 
     // Rank overloads independently for each receiver. A typed parameter on
@@ -213,7 +213,7 @@ impl<'a> Ctx<'a> {
         &self,
         node: Node<'a>,
         byte: usize,
-        allow_missing: bool,
+        navigation: bool,
     ) -> Vec<(&str, &Declaration)> {
         if let Some(targets) = self.macro_targets(node) {
             return self.narrow_overloads(node, targets, 0);
@@ -235,7 +235,8 @@ impl<'a> Ctx<'a> {
         let resolve = |arm: &Receiver| {
             let methods =
                 self.narrow_overloads(expr, self.call_targets(expr, arm, &name, external), 0);
-            if allow_missing
+            if navigation
+                && self.has_missing_hooks()
                 && let Some(expansion) = self.missing(expr, arm, &name, external, &methods, 0)
             {
                 return vec![expansion.hook];
@@ -247,6 +248,7 @@ impl<'a> Ctx<'a> {
         };
         let mut results: Vec<(&str, &Declaration)> = vec![];
         let partial = target.name.has_unknown_arm();
+        let mut missing = false;
         for arm in arms {
             let mut methods = resolve(&arm);
             // An inferred interface can mix shared implementations with
@@ -254,8 +256,14 @@ impl<'a> Ctx<'a> {
             if partial {
                 methods.retain(|(_, d)| !d.signature.starts_with("abstract def "));
             }
+            // An open union may retain an arm from a guard we cannot
+            // prove exits. Offer a single concrete destination, but never
+            // use this evidence for rename, overloads or parameter hints.
             if methods.is_empty() {
-                return vec![];
+                if !partial || !navigation {
+                    return vec![];
+                }
+                missing = true;
             }
             for item in methods {
                 if !results
@@ -265,6 +273,9 @@ impl<'a> Ctx<'a> {
                     results.push(item);
                 }
             }
+        }
+        if missing && results.len() != 1 {
+            return vec![];
         }
         results
     }

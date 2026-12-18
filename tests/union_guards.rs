@@ -466,3 +466,35 @@ fn a_guard_only_refines_the_branch_and_write_that_it_dominates() {
         "Bool | String",
     );
 }
+
+#[test]
+fn open_union_navigation_requires_one_concrete_destination_when_an_arm_is_missing() {
+    let lib = r#"class Record
+  def save; end
+end
+class Other
+  def save; end
+end
+def run(flag)
+"#;
+    for (value, expected) in [
+        ("flag ? Record.new : (other ? nil : unknown)", true),
+        ("flag ? nil : (other ? unknown : Record.new)", true),
+        ("flag ? nil : Record.new", false),
+        (
+            "flag ? Record.new : (other ? nil : (third ? Other.new : unknown))",
+            false,
+        ),
+        ("flag ? nil : unknown", false),
+    ] {
+        let src = format!("{lib}  item = {value}\n  item.sa¦ve\nend");
+        let locations = query("definition", &src);
+        if expected {
+            assert_eq!(locations.as_array().unwrap().len(), 1, "{src}: {locations}");
+            assert_eq!(locations[0]["range"]["start"]["line"], 1);
+            assert!(query("prepareRename", &src).is_null(), "{src}");
+        } else {
+            assert_eq!(locations, json!([]), "{src}");
+        }
+    }
+}
