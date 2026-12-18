@@ -1,8 +1,19 @@
 # Microlite feature inventory
 
-**Microlite 0.37.0 · December 17, 2026**
+**Microlite 0.38.0 · December 17, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
+
+## Changes in 0.38.0
+
+- Hover shows inferred types on constants such as `VERSION : Int32 = 1`. When Microlite knows the binding but cannot infer its type, hover shows `name : _`.
+- In a `case` expression, hover and Go to Definition resolve calls such as `when .foo?` against the subject. Typing `when .` offers its members.
+- Type inference follows the return type of `Proc#call`, including calls on unions of procs.
+- Project queries wait for the initial workspace and standard library scans. An unreadable file no longer leaves navigation waiting indefinitely.
+
+## Changes in 0.37.0
+
+- Saving a file reuses the open buffer’s syntax tree and declaration index when its contents match the disk. In the [compiler benchmark](bench/phase-baseline.md#0360-to-0370-with-save-reuse), median time to Go to Definition fell 36% after a save and 43% after a revert.
 
 ## Changes in 0.36.0
 
