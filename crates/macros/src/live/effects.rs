@@ -144,6 +144,15 @@ fn literal_loop(ctx: &Context, doc: &Document, node: Node) -> Option<String> {
     Some(eval.output)
 }
 
+// A guard inside a header can change a name or declaration nesting.
+pub(super) fn statement(doc: &Document, parent: Node, node: Node) -> bool {
+    let before = &doc.text[parent.start_byte()..node.start_byte()];
+    let after = &doc.text[node.end_byte()..parent.end_byte()];
+    let boundary = [';', '\r', '\n'];
+    before.rsplit(boundary).next().unwrap().trim().is_empty()
+        && after.split(boundary).next().unwrap().trim().is_empty()
+}
+
 fn projection(
     doc: &Document,
     node: Node,
@@ -154,20 +163,12 @@ fn projection(
     let mut vars = HashMap::new();
     let mut source = String::new();
     while let Some(n) = pending.pop() {
-        // Flatten alternatives only between statements. A condition in a
-        // header can change an identifier or a declaration's nesting.
         if n != node
             && matches!(n.kind(), "macro_if" | "macro_unless" | "macro_for")
             && let Some(parent) = n.parent()
+            && !statement(doc, parent, n)
         {
-            let before = &doc.text[parent.start_byte()..n.start_byte()];
-            let after = &doc.text[n.end_byte()..parent.end_byte()];
-            let boundary = [';', '\r', '\n'];
-            if !before.rsplit(boundary).next()?.trim().is_empty()
-                || !after.split(boundary).next()?.trim().is_empty()
-            {
-                return None;
-            }
+            return None;
         }
         match n.kind() {
             "expressions" => {

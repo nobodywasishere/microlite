@@ -852,3 +852,36 @@ Cup.new.pour
     );
     expect(&mut s, &["Undefined method 'wrong' for Int32"]);
 }
+
+#[test]
+fn an_unknown_inner_guard_only_opens_the_types_it_could_change() {
+    let mut s = Server::default();
+    sdk(&mut s, "prelude", SDK);
+    let uri = "file:///app/script.cr";
+    let source = r#"{% unless false %}
+  {% for owner in [Int32, Bool] %}
+    struct {{ owner.id }}
+      def stable; end
+    end
+  {% end %}
+  {% if env("OPTION") %}
+    class String; def maybe; end; end
+  {% else %}
+    struct Bool; def maybe; end; end
+  {% end %}
+{% end %}
+1.stable
+1.missing
+true.maybe
+"tea".maybe"#;
+    open(&mut s, uri, source);
+    let errors = report_at(&mut s, uri);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["message"], "Undefined method 'missing' for Int32");
+    let splice = source.replace(
+        "class String; def maybe; end; end",
+        r#"{{ read_file("more.cr").id }}"#,
+    );
+    edit(&mut s, uri, 2, &splice);
+    assert!(report_at(&mut s, uri).is_empty());
+}

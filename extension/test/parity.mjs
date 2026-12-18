@@ -586,6 +586,13 @@ test("platform guards in the full prelude keep missing-method diagnostics active
     assert.deepEqual(items.map(d => d.message), [
       "Undefined method 'pour' for Cup", "Undefined method 'szie' for String"
     ], platform);
+    const script = { uri: "memfs:///demo/test.cr" };
+    send("textDocument/didOpen", { textDocument: { ...script, version: 1,
+      text: "foo : Int32 = 1\nfoo.meow\nbar = 2\nbar.purr" } });
+    const result = send("textDocument/diagnostic", { textDocument: script });
+    assert.deepEqual(result.items.map(d => d.message), [
+      "Undefined method 'meow' for Int32", "Undefined method 'purr' for Int32"
+    ], platform);
   }
 });
 

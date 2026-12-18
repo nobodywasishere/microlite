@@ -43,9 +43,24 @@ fn render_site(
     }
     let call = root.named_child(0)?;
     let Some(name) = site.name.as_deref() else {
-        let Some(super::Expansion { source, .. }) =
-            super::inline_at(ctx, &doc, call, site.origin.0)
-        else {
+        let source = super::inline_at(ctx, &doc, call, site.origin.0)
+            .map(|expansion| expansion.source)
+            .or_else(|| {
+                // A known guard can wrap independent declarations and an
+                // undecidable nested guard. Let the fragment index schedule
+                // each nested statement, keeping splices and bindings intact.
+                let arm = ctx.target.selected_arm(&doc, call)??;
+                arm.named_children(&mut arm.walk())
+                    .all(|n| match n.kind() {
+                        "macro_content" => true,
+                        "macro_if" | "macro_unless" | "macro_for" => {
+                            effects::statement(&doc, arm, n)
+                        }
+                        _ => false,
+                    })
+                    .then(|| doc.source(arm).to_owned())
+            });
+        let Some(source) = source else {
             if effects::bound(
                 ctx,
                 &doc,
@@ -1088,11 +1103,18 @@ end"#,
 {% end %}"#,
         );
         let live = collect(&program);
-        for name in ["Always", "Int32", "Int64", "Old"] {
+        for name in ["Int32", "Int64", "Old"] {
             assert!(!live.complete_for(name), "{name}");
         }
         assert!(live.complete_for("String"));
-        assert!(live.get("source").is_none());
+        assert!(live.complete_for("Always"));
+        assert!(
+            live.get("source")
+                .unwrap()
+                .1
+                .constants
+                .contains_key("Always")
+        );
         let nested = index(
             r#"{% if env("ONE") %}
   {% if env("TWO") %}class Other; end{% end %}
