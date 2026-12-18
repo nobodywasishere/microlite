@@ -1326,7 +1326,7 @@ fn accessor_default(paths: &Interner, doc: &Document, call: Node) -> Option<Type
 
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
-fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<TypeRef> {
+fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Summary> {
     let mut rhs = match node.kind() {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
@@ -1363,11 +1363,23 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Typ
             conditions::reaching_writes(doc, body, name)?.as_slice(),
             [None]
         ) {
-            return declared_type(paths, doc, param);
+            return declared_type(paths, doc, param).map(Summary::Named);
         }
         return None;
     }
-    initializer_type(paths, doc, rhs)
+    if let Some(ty) = initializer_type(paths, doc, rhs) {
+        return Some(Summary::Named(ty));
+    }
+    match rhs.kind() {
+        "instance_var" | "class_var" => returns::collect(paths, doc, node, rhs),
+        "call" => projection(paths, doc, rhs, |mut receiver| {
+            if receiver.kind() == "expressions" && receiver.named_child_count() == 1 {
+                receiver = receiver.named_child(0)?;
+            }
+            initializer_type(paths, doc, receiver).map(Summary::Named)
+        }),
+        _ => None,
+    }
 }
 
 impl Index {
@@ -1590,22 +1602,33 @@ impl Index {
             // Crystal's instance accessors declare backing storage for typed
             // arguments and assignments. Lazy and bang getters keep nilable
             // storage even when the public method guarantees a value.
-            if !class && let Some(ty) = ty.as_ref().or(lazy) {
-                let (storage, storage_limit) = Limits::capture(|| {
-                    if name.ends_with('!') || call.child_by_field_name("block").is_some() {
-                        crate::types::unions::optional(ty).map(|s| self.paths.typed(&s))
-                    } else {
-                        Some(ty.clone())
-                    }
-                });
+            let (storage, storage_limit) = Limits::capture(|| {
+                if class {
+                    return None;
+                }
+                let Some(ty) = ty.as_ref().or(lazy) else {
+                    return field_initializer(&self.paths, doc, arg);
+                };
+                let stored = if name.ends_with('!') || call.child_by_field_name("block").is_some() {
+                    crate::types::unions::optional(ty).map(|s| self.paths.typed(&s))
+                } else {
+                    Some(ty.clone())
+                };
+                stored.map(Summary::Named)
+            });
+            if let Some(storage) = storage {
                 self.declare(doc, call, id, owner, 8);
                 let field = self.declarations.last_mut().unwrap();
                 field.generated = true;
                 field.field_restriction = arg.kind() == "type_declaration";
                 field.lazy_field = lazy.map(|_| LazyField::Getter);
                 field.name = format!("@{base}");
-                field.signature = format!("@{base} : {}", storage.as_deref().unwrap_or(UNKNOWN));
-                field.ty = storage.map(Summary::Named);
+                let restriction = match &storage {
+                    Summary::Named(ty) => ty.as_str(),
+                    _ => UNKNOWN,
+                };
+                field.signature = format!("@{base} : {restriction}");
+                field.ty = Some(storage);
                 field.summary_limited = type_limit.is_some()
                     || storage_limit.is_some()
                     || (lazy.is_some() && default_limit.is_some());
@@ -1804,7 +1827,7 @@ impl Index {
                     } else if node.kind() == "macro_def" {
                         macros::expression(&self.paths, doc, body?)
                     } else if matches!(kind, 8 | 13) {
-                        field_initializer(&self.paths, doc, node).map(Summary::Named)
+                        field_initializer(&self.paths, doc, node)
                     } else if node.kind() == "const_assign" {
                         returns::constant(&self.paths, doc, node, owner)
                     } else {

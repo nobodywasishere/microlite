@@ -551,3 +551,112 @@ end"#;
         "@next : Pointer(Int32)",
     );
 }
+
+#[test]
+fn field_copies_follow_declared_storage_across_reopenings_and_inheritance() {
+    let lib = r#"class Base(T)
+  getter source : T, copy
+  def initialize(@source)
+    @copy = @source
+    @alias = @copy
+  end
+end
+class Page < Base(String); end
+class String
+  def present; end
+end"#;
+    for field in ["@copy", "@alias"] {
+        let usage = format!("class Page\n def check; {field}.pre¦sent; end\nend");
+        definition(lib, &usage, 9, 6);
+    }
+    hover(lib, "x = Page.new(input).copy\n¦x", "x : String");
+    hover(lib, "x = Base(Int32).new(input).copy\n¦x", "x : Int32");
+}
+
+#[test]
+fn field_copy_cycles_stay_unknown_and_restrictions_win() {
+    let lib = r#"class Node
+  getter left, right, pinned : String
+  def initialize
+    @left = @right
+    @right = @left
+    @pinned = @right
+  end
+end"#;
+    for (field, expected) in [("left", "_"), ("right", "_"), ("pinned", "String")] {
+        hover(
+            lib,
+            &format!("class Node\n def read; ¦@{field}; end\nend"),
+            &format!("@{field} : {expected}"),
+        );
+    }
+}
+
+#[test]
+fn field_factories_use_indexed_result_types_and_preserve_unknowns() {
+    let lib = r#"module Shop
+  class SKU
+    def self.lookup : SKU; end
+    def self.lookup(code) : String; end
+    def label; end
+  end
+  class Stock
+    @next = SKU.lookup
+    getter main
+    def initialize
+      @main = SKU.lookup
+      @code = SKU.lookup(1)
+    end
+    def initialize(name)
+      @main = name
+    end
+  end
+end
+class SKU
+  def self.lookup : Bool; end
+end"#;
+    for (field, expected) in [
+        ("@next", "Shop::SKU"),
+        ("@code", "String"),
+        ("@main", "~Shop::SKU"),
+    ] {
+        hover(
+            lib,
+            &format!("class Shop::Stock\n def read; ¦{field}; end\nend"),
+            &format!("{field} : {expected}"),
+        );
+    }
+    definition(
+        lib,
+        "class Shop::Stock\n def read; @next.la¦bel; end\nend",
+        4,
+        8,
+    );
+}
+
+#[test]
+fn typed_literals_and_accessor_factories_keep_their_member_results() {
+    let lib = r#"class Hash(K,V)
+  def freeze : self; self; end
+end
+class List(T)
+  def self.empty : self; new; end
+  def count; end
+end
+alias Names = List(String)
+class Store
+  property entries = Names.empty
+  @records = ({} of String => Int32).freeze
+end"#;
+    hover(
+        lib,
+        "class Store\n def read; ¦@records; end\nend",
+        "@records : Hash(String, Int32)",
+    );
+    hover(
+        lib,
+        "class Store\n def read; ¦@entries; end\nend",
+        "@entries : List(String)",
+    );
+    definition(lib, "Store.new.entries.co¦unt", 5, 6);
+}

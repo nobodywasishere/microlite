@@ -34,7 +34,7 @@ impl<'a> Ctx<'a> {
         budget: &mut u8,
     ) -> Option<Receiver> {
         if name.starts_with('@') {
-            return self.field_type(target, name);
+            return self.field_result(target, name, budget);
         }
         let mut matches = self.lookup(target, name, external);
         matches.retain(|(_, d)| {
@@ -177,7 +177,7 @@ impl<'a> Ctx<'a> {
         let summary = self.indexed_summary(method);
         if method.generated && summary.is_none() && !target.class && !method.name.ends_with('=') {
             let field = format!("@{}", method.name.trim_end_matches('?'));
-            return self.field_type(target, &field);
+            return self.field_result(target, &field, budget);
         }
         let summary = summary?;
         let result = self.summary(target, method, budget, |budget| {

@@ -4,6 +4,7 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions::Results};
 use crate::index::LazyField;
 use crate::types::unions::UNKNOWN;
+use microlite_types::Limits;
 
 impl Ctx<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
@@ -35,8 +36,18 @@ impl Ctx<'_> {
     }
 
     pub(super) fn field_type(&self, target: &Receiver, name: &str) -> Option<Receiver> {
+        let mut budget = Limits::SUMMARY_BUDGET;
+        self.field_result(target, name, &mut budget)
+    }
+
+    pub(super) fn field_result(
+        &self,
+        target: &Receiver,
+        name: &str,
+        budget: &mut u8,
+    ) -> Option<Receiver> {
         let fields = self.field_sources(target, name);
-        let resolve = |field: &Declaration| {
+        let mut resolve = |field: &Declaration| {
             match &field.ty {
                 // Inside the generic class itself, T is still a type name.
                 // Do not discard the enclosing Pointer(T) or Array(T).
@@ -44,7 +55,12 @@ impl Ctx<'_> {
                     Some(self.resolve_in(field.owner(), ty))
                 }
                 Some(Summary::Named(ty)) => self.specialize(target, field.owner(), ty),
-                _ => None,
+                // A field can copy another field or hold a factory result.
+                // Share the normal summary budget and cycle detection.
+                Some(_) => Some(microlite_types::display(
+                    self.method_result(target, field, budget),
+                )),
+                None => None,
             }
         };
         let mut result = Results::new(&self.paths);
