@@ -81,14 +81,22 @@ exports.run = async function () {
     assert.equal(document.getText(), "text", language);
   }
 
-  const words = await typing("crystal", "@@pool.empty?");
-  for (const [column, expected] of [[3, "@@pool"], [9, "empty?"]]) {
-    const range = words.document.getWordRangeAtPosition(new vscode.Position(0, column));
-    assert.equal(words.document.getText(range), expected);
+  const names = "@@pool.empty? save! :symbol Foo::Bar";
+  const words = await typing("crystal", names);
+  for (const word of ["@@pool", "empty?", "save!", ":symbol", "Foo::Bar"]) {
+    const column = names.indexOf(word) + 2;
+    const position = new vscode.Position(0, column);
+    const range = words.document.getWordRangeAtPosition(position);
+    assert.equal(words.document.getText(range), word.split("::")[0]);
+    // The mouse word selection command uses editor.wordSeparators.
+    await run("_wordSelect", { position: { lineNumber: 1, column: column + 1 } });
+    await waitFor(() => words.selection.contains(position), "No word selection");
+    assert.equal(words.document.getText(words.selection), word);
   }
+  const block = await typing("crystal", "item");
   await run("editor.action.selectAll");
   await typeText("|");
-  assert.equal(words.document.getText(), "|@@pool.empty?|");
+  assert.equal(block.document.getText(), "|item|");
 
   for (const [prefix, quote, expected] of [
     ["s = ", '"', 's = ""'], ["ch = ", "'", "ch = ''"],

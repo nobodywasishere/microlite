@@ -54,6 +54,9 @@ test("only the ECR opener inserts a template closer", () => {
 });
 
 test("Crystal words retain sigils and method suffixes without swallowing operators", () => {
+  const separators = contributes.configurationDefaults["[crystal]"]["editor.wordSeparators"];
+  for (const ch of "@!?:") assert.ok(!separators.includes(ch), ch);
+  for (const ch of ".=|()") assert.ok(separators.includes(ch), ch);
   const words = new RegExp(languageConfig("crystal").wordPattern, "g");
   for (const [source, expected] of [
     ["@name @@pool _private :symbol", ["@name", "@@pool", "_private", ":symbol"]],

@@ -51,7 +51,10 @@
       }
     },
     "configurationDefaults": {
-      "[crystal]": { "editor.wordBasedSuggestions": "off" }
+      "[crystal]": {
+        "editor.wordBasedSuggestions": "off",
+        "editor.wordSeparators": "`~#$%^&*()-=+[{]}\\|;'\",.<>/"
+      }
     },
     "languages": [
       { "id": "crystal", "aliases": ["Crystal", "crystal"], "extensions": [".cr"], "configuration": "./language-configuration.json", "firstLine": "^#!.*\\bcrystal\\b" },

@@ -39,6 +39,10 @@ end
 
 Microlite looks for types in the active program that support both calls. A type with only `speak` drops out. Remove `pet.wag` and the list can grow. Adding calls to `greet` does not change the list. An inherited method shared by several matches appears once. Incomplete indexing and unresolved macros can leave gaps.
 
+VS Code pairs brackets and quotes as you type. Select text and type `|` to wrap a Crystal block parameter. Double-clicking selects names such as `@@pool`, `empty?`, `save!` and `:symbol` in full. Since VS Code uses one list of word separators for the language, this also selects `Foo::Bar` as a unit. **Toggle Line Comment** uses `#` in Crystal and `/` in Slang. In ECR it wraps plain template text in `<%# … %>`. ECR tags cannot nest. Typing `<%` inserts the matching `%>`.
+
+With VS Code’s **Editor: Auto Indent** set to `full`, Enter indents Crystal block bodies and typing a branch or `end` moves it back one level. This works independently of automatic block closing.
+
 To insert `end` on Enter, enable `microlite.autoEnd` in Settings. It defaults to off. After a complete header such as `def total`, `class Invoice`, `if ready?` or `items.each do |item|`, the caret goes on the indented body line. Undo removes the newline and closer together. The command skips existing closers, uncertain matches, paste, multiple cursors and ECR. The manual quick fix is still available.
 
 ## Macros and blocks
