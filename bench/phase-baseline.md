@@ -448,6 +448,27 @@ A separate 24-site completion replay returned the same 3,798 suggestions in the 
 - 0.37.0 used native SHA-256 `af09a037b069571c29c7348d1ec1a2f667b88462ac68fd1c901111a04d7c7fe6` and WASM SHA-256 `8377645b87407a2c9acc20407fb59fb3b48aa3dbf264d7f071bf552abaf16c25`.
 - 0.38.0 used native SHA-256 `c2b1a52ae73d952dbdffdc7959e42a10493d6b0c07a752a60280860a341c61ff` and WASM SHA-256 `5705a4ee3712b8c97db06064e9a8f162e45f818e02b4043396ae3f143fe6d07c`.
 
+### Revisiting the 0.38.0 edit timings
+
+In the original run, each site had 50 timings per build. Across 24 sites, the median increase in each site’s median time was 2.03% for open and 1.33% for revert. The largest increases were 5.18% and 5.57%. In every session, the ten edits at `src/compiler/crystal/syntax/parser.cr:85:7` accounted for the ten slowest reverts and ten of the eleven slowest opens. The first open was always slowest. The p95 cutoff falls at the 13th slowest request, so a few slower edits elsewhere can move it.
+
+We repeated only the native edit workload with the same 0.37.0 (A) and 0.38.0 (B) binaries and `bd01c48` (C). Five rounds ran in order ABC, BCA, CAB, ACB and CBA. All 15 serial sessions completed 240 cycles, matched 24/24 initial definitions and passed the stale-result checks. We retained C’s 24.9 s second session, with open and revert p95s of 18.668 and 22.265 ms. The table shows the median p50 / p95 in milliseconds across all five rounds.
+
+| Workload | A | B | C |
+| --- | ---: | ---: | ---: |
+| Open to definition | 3.335 / 9.479 | 3.395 / 9.433 | 3.342 / 9.222 |
+| References | 20.705 / 58.992 | 20.972 / 61.883 | 20.562 / 58.961 |
+| Incomplete completion | 2.247 / 30.387 | 2.204 / 30.410 | 2.257 / 30.309 |
+| Save to definition | 2.862 / 27.423 | 3.005 / 27.676 | 2.872 / 28.625 |
+| Reopen to hover | 2.749 / 13.158 | 2.905 / 13.267 | 2.830 / 13.236 |
+| Revert to definition | 2.217 / 11.966 | 2.337 / 11.415 | 2.223 / 11.932 |
+
+All 12 comparisons passed the unchanged 15% limit for each pair. The original misses did not recur with B. Its open p95 fell 0.5% and revert p95 fell 4.6% relative to A. The replay does not isolate a responsible commit.
+
+C includes several inference changes and `92348d2`, which skips trailing-dot recovery for periods in comments. A separate parsing benchmark for that change measured median `Document::new` time falling from 2.404 to 2.271 ms for `path.cr` and 1.186 to 1.089 ms for `uri.cr`. Those measurements cover parsing alone.
+
+C used native SHA-256 `a927b89d30b8250ea4fd37e5f7b0a03e6e12c5d27a4924a06095de8fe2b573c6`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
