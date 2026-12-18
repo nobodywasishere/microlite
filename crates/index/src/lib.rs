@@ -745,10 +745,6 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         return None;
     }
     let flow = flow::Flow::collect(doc, method, Limits::INDEX_FLOW_STEPS)?;
-    if flow.values.len() > Limits::INDEX_ALTERNATIVES {
-        Limits::hit("INDEX_ALTERNATIVES");
-        return None;
-    }
     if flow.values.is_empty() {
         return (!flow.incomplete).then(|| Summary::Named(paths.typed("NoReturn")));
     }
@@ -762,11 +758,11 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
     }
     let mut arms = Vec::new();
     if flow.incomplete {
-        arms.push(Summary::Unknown);
+        add_alternative(&mut arms, Summary::Unknown)?;
     }
     for exit in flow.values {
         let Some(expr) = exit else {
-            arms.push(Summary::Named(paths.typed("Nil")));
+            add_alternative(&mut arms, Summary::Named(paths.typed("Nil")))?;
             continue;
         };
         // Resolve assignments to a local before discarding the tree.
@@ -786,26 +782,40 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
                     .or_else(|| returns::collect(paths, doc, method, rhs))
             })?;
         } else if local {
-            arms.push(returns::guarded_local(paths, doc, method, expr).unwrap_or(Summary::Unknown));
+            add_alternative(
+                &mut arms,
+                returns::guarded_local(paths, doc, method, expr).unwrap_or(Summary::Unknown),
+            )?;
         } else {
             let summary = summarize_expr(paths, doc, method, expr)
                 .or_else(|| returns::collect(paths, doc, method, expr));
-            arms.push(summary.unwrap_or(Summary::Unknown));
+            add_alternative(&mut arms, summary.unwrap_or(Summary::Unknown))?;
         }
     }
     alternatives(arms)
 }
 
+// Charge the width of the symbolic result. The flow and reaching-write
+// walks have separate budgets for the number of statements visited.
+fn add_alternative<T: Eq>(arms: &mut Vec<T>, value: T) -> Option<()> {
+    if !arms.contains(&value) {
+        if Limits::reached(
+            "INDEX_ALTERNATIVES",
+            arms.len() == Limits::INDEX_ALTERNATIVES,
+        ) {
+            return None;
+        }
+        arms.push(value);
+    }
+    Some(())
+}
+
 fn alternatives(mut arms: Vec<Summary>) -> Option<Summary> {
-    if arms.len() > Limits::INDEX_ALTERNATIVES {
-        Limits::hit("INDEX_ALTERNATIVES");
-        return None;
+    if arms.len() > 1 {
+        return Some(Summary::Alternatives(arms.into_boxed_slice()));
     }
-    let first = arms.first()?;
-    if arms.iter().all(|arm| arm == first) {
-        return (!matches!(first, Summary::Unknown | Summary::Recursion)).then(|| arms.remove(0));
-    }
-    Some(Summary::Alternatives(arms.into_boxed_slice()))
+    arms.pop()
+        .filter(|s| !matches!(s, Summary::Unknown | Summary::Recursion))
 }
 
 fn summarize_writes<'a>(
@@ -818,17 +828,14 @@ fn summarize_writes<'a>(
     mut summarize_rhs: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<()> {
     for write in writes {
-        if arms.len() >= Limits::INDEX_ALTERNATIVES {
-            Limits::hit("INDEX_ALTERNATIVES");
-            return None;
-        }
         let Some(id) = write else {
             // A conditional write may leave an incoming argument unchanged,
             // or leave a newly introduced variable nil.
-            arms.push(
+            add_alternative(
+                arms,
                 summarize_expr(paths, doc, method, expr)
                     .unwrap_or_else(|| Summary::Named(paths.typed("Nil"))),
-            );
+            )?;
             continue;
         };
         let assign = id.parent()?;
@@ -838,21 +845,24 @@ fn summarize_writes<'a>(
             .count()
             != 1
         {
-            arms.push(Summary::Unknown);
+            add_alternative(arms, Summary::Unknown)?;
             continue;
         }
         let Some(flow) = flow::Flow::expression(doc, assign) else {
-            arms.push(Summary::Unknown);
+            add_alternative(arms, Summary::Unknown)?;
             continue;
         };
         if flow.incomplete {
-            arms.push(Summary::Unknown);
+            add_alternative(arms, Summary::Unknown)?;
         }
         for rhs in flow.values {
-            arms.push(match rhs {
-                Some(n) => summarize_rhs(n).unwrap_or(Summary::Unknown),
-                None => Summary::Named(paths.typed("Nil")),
-            });
+            add_alternative(
+                arms,
+                match rhs {
+                    Some(n) => summarize_rhs(n).unwrap_or(Summary::Unknown),
+                    None => Summary::Named(paths.typed("Nil")),
+                },
+            )?;
         }
     }
     Some(())

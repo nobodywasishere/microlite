@@ -441,10 +441,6 @@ fn collect_expr(
         Limits::hit("INDEX_FALLBACK_DEPTH");
         return None;
     }
-    if out.len() >= Limits::INDEX_ALTERNATIVES {
-        Limits::hit("INDEX_ALTERNATIVES");
-        return None;
-    }
     if expr.kind() == "or" {
         let mut cursor = expr.walk();
         let mut terms = expr
@@ -468,11 +464,13 @@ fn collect_expr(
         None if depth > 0 => Source::Unknown,
         None => return None,
     };
-    out.push(Exit {
-        source,
-        discard_nil,
-    });
-    Some(())
+    super::add_alternative(
+        out,
+        Exit {
+            source,
+            discard_nil,
+        },
+    )
 }
 
 // Retain just enough of a call to distinguish positional overloads.

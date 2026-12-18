@@ -138,3 +138,24 @@ fn class_call_shape_keeps_every_slot_without_charging_for_unused_inputs() {
         }
     }
 }
+
+#[test]
+fn only_a_new_symbolic_exit_can_exhaust_the_join_budget() {
+    let mut arms = Vec::new();
+    for i in 0..Limits::INDEX_ALTERNATIVES {
+        add_alternative(&mut arms, Summary::Pack(i)).unwrap();
+    }
+    let (ok, hit) = Limits::capture(|| add_alternative(&mut arms, Summary::Pack(0)));
+    assert_eq!((ok, hit), (Some(()), None));
+    let (overflow, hit) = Limits::capture(|| add_alternative(&mut arms, Summary::Unknown));
+    assert_eq!((overflow, hit), (None, Some("INDEX_ALTERNATIVES")));
+    assert_eq!(arms.len(), Limits::INDEX_ALTERNATIVES);
+}
+
+#[test]
+fn duplicates_still_pay_for_traversal() {
+    let body = "return 1 if flag\n".repeat(Limits::INDEX_FLOW_STEPS);
+    let (idx, hit) = Limits::capture(|| index(format!("def lookup(flag)\n{body}1\nend")));
+    assert_eq!(hit, Some("INDEX_FLOW_STEPS"));
+    assert!(idx.declarations[0].summary_limited);
+}
