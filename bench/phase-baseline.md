@@ -481,6 +481,71 @@ C includes several inference changes and `92348d2`, which skips trailing-dot rec
 
 C used native SHA-256 `a927b89d30b8250ea4fd37e5f7b0a03e6e12c5d27a4924a06095de8fe2b573c6`.
 
+## 0.38.0 to 0.39.0
+
+On December 17, 2026, we compared `e5bc692` and `9c56895` on the same Apple Silicon host. A temporary copy of the runner recorded both replies on disagreement so we could finish the comparison. Sample hashes, edit checks and the 15% timing limit were unchanged.
+
+**Definition equality failed.** Of 30,636 paired responses, 30,522 matched exactly. The same 19 sites changed on both hosts in all three rounds. Ten became exact and nine lost their exact answer. Each host gained one exact answer overall.
+
+| Host | Version | Exact | Incorrect | Empty |
+| --- | --- | ---: | ---: | ---: |
+| Native | 0.38.0 | 4,662 | 120 | 310 |
+| Native | 0.39.0 | 4,663 | 120 | 309 |
+| WASM | 0.38.0 | 4,689 | 120 | 311 |
+| WASM | 0.39.0 | 4,690 | 120 | 310 |
+
+### Changed definitions
+
+We checked the call, compiler target and returned name ranges at all 19 sites. Paths omit `src/compiler/crystal/` unless they start with `src/`. The table shows the compiler target and the change relative to it.
+
+| Call site | Method | Compiler target | 0.38.0 → 0.39.0 |
+| --- | --- | --- | --- |
+| `semantic/call_error.cr:353:13` | `puts` | `src/io.cr:247` | Exact → empty |
+| `semantic/main_visitor.cr:923:11` | `bind_to` | `semantic/bindings.cr:179` | Exact → empty |
+| `semantic/main_visitor.cr:3493:31` | `each` | `src/hash.cr:1412` | Exact → empty |
+| `semantic/main_visitor.cr:3495:21` | `type` | `semantic/bindings.cr:81` | Exact → empty |
+| `tools/print_hierarchy.cr:280:31` | `empty?` | `src/hash.cr:1392` | Exact → `src/llvm/phi_table.cr:15` |
+| `tools/print_hierarchy.cr:282:37` | `values` | `src/hash.cr:1520` | Exact → `src/llvm/phi_table.cr:3` |
+| `tools/print_hierarchy.cr:285:29` | `type?` | `semantic/bindings.cr:85` | Exact → empty |
+| `tools/print_hierarchy.cr:405:25` | `each` | `src/indexable.cr:493` | Exact → empty |
+| `tools/print_hierarchy.cr:408:55` | `to_s` | `src/string.cr:5608` | Exact → empty |
+| `codegen/codegen.cr:788:18` | `set_type` | `semantic/bindings.cr:111` | Dropped extra `semantic/bindings.cr:119` |
+| `codegen/codegen.cr:1210:13` | `type?` | `semantic/bindings.cr:85` | Empty → exact |
+| `codegen/codegen.cr:1633:7` | `set_current_debug_location` | `codegen/debug.cr:507` | Dropped extra `codegen/debug.cr:472` |
+| `macros/macros.cr:27:18` | `to_s` | `macros/interpreter.cr:757` | Empty → exact |
+| `semantic/exhaustiveness_checker.cr:398:53` | `each` | `src/indexable.cr:493` | Empty → exact |
+| `semantic/exhaustiveness_checker.cr:529:55` | `each` | `src/indexable.cr:493` | Empty → exact |
+| `semantic/semantic_visitor.cr:403:19` | `map` | `src/array.cr:1115` | Empty → exact |
+| `semantic/top_level_visitor.cr:791:76` | `sign` | `src/number.cr:206` | Empty → exact |
+| `tools/playground/server.cr:194:27` | `empty?` | `src/string.cr:3017` | Empty → exact |
+| `src/io/argf.cr:78:19` | `zero?` | `src/number.cr:373` | Empty → exact |
+
+Five losses occur in two methods that reassign `instance_vars` from a hash to its values. Two calls now jump to unrelated members of `LLVM::PhiTable`. The other seven regressions return no location. They include three calls in those two methods, `owner.all_instance_vars.each` and its yielded variable’s `type`, a conditional local’s `bind_to` and `str.puts` inside a forwarded block. The replay does not identify the commit responsible.
+
+### Timings
+
+Values are median p50 / p95 in milliseconds over three definition rounds and five edit rounds.
+
+| Workload | Per build per round | 0.38.0 | 0.39.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.566 / 6.959 | 0.554 / 7.732 |
+| WASM definitions, initial | 1,024 | 1.559 / 5.716 | 1.566 / 6.244 |
+| Native definitions, additional | 4,072 | 0.480 / 4.098 | 0.479 / 4.394 |
+| WASM definitions, additional | 4,096 | 1.469 / 4.739 | 1.464 / 4.996 |
+| Open to definition | 240 | 3.345 / 10.157 | 3.256 / 9.306 |
+| References | 20 | 19.848 / 57.673 | 14.964 / 57.498 |
+| Incomplete line completion | 240 | 2.188 / 29.807 | 2.174 / 30.568 |
+| Save to definition | 240 | 2.839 / 27.181 | 2.840 / 28.515 |
+| Reopen to hover | 240 | 2.785 / 13.221 | 2.864 / 13.902 |
+| Revert to definition | 240 | 2.185 / 11.576 | 2.178 / 11.563 |
+
+**The timing gate passed.** All 20 comparisons stayed within the 15% limit. The largest increase was 11.1% at p95 for the initial native definition sample.
+
+All ten serial edit sessions completed 240 cycles each with 24/24 exact initial jumps and no stale definitions or references. Median session wall time went from 18.46 to 18.35 seconds. Median sampled peak server RSS went from 210.73 to 213.19 MiB.
+
+- 0.38.0 used native SHA-256 `c2b1a52ae73d952dbdffdc7959e42a10493d6b0c07a752a60280860a341c61ff` and WASM SHA-256 `5705a4ee3712b8c97db06064e9a8f162e45f818e02b4043396ae3f143fe6d07c`.
+- 0.39.0 used native SHA-256 `0874822c0f7817bb0a3fed39e4e56793b295a360941146bf286da2ad568cf901` and WASM SHA-256 `46276604a285b332b71f19bd36c7c28a5aa37dae533b44b2511793b80e0e8828`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.

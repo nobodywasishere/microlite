@@ -1,8 +1,17 @@
 # Microlite feature inventory
 
-**Microlite 0.38.0 · December 17, 2026**
+**Microlite 0.39.0 · December 17, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
+
+## Changes in 0.39.0
+
+- Standalone scripts, library files and specs outside the active program use their own imports and the prelude. With complete imports, Microlite can flag `foo.meow` after either `foo = 1` or `foo : Int32 = 1`.
+- Reassignments, nested writes and `out` arguments invalidate stale type evidence. After an indented paste, live diagnostics prioritize the first pasted token.
+- Hover infers more unannotated returns, including `group_by : Hash(U, Array(T))`. More standard library results resolve on the first query, including `String#index` and `String#split` with a block.
+- Hovering over an operator such as `||` or `..` shows the expression’s result. Inference also follows compound assignments such as `+=`.
+
+**Known tradeoffs.** In three alternating runs on Kemal with the full standard library, median startup time stayed at 1.55 seconds. Startup memory rose from 104.9 to 107.8 MiB (+2.8%). The [compiler comparison](bench/phase-baseline.md#0380-to-0390) found ten newly correct Go to Definition results and nine regressions, including two jumps to unrelated LLVM declarations.
 
 ## Changes in 0.38.0
 
