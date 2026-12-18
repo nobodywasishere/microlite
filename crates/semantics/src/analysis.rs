@@ -1069,8 +1069,13 @@ impl<'a> Ctx<'a> {
         if Self::shorthand(node).is_some() {
             candidates.retain(|(_, d)| crate::parameters::accepts_call(self.doc, node, d));
         }
-        let initializers =
-            target.class && name == "new" && candidates.iter().all(|(_, d)| d.name == "initialize");
+        // An open argument could select a different factory, but cannot
+        // supply a missing block, positional argument or named label.
+        let initializers = target.class
+            && name == "new"
+            && candidates.iter().all(|(_, d)| {
+                d.name == "initialize" || !crate::parameters::accepts_call(self.doc, node, d)
+            });
         let mut dispatch = crate::parameters::Dispatch::default();
         let matches = self.select_overloads(node, candidates, depth, &mut dispatch);
         if !target.class

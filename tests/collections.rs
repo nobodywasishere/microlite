@@ -18,6 +18,9 @@ class Factory
 end
 class Box(T)
   def initialize(value : T); end
+  def self.new(value : Int, &block : -> T) : String; end
+  def self.new(value, *, size) : Bool; end
+  def self.new(a, b) : Nil; end
 end
 class Other(K, V)
   def fetch(key, &); end
@@ -193,6 +196,7 @@ fn open_arguments_do_not_widen_fixed_initializer_results() {
         (r#"Factory.new(flag ? "ok" : unknown)"#, "~Factory"),
         (r#"Box.new(flag ? "ok" : unknown)"#, "~Box(String)"),
         (r#"Box(String).new(flag ? "ok" : unknown)"#, "Box(String)"),
+        (r#"Box(String).new(flag ? "ok" : unknown, size: 2)"#, "Bool"),
     ] {
         assert_eq!(
             query("hover", expr, "res¦ult")["contents"]["value"],
