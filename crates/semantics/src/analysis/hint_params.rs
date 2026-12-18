@@ -12,6 +12,36 @@ enum Reads {
     UnguardedReceivers,
 }
 
+pub(super) fn default_value(param: Node) -> Option<Node> {
+    param
+        .children_by_field_name("default", &mut param.walk())
+        .find(Node::is_named)
+}
+
+// A fallback's operands can reach the surrounding destination unchanged.
+// The left side of && only contributes a falsey value, so it cannot be
+// constrained by the destination of the right side.
+fn input_value(mut value: Node) -> Option<Node> {
+    loop {
+        let parent = value.parent()?;
+        match parent.kind() {
+            "expressions" if parent.named_child_count() == 1 => {}
+            "or" | "and" => {
+                let (left, right) = super::conditions::operands(parent)?;
+                let reaches_slot = match parent.kind() {
+                    "and" => value == right && !matches!(left.kind(), "false" | "nil"),
+                    _ => value == left || left.kind() != "true",
+                };
+                if !reaches_slot {
+                    return None;
+                }
+            }
+            _ => return Some(value),
+        }
+        value = parent;
+    }
+}
+
 impl<'a> Ctx<'a> {
     pub(super) fn hint_parameter(&self, param: Node<'a>) -> Option<Receiver> {
         let params = param.parent()?;
@@ -49,21 +79,26 @@ impl<'a> Ctx<'a> {
         }
         // Infer a declaration once, independently of who calls it. Actual
         // arguments specialize the indexed summary at each individual call.
-        if let Some(value) = param
-            .children_by_field_name("default", &mut param.walk())
-            .find(Node::is_named)
+        let default = default_value(param);
+        if let Some(value) = default
+            && value.kind() != "nil"
         {
             return self.hint_type(value).filter(|ty| ty.name != "Nil");
         }
         let name = self.doc.source(method.child_by_field_name("name")?);
-        if !owner.name.is_empty()
+        let required = if !owner.name.is_empty()
             && name != "initialize"
             && let Some(ty) = self.inherited_parameter(param, &owner, name)
         {
-            return Some(ty);
+            ty
+        } else {
+            self.parameter_requirement(method, id)
+                .or_else(|| self.structural_receiver(id))?
+        };
+        if default.is_some() {
+            return Some(self.paths.member(&unions::optional(&required.name)?));
         }
-        self.parameter_requirement(method, id)
-            .or_else(|| self.structural_receiver(id))
+        Some(required)
     }
 
     pub(super) fn input_reads(&self, id: Node<'a>) -> Option<Vec<Node<'a>>> {
@@ -119,13 +154,18 @@ impl<'a> Ctx<'a> {
                     parent.child_by_field_name("receiver") == Some(read)
                         || structural && matches!(parent.kind(), "assign" | "op_assign")
                 }
-                Reads::Inputs => match parent.kind() {
-                    "named_expr" => parent.child_by_field_name("name") != Some(read),
-                    "argument_list" | "array" | "hash_entry" | "type_declaration" | "assign" => {
-                        true
+                Reads::Inputs => {
+                    let Some(value) = input_value(read) else {
+                        continue;
+                    };
+                    let parent = value.parent()?;
+                    match parent.kind() {
+                        "named_expr" => parent.child_by_field_name("name") != Some(value),
+                        "argument_list" | "array" | "hash_entry" | "type_declaration"
+                        | "assign" => true,
+                        _ => false,
                     }
-                    _ => false,
-                },
+                }
             };
             if !relevant
                 || self.local(read) != Some(id)
@@ -247,34 +287,35 @@ impl<'a> Ctx<'a> {
         None
     }
 
-    // Only the expression occupying the typed slot is constrained. For
-    // example, in consume(x.value) the restriction says nothing about x.
+    // Follow the value into its slot, without projecting a member restriction
+    // back onto its receiver (e.g. consume(x.value) says nothing about x).
     fn input_requirement(&self, method: Node<'a>, read: Node<'a>) -> Option<String> {
-        let parent = read.parent()?;
+        let value = input_value(read)?;
+        let parent = value.parent()?;
         let (owner, field) = match parent.kind() {
             "array" => (parent, "of"),
             "hash_entry" => {
-                let field = if parent.named_child(0)? == read {
+                let field = if parent.named_child(0)? == value {
                     "of_key"
                 } else {
                     "of_value"
                 };
                 (parent.parent()?, field)
             }
-            "type_declaration" if parent.child_by_field_name("value") == Some(read) => {
+            "type_declaration" if parent.child_by_field_name("value") == Some(value) => {
                 (parent, "type")
             }
             _ => {
                 let arg = if parent.kind() == "named_expr" {
                     parent
                 } else {
-                    read
+                    value
                 };
                 let expr = match arg.parent()? {
                     list if list.kind() == "argument_list" => list.parent()?,
                     assign
                         if assign.kind() == "assign"
-                            && assign.child_by_field_name("rhs") == Some(read) =>
+                            && assign.child_by_field_name("rhs") == Some(value) =>
                     {
                         assign
                             .child_by_field_name("lhs")

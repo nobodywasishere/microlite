@@ -143,6 +143,64 @@ fn free_type_variables_in_the_body_do_not_denote_shadowed_constants() {
 }
 
 #[test]
+fn nil_defaults_keep_the_body_constraints_and_the_omitted_argument() {
+    let defs = r#"class Row
+  def initialize(@title : String?, @ready : Bool?); end
+end
+class Asset
+  def bytes : Int32; end
+end"#;
+    for (params, body, expected) in [
+        (
+            "it¦em = nil",
+            "Row.new(title: item, ready: nil)",
+            "~String?",
+        ),
+        ("it¦em = nil", "Row.new(ready: item, title: nil)", "~Bool?"),
+        ("it¦em = nil", "item.bytes if item", "~Asset?"),
+        ("it¦em = nil", "if item; true; end", "_"),
+        ("it¦em = nil", "item = other; item.bytes", "_"),
+        ("it¦em = nil", "items.each { |item| item.bytes }", "_"),
+        ("it¦em = false", "Row.new(ready: item, title: nil)", "Bool"),
+    ] {
+        for calls in ["", "show()", "show(false)", "show(Asset.new)"] {
+            let source = format!("{defs}\ndef show({params})\n {body}\nend\n{calls}");
+            assert_eq!(
+                query(&source, "hover")["contents"]["value"],
+                format!("item : {expected}"),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn typed_destinations_constrain_the_values_returned_by_short_circuit_operators() {
+    for body in [
+        "Api.consume(item || fallback)",
+        "Api.consume(value: other || item)",
+        "Api.consume(value: item || other || fallback)",
+        "Api.consume(value: (item || fallback))",
+        "Api.consume(other && item)",
+        "row : Api::Input = item || fallback",
+    ] {
+        check(body, Some("Api::Input"));
+    }
+    for body in [
+        "Api.consume(item && other)",
+        "Api.consume(item.label || other)",
+        "Api.consume((item || other).label)",
+        "Api.consume(other || item.label)",
+        "Api.consume(true || item)",
+        "Api.consume(false && item)",
+        "item = other; Api.consume(item || fallback)",
+        "Api.consume(item || fallback) if item.is_a?(Api::Input)",
+    ] {
+        check(body, None);
+    }
+}
+
+#[test]
 fn non_nil_checks_allow_structural_operations_but_do_not_impose_typed_arguments() {
     for body in [
         "if item; item.drain; end",

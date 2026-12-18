@@ -48,7 +48,7 @@ impl<'a> Ctx<'a> {
         let param = id.parent()?;
         if param.kind() != "param"
             || param.parent()?.parent()?.kind() != "method_def"
-            || param.child_by_field_name("default").is_some()
+            || super::hint_params::default_value(param).is_some_and(|v| v.kind() != "nil")
             || super::declared_spelling(self.doc, param).is_some_and(|t| t != unions::UNKNOWN)
         {
             return None;
