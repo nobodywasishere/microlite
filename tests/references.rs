@@ -664,7 +664,7 @@ fn closed_uses_can_depend_on_other_methods_and_keep_original_utf16_columns() {
 }
 
 #[test]
-fn sibling_calls_share_lookup_but_keep_their_own_receiver_and_overload() {
+fn sibling_calls_keep_their_own_receiver_and_overload() {
     let mut server = Server::default();
     let source = r#"def emit(value); end
 module Events
@@ -1338,5 +1338,123 @@ fn compiler_traced_structural_calls_and_generated_readers_never_authorize_partia
     for new in [None, Some("converted")] {
         let reply = rename(&mut server, ENTRY, 4, 6, new);
         assert_eq!(reply["error"]["code"], -32803, "{reply}");
+    }
+}
+
+#[test]
+fn case_assignment_routes_same_named_getters_to_their_own_arms() {
+    let model = r#"class Post
+  getter title : String = "post"
+end
+class Other
+  getter title : String = "other"
+end"#;
+    let main = r#"require "./model"
+def show(item)
+  case row = item.content
+  when Post
+    row.title
+  when Other
+    row.title
+  end
+end
+Post.new.title
+Other.new.title
+"#;
+    let mut server = Server::default();
+    disk(&mut server, MODEL, model);
+    disk(&mut server, ENTRY, main);
+    open(&mut server, MODEL, model);
+    for (decl, arm, line, col) in [(1, 4, 9, 9), (4, 6, 10, 10)] {
+        let calls = [
+            location(ENTRY, arm, 8, 13),
+            location(ENTRY, line, col, col + 5),
+        ];
+        assert_eq!(refs(&mut server, MODEL, decl, 10, false), calls);
+    }
+    open(&mut server, ENTRY, main);
+    for (arm, line, col) in [(4, 9, 9), (6, 10, 10)] {
+        let calls = [
+            location(ENTRY, arm, 8, 13),
+            location(ENTRY, line, col, col + 5),
+        ];
+        assert_eq!(refs(&mut server, ENTRY, arm, 9, false), calls);
+        assert_eq!(
+            rename(&mut server, ENTRY, arm, 9, Some("header"))["error"]["code"],
+            -32803
+        );
+    }
+    assert_eq!(
+        refs(&mut server, ENTRY, 2, 8, false),
+        [location(ENTRY, 4, 4, 7), location(ENTRY, 6, 4, 7)]
+    );
+    let plan = rename(&mut server, ENTRY, 2, 8, Some("record"));
+    let edits = &plan["result"]["documentChanges"][0]["edits"];
+    assert_eq!(edits.as_array().unwrap().len(), 3, "{plan}");
+}
+
+#[test]
+fn open_union_references_follow_navigation_without_weakening_rename() {
+    let model = "class Post\n  def save; end\nend\nclass Note\n  def save; end\nend";
+    let main = r#"require "./model"
+def run(flag)
+  one = flag ? Post.new : (other ? nil : unknown)
+  one.save
+  many = flag ? Post.new : (other ? nil : (third ? Note.new : unknown))
+  many.save
+  closed = flag ? Post.new : nil
+  closed.save
+end
+"#;
+    let mut server = Server::default();
+    disk(&mut server, MODEL, model);
+    disk(&mut server, ENTRY, main);
+    open(&mut server, MODEL, model);
+    assert_eq!(
+        refs(&mut server, MODEL, 1, 7, false),
+        [location(ENTRY, 3, 6, 10)]
+    );
+    assert!(refs(&mut server, MODEL, 4, 7, false).is_empty());
+    assert_eq!(
+        rename(&mut server, MODEL, 1, 7, Some("persist"))["error"]["code"],
+        -32803
+    );
+    open(&mut server, ENTRY, main);
+    assert_eq!(
+        refs(&mut server, ENTRY, 3, 7, false),
+        [location(ENTRY, 3, 6, 10)]
+    );
+    assert_eq!(
+        rename(&mut server, ENTRY, 3, 7, Some("persist"))["error"]["code"],
+        -32803
+    );
+}
+
+#[test]
+fn adjacent_calls_can_dispatch_to_a_macro_or_instance_method_by_arity() {
+    let src = r#"class Build
+  macro emit(first)
+    {{first}}
+  end
+  def emit(first, second); end
+  def process
+    emit(1)
+    emit(1, 2)
+    emit(3)
+  end
+end"#;
+    let mut server = Server::default();
+    open(&mut server, ENTRY, src);
+    for (line, column) in [(1, 8), (6, 5), (8, 5)] {
+        assert_eq!(
+            refs(&mut server, ENTRY, line, column, false),
+            [location(ENTRY, 6, 4, 8), location(ENTRY, 8, 4, 8)]
+        );
+    }
+    for (line, column) in [(4, 7), (7, 5)] {
+        assert_eq!(
+            refs(&mut server, ENTRY, line, column, false),
+            [location(ENTRY, 7, 4, 8)]
+        );
     }
 }

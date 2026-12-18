@@ -7,8 +7,6 @@ use super::{
 use crate::{index::Index, syntax::word};
 pub use rename::{AMBIGUOUS, Checked, valid};
 
-type MethodList<'a> = Vec<(&'a str, &'a super::Declaration)>;
-
 // F12 selects the whole declared path. References and edits identify
 // its final segment, matching the range used at each call site.
 pub fn selection(d: &super::Declaration) -> Span {
@@ -95,15 +93,9 @@ impl<'a> Ctx<'a> {
         first
     }
 
-    // Ordinary calls have no local binding. Reject disjoint receiver
-    // methods before typing their arguments. Only sibling calls without an
-    // explicit receiver can reuse the same lexical method lookup.
-    fn direct_reference<'b>(
-        &'b self,
-        symbol: &Symbol,
-        byte: usize,
-        siblings: &mut Option<(usize, MethodList<'b>)>,
-    ) -> Option<bool> {
+    // Skip local and declaration checks for plain calls. Even adjacent
+    // calls can resolve to different owners depending on their arguments.
+    fn direct_reference(&self, symbol: &Symbol, byte: usize) -> Option<bool> {
         let id = self.token(byte)?;
         let call = id.parent()?;
         if call.kind() != "call"
@@ -114,43 +106,12 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let methods;
-        let targets = if call.child_by_field_name("receiver").is_none()
-            && call.start_byte() == byte
-            && let Some(body) = call.parent()
-        {
-            if siblings.as_ref().is_none_or(|(last, _)| *last != body.id()) {
-                *siblings = Some((body.id(), self.targets(id, byte)));
-            }
-            &siblings.as_ref().unwrap().1
-        } else {
-            methods = self.targets(id, byte);
-            &methods
-        };
-        let relevant = |(uri, d): &(&str, &super::Declaration)| {
+        Some(self.navigation_targets(id, byte).iter().any(|(uri, d)| {
             symbol
                 .targets
                 .iter()
                 .any(|t| t.uri == *uri && t.range == d.selection)
-        };
-        if !targets.iter().any(relevant) {
-            return Some(false);
-        }
-        if targets.len() == 1 {
-            return Some(true);
-        }
-        // A pooled list of candidates loses the receiver of each overload.
-        // Revisit the call only if distinct owners could be union members.
-        let selected = if call.child_by_field_name("receiver").is_some()
-            && targets
-                .iter()
-                .any(|(_, d)| d.owner() != targets[0].1.owner())
-        {
-            self.resolved_targets(id, byte, false)
-        } else {
-            self.narrow_overloads(id, targets.clone(), 0)
-        };
-        Some(selected.iter().any(relevant))
+        }))
     }
 
     // Resolve indexed class calls in the caller's current project. A
@@ -283,7 +244,6 @@ impl<'a> Ctx<'a> {
         new_name: Option<&str>,
         hits: &mut Vec<Location>,
     ) -> Checked<Outcome<()>> {
-        let mut siblings = None;
         for &byte in candidates {
             if (self.cancelled)() {
                 return Err("Request cancelled");
@@ -298,7 +258,7 @@ impl<'a> Ctx<'a> {
             if new_name.is_none()
                 && !symbol.local
                 && self.hosts.is_empty()
-                && let Some(matched) = self.direct_reference(symbol, byte, &mut siblings)
+                && let Some(matched) = self.direct_reference(symbol, byte)
             {
                 if matched {
                     let range = self.doc.byte_span(byte, byte + symbol.name.len());
