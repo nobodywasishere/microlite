@@ -723,6 +723,11 @@ impl<'a> Ctx<'a> {
     // Calls, setters and index operations have different syntax but need
     // the same dispatch for navigation and for subsequent calls in a chain.
     fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
+        if expr.kind() == "op_assign" {
+            let call = crate::parameters::Call::from_expr(self.doc, expr)?;
+            let target = self.receiver(expr.child_by_field_name("lhs")?, depth + 1)?;
+            return Some((target, self.call_name(expr, call.method), true));
+        }
         if let Some(shorthand) = Self::shorthand(expr) {
             let source = self.shorthand_receiver(shorthand, depth)?;
             let name = self.read_name(expr, expr.child_by_field_name("method")?);
@@ -1044,12 +1049,10 @@ impl<'a> Ctx<'a> {
         // overload accepting a BigFloat, even if only the latter is indexed.
         if !target.class
             && numbers::parent(&target.name).is_some()
-            && node
-                .child_by_field_name("method")
-                .is_some_and(|m| m.kind() == "operator")
-            && let Some(args) = node.child_by_field_name("arguments")
-            && args.named_child_count() == 1
-            && let Some(rhs) = self.receiver(args.named_child(0)?, depth + 1)
+            && let Some(call) = crate::parameters::Call::from_expr(self.doc, node)
+            && call.method.kind() == "operator"
+            && let [arg] = call.args.as_slice()
+            && let Some(rhs) = self.receiver(arg.node, depth + 1)
             && !rhs.class
             && let Some(ty) = rhs.distribute(&self.paths, |rhs| {
                 Some(

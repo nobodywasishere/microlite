@@ -1,5 +1,5 @@
-3 += -
-1 .. -
+3 += += : Int32
+1 .. .. : Range(Int32, Int32)
 1 < def <(other : Int32) : Bool
 1 << def <<(entry : T) : self
 1 == == : Bool
@@ -108,7 +108,7 @@
 6 index index : Int32
 1 inferred inferred : Catalog::Entry
 3 initial initial : Catalog::Entry
-1 initialize def initialize(@title : String, @kind : Catalog::Kind = DEFAULT_KIND)
+1 initialize def initialize(@title : String, @kind : Catalog::Kind = DEFAULT_KIND) : Int32
 1 initialize def initialize(@value : T) : T
 1 initialize def initialize(@stored : Entry) : Catalog::Entry
 2 input input : Int32 | String
@@ -119,7 +119,7 @@
 2 item item : T
 9 item item : Catalog::Entry
 1 items items : Array(Catalog::Entry)
-2 iterate def self.iterate(entries : Array(Entry)) : ~Int32
+2 iterate def self.iterate(entries : Array(Entry)) : Int32
 1 kind abstract def kind : Kind
 1 kind def kind : Kind
 4 kind kind : Catalog::Kind

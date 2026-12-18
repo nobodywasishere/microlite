@@ -23,6 +23,43 @@ fn hover(source: &str, lib: &str, compact: bool) -> Value {
 }
 
 #[test]
+fn expression_operators_show_the_result_at_every_character() {
+    for (left, op, right, expected) in [
+        ("", "!", "ready", "Bool"),
+        ("nil ", "||", " 3", "Int32"),
+        ("false ", "&&", " 3", "Bool"),
+        ("value = nil\nvalue ", "||=", " \"x\"", "String"),
+        ("value = true\nvalue ", "&&=", " 1", "Bool | Int32"),
+        ("1", "..", "3", "Range(Int32, Int32)"),
+        ("1", "...", "", "Range(Int32, Nil)"),
+        ("value = 1\nvalue ", "+=", " 2", "Int32"),
+        (
+            "def read(value : String?)\n  value ",
+            "||",
+            " return nil\nend",
+            "String",
+        ),
+    ] {
+        for i in 0..op.len() {
+            let source = format!("{left}{}¦{}{right}", &op[..i], &op[i..]);
+            let answer = hover(&source, "", true);
+            assert_eq!(
+                answer["contents"]["value"],
+                format!("{op} : {expected}"),
+                "{source}"
+            );
+            let start = left.rsplit('\n').next().unwrap().len();
+            assert_eq!(answer["range"]["start"]["character"], start, "{source}");
+            assert_eq!(
+                answer["range"]["end"]["character"],
+                start + op.len(),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
 fn constant_hover_types_preserve_documentation_visibility_and_explicit_annotations() {
     for (source, expected) in [
         ("private D¦EF = 7", "private DEF : Int32 = 7"),

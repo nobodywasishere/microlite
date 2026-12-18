@@ -451,6 +451,9 @@ impl<'a> Ctx<'a> {
                         .last()?,
                 )
             }
+            "op_assign" if crate::index::logical_assignment(self.doc, expr).is_none() => {
+                self.call_result(expr, depth)
+            }
             "or" | "and" | "op_assign" => {
                 let and = match expr.kind() {
                     "op_assign" => crate::index::logical_assignment(self.doc, expr)?,
@@ -519,6 +522,7 @@ impl<'a> Ctx<'a> {
                 value(&format!("Proc({})", types.join(", ")))
             }
             "not" => value("Bool"),
+            "return" | "break" | "next" => value("NoReturn"),
             "call" => {
                 let method = self.doc.source(expr.child_by_field_name("method")?);
                 if let Some(ty) = self.call_result(expr, depth) {

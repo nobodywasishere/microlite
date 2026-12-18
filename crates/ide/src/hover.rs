@@ -23,6 +23,13 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
     let mut docs = None;
     let content = if let Some(ty) = ctx.macro_local_type(node) {
         format!("{name} : {ty}")
+    } else if node.kind() == "operator"
+        && let Some(expr) = node.parent()
+        && matches!(expr.kind(), "not" | "and" | "or" | "op_assign" | "range")
+    {
+        // These operators are part of the expression syntax. The value
+        // belongs to the expression, but the hover range stays on the token.
+        value(expr)
     } else if ctx.type_variable(node) {
         format!("{name} : {}", ctx.type_label(None))
     } else if let Some(parent) = node
