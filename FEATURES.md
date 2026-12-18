@@ -1,8 +1,12 @@
 # Microlite features and release notes
 
-**Microlite 0.42.2 · December 18, 2026**
+**Microlite 0.42.3 · December 18, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
+
+## Changes in 0.42.3
+
+- The Marketplace page is a short overview with getting started steps, settings and caveats. The full guide moved to [docs/vscode.md](docs/vscode.md).
 
 ## Changes in 0.42.2
 
