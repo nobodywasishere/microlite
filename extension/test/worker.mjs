@@ -466,4 +466,6 @@ test("WASM observes cancellation during a reference search and retries the same 
   assert.equal(run(query, flag).error.code, -32800);
   assert.ok(reads < 32, "stopped partway through the scan");
   assert.equal(run(query).result.length, 129);
+  // Array.map passes the numeric index as the callback's second argument.
+  assert.deepEqual([query, query].map(run).map(reply => reply.result.length), [129, 129]);
 });

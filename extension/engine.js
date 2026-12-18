@@ -38,7 +38,7 @@ export async function createEngine(bytes) {
     const payload = encoder.encode(JSON.stringify(request));
     const ptr = wasm.request_buffer(payload.length);
     new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
-    signal = cancellation;
+    signal = cancellation instanceof Int32Array ? cancellation : undefined;
     const length = wasm.dispatch(!!signal);
     signal = undefined;
     if (!length) return null;
