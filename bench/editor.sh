@@ -6,13 +6,15 @@ cd "$(dirname "$0")/.."
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/editor-bench.XXXXXX")
 root="$dir/crystal"
-mkdir "$root"
+mkdir -p "$root/.vscode"
+printf '%s\n' '{"microlite.inlayHints.enabled":true}' > "$root/.vscode/settings.json"
 for path in src spec lib shard.yml shard.lock; do
   cp -R "$project/$path" "$root/"
 done
 cat >"$root/.microlite.json" <<'JSON'
 {"entrypoints":[{"path":"main.cr","flags":["i_know_what_im_doing"]}],"stdlibPath":"src"}
 JSON
+printf '%s\n' 'microlite_deliberately_missing()' > "$root/fault.cr"
 cat >"$root/main.cr" <<'CR'
 require "./src/compiler/crystal"
 

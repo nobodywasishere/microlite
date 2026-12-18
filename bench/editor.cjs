@@ -34,9 +34,13 @@ exports.run = async () => {
   }
   const samples = [], saves = [];
   const errorName = "microlite_deliberately_missing";
-  const errors = () => vscode.languages.getDiagnostics(main).filter(d => d.source === "Crystal");
+  // Editing a file immediately clears errors attached to it. Keep the
+  // diagnostic in another file so only the next build can clear it.
+  const fault = vscode.Uri.joinPath(root, "fault.cr");
+  const errors = () => vscode.languages.getDiagnostics(fault).filter(d => d.source === "Crystal");
   for (const broken of [true, false]) {
-    assert.ok(await editor.edit(edit => edit.replace(doc.lineAt(6).range, broken ? errorName + "()" : "")));
+    assert.ok(await editor.edit(edit => edit.replace(doc.lineAt(6).range, broken ? 'require "./fault"' : "")));
+    if (!broken) assert.ok(errors().some(d => d.message.includes(errorName)));
     const before = performance.now();
     assert.ok(await doc.save());
     const saveMs = performance.now() - before;
@@ -53,6 +57,7 @@ exports.run = async () => {
       await delay(40);
     }
     if (broken) assert.ok(errors().some(d => d.message.includes(errorName)), JSON.stringify(errors()));
+    else assert.ok(!vscode.languages.getDiagnostics().some(([, items]) => items.some(d => d.source === "Crystal")));
     assert.ok(count > 0);
     saves.push({ broken, saveMs, diagnosticsMs: performance.now() - before, queries: count });
   }
