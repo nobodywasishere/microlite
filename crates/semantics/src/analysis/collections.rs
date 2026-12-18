@@ -32,6 +32,7 @@ impl<'a> Ctx<'a> {
         let mut kind = None;
         for arm in unions::members(&ty.name) {
             let range = match super::generics::base(arm) {
+                unions::UNKNOWN => continue,
                 "Range" => true,
                 "Int" => false,
                 name if super::numbers::parent(name) == Some("Int") => false,

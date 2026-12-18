@@ -1,13 +1,48 @@
 //! The compiler creates numeric types before loading the SDK, whose
 //! declarations only reopen them. Only root-level primitives have these edges.
+use crate::unions;
+
+const INTS: &[&str] = &[
+    "Int8", "Int16", "Int32", "Int64", "Int128", "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
+];
+const FLOATS: &[&str] = &["Float32", "Float64"];
+
 pub fn parent(name: &str) -> Option<&'static str> {
     match name {
-        "Int8" | "Int16" | "Int32" | "Int64" | "Int128" | "UInt8" | "UInt16" | "UInt32"
-        | "UInt64" | "UInt128" => Some("Int"),
-        "Float32" | "Float64" => Some("Float"),
+        n if INTS.contains(&n) => Some("Int"),
+        n if FLOATS.contains(&n) => Some("Float"),
         "Int" | "Float" => Some("Number"),
         _ => None,
     }
+}
+
+// An abstract numeric restriction admits the built-in primitive overloads
+// and user-defined implementations. Only the former have known promotions.
+pub fn abstract_arithmetic(lhs: &str, op: &str, rhs: &str) -> Option<String> {
+    fn primitives(name: &str) -> impl Iterator<Item = &str> {
+        INTS.iter()
+            .chain(FLOATS)
+            .copied()
+            .filter(move |&ty| name == ty || name == "Number" || parent(ty) == Some(name))
+    }
+    if ![lhs, rhs]
+        .iter()
+        .any(|ty| matches!(*ty, "Number" | "Float" | "Int"))
+    {
+        return None;
+    }
+    let results = primitives(lhs)
+        .flat_map(|a| primitives(rhs).filter_map(move |b| arithmetic(a, op, b)))
+        .collect::<std::collections::BTreeSet<_>>();
+    // Preserve a whole family as a single bound instead of materializing
+    // every integer width and signedness at each subsequent operation.
+    if results.len() == INTS.len() + FLOATS.len() {
+        return unions::join(["Number", unions::UNKNOWN]);
+    }
+    if results.len() == INTS.len() && INTS.iter().all(|ty| results.contains(ty)) {
+        return unions::join(["Int", unions::UNKNOWN]);
+    }
+    unions::join(results.into_iter().chain([unions::UNKNOWN]))
 }
 
 // Primitive arithmetic is emitted by macro loops in primitives.cr. Require
@@ -23,7 +58,7 @@ pub fn arithmetic<'a>(lhs: &'a str, op: &str, rhs: &'a str) -> Option<&'a str> {
         "/" if lhs == "Float64" || rhs == "Float64" => Some("Float64"),
         "/" if left == "Float" || right == "Float" => Some("Float32"),
         "/" => Some("Float64"),
-        "//" | "%" if lhs == rhs => Some(lhs),
+        "//" | "%" if lhs == rhs || (left == "Int" && right == "Int") => Some(lhs),
         "==" | "!=" | "<" | ">" | ">=" | "<=" => Some("Bool"),
         _ => None,
     }

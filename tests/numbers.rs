@@ -122,6 +122,88 @@ fn overloads_like_round_prefer_the_closest_matching_numeric_restriction() {
 }
 
 #[test]
+fn numeric_bounds_preserve_the_unknown_arm_and_concrete_promotions() {
+    for (lhs, op, rhs, ty) in [
+        ("Number", "/", "Int32", "~(Float32 | Float64)"),
+        ("Float", "/", "Float64", "~Float64"),
+        ("Int", "/", "Int", "~Float64"),
+        ("Int", "*", "Int32", "~Int"),
+        ("Int", "//", "Int32", "~Int"),
+        ("UInt8", "%", "Int32", "UInt8"),
+        ("Number", "-", "Int32", "~Number"),
+        ("Float64", "*", "Number", "~Float64"),
+        ("Float64", "*", "Float32", "Float64"),
+        ("Other::Number", "*", "Int32", "_"),
+    ] {
+        let src = format!("def f(a : {lhs}, b : {rhs})\n ¦value = a {op} b\nend");
+        assert_eq!(
+            query("hover", &src)["contents"]["value"],
+            format!("value : {ty}"),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_numeric_pipeline_infers_inputs_intermediate_indices_and_results_without_callers() {
+    let types = r#"struct Number
+  def abs : self; end
+  def sign : Int32; end
+end
+struct Duration
+  def abs : self; end
+  def sign : Int32; end
+  def /(by : Int32) : Duration; end
+end
+struct Float32
+  def abs : Float32; end
+  def /(by : Int32) : Float32; end
+  def floor : Float32; end
+  def to_i : Int32; end
+end
+struct Float64
+  def abs : Float64; end
+  def /(by : Int32) : Float64; end
+  def floor : Float64; end
+  def to_i : Int32; end
+  def *(by : Int32) : self; end
+  def *(by : Float64) : self; end
+end
+struct Int32; end
+struct BigFloat < Float; end
+class Array(T)
+  def [](index : Int) : T; end
+  def [](range : Range) : Array(T); end
+end"#;
+    let body = r#"def sample(input, gain)
+  magnitude = input.abs
+  index = (magnitude / 4).floor.to_i
+  direction = input.sign
+  entry = [1.25][index]
+  output = entry * gain * direction
+end"#;
+    for calls in ["", "sample(false, nil)", "sample(1.0, 2)"] {
+        for (name, ty) in [
+            ("input", "~Number"),
+            ("gain", "~Number"),
+            ("magnitude", "~Number"),
+            ("index", "~Int32"),
+            ("direction", "~Int32"),
+            ("entry", "~Float64"),
+            ("output", "~Float64"),
+        ] {
+            let marked = body.replacen(name, &format!("¦{name}"), 1);
+            let src = format!("{types}\n{marked}\n{calls}");
+            assert_eq!(
+                query("hover", &src)["contents"]["value"],
+                format!("{name} : {ty}"),
+                "{calls}: {name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn navigation_survives_arithmetic_interpolation_and_calls_on_extended_modules() {
     target("Math.ma¦x(1.0, 2.0)", 22);
     target("(1.0 * 0.62).round.rea¦d_bits", 13);

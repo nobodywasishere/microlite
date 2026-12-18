@@ -1048,17 +1048,21 @@ impl<'a> Ctx<'a> {
         // Primitive arithmetic is more specific than e.g. a Number
         // overload accepting a BigFloat, even if only the latter is indexed.
         if !target.class
-            && numbers::parent(&target.name).is_some()
+            && (target.name == "Number" || numbers::parent(&target.name).is_some())
             && let Some(call) = crate::parameters::Call::from_expr(self.doc, node)
             && call.method.kind() == "operator"
             && let [arg] = call.args.as_slice()
             && let Some(rhs) = self.receiver(arg.node, depth + 1)
             && !rhs.class
             && let Some(ty) = rhs.distribute(&self.paths, |rhs| {
-                Some(
-                    self.paths
-                        .instance(numbers::arithmetic(&target.name, name, &rhs.name)?),
-                )
+                if let Some(ty) = numbers::arithmetic(&target.name, name, &rhs.name) {
+                    return Some(self.paths.instance(ty));
+                }
+                Some(self.paths.instance(&numbers::abstract_arithmetic(
+                    &target.name,
+                    name,
+                    &rhs.name,
+                )?))
             })
         {
             return Some(ty);
