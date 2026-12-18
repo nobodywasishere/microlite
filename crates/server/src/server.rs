@@ -963,6 +963,57 @@ end
     }
 
     #[test]
+    fn signature_edits_update_unchanged_callers_without_rebuilding_unrelated_macros() {
+        let source = |ty: &str, ret: &str| {
+            format!(
+                "def read(value : {ty}) : {ret}; raise \"example\"; end\n{{% if true %}}def marker; end{{% end %}}"
+            )
+        };
+        let mut s = Server::default();
+        open(&mut s, LIB, &source("Int32", "Int32"));
+        open(
+            &mut s,
+            MAIN,
+            "require \"./lib\"\nanswer = read(1)\nanswer\n{% if true %}def retained; end{% end %}",
+        );
+        assert_eq!(hover(&mut s), "answer : Int32");
+        let retained = s.live.get(MAIN).unwrap().1.paths.clone();
+        for (i, (ty, ret)) in [("Int32", "Int64"), ("String", "String"), ("Int32", "Int32")]
+            .into_iter()
+            .enumerate()
+        {
+            rpc(
+                &mut s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":LIB,"version":i+2},
+                    "contentChanges":[{"text":source(ty, ret)}]
+                }),
+            );
+            let report = rpc(
+                &mut s,
+                "textDocument/diagnostic",
+                json!({"textDocument":{"uri":MAIN}}),
+            );
+            if ty == "String" {
+                assert_eq!(report["items"][0]["code"], "argument-type", "{report}");
+            } else {
+                assert_eq!(report["items"], json!([]));
+                assert_eq!(hover(&mut s), format!("answer : {ret}"));
+                let definition = rpc(
+                    &mut s,
+                    "textDocument/definition",
+                    json!({
+                        "textDocument":{"uri":MAIN},"position":{"line":1,"character":10}
+                    }),
+                );
+                assert_eq!(definition[0]["uri"], LIB, "{definition}");
+            }
+            assert!(retained.shared_with(&s.live.get(MAIN).unwrap().1.paths));
+        }
+    }
+
+    #[test]
     fn a_missing_import_new_overload_or_unsaved_dependency_invalidates_the_active_tree() {
         let mut server = Server::default();
         let source = "require \"./lib\"\nanswer = read(1)\nanswer";

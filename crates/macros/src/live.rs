@@ -23,7 +23,7 @@ struct SiteEffects {
 struct SiteExpansion {
     output: Option<(String, Option<Span>)>,
     effects: SiteEffects,
-    reads: HashSet<String>,
+    reads: super::reflect::Reads,
 }
 
 fn render_site(
@@ -613,6 +613,8 @@ struct FileEffects {
     incomplete: bool,
     open_owners: HashSet<String>,
     reflections: Vec<(HashSet<String>, Site)>,
+    methods: HashSet<(usize, usize)>,
+    emitted_methods: HashSet<String>,
     finished: bool,
 }
 
@@ -691,7 +693,13 @@ impl Live {
     pub fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
         let graph = self.replay.as_ref().map_or(&*self, |old| &old.graph);
         let file = graph.paths.iter().position(|path| path == uri)?;
-        let same = old.same_macro_declarations(next);
+        let same = old.same_macro_declarations_with(next, |i, method| {
+            // Physical declarations are visible even to earlier files.
+            !graph.effects.iter().any(|e| e.methods.contains(&(file, i)))
+                && !graph.effects[file]
+                    .emitted_methods
+                    .contains(&method.qualified())
+        });
         if self.replay.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
             // Hygienic names embed invocation offsets. Body edits can
@@ -939,10 +947,12 @@ impl Live {
             } = job.expand(i, &ctx, &mut parser, tables, depth);
             file.incomplete |= effects.unbounded;
             file.open_owners.extend(effects.open_owners);
+            // An edit can turn a failed or empty expansion into a successful one.
+            file.methods.extend(reads.methods);
             let Some((source, origin)) = output else {
                 continue;
             };
-            if !reads.is_empty() {
+            if !reads.owners.is_empty() {
                 let site = match &job {
                     Job::Site(site) => site.clone(),
                     Job::Added { hook, .. } => {
@@ -963,7 +973,7 @@ impl Live {
                         }
                     }
                 };
-                file.reflections.push((reads, site));
+                file.reflections.push((reads.owners, site));
             }
             if source.trim().is_empty() {
                 continue;
@@ -1050,6 +1060,15 @@ impl Live {
                 continue;
             }
             let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
+            // Merging can suppress a generated overload that matches a
+            // physical one. Remember even the methods that disappear.
+            file.emitted_methods.extend(
+                fragment
+                    .declarations
+                    .iter()
+                    .filter(|d| d.kind == 6)
+                    .map(|d| d.qualified()),
+            );
             let from = index.declarations.len();
             let end = match &job {
                 Job::Site(site) if depth == 0 => start + site.code.len(),
@@ -1441,6 +1460,139 @@ end"#;
             .filter(|d| d.generated)
             .map(|d| d.name.clone())
             .collect()
+    }
+
+    #[test]
+    fn unobserved_signature_edits_retain_expansions_and_rebase_the_edited_overlay() {
+        let dep = index("{% if true %}def retained; end{% end %}");
+        let source = |signature: &str| {
+            index(&format!(
+                "class Item\n  def read{signature}; end\n  {{% if true %}}def generated; end{{% end %}}\nend"
+            ))
+        };
+        let snapshot = |live: &Live| {
+            live.get("main")
+                .unwrap()
+                .1
+                .declarations
+                .iter()
+                .map(|d| (d.signature.clone(), d.start, d.selection, d.range))
+                .collect::<Vec<_>>()
+        };
+        let mut old = source("(item : String)");
+        let mut live = Live::collect(&[("main", &old), ("dep", &dep)], &DEFAULT_TARGET);
+        let retained = live.get("dep").unwrap().1.paths.clone();
+        assert_eq!(generated(&live, "main"), ["generated"]);
+        for signature in [
+            "(item)",
+            "(item : Array(Int32))",
+            "(other = nil)",
+            "(other, *, count = 2) : Bool",
+            "(\n    item : String,\n  ) : String?",
+            "(item : String)",
+        ] {
+            let next = source(signature);
+            assert!(live.refresh("main", &old, &next), "{signature}");
+            let files = [("main", &next), ("dep", &dep)];
+            assert!(live.matches(&files, &DEFAULT_TARGET));
+            assert!(retained.shared_with(&live.get("dep").unwrap().1.paths));
+            assert_eq!(
+                snapshot(&live),
+                snapshot(&Live::collect(&files, &DEFAULT_TARGET))
+            );
+            old = next;
+        }
+    }
+
+    #[test]
+    fn reflection_tracks_only_the_method_actually_inspected_in_either_file_order() {
+        let consumer = index("{% if Item.methods.first.args.size == 1 %}def single; end{% end %}");
+        let source = |a: &str, b: &str| {
+            index(&format!(
+                "class Item\n  def read({a}); end\n  def read({b}); end\nend"
+            ))
+        };
+        let old = source("a", "b : String");
+        let unrelated = source("a", "b : Int32");
+        let edited = source("a, c", "b : Int32");
+        for order in [vec![0, 1], vec![1, 0]] {
+            let files = [("lib", &old), ("consumer", &consumer)];
+            let mut live =
+                Live::default().recollect_with(&files, &DEFAULT_TARGET, None, order.clone());
+            assert_eq!(generated(&live, "consumer"), ["single"]);
+            assert!(live.refresh("lib", &old, &unrelated));
+            assert!(!live.refresh("lib", &unrelated, &edited));
+            let files = [("lib", &edited), ("consumer", &consumer)];
+            let mut live = live.recollect_with(&files, &DEFAULT_TARGET, None, order);
+            assert!(generated(&live, "consumer").is_empty());
+            assert!(!live.refresh("lib", &edited, &unrelated));
+        }
+    }
+
+    #[test]
+    fn replay_keeps_signature_reads_only_while_the_consumer_is_reused() {
+        let original = index("class Item; def read : Int32; 1; end; end");
+        let edited = index("class Item; def read : String; \"s\"; end; end");
+        let consumer = index(
+            "{% if Item.methods.first.return_type.stringify == \"Int32\" %}def numeric; end{% end %}",
+        );
+        let unrelated = index("{% if true %}def ready; end{% end %}");
+        let changed = index("{% if false %}def ready; end{% end %}");
+        let files = [("main", &unrelated), ("dep", &consumer), ("lib", &original)];
+        let mut live = Live::collect(&files, &DEFAULT_TARGET);
+        assert_eq!(generated(&live, "dep"), ["numeric"]);
+        assert!(!live.refresh("main", &unrelated, &changed));
+        let files = [("main", &changed), ("dep", &consumer), ("lib", &original)];
+        let mut live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+        assert!(!live.refresh("lib", &original, &edited));
+        let files = [("main", &changed), ("dep", &consumer), ("lib", &edited)];
+        let mut live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+        assert!(generated(&live, "dep").is_empty());
+        assert!(!live.refresh("dep", &consumer, &unrelated));
+        let files = [("main", &changed), ("dep", &unrelated), ("lib", &edited)];
+        let mut live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+        assert!(live.refresh("lib", &edited, &original));
+    }
+
+    #[test]
+    fn method_hooks_and_failed_reflection_can_change_after_a_signature_edit() {
+        for macro_code in [
+            "macro method_added(m)\n    def arity_{{m.args.size}}; end\n  end",
+            "macro finished\n    def arity_{{@type.methods.first.args.size}}; end\n  end",
+            "macro finished\n    def first_{{@type.methods.first.args.first.name}}; end\n  end",
+        ] {
+            let source = |args: &str| {
+                index(&format!(
+                    "class Item\n  {macro_code}\n  def read({args}); end\nend"
+                ))
+            };
+            let old = source("");
+            let edited = source("value : Int32");
+            let mut live = collect(&old);
+            assert_ne!(
+                generated(&live, "source"),
+                generated(&collect(&edited), "source"),
+                "{macro_code}"
+            );
+            assert!(!live.refresh("source", &old, &edited), "{macro_code}");
+        }
+    }
+
+    #[test]
+    fn a_generated_overload_can_appear_or_disappear_when_a_restriction_changes() {
+        let source = |ty: &str| {
+            index(&format!(
+                "class Item\n  def read(x : {ty}); end\n  {{% if true %}}def read(x : Int32); end{{% end %}}\nend"
+            ))
+        };
+        let duplicate = source("Int32");
+        let distinct = source("String");
+        let mut live = collect(&duplicate);
+        assert!(generated(&live, "source").is_empty());
+        assert!(!live.refresh("source", &duplicate, &distinct));
+        let mut live = collect(&distinct);
+        assert_eq!(generated(&live, "source"), ["read"]);
+        assert!(!live.refresh("source", &distinct, &duplicate));
     }
 
     #[test]

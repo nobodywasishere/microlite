@@ -383,7 +383,7 @@ impl Projection<'_> {
                 let body =
                     super::super::expand_parsed(&isolated, def, line, &doc, call, site.origin)?
                         .source;
-                if !trace.take_reads().is_empty() {
+                if !trace.take_reads().owners.is_empty() {
                     return None;
                 }
                 body

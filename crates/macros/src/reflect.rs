@@ -15,6 +15,12 @@ use crate::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+#[derive(Default)]
+pub(super) struct Reads {
+    pub owners: HashSet<String>,
+    pub methods: HashSet<(usize, usize)>,
+}
+
 // Narrow lookups to files that can contribute a declaration. Macros may
 // append members to an earlier file after later files have been registered.
 #[derive(Default)]
@@ -22,21 +28,21 @@ pub struct Owners {
     files: HashMap<String, Vec<usize>>,
     // Active only while collecting declarations. Interactive readers can
     // share the frozen index without recording further dependencies.
-    reads: std::sync::Mutex<Option<HashSet<String>>>,
+    reads: std::sync::Mutex<Option<Reads>>,
 }
 
 impl Owners {
     pub(super) fn trace(&self) {
-        *self.reads.lock().unwrap() = Some(HashSet::new());
+        *self.reads.lock().unwrap() = Some(Reads::default());
     }
 
-    pub(super) fn take_reads(&self) -> HashSet<String> {
+    pub(super) fn take_reads(&self) -> Reads {
         self.reads.lock().unwrap().take().unwrap_or_default()
     }
 
     fn observe(&self, path: &str) {
         if let Some(reads) = self.reads.lock().unwrap().as_mut() {
-            reads.insert(path.to_owned());
+            reads.owners.insert(path.to_owned());
         }
     }
 
@@ -229,7 +235,16 @@ fn type_expr(ty: Option<&str>) -> Value {
 
 impl Context<'_> {
     fn declaration(&self, f: usize, i: usize) -> Option<&Declaration> {
-        self.files.get(f)?.1.declarations.get(i)
+        let d = self.files.get(f)?.1.declarations.get(i)?;
+        // Iterating a method table need not inspect every signature. Record
+        // the handle when a macro actually reads the method or an argument.
+        if d.kind == 6
+            && let Some(owners) = self.owners
+            && let Some(reads) = owners.reads.lock().unwrap().as_mut()
+        {
+            reads.methods.insert((f, i));
+        }
+        Some(d)
     }
 
     fn visible(&self, uri: &str, d: &Declaration) -> bool {
