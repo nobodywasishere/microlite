@@ -465,6 +465,18 @@ We repeated only the native edit workload with the same 0.37.0 (A) and 0.38.0 (B
 
 All 12 comparisons passed the unchanged 15% limit for each pair. The original misses did not recur with B. Its open p95 fell 0.5% and revert p95 fell 4.6% relative to A. The replay does not isolate a responsible commit.
 
+We also checked how sensitive the A to B comparison was to the slow parser site. The first open took a median 475.57 ms for A and 478.65 ms for B. Excluding that open, we took each site's p95 per session, then the median across five sessions per build. The table shows percentage changes from A to B. References had only 20 samples per session across all sites.
+
+| Workload | Median change across 24 sites | `syntax/parser.cr:85:7` | Sites above +15% |
+| --- | ---: | ---: | ---: |
+| Open to definition | +0.3% | −1.4% | 2 |
+| Incomplete completion | −1.4% | +3.0% | 2 |
+| Save to definition | −2.1% | +4.8% | 5 |
+| Reopen to hover | −0.6% | −0.7% | 3 |
+| Revert to definition | +0.7% | −12.5% | 1 |
+
+With nine or ten samples per site each session, nearest-rank p95 is the maximum. A single slow request can move that statistic, while the median across sites can hide a slowdown affecting several sites. We use these figures to investigate outliers and retain the aggregate timing check.
+
 C includes several inference changes and `92348d2`, which skips trailing-dot recovery for periods in comments. A separate parsing benchmark for that change measured median `Document::new` time falling from 2.404 to 2.271 ms for `path.cr` and 1.186 to 1.089 ms for `uri.cr`. Those measurements cover parsing alone.
 
 C used native SHA-256 `a927b89d30b8250ea4fd37e5f7b0a03e6e12c5d27a4924a06095de8fe2b573c6`.
