@@ -211,9 +211,15 @@ impl<'a> Ctx<'a> {
             return Outcome::complete(None);
         }
         if let Some(slot) = query.slots.borrow().get(&expr.id()) {
-            // A back edge is provisional. Keep the pending slot intact until
-            // its owner returns and memoize the reason with the result.
-            return slot.result();
+            // A nested read can see its binding while it is still pending.
+            // A later top-level request can use the now-resolved binding.
+            // Keep recursive reads memoized within the same traversal.
+            let retry = previous == 0
+                && matches!(slot, Slot::Resolved(result)
+                if result.value.is_none() && result.reason == Some(Reason::RecursiveExpression));
+            if !retry {
+                return slot.result();
+            }
         }
         query.slots.borrow_mut().insert(expr.id(), Slot::Pending);
         query.depth.set(depth + 1);

@@ -1458,3 +1458,41 @@ end"#;
         );
     }
 }
+
+#[test]
+fn nested_key_read_can_reuse_a_parameter_bound_after_recursive_lookup() {
+    let lib = r#"class Item
+  property title : String
+end
+class Other
+  property title : String
+end
+class Table
+  def fetch(key : String) : Group; end
+end
+class Group
+  def add(value : Item); end
+end"#;
+    let main = r#"require "./model"
+def run(item, table : Table)
+  item.title
+  group = table.fetch(item.title)
+  group.add(item)
+end"#;
+    // Inferring the input from add(item) also visits the key expression
+    // while the input is pending. Its independent lookup must still work.
+    let calls = [location(ENTRY, 2, 7, 12), location(ENTRY, 3, 27, 32)];
+    for (uri, line, column) in [(MODEL, 1, 12), (ENTRY, 2, 8), (ENTRY, 3, 28)] {
+        let mut server = Server::default();
+        disk(&mut server, MODEL, lib);
+        disk(&mut server, ENTRY, main);
+        open(&mut server, uri, if uri == MODEL { lib } else { main });
+        assert_eq!(refs(&mut server, uri, line, column, false), calls);
+    }
+    let mut server = Server::default();
+    disk(&mut server, MODEL, &lib.replace("value : Item", "value"));
+    open(&mut server, ENTRY, main);
+    for (line, column) in [(2, 8), (3, 28)] {
+        assert!(refs(&mut server, ENTRY, line, column, false).is_empty());
+    }
+}
