@@ -704,27 +704,7 @@ fn summarize_input<'a>(
                 optional: doc.source(expr).ends_with('?'),
             })
         }
-        "call"
-            if expr
-                .child_by_field_name("method")
-                .is_some_and(|n| matches!(doc.source(n), "as" | "as?")) =>
-        {
-            let args = expr.child_by_field_name("arguments")?;
-            if args.has_error()
-                || args.named_child_count() != 1
-                || method.child_by_field_name("forall").is_some()
-            {
-                return None;
-            }
-            let ty = doc.source(args.named_child(0)?);
-            Some(Summary::Named(
-                if doc.source(expr.child_by_field_name("method")?) == "as?" {
-                    paths.typed(&format!("{ty}?"))
-                } else {
-                    paths.typed(ty)
-                },
-            ))
-        }
+        "call" if is_cast(doc, expr) => summarize_expr(paths, doc, method, expr),
         // Follow the receiver using the same reaching writes, casts and
         // argument bindings as a direct yield. Class factories and self.new
         // still use their normal constructor summaries below.
@@ -938,6 +918,11 @@ fn projection<'a>(
     })
 }
 
+fn is_cast(doc: &Document, expr: Node) -> bool {
+    expr.child_by_field_name("method")
+        .is_some_and(|n| matches!(doc.source(n), "as" | "as?"))
+}
+
 fn receiver_projection(
     paths: &Interner,
     doc: &Document,
@@ -970,7 +955,7 @@ fn receiver_projection(
             alternatives(arms)
         }
         "instance_var" | "class_var" => returns::collect(paths, doc, method, expr),
-        "call" if expr.child_by_field_name("receiver").is_none() => {
+        "call" if is_cast(doc, expr) || expr.child_by_field_name("receiver").is_none() => {
             summarize_value(paths, doc, method, expr, depth + 1)
         }
         "call" => projection(paths, doc, expr, |obj| {
@@ -1017,6 +1002,23 @@ fn summarize_value(
         return Some(Summary::Recursion);
     }
     match expr.kind() {
+        "call" if is_cast(doc, expr) => {
+            let args = expr.child_by_field_name("arguments")?;
+            if args.has_error()
+                || args.named_child_count() != 1
+                || method.child_by_field_name("forall").is_some()
+            {
+                return None;
+            }
+            let ty = doc.source(args.named_child(0)?);
+            Some(Summary::Named(
+                if doc.source(expr.child_by_field_name("method")?) == "as?" {
+                    paths.typed(&format!("{ty}?"))
+                } else {
+                    paths.typed(ty)
+                },
+            ))
+        }
         "call"
             if method.child_by_field_name("class").is_none()
                 && expr

@@ -1,5 +1,5 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
-use crate::index::returns::{Constructor, Exit, Source};
+use crate::index::returns::{Exit, Source};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
 use microlite_types::traced_type;
@@ -461,7 +461,7 @@ impl<'a> Ctx<'a> {
                 result.name = self.paths.typed(&unions::non_nil(&result.name)?);
                 Some(result)
             }
-            Summary::Construct(shape) => self.delegated_type(target, *shape),
+            Summary::Construct(_) => self.delegated_type(target, method, summary),
             Summary::ClassCall { owner, name, block } => {
                 // Unqualified constants in emitted source bind in the caller's namespace.
                 let class = Receiver {
@@ -559,20 +559,27 @@ impl<'a> Ctx<'a> {
             })
             .collect();
         let mut dispatch = Dispatch::default();
-        let matches = select(self, shapes, types, &mut dispatch, |i, d, slot, ty, open| {
-            let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN) else {
-                return (2, vec![]);
-            };
-            if let Some(found) =
-                self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
-            {
-                return found;
-            }
-            let rank = self
-                .specialize(target, d.owner(), pattern)
-                .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
-            (if rank == 0 { 0 } else { rank + 2 }, vec![])
-        });
+        let matches = select(
+            self,
+            shapes,
+            types,
+            &mut dispatch,
+            |i, d, slot, ty, open| {
+                let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN)
+                else {
+                    return (2, vec![]);
+                };
+                if let Some(found) =
+                    self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
+                {
+                    return found;
+                }
+                let rank = self
+                    .specialize(target, d.owner(), pattern)
+                    .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
+                (if rank == 0 { 0 } else { rank + 2 }, vec![])
+            },
+        );
         let matches = self.queries.dependencies.read(matches);
         if dispatch.incompatible || matches.is_empty() {
             return None;
@@ -622,25 +629,43 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
         d.name != "new"
-            || match self.indexed_summary(d) {
-                Some(Summary::Named(ty)) => ty.as_str() == "self",
-                Some(Summary::Construct(shape)) => self.delegated_type(target, *shape).is_some(),
-                _ => false,
-            }
+            || self
+                .indexed_summary(d)
+                .is_some_and(|summary| self.delegated_type(target, d, summary).is_some())
     }
 
-    // Follow overload shapes, not method bodies. An initializer or a
-    // declared self result must anchor the chain. An unrelated factory
-    // with the same call shape makes the result uncertain.
-    fn delegated_type(&self, target: &Receiver, shape: Constructor) -> Option<Receiver> {
+    // Every return path must either produce this exact class or delegate
+    // to another compatible constructor. A named base-class result does
+    // not construct a subclass that inherited the same factory.
+    fn delegated_type(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        summary: &Summary,
+    ) -> Option<Receiver> {
         if !target.class {
             return None;
         }
-        let constructors = self.lookup(target, "new", false);
-        let mut pending = vec![shape];
+        let mut constructors = None;
+        let mut pending = vec![(method, summary)];
         let mut seen = Vec::new();
         let mut anchored = false;
-        while let Some(call) = pending.pop() {
+        while let Some((method, summary)) = pending.pop() {
+            let call = match summary {
+                Summary::Named(ty)
+                    if ty.as_str() == "self"
+                        || self.resolve_in(method.owner(), ty) == target.name.as_str() =>
+                {
+                    anchored = true;
+                    continue;
+                }
+                Summary::Alternatives(arms) => {
+                    pending.extend(arms.iter().map(|arm| (method, arm)));
+                    continue;
+                }
+                Summary::Construct(call) => *call,
+                _ => return None,
+            };
             if seen.contains(&call) {
                 continue;
             }
@@ -649,7 +674,10 @@ impl<'a> Ctx<'a> {
             }
             seen.push(call);
             let mut matched = false;
-            for (_, d) in &constructors {
+            for &(_, d) in constructors
+                .get_or_insert_with(|| self.lookup(target, "new", false))
+                .iter()
+            {
                 if !call.accepts(d) {
                     continue;
                 }
@@ -658,11 +686,7 @@ impl<'a> Ctx<'a> {
                     anchored = true;
                     continue;
                 }
-                match self.indexed_summary(d)? {
-                    Summary::Named(ty) if ty.as_str() == "self" => anchored = true,
-                    Summary::Construct(next) => pending.push(*next),
-                    _ => return None,
-                }
+                pending.push((d, self.indexed_summary(d)?));
             }
             if !matched {
                 return None;

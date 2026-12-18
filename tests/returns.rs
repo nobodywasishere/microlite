@@ -250,6 +250,57 @@ end"#;
 }
 
 #[test]
+fn delegated_factories_can_finish_in_an_explicit_cast_or_an_early_return() {
+    let lib = r#"module Packet
+  class Message
+    def self.new(buffer : Bytes)
+      new(buffer, 0)
+    end
+    def self.new(raw, offset)
+      return raw.as(Message) if offset > 0
+      new(offset) { |io| io.write(raw) }
+    end
+    def self.new(capacity : Int32, &)
+      tmp = allocate(capacity)
+      yield tmp
+      tmp = tmp.as(Message)
+      tmp
+    end
+    def decode : String; end
+  end
+  class Extended < Message
+    def extra : Symbol; end
+  end
+  class Buffer
+    def read
+      Message.new(@data)
+    end
+    def maybe
+      @data.as?(Message)
+    end
+  end
+end"#;
+    for (expr, expected) in [
+        ("buffer.read", "Packet::Message"),
+        ("buffer.read.decode", "String"),
+        ("buffer.maybe", "Packet::Message?"),
+    ] {
+        let code = format!("def test(buffer : Packet::Buffer)\n  result = {expr}\n  res¦ult\nend");
+        let hover = query(lib, &code, "hover");
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{hover}"
+        );
+    }
+    let inherited = "def test(data : Bytes)\n  Packet::Extended.new(data).ex¦tra\nend";
+    assert_eq!(query(lib, inherited, "definition"), json!([]));
+    let conflict = lib.replace("raw.as(Message)", "raw.as(String)");
+    let code = "def test(buffer : Packet::Buffer)\n  buffer.read.de¦code\nend";
+    assert_eq!(query(&conflict, code, "definition"), json!([]));
+}
+
+#[test]
 fn delegated_factories_need_a_compatible_constructor_and_cannot_assume_arbitrary_new_returns_self()
 {
     for body in [
