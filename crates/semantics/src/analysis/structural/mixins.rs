@@ -4,7 +4,10 @@ use super::{BTreeSet, Ctx};
 use microlite_types::Limits;
 
 impl Ctx<'_> {
-    pub(super) fn add_mixin_candidates(&self, candidates: &mut BTreeSet<String>) -> Option<()> {
+    pub(in crate::analysis) fn add_mixin_candidates(
+        &self,
+        candidates: &mut BTreeSet<String>,
+    ) -> Option<()> {
         // A class can only inherit a single parent. A new combination of
         // operations from separate owners must therefore add a module.
         let mut pending = Vec::new();

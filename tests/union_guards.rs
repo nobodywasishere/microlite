@@ -586,3 +586,72 @@ end"#;
     assert_eq!(target.as_array().unwrap().len(), 1, "{target}");
     assert_eq!(target[0]["range"]["start"]["line"], 14);
 }
+
+#[test]
+fn a_subclass_can_satisfy_a_module_guard_on_its_parent() {
+    let prelude = r#"module App
+  module Named
+    def label : String; "name"; end
+  end
+  module Identified
+    include Named
+  end
+  abstract class Base
+    def group : Int32; 1; end
+  end
+  class Unrelated
+    include Named
+  end
+  class Plain < Base; end
+  class Child < Base; end
+  class Child
+    include Identified
+  end
+  class Other; end
+  class Extended < Other
+    extend Named
+  end
+  module Nested
+    module Named; end
+    class Item < Other
+      include Named
+    end
+  end
+"#;
+    let source = |ty: &str, body: &str| {
+        format!("{prelude}  def inspect_value(x : {ty})\n    {body}\n  end\nend\n")
+    };
+    for (ty, guard, expected) in [
+        ("Base | Plain", "Named", "App::Child"),
+        ("Named", "Base", "App::Child"),
+        ("Child | Plain", "Named", "App::Child"),
+        ("Plain", "Named", "NoReturn"),
+        ("Other", "Named", "NoReturn"),
+    ] {
+        let text = source(ty, &format!("return unless x.is_a?({guard}); ¦x"));
+        assert_eq!(
+            query("hover", &text)["contents"]["value"],
+            format!("x : {expected}"),
+            "{text}"
+        );
+    }
+    let text = source("Base | Unrelated", "return unless x.is_a?(Named); ¦x").replace(
+        "class Plain < Base; end",
+        "class Plain < Base; include Named; end",
+    );
+    assert_eq!(
+        query("hover", &text)["contents"]["value"],
+        "x : App::Child | App::Plain | App::Unrelated"
+    );
+    let text = source("Base", "return if x.is_a?(Named); ¦x");
+    assert_eq!(query("hover", &text)["contents"]["value"], "x : App::Base");
+    let text = source("Base", "return unless x.is_a?(Named); x.gro¦up");
+    assert_eq!(query("definition", &text)[0]["range"]["start"]["line"], 8);
+    let text = source(
+        "Base",
+        "return unless x.is_a?(Named); if x.is_a?(Unrelated); ¦x; end",
+    );
+    assert_eq!(query("hover", &text)["contents"]["value"], "x : NoReturn");
+    let text = source("Base", "case x; when Named; x.la¦bel; end");
+    assert_eq!(query("definition", &text)[0]["range"]["start"]["line"], 2);
+}

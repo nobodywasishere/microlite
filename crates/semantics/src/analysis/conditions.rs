@@ -240,9 +240,38 @@ impl<'a> Ctx<'a> {
         if yes {
             let arms = values.iter().map(String::as_str).collect::<Vec<_>>();
             for &target in &targets {
-                if !arms.contains(&target) && (arms.contains(&UNKNOWN) || covered(target, &arms)) {
-                    narrower.push(target.to_owned());
+                if arms.contains(&target) {
+                    continue;
                 }
+                if arms.contains(&UNKNOWN) || covered(target, &arms) {
+                    narrower.push(target.to_owned());
+                    continue;
+                }
+                // A subclass may include a module absent from its parent.
+                // Keep both constraints by finding the owners at which
+                // the two lineages meet. Search once across the union.
+                let remaining: Vec<_> = arms
+                    .iter()
+                    .copied()
+                    .filter(|arm| !covered(arm, &[target]))
+                    .collect();
+                if remaining.is_empty() {
+                    continue;
+                }
+                let mut owners = remaining
+                    .iter()
+                    .copied()
+                    .chain([target])
+                    .map(str::to_owned)
+                    .collect();
+                if self.add_mixin_candidates(&mut owners).is_none() {
+                    narrower.push(UNKNOWN.to_owned());
+                }
+                narrower.extend(
+                    owners
+                        .into_iter()
+                        .filter(|owner| covered(owner, &remaining) && covered(owner, &[target])),
+                );
             }
         }
         values.retain(|name| (name != UNKNOWN && covered(name, &targets)) == yes);
