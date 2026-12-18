@@ -544,3 +544,50 @@ fn case_patterns_match_the_subject_and_select_requires_a_call() {
     assert_eq!(items[0]["code"], "invalid-select");
     assert_eq!(items[0]["range"], range(1, 5, 6));
 }
+
+#[test]
+fn a_dot_edited_before_an_existing_body_reports_the_hole_during_completion() {
+    for body in ["q = q.cut", "q.cut", "work"] {
+        for newline in ["\n", "\r\n"] {
+            let text = |op: &str| {
+                format!("class Item\n  def ready?; true; end\n  def cut; self; end\nend\ndef f(q : Item)\n  if q{op}\n    {body}\n  end\nend").replace('\n', newline)
+            };
+            let mut s = open(CR, &text(""));
+            change(&mut s, CR, 2, &text("."));
+            let before = report(&mut s, CR);
+            assert_eq!(before.len(), 1, "{body}: {before:?}");
+            assert_eq!(before[0]["code"], "missing-method");
+            assert_eq!(before[0]["range"], range(5, 6, 7));
+            let items = query(
+                &mut s,
+                CR,
+                "completion",
+                json!({"position":{"line":5,"character":7}}),
+            );
+            assert!(
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|i| i["label"] == "ready?"),
+                "{items}"
+            );
+            assert_eq!(report(&mut s, CR), before);
+            change(&mut s, CR, 3, &text(".ready?"));
+            assert!(report(&mut s, CR).is_empty());
+            change(&mut s, CR, 4, &text("."));
+            assert_eq!(report(&mut s, CR), before);
+        }
+    }
+}
+
+#[test]
+fn valid_multiline_conditions_are_not_syntax_errors() {
+    let text = "if q.\n  ready?\n  act\nend";
+    let mut s = open(CR, text);
+    assert!(report(&mut s, CR).is_empty());
+    change(&mut s, CR, 2, "if other.\n  ready?\n  act\nend");
+    assert!(report(&mut s, CR).is_empty());
+    change(&mut s, CR, 3, "if q.\n  ready?\n  react\nend");
+    assert!(report(&mut s, CR).is_empty());
+}

@@ -128,9 +128,8 @@ impl<'a> Ctx<'a> {
                 .any(|a| a.name.is_some_and(|s| s.contains(['\\', '#', '%'])))
             || self
                 .doc
-                .recovered_dots
-                .iter()
-                .any(|&dot| expr.byte_range().contains(&dot))
+                .incomplete_dots()
+                .any(|dot| expr.byte_range().contains(&dot))
         {
             return Verdict::Unknown;
         }

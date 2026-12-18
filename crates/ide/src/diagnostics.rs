@@ -83,11 +83,10 @@ pub fn actions(doc: &Document, start: usize, end: usize) -> Vec<QuickFix> {
 
 fn problems(doc: &Document) -> Vec<Problem> {
     let mut issues: Vec<_> = doc
-        .recovered_dots
-        .iter()
+        .incomplete_dots()
         .take(LIMIT)
-        .filter(|&&at| !doc.text[at + 1..].starts_with(crate::syntax::word))
-        .map(|&at| missing_method(at))
+        .filter(|&at| !doc.text[at + 1..].starts_with(crate::syntax::word))
+        .map(missing_method)
         .collect();
     let mut cursor = doc.tree.walk();
     // Tree-sitter can return a single ERROR spanning many lines. Diagnose its

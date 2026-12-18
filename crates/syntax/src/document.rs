@@ -80,6 +80,9 @@ pub struct Document {
     // Only populated if a partial expression swallowed a block delimiter.
     original: Option<Tree>,
     pub recovered_dots: Vec<usize>,
+    // Only the last edit can disambiguate a dangling dot from a valid
+    // multiline send. This affects live diagnostics only.
+    pending_dot: Option<usize>,
     pub edit_start: Option<usize>,
     pub template: Option<Template>,
     pub version: i64,
@@ -130,6 +133,7 @@ impl Document {
             original: None,
             hidden: Box::default(),
             recovered_dots: Vec::new(),
+            pending_dot: None,
             edit_start: None,
             template: None,
             version,
@@ -177,6 +181,7 @@ impl Document {
             return;
         }
 
+        self.pending_dot = None;
         self.hidden = Box::default();
         self.lines.take();
         if let Some(template) = &self.template {
@@ -221,6 +226,11 @@ impl Document {
         // Prioritize the first token of a paste, even after a newline or
         // indentation. The parser still needs the exact changed range.
         self.edit_start = Some(new_end - text[start..new_end].trim_start().len());
+        // Inserting a dot or deleting its name before a pre-existing
+        // newline can silently absorb the next statement as the method.
+        let edited_dot = text[..new_end].ends_with('.')
+            && !text[start..new_end].contains('\n')
+            && !old[start..old_end].contains('\n');
         if let Some(original) = self.original.take() {
             self.tree = original;
         }
@@ -237,6 +247,9 @@ impl Document {
             .expect("parser configured");
         self.text = text;
         self.recover(parser);
+        if edited_dot {
+            self.pending_dot = self.condition_dot(new_end);
+        }
         if let Some(source) = source {
             self.text = source;
         }
@@ -449,11 +462,11 @@ impl Document {
         }
     }
 
-    // A dot at the cursor can make the first word of the body parse as
-    // the method name of an otherwise valid condition. Only a cursor
-    // query may split this call. A real multiline send must stay intact
-    // for navigation, diagnostics, and the index.
-    pub fn split_condition(&self, parser: &mut Parser, byte: usize) -> Option<(Self, usize)> {
+    pub fn incomplete_dots(&self) -> impl Iterator<Item = usize> {
+        self.recovered_dots.iter().copied().chain(self.pending_dot)
+    }
+
+    fn condition_dot(&self, byte: usize) -> Option<usize> {
         let dot = if self.text.get(..byte)?.ends_with('.') {
             byte - 1
         } else {
@@ -478,6 +491,15 @@ impl Document {
             return None;
         }
         condition_keyword(call)?;
+        Some(dot)
+    }
+
+    // A dot at the cursor can make the first word of the body parse as
+    // the method name of an otherwise valid condition. Only a cursor
+    // query may split this call. A real multiline send must stay intact
+    // for navigation, diagnostics, and the index.
+    pub fn split_condition(&self, parser: &mut Parser, byte: usize) -> Option<(Self, usize)> {
+        let dot = self.condition_dot(byte)?;
         let mut text = self.projected(0..self.text.len());
         normalize_cr(&mut text);
         // A separator alone leaves a missing identifier. Supply both,
