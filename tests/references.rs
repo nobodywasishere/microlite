@@ -1496,3 +1496,127 @@ end"#;
         assert!(refs(&mut server, ENTRY, line, column, false).is_empty());
     }
 }
+
+#[test]
+fn local_rename_stays_in_the_binding_method_even_with_many_template_namesakes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut server = workspace();
+    let mut text = String::from(
+        "def process(context : Post)\n  [1].each { context.title }\n  [1].each { |context| context }\n  context = context\n  occupied = 0\nend\n",
+    );
+    for i in 0..64 {
+        text.push_str(&format!(
+            "def render_{i}(context)\n  value = context\n  ECR.render(\"view_{i}.ecr\")\nend\n"
+        ));
+        disk(
+            &mut server,
+            &format!("file:///app/view_{i}.ecr"),
+            "<%= context %>",
+        );
+    }
+    text.push_str("process(context: Post.new)\n");
+    open(&mut server, ENTRY, &text);
+    // Use a work budget instead of a wall clock. Traversing the other
+    // methods and their templates exhausts this many cancellation polls.
+    let query = json!({"id":3,"method":"textDocument/rename","params":{
+        "textDocument":{"uri":ENTRY},"position":{"line":1,"character":15},"newName":"value"
+    }});
+    let checks = AtomicUsize::new(0);
+    let reply = server
+        .request_cancellable(query, move || checks.fetch_add(1, Ordering::Relaxed) >= 256)
+        .unwrap();
+    let edits = [
+        (1, 13, "value"),
+        (3, 2, "value"),
+        (3, 12, "value"),
+        (0, 12, "context value"),
+    ]
+    .map(
+        |(line, col, new)| json!({"range":location(ENTRY,line,col,col+7)["range"], "newText":new}),
+    );
+    assert_eq!(
+        reply["result"]["documentChanges"],
+        json!([{
+            "textDocument":{"uri":ENTRY,"version":7},"edits":edits
+        }]),
+        "{reply}"
+    );
+    assert_eq!(refs(&mut server, ENTRY, 0, 14, false).len(), 3);
+    assert_eq!(
+        rename(&mut server, ENTRY, 0, 14, Some("occupied"))["error"]["code"],
+        -32803
+    );
+}
+
+#[test]
+fn local_rename_keeps_nested_captures_and_checks_live_wrapper_bodies() {
+    const CHILD: &str = "file:///app/item.ecr";
+    let mut server = workspace();
+    disk(
+        &mut server,
+        VIEW,
+        "<%= context %> <%= ECR.render(\"item.ecr\") %>",
+    );
+    disk(&mut server, CHILD, "context <%# context %> <%= context %>");
+    disk(&mut server, MODEL, "macro draw; 1; end");
+    let text = "require \"./model\"\ndef page(context)\n  draw\nend\n";
+    open(&mut server, ENTRY, text);
+    assert_eq!(
+        rename(&mut server, ENTRY, 1, 10, Some("row"))["result"]["documentChanges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    open(
+        &mut server,
+        MODEL,
+        "macro draw\n  ECR.render(\"row.html.ecr\")\nend",
+    );
+    let result = rename(&mut server, ENTRY, 1, 10, Some("row"));
+    let changes = result["result"]["documentChanges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(changes.len(), 3, "{result}");
+    for (uri, line, col) in [(ENTRY, 1, 9), (VIEW, 0, 4), (CHILD, 0, 27)] {
+        let change = changes
+            .iter()
+            .find(|c| c["textDocument"]["uri"] == uri)
+            .unwrap();
+        let new = if uri == ENTRY { "context row" } else { "row" };
+        assert_eq!(
+            change["edits"],
+            json!([{"range":location(uri,line,col,col+7)["range"],"newText":new}]),
+            "{uri}"
+        );
+    }
+    assert_eq!(refs(&mut server, ENTRY, 1, 10, false).len(), 2);
+    open(&mut server, CHILD, "<% row = 1 %> <%= context %>");
+    assert_eq!(
+        rename(&mut server, ENTRY, 1, 10, Some("row"))["error"]["code"],
+        -32803
+    );
+    open(&mut server, CHILD, "<% context = 1 %> <%= context %>");
+    assert_eq!(
+        refs(&mut server, ENTRY, 1, 10, false),
+        [location(VIEW, 0, 4, 11)]
+    );
+}
+
+#[test]
+fn local_rename_still_rejects_a_template_shared_with_another_method() {
+    let mut server = workspace();
+    disk(&mut server, VIEW, "<%= context %>");
+    open(
+        &mut server,
+        ENTRY,
+        "def show(context)\n  ECR.render(\"row.html.ecr\")\nend\ndef other(context)\n  ECR.render(\"row.html.ecr\")\nend",
+    );
+    let reply = rename(&mut server, ENTRY, 0, 10, Some("item"));
+    assert_eq!(reply["error"]["code"], -32803, "{reply}");
+    assert_eq!(
+        refs(&mut server, ENTRY, 0, 10, false),
+        [location(VIEW, 0, 4, 11)]
+    );
+}

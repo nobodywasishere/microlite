@@ -18,6 +18,17 @@ impl Site {
         text.contains("{{") && crate::syntax::offsets(text, "run").next().is_some()
     }
 
+    // Template searches and their inverse (can this local be captured?)
+    // must agree on macros that can supply a filename implicitly.
+    pub fn wrapper<'a>(
+        d: &'a crate::Declaration,
+        names: &[std::borrow::Cow<'_, str>],
+    ) -> Option<&'a str> {
+        let body = d.macro_scope.as_ref()?.template.as_deref()?;
+        (Self::possible_generator(body) || names.iter().any(|name| body.contains(name.as_ref())))
+            .then_some(d.name.as_str())
+    }
+
     pub fn possible_text(text: &str) -> bool {
         text.contains(".ecr\"")
             || text.contains("ECR.")

@@ -81,7 +81,7 @@ impl Server {
             return Err("Expected a different, valid Crystal name of the same kind");
         }
         let mut edits: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-        let hits = self.search(&symbol, doc, true, Some(new))?;
+        let hits = self.search(&symbol, &analysis, true, Some(new))?;
         for hit in &hits {
             let uri = hit.uri.as_str();
             if !self.editable(uri) {

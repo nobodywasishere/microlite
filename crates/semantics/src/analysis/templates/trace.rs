@@ -83,12 +83,7 @@ impl<'a> Query<'a> {
             .iter()
             .filter(|(source, _)| source.starts_with(root))
             .flat_map(|(_, index)| &index.declarations)
-            .filter_map(|d| {
-                let body = d.macro_scope.as_ref()?.template.as_deref()?;
-                (Site::possible_generator(body)
-                    || names.iter().any(|name| body.contains(name.as_ref())))
-                .then_some(d.name.as_str())
-            })
+            .filter_map(|d| Site::wrapper(d, &names))
             .collect();
         Self {
             wrappers,

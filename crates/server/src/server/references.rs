@@ -5,6 +5,8 @@ use crate::analysis::{
     Location, Owners,
     references::{Checked, ReferenceFile, Symbol, offsets},
 };
+use crate::index::templates::Site;
+use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -46,10 +48,41 @@ impl Server {
             .or_else(|| self.sources.get(uri).map(|s| s.text.as_str()))
     }
 
+    fn workspace_indices(&self) -> impl Iterator<Item = (&str, &crate::index::Index)> {
+        self.disk
+            .keys()
+            .filter(|uri| !self.open.contains_key(*uri))
+            .chain(self.open.keys())
+            .filter_map(|uri| Some((uri.as_str(), self.index(uri)?)))
+    }
+
+    // A method local can escape its document only through a template.
+    // Even a bare macro call can insert a template or a generated file
+    // from another entrypoint. Use the same wrapper test as host discovery.
+    fn may_render(&self, uri: &str, range: std::ops::Range<usize>) -> bool {
+        let file = &self.open[uri];
+        let scope = &file.doc.text[range.clone()];
+        if file.index.templates.iter().any(|s| range.contains(&s.at))
+            || (file.index.guarded_templates && Site::possible_text(scope))
+        {
+            return true;
+        }
+        let names: Vec<_> = self
+            .workspace_indices()
+            .filter(|(uri, index)| self.is_template(uri) || !index.template_origins.is_empty())
+            .filter_map(|(uri, _)| uri.rsplit('/').next())
+            .map(|name| percent_decode_str(name).decode_utf8_lossy())
+            .collect();
+        self.workspace_indices()
+            .flat_map(|(_, i)| &i.declarations)
+            .filter(|d| d.macro_scope.is_some() && scope.contains(&d.name))
+            .any(|d| Site::wrapper(d, &names).is_some())
+    }
+
     fn search(
         &self,
         symbol: &Symbol,
-        query: &Document,
+        query: &Ctx<'_>,
         include_declaration: bool,
         new_name: Option<&str>,
     ) -> Checked<Vec<Location>> {
@@ -60,6 +93,8 @@ impl Server {
         // require graph. Its members need macro lookup even on constants.
         let sdk = !symbol.local && symbol.targets.iter().any(|t| t.uri == self.macro_api.uri);
         let mut jobs = Vec::new();
+        let local = query.local_method(symbol);
+        let query = query.doc;
         let mut files: BTreeSet<_> = self.open.keys().map(String::as_str).collect();
         if new_name.is_none()
             && let Some(paths) = self.spellings.files(&symbol.name)
@@ -90,7 +125,13 @@ impl Server {
                 .sources
                 .get(uri)
                 .is_some_and(|s| s.needs_view(self.target(uri), sdk));
-            let candidates = if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
+            let candidates = if let Some(range) = &local
+                && uri == symbol.targets[0].uri
+            {
+                offsets(&text[range.clone()], &symbol.name)
+                    .map(|at| at + range.start)
+                    .collect()
+            } else if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
                 self.sources[uri].candidates(&symbol.name)
             } else {
                 offsets(text, &symbol.name).collect()
@@ -101,19 +142,18 @@ impl Server {
             jobs.push((uri, text, predicate, candidates, guarded));
         }
 
+        // Avoid even inspecting wrappers when no other file matches.
+        if jobs.len() > 1
+            && let Some(range) = local
+            && !self.may_render(&symbol.targets[0].uri, range)
+        {
+            jobs.retain(|(uri, ..)| *uri == symbol.targets[0].uri);
+        }
+
         // Each worker has a parser and import traversal. All read the same
         // immutable overlay snapshot. Keep small queries, rename and WASM serial.
         let owners = std::sync::OnceLock::new();
-        let owners = || {
-            owners.get_or_init(|| {
-                let uris = self
-                    .disk
-                    .keys()
-                    .filter(|uri| !self.open.contains_key(*uri))
-                    .chain(self.open.keys());
-                Owners::collect(uris.filter_map(|uri| Some((uri.as_str(), self.index(uri)?))))
-            })
-        };
+        let owners = || owners.get_or_init(|| Owners::collect(self.workspace_indices()));
         let threads = if !cfg!(target_family = "wasm") && new_name.is_none() && jobs.len() >= 24 {
             std::thread::available_parallelism()
                 .map_or(1, |n| n.get().saturating_sub(1).clamp(1, 4))
@@ -184,6 +224,14 @@ impl Server {
                             candidates: &[usize],
                             hits: &mut Vec<Location>|
                  -> Checked<bool> {
+                    // Raw offsets include markup, escaped tags and ECR comments.
+                    // None can capture a local, so avoid discovering their renderers.
+                    if symbol.local
+                        && doc.template.is_some()
+                        && !candidates.iter().any(|&at| doc.in_code(at))
+                    {
+                        return Ok(true);
+                    }
                     let mut analysis =
                         self.analysis_in(uri, doc, context.clone(), new_name.is_some());
                     if !symbol.local && analysis.program.files.len() > 32 {
@@ -329,7 +377,7 @@ impl Server {
         {
             return value;
         }
-        let Ok(hits) = self.search(&symbol, analysis.doc, include, None) else {
+        let Ok(hits) = self.search(&symbol, &analysis, include, None) else {
             // Interrupted searches must never cache a partial or empty result.
             return json!([]);
         };

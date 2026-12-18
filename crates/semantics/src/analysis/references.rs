@@ -40,6 +40,18 @@ pub struct ReferenceFile<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    // Blocks and procs can close over a local. Only the enclosing method
+    // bounds all its reads, including those after a branch join.
+    pub fn local_method(&self, symbol: &Symbol) -> Option<std::ops::Range<usize>> {
+        if !symbol.local {
+            return None;
+        }
+        let byte = self.doc.byte_offset(symbol.targets.first()?.range.start)?;
+        ancestors(self.token(byte)?)
+            .find(|n| n.kind() == "method_def" && !n.has_error())
+            .map(|n| n.byte_range())
+    }
+
     // F12 jumps to the most recent assignment. Find references groups
     // reassignments with the original variable, respecting block parameters.
     pub(super) fn first_binding(&self, id: Node<'a>) -> Node<'a> {
