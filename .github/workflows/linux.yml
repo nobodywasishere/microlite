@@ -20,9 +20,9 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - uses: tree-sitter/setup-action/cli@v1
-        with:
-          tree-sitter-ref: v0.27.2
+      # The CLI builds the parser. tree-sitter/setup-action fails with 0.27.2, which logs its config path to stderr.
+      - name: Install tree-sitter CLI 0.27.2
+        run: npm install --global tree-sitter-cli@0.27.2
       - name: Run native tests
         run: |
           cargo test --locked --workspace

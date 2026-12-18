@@ -46,11 +46,11 @@ Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test
 
 ## Prepare a release
 
-Keep the version bump, release notes and benchmark results in one commit.
+Keep the version bump and release notes in one commit.
 
 1. Change `workspace.package.version` in `Cargo.toml` and the version in `extension/package.json`. Update `Cargo.lock` with `cargo metadata --offline --format-version 1 > /dev/null`.
-2. Build both hosts and run the [phase gate](../bench/phase-baseline.md#running-the-gate) against the previous release. Record the versions, digests, native and WASM results, edit timings and timing verdict there. Review every changed definition and flag regressions before tagging.
-3. Update the banner and add the newest changes first in [FEATURES.md](../FEATURES.md). Run `cargo test --locked --test release` to check the release record. Native LSP, MCP and the packaged worker also check the version during initialization.
+2. When a release changes the language server, build both hosts and run the [release gate](../bench/phase-baseline.md#running-the-gate) against the previous release. Record the versions, digests, native and WASM results, edit timings and timing verdict there. Review every changed definition and flag regressions before tagging.
+3. Update the banner and add the newest changes first in [FEATURES.md](../FEATURES.md). Run `cargo test --locked --test release` to check the version and release notes. Native LSP, MCP and the packaged worker also check the version during initialization.
 
 ## Reusing query results
 

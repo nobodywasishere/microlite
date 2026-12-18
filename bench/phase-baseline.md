@@ -1,6 +1,6 @@
 # Release gate
 
-Each release is compared with the previous one before tagging. [tests/release.rs](../tests/release.rs) checks that this file records a comparison for the current version. Add each new record at the end of this file. Remove old records once they stop being useful. Older records are in the git history.
+Releases that change the language server are compared with the previous release before tagging. Add each new record at the end of this file. Remove old records once they stop being useful. Older records are in the git history.
 
 ## Running the gate
 

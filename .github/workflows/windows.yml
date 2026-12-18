@@ -22,9 +22,9 @@ jobs:
           node-version: 24
       - name: Check build arguments, timeouts and process tree cancellation
         run: node --test extension/test/build-process.mjs
-      - uses: tree-sitter/setup-action/cli@v1
-        with:
-          tree-sitter-ref: v0.27.2
+      # The CLI builds the parser. tree-sitter/setup-action fails with 0.27.2, which logs its config path to stderr.
+      - name: Install tree-sitter CLI 0.27.2
+        run: npm install --global tree-sitter-cli@0.27.2
       - name: Run the native suite including stdio LSP and MCP
         run: cargo +stable test --locked --all-targets --target x86_64-pc-windows-msvc
       - name: Build the release executable
