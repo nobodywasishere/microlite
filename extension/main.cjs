@@ -721,18 +721,28 @@ function syncFiles(context, client, library) {
   const overlaid = key => workspace.textDocuments.some(doc =>
     !doc.isClosed && languageId(doc) && doc.uri.toString() === key);
 
-  async function refresh(uri, deleted = false, indexing = false) {
+  function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
     if (!indexing) client.inputs.changed(uri, true);
-    const ticket = {};
-    reading.set(key, ticket);
+    // A watcher can supersede an initial read. Make the scan wait for
+    // the replacement, even if the original read finishes first or stalls.
+    const previous = reading.get(key);
+    const current = new Promise((resolve, reject) => {
+      reading.set(key, resolve);
+      publish(uri, key, resolve, deleted, indexing).then(resolve, reject);
+    });
+    previous?.(current);
+    return current;
+  }
+
+  async function publish(uri, key, ticket, deleted, indexing) {
     if (!indexing && !overlaid(key)) client.changed.fire(key);
     let text = null;
     if (!deleted) {
       try {
         text = await read(uri);
       } catch (error) {
-        if (error.code !== "FileNotFound") {
+        if (reading.get(key) === ticket && error.code !== "FileNotFound") {
           client.scanFailed = true;
           console.warn("Microlite:", key, error);
         }
@@ -753,6 +763,7 @@ function syncFiles(context, client, library) {
       if (doc.isDirty) return refresh(doc.uri);
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
+      reading.get(uri)?.();
       reading.delete(uri);
       client.notify("microlite/file", { uri, text: doc.getText(), languageId: languageId(doc) }, true);
     }),

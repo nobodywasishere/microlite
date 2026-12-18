@@ -954,6 +954,36 @@ test("project queries wait for the last workspace batch while local providers st
   assert.ok(results.at(-1).some(s => s.name === "User"));
 });
 
+test("queries wait for the watcher read that superseded the initial scan", async t => {
+  const scan = Promise.withResolvers(), newer = Promise.withResolvers();
+  const a = doc(sourceUri, caller);
+  const host = await activate(t, { documents: [a], files: new Map([[userUri, scan.promise]]) });
+  const query = host.providers.get("hover")(a, pos(2, 8), {});
+  host.files.set(userUri, newer.promise);
+  const read = host.events.get("disk")(userUri);
+  scan.resolve(other);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(host.indexing.visible);
+  assert.ok(!host.sent.some(m => m.method === "textDocument/hover"));
+  newer.resolve(user);
+  await read;
+  assert.equal((await query).contents.value, "def ready? : Bool");
+});
+
+test("a save during indexing releases queries without waiting for the old disk read", async t => {
+  const scan = Promise.withResolvers();
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b], files: new Map([[userUri, scan.promise]]) });
+  const query = host.providers.get("hover")(a, pos(2, 8), {});
+  host.events.get("save")(b);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(host.indexing.disposed);
+  assert.equal((await query).contents.value, "def ready? : Bool");
+  scan.resolve(other);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.sent.filter(m => m.method === "microlite/file").length, 1);
+});
+
 test("cancelled, changed and closed documents never send deferred analysis", async t => {
   const slow = Promise.withResolvers();
   const a = doc(sourceUri, caller), b = doc(userUri, user);
