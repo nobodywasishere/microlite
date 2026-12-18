@@ -48,3 +48,36 @@ test("reference coverage scores exact UTF-16 spans, accounts for duplicates and 
   writeFileSync(path, probes.replace("1:6", "1:5"));
   assert.throws(run, /stale or duplicate probe/);
 });
+
+test("generated targets retain invocation columns and restricted coverage excludes other callers", t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "microlite-origin-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "src"));
+  const main = join(root, "src/main.cr");
+  writeFileSync(main, '"💎"; a; b\nping\nping\nping\nping\nping\n');
+  const probes = join(root, "probes"), trace = join(root, "trace"), replies = join(root, "replies");
+  const caller = join(root, "caller");
+  const call = (line, origin) => [main, line, 1, "ping", "implicit", null, 10, 11, main, 1, origin];
+  const rows = [call(2, 6), call(3, 6), call(4, 9), call(5, 6), call(5, 9), call(6, 6)];
+  writeFileSync(trace, rows.map(row => JSON.stringify(row)).join("\n"));
+  const source = "src/main.cr:2:1", expected = "src/main.cr:1";
+  const probe = line => "src/main.cr:" + line + ":1 ping " + expected + " implicit macro:7\n";
+  writeFileSync(probes, probe(2));
+  writeFileSync(caller, probe(3) + probe(6));
+  const locations = [1, 2, 3, 4].map(line => ({ uri: pathToFileURL(main).href, range: {
+    start: { line, character: 0 }, end: { line, character: 4 }
+  } }));
+  const reply = { source, expected, name: "ping", includeDeclaration: false, locations };
+  writeFileSync(replies, JSON.stringify(reply));
+  const script = fileURLToPath(new URL("./reference-coverage.mjs", import.meta.url));
+  const run = (scope = "") => JSON.parse(execFileSync(process.execPath, [script, root, probes, trace, replies],
+    { env: { ...process.env, CALLER_PROBES: scope }, encoding: "utf8", stdio: "pipe" }));
+  assert.deepEqual(run().totals, { eligible: 3, covered: 2, conflicts: 1, unscored: 1, duplicates: 0 });
+  assert.deepEqual(run(caller).distinct, { targets: 1, eligible: 2, covered: 1 });
+  assert.deepEqual(run(caller).results[0].missing, ["src/main.cr:6:1"]);
+  writeFileSync(caller, probe(4));
+  assert.throws(() => run(caller), /caller disagrees/);
+  writeFileSync(replies, JSON.stringify({ ...reply, locations: null, renameRefused: "generated" }));
+  assert.equal(run().totals.refused, 1);
+  assert.deepEqual(run().distinct, { targets: 0, eligible: 0, covered: 0 });
+});

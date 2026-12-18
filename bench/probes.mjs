@@ -23,7 +23,7 @@ export function probes(root, path) {
     if (word !== name || !valid || seen.has(source)) throw Error("stale or duplicate probe: " + row);
     seen.add(source);
     const position = { line: line - 1, character: col - 1 };
-    return { source, name, expected, kind, file, position, dotted: code[col - 2] === "." };
+    return { source, name, expected, kind, file, position, dotted: code[col - 2] === ".", origin: macro?.[1] };
   });
   let active;
   function open(client, file) {

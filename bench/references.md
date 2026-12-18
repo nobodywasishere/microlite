@@ -30,3 +30,56 @@ Only the `includeDeclaration: false` pass counts. The scorer checks the probe na
 - `distinct` counts each eligible site once and credits it if any query for its target found it. Targets with no eligible callers contribute no sites.
 - `results` lists missing callers and known conflicts (`wrongTargets`) for each probe. A conflict means the exact returned span calls a different traced target. Duplicate locations within a reply count separately under `duplicates`.
 - `unscored` counts other results, including partial spans, ambiguous calls and code outside the trace. These could be valid references. The ratio `covered / eligible` measures coverage of traced callers only. Precision remains unknown.
+
+## Generated methods and unrestricted parameters
+
+Microlite `5732895` ran against the pinned Crystal 1.22.3 export and its 261,316 compiler dispatch records. The table counts distinct caller sites recovered from one references query per target. Each query starts at the first eligible call in source order. A conflict is an exact span whose compiler target differs. Conflicts cover the entire returned list, including sites outside the restricted caller set.
+
+| Query group | Queries | Traced calls found | Groups with every traced call | Conflicts | Unscored results |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Generated methods | 1,214 | 10,560 / 12,548 (84.2%) | 920 | 13 | 5,943 |
+| Direct calls on unrestricted parameters, physical target | 303 | 550 / 1,003 (54.8%) | 196 | 30 | 3,989 |
+| Direct calls on unrestricted parameters, generated target | 305 | 725 / 1,204 (60.2%) | 180 | 1 | 1,862 |
+
+The last row overlaps the first. The unrestricted sample uses Crystal's parser independently of Microlite. It matches a bare parameter receiver with no restriction, default or splat, excluding bindings reused by assignments or block arguments. Some bodies narrow a parameter before the call. This measures a setting where structural inference can help. The trace does not establish which inference path Microlite used.
+
+Generated targets are grouped by method name and exact invocation file, line and UTF-16 column. Different overloads created at one invocation may share this identity. Of 1,250 generated groups in the trace, 36 with 121 calls had only template anchors outside `.cr` and `.ecr`. Opening the first `.html` anchor through native stdio returned invalid parameters on lookup. The table excludes those groups. Template callers of the other 1,214 groups remain eligible. The generated run resumed in a fresh process after the first 837 groups.
+
+To reproduce, prepare the export above and set `server` to the native binary. The two counts in the sampling commands are the full eligible counts on this trace. Use the counts printed by the sampler for a different export.
+
+```sh
+trace="$stage/calls.jsonl"
+node bench/sample.mjs "$project" "$trace" 25441 > "$stage/physical.txt"
+node bench/sample.mjs "$project" "$trace" 12669 --generated > "$stage/generated.txt"
+awk '$1 ~ /\.(cr|ecr):/ && !seen[$2 " " $3 " " $5]++' "$stage/generated.txt" > "$stage/gen.txt"
+cat "$stage/physical.txt" "$stage/generated.txt" > "$stage/all.txt"
+crystal run bench/untyped-receivers.cr -- "$project" "$stage/all.txt" | LC_ALL=C sort > "$stage/callers.txt"
+awk '!seen[$2 " " $3 " " $5]++' "$stage/callers.txt" > "$stage/params.txt"
+for group in gen params; do
+  CALLERS_ONLY=1 node bench/references.mjs "$project" "$stage/$group.txt" "$server" --stdio > "$stage/$group.jsonl"
+done
+node bench/reference-coverage.mjs "$project" "$stage/gen.txt" "$trace" "$stage/gen.jsonl" > "$stage/gen.json"
+CALLER_PROBES="$stage/callers.txt" node bench/reference-coverage.mjs "$project" "$stage/params.txt" "$trace" "$stage/params.jsonl" > "$stage/params.json"
+```
+
+`CALLER_PROBES` restricts eligible and covered callers to the supplied list and checks that each has a matching query. In the second report, generated targets have an `origin` column. Physical targets omit it.
+
+## Rename safety
+
+The export mounts `src` as the SDK, so the normal read-only configuration rejected every rename. A second run set `initializationOptions.stdlibPath` to `false` to make the same sources editable. This changes the available SDK context. No edits were applied. All 1,214 generated probes and 606 of 608 unrestricted probes were refused. The two accepted plans (`single_name?` and `has_back_references?`) included both declarations, all 15 traced calls, two unscored uses and zero conflicting calls. This says little about safety on arbitrary editable applications.
+
+```sh
+for group in gen params; do
+  EDITABLE_SOURCE=1 node bench/rename.mjs "$project" "$stage/$group.txt" "$server" --stdio > "$stage/$group-edits.jsonl"
+  node bench/reference-coverage.mjs "$project" "$stage/$group.txt" "$trace" "$stage/$group-edits.jsonl" > "$stage/$group-edits.json"
+done
+```
+
+Omit `EDITABLE_SOURCE` for the SDK control. The recorder requires one physical declaration edit, checks the old spelling and replacement, and aborts on a generated rename, malformed response or unexpected error. The scorer separates refusals and checks accepted edits against **all** traced callers.
+
+The integration test uses two unrelated classes with identically named getters. All eleven calls to `play`, `label` and `title` come from the compiler trace. It checks searches from declarations and calls, rejects incomplete edits, and verifies the exact plan after adding a receiver restriction. To regenerate the evidence using the visitor built during export preparation, run
+
+```sh
+"$stage/targets" tests/fixtures/references/src/main.cr | grep -E '"(play|label|title)"' | grep '/fixtures/references/src/'
+cargo test --test references compiler_traced_structural_calls
+```
