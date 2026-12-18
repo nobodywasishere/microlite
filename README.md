@@ -6,7 +6,7 @@
 
 A language server for [Crystal](https://crystal-lang.org) that works as you type, with no compiler run needed. Microlite provides completion, hover with inferred types, diagnostics, Go to Definition, Go to Implementation, Find References, and rename. These work on unsaved buffers, in methods nothing calls yet, and inside ECR templates.
 
-It ships as a [VS Code extension](extension/README.md) and as a native `microlite --stdio` server for [Neovim, Helix, Vim and other editors](docs/editors.md).
+It ships as a [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nobodywasishere.microlite) and as a native `microlite --stdio` server for [Neovim, Helix, Vim and other editors](docs/editors.md).
 
 ## How it works
 
@@ -38,7 +38,7 @@ Open your project folder and a `.cr` file. The extension bundles the language se
 
 ## Documentation
 
-- [VS Code guide](extension/README.md)
+- [VS Code guide](docs/vscode.md)
 - [Other editors](docs/editors.md)
 - [Reference](docs/reference.md), which covers project settings, macros, diagnostics, rename and the MCP server for coding agents
 - [Features and release notes](FEATURES.md)

@@ -1,6 +1,6 @@
 # Microlite in other editors
 
-Use the native `microlite --stdio` server for [Neovim](#neovim), [Helix](#helix), [Vim](#vim) and [other LSP clients](#other-clients). The [VS Code extension](../extension/README.md) runs its own WebAssembly copy.
+Use the native `microlite --stdio` server for [Neovim](#neovim), [Helix](#helix), [Vim](#vim) and [other LSP clients](#other-clients). The [VS Code extension](vscode.md) runs its own WebAssembly copy.
 
 ## Install the server
 
