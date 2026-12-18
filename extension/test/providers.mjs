@@ -734,8 +734,9 @@ test("discard results invalidated by edits, dependency changes or a closed docum
   host.delay = true;
   for (const [name, invalidate] of [
     ["hover", () => host.edit(a, caller + "\n")],
-    ["definition", () => host.edit(b, other)],
-    ["implementation", () => host.edit(b, user)],
+    ["definition", () => host.edit(a, caller)],
+    ["implementation", () => host.edit(a, caller + "\n")],
+    ["hover", () => host.edit(b, other)],
     ["completion", () => { a.isClosed = true; host.events.get("close")(a); }]
   ]) {
     const pending = host.providers.get(name)(a, pos(2, 7), {});
@@ -744,6 +745,77 @@ test("discard results invalidated by edits, dependency changes or a closed docum
     host.replies.shift()();
     assert.equal(await pending, undefined);
   }
+});
+
+test("navigation follows updated declarations once and never returns stale locations", async t => {
+  const a = doc(sourceUri, caller), b = doc(userUri, user);
+  const host = await activate(t, { documents: [a, b] });
+  await host.indexing.closed.promise;
+  for (const [name, col, targetLine] of [
+    ["definition", 7, 2], ["typeDefinition", 4, 0], ["implementation", 7, 2]
+  ]) {
+    host.delay = true;
+    const pending = host.providers.get(name)(a, pos(2, col), {});
+    await workerTurn();
+    host.edit(b, "\n" + user);
+    host.delay = false;
+    host.replies.shift()();
+    const [target] = await pending;
+    assert.equal(target.uri.toString(), userUri);
+    assert.equal(target.range.start.line, targetLine + 1);
+    host.edit(b, user);
+  }
+
+  const find = host.providers.get("definition");
+  for (const cancel of [false, true]) {
+    const sent = host.sent.length;
+    host.delay = true;
+    const token = {};
+    const pending = find(a, pos(2, 7), token);
+    await workerTurn();
+    host.edit(b, "\n" + user);
+    token.isCancellationRequested = cancel;
+    host.replies.shift()();
+    await workerTurn();
+    if (!cancel) {
+      host.edit(b, other);
+      host.replies.shift()();
+    }
+    assert.equal(await pending, undefined);
+    assert.equal(host.sent.slice(sent).filter(m => m.method === "textDocument/definition").length, cancel ? 1 : 2);
+  }
+});
+
+test("navigation omits locations being reread from disk unless an open buffer wins", async t => {
+  for (const overlay of [false, true]) {
+    const a = doc(sourceUri, caller), b = doc(userUri, user);
+    const host = await activate(t, {
+      documents: overlay ? [a, b] : [a], files: new Map([[userUri, user]])
+    });
+    await host.indexing.closed.promise;
+    const lines = async () => (await host.providers.get("definition")(a, pos(2, 7), {}))
+      .map(item => item.range.start.line);
+    assert.deepEqual(await lines(), [2]);
+    const slow = Promise.withResolvers();
+    host.files.set(userUri, slow.promise);
+    const read = host.events.get("disk")(userUri);
+    assert.deepEqual(await lines(), overlay ? [2] : []);
+    slow.resolve("\n" + user);
+    await read;
+    assert.deepEqual(await lines(), overlay ? [2] : [3]);
+  }
+});
+
+test("starting compiler reflection cannot drop an in-flight definition", async t => {
+  const rootUri = Uri.file(resolve("/ws")).href;
+  const a = doc(rootUri + "/main.cr", caller), b = doc(rootUri + "/user.cr", user);
+  const host = await activate(t, { browser: false, trusted: true, folders: [rootUri], documents: [a, b] });
+  await host.indexing.closed.promise;
+  // The build removes the old expansion snapshot while F12 is in flight.
+  const pending = host.providers.get("definition")(a, pos(2, 7), {});
+  const ticket = host.checks.client.request("microlite/beginExpansions", { rootUri });
+  assert.equal((await pending)?.[0]?.uri.toString(), b.uri.toString());
+  await ticket;
 });
 
 test("outlines survive unrelated edits but never changes to their own buffer", async t => {

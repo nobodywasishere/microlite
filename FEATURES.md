@@ -10,6 +10,7 @@ Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Imple
 - Completion hides internal `# :nodoc:` members from other shards. A shard reopening a type still sees its own definitions and overrides.
 - [Editing a macro block](bench/edit-sessions.md) can reuse earlier expansions and skip downstream work when the regenerated declarations agree.
 - Interactive queries take priority over queued searches and diagnostics. Long searches can stop on cancellation.
+- VS Code retries navigation once when a dependency or compiler expansion changes during the lookup. It skips stale destinations while a file reloads from disk.
 
 ## Changes in 0.40.0
 

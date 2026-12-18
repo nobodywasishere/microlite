@@ -731,6 +731,8 @@ function syncFiles(context, client, library) {
   const overlaid = key => workspace.textDocuments.some(doc =>
     !doc.isClosed && languageId(doc) && doc.uri.toString() === key);
 
+  client.rereading = key => reading.has(key) && !overlaid(key);
+
   function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
     if (!indexing) client.inputs.changed(uri, true);
@@ -1045,7 +1047,7 @@ exports.activate = async context => {
     });
     live.schedule(doc);
   };
-  const request = async (method, doc, token, params) => {
+  const request = async (method, doc, token, params, retryNavigation = false) => {
     if (token.isCancellationRequested) return;
     const renaming = method === "rename" || method === "prepareRename";
     const incomplete = () => !client.indexed || client.scanFailed || client.reading.size;
@@ -1061,11 +1063,15 @@ exports.activate = async context => {
     if (stale()) return;
     if (renaming && incomplete()) return;
     if (local || revision === client.revision) return result;
+    // A save can refresh compiler expansions while F12 is in flight.
+    // Requery once at the unchanged cursor. Never reuse the old locations.
+    if (retryNavigation && !client.stopped) return request(method, doc, token, params);
   };
 
   const goTo = method => async (doc, pos, token) => {
-    const items = await request(method, doc, token, { position: point(pos) });
-    return items?.map(location);
+    const items = await request(method, doc, token, { position: point(pos) }, true);
+    // A watch can be ahead of the last published revision.
+    return items?.filter(item => !client.rereading(item.uri)).map(location);
   };
 
   const typeRequest = async (method, doc, token, params) => {

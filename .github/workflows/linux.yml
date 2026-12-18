@@ -42,7 +42,7 @@ jobs:
       - name: Check unsaved files, shard visibility, scheduling and cancellation in the WASM worker
         run: >-
           node --test
-          --test-name-pattern='^(the packaged worker answers|interactive reads pass queued|WASM observes cancellation|nodoc completion)'
+          --test-name-pattern='^(the packaged worker answers|interactive reads pass queued|WASM observes cancellation|nodoc completion|navigation follows updated|navigation omits|starting compiler reflection)'
           extension/test/worker.mjs extension/test/providers.mjs
       - name: Run release tests with LTO and longer edit histories
         env:
