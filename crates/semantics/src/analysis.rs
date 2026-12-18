@@ -1135,11 +1135,12 @@ impl<'a> Ctx<'a> {
         dispatch: &crate::parameters::Dispatch,
         depth: u8,
     ) -> Option<Receiver> {
+        let mut budget = Limits::summary_budget(depth)?;
         if target.class
             && name == "new"
             && matches
                 .iter()
-                .all(|(_, d)| self.constructs_receiver(target, d))
+                .all(|(_, d)| self.constructs_receiver(target, d, &mut budget))
         {
             let inferred = match matches {
                 [(_, ctor)] => self.constructed_type(node, target, ctor, dispatch, depth + 1),

@@ -52,8 +52,16 @@ fn guard(test: &Guard) {
 fn summary(value: &Summary) {
     use Summary::*;
     match value {
-        Named(ty) | LiteralBlock { result: ty, .. } | ClassCall { owner: ty, .. } => {
+        Named(ty) | LiteralBlock { result: ty, .. } => {
             record(ty);
+        }
+        Construct(call) | ClassCall { call, .. } => {
+            if let ClassCall { owner, .. } = value {
+                record(owner);
+            }
+            if let Some(args) = &call.args {
+                args.iter().for_each(|(_, arg)| summary(arg));
+            }
         }
         Operator { operand, .. }
         | Yielded {
@@ -87,7 +95,6 @@ fn summary(value: &Summary) {
         | NonNilGetter(_)
         | Forward { .. }
         | Recursion
-        | Construct(_)
         | Argument { .. } => {}
     }
 }

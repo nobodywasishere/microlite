@@ -84,7 +84,7 @@ pub enum Summary {
     // so the same template can be instantiated with independent inputs.
     Send {
         name: String,
-        args: Box<[(Option<String>, Summary)]>,
+        args: returns::Arguments,
     },
     Projection {
         source: Box<Summary>,
@@ -128,8 +128,16 @@ impl Summary {
     fn rebind(&mut self, paths: &Interner) {
         use Summary::*;
         match self {
-            Named(ty) | LiteralBlock { result: ty, .. } | ClassCall { owner: ty, .. } => {
-                ty.rebind(paths)
+            Named(ty) | LiteralBlock { result: ty, .. } => ty.rebind(paths),
+            Construct(call) | ClassCall { call, .. } => {
+                if let Some(args) = &mut call.args {
+                    for (_, arg) in args {
+                        arg.rebind(paths);
+                    }
+                }
+                if let ClassCall { owner, .. } = self {
+                    owner.rebind(paths);
+                }
             }
             Paths(exits) => {
                 for exit in exits {
@@ -165,7 +173,6 @@ impl Summary {
             | NonNilGetter(_)
             | Forward { .. }
             | Recursion
-            | Construct(_)
             | Unknown
             | Argument { .. } => {}
         }
@@ -911,7 +918,7 @@ fn projection<'a>(
         return Some(Summary::ClassCall {
             owner: paths.typed(doc.source(receiver)),
             name,
-            call: returns::CallShape::new(doc, expr)?,
+            call: returns::CallShape::new(doc, expr, |_| Summary::Unknown)?,
         });
     }
     Some(Summary::Projection {
@@ -984,9 +991,14 @@ fn summarize_value(
         Limits::hit("INDEX_VALUE_DEPTH");
         return None;
     }
+    let input = |value| {
+        receiver_projection(paths, doc, method, value, depth + 1)
+            .or_else(|| literal_summary(paths, doc, value).map(Summary::Named))
+            .unwrap_or(Summary::Unknown)
+    };
     // A factory can delegate to a different new overload with the same arity.
     if method.child_by_field_name("class").is_some()
-        && let Some(call) = returns::constructor(doc, expr)
+        && let Some(call) = returns::constructor(doc, expr, input)
     {
         return Some(Summary::Construct(call));
     }
@@ -1050,36 +1062,10 @@ fn summarize_value(
                 && !passes_block(expr)
                 && expr.child(0)?.kind() != "::" =>
         {
-            let args = expr.child_by_field_name("arguments")?;
-            if args.has_error() {
-                return None;
-            }
-            if args.named_child_count() > Limits::INDEX_SEND_ARGS {
-                Limits::hit("INDEX_SEND_ARGS");
-                return None;
-            }
             let name = returns::member_name(doc, method, expr.child_by_field_name("method")?)?;
-            let mut inputs = vec![];
-            for arg in args
-                .named_children(&mut args.walk())
-                .filter(|n| !n.is_extra())
-            {
-                let (label, value) = match arg.kind() {
-                    "splat" | "double_splat" | "block_argument" => return None,
-                    "named_expr" => (
-                        Some(doc.source(arg.child_by_field_name("name")?).to_owned()),
-                        arg.named_child(1)?,
-                    ),
-                    _ => (None, arg),
-                };
-                let value = receiver_projection(paths, doc, method, value, depth + 1)
-                    .or_else(|| literal_summary(paths, doc, value).map(Summary::Named))
-                    .unwrap_or(Summary::Unknown);
-                inputs.push((label, value));
-            }
             Some(Summary::Send {
                 name,
-                args: inputs.into_boxed_slice(),
+                args: returns::CallShape::new(doc, expr, input)?.args?,
             })
         }
         "call" => {
@@ -1108,7 +1094,7 @@ fn summarize_value(
             Some(Summary::ClassCall {
                 owner: paths.typed(doc.source(class)),
                 name: name.to_owned(),
-                call: returns::CallShape::new(doc, expr)?,
+                call: returns::CallShape::new(doc, expr, input)?,
             })
         }
         "self" => Some(Summary::Receiver),

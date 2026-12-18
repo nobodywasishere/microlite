@@ -1,6 +1,6 @@
 //! Keep only simple return paths. Resolve their members on the actual
 //! receiver at query time, including overrides from other files.
-use super::{Declaration, Document, Interner, Limits, Node, Summary, TypeRef, literal_type};
+use super::{Document, Interner, Limits, Node, Summary, TypeRef, literal_type};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exit {
@@ -29,38 +29,46 @@ pub enum Source {
     Literal(TypeRef),
 }
 
-// A closed file has no argument nodes. Keep the labels in source order
-// so indexed calls follow the same slot rules as calls in the editor.
+pub type Arguments = Box<[(Option<String>, Summary)]>;
+
+// Keep the labels and symbolic inputs in source order. A dynamic splat
+// leaves the layout open, while an unknown value still occupies a slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallShape {
     pub block: bool,
-    pub labels: Option<Box<[Option<String>]>>,
+    pub args: Option<Arguments>,
 }
 
 impl CallShape {
-    pub(super) fn new(doc: &Document, expr: Node) -> Option<Self> {
+    pub(super) fn new<'a>(
+        doc: &'a Document,
+        expr: Node<'a>,
+        input: impl Fn(Node<'a>) -> Summary,
+    ) -> Option<Self> {
         let mut call = super::calls::Call::from_expr(doc, expr)?;
-        let labels = call.expand_splats(doc).map(|()| {
-            call.args
-                .iter()
-                .map(|a| a.name.map(str::to_owned))
-                .collect()
+        let args = call.expand_splats(doc).and_then(|()| {
+            if Limits::reached("INDEX_SEND_ARGS", call.args.len() > Limits::INDEX_SEND_ARGS) {
+                return None;
+            }
+            Some(
+                call.args
+                    .iter()
+                    .map(|a| (a.name.map(str::to_owned), input(a.value())))
+                    .collect(),
+            )
         });
         Some(Self {
             block: call.block.is_some(),
-            labels,
+            args,
         })
-    }
-
-    pub fn accepts(&self, d: &Declaration) -> bool {
-        self.block == d.accepts_block()
-            && self.labels.as_ref().is_none_or(|labels| {
-                super::calls::map_slots(d, labels.iter().map(Option::as_deref), true).is_some()
-            })
     }
 }
 
-pub(super) fn constructor(doc: &Document, expr: Node) -> Option<CallShape> {
+pub(super) fn constructor<'a>(
+    doc: &'a Document,
+    expr: Node<'a>,
+    input: impl Fn(Node<'a>) -> Summary,
+) -> Option<CallShape> {
     let name = match expr.kind() {
         "macro_if" | "macro_unless" => {
             let yes = expr.child_by_field_name("then")?;
@@ -83,7 +91,7 @@ pub(super) fn constructor(doc: &Document, expr: Node) -> Option<CallShape> {
     if doc.source(name) != "new" || name.prev_sibling().is_some_and(|s| s.kind() == "::") {
         return None;
     }
-    CallShape::new(doc, expr)
+    CallShape::new(doc, expr, input)
 }
 
 // A version or platform check can wrap two equivalent constructor calls.
@@ -103,7 +111,7 @@ fn static_constructor(text: &str) -> Option<CallShape> {
         return None;
     }
     let expr = node.named_child(0).filter(|n| n.kind() == "call")?;
-    constructor(&branch, expr)
+    constructor(&branch, expr, |_| Summary::Unknown)
 }
 
 // A sole forwarding call can reuse the caller's argument list, even when
@@ -502,6 +510,6 @@ fn constant_value(
     Some(Summary::ClassCall {
         owner: class,
         name: "new".into(),
-        call: CallShape::new(doc, rhs)?,
+        call: CallShape::new(doc, rhs, |_| Summary::Unknown)?,
     })
 }

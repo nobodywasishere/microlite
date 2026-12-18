@@ -1,5 +1,6 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
-use crate::index::returns::{Exit, Source};
+use crate::index::returns::{CallShape, Exit, Source};
+use crate::parameters::{Dispatch, Mapped, map_slots, select};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
 use microlite_types::traced_type;
@@ -54,7 +55,7 @@ impl<'a> Ctx<'a> {
             && !matches.is_empty()
             && matches
                 .iter()
-                .all(|(_, d)| self.constructs_receiver(target, d))
+                .all(|(_, d)| self.constructs_receiver(target, d, budget))
         {
             return Some(Receiver {
                 name: target.name.clone(),
@@ -400,17 +401,7 @@ impl<'a> Ctx<'a> {
             }
             Summary::Send { name, args } => {
                 *budget = Limits::consume_summary(*budget)?;
-                let types = args
-                    .iter()
-                    .map(|(_, arg)| {
-                        let ty = self.summary_result(target, method, arg, call, budget)?;
-                        Some(if ty.class {
-                            self.paths.typed(&format!("{}.class", ty.name))
-                        } else {
-                            ty.name
-                        })
-                    })
-                    .collect::<Vec<_>>();
+                let types = self.input_types(target, method, args, call, budget);
                 self.apply(target, name, args, &types, budget)
             }
             Summary::Projection {
@@ -468,7 +459,7 @@ impl<'a> Ctx<'a> {
                 result.name = self.paths.typed(&unions::non_nil(&result.name)?);
                 Some(result)
             }
-            Summary::Construct(_) => self.delegated_type(target, method, summary),
+            Summary::Construct(_) => self.delegated_type(target, method, summary, budget),
             Summary::ClassCall {
                 owner,
                 name,
@@ -486,14 +477,15 @@ impl<'a> Ctx<'a> {
                     ),
                     class: true,
                 };
-                let mut candidates = self.lookup(&class, name, true);
-                let implicit = !shape.block && candidates.is_empty();
-                candidates.retain(|(_, d)| shape.accepts(d));
+                let methods = self.lookup(&class, name, true);
+                let implicit = !shape.block && methods.is_empty();
+                let candidates =
+                    self.class_candidates(&class, &methods, target, method, shape, budget);
                 if name == "new"
                     && (implicit || !candidates.is_empty())
                     && candidates
                         .iter()
-                        .all(|(_, d)| self.constructs_receiver(&class, d))
+                        .all(|(_, d)| self.constructs_receiver(&class, d, budget))
                 {
                     return Some(Receiver {
                         name: class.name,
@@ -541,6 +533,89 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn input_types(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        args: &[(Option<String>, Summary)],
+        call: Option<Inputs<'a, '_>>,
+        budget: &mut u8,
+    ) -> Vec<Option<crate::types::TypeRef>> {
+        args.iter()
+            .map(|(_, arg)| {
+                let ty = self.summary_result(target, method, arg, call, budget)?;
+                Some(if ty.class {
+                    self.paths.typed(&format!("{}.class", ty.name))
+                } else {
+                    ty.name
+                })
+            })
+            .collect()
+    }
+
+    fn select_indexed<'d>(
+        &self,
+        target: &Receiver,
+        shapes: Vec<Mapped<'d>>,
+        types: &[Option<crate::types::TypeRef>],
+        dispatch: &mut Dispatch<'d>,
+    ) -> Vec<Mapped<'d>> {
+        let matches = select(self, shapes, types, dispatch, |i, d, slot, ty, open| {
+            let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN) else {
+                return (2, vec![]);
+            };
+            if let Some(found) =
+                self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
+            {
+                return found;
+            }
+            let rank = self
+                .specialize(target, d.owner(), pattern)
+                .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
+            (if rank == 0 { 0 } else { rank + 2 }, vec![])
+        });
+        self.queries.dependencies.read(matches)
+    }
+
+    // Only an overload conflict needs the argument types. Resolve each
+    // expression in the enclosing declaration, without incoming calls.
+    fn class_candidates<'d>(
+        &self,
+        class: &Receiver,
+        methods: &[(&'d str, &'d Declaration)],
+        target: &Receiver,
+        method: &Declaration,
+        shape: &CallShape,
+        budget: &mut u8,
+    ) -> Vec<(&'d str, &'d Declaration)> {
+        let matching = methods
+            .iter()
+            .copied()
+            .filter(|(_, d)| d.accepts_block() == shape.block);
+        let Some(args) = &shape.args else {
+            return matching.collect();
+        };
+        let mut shapes: Vec<_> = matching
+            .filter_map(|(uri, d)| {
+                let map = map_slots(d, args.iter().map(|(label, _)| label.as_deref()), true)?;
+                Some((uri, d, map))
+            })
+            .collect();
+        if shapes.len() > 1 && *budget > 0 && args.iter().any(|(_, arg)| *arg != Summary::Unknown) {
+            *budget -= 1;
+            let mut types = self.input_types(target, method, args, None, budget);
+            for ty in &mut types {
+                if ty.as_ref().is_some_and(|ty| ty.has_unknown_arm()) {
+                    *ty = None;
+                }
+            }
+            if types.iter().any(Option::is_some) {
+                shapes = self.select_indexed(class, shapes, &types, &mut Dispatch::default());
+            }
+        }
+        shapes.into_iter().map(|(uri, d, _)| (uri, d)).collect()
+    }
+
     // Apply an indexed send without a source node. The callee only sees
     // its own parameter slots, even under named or reordered arguments.
     fn apply(
@@ -551,7 +626,6 @@ impl<'a> Ctx<'a> {
         types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
     ) -> Option<Receiver> {
-        use crate::parameters::{Dispatch, map_slots, select};
         let global = self.paths.member("");
         let mut methods = self.lookup(target, name, false);
         let target = if methods.is_empty() && !target.name.is_empty() {
@@ -571,28 +645,7 @@ impl<'a> Ctx<'a> {
             })
             .collect();
         let mut dispatch = Dispatch::default();
-        let matches = select(
-            self,
-            shapes,
-            types,
-            &mut dispatch,
-            |i, d, slot, ty, open| {
-                let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN)
-                else {
-                    return (2, vec![]);
-                };
-                if let Some(found) =
-                    self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
-                {
-                    return found;
-                }
-                let rank = self
-                    .specialize(target, d.owner(), pattern)
-                    .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
-                (if rank == 0 { 0 } else { rank + 2 }, vec![])
-            },
-        );
-        let matches = self.queries.dependencies.read(matches);
+        let matches = self.select_indexed(target, shapes, types, &mut dispatch);
         if dispatch.incompatible || matches.is_empty() {
             return None;
         }
@@ -639,11 +692,16 @@ impl<'a> Ctx<'a> {
         result.finish()
     }
 
-    pub(super) fn constructs_receiver(&self, target: &Receiver, d: &Declaration) -> bool {
+    pub(super) fn constructs_receiver(
+        &self,
+        target: &Receiver,
+        d: &Declaration,
+        budget: &mut u8,
+    ) -> bool {
         d.name != "new"
             || self
                 .indexed_summary(d)
-                .is_some_and(|summary| self.delegated_type(target, d, summary).is_some())
+                .is_some_and(|summary| self.delegated_type(target, d, summary, budget).is_some())
     }
 
     // Every return path must either produce this exact class or delegate
@@ -654,6 +712,7 @@ impl<'a> Ctx<'a> {
         target: &Receiver,
         method: &Declaration,
         summary: &Summary,
+        budget: &mut u8,
     ) -> Option<Receiver> {
         if !target.class {
             return None;
@@ -678,30 +737,26 @@ impl<'a> Ctx<'a> {
                 Summary::Construct(call) => call,
                 _ => return None,
             };
-            if seen.contains(&call) {
+            // Equal-looking calls in separate overloads can have different
+            // parameter restrictions. Only the same expression is a cycle.
+            if seen.contains(&std::ptr::from_ref(call)) {
                 continue;
             }
             if Limits::reached("CONSTRUCTORS", seen.len() == Limits::CONSTRUCTORS) {
                 return None;
             }
-            seen.push(call);
-            let mut matched = false;
-            for &(_, d) in constructors
-                .get_or_insert_with(|| self.lookup(target, "new", false))
-                .iter()
-            {
-                if !call.accepts(d) {
-                    continue;
-                }
-                matched = true;
+            seen.push(std::ptr::from_ref(call));
+            let methods = constructors.get_or_insert_with(|| self.lookup(target, "new", false));
+            let matches = self.class_candidates(target, methods, target, method, call, budget);
+            if matches.is_empty() {
+                return None;
+            }
+            for (_, d) in matches {
                 if d.name != "new" {
                     anchored = true;
                     continue;
                 }
                 pending.push((d, self.indexed_summary(d)?));
-            }
-            if !matched {
-                return None;
             }
         }
         anchored.then(|| Receiver {

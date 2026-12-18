@@ -61,6 +61,48 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
   assert.ok((await names()).includes("name"));
 });
 
+test("mapped return types survive unrelated SDK constructors and follow unsaved edits", async t => {
+  const { notify, query } = await workspace(t);
+  const sdk = new URL("../stdlib/", import.meta.url);
+  for (const path of ["array.cr", "slice.cr", "string.cr", "yaml/from_yaml.cr"]) {
+    const file = new URL(path, sdk);
+    notify("microlite/stdlib", { rootUri: sdk.href, uri: file.href, text: await readFile(file, "utf8") });
+  }
+  const uri = "file:///workspace/app.cr";
+  const dependency = "file:///workspace/chunk.cr";
+  const library = `struct Chunk
+  def initialize(@data : Bytes); end
+  def decode
+    String.new(@data)
+  end
+end`;
+  notify("microlite/file", { uri: dependency, text: library });
+  const text = `require "./chunk"
+require "yaml/from_yaml"
+def read(chunks : Array(Chunk), flag : Bool)
+  buffers = flag ? chunks : missing
+  direct = chunks.map(&.decode)
+  mapped = buffers.map(&.decode)
+  mapped
+end`;
+  notify("textDocument/didOpen", { textDocument: { uri, text, version: 1, languageId: "crystal" } });
+  async function check(element) {
+    const hover = async line => (await query("textDocument/hover", {
+      textDocument: { uri }, position: { line, character: 3 }
+    })).contents.value;
+    assert.equal(await hover(4), `direct : Array(${element})`);
+    assert.equal(await hover(5), `mapped : ~Array(${element})`);
+    assert.equal(await hover(6), `mapped : ~Array(${element})`);
+  }
+  await check("String");
+  notify("textDocument/didOpen", { textDocument: {
+    uri: dependency, version: 1, languageId: "crystal", text: library.replace("String.new(@data)", "42")
+  } });
+  await check("Int32");
+  notify("textDocument/didChange", { textDocument: { uri: dependency, version: 2 }, contentChanges: [{ text: library }] });
+  await check("String");
+});
+
 test("the worker keeps hover and predicate completion while editing a case arm", async t => {
   const { query, notify } = await workspace(t);
   const uri = "file:///workspace/example.cr";

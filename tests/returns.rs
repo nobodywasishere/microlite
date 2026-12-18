@@ -337,6 +337,62 @@ end"#;
 }
 
 #[test]
+fn delegated_overloads_use_body_evidence_even_with_an_unknown_sibling() {
+    let lib = r#"struct Span(T)
+  def raw : Pointer(T); end
+end
+alias Buffer = Span(UInt8)
+class Packet
+  def self.new(data : Buffer)
+    new(data.raw, missing)
+  end
+  def self.new(raw : UInt8*, length) : self; end
+  def self.new(ctx : Context, node) : String; end
+  def self.new(ctx : Context) : Bool; end
+  def label : String; end
+end
+struct Item
+  def initialize(@data : Buffer); end
+  def unpack; Packet.new(@data); end
+end
+class Array(T)
+  def map(& : T -> U) : Array(U) forall U; end
+end"#;
+    for (expression, expected) in [
+        ("Packet.new(data)", "Packet"),
+        ("item.unpack", "Packet"),
+        ("item.unpack.label", "String"),
+        ("items.map(&.unpack)", "Array(Packet)"),
+        ("items.map { |item| item.unpack }", "Array(Packet)"),
+        ("(flag ? items : missing).map(&.unpack)", "~Array(Packet)"),
+    ] {
+        for (dependency, inline) in [(lib, ""), ("", lib)] {
+            let source = format!(
+                "{inline}\ndef read(item : Item, items : Array(Item), data : Buffer, flag : Bool)\n  outbox = {expression}\n  out¦box\nend"
+            );
+            assert_eq!(
+                query(dependency, &source, "hover")["contents"]["value"],
+                format!("outbox : {expected}"),
+                "{expression}, inline = {}",
+                !inline.is_empty()
+            );
+        }
+    }
+    for changed in [
+        lib.replace("data.raw, missing", "missing, missing"),
+        lib.replace("ctx : Context, node", "ctx : UInt8*, node"),
+        lib.replace("@data : Buffer", "@data"),
+    ] {
+        let src = "def test(items : Array(Item))\n  result = items.map(&.unpack)\n  res¦ult\nend";
+        assert_eq!(
+            query(&changed, src, "hover")["contents"]["value"],
+            "result : Array(_)",
+            "{changed}"
+        );
+    }
+}
+
+#[test]
 fn different_overload_bodies_can_establish_the_same_result_without_inputs() {
     let lib = r#"struct Packet
   def decode : String; end

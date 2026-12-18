@@ -80,7 +80,7 @@ fn specificity(d: &Declaration) -> (bool, usize) {
     (!keywords, splat.unwrap_or(usize::MAX))
 }
 
-type Mapped<'d> = (&'d str, &'d Declaration, Vec<usize>);
+pub(crate) type Mapped<'d> = (&'d str, &'d Declaration, Vec<usize>);
 
 fn zero_argument_matches(mut candidates: Vec<Mapped<'_>>) -> Vec<Mapped<'_>> {
     let best = candidates.iter().map(|(_, d, _)| specificity(d)).max();
