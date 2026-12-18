@@ -102,3 +102,62 @@ end"#
         );
     }
 }
+
+#[test]
+fn unknown_elements_keep_plausible_overloads_without_erasing_known_slots() {
+    for (value, expected) in [
+        ("[missing]", "~Symbol"),
+        ("flag ? [missing] : missing", "~Symbol"),
+        ("flag ? [missing] : [1]", "~Symbol"),
+        ("[\"ok\"]", "Symbol"),
+    ] {
+        let code = format!(
+            r#"def choose(xs : Array(String)) : Symbol; end
+def demo(flag : Bool)
+  values = {value}
+  result = cho¦ose(values)
+  result
+end"#
+        );
+        let defs = ask(&code, "definition");
+        assert_eq!(defs[0]["range"]["start"]["line"], 0, "{code}: {defs}");
+        let hover = ask(
+            &code.replace('¦', "").replace("  result\n", "  res¦ult\n"),
+            "hover",
+        );
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("result : {expected}"),
+            "{code}: {hover}"
+        );
+    }
+}
+
+#[test]
+fn open_slots_do_not_disprove_the_fallback_or_match_conflicting_siblings() {
+    let code = r#"def choose(xs : Hash(String, Array(Int32))) : Symbol; end
+def choose(xs : Hash(Int32, Array(Int32))) : Bool; end
+def choose(xs) : String; end
+def demo
+  values = {"key" => [missing]}
+  result = choose(values)
+  res¦ult
+end"#;
+    let hover = ask(code, "hover");
+    assert_eq!(
+        hover["contents"]["value"], "result : ~(String | Symbol)",
+        "{hover}"
+    );
+}
+
+#[test]
+fn another_argument_can_independently_rule_out_an_open_overload() {
+    let code = r#"def choose(xs : Array(String), mode : Int32) : Symbol; end
+def choose(xs, mode : Bool) : Bool; end
+def demo
+  result = choose([missing], true)
+  res¦ult
+end"#;
+    let hover = ask(code, "hover");
+    assert_eq!(hover["contents"]["value"], "result : Bool", "{hover}");
+}

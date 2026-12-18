@@ -318,6 +318,10 @@ pub(super) fn expanded_arms<'s, 'a>(ty: &'s Syntax<'a>) -> Option<Vec<&'s Syntax
 // A restriction can be less specific than the argument, e.g. Array(Array)
 // for Array(Array(Int32)). A conflicting type argument is never a match.
 pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
+    rank_type(actual, wanted, depth, false)
+}
+
+fn rank_type(actual: &str, wanted: &str, depth: u8, open: bool) -> u8 {
     let wanted = wanted.trim_start_matches("::");
     if actual == wanted {
         return 4;
@@ -325,10 +329,10 @@ pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
     let (Some(actual), Some(wanted)) = (Syntax::parse(actual), Syntax::parse(wanted)) else {
         return 0;
     };
-    rank_syntax(&actual, &wanted, depth)
+    rank_syntax(&actual, &wanted, depth, open)
 }
 
-fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
+fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8, open: bool) -> u8 {
     let restriction = wanted.text().trim_start_matches("::");
     if actual.text() == restriction {
         return 4;
@@ -346,7 +350,7 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
         }
         return u8::from(
             arms.into_iter()
-                .any(|part| rank_syntax(actual, part, depth + 1) > 0),
+                .any(|part| rank_syntax(actual, part, depth + 1, open) > 0),
         );
     }
     if let Some((base, args)) = application(actual) {
@@ -357,7 +361,9 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8) -> u8 {
             && base == other.trim_start_matches("::")
             && args.items.len() == params.items.len()
             && args.items.iter().zip(&params.items).all(|(arg, param)| {
-                matches!(param.kind, Kind::Unknown) || rank_syntax(arg, param, depth + 1) > 0
+                matches!(param.kind, Kind::Unknown)
+                    || (open && matches!(arg.kind, Kind::Unknown))
+                    || rank_syntax(arg, param, depth + 1, open) > 0
             })
         {
             return 2;
@@ -554,17 +560,32 @@ impl<'a> Ctx<'a> {
         actual: &str,
         wanted: &str,
     ) -> u8 {
+        self.argument_restriction_rank(method, owner, actual, wanted, false)
+    }
+
+    pub(crate) fn argument_restriction_rank(
+        &self,
+        method: Node<'a>,
+        owner: &str,
+        actual: &str,
+        wanted: &str,
+        open: bool,
+    ) -> u8 {
         let restriction = self.restriction_type(method, owner, wanted);
         // Substitution on an open receiver can turn T into _. It can
         // accept a value but must lose to a concrete restriction.
         if restriction == UNKNOWN {
             return 1;
         }
-        self.resolved_rank(actual, &restriction)
+        self.argument_type_rank(actual, &restriction, open)
     }
 
     pub(crate) fn resolved_rank(&self, actual: &str, restriction: &str) -> u8 {
-        let score = rank(actual, restriction, 0);
+        self.argument_type_rank(actual, restriction, false)
+    }
+
+    pub(crate) fn argument_type_rank(&self, actual: &str, restriction: &str, open: bool) -> u8 {
+        let score = rank_type(actual, restriction, 0, open);
         if score != 0 {
             return score;
         }
@@ -580,7 +601,7 @@ impl<'a> Ctx<'a> {
             let score = if part == parent {
                 2
             } else if let Some(binding) = self.as_ancestor(actual, parent) {
-                rank(&binding, part, 0).min(3)
+                rank_type(&binding, part, 0, open).min(3)
             } else {
                 0
             };

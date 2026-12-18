@@ -559,7 +559,7 @@ impl<'a> Ctx<'a> {
             })
             .collect();
         let mut dispatch = Dispatch::default();
-        let matches = select(self, shapes, types, &mut dispatch, |i, d, slot, ty| {
+        let matches = select(self, shapes, types, &mut dispatch, |i, d, slot, ty, open| {
             let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN) else {
                 return (2, vec![]);
             };
@@ -570,7 +570,7 @@ impl<'a> Ctx<'a> {
             }
             let rank = self
                 .specialize(target, d.owner(), pattern)
-                .map_or(0, |pat| self.resolved_rank(ty, &pat));
+                .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
             (if rank == 0 { 0 } else { rank + 2 }, vec![])
         });
         let matches = self.queries.dependencies.read(matches);

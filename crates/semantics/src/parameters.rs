@@ -95,7 +95,7 @@ pub(crate) fn select<'d>(
     mut result: Vec<Mapped<'d>>,
     types: &[Option<TypeRef>],
     dispatch: &mut Dispatch<'d>,
-    rank: impl Fn(usize, &'d Declaration, usize, &str) -> (u8, Vec<(usize, String)>),
+    rank: impl Fn(usize, &'d Declaration, usize, &str, bool) -> (u8, Vec<(usize, String)>),
 ) -> Outcome<Vec<Mapped<'d>>> {
     if types.is_empty() {
         return Outcome::complete(zero_argument_matches(result));
@@ -159,9 +159,11 @@ pub(crate) fn select<'d>(
         };
         return Outcome::partial(result, reason);
     }
-    let candidates: Vec<_> = result
+    let mut uncertain = Vec::new();
+    let mut candidates: Vec<_> = result
         .iter()
-        .map(|(_, d, map)| {
+        .enumerate()
+        .map(|(id, (_, d, map))| {
             let mut bindings = coverage::Bindings::default();
             let ranks = axes
                 .iter()
@@ -173,7 +175,17 @@ pub(crate) fn select<'d>(
                             let Some(ty) = arm else {
                                 return 6;
                             };
-                            let (rank, vars) = rank(i, d, map[i], ty);
+                            let (score, vars) = rank(i, d, map[i], ty, false);
+                            // An unknown element can still satisfy a concrete
+                            // restriction. Retry only the unproven cell, keeping
+                            // every known sibling and the outer type intact.
+                            if score == 0
+                                && ty.contains(UNKNOWN)
+                                && rank(i, d, map[i], ty, true).0 > 0
+                            {
+                                uncertain.push((id, i, j));
+                                return 2;
+                            }
                             for (var, value) in vars {
                                 bindings
                                     .entry(var)
@@ -182,7 +194,7 @@ pub(crate) fn select<'d>(
                                     .or_default()
                                     .push((i, j));
                             }
-                            rank
+                            score
                         })
                         .collect()
                 })
@@ -194,6 +206,16 @@ pub(crate) fn select<'d>(
             }
         })
         .collect();
+    // With an unresolved slot, both a constrained overload and a
+    // fallback may win. Keep ranking on the other arguments.
+    for &(_, i, j) in &uncertain {
+        for candidate in &mut candidates {
+            let score = &mut candidate.ranks[i][j];
+            if *score != 0 {
+                *score = 2;
+            }
+        }
+    }
     let Some(coverage) = coverage::solve(
         &candidates,
         &mut analysis.queries.solver_budget.borrow_mut(),
@@ -201,6 +223,14 @@ pub(crate) fn select<'d>(
         dispatch.uncovered = true;
         return Outcome::partial(result, Reason::SolverBudget);
     };
+    if uncertain.iter().any(|&(id, i, j)| {
+        coverage.winners[id]
+            .as_ref()
+            .is_some_and(|selected| selected[i][j])
+    }) {
+        dispatch.open_input = true;
+        dispatch.distributed = true;
+    }
     dispatch.uncovered |= coverage.missing;
     if coverage.missing && !dispatch.distributed {
         // A missing restriction (e.g. an unindexed enum) does not
@@ -271,7 +301,7 @@ impl<'a> Ctx<'a> {
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
                 let (rank, bindings) =
-                    self.argument_rank(call, (d, slot), arg.node, (ty, None), api, None);
+                    self.argument_rank(call, (d, slot), arg.node, (ty, None, true), api, None);
                 for (var, value) in bindings {
                     if bound.get(&var).is_some_and(|prior| prior != &value) {
                         return Some(0);
@@ -289,7 +319,7 @@ impl<'a> Ctx<'a> {
         call: &Call<'a>,
         (d, slot): (&Declaration, usize),
         arg: Node<'a>,
-        (ty, whole): (&str, Option<&str>),
+        (ty, whole, open): (&str, Option<&str>, bool),
         api: Option<&MacroApi>,
         receiver: Option<&Receiver>,
     ) -> (u8, Vec<(usize, String)>) {
@@ -335,10 +365,10 @@ impl<'a> Ctx<'a> {
                 let rank = if let Some(receiver) = receiver {
                     match self.specialize(receiver, d.owner(), restriction).as_deref() {
                         None | Some(UNKNOWN) => 1,
-                        Some(wanted) => self.resolved_rank(ty, wanted),
+                        Some(wanted) => self.argument_type_rank(ty, wanted, open),
                     }
                 } else {
-                    self.restriction_rank(call.method, d.owner(), ty, restriction)
+                    self.argument_restriction_rank(call.method, d.owner(), ty, restriction, open)
                 };
                 match rank {
                     0 if ty == "Symbol" && self.enum_cast(arg, d.owner(), restriction) => 1,
@@ -401,12 +431,12 @@ impl<'a> Ctx<'a> {
                     *actual = expanded;
                 }
             }
-            let selected = select(self, result, &types, dispatch, |i, d, slot, ty| {
+            let selected = select(self, result, &types, dispatch, |i, d, slot, ty, open| {
                 self.argument_rank(
                     call,
                     (d, slot),
                     call.args[i].node,
-                    (ty, types[i].as_deref()),
+                    (ty, types[i].as_deref(), open),
                     api,
                     receiver,
                 )
