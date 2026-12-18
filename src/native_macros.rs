@@ -353,6 +353,57 @@ fn entry(root: &Path, configured: Option<&str>, saved: Option<PathBuf>) -> Optio
 mod tests {
     use super::*;
 
+    // Reuse the test executable so Windows CI exercises the native cancellation
+    // path without a shell or Crystal. Only the grandchild announces readiness.
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn stopping_a_native_build_closes_descendant_output() {
+        use std::{io::BufRead, process::Command};
+
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "native_macros::tests::stopping_a_native_build_closes_descendant_output",
+            "--nocapture",
+        ]);
+        const ROLE: &str = "MICROLITE_TEST_BUILD_ROLE";
+        match env::var(ROLE).as_deref() {
+            Ok("compiler") => {
+                command.env(ROLE, "macro").status().unwrap();
+                return;
+            }
+            Ok("macro") => {
+                writeln!(io::stdout(), "macro ready").unwrap();
+                thread::sleep(Duration::from_secs(20));
+                return;
+            }
+            _ => {}
+        }
+
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut compiler = command
+            .env(ROLE, "compiler")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pipe = compiler.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            for line in io::BufReader::new(pipe).lines() {
+                if line.unwrap().ends_with("macro ready") {
+                    send.send("ready").unwrap();
+                }
+            }
+            send.send("closed").unwrap();
+        });
+        let timeout = Duration::from_secs(5);
+        let started = receive.recv_timeout(timeout);
+        stop(&mut compiler);
+        assert_eq!(started.unwrap(), "ready");
+        assert_eq!(receive.recv_timeout(timeout).unwrap(), "closed");
+    }
+
     #[test]
     fn only_marked_workspace_records_are_accepted_and_output_is_bounded() {
         let root = env::temp_dir().join("example with spaces");
