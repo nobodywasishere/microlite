@@ -911,3 +911,24 @@ fn editing_a_call_after_a_long_body_checks_the_changed_expression_first() {
         assert_eq!(errors.len(), expected, "{suffix:?}: {errors:?}");
     }
 }
+
+#[test]
+fn returns_in_prior_declarations_do_not_hide_reachable_script_errors() {
+    let methods: String = (0..100)
+        .map(|i| format!("def value_{i}; return {i}; end\n"))
+        .collect();
+    let mut s = Server::default();
+    sdk(&mut s, "prelude", SDK);
+    let uri = "file:///app/script.cr";
+    let source = format!("module Values\n{methods}end\n");
+    open(&mut s, uri, &source);
+    for (version, code, count) in [
+        (2, "\n  1.meow", 1),
+        (3, "raise \"stopped\"\n1.meow", 0),
+        (4, "foo : Int32 = 1\nfoo.meow", 1),
+    ] {
+        edit(&mut s, uri, version, &format!("{source}{code}"));
+        let errors = report_at(&mut s, uri);
+        assert_eq!(errors.len(), count, "{code}: {errors:?}");
+    }
+}

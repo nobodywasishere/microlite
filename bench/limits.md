@@ -4,6 +4,12 @@ Run `python3 bench/snapshot.py --trace-types` from the repository root. Alongsid
 
 A hit is a guard firing, including repeated work. The same SDK files are indexed in several projects. These totals include indexing and live expansion, so dividing by the number of editor responses would give a misleading error rate. The trace covers the thread replaying the editor requests. Normal builds omit the counters.
 
+## Live diagnostics
+
+A report can check up to 256 eligible calls and return up to 64 diagnostics. The server checks the edited expression first when it can identify one. Proving that a local still has its original value has a separate budget of 128 visits. A check for an earlier exit such as `raise` gets 64 flow visits and skips nested declarations with their own scope. These limits apply to analysis work, regardless of the file’s byte length. An incomplete check can leave a call unreported.
+
+In a Linux replay with the pinned SDK, appending a missing method to each of the 187 Ameba source files exposed 15 misses. The exit check was walking unrelated declarations. The regression tests in [missing_methods.rs](../tests/missing_methods.rs) exercise edits after large declarations, an actual unreachable call and a paste after 350 calls.
+
 ## Demand-driven indexing on December 17
 
 The comparison starts at `2d08cc6` and ends at `f05c3e2`. Replay the four projects with `python3 bench/snapshot.py --trace-types`. All 605 responses matched byte for byte. Index limit hits fell from 1,510 to 1,224 (19%). The two structural query hits were unchanged.

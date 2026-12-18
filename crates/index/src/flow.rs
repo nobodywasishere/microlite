@@ -316,7 +316,10 @@ impl<'a> Flow<'a> {
             {
                 Some(false)
             }
-            "proc" | "method_def" | "macro_def" if !tail => Some(true),
+            // Only blocks can return from the enclosing scope. Looking
+            // through a namespace spends the caller's budget on unrelated
+            // declarations and cannot establish an exit.
+            kind if !tail && kind != "block" && crate::syntax::is_scope(kind) => Some(true),
             "while" | "until" => {
                 if !self.return_paths(node.child_by_field_name("cond"), false)? {
                     return Some(false);
