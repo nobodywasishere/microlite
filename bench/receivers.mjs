@@ -103,7 +103,7 @@ async function run(program, ...argv) {
         recv.hover = heading(await request("hover", recv.position));
         const reply = await request("definition", recv.position);
         recv.definitions = score("", reply).actual;
-        if (!recv.hover) recv.origin = origin(reply, textDocument.uri, read(file), recv.token);
+        recv.origin = origin(reply, textDocument.uri, read(file), recv.token);
       }
       const row = { source, name, expected, ...current, code: code.trim(), receiver: recv, evidence: evidence(recv) };
       rows.push(row);

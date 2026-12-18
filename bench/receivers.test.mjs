@@ -95,5 +95,6 @@ end`;
     const summary = JSON.parse(result.stderr);
     assert.deepEqual(summary.current, { unanswered: 6, correct: 2 });
     assert.deepEqual(summary.remaining.targets, { "ping model.cr:2": 6 });
-    assert.equal(summary.remaining.groups["bare / no hover / assignment"], 1);
+    assert.deepEqual(rows.slice(0, 3).map(r => r.receiver.hover), ["x : _", "obj : _", "p : _"]);
+    assert.equal(summary.remaining.groups["bare / unknown binding"], 3);
   });
