@@ -154,6 +154,7 @@ fn continuation<'a>(
     exits: impl Fn(Node<'a>) -> bool,
 ) -> Option<Guard> {
     let mut arms = vec![];
+    let mut fallback = None;
     let mut stopped = false;
     match stmt.kind() {
         "while" | "until" if Flow::exits_by_condition(doc, stmt) => {
@@ -167,11 +168,8 @@ fn continuation<'a>(
         }
         "and" | "or" => {
             let (left, right) = operands(stmt)?;
-            return if exits(right) {
-                guard(doc, left, stmt.kind() == "or", same, 0)
-            } else {
-                None
-            };
+            let fact = guard(doc, left, stmt.kind() == "or", same, 0)?;
+            return exits(right).then_some(fact);
         }
         "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" => {
             let mut branch = stmt;
@@ -180,15 +178,12 @@ fn continuation<'a>(
                     Limits::hit("INDEX_GUARD_ARMS");
                     return None;
                 }
-                arms.push((
-                    branch,
-                    branch.child_by_field_name("then").is_some_and(&exits),
-                ));
+                arms.push((branch, branch.child_by_field_name("then")));
                 let Some(next) = branch.child_by_field_name("else") else {
                     break;
                 };
                 if next.kind() != "elsif" {
-                    stopped = exits(next);
+                    fallback = Some(next);
                     break;
                 }
                 branch = next;
@@ -202,18 +197,31 @@ fn continuation<'a>(
                 }
                 match arm.kind() {
                     "when" | "in" => {
-                        arms.push((arm, arm.child_by_field_name("body").is_some_and(&exits)));
+                        arms.push((arm, arm.child_by_field_name("body")));
                         stopped = arm.kind() == "in";
                     }
-                    "else" => stopped = exits(arm),
+                    "else" => fallback = Some(arm),
                     _ => {}
                 }
             }
         }
         _ => return None,
     }
+    // Inferring NoReturn can recursively demand the very input being
+    // narrowed. Only inspect exits when a test can constrain this binding.
+    // Polarity changes the fact, never whether a fact exists.
+    if !arms
+        .iter()
+        .any(|&(arm, _)| arm_guard(doc, arm, true, same, usize::MAX).is_some())
+    {
+        return None;
+    }
+    if let Some(otherwise) = fallback {
+        stopped = exits(otherwise);
+    }
     let mut tail = None;
-    for (arm, skips) in arms.into_iter().rev() {
+    for (arm, body) in arms.into_iter().rev() {
+        let skips = body.is_some_and(&exits);
         if skips && stopped || !skips && !stopped && tail.is_none() {
             continue;
         }
@@ -333,22 +341,23 @@ fn guard<'a>(
             combine(left, right, yes == (test.kind() == "and"))
         }
         "identifier" | "assign" if same(test) => Some(Guard::Truth(yes)),
-        "call" if same(test.child_by_field_name("receiver")?) => {
+        "call" => {
             let method = doc.source(test.child_by_field_name("method")?);
             let arg = || test.child_by_field_name("arguments")?.named_child(0);
-            match method {
-                "nil?" => Some(Guard::Is("Nil".into(), yes)),
-                "is_a?" => Some(Guard::Is(doc.source(arg()?).into(), yes)),
+            let fact = match method {
+                "nil?" => Guard::Is("Nil".into(), yes),
+                "is_a?" => Guard::Is(doc.source(arg()?).into(), yes),
                 "responds_to?" => {
                     let symbol = arg()?;
                     if symbol.kind() != "symbol" {
                         return None;
                     }
                     let name = doc.source(symbol).strip_prefix(':')?;
-                    Some(Guard::Responds(name.trim_matches('"').into(), yes))
+                    Guard::Responds(name.trim_matches('"').into(), yes)
                 }
-                _ => None,
-            }
+                _ => return None,
+            };
+            same(test.child_by_field_name("receiver")?).then_some(fact)
         }
         _ => None,
     }
@@ -713,4 +722,65 @@ fn follow<'a>(
         _ => {}
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn after_branch(text: &str) -> (usize, Vec<Guard>) {
+        let doc = Document::new(&mut crate::parser(), format!("{text}\nitem"), 0);
+        let site = doc.tree.root_node().named_child(1).unwrap();
+        assert_eq!(doc.source(site), "item");
+        let calls = Cell::new(0);
+        let guards = guards_at(
+            &doc,
+            None,
+            site,
+            "item",
+            |n, _| n.kind() == "identifier" && doc.source(n) == "item",
+            |arm| {
+                calls.set(calls.get() + 1);
+                doc.source(arm).contains("stop")
+            },
+        );
+        (calls.get(), guards)
+    }
+
+    #[test]
+    fn unrelated_tests_never_request_the_return_type_of_an_arm() {
+        for branch in [
+            "if item.available? && ready; stop(item); else; use(item); end",
+            "unless ready; stop(item); end",
+            "stop(item) if other",
+            "ready && stop(item)",
+            "ready || stop(item)",
+            "ready ? stop(item) : use(item)",
+            "if other; run; elsif ready; stop(item); end",
+            "case other; when String; stop(item); else; run; end",
+        ] {
+            let (calls, guards) = after_branch(branch);
+            assert!(guards.is_empty(), "{branch}");
+            assert_eq!(calls, 0, "{branch}");
+        }
+    }
+
+    #[test]
+    fn narrowing_still_checks_sibling_exits_and_both_guard_polarities() {
+        for branch in [
+            "if item.nil?; stop; end",
+            "unless item; stop; end",
+            "stop unless item",
+            "item.nil? && stop",
+            "item || stop",
+            "item ? run : stop",
+            "if other; stop; elsif item.nil?; stop; else; run; end",
+            "case item; when Nil; stop; else; run; end",
+            "case; when item.nil?; stop; else; run; end",
+        ] {
+            let (calls, guards) = after_branch(branch);
+            assert!(calls > 0 && !guards.is_empty(), "{branch}");
+        }
+    }
 }
