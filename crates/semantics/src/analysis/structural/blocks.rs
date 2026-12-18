@@ -6,6 +6,33 @@ use crate::index::{BlockInputs, ParameterKind, Summary};
 use microlite_types::Limits;
 
 impl<'a> Ctx<'a> {
+    // A nil default can dispatch to a method that ignores the block. Its
+    // return belongs to the outer call, never to reads inside that block.
+    pub(super) fn skipped_block_result(&self, id: Node<'a>, expr: Node<'a>) -> Option<Receiver> {
+        let default = super::super::hint_params::default_value(id.parent()?)?;
+        let call = Call::from_expr(self.doc, expr)?;
+        call.block?;
+        let read = expr.child_by_field_name("receiver")?;
+        if default.kind() != "nil"
+            || !self
+                .binding_guards(Some(id), read, self.doc.source(id))
+                .is_empty()
+        {
+            return None;
+        }
+        let nil = self.paths.member("Nil");
+        let mut methods = self.lookup(&nil, &self.call_name(expr, call.method), true);
+        methods.retain(|(_, d)| !d.protected && self.accepts_operation(&call, d));
+        if !methods
+            .iter()
+            .all(|(_, d)| matches!(d.block_inputs, BlockInputs::Unused))
+        {
+            return None;
+        }
+        let mut fuel = Limits::STRUCTURAL_FUEL;
+        self.detached_result(&nil, &methods, &mut fuel)
+    }
+
     pub(super) fn forward_yielded_operations(&self, uses: &mut Vec<Node<'a>>) -> Option<()> {
         let mut remaining = Limits::STRUCTURAL_BLOCK_VISITS;
         let mut i = 0;

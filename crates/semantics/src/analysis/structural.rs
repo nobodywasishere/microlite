@@ -35,8 +35,27 @@ impl<'a> Ctx<'a> {
     // agree on the type of an operation. Project only an actual use of
     // an open input. Missing names and failed explicit types stay unknown.
     pub(super) fn structural_result(&self, expr: Node<'a>) -> Option<Receiver> {
-        let id = self.open_parameter(expr)?;
-        self.solve_receiver(id, Goal::Result(expr))
+        let call = if expr.kind() == "implicit_object_call" {
+            // The solver will require this exact send to be among the
+            // operations proven to run on the original receiver.
+            let block = super::ancestors(expr)
+                .find(|n| n.kind() != "implicit_object_call")
+                .filter(|n| n.kind() == "block_argument")?;
+            block.parent()?.parent()?
+        } else {
+            expr
+        };
+        let id = self.open_parameter(call)?;
+        let result = self.solve_receiver(id, Goal::Result(expr))?;
+        if call == expr
+            && let Some(skipped) = self.skipped_block_result(id, call)
+        {
+            let mut values = unions::Results::new(&self.paths);
+            values.add_type(Some(result))?;
+            values.add_type(Some(skipped))?;
+            return values.finish();
+        }
+        Some(result)
     }
 
     pub(super) fn open_parameter(&self, expr: Node<'a>) -> Option<Node<'a>> {
@@ -560,6 +579,18 @@ impl<'a> Ctx<'a> {
         let recv = self.open_receiver(owner);
         let mut methods = self.lookup(&recv, &req.name, true);
         methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
+        if let Some(block) = req.call.block.filter(|b| b.kind() == "block_argument")
+            && let [(_, method)] = methods.as_slice()
+            && matches!(
+                self.indexed_summary(method),
+                Some(crate::index::Summary::BlockResult)
+            )
+        {
+            *fuel = Limits::consume_summary(*fuel)?;
+            let depth = Limits::depth_from_budget(*fuel);
+            let source = self.block_input_for(None, &recv, methods, 1, 0, depth)?;
+            return self.project_member(source, block.named_child(0)?, depth);
+        }
         if methods.len() <= 1 {
             return self.detached_result(&recv, &methods, fuel);
         }

@@ -17,6 +17,10 @@ class Piece
 end"#;
 
 fn query(lib: &str, body: &str, feature: &str) -> Value {
+    query_param(lib, "value", body, feature)
+}
+
+fn query_param(lib: &str, param: &str, body: &str, feature: &str) -> Value {
     let mut server = Server::default();
     let (before, after) = body.split_once('¦').unwrap();
     let uri = "file:///app.cr";
@@ -24,7 +28,7 @@ fn query(lib: &str, body: &str, feature: &str) -> Value {
         "uri":"file:///providers.cr","text":lib
     }}));
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
-        "uri":uri,"version":1,"text":format!("require \"./providers\"\ndef render(value)\n{before}{after}\nend")
+        "uri":uri,"version":1,"text":format!("require \"./providers\"\ndef render({param})\n{before}{after}\nend")
     }}}));
     let result = server
         .request(
@@ -36,6 +40,65 @@ fn query(lib: &str, body: &str, feature: &str) -> Value {
         .unwrap();
     assert!(result.get("error").is_none(), "{body}: {result}");
     result["result"].clone()
+}
+
+#[test]
+fn ambiguous_forwarded_reads_keep_common_results_without_inventing_targets() {
+    let providers = format!(
+        r#"{PROVIDERS}
+class Card
+  def score : Float64; end
+end
+class Page
+  def score : Float64; end
+end"#
+    );
+    for (param, expected) in [("value", "~Float64"), ("value = nil", "~Float64?")] {
+        let query = |body: &str, feature: &str| query_param(&providers, param, body, feature);
+        for call in [
+            "value.inspect_with(&.sc¦ore)",
+            "value.inspect_with &.sc¦ore",
+        ] {
+            assert_eq!(query(call, "definition"), json!([]));
+            assert_eq!(
+                query(call, "hover")["contents"]["value"],
+                ".score : ~Float64"
+            );
+            let binding = call.replace("sc¦ore", "score").replace("value", "va¦lue");
+            assert_eq!(query(&binding, "hover")["contents"]["value"], "value : _");
+            let result = format!("result = {}\nres¦ult", call.replace('¦', ""));
+            assert_eq!(
+                query(&result, "hover")["contents"]["value"],
+                format!("result : {expected}")
+            );
+        }
+    }
+    let changed = providers.replace("yield self;", "yield self; false;");
+    let body = "result = value.inspect_with(&.score)\nres¦ult";
+    let guarded = format!("return unless value\n{body}");
+    assert_eq!(
+        query_param(&providers, "value = nil", &guarded, "hover")["contents"]["value"],
+        "result : ~Float64"
+    );
+    let fallback = providers.replace("(&skip); self;", "(&skip); false;");
+    assert_eq!(
+        query_param(&fallback, "value = nil", body, "hover")["contents"]["value"],
+        "result : ~(Bool | Float64)"
+    );
+    assert_eq!(
+        query(&changed, body, "hover")["contents"]["value"],
+        "result : ~Bool"
+    );
+    let conflict = providers.replacen("score : Float64", "score : String", 1);
+    assert_eq!(
+        query(&conflict, body, "hover")["contents"]["value"],
+        "result : _"
+    );
+    let other = providers.replace("yield self;", "yield unknown;");
+    assert_eq!(
+        query(&other, "value.inspect_with(&.sc¦ore)", "hover"),
+        Value::Null
+    );
 }
 
 #[test]
