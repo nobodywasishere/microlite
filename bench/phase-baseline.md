@@ -574,6 +574,43 @@ All ten sessions completed 240 edit cycles each with 24/24 exact initial jumps a
 - 0.39.0 used native SHA-256 `0874822c0f7817bb0a3fed39e4e56793b295a360941146bf286da2ad568cf901` and WASM SHA-256 `46276604a285b332b71f19bd36c7c28a5aa37dae533b44b2511793b80e0e8828`.
 - 0.40.0 used native SHA-256 `ee9f51b413895c0b015c8503c6874825b0e6796e9cb53d4e48953878cb8b60df` and WASM SHA-256 `220bbf0bcf4d23c30217f56488c539e52f2ba6eaf04860bfaec29e4f4518c91b`.
 
+## 0.40.0 to 0.41.0
+
+On December 18, 2026, we compared a native rebuild of 0.40.0 (`c3c15af`) and its packaged WASM with the 0.41.0 release built from `c948e51` plus the version changes on Apple Silicon. The native rebuild has a different digest from the previous record. Its definition results match the baseline. As in the 0.39.0 comparison, a temporary runner saved both replies on disagreement so we could review the accuracy changes and measure the same workloads. Sample hashes, edit checks and the 15% timing limit stayed unchanged.
+
+**Definition equality failed.** Of 30,636 paired responses, 30,024 were identical. The same 102 sites changed on both hosts in all three rounds. Native and WASM agreed at every shared site. The 28 HTML sites are only in the WASM sample.
+
+| Host | Version | Exact | Incorrect or extra | Empty |
+| --- | --- | ---: | ---: | ---: |
+| Native | 0.40.0 | 4,663 | 120 | 309 |
+| Native | 0.41.0 | 4,757 | 91 | 244 |
+| WASM | 0.40.0 | 4,690 | 120 | 310 |
+| WASM | 0.41.0 | 4,784 | 91 | 245 |
+
+Of the 102 changed calls, 96 now resolve exactly, including the nine earlier regressions. Three now include the expected target alongside another viable destination (`bind_to`, `try` and `new`). One incorrect jump from the interpreter to XML became empty. Two previously exact answers became empty at `http/headers.cr:120:21` and `:122:29`. The untyped helper accepts both strings and character arrays. See the [follow-up audit](audit-followup.md) and [site ledger](audit-followup.tsv) for the evidence and remaining gaps.
+
+The table shows median p50 / p95 in milliseconds across three definition rounds and five edit rounds.
+
+| Workload | Per build per round | 0.40.0 | 0.41.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.566 / 7.752 | 0.587 / 7.737 |
+| WASM definitions, initial | 1,024 | 1.569 / 6.278 | 1.574 / 6.413 |
+| Native definitions, additional | 4,072 | 0.473 / 4.273 | 0.491 / 4.497 |
+| WASM definitions, additional | 4,096 | 1.509 / 5.120 | 1.539 / 5.527 |
+| Open to definition | 240 | 3.666 / 16.302 | 3.351 / 19.286 |
+| References | 20 | 14.732 / 58.648 | 18.418 / 70.915 |
+| Incomplete line completion | 240 | 2.761 / 32.209 | 3.940 / 28.944 |
+| Save to definition | 240 | 3.154 / 31.058 | 2.977 / 36.057 |
+| Reopen to hover | 240 | 3.209 / 17.672 | 2.921 / 20.639 |
+| Revert to definition | 240 | 2.631 / 19.992 | 2.335 / 14.516 |
+
+**The timing gate failed.** Open to definition rose 18.3% at p95. References rose 25.0% at p50. References rose 20.9% at p95. Incomplete line completion rose 42.7% at p50. Save to definition rose 16.1% at p95. Reopen to hover rose 16.8% at p95. The other 14 comparisons passed.
+
+All ten sessions completed 240 edit cycles each with 24/24 exact initial jumps and no stale definitions or references. Median session wall time went from 20.69 to 15.49 seconds. Median sampled peak server RSS went from 214.67 to 197.86 MiB.
+
+- 0.40.0 used native SHA-256 `855b30292d59684f930ab72021515c9d3763d71a58343c8ee2e61eaa69a8cb7c` and WASM SHA-256 `220bbf0bcf4d23c30217f56488c539e52f2ba6eaf04860bfaec29e4f4518c91b`.
+- 0.41.0 used native SHA-256 `7f20be07a872a594132841e12baf690bc0fea65766d2b802f0565e1832ed9cb0` and WASM SHA-256 `4559100b158cb67719eb06f57a7dbfd888e3bd2d80637c4c6d1d05341dc9c774`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.

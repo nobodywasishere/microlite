@@ -1,16 +1,22 @@
 # Microlite feature inventory
 
-**Microlite 0.40.0 · December 18, 2026**
+**Microlite 0.41.0 · December 18, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
 
-## Unreleased
+## Changes in 0.41.0
 
-- [Nine compiler calls](bench/audit-0.40.0.md) now navigate to the traced declaration again. The regression check also protects the ten earlier gains.
-- Completion hides internal `# :nodoc:` members from other shards. A shard reopening a type still sees its own definitions and overrides.
+- When you type `if q.` above an existing statement, Microlite flags the missing method name and offers completions for `q`. Choosing a method clears the error. Valid multiline calls still work.
+- Go to Definition follows more field initializers, generic blocks, splat parameters and class guards involving modules. All [nine previous regressions](bench/audit-0.40.0.md) are fixed.
+- Find References uses the same overload selection as Go to Definition. The [compiler replay](bench/audit-followup.md) found 355 more uses of generated methods. Rename still declines ambiguous edits.
+- Missing-method diagnostics now cover more parameters with explicit struct or enum types and variadic arguments. They stay quiet if a reassignment or incomplete program leaves the receiver uncertain.
+- Inlay hints stay visible while Microlite computes replacements.
+- Completion hides file-private helpers from other files and internal `# :nodoc:` members from other shards. A shard reopening a type still sees its own definitions and overrides.
 - [Editing a macro block](bench/edit-sessions.md) can reuse earlier expansions and skip downstream work when the regenerated declarations agree.
 - Interactive queries take priority over queued searches and diagnostics. Long searches can stop on cancellation.
 - VS Code retries navigation once when a dependency or compiler expansion changes during the lookup. It skips stale destinations while a file reloads from disk.
+
+**Measured tradeoffs.** In the [0.41.0 replay](bench/phase-baseline.md#0400-to-0410), exact definitions rose from 4,690 to 4,784 out of 5,120 WASM calls. Two previously exact jumps in an untyped HTTP helper became unknown. Median peak server memory fell from 215 to 198 MiB. Six of 20 latency comparisons exceeded the 15% limit, including median completion on incomplete lines (2.76 to 3.94 ms) and median references (14.73 to 18.42 ms).
 
 ## Changes in 0.40.0
 
