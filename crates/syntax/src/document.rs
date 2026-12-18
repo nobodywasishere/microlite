@@ -297,12 +297,21 @@ impl Document {
             // A leading dot in a case condition is part of the identifier.
             // Erasing it would erase the entire condition. Insert a name
             // instead, and validate that it really is a shorthand call below.
-            if enclosure.is_none()
+            let token = if enclosure.is_none()
                 && (newline
                     || root.has_error()
                         && (name.starts_with([';', ',', '}', '#'])
                             || tail.trim_start_matches(word).trim().is_empty()))
-                && let Some(token) = root.descendant_for_byte_range(start, start + 1)
+            {
+                root.descendant_for_byte_range(start, start + 1)
+            } else {
+                None
+            };
+            // A sentence-ending period cannot swallow the next keyword.
+            if token.is_some_and(|t| t.kind() == "comment") {
+                continue;
+            }
+            if let Some(token) = token
                 && token.start_byte() == start
                 && (token.kind() == "identifier"
                     || token.kind() == "."
@@ -638,6 +647,19 @@ fn position(text: &str, byte: usize, point: Point) -> Position {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_periods_are_ignored_while_a_real_trailing_dot_recovers() {
+        let mut parser = crate::parser();
+        let source = "# A sentence.\nif ok\n  # Another.\n  item.\nelse\n  other\nend\n";
+        let mut doc = Document::new(&mut parser, source.into(), 1);
+        assert_eq!(doc.recovered_dots, [source.rfind('.').unwrap()]);
+        assert!(!doc.tree.root_node().has_error());
+        doc.change(&mut parser, source.replace("item.", "item.value"), 2);
+        assert!(doc.recovered_dots.is_empty());
+        assert!(!doc.tree.root_node().has_error());
+    }
+
     #[test]
     fn edits_match_fresh_parses() {
         let mut parser = crate::parser();
