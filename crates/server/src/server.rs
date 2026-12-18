@@ -1014,6 +1014,42 @@ end
     }
 
     #[test]
+    fn application_reflection_sees_edited_sdk_signatures_and_undo() {
+        let mut s = Server {
+            stdlib_root: Some("file:///sdk/".into()),
+            ..Server::default()
+        };
+        let uri = "file:///sdk/prelude.cr";
+        let sdk = "class Item; def read : Int32; Int32.zero; end; end\n{% if true %}def retained; end{% end %}";
+        open(&mut s, uri, sdk);
+        open(
+            &mut s,
+            MAIN,
+            "{% if Item.methods.first.return_type.stringify == \"Int32\" %}def numeric; end{% end %}",
+        );
+        let numeric = |s: &mut Server| {
+            s.prepare_live(MAIN);
+            s.index(MAIN)
+                .unwrap()
+                .declarations
+                .iter()
+                .any(|d| d.name == "numeric")
+        };
+        assert!(numeric(&mut s));
+        for (i, ty) in ["Int64", "Int32"].into_iter().enumerate() {
+            rpc(
+                &mut s,
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":uri,"version":i+2},
+                    "contentChanges":[{"text":sdk.replace("Int32", ty)}]
+                }),
+            );
+            assert_eq!(numeric(&mut s), ty == "Int32");
+        }
+    }
+
+    #[test]
     fn a_missing_import_new_overload_or_unsaved_dependency_invalidates_the_active_tree() {
         let mut server = Server::default();
         let source = "require \"./lib\"\nanswer = read(1)\nanswer";

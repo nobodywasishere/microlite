@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub(super) struct Reads {
     pub owners: HashSet<String>,
     pub methods: HashSet<(usize, usize)>,
+    pub method_names: HashSet<String>,
 }
 
 // Narrow lookups to files that can contribute a declaration. Macros may
@@ -43,6 +44,13 @@ impl Owners {
     fn observe(&self, path: &str) {
         if let Some(reads) = self.reads.lock().unwrap().as_mut() {
             reads.owners.insert(path.to_owned());
+        }
+    }
+
+    // Both a successful lookup and a miss can change after a rename.
+    fn observe_method_name(&self, owner: &str, name: &str) {
+        if let Some(reads) = self.reads.lock().unwrap().as_mut() {
+            reads.method_names.insert(qualify(owner, name));
         }
     }
 
@@ -520,6 +528,9 @@ impl Context<'_> {
 
     pub(super) fn defines_class_method(&self, owner: &str, name: &str) -> bool {
         let owner = base(owner);
+        if let Some(owners) = self.owners {
+            owners.observe_method_name(owner, name);
+        }
         self.files_for(owner).any(|(_, uri, index)| {
             index.methods.get(owner).into_iter().flatten().any(|&id| {
                 let d = &index.declarations[id];
@@ -541,6 +552,11 @@ impl Context<'_> {
             let owner = base(&scope);
             if let Some(owners) = self.owners {
                 owners.observe(owner);
+                if name == "has_method?"
+                    && let Some(method) = args.first().and_then(key)
+                {
+                    owners.observe_method_name(owner, method);
+                }
             }
             for (f, uri, index) in self.files_for(owner) {
                 let ids = if fields {

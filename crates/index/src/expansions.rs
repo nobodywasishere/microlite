@@ -143,7 +143,7 @@ impl Index {
     }
 
     pub fn same_macro_declarations(&self, next: &Self) -> bool {
-        self.same_macro_declarations_with(next, |_, _| false)
+        self.same_macro_declarations_with(next, |_, _, _| false)
     }
 
     // Retaining declaration handles requires the same order and owners.
@@ -151,7 +151,7 @@ impl Index {
     pub fn same_macro_declarations_with(
         &self,
         next: &Self,
-        unobserved: impl Fn(usize, &Declaration) -> bool,
+        unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
     ) -> bool {
         self.declarations.len() == next.declarations.len()
             && self
@@ -162,16 +162,16 @@ impl Index {
                 .all(|(i, (a, b))| {
                     a.kind == b.kind
                         && a.owner() == b.owner()
-                        && a.name == b.name
                         && a.class_method == b.class_method
-                        && (a.signature == b.signature
-                            || (a.kind == 6 && !a.generated && unobserved(i, a)))
+                        && ((a.name == b.name
+                            && a.signature == b.signature
+                            && a.accepts_block() == b.accepts_block())
+                            || (a.kind == 6 && !a.generated && unobserved(i, a, b)))
                         && a.documentation == b.documentation
                         && a.nodoc == b.nodoc
                         && a.generated == b.generated
                         && a.private == b.private
                         && a.protected == b.protected
-                        && a.accepts_block() == b.accepts_block()
                         && a.superclass() == b.superclass()
                         && a.mixins(false).eq(b.mixins(false))
                         && a.mixins(true).eq(b.mixins(true))

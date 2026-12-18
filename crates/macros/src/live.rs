@@ -614,6 +614,7 @@ struct FileEffects {
     open_owners: HashSet<String>,
     reflections: Vec<(HashSet<String>, Site)>,
     methods: HashSet<(usize, usize)>,
+    method_names: HashSet<String>,
     emitted_methods: HashSet<String>,
     finished: bool,
 }
@@ -693,12 +694,24 @@ impl Live {
     pub fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
         let graph = self.replay.as_ref().map_or(&*self, |old| &old.graph);
         let file = graph.paths.iter().position(|path| path == uri)?;
-        let same = old.same_macro_declarations_with(next, |i, method| {
+        let same = old.same_macro_declarations_with(next, |i, a, b| {
             // Physical declarations are visible even to earlier files.
-            !graph.effects.iter().any(|e| e.methods.contains(&(file, i)))
-                && !graph.effects[file]
-                    .emitted_methods
-                    .contains(&method.qualified())
+            let emitted = &graph.effects[file].emitted_methods;
+            let old = a.qualified();
+            if emitted.contains(&old)
+                || graph.effects.iter().any(|e| e.methods.contains(&(file, i)))
+            {
+                return false;
+            }
+            if a.name == b.name {
+                return true;
+            }
+            let new = b.qualified();
+            !emitted.contains(&new)
+                && graph
+                    .effects
+                    .iter()
+                    .all(|e| !e.method_names.contains(&old) && !e.method_names.contains(&new))
         });
         if self.replay.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
@@ -949,6 +962,7 @@ impl Live {
             file.open_owners.extend(effects.open_owners);
             // An edit can turn a failed or empty expansion into a successful one.
             file.methods.extend(reads.methods);
+            file.method_names.extend(reads.method_names);
             let Some((source, origin)) = output else {
                 continue;
             };
@@ -1485,7 +1499,12 @@ end"#;
         assert_eq!(generated(&live, "main"), ["generated"]);
         for signature in [
             "(item)",
+            "(item : )",
+            "(item : API:)",
+            "(item : API::)",
+            "(item : API::Record)",
             "(item : Array(Int32))",
+            "(item, &block : Int32 ->)",
             "(other = nil)",
             "(other, *, count = 2) : Bool",
             "(\n    item : String,\n  ) : String?",
@@ -1593,6 +1612,52 @@ end"#;
         let mut live = collect(&distinct);
         assert_eq!(generated(&live, "source"), ["read"]);
         assert!(!live.refresh("source", &distinct, &duplicate));
+    }
+
+    #[test]
+    fn name_lookups_depend_on_hits_and_misses_but_ignore_argument_types() {
+        for template in [
+            "class Item\n  def NAME(x : Int32); end\n  {% if @type.has_method?(:emit) %}def visible; end{% end %}\nend",
+            "macro emit\n  def visible; end\nend\nclass Item\n  def self.NAME(x : Int32); end\n  emit\nend",
+        ] {
+            let source = |name: &str| index(&template.replace("NAME", name));
+            let unrelated = source("another");
+            let hit = source("emit");
+            let miss = source("other");
+            let mut live = collect(&miss);
+            assert!(live.refresh("source", &miss, &unrelated));
+            let mut live = collect(&hit);
+            let retyped = index(&template.replace("NAME", "emit").replace("Int32", "String"));
+            assert!(live.refresh("source", &hit, &retyped));
+            assert_ne!(
+                generated(&live, "source"),
+                generated(&collect(&miss), "source")
+            );
+            assert!(!live.refresh("source", &retyped, &miss));
+            assert!(!collect(&miss).refresh("source", &miss, &hit));
+        }
+    }
+
+    #[test]
+    fn renames_can_create_and_remove_generated_overload_collisions() {
+        let old = index("def old; end\n{% if true %}def installed; end{% end %}");
+        let new = index("def installed; end\n{% if true %}def installed; end{% end %}");
+        assert_eq!(generated(&collect(&old), "source"), ["installed"]);
+        assert!(generated(&collect(&new), "source").is_empty());
+        assert!(!collect(&old).refresh("source", &old, &new));
+        assert!(!collect(&new).refresh("source", &new, &old));
+    }
+
+    #[test]
+    fn block_acceptance_is_a_signature_read_even_when_the_block_is_implicit() {
+        let check = "class Item\n  def process; nil; end\n  {% if @type.methods.first.accepts_block? %}def with_block; end{% end %}\nend";
+        let old = index(check);
+        for code in ["process; yield 1", "process(&block : Int32 ->); nil"] {
+            let new = index(&check.replace("process; nil", code));
+            assert_eq!(generated(&collect(&new), "source"), ["with_block"]);
+            assert!(!collect(&old).refresh("source", &old, &new));
+            assert!(!collect(&new).refresh("source", &new, &old));
+        }
     }
 
     #[test]
@@ -1905,7 +1970,7 @@ end"#,
     }
 
     #[test]
-    fn runtime_calls_and_explicit_block_bodies_do_not_force_expansion() {
+    fn runtime_calls_and_unobserved_block_edits_do_not_force_expansion() {
         let before = index("def visit(&block : Int32 ->); yield 1; end\nApp.run");
         let after = index("def visit(&block : Int32 ->); nil; end");
         assert_ne!(before.sites.len(), after.sites.len());
@@ -1913,7 +1978,7 @@ end"#,
 
         let before = index("def visit; yield 1; end");
         let after = index("def visit; nil; end");
-        assert!(!collect(&before).refresh("source", &before, &after));
+        assert!(collect(&before).refresh("source", &before, &after));
     }
 
     #[test]
