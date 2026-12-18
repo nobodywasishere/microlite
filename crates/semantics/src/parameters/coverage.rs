@@ -313,7 +313,7 @@ pub(super) fn solve(
                         }
                     }
                 }
-                if other < id && precedes(other, id) {
+                if precedes(other, id) {
                     stronger.push(TRUE);
                 }
                 if !stronger.is_empty() {

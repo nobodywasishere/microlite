@@ -235,13 +235,12 @@ pub(crate) fn select<'d>(
             }
         }
     }
-    // Generic restrictions with different constructors do not subsume
-    // each other in Crystal. On concrete ties, the earlier overload wins.
-    // Keep both if any differing restriction lacks input evidence.
-    let precedes = |earlier: usize, later: usize| {
-        let (file, a, left) = &result[earlier];
-        let (other, b, right) = &result[later];
-        if file != other || a.owner() != b.owner() || a.name != b.name {
+    // Two ancestors can accept a concrete argument at the same rank.
+    // Prefer the stricter restriction only if no other slot disagrees.
+    let precedes = |candidate: usize, other: usize| {
+        let (file, a, left) = &result[candidate];
+        let (other_file, b, right) = &result[other];
+        if a.owner() != b.owner() || a.name != b.name {
             return false;
         }
         let mut distinct = false;
@@ -251,20 +250,28 @@ pub(crate) fn select<'d>(
             if l == r {
                 continue;
             }
-            let Some(ty) = types[i].as_ref() else {
+            let (Some(l), Some(r), Some(ty)) = (l, r, &types[i]) else {
                 return false;
             };
             if ty.contains(UNKNOWN) {
                 return false;
             }
-            let (Some((x, _)), Some((y, _))) = (
-                l.and_then(crate::types::generics::applied),
-                r.and_then(crate::types::generics::applied),
-            ) else {
-                return false;
-            };
-            if x == y {
-                return false;
+            if let (Some((x, _)), Some((y, _))) = (
+                crate::types::generics::applied(l),
+                crate::types::generics::applied(r),
+            ) {
+                // Different generic constructors do not subsume each
+                // other in Crystal. Known, tied inputs use source order.
+                if x == y || file != other_file || candidate > other {
+                    return false;
+                }
+            } else {
+                let (Some(l), Some(r)) = (resolve(a, l), resolve(b, r)) else {
+                    return false;
+                };
+                if analysis.resolved_rank(&l, &r) == 0 || analysis.resolved_rank(&r, &l) != 0 {
+                    return false;
+                }
             }
             distinct = true;
         }

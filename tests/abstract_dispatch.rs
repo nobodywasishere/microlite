@@ -335,3 +335,83 @@ fn indexed_sends_dispatch_module_arguments_the_same_way_as_open_calls() {
         "{hover}"
     );
 }
+
+#[test]
+fn a_narrower_module_restriction_wins_regardless_of_order_or_reopenings() {
+    for (first, second) in [
+        (
+            "def pick(x : Source); false; end",
+            "def pick(x : Ordered); 1; end",
+        ),
+        (
+            "def pick(x : Ordered); 1; end",
+            "def pick(x : Source); false; end",
+        ),
+    ] {
+        let library = format!("{MIXINS}\n{first}");
+        for (ty, expected) in [
+            ("Sequence", "Int32"),
+            ("Bag", "Bool"),
+            ("Sequence | Bag", "Bool | Int32"),
+            ("Ordered(String)", "Int32"),
+            ("Source(String)", "Bool | Int32"),
+        ] {
+            let source =
+                format!("{second}\ndef visit(x : {ty})\n  result = pick(x)\n  res¦ult\nend");
+            let hover = ask(&library, &source, "hover");
+            assert_eq!(
+                hover["contents"]["value"],
+                format!("result : {expected}"),
+                "{ty}: {hover}"
+            );
+        }
+    }
+}
+
+#[test]
+fn class_restrictions_are_compared_in_their_lexical_namespace() {
+    let library = r#"module Model
+  abstract class Root; end
+  class Branch < Root; end
+  class Leaf < Branch; end
+  def self.pick(x : Root); 1; end
+  def self.pick(x : Branch); true; end
+end"#;
+    let source = "class Branch; end\ndef run(x : Model::Leaf)\n  Model.pi¦ck(x)\nend";
+    let targets = ask(library, source, "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 1, "{targets}");
+    assert_eq!(targets[0]["range"]["start"]["line"], 5);
+}
+
+#[test]
+fn only_strictly_narrower_restrictions_win_ties() {
+    let library = format!(
+        "{MIXINS}\ndef pick(x : Source, y : Ordered); 1; end\ndef pick(x : Ordered, y : Source); false; end"
+    );
+    for params in ["x : Sequence, y : Sequence", "x : Sequence, y", "x, y"] {
+        let source = format!("def visit({params})\n  pi¦ck(x, y)\nend");
+        let targets = ask(&library, &source, "definition");
+        assert_eq!(targets.as_array().unwrap().len(), 2, "{params}: {targets}");
+    }
+    let library = r#"module First; end
+module Second; end
+class Both
+  include First
+  include Second
+end
+def pick(x : First); true; end
+def pick(x : Second); false; end"#;
+    let targets = ask(library, "pi¦ck(Both.new)", "definition");
+    assert_eq!(targets.as_array().unwrap().len(), 2, "{targets}");
+}
+
+#[test]
+fn partial_argument_evidence_preserves_the_broader_overload() {
+    let lib = format!("{MIXINS}\ndef pick(x : Source); false; end\ndef pick(x : Ordered); 1; end");
+    let targets = ask(
+        &lib,
+        "def test(flag)\n  value = flag ? Sequence.new : unknown\n  pi¦ck(value)\nend",
+        "definition",
+    );
+    assert_eq!(targets.as_array().unwrap().len(), 2, "{targets}");
+}

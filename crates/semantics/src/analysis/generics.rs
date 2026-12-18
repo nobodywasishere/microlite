@@ -557,12 +557,13 @@ impl<'a> Ctx<'a> {
                     if base(child) == base(parent) {
                         continue;
                     }
-                    let Some(inherited) = self.as_ancestor(child, base(parent)) else {
-                        continue;
-                    };
-                    if rank(&inherited, parent, 0) > 0 {
+                    if self
+                        .as_ancestor(child, base(parent))
+                        .is_some_and(|t| rank(&t, parent, 0) > 0)
+                    {
                         types.add(child, false)?;
-                    } else if let Some(bound) = self.implementing_type(base(child), parent)
+                    } else if applied(parent).is_some()
+                        && let Some(bound) = self.implementing_type(base(child), parent)
                         && accepts(d, slot, &bound)
                     {
                         // For a free restriction Ordered(T) that includes
@@ -622,7 +623,9 @@ impl<'a> Ctx<'a> {
             // Sharing a generic owner is insufficient. Compare the argument
             // as that ancestor, ranking it below a direct exact match.
             let score = if part == parent {
-                2
+                // A bare ancestor cannot outrank the bare constructor of
+                // the argument itself. Compare tied restrictions in select.
+                1
             } else if let Some(binding) = self.as_ancestor(actual, parent) {
                 rank_type(&binding, part, 0, open).min(3)
             } else {
