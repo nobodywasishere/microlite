@@ -32,6 +32,9 @@ jobs:
       - name: Build and check WASM size
         run: |
           rustup target add wasm32-wasip1
+          # The runner image ships versioned LLVM tools without an unversioned llvm-ar.
+          export AR_wasm32_wasip1="$(command -v llvm-ar || ls /usr/bin/llvm-ar-* 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$AR_wasm32_wasip1" ]; then sudo apt-get install -y llvm && AR_wasm32_wasip1=llvm-ar; fi
           curl -fsSL --retry 3 'https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0%2Bm.tar.gz' -o "$RUNNER_TEMP/wasi.tar.gz"
           echo "44eae14c5093874a6f1166107a78ee07422dfd054ba9be3d13763852eab2b3e5  $RUNNER_TEMP/wasi.tar.gz" | sha256sum --check
           tar xzf "$RUNNER_TEMP/wasi.tar.gz" -C "$RUNNER_TEMP"
