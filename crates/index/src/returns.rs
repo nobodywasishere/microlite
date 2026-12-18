@@ -29,7 +29,13 @@ pub enum Source {
     Literal(TypeRef),
 }
 
-pub type Arguments = Box<[(Option<String>, Summary)]>;
+// The limit on evaluating inputs need not discard any of the labels.
+// Unknown arguments have a slot but no stored expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arguments {
+    pub labels: Box<[Option<String>]>,
+    pub inputs: Box<[(usize, Summary)]>,
+}
 
 // Keep the labels and symbolic inputs in source order. A dynamic splat
 // leaves the layout open, while an unknown value still occupies a slot.
@@ -46,16 +52,26 @@ impl CallShape {
         input: impl Fn(Node<'a>) -> Summary,
     ) -> Option<Self> {
         let mut call = super::calls::Call::from_expr(doc, expr)?;
-        let args = call.expand_splats(doc).and_then(|()| {
-            if Limits::reached("INDEX_SEND_ARGS", call.args.len() > Limits::INDEX_SEND_ARGS) {
-                return None;
+        let args = call.expand_splats(doc).map(|()| {
+            let labels = call
+                .args
+                .iter()
+                .map(|a| a.name.map(str::to_owned))
+                .collect();
+            let mut inputs = Vec::new();
+            for (i, arg) in call.args.iter().enumerate() {
+                if Limits::reached("INDEX_SEND_ARGS", i == Limits::INDEX_SEND_ARGS) {
+                    break;
+                }
+                let value = input(arg.value());
+                if value != Summary::Unknown {
+                    inputs.push((i, value));
+                }
             }
-            Some(
-                call.args
-                    .iter()
-                    .map(|a| (a.name.map(str::to_owned), input(a.value())))
-                    .collect(),
-            )
+            Arguments {
+                labels,
+                inputs: inputs.into_boxed_slice(),
+            }
         });
         Some(Self {
             block: call.block.is_some(),

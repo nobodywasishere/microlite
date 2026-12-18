@@ -131,7 +131,7 @@ impl Summary {
             Named(ty) | LiteralBlock { result: ty, .. } => ty.rebind(paths),
             Construct(call) | ClassCall { call, .. } => {
                 if let Some(args) = &mut call.args {
-                    for (_, arg) in args {
+                    for (_, arg) in &mut args.inputs {
                         arg.rebind(paths);
                     }
                 }
@@ -153,7 +153,7 @@ impl Summary {
                 source.rebind(paths)
             }
             Send { args, .. } => {
-                for (_, arg) in args {
+                for (_, arg) in &mut args.inputs {
                     arg.rebind(paths);
                 }
             }
@@ -1063,10 +1063,8 @@ fn summarize_value(
                 && expr.child(0)?.kind() != "::" =>
         {
             let name = returns::member_name(doc, method, expr.child_by_field_name("method")?)?;
-            Some(Summary::Send {
-                name,
-                args: returns::CallShape::new(doc, expr, input)?.args?,
-            })
+            let args = returns::CallShape::new(doc, expr, input)?.args?;
+            (args.labels.len() <= Limits::INDEX_SEND_ARGS).then_some(Summary::Send { name, args })
         }
         "call" => {
             let class = expr.child_by_field_name("receiver")?;

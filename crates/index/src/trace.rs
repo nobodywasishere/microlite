@@ -60,7 +60,7 @@ fn summary(value: &Summary) {
                 record(owner);
             }
             if let Some(args) = &call.args {
-                args.iter().for_each(|(_, arg)| summary(arg));
+                args.inputs.iter().for_each(|(_, arg)| summary(arg));
             }
         }
         Operator { operand, .. }
@@ -70,7 +70,7 @@ fn summary(value: &Summary) {
         | Projection {
             source: operand, ..
         } => summary(operand),
-        Send { args, .. } => args.iter().for_each(|(_, arg)| summary(arg)),
+        Send { args, .. } => args.inputs.iter().for_each(|(_, arg)| summary(arg)),
         Tuple(fields) | Alternatives(fields) => fields.iter().for_each(summary),
         Indexed { operands, .. } | LogicalAssignment { operands, .. } => {
             operands.iter().for_each(summary)

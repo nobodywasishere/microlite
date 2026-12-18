@@ -393,6 +393,66 @@ end"#;
 }
 
 #[test]
+fn large_class_calls_keep_named_slots_past_the_input_summary_budget() {
+    let names = (0..20).map(|i| format!("arg{i}")).collect::<Vec<_>>();
+    let params = names.join(", ");
+    let args = names
+        .iter()
+        .rev()
+        .map(|name| format!("{name}: 0"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let lib = format!(
+        "class Wide
+  def self.new(*, {params}) : self; end
+  def self.new(*, other, **rest) : Bool; end
+  def self.build; new({args}); end
+end
+def make; Wide.new({args}); end"
+    );
+    for expr in ["make", "Wide.build"] {
+        let src = format!("copy = {expr}\nco¦py");
+        assert_eq!(
+            query(&lib, &src, "hover")["contents"]["value"],
+            "copy : Wide",
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn indexed_factory_arguments_keep_uncovered_union_arms_and_ignore_incoming_calls() {
+    let lib = r#"class Part
+  def self.new(*, data, kind : String) : self; end
+  def self.new(*, data, kind : Bool) : Int32; end
+  def self.parse(source : String | Symbol)
+    new(kind: source, data: missing)
+  end
+  def self.wrap(source : String | Symbol)
+    Part.new(kind: source, data: missing)
+  end
+end"#;
+    for method in ["parse", "wrap"] {
+        for (restriction, expected) in [
+            (" : String | Symbol", "~Part"),
+            (" : String", "Part"),
+            (" : String | Bool", "_"),
+            ("", "_"),
+        ] {
+            let body = lib.replace(" : String | Symbol", restriction);
+            for extra in ["", "Part.parse(false)\nPart.wrap(:other)\n"] {
+                let src = format!("{extra}result = Part.{method}(\"text\")\nres¦ult");
+                assert_eq!(
+                    query(&body, &src, "hover")["contents"]["value"],
+                    format!("result : {expected}"),
+                    "{method}{restriction} with {extra:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn different_overload_bodies_can_establish_the_same_result_without_inputs() {
     let lib = r#"struct Packet
   def decode : String; end
