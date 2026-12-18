@@ -291,10 +291,13 @@ fn disk_file(
     deleted: bool,
 ) -> bool {
     // Missing, non-regular and unreadable files must not retain stale declarations.
-    let text = if !deleted && path.is_file() {
-        fs::read_to_string(path).ok()
-    } else {
+    let text = if deleted || !path.is_file() {
         None
+    } else if uri.ends_with("/shard.yml") {
+        // A boundary needs only the path, never the manifest contents.
+        Some(String::new())
+    } else {
+        fs::read_to_string(path).ok()
     };
     let loaded = deleted || text.is_some();
     let message = match sdk {
@@ -310,6 +313,10 @@ fn disk_file(
 fn source(path: &Path, sdk: bool) -> bool {
     path.extension()
         .is_some_and(|ext| ext == "cr" || (!sdk && ext == "ecr"))
+}
+
+fn indexed_file(path: &Path, sdk: bool) -> bool {
+    source(path, sdk) || (!sdk && path.ends_with("shard.yml"))
 }
 
 // Surface workspace read failures so an incomplete scan cannot enable rename.
@@ -343,7 +350,7 @@ fn walk(roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = io::Result<PathB
                     }
                 } else if kind.is_file() {
                     let path = entry.path();
-                    if source(&path, sdk) {
+                    if indexed_file(&path, sdk) {
                         pending.push(Ok(path));
                     }
                 }
@@ -355,16 +362,19 @@ fn walk(roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = io::Result<PathB
 
 fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = io::Result<PathBuf>> {
     const LIMIT: usize = 10_000;
-    walk(roots, false)
-        .take(LIMIT + 1)
-        .enumerate()
-        .map(|(i, path)| {
-            if i == LIMIT {
-                Err(io::Error::other("workspace file limit exceeded"))
-            } else {
-                path
-            }
+    walk(roots, false).scan(0, |count, path| {
+        if *count > LIMIT {
+            return None;
+        }
+        if !path.as_ref().is_ok_and(|p| p.ends_with("shard.yml")) {
+            *count += 1;
+        }
+        Some(if *count > LIMIT {
+            Err(io::Error::other("workspace file limit exceeded"))
+        } else {
+            path
         })
+    })
 }
 
 fn index(server: &mut Server, path: &Path, sdk: Option<&Url>) -> bool {
@@ -466,8 +476,11 @@ mod tests {
         paths.sort();
         assert_eq!(paths, [root.join("main.cr"), root.join("view.html.ecr")]);
         assert!(files(vec![root.join("missing")]).next().unwrap().is_err());
-        let mut scan = files(vec![root.join("main.cr"); 10_001]);
-        assert!(scan.nth(9_999).unwrap().is_ok());
+        let mut roots = vec![root.join("main.cr"); 10_001];
+        fs::write(root.join("shard.yml"), "").unwrap();
+        roots.push(root.join("shard.yml"));
+        let mut scan = files(roots);
+        assert!(scan.nth(10_000).unwrap().is_ok());
         assert!(scan.next().unwrap().is_err());
         assert!(scan.next().is_none());
         fs::remove_dir_all(root).unwrap();

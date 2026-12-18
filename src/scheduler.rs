@@ -1,7 +1,7 @@
 //! Run native requests serially, interleaving edits with indexing and background work.
 use super::{
-    Server, Url, Value, disk_file, file_path, files, index, json, native_inputs, native_macros,
-    rpc_error, source, stdlib_files,
+    Server, Url, Value, disk_file, file_path, files, index, indexed_file, json, native_inputs,
+    native_macros, rpc_error, stdlib_files,
     transport::{Frame, Request, write_message},
     workspace,
 };
@@ -25,7 +25,7 @@ fn update(
     let mut refresh = |uri: &Value, deleted| {
         if let Some(uri) = uri.as_str()
             && let Some(path) = file_path(uri)
-            && source(&path, false)
+            && indexed_file(&path, false)
         {
             let deleted = deleted || matches!(path.try_exists(), Ok(false));
             let target = inputs.index_target(&path);

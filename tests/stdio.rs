@@ -624,6 +624,39 @@ fn workspace_folders_keep_same_named_models_separate_and_skip_ignored_files() {
 }
 
 #[test]
+fn nodoc_uses_the_nearest_shard_manifest_through_scans_and_watched_changes() {
+    let project = Project::new();
+    project.write("shard.yml", "name: app");
+    let manifest = project.write("packages/data/shard.yml", "name: data");
+    let file = project.write(
+        "packages/data/src/user.cr",
+        "class User\n # :nodoc:\n def hidden; end\n def visible; end\nend",
+    );
+    let client = project.uri("packages/data_tools/main.cr");
+    let spec = project.uri("packages/data/spec/main.cr");
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    c.open(
+        &client,
+        &SOURCE
+            .replace("./user", "../data/src/user")
+            .replace("name", "hidden"),
+    );
+    c.open(&spec, &SOURCE.replace("./user", "../src/user"));
+    let count = |c: &mut Client, uri| c.at(uri, "completion", 2, 4).as_array().unwrap().len();
+    assert_eq!(count(&mut c, &client), 1);
+    assert_eq!(count(&mut c, &spec), 2);
+    assert_eq!(c.at(&client, "definition", 2, 6)[0]["uri"], file);
+
+    fs::remove_file(project.0.join("packages/data/shard.yml")).unwrap();
+    c.watched(&manifest, 3);
+    assert_eq!(count(&mut c, &client), 2);
+    project.write("packages/data/shard.yml", "name: data");
+    c.watched(&manifest, 1);
+    assert_eq!(count(&mut c, &client), 1);
+    c.finish();
+}
+
+#[test]
 fn editing_a_caller_to_a_bare_dot_preserves_the_following_method_and_undo() {
     let project = Project::new();
     let main = project.uri("main.cr");
