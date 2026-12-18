@@ -188,7 +188,7 @@ The solver follows one unambiguous call to a helper in the same file. It checks 
 
 Hover, navigation and hints request expression types on demand. Microlite keeps a bounded cache for the active Crystal tree and clears it when documents or project inputs change. Indexed method summaries live with their source files. Recursive summaries use reachable exits to refine the result within a work limit.
 
-For union arguments, [CrabSAT](https://crates.io/crates/crabsat) checks which overloads can win and whether any argument combination is uncovered. Microlite computes Crystal restrictions and precedence in Rust, then queries one formula per call under different assumptions. This avoids enumerating the product of all union members. Simple concrete calls skip the SAT solver. A missing alternative contributes `_`, preserving the known results. Complex calls can still exceed the analysis budget.
+For union arguments, Microlite checks every combination of union members against the overloads, the way Crystal selects one at runtime. This shows which overloads can win and whether any combination is uncovered. A missing alternative contributes `_`, preserving the known results. Each request can score up to 131,072 overload and combination pairs, so a call with many union arguments can leave its result partial, shown with `~`.
 
 ## How it works
 

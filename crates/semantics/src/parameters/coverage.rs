@@ -1,155 +1,41 @@
-//! Symbolic overload coverage. One Boolean choice per runtime argument arm.
-//! Check all winners against the same formula, so later queries can reuse
-//! learned clauses without leaking any facts to other calls or edits.
+//! Overload coverage for union arguments. Each row of the argument product
+//! picks one member per argument, and every row is scored the way Crystal
+//! selects an overload. Calls rarely have more than a few union arguments,
+//! so plain enumeration under a shared budget is enough.
 use crate::analysis::{Outcome, Reason};
-use crabsat::{Options, SolveResult, Solver};
 use microlite_types::Limits;
 use std::collections::BTreeMap;
 
-type Lit = i32;
-const TRUE: Lit = 1;
-
-// All the incremental solves in a request draw from the same reserve.
+// All the overload checks in a request draw from the same reserve of
+// overload scores, counted as rows times candidates.
 pub(crate) struct Budget {
-    queries: usize,
-    decisions: u64,
-    conflicts: u64,
+    scores: usize,
 }
+
 impl Default for Budget {
     fn default() -> Self {
         Self {
-            queries: Limits::SAT_QUERIES,
-            decisions: Limits::SAT_DECISIONS,
-            conflicts: Limits::SAT_CONFLICTS,
+            scores: Limits::DISPATCH_SCORES,
         }
     }
 }
 
 impl Budget {
-    fn exhausted(&self) {
-        Limits::hit(if self.decisions == 0 {
-            "SAT_DECISIONS"
-        } else if self.conflicts == 0 {
-            "SAT_CONFLICTS"
-        } else {
-            "SAT_QUERIES"
+    // Reserve the work for one call up front, so a call never returns a
+    // result from a partial scan.
+    fn charge(&mut self, candidates: &[Candidate]) -> bool {
+        let rows = candidates.first().map_or(1, |c| {
+            c.ranks
+                .iter()
+                .fold(1usize, |n, axis| n.saturating_mul(axis.len()))
         });
-    }
-}
-
-struct Formula<'a> {
-    solver: Option<Box<Solver>>,
-    last: Lit,
-    budget: &'a mut Budget,
-}
-
-impl<'a> Formula<'a> {
-    fn new(budget: &'a mut Budget) -> Self {
-        Self {
-            solver: None,
-            last: TRUE,
-            budget,
+        let work = rows.saturating_mul(candidates.len());
+        if work > self.scores {
+            Limits::hit("DISPATCH_SCORES");
+            return false;
         }
-    }
-
-    // Concrete arguments reduce to constants without starting a SAT solver.
-    fn solver(&mut self) -> &mut Solver {
-        self.solver.get_or_insert_with(|| {
-            let mut solver = Box::new(Solver::new(Options {
-                quiet: true,
-                // These are small incremental queries with many assumptions.
-                preprocess: false,
-                simplify: false,
-                luckyearly: false,
-                luckylate: false,
-                ..Options::default()
-            }));
-            solver.add_clause(&[TRUE]);
-            solver
-        })
-    }
-
-    fn fresh(&mut self) -> Lit {
-        self.last += 1;
-        self.last
-    }
-
-    fn any(&mut self, terms: &[Lit]) -> Lit {
-        match terms {
-            [] => -TRUE,
-            [only] => *only,
-            _ if terms.contains(&TRUE) => TRUE,
-            _ if terms.iter().all(|&term| term == -TRUE) => -TRUE,
-            _ => {
-                let out = self.fresh();
-                let mut clause = vec![-out];
-                for &term in terms {
-                    self.solver().add_clause(&[-term, out]);
-                    clause.push(term);
-                }
-                self.solver().add_clause(&clause);
-                out
-            }
-        }
-    }
-
-    // Linear-size exactly-one constraint. Each new alternative excludes
-    // the entire prefix. A binary union needs only a single variable.
-    fn choice(&mut self, count: usize) -> Vec<Lit> {
-        if count == 1 {
-            return vec![TRUE];
-        }
-        let first = self.fresh();
-        if count == 2 {
-            return vec![first, -first];
-        }
-        let mut arms = vec![first];
-        let mut prefix = first;
-        for _ in 1..count {
-            let arm = self.fresh();
-            self.solver().add_clause(&[-prefix, -arm]);
-            prefix = self.any(&[prefix, arm]);
-            arms.push(arm);
-        }
-        self.solver().add_clause(&[prefix]);
-        arms
-    }
-
-    fn possible(&mut self, assumptions: &[Lit]) -> Option<bool> {
-        if assumptions.contains(&-TRUE) {
-            return Some(false);
-        }
-        if assumptions.iter().all(|&a| a == TRUE) {
-            return Some(true);
-        }
-        // Limits on CrabSAT are per solve. Charge all assumptions against
-        // the same budget, including the projections used for return types.
-        let (decisions, conflicts) = (self.budget.decisions, self.budget.conflicts);
-        if self.budget.queries == 0 || decisions == 0 || conflicts == 0 {
-            self.budget.exhausted();
-            return None;
-        }
-        self.budget.queries -= 1;
-        let solver = self.solver();
-        let before = (solver.stats().decisions, solver.stats().conflicts);
-        solver.set_decision_limit(Some(decisions));
-        solver.set_conflict_limit(Some(conflicts));
-        for &a in assumptions {
-            solver.assume(a);
-        }
-        let result = solver.solve();
-        let stats = solver.stats();
-        let used = (stats.decisions - before.0, stats.conflicts - before.1);
-        self.budget.decisions = decisions.saturating_sub(used.0);
-        self.budget.conflicts = conflicts.saturating_sub(used.1);
-        match result {
-            SolveResult::Sat => Some(true),
-            SolveResult::Unsat => Some(false),
-            SolveResult::Unknown => {
-                self.budget.exhausted();
-                None
-            }
-        }
+        self.scores -= work;
+        true
     }
 }
 
@@ -176,86 +62,75 @@ pub(crate) enum Verdict<T> {
     Unknown,
 }
 
-impl Formula<'_> {
-    fn choices(&mut self, candidate: &Candidate) -> Vec<Vec<Lit>> {
-        candidate
-            .ranks
-            .iter()
-            .map(|axis| self.choice(axis.len()))
-            .collect()
+// Every row of the argument product, varying the last argument fastest.
+// No arguments still means one row.
+fn rows(sizes: &[usize]) -> impl Iterator<Item = Vec<usize>> + '_ {
+    let mut next = (!sizes.contains(&0)).then(|| vec![0; sizes.len()]);
+    std::iter::from_fn(move || {
+        let row = next.take()?;
+        let mut following = row.clone();
+        for i in (0..sizes.len()).rev() {
+            following[i] += 1;
+            if following[i] < sizes[i] {
+                next = Some(following);
+                break;
+            }
+            following[i] = 0;
+        }
+        Some(row)
+    })
+}
+
+impl Candidate {
+    // A free variable bound to two different types in the same row.
+    fn conflicts(&self, row: &[usize]) -> bool {
+        self.bindings
+            .values()
+            .filter(|v| v.len() > 1)
+            .any(|values| {
+                values
+                    .values()
+                    .filter(|slots| slots.iter().any(|&(i, j)| row[i] == j))
+                    .nth(1)
+                    .is_some()
+            })
     }
 
-    fn conflicts(&mut self, candidate: &Candidate, choices: &[Vec<Lit>]) -> Vec<Lit> {
-        let mut conflicts = vec![];
-        for values in candidate.bindings.values().filter(|v| v.len() > 1) {
-            let mut seen = -TRUE;
-            for slots in values.values() {
-                let causes = slots
-                    .iter()
-                    .map(|&(i, j)| choices[i][j])
-                    .collect::<Vec<_>>();
-                let bound = self.any(&causes);
-                conflicts.push(-self.any(&[-seen, -bound]));
-                seen = self.any(&[seen, bound]);
-            }
-        }
-        conflicts
+    fn rank(&self, i: usize, row: &[usize]) -> u8 {
+        self.ranks[i][row[i]]
     }
 
-    fn eligible(
-        &mut self,
-        candidate: &Candidate,
-        choices: &[Vec<Lit>],
-        conflicts: &[Lit],
-        rank: u8,
-    ) -> Lit {
-        let mut excluded = conflicts.to_vec();
-        for (axis, arms) in candidate.ranks.iter().zip(choices) {
-            for (&score, &arm) in axis.iter().zip(arms) {
-                if score < rank {
-                    excluded.push(arm);
-                }
-            }
+    // The score of a call is its weakest restriction.
+    fn score(&self, row: &[usize]) -> u8 {
+        if self.conflicts(row) {
+            return 0;
         }
-        -self.any(&excluded)
+        (0..self.ranks.len())
+            .map(|i| self.rank(i, row))
+            .min()
+            .unwrap_or(0)
     }
 }
 
 // Diagnostics need one uncovered input, never a projection of winners.
-// Ranks here reject only proven mismatches. The same choices and binding
-// constraints apply even if a navigation query would fall back to all defs.
+// Ranks here reject only proven mismatches.
 pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Outcome<Verdict<Vec<usize>>> {
     let Some(first) = candidates.first() else {
         return Outcome::complete(Verdict::Unknown);
     };
-    let mut formula = Formula::new(budget);
-    let choices = formula.choices(first);
-    let mut valid = Vec::new();
-    for candidate in candidates {
-        let conflicts = formula.conflicts(candidate, &choices);
-        valid.push(formula.eligible(candidate, &choices, &conflicts, 1));
+    if !budget.charge(candidates) {
+        return Outcome::partial(Verdict::Unknown, Reason::DispatchBudget);
     }
-    let missing = -formula.any(&valid);
-    Outcome::complete(match formula.possible(&[missing]) {
-        None => return Outcome::partial(Verdict::Unknown, Reason::SolverBudget),
-        Some(false) => Verdict::Satisfied,
-        Some(true) => {
-            // A constant contradiction needs no SAT model. An axis absent
-            // from the formula is unconstrained, so any arm will do.
-            let row = choices
-                .iter()
-                .map(|axis| {
-                    axis.iter()
-                        .position(|&arm| {
-                            arm == TRUE
-                                || formula.solver.as_ref().is_some_and(|s| s.val(arm) == arm)
-                        })
-                        .unwrap_or(0)
-                })
-                .collect();
-            Verdict::Contradiction(row)
+    let sizes: Vec<_> = first.ranks.iter().map(Vec::len).collect();
+    let accepts = |c: &Candidate, row: &[usize]| {
+        !c.conflicts(row) && (0..c.ranks.len()).all(|i| c.rank(i, row) > 0)
+    };
+    for row in rows(&sizes) {
+        if !candidates.iter().any(|c| accepts(c, &row)) {
+            return Outcome::complete(Verdict::Contradiction(row));
         }
-    })
+    }
+    Outcome::complete(Verdict::Satisfied)
 }
 
 pub(super) fn solve(
@@ -263,88 +138,49 @@ pub(super) fn solve(
     budget: &mut Budget,
     precedes: impl Fn(usize, usize) -> bool,
 ) -> Option<Coverage> {
-    let mut formula = Formula::new(budget);
-    let choices = formula.choices(candidates.first()?);
-    let mut levels = BTreeMap::new();
-    for (id, candidate) in candidates.iter().enumerate() {
-        let conflicts = formula.conflicts(candidate, &choices);
-        // The score of a call is its weakest restriction. At each threshold
-        // forbid every arm that falls below it. No argument products.
-        let mut thresholds = candidate
-            .ranks
+    let sizes: Vec<_> = candidates.first()?.ranks.iter().map(Vec::len).collect();
+    if !budget.charge(candidates) {
+        return None;
+    }
+    let mut missing = false;
+    let mut winners: Vec<Option<Vec<Vec<bool>>>> = vec![None; candidates.len()];
+    for row in rows(&sizes) {
+        // Crystal selects before considering the result. Equal scores may tie.
+        let keys: Vec<_> = candidates
             .iter()
-            .flatten()
-            .copied()
-            .filter(|&r| r > 0)
-            .collect::<Vec<_>>();
-        thresholds.sort_unstable();
-        thresholds.dedup();
-        for rank in thresholds {
-            let eligible = formula.eligible(candidate, &choices, &conflicts, rank);
-            let key = (rank > 1, candidate.shape, rank);
-            levels
-                .entry(key)
-                .or_insert_with(Vec::new)
-                .push((id, eligible));
-        }
-    }
-
-    // Crystal selects before considering the result. Equal scores may tie.
-    let mut better = -TRUE;
-    let mut selected = vec![vec![]; candidates.len()];
-    for group in levels.into_values().rev() {
-        let mut covered = vec![better];
-        for &(id, eligible) in &group {
-            let mut excluded = vec![-eligible, better];
-            // A common weak argument can tie the minimum scores even
-            // when another parameter is strictly more specific.
-            for &(other, applies) in &group {
-                if other == id || applies == -TRUE {
-                    continue;
-                }
-                let mut stronger = vec![];
-                let mut weaker = vec![];
-                for (i, arms) in choices.iter().enumerate() {
-                    for (j, &arm) in arms.iter().enumerate() {
-                        match candidates[other].ranks[i][j].cmp(&candidates[id].ranks[i][j]) {
-                            std::cmp::Ordering::Greater => stronger.push(arm),
-                            std::cmp::Ordering::Less => weaker.push(arm),
-                            _ => {}
-                        }
-                    }
-                }
-                if precedes(other, id) {
-                    stronger.push(TRUE);
-                }
-                if !stronger.is_empty() {
-                    let improves = formula.any(&stronger);
-                    let loses = formula.any(&weaker);
-                    excluded.push(-formula.any(&[-applies, -improves, loses]));
-                }
-            }
-            selected[id].push(-formula.any(&excluded));
-            covered.push(eligible);
-        }
-        better = formula.any(&covered);
-    }
-
-    let missing = formula.possible(&[-better])?;
-    let mut winners = Vec::with_capacity(candidates.len());
-    for terms in selected {
-        let wins = formula.any(&terms);
-        if !formula.possible(&[wins])? {
-            winners.push(None);
+            .map(|c| {
+                let score = c.score(&row);
+                (score > 0).then_some((score > 1, c.shape, score))
+            })
+            .collect();
+        let best = keys.iter().copied().max().flatten();
+        if best.is_none() {
+            missing = true;
             continue;
         }
-        let mut projected = vec![];
-        for axis in &choices {
-            let mut arms = vec![];
-            for &arm in axis {
-                arms.push(arm == TRUE || formula.possible(&[wins, arm])?);
+        for (id, winner) in winners.iter_mut().enumerate() {
+            if keys[id] != best {
+                continue;
             }
-            projected.push(arms);
+            // A common weak argument can tie the minimum scores even when
+            // another parameter is strictly more specific.
+            let dominated = (0..candidates.len()).any(|other| {
+                if other == id || keys[other] != best {
+                    return false;
+                }
+                let (a, b) = (&candidates[other], &candidates[id]);
+                let loses = (0..sizes.len()).any(|i| a.rank(i, &row) < b.rank(i, &row));
+                let improves = (0..sizes.len()).any(|i| a.rank(i, &row) > b.rank(i, &row));
+                !loses && (improves || precedes(other, id))
+            });
+            if !dominated {
+                let axes =
+                    winner.get_or_insert_with(|| sizes.iter().map(|&n| vec![false; n]).collect());
+                for (axis, &arm) in axes.iter_mut().zip(&row) {
+                    axis[arm] = true;
+                }
+            }
         }
-        winners.push(Some(projected));
     }
     Some(Coverage { missing, winners })
 }
@@ -432,21 +268,20 @@ mod tests {
 
     #[test]
     fn exhaustion_is_distinct_from_proven_unreachability() {
-        let mut budget = Budget::default();
-        let mut formula = Formula::new(&mut budget);
-        let arms = formula.choice(3);
-        assert_eq!(formula.possible(&arms[..2]), Some(false));
-        assert_eq!(formula.possible(&arms[1..2]), Some(true));
-        formula.budget.queries = 0;
-        assert_eq!(formula.possible(&arms[..1]), None);
-        let candidate = Candidate {
+        let candidate = || Candidate {
             ranks: vec![vec![0, 1]],
             shape: None,
             bindings: Bindings::default(),
         };
-        let result = check(&[candidate], &mut budget);
+        let mut budget = Budget::default();
+        let proven = check(&[candidate()], &mut budget);
+        assert!(matches!(proven.value, Verdict::Contradiction(ref row) if row == &[0]));
+        assert!(proven.is_complete());
+        budget.scores = 1;
+        let result = check(&[candidate()], &mut budget);
         assert!(matches!(result.value, Verdict::Unknown));
-        assert_eq!(result.reason, Some(Reason::SolverBudget));
+        assert_eq!(result.reason, Some(Reason::DispatchBudget));
+        assert!(solve(&[candidate()], &mut budget, |_, _| false).is_none());
         let no_evidence = check(&[], &mut budget);
         assert!(matches!(no_evidence.value, Verdict::Unknown));
         assert!(no_evidence.is_complete());

@@ -730,7 +730,7 @@ mod tests {
                 "solver" => a
                     .queries
                     .dependencies
-                    .read(Outcome::partial((), Reason::SolverBudget)),
+                    .read(Outcome::partial((), Reason::DispatchBudget)),
                 "recursive" => {
                     a.queries
                         .inference

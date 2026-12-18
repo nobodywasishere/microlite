@@ -279,11 +279,11 @@ pub(crate) fn select<'d>(
     };
     let Some(coverage) = coverage::solve(
         &candidates,
-        &mut analysis.queries.solver_budget.borrow_mut(),
+        &mut analysis.queries.dispatch_budget.borrow_mut(),
         precedes,
     ) else {
         dispatch.uncovered = true;
-        return Outcome::partial(result, Reason::SolverBudget);
+        return Outcome::partial(result, Reason::DispatchBudget);
     };
     if uncertain.iter().any(|&(id, i, j)| {
         coverage.winners[id]

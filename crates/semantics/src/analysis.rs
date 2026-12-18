@@ -87,7 +87,7 @@ pub(crate) struct Queries<'a> {
     inference: inference::Inference<'a>,
     structural: structural::Evidence<'a>,
     pub(crate) dependencies: outcome::Dependencies,
-    pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
+    pub(crate) dispatch_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
     local_bodies: method_returns::LocalBodies<'a>,
     missing_hooks: std::cell::OnceCell<bool>,
 }

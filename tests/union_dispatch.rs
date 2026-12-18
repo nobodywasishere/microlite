@@ -179,8 +179,10 @@ end"
     }
 }
 
+// 24 binary unions make 16,777,216 combinations, far past the dispatch
+// budget. Keep both possible results, but mark them as partial.
 #[test]
-fn covering_a_large_product_does_not_materialize_every_row() {
+fn a_product_past_the_dispatch_budget_keeps_a_partial_result() {
     let names = (0..24).map(|i| format!("x{i}")).collect::<Vec<_>>();
     let params = |ty: &str| {
         names
@@ -206,7 +208,7 @@ end",
     );
     assert_eq!(
         query(&mut server, "hover", 4, 3)["contents"]["value"],
-        "result : Bool | Symbol"
+        "result : ~(Bool | Symbol)"
     );
 }
 

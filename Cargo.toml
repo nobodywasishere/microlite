@@ -28,7 +28,6 @@ microlite-semantics = { path = "crates/semantics" }
 microlite-ide = { path = "crates/ide" }
 microlite-server = { path = "crates/server" }
 
-crabsat = { version = "=0.1.3", default-features = false }
 percent-encoding = "2"
 regex = { version = "1", default-features = false }
 semver = "1.0.28"

@@ -11,7 +11,7 @@ pub enum Reason {
     TupleWidth,
     DispatchWidth,
     UnknownArgument,
-    SolverBudget,
+    DispatchBudget,
     Limit(&'static str),
 }
 
@@ -133,14 +133,14 @@ mod tests {
     fn partial_children_keep_their_value_and_do_not_contaminate_siblings() {
         let deps = Dependencies::default();
         let parent = deps.capture(|| {
-            let child = deps.capture(|| deps.read(Outcome::partial(42, Reason::SolverBudget)));
-            assert_eq!(child.reason, Some(Reason::SolverBudget));
+            let child = deps.capture(|| deps.read(Outcome::partial(42, Reason::DispatchBudget)));
+            assert_eq!(child.reason, Some(Reason::DispatchBudget));
             let value = deps.read(child);
             assert_eq!(deps.capture(|| None::<u8>), Outcome::complete(None));
             deps.read(Outcome::partial((), Reason::SummaryBudget));
             value
         });
-        assert_eq!(parent, Outcome::partial(42, Reason::SolverBudget));
+        assert_eq!(parent, Outcome::partial(42, Reason::DispatchBudget));
         assert!(deps.status().is_complete());
         assert_eq!(deps.read(parent), 42);
         assert!(!deps.status().is_complete());

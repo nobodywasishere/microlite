@@ -12,7 +12,6 @@ microlite-target.workspace = true
 microlite-index.workspace = true
 microlite-macros.workspace = true
 microlite-world.workspace = true
-crabsat.workspace = true
 percent-encoding.workspace = true
 tree-sitter.workspace = true
 
