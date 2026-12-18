@@ -111,12 +111,14 @@ pub enum Summary {
         operands: Box<[Summary; 2]>,
     },
     Recursion,
-    Construct(returns::CallShape),
+    // Keep call shapes out of line. Every declaration embeds an optional
+    // summary, even when it has no calls or no inferred return at all.
+    Construct(Box<returns::CallShape>),
     Unknown,
     ClassCall {
         owner: TypeRef,
         name: String,
-        call: returns::CallShape,
+        call: Box<returns::CallShape>,
     },
     Argument {
         index: usize,
@@ -918,7 +920,7 @@ fn projection<'a>(
         return Some(Summary::ClassCall {
             owner: paths.typed(doc.source(receiver)),
             name,
-            call: returns::CallShape::new(doc, expr, |_| Summary::Unknown)?,
+            call: Box::new(returns::CallShape::new(doc, expr, |_| Summary::Unknown)?),
         });
     }
     Some(Summary::Projection {
@@ -1000,7 +1002,7 @@ fn summarize_value(
     if method.child_by_field_name("class").is_some()
         && let Some(call) = returns::constructor(doc, expr, input)
     {
-        return Some(Summary::Construct(call));
+        return Some(Summary::Construct(Box::new(call)));
     }
     // Resolve overloads against the complete index before treating a call
     // as recursive. A same-name overload can have a different result.
@@ -1092,7 +1094,7 @@ fn summarize_value(
             Some(Summary::ClassCall {
                 owner: paths.typed(doc.source(class)),
                 name: name.to_owned(),
-                call: returns::CallShape::new(doc, expr, input)?,
+                call: Box::new(returns::CallShape::new(doc, expr, input)?),
             })
         }
         "self" => Some(Summary::Receiver),

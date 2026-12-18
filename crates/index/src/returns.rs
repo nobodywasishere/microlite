@@ -526,6 +526,6 @@ fn constant_value(
     Some(Summary::ClassCall {
         owner: class,
         name: "new".into(),
-        call: CallShape::new(doc, rhs, |_| Summary::Unknown)?,
+        call: Box::new(CallShape::new(doc, rhs, |_| Summary::Unknown)?),
     })
 }

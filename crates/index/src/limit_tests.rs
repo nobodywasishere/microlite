@@ -1,5 +1,11 @@
 use super::*;
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn indexed_return_slots_fit_in_64_bytes() {
+    assert!(size_of::<Option<Summary>>() <= 64);
+}
+
 fn index(source: String) -> Index {
     Index::fragment(&mut crate::parser(), source, "Example").unwrap()
 }
