@@ -94,3 +94,26 @@ forward(Provider.new) { |i, data| d¦ata }
     let unresolved = source.replace("\"ready\"", "missing");
     hover("", &unresolved, "data : _");
 }
+
+#[test]
+fn a_forwarded_block_can_use_an_input_independent_of_the_method_variable() {
+    let lib = r#"class Item
+  def label; "ok"; end
+end
+class Batch(T)
+  def transform(& : T -> U) : Batch(U) forall U; end
+end
+class Report
+  def self.collect(values, &)
+    new(values.transform { |item| (yield item).as(Item) })
+  end
+end"#;
+    let source = "def run(values : Batch(Item)); Report.collect(values) { |x| ¦x }; end";
+    hover(lib, source, "x : Item");
+    let shorthand = "def run(values : Batch(Item)); Report.collect(values, &.la¦bel); end";
+    let target = query(lib, shorthand, "definition");
+    assert_eq!(target[0]["uri"], "file:///lib.cr", "{target}");
+    assert_eq!(target[0]["range"]["start"]["line"], 1);
+    hover(&lib.replace("T -> U", "U -> T"), source, "x : _");
+    hover(&lib.replace("T -> U", "Batch(U) -> T"), source, "x : _");
+}

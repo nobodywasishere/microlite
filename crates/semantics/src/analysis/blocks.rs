@@ -382,7 +382,9 @@ impl<'a> Ctx<'a> {
                 let input = *inputs.get(if unpack { 0 } else { pos })?;
                 let ty = match call {
                     Some(call) => self.yielded_type(call, recv, method, input, depth)?,
-                    None if !method.signature.contains("forall") => {
+                    // A detached call still binds receiver variables. Only
+                    // inputs that need a method variable require its arguments.
+                    None if !super::forall::mentions(method, input) => {
                         self.specialize(recv, method.owner(), input)?
                     }
                     None => return None,
