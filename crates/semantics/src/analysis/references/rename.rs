@@ -156,6 +156,7 @@ impl Ctx<'_> {
         found: &Symbol,
         byte: usize,
         new: &str,
+        checked_scope: &mut Option<usize>,
     ) -> Checked<()> {
         if found.targets.is_empty() && !selected.local {
             return Err(INCOMPLETE);
@@ -177,6 +178,11 @@ impl Ctx<'_> {
             let scope = ancestors(node)
                 .find(|n| matches!(n.kind(), "method_def" | "macro_def"))
                 .unwrap_or(self.doc.tree.root_node());
+            // The binding checks above are per occurrence. A collision
+            // anywhere in this scope rules out the same edit at every use.
+            if checked_scope.replace(scope.id()) == Some(scope.id()) {
+                return Ok(());
+            }
             for (at, _) in self.doc.source(scope).match_indices(new) {
                 if let Some(id) = self.token(scope.start_byte() + at)
                     && id.kind() == "identifier"

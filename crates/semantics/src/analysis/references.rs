@@ -249,6 +249,7 @@ impl<'a> Ctx<'a> {
         new_name: Option<&str>,
         hits: &mut Vec<Location>,
     ) -> Checked<Outcome<()>> {
+        let mut checked_scope = None;
         for &byte in candidates {
             if (self.cancelled)() {
                 return Err("Request cancelled");
@@ -286,7 +287,7 @@ impl<'a> Ctx<'a> {
                 continue;
             };
             if let Some(new) = new_name {
-                self.check_use(symbol, &found, byte, new)?;
+                self.check_use(symbol, &found, byte, new, &mut checked_scope)?;
             }
             if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
                 continue;

@@ -1620,3 +1620,28 @@ fn local_rename_still_rejects_a_template_shared_with_another_method() {
         [location(VIEW, 0, 4, 11)]
     );
 }
+
+#[test]
+fn local_conflicts_are_checked_separately_for_each_capture_and_edit() {
+    let mut server = workspace();
+    open(
+        &mut server,
+        ENTRY,
+        "def show(value)\n  value = value\n  ECR.render(\"row.html.ecr\")\nend",
+    );
+    disk(
+        &mut server,
+        VIEW,
+        "<%= value %> <%= value %> <% result = 1 %>",
+    );
+    for new in ["result", "item", "result"] {
+        let reply = rename(&mut server, ENTRY, 1, 11, Some(new));
+        if new == "result" {
+            assert_eq!(reply["error"]["code"], -32803, "{reply}");
+        } else {
+            let changes = &reply["result"]["documentChanges"];
+            assert_eq!(changes[0]["edits"].as_array().unwrap().len(), 3);
+            assert_eq!(changes[1]["edits"].as_array().unwrap().len(), 2);
+        }
+    }
+}
