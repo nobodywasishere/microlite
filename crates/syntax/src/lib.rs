@@ -54,6 +54,14 @@ pub fn word(c: char) -> bool {
     c == '_' || c.is_alphanumeric() || c >= '\u{a0}'
 }
 
+pub fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(name).filter_map(|(byte, name)| {
+        (!name.starts_with(word)
+            || (!text[..byte].ends_with(word) && !text[byte + name.len()..].starts_with(word)))
+        .then_some(byte)
+    })
+}
+
 pub fn is_namespace(kind: &str) -> bool {
     matches!(
         kind,

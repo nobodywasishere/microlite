@@ -13,7 +13,9 @@ pub struct Site {
 
 impl Site {
     pub fn possible_generator(text: &str) -> bool {
-        text.contains("{{") && text.contains("run")
+        // A false positive makes every call to this macro a potential renderer
+        // of every template, including in nested templates.
+        text.contains("{{") && crate::syntax::offsets(text, "run").next().is_some()
     }
 
     pub fn possible_text(text: &str) -> bool {
@@ -149,5 +151,31 @@ impl Site {
             }
         }
         sites
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Site;
+
+    #[test]
+    fn generator_candidates_require_a_run_identifier() {
+        for body in [
+            "{{ value }} # chosen at runtime",
+            "{{ runner(tool) }}",
+            "{{ pre_run(tool) }}",
+            "{{ αrun(tool) }}",
+            "{{ run数(tool) }}",
+            "run(tool)",
+        ] {
+            assert!(!Site::possible_generator(body), "{body}");
+        }
+        for body in [
+            "{{run(tool)}}",
+            "{{\n  run tool, path\n}}",
+            r#"\{{ run("ecr/process", {{path}}, "io") }}"#,
+        ] {
+            assert!(Site::possible_generator(body), "{body}");
+        }
     }
 }

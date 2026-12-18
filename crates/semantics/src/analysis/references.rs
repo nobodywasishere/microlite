@@ -4,7 +4,8 @@ use super::{
     Ctx, Location, Node, Outcome, Position, Span, ancestors, conditions, in_text, is_scope,
     named_key,
 };
-use crate::{index::Index, syntax::word};
+use crate::index::Index;
+pub use crate::syntax::offsets;
 pub use rename::{AMBIGUOUS, Checked, valid};
 
 // F12 selects the whole declared path. References and edits identify
@@ -22,14 +23,6 @@ pub fn selection(d: &super::Declaration) -> Span {
         };
     }
     range
-}
-
-pub fn offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-    text.match_indices(name).filter_map(|(byte, name)| {
-        (!name.starts_with(word)
-            || (!text[..byte].ends_with(word) && !text[byte + name.len()..].starts_with(word)))
-        .then_some(byte)
-    })
 }
 
 pub struct Symbol {
