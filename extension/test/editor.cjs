@@ -50,6 +50,22 @@ exports.run = async function () {
     }
     assert.fail(message + " " + JSON.stringify(vscode.languages.getDiagnostics()));
   };
+  // Use real typing so VS Code handles both insertion and skipping the closer.
+  const callDoc = await vscode.workspace.openTextDocument({ language: "crystal", content: "total" });
+  const caller = await vscode.window.showTextDocument(callDoc);
+  const end = callDoc.lineAt(0).range.end;
+  caller.selection = new vscode.Selection(end, end);
+  await run("workbench.action.focusActiveEditorGroup");
+  await waitFor(() => vscode.window.state.focused && vscode.window.activeTextEditor === caller,
+    "Typing requires the VS Code test window to have focus");
+  await run("type", { text: "(" });
+  await waitFor(() => callDoc.getText().includes("("), "Opening parenthesis was not typed");
+  assert.equal(callDoc.getText(), "total()");
+  await run("type", { text: "1" });
+  await run("type", { text: ")" });
+  await waitFor(() => caller.selection.active.character === 8, "Caret should skip the closing parenthesis");
+  assert.equal(callDoc.getText(), "total(1)");
+
   // Enter should be a single undoable action with the caret in the body.
   const config = vscode.workspace.getConfiguration("microlite");
   assert.equal(config.get("autoEnd"), false);

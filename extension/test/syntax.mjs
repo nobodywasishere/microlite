@@ -20,6 +20,15 @@ test("Enter is opt-in and only binds a plain Crystal caret", () => {
   }
 });
 
+test("Crystal declares bracket pairs for native editor auto-closing", () => {
+  const crystal = contributes.languages.find(language => language.id === "crystal");
+  const config = json(crystal.configuration);
+  const pairs = config.autoClosingPairs ?? config.brackets;
+  for (const [open, close] of ["()", "[]", "{}"]) {
+    assert.ok(pairs.some(pair => pair[0] === open && pair[1] === close), open);
+  }
+});
+
 test("language grammars are self-contained", () => {
   for (const { id } of contributes.languages) {
     const syntax = contributes.grammars.find(g => g.language === id);

@@ -54,7 +54,7 @@
       "[crystal]": { "editor.wordBasedSuggestions": "off" }
     },
     "languages": [
-      { "id": "crystal", "aliases": ["Crystal", "crystal"], "extensions": [".cr"], "firstLine": "^#!.*\\bcrystal\\b" },
+      { "id": "crystal", "aliases": ["Crystal", "crystal"], "extensions": [".cr"], "configuration": "./language-configuration.json", "firstLine": "^#!.*\\bcrystal\\b" },
       { "id": "html.ecr", "aliases": ["ECR", "Embedded Crystal"], "extensions": [".ecr"] },
       { "id": "slang", "aliases": ["Slang"], "extensions": [".slang"] }
     ],
