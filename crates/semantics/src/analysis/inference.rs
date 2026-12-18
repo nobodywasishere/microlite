@@ -45,9 +45,10 @@ impl Slot {
 }
 
 #[derive(Default)]
-pub(super) struct Inference {
+pub(super) struct Inference<'a> {
     pub(super) depth: Cell<u8>,
     slots: RefCell<HashMap<usize, Slot>>,
+    deferred: RefCell<Vec<Node<'a>>>,
     // Declaration identities outlive any nested initializer trees in this
     // query. Share their slots so cross-file cycles see pending evaluations.
     pub(super) constants: Rc<RefCell<HashMap<*const Declaration, Slot>>>,
@@ -171,7 +172,29 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
-        self.queries.dependencies.read(self.infer(expr, depth))
+        let mut result = self.infer(expr, depth);
+        let query = &self.queries.inference;
+        // A long chain of assignments can exhaust the stack budget on a
+        // cold query. Resolve the affected writes deepest first, just as
+        // if each had been hovered separately. Retry the root only once.
+        if query.depth.get() == 0 && !query.deferred.borrow().is_empty() {
+            let writes = query.deferred.take();
+            query.slots.borrow_mut().retain(|_, slot| {
+                !matches!(
+                    slot,
+                    Slot::Resolved(Outcome {
+                        reason: Some(Reason::ExpressionDepth),
+                        ..
+                    })
+                )
+            });
+            for write in writes {
+                let _ = self.infer(write, 0);
+            }
+            result = self.infer(expr, depth);
+            query.deferred.borrow_mut().clear();
+        }
+        self.queries.dependencies.read(result)
     }
 
     fn infer(&self, expr: Node<'a>, depth: u8) -> Outcome<Option<Receiver>> {
@@ -204,6 +227,15 @@ impl<'a> Ctx<'a> {
             Some(ty)
         });
         query.depth.set(previous);
+        if result.reason == Some(Reason::ExpressionDepth)
+            && expr.kind() == "identifier"
+            && expr
+                .parent()
+                .is_some_and(|p| p.kind() == "assign" && p.child_by_field_name("lhs") == Some(expr))
+            && query.deferred.borrow().len() < Limits::HINT_STATEMENTS
+        {
+            query.deferred.borrow_mut().push(expr);
+        }
         query
             .slots
             .borrow_mut()

@@ -23,6 +23,46 @@ fn hover(source: &str, lib: &str, compact: bool) -> Value {
 }
 
 #[test]
+fn long_assignment_chains_keep_partial_types_in_both_hover_orders() {
+    let mut source = String::from("def extract(flag : Bool)\n  v0 = flag ? 1 : missing\n");
+    for i in 1..=18 {
+        source.push_str(&format!("  v{i} = v{}\n", i - 1));
+    }
+    source.push_str("  v18\nend\n");
+
+    let uri = "file:///chain.cr";
+    for order in [[0, 2, 1], [1, 2, 0]] {
+        let mut server = Server::default();
+        server.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":uri,"version":1,"text":source
+            }}}),
+        );
+        for (version, initial, ty) in [(1, "1", "~Int32"), (2, "true", "~Bool")] {
+            if version > 1 {
+                server.request(json!({"method":"textDocument/didChange","params":{
+                    "textDocument":{"uri":uri,"version":version},
+                    "contentChanges":[{"text":source.replace("? 1", &format!("? {initial}"))}]
+                }}));
+            }
+            let checks = [
+                (0, 5, format!("def extract(flag : Bool) : {ty}")),
+                (10, 3, format!("v9 : {ty}")),
+                (20, 3, format!("v18 : {ty}")),
+            ];
+            for i in order {
+                let (line, character, expected) = &checks[i];
+                let reply = server.request(json!({"method":"textDocument/hover","id":1,
+                    "params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character},
+                              "compactUnknowns":true}
+                })).unwrap();
+                assert_eq!(reply["result"]["contents"]["value"], *expected, "{order:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn expression_operators_show_the_result_at_every_character() {
     for (left, op, right, expected) in [
         ("", "!", "ready", "Bool"),

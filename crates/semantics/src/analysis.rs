@@ -83,7 +83,7 @@ pub(crate) struct Queries<'a> {
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
-    inference: inference::Inference,
+    inference: inference::Inference<'a>,
     pub(crate) dependencies: outcome::Dependencies,
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
     local_bodies: method_returns::LocalBodies<'a>,
