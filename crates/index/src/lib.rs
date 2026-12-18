@@ -1289,6 +1289,9 @@ fn literal_at_depth(paths: &Interner, doc: &Document, expr: Node, depth: u8) -> 
 }
 
 fn initializer_type(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
+    if expr.kind() == "uninitialized_var" && !expr.has_error() {
+        return Some(paths.typed(doc.source(expr.named_child(0)?)));
+    }
     if expr.kind() == "call" && doc.source(expr.child_by_field_name("method")?) == "new" {
         let receiver = expr.child_by_field_name("receiver")?;
         if matches!(receiver.kind(), "constant" | "generic_instance_type") {
@@ -1324,7 +1327,7 @@ fn accessor_default(paths: &Interner, doc: &Document, call: Node) -> Option<Type
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
 fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<TypeRef> {
-    let rhs = match node.kind() {
+    let mut rhs = match node.kind() {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
             .find(Node::is_named)?,
@@ -1343,6 +1346,10 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Typ
         }
         _ => return None,
     };
+    // Each assignment in a scalar chain evaluates to the value written.
+    while rhs.kind() == "assign" && rhs.named_child_count() == 2 {
+        rhs = rhs.child_by_field_name("rhs")?;
+    }
     if rhs.kind() == "identifier" && node.kind() == "assign" {
         let body = node.parent()?;
         let params = body.parent()?.child_by_field_name("params")?;
@@ -1971,8 +1978,10 @@ impl Index {
                     "return" => n.named_child(0),
                     _ => None,
                 });
+                let mut unconditional = name == "initialize";
                 for write in writes {
-                    if (write == stmt && name == "initialize" && write.kind() == "assign"
+                    unconditional &= write.kind() == "assign";
+                    if (unconditional
                         || write.kind() == "op_assign"
                             && logical_assignment(doc, write) == Some(false))
                         && let Some(field) = write.child_by_field_name("lhs")

@@ -475,3 +475,79 @@ end"#;
         );
     }
 }
+
+#[test]
+fn chained_constructor_writes_survive_closing_the_file() {
+    let lib = r#"module Shop
+  class Product
+    def label; end
+  end
+  class Stock
+    getter main, spare
+    def initialize(table)
+      table["main"] = product = @main = Product.new
+      @other = @spare = Product.new
+    end
+  end
+end
+class Product; end"#;
+    for field in ["main", "spare"] {
+        definition(lib, &format!("Shop::Stock.new(table).{field}.la¦bel"), 2, 8);
+        hover(
+            lib,
+            &format!("item = Shop::Stock.new(table).{field}\n¦item"),
+            "item : Shop::Product",
+        );
+    }
+    hover(
+        lib,
+        "class Shop::Stock\n def read; ¦@other; end\nend",
+        "@other : Shop::Product",
+    );
+}
+
+#[test]
+fn constructor_assignment_does_not_descend_into_conditional_or_nested_writes() {
+    for source in [
+        "flag ||= @item = 3",
+        "run { @item = 3 }",
+        "if condition; @item = 3; end",
+        "@item, @other = 3, 4",
+    ] {
+        let lib = format!("class Order\n def initialize\n  {source}\n end\nend");
+        hover(
+            &lib,
+            "class Order\n def check; ¦@item; end\nend",
+            "@item : _",
+        );
+    }
+}
+
+#[test]
+fn uninitialized_storage_uses_its_written_type() {
+    let lib = r#"struct StaticArray(T, N)
+  def address; end
+end
+struct Buffer(Size)
+  @data = uninitialized UInt8[Size]
+  def initialize
+    @next = uninitialized Pointer(Int32)
+  end
+end"#;
+    definition(
+        lib,
+        "struct Buffer(Size)\n def get; @data.add¦ress; end\nend",
+        1,
+        6,
+    );
+    hover(
+        lib,
+        "struct Buffer(Size)\n def get; ¦@data; end\nend",
+        "@data : StaticArray(UInt8, Size)",
+    );
+    hover(
+        lib,
+        "struct Buffer(Size)\n def get; ¦@next; end\nend",
+        "@next : Pointer(Int32)",
+    );
+}
