@@ -645,9 +645,9 @@ fn with_suffix(
     }
     let node = root.named_descendant_for_byte_range(dot, at)?;
     if node.kind() != "call"
-        && !node
+        && node
             .parent()
-            .is_some_and(|p| p.kind() == "implicit_object_call")
+            .is_none_or(|p| p.kind() != "implicit_object_call")
     {
         return None;
     }
