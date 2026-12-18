@@ -1,8 +1,7 @@
 //! Resolve occurrences against the same declarations as F12.
 mod rename;
 use super::{
-    Ctx, Location, Node, Outcome, Position, Span, ancestors, conditions, in_text, is_scope,
-    named_key,
+    Ctx, Location, Node, Outcome, Position, Span, ancestors, in_text, is_scope, named_key,
 };
 use crate::index::Index;
 pub use crate::syntax::offsets;
@@ -85,7 +84,7 @@ impl<'a> Ctx<'a> {
         // assignment (and reads after the join) to the same source location.
         for outer in ancestors(first).take_while(|n| !is_scope(n.kind())) {
             let mut writes = Vec::new();
-            conditions::branch_bindings(self.doc, outer, &mut writes);
+            self.branch_bindings(outer, &mut writes);
             if writes.contains(&first)
                 && let Some(earliest) = writes
                     .into_iter()

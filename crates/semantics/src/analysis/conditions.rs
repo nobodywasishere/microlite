@@ -279,14 +279,26 @@ impl<'a> Ctx<'a> {
     }
 }
 
-pub(super) fn branch_bindings<'a>(
-    doc: &super::Document,
-    statement: Node<'a>,
-    visible: &mut Vec<Node<'a>>,
-) {
-    if !branch(statement.kind()) || !doc.source(statement).contains('=') {
-        return;
+impl<'a> Ctx<'a> {
+    // The writes inside a completed branch are syntax. Which branches
+    // precede a read, and which binding wins, still depend on its position.
+    pub(super) fn branch_bindings(&self, statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
+        if !branch(statement.kind()) {
+            return;
+        }
+        let mut branches = self.queries.branch_bindings.borrow_mut();
+        let writes = branches.entry(statement.id()).or_insert_with(|| {
+            let mut writes = Vec::new();
+            if self.doc.source(statement).contains('=') {
+                collect_bindings(statement, &mut writes);
+            }
+            writes
+        });
+        visible.extend_from_slice(writes);
     }
+}
+
+fn collect_bindings<'a>(statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
     let mut stack = vec![statement];
     while let Some(node) = stack.pop() {
         match node.kind() {
@@ -383,5 +395,53 @@ impl<'a> Ctx<'a> {
             result.add_type(ty)?;
         }
         result.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{document::Document, target::DEFAULT_TARGET};
+
+    #[test]
+    fn shared_branch_writes_respect_read_position_and_shadowing() {
+        let doc = Document::new(
+            &mut crate::parser(),
+            r#"def render(item)
+  before(item)
+  if ready
+    item = 1
+    inside(item)
+  else
+    item = 2
+  end
+  middle(item)
+  if other
+    item = 3
+  end
+  list.each { |item| nested(item) }
+  after(item)
+end"#
+                .into(),
+            0,
+        );
+        let ctx = Ctx::new("app", &doc, vec![], &DEFAULT_TARGET);
+        let binding = |label: &str| {
+            let start = doc.text.find(label).unwrap() + label.len();
+            let read = doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(start, start + 4)
+                .unwrap();
+            ctx.local(read).unwrap().start_byte()
+        };
+        for _ in 0..2 {
+            assert_eq!(binding("after("), doc.text.find("item = 3").unwrap());
+            assert_eq!(binding("nested("), doc.text.find("|item|").unwrap() + 1);
+            assert_eq!(binding("middle("), doc.text.find("item = 2").unwrap());
+            assert_eq!(binding("inside("), doc.text.find("item = 1").unwrap());
+            assert_eq!(binding("before("), doc.text.find("item").unwrap());
+            assert_eq!(ctx.queries.branch_bindings.borrow().len(), 2);
+        }
     }
 }

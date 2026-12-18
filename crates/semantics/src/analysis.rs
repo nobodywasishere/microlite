@@ -81,6 +81,7 @@ pub(crate) struct Queries<'a> {
     macro_types: outcome::Memo<(usize, u8), Option<String>>,
     names: owners::Names<'a>,
     aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
+    branch_bindings: std::cell::RefCell<std::collections::HashMap<usize, Vec<Node<'a>>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     inference: inference::Inference<'a>,
@@ -398,7 +399,7 @@ impl<'a> Ctx<'a> {
                         "assign" => "lhs",
                         "type_declaration" => "var",
                         _ => {
-                            conditions::branch_bindings(self.doc, statement, &mut visible);
+                            self.branch_bindings(statement, &mut visible);
                             continue;
                         }
                     };
