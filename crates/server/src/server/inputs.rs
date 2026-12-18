@@ -80,10 +80,12 @@ impl Cache {
 
     // Delay unsubscribe until after re-evaluation so unchanged paths keep
     // their snapshots and a shared dependency survives edits to one caller.
-    pub(super) fn forget(&mut self, uri: &str) {
+    pub(super) fn forget(&mut self, uri: &str) -> bool {
+        let mut removed = false;
         for w in self.watches.values_mut() {
-            w.consumers.remove(uri);
+            removed |= w.consumers.remove(uri);
         }
+        removed
     }
 
     pub(super) fn changed(&mut self, uri: &str) -> bool {

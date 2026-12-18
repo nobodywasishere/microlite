@@ -567,3 +567,42 @@ Box.second"#,
     reply(&mut s, &read["ticket"], "missing", None);
     assert!(defined(&mut s, 6));
 }
+
+#[test]
+fn a_replayed_caller_keeps_the_watch_owned_by_a_macro_constant() {
+    let lib = "file:///app/lib.cr";
+    let source = r#"NAME = {{ read_file("name.txt").strip }}
+{% if true %}def marker; 1; end{% end %}"#;
+    let mut s = workspace(
+        r#"require "./lib"
+class Box
+  {% begin %}def self.{{NAME.id}}; end{% end %}
+end
+Box.first
+Box.second"#,
+    );
+    open(&mut s, lib, source);
+    assert!(!defined(&mut s, 4));
+    let jobs = requests(&mut s);
+    assert_eq!(jobs.len(), 1);
+    let ticket = &jobs[0]["ticket"];
+    assert!(reply(&mut s, ticket, "file", Some("first")));
+    assert!(defined(&mut s, 4));
+
+    // The macro block regenerates the same declarations. The separate
+    // caller still needs NAME to be evaluated in the context of lib.cr.
+    change(&mut s, lib, 2, &source.replace("marker; 1", "marker; 2"));
+    assert!(defined(&mut s, 4));
+    assert!(requests(&mut s).is_empty());
+    assert!(reply(&mut s, ticket, "file", Some("second")));
+    assert!(!defined(&mut s, 4));
+    assert!(defined(&mut s, 5));
+
+    change(&mut s, lib, 3, "NAME = \"first\"");
+    assert!(defined(&mut s, 4));
+    assert!(!defined(&mut s, 5));
+    let drops = requests(&mut s);
+    assert_eq!(drops.len(), 1);
+    assert_eq!(drops[0]["kind"], "drop");
+    assert!(!reply(&mut s, ticket, "file", Some("second")));
+}

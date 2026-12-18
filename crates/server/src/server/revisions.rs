@@ -237,8 +237,10 @@ impl Server {
         } else {
             self.live.refresh(uri, &f.index, &next);
         }
-        if self.live.file_count() == 0 {
-            self.inputs.get_mut().unwrap().forget(uri);
+        if self.live.file_count() == 0 && self.inputs.get_mut().unwrap().forget(uri) {
+            // A constant reads inputs under its own URI, even when another
+            // file expands it. Re-evaluate those callers to renew the watches.
+            self.live = Default::default();
         }
         f.index = next;
         f.view.take();
