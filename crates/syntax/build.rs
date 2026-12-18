@@ -3,12 +3,22 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=../../grammar");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let status = Command::new("tree-sitter")
-        .current_dir("../../grammar")
-        .args(["generate", "--abi", "14", "--output"])
-        .arg(&out)
-        .status()
-        .expect("install tree-sitter CLI 0.27.2 and Node.js");
+    let generate = |program: &str| {
+        Command::new(program)
+            .current_dir("../../grammar")
+            .args(["generate", "--abi", "14", "--output"])
+            .arg(&out)
+            .status()
+    };
+    // npm installs the CLI on Windows as a batch shim, which Command only
+    // finds with its extension.
+    let status = match generate("tree-sitter") {
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => {
+            generate("tree-sitter.cmd")
+        }
+        result => result,
+    }
+    .expect("install tree-sitter CLI 0.27.2 and Node.js");
     assert!(status.success(), "failed to generate the Crystal parser");
 
     // The generated parser uses C11 initializers. MSVC otherwise defaults

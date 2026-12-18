@@ -119,13 +119,49 @@ fn inspect(s: &str) -> String {
     out
 }
 
+// Non-ASCII code points that Crystal 1.22.3's `Char#printable?` rejects: the
+// Cc, Cf, Co, Zs, Zl and Zp categories. Crystal has no table for unassigned
+// code points (Cn), so it prints them. Rust's escape_debug also escapes
+// combining marks, and how it does so varies between Rust releases, so it
+// can't stand in for this list.
+const CRYSTAL_ESCAPED: [(u32, u32); 27] = [
+    (0x80, 0xA0),
+    (0xAD, 0xAD),
+    (0x600, 0x605),
+    (0x61C, 0x61C),
+    (0x6DD, 0x6DD),
+    (0x70F, 0x70F),
+    (0x890, 0x891),
+    (0x8E2, 0x8E2),
+    (0x1680, 0x1680),
+    (0x180E, 0x180E),
+    (0x2000, 0x200F),
+    (0x2028, 0x202F),
+    (0x205F, 0x2064),
+    (0x2066, 0x206F),
+    (0x3000, 0x3000),
+    (0xE000, 0xF8FF),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+    (0xF0000, 0xFFFFD),
+    (0x100000, 0x10FFFD),
+];
+
 fn printable(c: char) -> bool {
     if c.is_ascii() {
         return !c.is_ascii_control();
     }
-    // Rust and Crystal escape Unicode separators and other nonprinting
-    // characters. Prefix a space so Rust leaves combining marks intact.
-    c.escape_debug().next() == Some(c) || format!(" {c}").escape_debug().nth(1) == Some(c)
+    let code = c as u32;
+    !CRYSTAL_ESCAPED
+        .iter()
+        .any(|&(first, last)| (first..=last).contains(&code))
 }
 
 #[cfg(test)]
@@ -144,6 +180,25 @@ mod tests {
                 "#<loc:push>#<loc:\"a.ecr\",2,21> end #<loc:pop>\n",
             )
         );
+    }
+
+    // Checked against Crystal 1.22.3 `Char#printable?`.
+    #[test]
+    fn printable_matches_crystal_rather_than_rust_escape_debug() {
+        for c in ['é', '\u{301}', '\u{20dd}', '\u{903}', '\u{378}', '👹'] {
+            assert!(printable(c), "U+{:04X}", c as u32);
+        }
+        for c in [
+            '\u{85}',
+            '\u{a0}',
+            '\u{200c}',
+            '\u{2028}',
+            '\u{3000}',
+            '\u{e000}',
+            '\u{e0041}',
+        ] {
+            assert!(!printable(c), "U+{:04X}", c as u32);
+        }
     }
 
     #[test]
