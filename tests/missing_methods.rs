@@ -425,6 +425,71 @@ fn metaclasses_and_constructed_locals_require_an_exact_receiver() {
 }
 
 #[test]
+fn initialized_declarations_ground_receivers_in_scripts_and_methods() {
+    let missing = ["Undefined method 'meow' for Int32"];
+    for source in [
+        "foo : Int32 = 1\nfoo.meow",
+        "def unused\n  foo : Int32 = 1\n  foo.meow\nend",
+        "if ready\n  foo : Int32 = 1\n  foo.meow\nend",
+    ] {
+        let mut s = ready(source);
+        expect(&mut s, &missing);
+    }
+    let mut s = ready("class Cup; end\ncup : Cup = Cup.new\ncup.pour");
+    expect(&mut s, &["Undefined method 'pour' for Cup"]);
+}
+
+#[test]
+fn a_restriction_alone_cannot_prove_a_missing_method() {
+    for source in [
+        "foo : Int32\nfoo.meow",
+        "foo : Int32 = unknown\nfoo.meow",
+        "foo : String = 1\nfoo.meow",
+        "foo : Int32 | String = 1\nfoo = \"tea\" if ready\nfoo.size",
+        "foo : Int32 | String = 1\nconsume(foo = \"tea\")\nfoo.size",
+        "foo : Int32 | String = 1\nconsume(foo = \"tea\", foo.size)",
+        "foo : Int32 | String = 1\nlookup(out foo)\nfoo.size",
+        "foo : Int32 = 1\nitems.each { |foo| foo.meow }",
+        "class Cup; def self.new; other; end; end\ncup : Cup = Cup.new\ncup.pour",
+    ] {
+        let errors = report(&mut ready(source));
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+    }
+}
+
+#[test]
+fn typed_locals_follow_edits_to_reopenings_and_initializers() {
+    let mut s = Server::default();
+    sdk(&mut s, "prelude", SDK);
+    let patch = "file:///app/src/patch.cr";
+    open(&mut s, patch, "struct Int32; def meow; end; end");
+    open(
+        &mut s,
+        MAIN,
+        "require \"./patch\"\nfoo : Int32 = 1\nfoo.meow",
+    );
+    expect(&mut s, &[]);
+    edit(&mut s, patch, 2, "");
+    expect(&mut s, &["Undefined method 'meow' for Int32"]);
+    edit(
+        &mut s,
+        MAIN,
+        2,
+        "require \"./patch\"\nfoo : Int32\nfoo.meow",
+    );
+    expect(&mut s, &[]);
+    edit(
+        &mut s,
+        MAIN,
+        3,
+        "require \"./patch\"\nfoo : Int32 = 1\nfoo.meow",
+    );
+    expect(&mut s, &["Undefined method 'meow' for Int32"]);
+    edit(&mut s, patch, 3, "struct Int32; def meow; end; end");
+    expect(&mut s, &[]);
+}
+
+#[test]
 fn narrowing_removes_only_the_guarded_union_member() {
     for (use_site, missing) in [
         ("v.size", true),
@@ -435,10 +500,16 @@ fn narrowing_removes_only_the_guarded_union_member() {
         ("v.size if v.responds_to?(:size)", false),
         ("if v.nil?\n v.size\nend", true),
     ] {
-        let mut s = ready(&format!(
-            "def unused\nv = ARGV.empty? ? \"tea\" : nil\n{use_site}\nend"
-        ));
-        assert_eq!(report(&mut s).len(), usize::from(missing), "{use_site}");
+        for binding in ["v", "v : String?"] {
+            let mut s = ready(&format!(
+                "def unused\n{binding} = ARGV.empty? ? \"tea\" : nil\n{use_site}\nend"
+            ));
+            assert_eq!(
+                report(&mut s).len(),
+                usize::from(missing),
+                "{binding}: {use_site}"
+            );
+        }
     }
 }
 

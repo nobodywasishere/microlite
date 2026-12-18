@@ -447,7 +447,7 @@ pub fn writes<'a>(
             )?;
         }
         match scope.kind() {
-            "expressions" | "then" | "else" => {
+            "expressions" | "then" | "else" | "argument_list" => {
                 for stmt in scope
                     .named_children(&mut scope.walk())
                     .take_while(|n| *n != next)
@@ -516,7 +516,7 @@ fn follow<'a>(
     budget.visit()?;
     let mut run = |n, current: &mut Writes<'a>| follow(doc, n, name, current, exits, budget);
     match node.kind() {
-        "expressions" | "then" | "else" => {
+        "expressions" | "then" | "else" | "argument_list" => {
             for stmt in node
                 .named_children(&mut node.walk())
                 .filter(|n| !n.is_extra())
@@ -524,10 +524,18 @@ fn follow<'a>(
                 run(stmt, live)?;
             }
         }
-        "assign" => {
+        "assign" | "type_declaration" => {
+            let field = if node.kind() == "type_declaration" {
+                if node.child_by_field_name("value").is_none() {
+                    return Some(());
+                }
+                "var"
+            } else {
+                "lhs"
+            };
             if let Some(id) = assignments(node).find_map(|write| {
                 write
-                    .children_by_field_name("lhs", &mut write.walk())
+                    .children_by_field_name(field, &mut write.walk())
                     .find(|id| id.kind() == "identifier" && doc.source(*id) == name)
             }) {
                 live.clear();
@@ -642,6 +650,13 @@ fn follow<'a>(
             live.clear()
         }
         "call" => {
+            // Arguments run before the block and can reassign an outer local.
+            if let Some(args) = node.child_by_field_name("arguments")
+                && doc.source(args).contains(name)
+                && (doc.source(args).contains('=') || doc.source(args).contains("out"))
+            {
+                run(args, live)?;
+            }
             // A yielding call can run its block zero or more times.
             // Assignments to shadowing parameters stay inside the block.
             if let Some(block) = node.child_by_field_name("block")
@@ -670,6 +685,7 @@ fn follow<'a>(
         {
             return None;
         }
+        "out" if node.named_child(0).is_some_and(|id| doc.source(id) == name) => return None,
         "identifier" if doc.source(node) == "raise" => live.clear(),
         "return" => live.clear(),
         "break" => merge(&mut exits.breaks, std::mem::take(live)),

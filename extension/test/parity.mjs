@@ -366,6 +366,9 @@ test("bundled standard library imports and navigation agree across WASM and nati
   const missingInScript = () => send("textDocument/diagnostic", { textDocument: script }, true)
     .items.map(item => item.message);
   assert.deepEqual(missingInScript(), ["Undefined method 'meow' for Int32"]);
+  send("textDocument/didChange", { textDocument: { ...script, version: 2 },
+    contentChanges: [{ text: "foo : Int32 = 1\nfoo.meow" }] });
+  assert.deepEqual(missingInScript(), ["Undefined method 'meow' for Int32"]);
   send("textDocument/didClose", { textDocument: script });
 
   const mixed = { uri: "file:///workspace/mixed.cr" };

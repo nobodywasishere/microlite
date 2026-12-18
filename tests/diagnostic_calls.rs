@@ -1,7 +1,6 @@
 //! Protocol regressions from isolated Crystal 1.22.3 --no-codegen programs.
 //! Crystal does not instantiate the uncalled methods. We check their bodies too.
-//! Most standalone files have no program or prelude. See missing_methods.rs
-//! for name diagnostics with a complete lookup path.
+//! These fixtures omit the prelude. See missing_methods.rs for name diagnostics.
 use microlite::Server;
 use serde_json::{Value, json};
 
@@ -385,4 +384,26 @@ fn repeated_calls_cannot_turn_a_truncated_lookup_into_an_argument_error() {
         items[0]["range"]["start"]["line"],
         source.lines().count() - 1
     );
+}
+
+#[test]
+fn a_typed_argument_needs_an_actual_initializer() {
+    for (binding, count) in [
+        ("value : Int32 = 1", 1),
+        ("value : Int32", 0),
+        ("value : Int32 = unknown", 0),
+    ] {
+        let mut s = open(&format!(
+            "def consume(x : String); end\n{binding}\nconsume(value)"
+        ));
+        let errors = report(&mut s);
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|e| e["code"] == "argument-type")
+                .count(),
+            count,
+            "{binding}: {errors:?}"
+        );
+    }
 }

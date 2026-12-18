@@ -377,9 +377,12 @@ impl<'a> Ctx<'a> {
             return Some(value);
         }
         let id = self.local(value)?;
-        let assign = id
-            .parent()
-            .filter(|n| n.kind() == "assign" && n.named_child_count() == 2)?;
+        let assign = id.parent()?;
+        let source = match assign.kind() {
+            "assign" if assign.named_child_count() == 2 => assign.child_by_field_name("rhs")?,
+            "type_declaration" => assign.child_by_field_name("value")?,
+            _ => return None,
+        };
         let scope = assign
             .parent()
             .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
@@ -391,7 +394,7 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        assign.child_by_field_name("rhs")
+        Some(source)
     }
 
     // Only trust arms backed by actual literal writes. Use the existing
