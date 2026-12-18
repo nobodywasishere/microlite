@@ -568,14 +568,13 @@ impl<'a> Ctx<'a> {
             let unpack = count > 1 && site.values.len() == 1;
             let slot = if unpack { 0 } else { pos };
             // Enumerable forwards one tuple from its macro-generated loop.
-            let value = if enumerable_zip(method)
-                && site.values.len() == 1
-                && matches!(site.values[0].value, Summary::Unknown)
-            {
-                self.variadic_tuple(call?, method, 0, depth, Some(recv))
-            } else {
-                infer(slot)
-            };
+            let value = infer(slot).or_else(|| {
+                if site.values.len() == 1 && enumerable_zip(method) {
+                    self.variadic_tuple(call?, method, 0, depth, Some(recv))
+                } else {
+                    None
+                }
+            });
             if unpack {
                 let field = value.and_then(|ty| tuple_field(&ty.name, pos, count));
                 result.add(field.as_deref().unwrap_or(UNKNOWN), false)?;

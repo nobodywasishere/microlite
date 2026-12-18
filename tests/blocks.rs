@@ -957,3 +957,44 @@ end"#
     let hint = query_with(&changed, "hover", "through([Person.new], true) { |x| ¦x }");
     assert_eq!(hint["contents"]["value"], "x : _", "{hint}");
 }
+
+#[test]
+fn forwarding_a_block_preserves_the_inner_calls_argument_shape() {
+    let lib = r#"
+class Source
+  def read(code, *, fallback, &)
+    yield 1
+  end
+  def read(code, &)
+    yield "plain"
+  end
+  def read(*, error, &)
+    yield false
+  end
+end
+class Reader
+  private DEFAULT = Source.new
+  def self.forward(&)
+    DEFAULT.read(2, fallback: nil) { |result| yield result }
+  end
+  def self.splat(*args, &)
+    DEFAULT.read(*args) { |result| yield result }
+  end
+end"#;
+    for (send, ty) in [
+        ("read(2, fallback: nil)", "Int32"),
+        ("read(2)", "String"),
+        ("read(error: nil)", "Bool"),
+        ("read(bogus: true)", "_"),
+    ] {
+        let code = lib.replace("read(2, fallback: nil)", send);
+        let hint = query_with(&code, "hover", "Reader.forward { |v| ¦v }");
+        assert_eq!(
+            hint["contents"]["value"],
+            format!("v : {ty}"),
+            "{send}: {hint}"
+        );
+    }
+    let hint = query_with(lib, "hover", "Reader.splat(3) { |v| ¦v }");
+    assert_eq!(hint["contents"]["value"], "v : _");
+}

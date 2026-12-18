@@ -76,6 +76,7 @@ pub enum Summary {
     Yielded {
         source: Box<Summary>,
         name: String,
+        labels: Box<[Option<String>]>,
         position: usize,
         count: usize,
     },
@@ -660,18 +661,21 @@ fn summarize_input<'a>(
                     return None;
                 }
                 let call = block.parent()?;
-                if call.kind() != "call"
-                    || call
-                        .child_by_field_name("arguments")
-                        .is_some_and(|a| a.named_child_count() != 0)
-                {
+                let mut send = calls::Call::from_expr(doc, call)?;
+                send.expand_splats(doc)?;
+                if Limits::reached("INDEX_SEND_ARGS", send.args.len() > Limits::INDEX_SEND_ARGS) {
                     return None;
                 }
                 let recv = call.child_by_field_name("receiver")?;
                 let source = summarize_input(paths, doc, method, body, recv, depth + 1, budget)?;
                 return Some(Summary::Yielded {
                     source: Box::new(source),
-                    name: doc.source(call.child_by_field_name("method")?).into(),
+                    name: doc.source(send.method).into(),
+                    labels: send
+                        .args
+                        .iter()
+                        .map(|arg| arg.name.map(str::to_owned))
+                        .collect(),
                     position,
                     count: names.len(),
                 });
@@ -691,7 +695,7 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
-        "instance_var" | "class_var" => returns::collect(paths, doc, method, expr),
+        "instance_var" | "class_var" | "constant" => returns::collect(paths, doc, method, expr),
         "index_call" => {
             let receiver = expr.child_by_field_name("receiver")?;
             let args = expr.child_by_field_name("arguments")?;

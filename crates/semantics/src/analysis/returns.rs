@@ -365,6 +365,7 @@ impl<'a> Ctx<'a> {
             Summary::Yielded {
                 source,
                 name,
+                labels,
                 position,
                 count,
             } => {
@@ -378,7 +379,13 @@ impl<'a> Ctx<'a> {
                         .lookup(arm, name, true)
                         .into_iter()
                         .filter(|(_, d)| {
-                            d.accepts_block() && d.parameters.iter().all(|p| !p.required)
+                            d.accepts_block()
+                                && crate::parameters::map_slots(
+                                    d,
+                                    labels.iter().map(Option::as_deref),
+                                    true,
+                                )
+                                .is_some()
                         })
                         .collect();
                     self.block_input_for(
