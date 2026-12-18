@@ -546,6 +546,34 @@ All ten serial edit sessions completed 240 cycles each with 24/24 exact initial 
 - 0.38.0 used native SHA-256 `c2b1a52ae73d952dbdffdc7959e42a10493d6b0c07a752a60280860a341c61ff` and WASM SHA-256 `5705a4ee3712b8c97db06064e9a8f162e45f818e02b4043396ae3f143fe6d07c`.
 - 0.39.0 used native SHA-256 `0874822c0f7817bb0a3fed39e4e56793b295a360941146bf286da2ad568cf901` and WASM SHA-256 `46276604a285b332b71f19bd36c7c28a5aa37dae533b44b2511793b80e0e8828`.
 
+## 0.39.0 to 0.40.0
+
+On December 18, 2026, we ran the strict phase gate on Apple Silicon against the 0.39.0 release (`9c56895`). The 0.40.0 build includes the inherited hook fix and regression tests through `74fea15`.
+
+All 30,636 paired definition responses matched exactly across three rounds. Both versions returned the compiler’s single target at 4,663 of 5,092 native sites and 4,690 of 5,120 WASM sites. The nine regressions in the [0.39.0 comparison](#changed-definitions) remain.
+
+The table shows median p50 / p95 in milliseconds across three definition rounds and five edit rounds.
+
+| Workload | Per build per round | 0.39.0 | 0.40.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.519 / 7.251 | 0.524 / 7.307 |
+| WASM definitions, initial | 1,024 | 1.500 / 6.116 | 1.502 / 6.194 |
+| Native definitions, additional | 4,072 | 0.467 / 4.258 | 0.469 / 4.380 |
+| WASM definitions, additional | 4,096 | 1.403 / 4.630 | 1.405 / 4.745 |
+| Open to definition | 240 | 3.128 / 8.272 | 3.065 / 8.630 |
+| References | 20 | 14.164 / 53.697 | 13.934 / 53.648 |
+| Incomplete line completion | 240 | 2.053 / 28.652 | 2.031 / 28.572 |
+| Save to definition | 240 | 2.558 / 26.151 | 2.576 / 25.845 |
+| Reopen to hover | 240 | 2.526 / 12.639 | 2.518 / 12.552 |
+| Revert to definition | 240 | 1.998 / 10.259 | 1.948 / 10.073 |
+
+**The timing gate passed.** All 20 comparisons stayed within the 15% limit.
+
+All ten sessions completed 240 edit cycles each with 24/24 exact initial jumps and no stale definitions or references. Median session wall time went from 17.44 to 17.30 seconds. Median sampled peak server RSS went from 212.19 to 211.72 MiB.
+
+- 0.39.0 used native SHA-256 `0874822c0f7817bb0a3fed39e4e56793b295a360941146bf286da2ad568cf901` and WASM SHA-256 `46276604a285b332b71f19bd36c7c28a5aa37dae533b44b2511793b80e0e8828`.
+- 0.40.0 used native SHA-256 `ee9f51b413895c0b015c8503c6874825b0e6796e9cb53d4e48953878cb8b60df` and WASM SHA-256 `220bbf0bcf4d23c30217f56488c539e52f2ba6eaf04860bfaec29e4f4518c91b`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.

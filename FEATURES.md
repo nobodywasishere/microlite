@@ -1,8 +1,13 @@
 # Microlite feature inventory
 
-**Microlite 0.39.0 · December 17, 2026**
+**Microlite 0.40.0 · December 18, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
+
+## Changes in 0.40.0
+
+- Microlite reuses inherited macro expansions when you type `.` inside a method. In three paired replays on a large Crystal project, the WASM engine’s median time to process the edit and return completions fell from 824 to 9.5 ms after the dot and from 828 to 8.2 ms after the first letter.
+- Editing a superclass or its macro still updates generated methods. An incomplete superclass no longer supplies stale suggestions.
 
 ## Changes in 0.39.0
 
