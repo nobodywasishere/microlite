@@ -60,7 +60,10 @@ fn constant_hover_types_preserve_documentation_visibility_and_explicit_annotatio
 
 #[test]
 fn active_and_required_constant_initializers_use_lexical_expression_inference() {
-    let library = r#"module Catalog
+    let library = r#"class Array(T)
+  def [](index : Int32) : T; end
+end
+module Catalog
   enum Kind
     Foo
     Bar
@@ -106,6 +109,31 @@ end"#;
         hover(&declaration, "", true)["contents"]["value"],
         "INDEX : Hash(Catalog::Kind, String)"
     );
+}
+
+#[test]
+fn constant_initializer_locals_do_not_capture_the_readers_bindings() {
+    let library = r#"module Store
+  class Entry; end
+  TABLE = begin
+    data = Hash(String, Entry).new
+    ["one", "two"].each do |key|
+      data[key] = Entry.new
+    end
+    data
+  end
+end"#;
+    let source = "class Entry; end\ndata = false\nco¦py = Store::TABLE";
+    for (source, lib) in [
+        (format!("{library}\n{source}"), ""),
+        (source.to_string(), library),
+    ] {
+        assert_eq!(
+            hover(&source, lib, true)["contents"]["value"],
+            "copy : Hash(String, Store::Entry)",
+            "{source}"
+        );
+    }
 }
 
 #[test]
