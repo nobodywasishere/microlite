@@ -1,10 +1,10 @@
 //! Run native requests serially, interleaving edits with indexing and background work.
 use super::{
-    Server, Url, Value, disk_file, file_path, files, index, indexing_state, json, native_inputs,
-    native_macros, rpc_error, source, stdlib_files, transport::write_message, workspace,
+    Server, Url, Value, disk_file, file_path, files, index, json, native_inputs, native_macros,
+    rpc_error, source, stdlib_files, transport::write_message, workspace,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self, Write},
     iter::Peekable,
     path::PathBuf,
@@ -257,7 +257,10 @@ struct Scheduler<W> {
     building: bool,
     indicator: Progress,
     indexed: usize,
-    complete_on_finish: bool,
+    // Set only while scanning. A failed read must still release waiting
+    // queries once both iterators finish.
+    scan_ok: Option<bool>,
+    deferred: VecDeque<Value>,
 }
 
 pub(super) fn run(
@@ -276,7 +279,8 @@ pub(super) fn run(
         building: false,
         indicator: Progress::Off,
         indexed: 0,
-        complete_on_finish: false,
+        scan_ok: None,
+        deferred: VecDeque::new(),
     }
     .run()
 }
@@ -317,8 +321,8 @@ impl<W: Write> Scheduler<W> {
                     }
                     stdlib = stdlib_files(setting, roots.clone()).peekable();
                     pending = files(roots).peekable();
-                    indexing_state(&mut self.server, true);
-                    self.complete_on_finish = true;
+                    self.server.begin_indexing();
+                    self.scan_ok = Some(true);
                     state = State::Running;
                 }
                 (State::Starting, _) => {
@@ -350,6 +354,7 @@ impl<W: Write> Scheduler<W> {
                     }
                 }
                 (_, "shutdown") if message.get("id").is_some() => {
+                    self.cancel_deferred(|_| true, -32800, "Server shutting down")?;
                     self.indicator
                         .update(&mut self.output, self.indexed, false)?;
                     self.indicator = Progress::Off;
@@ -359,6 +364,14 @@ impl<W: Write> Scheduler<W> {
                     self.diagnostics = Diagnostics::default();
                     pending = files(Vec::new()).peekable();
                     stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
+                }
+                _ if (indexing || !self.deferred.is_empty())
+                    && Server::defer_during_indexing(method) =>
+                {
+                    if message.get("id").is_some() {
+                        self.deferred.push_back(message);
+                    }
+                    continue;
                 }
                 _ if self.observe(method, &message)? => continue,
                 _ => {}
@@ -380,22 +393,30 @@ impl<W: Write> Scheduler<W> {
                 if entry.is_ok_and(|(root, path)| index(&mut self.server, &path, Some(&root))) {
                     self.indexed += 1;
                 } else {
-                    self.complete_on_finish = false;
+                    self.scan_ok = Some(false);
                 }
             }
             for file in pending.by_ref().take(8) {
                 if file.is_ok_and(|path| index(&mut self.server, &path, None)) {
                     self.indexed += 1;
                 } else {
-                    self.complete_on_finish = false;
+                    self.scan_ok = Some(false);
                 }
             }
             let indexing = stdlib.peek().is_some() || pending.peek().is_some();
             let wake = self.poll(indexing)?;
-            let bytes = if indexing {
+            // Check for edits and cancellations even at the final batch
+            // boundary and between expensive queries.
+            let bytes = if indexing || !self.deferred.is_empty() {
                 match self.rx.try_recv() {
                     Ok(message) => message?,
+                    Err(_) if !indexing => {
+                        let request = self.deferred.pop_front().unwrap();
+                        self.respond(request)?;
+                        continue;
+                    }
                     Err(mpsc::TryRecvError::Empty) => continue,
+                    Err(mpsc::TryRecvError::Disconnected) if !self.deferred.is_empty() => continue,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                 }
             } else if let Some(wait) = wake {
@@ -428,13 +449,14 @@ impl<W: Write> Scheduler<W> {
     }
 
     fn poll(&mut self, indexing: bool) -> io::Result<Option<Duration>> {
-        if !indexing && self.complete_on_finish {
-            indexing_state(&mut self.server, false);
-            self.diagnostics.invalidate(&self.server, None);
-            self.complete_on_finish = false;
-        }
         self.indicator
             .update(&mut self.output, self.indexed, indexing)?;
+        if !indexing && let Some(complete) = self.scan_ok.take() {
+            self.server.finish_indexing(complete);
+            if complete {
+                self.diagnostics.invalidate(&self.server, None);
+            }
+        }
         if !indexing {
             let active = self.builds.poll(&mut self.server);
             if active != self.building {
@@ -482,8 +504,49 @@ impl<W: Write> Scheduler<W> {
         )
     }
 
+    fn cancel_deferred(
+        &mut self,
+        matches: impl Fn(&Value) -> bool,
+        code: i32,
+        reason: &str,
+    ) -> io::Result<()> {
+        for request in self.deferred.iter().filter(|r| matches(r)) {
+            write_message(&mut self.output, &rpc_error(&request["id"], code, reason))?;
+        }
+        self.deferred.retain(|r| !matches(r));
+        Ok(())
+    }
+
     // Return true for messages handled entirely by the native host.
     fn observe(&mut self, method: &str, message: &Value) -> io::Result<bool> {
+        if !self.deferred.is_empty() && message.get("id").is_none() {
+            let params = &message["params"];
+            if method == "$/cancelRequest" {
+                self.cancel_deferred(|r| r["id"] == params["id"], -32800, "Request cancelled")?;
+                return Ok(true);
+            }
+            if matches!(
+                method,
+                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+            ) && let Some(uri) = params["textDocument"]["uri"].as_str()
+            {
+                // The server ignores out-of-order changes. They must not
+                // cancel a request for the newer buffer either.
+                let version = params["textDocument"]["version"].as_i64();
+                if method != "textDocument/didChange"
+                    || self
+                        .server
+                        .open_versions()
+                        .any(|(key, v)| key == uri && version > Some(v))
+                {
+                    self.cancel_deferred(
+                        |r| r["params"]["textDocument"]["uri"] == uri,
+                        -32801,
+                        "Document changed during indexing",
+                    )?;
+                }
+            }
+        }
         if matches!(
             method,
             "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
@@ -517,9 +580,12 @@ impl<W: Write> Scheduler<W> {
             &mut self.diagnostics,
             &self.inputs,
         ) {
-            indexing_state(&mut self.server, true);
+            if let Some(ok) = &mut self.scan_ok {
+                *ok = false;
+            } else {
+                self.server.finish_indexing(false);
+            }
             self.diagnostics.invalidate(&self.server, None);
-            self.complete_on_finish = false;
         }
         let params = &message["params"];
         if let Some(versioned) = self.diagnostics.push
@@ -600,6 +666,80 @@ impl<W: Write> Scheduler<W> {
 mod tests {
     use super::*;
     use crate::transport::read_frame;
+
+    #[test]
+    fn only_current_queries_run_after_the_scan_and_local_requests_can_pass_them() {
+        // Preload the channel so every frame arrives between known batches.
+        let root = std::env::temp_dir().join(format!("microlite queue {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for i in 0..96 {
+            std::fs::write(
+                root.join(format!("{i}.cr")),
+                format!("class Indexed{i}; end"),
+            )
+            .unwrap();
+        }
+        let uri = Url::from_file_path(&root).unwrap();
+        let doc = json!({"uri":"untitled:sample"});
+        let at = json!({"textDocument":doc,"position":{"line":0,"character":5}});
+        let open = json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":doc["uri"],"version":1,"text":"def old; true; end"
+        }}});
+        let (tx, rx) = mpsc::channel();
+        for frame in [
+            json!({"id":0,"method":"initialize","params":{"rootUri":uri.as_str(),
+                "initializationOptions":{"stdlibPath":false}}}),
+            open.clone(),
+            json!({"id":1,"method":"workspace/symbol","params":{"query":"Indexed"}}),
+            json!({"id":"cancel","method":"textDocument/hover","params":at}),
+            json!({"method":"$/cancelRequest","params":{"id":"cancel"}}),
+            json!({"id":2,"method":"textDocument/definition","params":at}),
+            json!({"method":"textDocument/didChange","params":{"textDocument":{
+                "uri":doc["uri"],"version":2},"contentChanges":[{"text":"def edited; end"}]}}),
+            json!({"id":3,"method":"textDocument/documentLink","params":{"textDocument":doc}}),
+            json!({"method":"textDocument/didClose","params":{"textDocument":doc}}),
+            open,
+            json!({"id":4,"method":"textDocument/hover","params":at}),
+            json!({"id":6,"method":"textDocument/hover","params":at}),
+            // The last batch finishes just before the scheduler reads this.
+            json!({"method":"$/cancelRequest","params":{"id":6}}),
+            json!({"method":"textDocument/didChange","params":{"textDocument":{
+                "uri":doc["uri"],"version":1},"contentChanges":[{"text":"ignored"}]}}),
+            json!({"id":5,"method":"textDocument/documentSymbol","params":{"textDocument":doc}}),
+        ] {
+            tx.send(Ok(serde_json::to_vec(&frame).unwrap())).unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        let result = run(false, rx, &mut bytes);
+        std::fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        let mut input = bytes.as_slice();
+        let mut replies = Vec::new();
+        while let Some(body) = read_frame(&mut input).unwrap() {
+            replies.push(serde_json::from_slice::<Value>(&body).unwrap());
+        }
+        assert_eq!(
+            replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
+            [
+                json!(0),
+                json!("cancel"),
+                json!(2),
+                json!(3),
+                json!(6),
+                json!(5),
+                json!(1),
+                json!(4)
+            ]
+        );
+        assert_eq!(replies[1]["error"]["code"], -32800);
+        assert_eq!(replies[2]["error"]["code"], -32801);
+        assert_eq!(replies[3]["error"]["code"], -32801);
+        assert_eq!(replies[4]["error"]["code"], -32800);
+        assert_eq!(replies[5]["result"][0]["name"], "old");
+        assert_eq!(replies[6]["result"].as_array().unwrap().len(), 96);
+        assert_eq!(replies[7]["result"]["contents"]["value"], "def old : Bool");
+    }
 
     #[test]
     fn queued_frames_keep_their_order_up_to_exit_or_a_reader_error() {

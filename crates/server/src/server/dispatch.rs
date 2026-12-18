@@ -9,13 +9,16 @@ pub(super) const INVALID: (i32, &str) = (-32602, "Invalid parameters");
 type Handler = fn(&mut Server, &Value) -> Reply;
 
 impl Server {
+    // The native host can defer these requests. Synchronous callers get
+    // an error before any handler prepares a partial program.
+    pub fn defer_during_indexing(method: &str) -> bool {
+        Self::project_query(method).is_some()
+    }
+
     pub(super) fn dispatch(&mut self, method: &str, params: &Value) -> Reply {
         let handler: Handler = match method {
             "initialize" => Self::initialize,
             "initialized" | "shutdown" | "exit" => |_, _| Ok(Value::Null),
-            "workspace/symbol" => {
-                |s, p| Ok(s.workspace_symbols(p["query"].as_str().ok_or(INVALID)?))
-            }
             "microlite/selectEntrypoint" => {
                 |s, p| s.select_entrypoint(root(p)?, p["name"].as_str().ok_or(INVALID)?)
             }
@@ -25,7 +28,11 @@ impl Server {
             "microlite/beginExpansions" => |s, p| s.begin_expansions(root(p)?).ok_or(INVALID),
             "microlite/expansions" => |s, p| s.install_expansions(root(p)?, p).ok_or(INVALID),
             "microlite/indexing" => |s, p| {
-                s.indexing = p["active"].as_bool().ok_or(INVALID)?;
+                if p["active"].as_bool().ok_or(INVALID)? {
+                    s.begin_indexing();
+                } else {
+                    s.finish_indexing(true);
+                }
                 Ok(Value::Null)
             },
             "microlite/file" => |s, p| s.index_file(DiskFile::parse(p, false)?),
@@ -38,11 +45,15 @@ impl Server {
             "textDocument/codeAction" => {
                 |s, p| s.code_action(Range::parse(p)?, params::quickfixes(p)?)
             }
-            "textDocument/documentLink" => |s, p| s.document_links(uri(p)?),
             "textDocument/documentSymbol" => |s, p| Ok(s.file(p)?.index.symbols()),
             "textDocument/foldingRange" => |s, p| Ok(protocol::folding(&s.file(p)?.doc)),
             "textDocument/selectionRange" => {
                 |s, p| protocol::selection(&s.file(p)?.doc, &p["positions"]).ok_or(INVALID)
+            }
+            "textDocument/prepareRename" | "textDocument/rename"
+                if self.index_state != IndexState::Ready =>
+            {
+                return Err((-32803, "Rename requires a complete workspace index"));
             }
             "textDocument/prepareRename" => |s, p| {
                 let at = s.cursor(p)?;
@@ -52,6 +63,28 @@ impl Server {
                 let at = s.cursor(p)?;
                 s.rename_at(at, Some(p["newName"].as_str().ok_or(INVALID)?))
             },
+            _ => {
+                let Some(query) = Self::project_query(method) else {
+                    if method.starts_with("textDocument/") {
+                        uri(params)?;
+                    }
+                    return Err((-32601, "Unknown method"));
+                };
+                if self.index_state == IndexState::Scanning {
+                    return Err((-32803, "Workspace indexing is in progress"));
+                }
+                query
+            }
+        };
+        handler(self, params)
+    }
+
+    fn project_query(method: &str) -> Option<Handler> {
+        Some(match method {
+            "workspace/symbol" => {
+                |s, p| Ok(s.workspace_symbols(p["query"].as_str().ok_or(INVALID)?))
+            }
+            "textDocument/documentLink" => |s, p| s.document_links(uri(p)?),
             "textDocument/documentHighlight" => |s, p| {
                 let Cursor { uri, byte } = s.cursor(p)?;
                 Ok(s.highlights(uri, byte))
@@ -70,14 +103,8 @@ impl Server {
             "textDocument/completion" => |s, p| s.editor(p, Query::Completion),
             "textDocument/signatureHelp" => |s, p| s.editor(p, Query::SignatureHelp),
             "textDocument/inlayHint" => |s, p| s.editor(p, Query::InlayHint),
-            _ => {
-                if method.starts_with("textDocument/") {
-                    uri(params)?;
-                }
-                return Err((-32601, "Unknown method"));
-            }
-        };
-        handler(self, params)
+            _ => return None,
+        })
     }
 
     fn file(&self, p: &Value) -> Reply<&OpenFile> {

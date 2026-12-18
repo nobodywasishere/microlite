@@ -191,6 +191,48 @@ fn rename_returns_one_versioned_edit_for_every_certain_reference_including_ecr()
 }
 
 #[test]
+fn an_active_scan_blocks_project_queries_but_not_local_requests() {
+    let mut server = workspace();
+    open(&mut server, ENTRY, CALLER);
+    let at = json!({"textDocument":{"uri":ENTRY},"position":{"line":2,"character":6},
+        "range":{"start":{"line":2,"character":0},"end":{"line":2,"character":9}},
+        "context":{"includeDeclaration":true},"query":"Post","newName":"caption"});
+    server.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+    for method in [
+        "textDocument/hover",
+        "textDocument/definition",
+        "textDocument/typeDefinition",
+        "textDocument/implementation",
+        "textDocument/completion",
+        "textDocument/signatureHelp",
+        "textDocument/inlayHint",
+        "textDocument/references",
+        "textDocument/documentHighlight",
+        "textDocument/documentLink",
+        "workspace/symbol",
+        "textDocument/prepareRename",
+        "textDocument/rename",
+    ] {
+        let response = server
+            .request(json!({"id":1,"method":method,"params":at}))
+            .unwrap();
+        assert_eq!(response["error"]["code"], -32803, "{method}: {response}");
+    }
+    for method in [
+        "textDocument/documentSymbol",
+        "textDocument/foldingRange",
+        "textDocument/diagnostic",
+    ] {
+        let response = server
+            .request(json!({"id":2,"method":method,"params":at}))
+            .unwrap();
+        assert!(response.get("result").is_some(), "{method}: {response}");
+    }
+    server.request(json!({"method":"microlite/indexing","params":{"active":false}}));
+    assert_eq!(refs(&mut server, ENTRY, 2, 6, true).len(), 3);
+}
+
+#[test]
 fn rename_rechecks_a_changed_workspace_and_never_returns_a_partial_edit() {
     let mut server = workspace();
     open(&mut server, MODEL, TYPES);

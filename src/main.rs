@@ -371,10 +371,6 @@ fn index(server: &mut Server, path: &Path, sdk: Option<&Url>) -> bool {
     Url::from_file_path(path).is_ok_and(|uri| disk_file(server, uri.as_str(), path, sdk, false))
 }
 
-fn indexing_state(server: &mut Server, active: bool) {
-    server.request(json!({"method":"microlite/indexing", "params":{"active":active}}));
-}
-
 fn parse_location(location: &str) -> io::Result<(&str, usize, usize)> {
     let mut parts = location.rsplitn(3, ':');
     let mut coordinate = || parts.next()?.parse::<usize>().ok()?.checked_sub(1);

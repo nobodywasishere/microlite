@@ -6,7 +6,7 @@ use super::*;
 impl Server {
     pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
         let f = self.open.get(uri).ok_or(INVALID)?;
-        if self.indexing || syntax_only {
+        if self.index_state != IndexState::Ready || syntax_only {
             return Ok(protocol::report(
                 &crate::diagnostics::report(&f.doc, None).value,
             ));

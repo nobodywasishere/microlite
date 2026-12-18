@@ -29,9 +29,6 @@ impl Server {
         byte: usize,
         name: Option<&str>,
     ) -> Checked<Value> {
-        if self.indexing {
-            return Err("Rename requires a complete workspace index");
-        }
         // A plausible provider is useful for navigation but cannot prove
         // which occurrences are safe to edit. Search with the same rule.
         let analysis = self.analysis_in(uri, doc, self.reachable(uri), true);

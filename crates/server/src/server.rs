@@ -42,6 +42,15 @@ struct PreviousSdk {
     edit: Option<(String, Index)>,
 }
 
+#[derive(PartialEq)]
+enum IndexState {
+    Scanning,
+    Ready,
+    // Navigation can use the available files. Rename and semantic
+    // diagnostics still need a complete view of the program.
+    Incomplete,
+}
+
 pub struct Server {
     // Only the initial on-disk indexes share a permanent table. A replacement
     // owns its generation so discarded edits and saves can release their IDs.
@@ -64,7 +73,7 @@ pub struct Server {
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
     pub(crate) spellings: Spellings,
-    pub(crate) indexing: bool,
+    index_state: IndexState,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
     pub(crate) default_target: crate::target::Target,
@@ -90,7 +99,7 @@ impl Default for Server {
             projects: vec![],
             sources: BTreeMap::new(),
             spellings: Spellings::default(),
-            indexing: false,
+            index_state: IndexState::Ready,
             disk: BTreeMap::new(),
             stdlib_root: None,
             default_target: crate::target::Target::detect(&Value::Null, vec![], None),
@@ -100,6 +109,18 @@ impl Default for Server {
 }
 
 impl Server {
+    pub fn begin_indexing(&mut self) {
+        self.index_state = IndexState::Scanning;
+    }
+
+    pub fn finish_indexing(&mut self, complete: bool) {
+        self.index_state = if complete {
+            IndexState::Ready
+        } else {
+            IndexState::Incomplete
+        };
+    }
+
     pub fn request(&mut self, message: Value) -> Option<Value> {
         let method = message["method"].as_str()?;
         let params = &message["params"];

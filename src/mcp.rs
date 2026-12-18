@@ -152,7 +152,7 @@ impl Project {
             }
         }
         self.stamps = next;
-        super::indexing_state(&mut self.server, !complete);
+        self.server.finish_indexing(complete);
         complete
     }
 

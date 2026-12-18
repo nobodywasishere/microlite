@@ -86,6 +86,24 @@ Box.fallback
 Box."#;
 
 #[test]
+fn deferred_queries_and_rejected_renames_never_request_macro_inputs() {
+    let mut s = workspace(INSTALL);
+    s.begin_indexing();
+    for method in ["hover", "prepareRename", "rename"] {
+        let response = s
+            .request(json!({"id":1,"method":format!("textDocument/{method}"),
+            "params":{"textDocument":{"uri":MAIN},"position":{"line":10,"character":6},
+            "newName":"total"}}))
+            .unwrap();
+        assert_eq!(response["error"]["code"], -32803);
+    }
+    assert!(requests(&mut s).is_empty());
+    s.finish_indexing(true);
+    assert!(!defined(&mut s, 10));
+    assert_eq!(requests(&mut s).len(), 1);
+}
+
+#[test]
 fn missing_creation_unsaved_edit_and_deletion_retract_obsolete_members() {
     let mut s = workspace(INSTALL);
     assert!(!defined(&mut s, 10));
