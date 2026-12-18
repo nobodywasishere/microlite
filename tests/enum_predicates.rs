@@ -61,6 +61,90 @@ end";
 }
 
 #[test]
+fn case_predicates_survive_an_unfinished_sibling_condition() {
+    let model = "enum Kind\n  Foo\n  Bar\n  Baz\nend";
+    let source = "name = Kind::Foo\ncase name\nwhen .f¦oo?\n  # current\nwhen .\n  # next\nend";
+    target(model, source, 1, 2, 3);
+    assert_eq!(
+        query(model, source, "hover")["contents"]["value"],
+        "def foo? : Bool"
+    );
+    for source in [
+        "name = Kind::Foo\ncase name\nwhen .foo?\n  # current\nwhen .¦\n  # next\nend",
+        "case Kind::Foo\nwhen .¦\nend",
+        "case Kind::Foo\nwhen .foo?, .¦\nend",
+        "case Kind::Foo\nwhen .¦\nwhen .bar?\nend",
+        "case Kind::Foo\nwhen .¦",
+        "def check(name : Kind)\r\n  case name\r\n  in .¦\r\n  end\r\nend",
+    ] {
+        let items = query(model, source, "completion");
+        for predicate in ["foo?", "bar?", "baz?"] {
+            assert!(
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["label"] == predicate),
+                "{source}: {items}"
+            );
+        }
+    }
+    let items = query(model, "case Kind::Bar\nin .fo¦o?\nend", "completion");
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(
+        items[0]["textEdit"],
+        json!({"newText":"foo?", "range":{
+            "start":{"line":2,"character":4}, "end":{"line":2,"character":8}
+        }})
+    );
+    let items = query(model, "case Kind::Foo\nwhen .ba¦", "completion");
+    assert_eq!(items.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn case_calls_use_the_subject_and_dispatch_subsequent_methods_normally() {
+    let model = "enum Kind\n  Foo\nend\nclass Item\n  getter kind : Kind\n  def ready?(flag : Bool) : Bool; flag; end\nend";
+    target(
+        model,
+        "def check(item : Item)\ncase item\nwhen .re¦ady?(true)\nend\nend",
+        5,
+        6,
+        6,
+    );
+    target(
+        model,
+        "def check(item : Item)\ncase item\nwhen .kind.f¦oo?\nend\nend",
+        1,
+        2,
+        3,
+    );
+    for source in [
+        "def check(item : Item)\ncase item\nwhen .kind.¦\nend\nend",
+        "def check(item : Item)\ncase item.kind\nwhen .¦\nend\nend",
+        "def check(item : Item)\ncase item\nwhen .ready?(true)\ncase item.kind\nwhen .¦\nend\nend\nend",
+        "def check(item : Item)\ncase {item, item.kind}\nwhen {_, .¦}\nend\nend",
+    ] {
+        let items = query(model, source, "completion");
+        assert_eq!(items[0]["label"], "foo?", "{source}: {items}");
+        assert_eq!(items.as_array().unwrap().len(), 1, "{source}: {items}");
+    }
+    target(
+        model,
+        "def check(item : Item)\ncase {item.kind, item}\nwhen {_, .read¦y?(true)}\nend\nend",
+        5,
+        6,
+        6,
+    );
+    for source in [
+        "case\nwhen .f¦oo?\nend",
+        "case Kind::Foo\nwhen Kind::Foo\ncase\nwhen .f¦oo?\nend\nend",
+        "case Kind::Foo\nwhen 1.f¦oo?\nend",
+    ] {
+        assert_eq!(query(model, source, "definition"), json!([]), "{source}");
+    }
+}
+
+#[test]
 fn predicate_spellings_follow_crystal_underscore() {
     let model = "enum Status\n  HTTPStatus\n  HTTP_CLIENT\n  XML2Parser\n  I2C\n  HOUR_24\n  CaféCrème\nend";
     let items = query(model, "def test(s : Status)\n s.¦\nend", "completion");

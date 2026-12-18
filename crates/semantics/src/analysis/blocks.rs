@@ -6,6 +6,43 @@ use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
 
+// Crystal compares each element of a tuple pattern against the subject
+// at the same position. A normal condition compares the whole subject.
+fn case_subject(call: Node) -> Option<Node> {
+    let mut pattern = call;
+    let mut position = None;
+    if let Some(tuple) = call.parent().filter(|node| node.kind() == "tuple") {
+        pattern = tuple;
+        position = Some(
+            tuple
+                .named_children(&mut tuple.walk())
+                .filter(|node| !node.is_extra())
+                .position(|node| node == call)?,
+        );
+    }
+    let arm = pattern
+        .parent()
+        .filter(|node| matches!(node.kind(), "when" | "in"))?;
+    if !arm
+        .children_by_field_name("cond", &mut arm.walk())
+        .any(|cond| cond == pattern)
+    {
+        return None;
+    }
+    let subject = arm
+        .parent()
+        .filter(|node| node.kind() == "case")?
+        .child_by_field_name("cond")?;
+    match position {
+        None => Some(subject),
+        Some(i) if subject.kind() == "tuple" => subject
+            .named_children(&mut subject.walk())
+            .filter(|node| !node.is_extra())
+            .nth(i),
+        _ => None,
+    }
+}
+
 // Destructure after substitution: a single yielded T may itself be a
 // tuple or a union of tuples. Each surviving slot keeps all of its types.
 pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
@@ -149,9 +186,9 @@ impl<'a> Ctx<'a> {
         self.block_input(call, params.len(), pos, depth)
     }
 
-    // In &.a.b the first receiver is the first yielded value. The second
-    // receiver is the result of a, not the object running the outer call.
-    pub(super) fn shorthand_receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
+    // Both &.a.b and when .a.b start from an implicit value and dispatch
+    // subsequent calls on the result of the preceding one.
+    pub fn shorthand_receiver(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
         if Limits::expression(depth) {
             return None;
         }
@@ -161,6 +198,12 @@ impl<'a> Ctx<'a> {
             .filter(|n| n.kind() == "implicit_object_call")
         {
             outer = parent;
+        }
+        if let Some(subject) = case_subject(outer) {
+            return self.receiver(
+                expr.child_by_field_name("receiver").unwrap_or(subject),
+                depth + 1,
+            );
         }
         let arg = outer.parent().filter(|n| n.kind() == "block_argument")?;
         let call = arg

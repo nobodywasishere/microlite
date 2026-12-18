@@ -293,7 +293,39 @@ impl Document {
             let tail = &self.text[start + 1..];
             let name = tail.trim_start();
             let close = name.starts_with("}}") || name.starts_with("%}");
-            if !close && !tail[..tail.len() - name.len()].contains('\n') {
+            let newline = tail[..tail.len() - name.len()].contains('\n');
+            // A leading dot in a case condition is part of the identifier.
+            // Erasing it would erase the entire condition. Insert a name
+            // instead, and validate that it really is a shorthand call below.
+            if enclosure.is_none()
+                && (newline
+                    || root.has_error()
+                        && (name.starts_with([';', ',', '}', '#'])
+                            || tail.trim_start_matches(word).trim().is_empty()))
+                && let Some(token) = root.descendant_for_byte_range(start, start + 1)
+                && token.start_byte() == start
+                && (token.kind() == "identifier"
+                    || token.kind() == "."
+                        && token
+                            .prev_sibling()
+                            .is_none_or(|prev| matches!(prev.kind(), "when" | "in" | "," | "{")))
+                && !in_text(token)
+            {
+                let rest = tail.trim_start_matches(word);
+                if rest.trim().is_empty() {
+                    let suffix = if rest == tail { "x; end" } else { "; end" };
+                    enclosure = Some((start, self.text.len() - rest.len(), suffix));
+                } else if (root.has_error() && (newline || name.starts_with([';', ',', '}', '#'])))
+                    || (newline
+                        && matches!(
+                            self.source(token).trim_start_matches('.').trim(),
+                            "when" | "in" | "else" | "end"
+                        ))
+                {
+                    enclosure = Some((start, start + 1, "x"));
+                }
+            }
+            if !close && !newline {
                 // Prefer a bare dot over a partially typed name.
                 if root.has_error() && partial.is_none() && enclosure.is_none() {
                     partial = self.partial_condition(start);
@@ -401,7 +433,11 @@ impl Document {
                 && tree
                     .root_node()
                     .named_descendant_for_byte_range(dot, at)
-                    .is_some_and(|n| n.kind() == "call")
+                    .is_some_and(|n| {
+                        n.kind() == "call"
+                            || n.parent()
+                                .is_some_and(|p| p.kind() == "implicit_object_call")
+                    })
             {
                 // Collapse the temporary tokens to zero width so a missing
                 // name has no spelling and all user ranges stay exact.

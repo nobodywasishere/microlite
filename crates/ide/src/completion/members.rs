@@ -5,6 +5,7 @@ use super::{
     Ctx, Document,
 };
 use microlite_syntax::{ancestors, in_text};
+use microlite_types::Receiver;
 use tree_sitter::Node;
 
 // A dangling dot can consume the next line as the method name.
@@ -66,6 +67,24 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         }
         return;
     }
+    // In a shorthand call the method token includes its leading dot.
+    // The token on the left may be a keyword, a comma or an ampersand.
+    let dot = left.len();
+    if let Some(method) = ctx
+        .doc
+        .tree
+        .root_node()
+        .named_descendant_for_byte_range(dot, dot + 1)
+        && let Some(call) = method
+            .parent()
+            .filter(|n| n.kind() == "implicit_object_call")
+        && call.child_by_field_name("method") == Some(method)
+    {
+        if let Some(recv) = ctx.shorthand_receiver(call, 0) {
+            runtime_members(ctx, call, recv, out);
+        }
+        return;
+    }
     let Some(obj) = receiver(ctx.doc, leaf, end) else {
         return;
     };
@@ -75,13 +94,12 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         }
         return;
     }
-    runtime_members(ctx, obj, out);
+    if let Some(recv) = ctx.receiver(obj, 0) {
+        runtime_members(ctx, obj, recv, out);
+    }
 }
 
-fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, out: &mut Candidates<'_>) {
-    let Some(recv) = ctx.receiver(obj, 0) else {
-        return;
-    };
+fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut Candidates<'_>) {
     // A suggestion must be accessible on every known alternative.
     // Unknown arms retain useful candidates while editing.
     for (_, d) in ctx.visible_members(obj, &recv) {
