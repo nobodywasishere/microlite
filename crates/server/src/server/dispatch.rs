@@ -6,6 +6,8 @@ use super::*;
 pub(super) type Reply<T = Value> = Result<T, (i32, &'static str)>;
 pub(super) const INVALID: (i32, &str) = (-32602, "Invalid parameters");
 
+pub(super) const CANCELLED: (i32, &str) = (-32800, "Request cancelled");
+
 type Handler = fn(&mut Server, &Value) -> Reply;
 
 impl Server {
@@ -13,6 +15,21 @@ impl Server {
     // an error before any handler prepares a partial program.
     pub fn defer_during_indexing(method: &str) -> bool {
         Self::project_query(method).is_some()
+    }
+
+    pub fn is_query(method: &str) -> bool {
+        Self::project_query(method).is_some()
+            || matches!(
+                method,
+                "microlite/autoEnd"
+                    | "textDocument/diagnostic"
+                    | "textDocument/codeAction"
+                    | "textDocument/documentSymbol"
+                    | "textDocument/foldingRange"
+                    | "textDocument/selectionRange"
+                    | "textDocument/prepareRename"
+                    | "textDocument/rename"
+            )
     }
 
     pub(super) fn dispatch(&mut self, method: &str, params: &Value) -> Reply {
@@ -116,6 +133,9 @@ impl Server {
             return Err(INVALID);
         }
         self.prepare_live(uri);
+        if self.cancelled() {
+            return Err(CANCELLED);
+        }
         Ok(&self.open[uri])
     }
 

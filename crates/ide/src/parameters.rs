@@ -24,6 +24,9 @@ pub fn inlay_hints<'a>(ctx: &'a Ctx<'_>, start: usize, end: usize) -> Vec<InlayH
     let mut hints = Vec::new();
     let mut cursor = ctx.doc.tree.walk();
     loop {
+        if (ctx.cancelled)() {
+            return vec![];
+        }
         let node = cursor.node();
         if node.start_byte() < end && node.end_byte() > start {
             if node.is_named() && !node.is_missing() {

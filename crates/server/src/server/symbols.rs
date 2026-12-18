@@ -68,6 +68,9 @@ impl Server {
         let mut matches = Vec::new();
         let mut name = String::new();
         for (uri, index, open) in files {
+            if self.cancelled() {
+                return Value::Null;
+            }
             if (open
                 && !self.sources.contains_key(uri)
                 && self

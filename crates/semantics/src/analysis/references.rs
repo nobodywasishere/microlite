@@ -285,6 +285,9 @@ impl<'a> Ctx<'a> {
     ) -> Checked<Outcome<()>> {
         let mut siblings = None;
         for &byte in candidates {
+            if (self.cancelled)() {
+                return Err("Request cancelled");
+            }
             if sdk
                 && !self
                     .token(byte)

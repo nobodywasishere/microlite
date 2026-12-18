@@ -69,6 +69,9 @@ impl Server {
             files.extend(self.sources.keys().map(String::as_str));
         }
         for uri in files {
+            if self.cancelled() {
+                return Err("Request cancelled");
+            }
             if symbol.local && symbol.targets[0].uri != uri && !self.is_template(uri) {
                 continue;
             }
@@ -132,6 +135,9 @@ impl Server {
             while let Some(&(uri, text, predicate, ref offsets, guarded)) =
                 jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
             {
+                if self.cancelled() {
+                    return Err("Request cancelled");
+                }
                 let mut candidates = offsets.clone();
                 let context = self.reachable_in(uri, &mut graphs);
                 let nested = self.is_template(uri)
@@ -323,11 +329,11 @@ impl Server {
         {
             return value;
         }
-        let result = protocol::locations(
-            &self
-                .search(&symbol, analysis.doc, include, None)
-                .unwrap_or_default(),
-        );
+        let Ok(hits) = self.search(&symbol, analysis.doc, include, None) else {
+            // Interrupted searches must never cache a partial or empty result.
+            return json!([]);
+        };
+        let result = protocol::locations(&hits);
         // Charge the whole cache, so a large list can use free space while
         // preserving the original 2 MiB ceiling.
         const LIMIT: usize = 2 * 1024 * 1024;

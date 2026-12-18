@@ -29,6 +29,9 @@ impl Server {
             analysis.restore_types(saved);
         }
         let report = crate::diagnostics::report(&f.doc, Some(&analysis));
+        if self.cancelled() {
+            return Err(dispatch::CANCELLED);
+        }
         let response = protocol::report(&report.value);
         if report.is_complete() {
             let _ = f.report.set(report.value);
@@ -117,6 +120,9 @@ impl Server {
                 protocol::completion(microlite_ide::completion(&mut analysis, start))
             }
         };
+        if self.cancelled() {
+            return Err(dispatch::CANCELLED);
+        }
         if view.is_none() {
             self.types = analysis
                 .into_cached_types()

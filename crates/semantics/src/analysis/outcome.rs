@@ -2,6 +2,7 @@
 //! A complete query may also have an unknown value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
+    Cancelled,
     MissingBody,
     RecursiveExpression,
     ExpressionDepth,

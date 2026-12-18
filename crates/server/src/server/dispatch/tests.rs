@@ -142,3 +142,47 @@ fn cursor_range_and_reference_options_are_not_interchangeable() {
         Ok(Value::Null)
     );
 }
+
+#[test]
+fn cancelled_queries_leave_no_partial_results_and_edits_are_never_skipped() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut server = open();
+    let text = format!(
+        "foo = 42\n{}def take(x); end\ntake(1, 2)\n",
+        "foo.meow\n".repeat(64)
+    );
+    let edit = json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":URI,"version":3},"contentChanges":[{"text":text}]
+    }});
+    server.request_cancellable(edit, || true);
+    assert_eq!(server.open[URI].doc.version, 3);
+    let at = json!({"textDocument":{"uri":URI},"position":{"line":0,"character":1},
+        "context":{"includeDeclaration":true},
+        "range":{"start":{"line":0,"character":0},"end":{"line":65,"character":0}}});
+    for method in ["references", "inlayHint", "diagnostic"] {
+        let query = json!({"method":format!("textDocument/{method}"),"id":"active","params":at});
+        // Interrupt the traversal after some work. A check confined to the
+        // request boundaries would miss this cancellation entirely.
+        let checks = AtomicUsize::new(0);
+        let response = server
+            .request_cancellable(query.clone(), move || {
+                checks.fetch_add(1, Ordering::Relaxed) >= 12
+            })
+            .unwrap();
+        assert_eq!(response["id"], "active");
+        assert_eq!(response["error"]["code"], -32800, "{method}: {response}");
+        assert!(server.references.is_empty());
+        assert!(server.open[URI].report.get().is_none());
+        assert!(server.types.is_none());
+    }
+
+    let result =
+        |method: &str| json!({"method":format!("textDocument/{method}"),"id":"active","params":at});
+    let references = server.request(result("references")).unwrap();
+    assert_eq!(references["result"].as_array().unwrap().len(), 65);
+    let hints = server.request(result("inlayHint")).unwrap();
+    assert_eq!(hints["result"][0]["label"], ": Int32");
+    let report = server.request(result("diagnostic")).unwrap();
+    assert!(!report["result"]["items"].as_array().unwrap().is_empty());
+}

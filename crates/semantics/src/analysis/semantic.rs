@@ -44,6 +44,9 @@ impl<'a> Ctx<'a> {
         'tree: for (start, skip) in focus.map(|n| (n, None)).into_iter().chain([(root, focus)]) {
             let mut cursor = start.walk();
             while issues.len() < limit {
+                if (self.cancelled)() {
+                    return Outcome::partial((), super::Reason::Cancelled);
+                }
                 let n = cursor.node();
                 let ignore = Some(n) == skip || n.is_error() || n.kind().starts_with("macro_");
                 if !ignore && !n.has_error() {

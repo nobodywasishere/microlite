@@ -95,6 +95,7 @@ pub struct Ctx<'a> {
     pub uri: &'a str,
     pub program: crate::world::Program<'a>,
     pub options: Options,
+    pub cancelled: &'a dyn Fn() -> bool,
     pub(crate) queries: Queries<'a>,
     // Synthesized types live with the query. Never add a speculative
     // receiver or expansion to the workspace's persistent path table.
@@ -146,6 +147,7 @@ impl<'a> Ctx<'a> {
                 method_evidence: None,
             },
             options: Default::default(),
+            cancelled: &|| false,
             queries: Default::default(),
             paths: Default::default(),
             expansion: None,

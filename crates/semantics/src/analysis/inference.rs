@@ -199,6 +199,9 @@ impl<'a> Ctx<'a> {
 
     fn infer(&self, expr: Node<'a>, depth: u8) -> Outcome<Option<Receiver>> {
         let query = &self.queries.inference;
+        if (self.cancelled)() {
+            return Outcome::partial(None, Reason::Cancelled);
+        }
         let previous = query.depth.get();
         let depth = previous.max(depth);
         if Limits::expression(depth) {

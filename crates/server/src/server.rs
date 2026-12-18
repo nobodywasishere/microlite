@@ -61,6 +61,7 @@ pub struct Server {
     references: VecDeque<references::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
+    cancellation: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
     sdk: crate::macros::Live,
@@ -90,6 +91,7 @@ impl Default for Server {
             references: VecDeque::new(),
             parser: crate::parser(),
             compact_unknowns: true,
+            cancellation: None,
             expansions: expansions::Expansions::default(),
             live: Default::default(),
             sdk: Default::default(),
@@ -121,10 +123,39 @@ impl Server {
         };
     }
 
+    // Only read requests can be interrupted. Even an already-cancelled
+    // caller must apply document and project changes in their original order.
+    pub fn request_cancellable(
+        &mut self,
+        message: Value,
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Option<Value> {
+        if message.get("id").is_none() || !Self::is_query(message["method"].as_str()?) {
+            return self.request(message);
+        }
+        self.cancellation = Some(Box::new(cancelled));
+        let reply = self.request(message);
+        self.cancellation = None;
+        reply
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancellation.as_ref().is_some_and(|check| check())
+    }
+
     pub fn request(&mut self, message: Value) -> Option<Value> {
         let method = message["method"].as_str()?;
         let params = &message["params"];
-        let response = self.dispatch(method, params);
+        let response = if self.cancelled() {
+            Err(dispatch::CANCELLED)
+        } else {
+            let response = self.dispatch(method, params);
+            if self.cancelled() {
+                Err(dispatch::CANCELLED)
+            } else {
+                response
+            }
+        };
         let id = message.get("id")?;
         Some(match response {
             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -252,6 +283,9 @@ impl Server {
         renaming: bool,
     ) -> Ctx<'a> {
         let mut analysis = Ctx::new(uri, doc, files, self.target(uri));
+        if let Some(check) = &self.cancellation {
+            analysis.cancelled = &**check;
+        }
         analysis.use_program(&self.live);
         analysis.prepare_request(
             &self.snapshot(),
