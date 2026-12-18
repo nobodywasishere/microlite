@@ -1,0 +1,72 @@
+name: Release
+
+# Push a tag such as v0.42.2 from a commit that passed CI. The tag must match
+# Cargo.toml, extension/package.json and a "Changes in" section of FEATURES.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check that the tag matches the release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          grep -qx "version = \"$version\"" Cargo.toml
+          test "$(node -p 'require("./extension/package.json").version')" = "$version"
+          grep -qx "## Changes in $version" FEATURES.md
+      - name: Install tree-sitter CLI and vsce
+        run: npm install --global tree-sitter-cli@0.27.2 @vscode/vsce@2.31.1
+      - name: Bundle the Crystal 1.22.3 standard library
+        run: |
+          git clone --quiet --depth 1 --branch 1.22.3 https://github.com/crystal-lang/crystal.git "$RUNNER_TEMP/crystal"
+          node bundle-stdlib.mjs "$RUNNER_TEMP/crystal"
+      - name: Build the WASM worker
+        run: |
+          rustup target add wasm32-wasip1
+          # The runner image ships versioned LLVM tools without an unversioned llvm-ar.
+          export AR_wasm32_wasip1="$(command -v llvm-ar || ls /usr/bin/llvm-ar-* 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$AR_wasm32_wasip1" ]; then sudo apt-get install -y llvm && AR_wasm32_wasip1=llvm-ar; fi
+          curl -fsSL --retry 3 'https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0%2Bm.tar.gz' -o "$RUNNER_TEMP/wasi.tar.gz"
+          echo "44eae14c5093874a6f1166107a78ee07422dfd054ba9be3d13763852eab2b3e5  $RUNNER_TEMP/wasi.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/wasi.tar.gz" -C "$RUNNER_TEMP"
+          WASI_SYSROOT="$RUNNER_TEMP/wasi-sysroot-35.0+m" ./wasm.sh
+          test "$(wc -c < extension/microlite.wasm)" -le 12756369
+      - name: Package the extension
+        working-directory: extension
+        run: vsce package --no-dependencies --out "microlite-$VERSION.vsix"
+      - name: Run the worker suite against the packaged extension
+        run: python3 scripts/test-vsix.py "extension/microlite-$VERSION.vsix"
+      - name: Publish to the Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: vsce publish --packagePath "extension/microlite-$VERSION.vsix"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The notes are this version's section of FEATURES.md.
+          awk -v heading="## Changes in $VERSION" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' FEATURES.md > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" "extension/microlite-$VERSION.vsix" \
+            --title "Microlite $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

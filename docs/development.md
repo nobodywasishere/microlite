@@ -51,6 +51,9 @@ Keep the version bump and release notes in one commit.
 1. Change `workspace.package.version` in `Cargo.toml` and the version in `extension/package.json`. Update `Cargo.lock` with `cargo metadata --offline --format-version 1 > /dev/null`.
 2. When a release changes the language server, build both hosts and run the [release gate](../bench/phase-baseline.md#running-the-gate) against the previous release. Record the versions, digests, native and WASM results, edit timings and timing verdict there. Review every changed definition and flag regressions before tagging.
 3. Update the banner and add the newest changes first in [FEATURES.md](../FEATURES.md). Run `cargo test --locked --test release` to check the version and release notes. Native LSP, MCP and the packaged worker also check the version during initialization.
+4. Push the commit and wait for CI to pass. Then tag that commit and push the tag, for example `git tag v0.42.2 && git push origin v0.42.2`.
+
+The [release workflow](../.github/workflows/release.yml) checks that the tag matches both versions and a `Changes in` section. It bundles the Crystal 1.22.3 standard library, builds the WASM worker and the VSIX, and runs the worker suite against the package. Then it publishes to the Visual Studio Marketplace and creates a GitHub release with the VSIX and that section of the notes. Publishing needs a Marketplace Personal Access Token for the `nobodywasishere` publisher in the `VSCE_PAT` repository secret.
 
 ## Reusing query results
 
