@@ -932,3 +932,53 @@ fn returns_in_prior_declarations_do_not_hide_reachable_script_errors() {
         assert_eq!(errors.len(), count, "{code}: {errors:?}");
     }
 }
+
+#[test]
+fn unchanged_value_parameters_prove_a_receiver_without_call_sites() {
+    for (declaration, parameter, ty) in [
+        ("", "v : Int32", "Int32"),
+        ("struct Point; end", "v : Point", "Point"),
+        (
+            "abstract struct Enum; end\nenum Color; Blue; end",
+            "v : Color",
+            "Color",
+        ),
+        ("struct Tuple; end", "*v : String", "Tuple"),
+        ("struct NamedTuple; end", "**v", "NamedTuple"),
+    ] {
+        for calls in ["", "\nf(unknown)"] {
+            let mut s = ready(&format!(
+                "{declaration}\ndef f({parameter})\n  v.unknown_member\nend{calls}"
+            ));
+            expect(
+                &mut s,
+                &[&format!("Undefined method 'unknown_member' for {ty}")],
+            );
+        }
+    }
+}
+
+#[test]
+fn parameter_absence_requires_a_closed_type_and_an_unchanged_binding() {
+    for source in [
+        "def f(v); v.meow; end\nf(1)",
+        "def f(v = 1); v.meow; end",
+        "class Base; end\nclass Child < Base; def meow; end; end\ndef f(v : Base); v.meow; end",
+        "abstract struct Base; end\nstruct Point < Base; def meow; end; end\ndef f(v : Base); v.meow; end",
+        "struct Point; end\nstruct Point; def meow; end; end\ndef f(v : Point); v.meow; end",
+        "struct Point; end\nclass Box(Point); def f(v : Point); v.meow; end; end",
+        "struct Point; end\ndef f(v : Point) forall Point; v.meow; end",
+        "def f(v : Int32); v = unknown if cond; v.meow; end",
+        "def f(v : Int32); g(out v); v.meow; end",
+        "def f(v : Int32); each { |v| v.meow }; end",
+        "def f(v : Int32 | String); v.meow; end",
+        "def f(v : Int32?); v.meow; end",
+        "struct Tuple; def meow; end; end\ndef f(*v); v.meow; end",
+        "struct Tuple; end\ndef f(*v); v = other; v.meow; end",
+        "struct Point; macro method_missing(call); end; end\ndef f(v : Point); v.meow; end",
+        "require \"./missing\"\ndef f(v : Int32); v.meow; end",
+    ] {
+        let errors = report(&mut ready(source));
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+    }
+}

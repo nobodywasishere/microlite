@@ -303,6 +303,43 @@ impl<'a> Ctx<'a> {
 
     fn required_receivers(&self, receiver: Node<'a>) -> Option<Vec<Receiver>> {
         let source = self.single_write(receiver)?;
+        // An unmodified parameter has an exact provider only when its
+        // restriction cannot admit a subtype. Splat bindings always have
+        // the tuple's methods, regardless of the unknown elements.
+        if super::hints::parameter(source.kind()) {
+            let target = match source.kind() {
+                "splat_param" => self.paths.member("Tuple"),
+                "double_splat_param" => self.paths.member("NamedTuple"),
+                "param" => {
+                    let ty = source
+                        .children_by_field_name("type", &mut source.walk())
+                        .find(Node::is_named)?;
+                    if ty.kind() != "constant"
+                        || self.type_variable(ty)
+                        || super::declared_spelling(self.doc, source)? != self.doc.source(ty)
+                    {
+                        return None;
+                    }
+                    let target = self
+                        .paths
+                        .member(&self.resolve_type(source, self.doc.source(ty)));
+                    let declarations = self.constant_targets(&target.name);
+                    if declarations.is_empty()
+                        || !declarations.iter().all(|(_, d)| {
+                            !d.generated
+                                && !d.is_abstract()
+                                && (d.kind == 10
+                                    || d.kind == 23 && d.signature.starts_with("struct "))
+                        })
+                    {
+                        return None;
+                    }
+                    target
+                }
+                _ => return None,
+            };
+            return Some(vec![target]);
+        }
         if source.kind() == "constant" && receiver == source {
             let ty = self.receiver(source, 0)?;
             // A constant value and a type literal have different providers.
@@ -380,19 +417,31 @@ impl<'a> Ctx<'a> {
         }
         let id = self.local(value)?;
         let assign = id.parent()?;
-        let source = match assign.kind() {
-            "assign" if assign.named_child_count() == 2 => assign.child_by_field_name("rhs")?,
-            "type_declaration" => assign.child_by_field_name("value")?,
-            _ => return None,
+        let (source, scope, incoming) = if super::hints::parameter(assign.kind()) {
+            if assign.kind() == "param" && assign.child_by_field_name("type").is_none() {
+                return None;
+            }
+            let method = assign.parent()?.parent()?;
+            if method.kind() != "method_def" {
+                return None;
+            }
+            (assign, method.child_by_field_name("body")?, None)
+        } else {
+            let source = match assign.kind() {
+                "assign" if assign.named_child_count() == 2 => assign.child_by_field_name("rhs")?,
+                "type_declaration" => assign.child_by_field_name("value")?,
+                _ => return None,
+            };
+            let scope = assign
+                .parent()
+                .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
+            (source, scope, Some(id))
         };
-        let scope = assign
-            .parent()
-            .filter(|n| matches!(n.kind(), "expressions" | "then" | "else"))?;
         let mut writes = crate::index::Steps::new(Limits::DIAGNOSTIC_WRITES, "DIAGNOSTIC_WRITES");
         if !scope.byte_range().contains(&value.start_byte())
             || crate::index::conditions::writes(self.doc, scope, value, &mut writes, false)?
                 .as_slice()
-                != [Some(id)]
+                != [incoming]
         {
             return None;
         }
