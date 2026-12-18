@@ -411,3 +411,59 @@ test("the WASM worker expands SDK ECR from live buffers without launching a gene
   assert.equal((await target(4))[0].uri, uri);
   assert.deepEqual(await query("microlite/macroRequests", {}), []);
 });
+
+test("interactive reads pass queued searches and reports without crossing changes or barriers", async () => {
+  const worker = await readFile(new URL("../worker.js", import.meta.url), "utf8");
+  const messages = [];
+  const port = { postMessage: response => messages.push(response) };
+  new Function("self", worker)(port);
+  const send = data => port.onmessage({ data });
+  // Record the actual dispatch order, including notifications. A cancelled
+  // request must never enter the interpreter on a non-isolated web host.
+  const engine = `export function createEngine() {
+    let version = 0;
+    return msg => {
+      if (msg.id == null) { version++; return; }
+      return { id: msg.id, result: version };
+    };
+  }`;
+  await send({ bytes: [], url: "data:text/javascript," + encodeURIComponent(engine),
+    request: { id: 0, method: "initialize" } });
+  send({ id: 1, method: "textDocument/diagnostic" });
+  send({ id: 2, method: "textDocument/references" });
+  send({ id: 3, method: "textDocument/completion" });
+  send({ id: 4, method: "textDocument/hover" });
+  send({ method: "textDocument/didChange" });
+  send({ id: 5, method: "textDocument/inlayHint" });
+  send({ id: 6, method: "workspace/symbol" });
+  send({ method: "$/cancelRequest", params: { id: 6 } });
+  send({ id: 7, method: "microlite/barrier" });
+  await send({ id: 8, method: "textDocument/signatureHelp" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages.filter(m => !m.error).map(m => [m.id, m.result]), [
+    [0, 0], [3, 0], [4, 0], [2, 0], [1, 0], [5, 1], [7, null], [8, 1]
+  ]);
+  assert.deepEqual(messages.filter(m => m.error).map(m => [m.id, m.error.code]), [[6, -32800]]);
+});
+
+test("WASM observes cancellation during a reference search and retries the same query cleanly", async t => {
+  const { createEngine } = await import("../engine.js");
+  const run = await createEngine(await readFile(new URL("../microlite.wasm", import.meta.url)));
+  const doc = { uri: "file:///main.cr" };
+  const text = "value = 1\n" + "value\n".repeat(128);
+  run({ method: "textDocument/didOpen", params: { textDocument: { ...doc, text, version: 1 } } });
+  const query = { id: "refs", method: "textDocument/references", params: {
+    textDocument: doc, position: { line: 0, character: 2 }, context: { includeDeclaration: true }
+  } };
+  const flag = new Int32Array(new SharedArrayBuffer(4));
+  // Trigger the flag at a known checkpoint, independent of machine speed.
+  const load = Atomics.load;
+  let reads = 0;
+  t.mock.method(Atomics, "load", (view, index) => {
+    if (view === flag && ++reads === 12) Atomics.store(flag, 0, 1);
+    return load(view, index);
+  });
+  assert.equal(run(query, flag).error.code, -32800);
+  assert.ok(reads < 32, "stopped partway through the scan");
+  assert.equal(run(query).result.length, 129);
+});

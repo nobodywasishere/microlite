@@ -4,6 +4,13 @@
 use microlite_server::Server;
 use std::cell::RefCell;
 
+// The worker cannot process messages while executing WASM. The host can
+// still signal the current request through a shared cancellation flag.
+#[link(wasm_import_module = "microlite")]
+unsafe extern "C" {
+    fn cancelled() -> i32;
+}
+
 thread_local! {
     static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static SERVER: RefCell<Server> = RefCell::new(Server::default());
@@ -18,10 +25,17 @@ pub extern "C" fn request_buffer(len: usize) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dispatch() -> usize {
+pub extern "C" fn dispatch(cancellable: bool) -> usize {
     BUFFER.with_borrow_mut(|buf| {
         let request = serde_json::from_slice(buf).expect("host sends JSON");
-        let reply = SERVER.with_borrow_mut(|server| server.request(request));
+        let reply = SERVER.with_borrow_mut(|server| {
+            if cancellable {
+                // SAFETY: the host import reads one flag, never WASM memory.
+                server.request_cancellable(request, || unsafe { cancelled() != 0 })
+            } else {
+                server.request(request)
+            }
+        });
         buf.clear();
         if let Some(reply) = reply {
             serde_json::to_writer(&mut *buf, &reply).unwrap();

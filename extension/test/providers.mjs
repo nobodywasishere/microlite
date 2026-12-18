@@ -6,6 +6,9 @@ import { createRequire } from "node:module";
 import { delimiter, parse, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// A retried read starts in a microtask. Background work then yields a turn
+// to let the worker service interactive queries before running that read.
+const workerTurn = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
 const root = new URL("../", import.meta.url);
 const main = await readFile(new URL("main.cjs", root), "utf8");
 const worker = await readFile(new URL("worker.js", root), "utf8");
@@ -516,7 +519,7 @@ test("inlay hints stay pending through edits until the latest range is ready", a
   host.edit(main, "value = false");
   main.validateRange = () => span(0, 0, 13);
   host.replies.shift()();
-  await tick();
+  await workerTurn();
   assert.equal(settled, false, "a stale reply must not clear the editor");
   assert.equal(host.replies.length, 1);
   host.replies.shift()();
@@ -777,6 +780,8 @@ test("cancellation releases a request immediately, even with no worker reply", a
   const wait = new Promise(resolve => setImmediate(() => resolve("waiting")));
   assert.equal(await Promise.race([pending, wait]), undefined);
   assert.ok(disposed);
+  const signal = host.sent.at(-1).cancellation;
+  assert.equal(Atomics.load(signal, 0), 1);
   host.replies.shift()();
   host.delay = false;
   assert.equal((await symbols(a, {}))[0].name, "greet");
@@ -1709,7 +1714,7 @@ test("live diagnostics recheck the active project after indexing, disk reads and
     m.method === "textDocument/diagnostic" && m.params.textDocument.uri === key);
   const check = async () => {
     t.mock.timers.tick(500);
-    await new Promise(resolve => setImmediate(resolve));
+    await workerTurn();
     return host.diagnostics.get(sourceUri)?.map(d => d.code);
   };
   assert.deepEqual(await check(), []);
@@ -1761,7 +1766,7 @@ test("a target switch invalidates an in-flight report and a changed config falls
   await host.indexing.closed.promise;
   const check = async () => {
     t.mock.timers.tick(500);
-    await new Promise(resolve => setImmediate(resolve));
+    await workerTurn();
     return host.diagnostics.get(sourceUri)?.map(d => d.code);
   };
   host.delay = true;

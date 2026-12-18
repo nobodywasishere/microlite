@@ -659,6 +659,12 @@ async function connect(context) {
   function request(method, params, token) {
     if (failure) return Promise.reject(failure);
     const message = { jsonrpc: "2.0", id: ++id, method, params };
+    // A synchronous WASM call cannot receive another worker message. On
+    // desktop and isolated web hosts it can still read this request's flag.
+    if (token?.onCancellationRequested && typeof SharedArrayBuffer !== "undefined" &&
+        globalThis.crossOriginIsolated !== false) {
+      message.cancellation = new Int32Array(new SharedArrayBuffer(4));
+    }
     const response = new Promise((resolve, reject) => {
       pending.set(message.id, { resolve, reject });
       if (method === "initialize") worker.postMessage({ request: message, bytes, url, macroInputs: true });
@@ -668,7 +674,11 @@ async function connect(context) {
     // the new build is later cancelled or cannot produce any records.
     if (method === "microlite/beginExpansions") refresh(params.rootUri);
     const cancellation = token?.onCancellationRequested?.(() => {
-      pending.get(message.id)?.resolve(undefined);
+      const entry = pending.get(message.id);
+      if (!entry) return;
+      if (message.cancellation) Atomics.store(message.cancellation, 0, 1);
+      else worker.postMessage({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id: message.id } });
+      entry.resolve(undefined);
       pending.delete(message.id);
     });
     const label = activity[method];

@@ -3,7 +3,9 @@ export async function createEngine(bytes) {
   const crypto = globalThis.crypto ?? (await import("node:crypto")).webcrypto;
   const badFd = () => 8; // WASI EBADF
   const memory = () => new DataView(instance.exports.memory.buffer);
+  let signal;
   const { instance } = await WebAssembly.instantiate(bytes, {
+    microlite: { cancelled: () => Atomics.load(signal, 0) },
     wasi_snapshot_preview1: {
       fd_read: badFd, fd_write: badFd, fd_close: badFd, fd_seek: badFd,
       fd_fdstat_get: badFd, fd_fdstat_set_flags: badFd,
@@ -32,11 +34,13 @@ export async function createEngine(bytes) {
   const wasm = instance.exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  return request => {
+  return (request, cancellation) => {
     const payload = encoder.encode(JSON.stringify(request));
     const ptr = wasm.request_buffer(payload.length);
     new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
-    const length = wasm.dispatch();
+    signal = cancellation;
+    const length = wasm.dispatch(!!signal);
+    signal = undefined;
     if (!length) return null;
     const response = new Uint8Array(wasm.memory.buffer, wasm.response_buffer(), length);
     return JSON.parse(decoder.decode(response));
