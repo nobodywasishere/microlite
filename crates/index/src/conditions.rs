@@ -406,6 +406,13 @@ pub fn reaching_writes<'a>(doc: &Document, root: Node<'a>, name: &str) -> Option
     Some(writes)
 }
 
+// Skip expression subtrees that cannot write the requested local. The
+// syntax walk still decides whether a matching spelling is a real write.
+fn may_write(doc: &Document, node: Node, name: &str) -> bool {
+    let text = doc.source(node);
+    text.contains(name) && (text.contains('=') || text.contains("out"))
+}
+
 // Walk to this particular read. Only completed siblings and the
 // enclosing conditions run before it, never a sibling branch.
 pub fn writes_before<'a>(
@@ -447,11 +454,13 @@ pub fn writes<'a>(
             )?;
         }
         match scope.kind() {
-            "expressions" | "then" | "else" | "argument_list" => {
+            "expressions" | "then" | "else" | "argument_list" | "call" => {
                 for stmt in scope
                     .named_children(&mut scope.walk())
                     .take_while(|n| *n != next)
-                    .filter(|n| !n.is_extra())
+                    .filter(|n| {
+                        !n.is_extra() && (scope.kind() != "call" || may_write(doc, *n, name))
+                    })
                 {
                     follow(
                         doc,
@@ -515,6 +524,17 @@ fn follow<'a>(
     }
     budget.visit()?;
     let mut run = |n, current: &mut Writes<'a>| follow(doc, n, name, current, exits, budget);
+    let mut nested = |live: &mut Writes<'a>| {
+        if !may_write(doc, node, name) {
+            return Some(());
+        }
+        for child in node.named_children(&mut node.walk()) {
+            if !child.is_extra() && child.kind() != "block" && may_write(doc, child, name) {
+                run(child, live)?;
+            }
+        }
+        Some(())
+    };
     match node.kind() {
         "expressions" | "then" | "else" | "argument_list" => {
             for stmt in node
@@ -540,6 +560,8 @@ fn follow<'a>(
             }) {
                 live.clear();
                 live.push(Some(id));
+            } else {
+                nested(live)?;
             }
         }
         "if" | "unless" | "modifier_if" | "modifier_unless" | "conditional" | "elsif" => {
@@ -650,17 +672,12 @@ fn follow<'a>(
             live.clear()
         }
         "call" => {
-            // Arguments run before the block and can reassign an outer local.
-            if let Some(args) = node.child_by_field_name("arguments")
-                && doc.source(args).contains(name)
-                && (doc.source(args).contains('=') || doc.source(args).contains("out"))
-            {
-                run(args, live)?;
-            }
+            // Evaluate the receiver and arguments before the block.
+            nested(live)?;
             // A yielding call can run its block zero or more times.
             // Assignments to shadowing parameters stay inside the block.
             if let Some(block) = node.child_by_field_name("block")
-                && doc.source(block).contains('=')
+                && may_write(doc, block, name)
                 && !shadows(doc, block, name)
             {
                 let mut body = live.clone();
@@ -690,6 +707,9 @@ fn follow<'a>(
         "return" => live.clear(),
         "break" => merge(&mut exits.breaks, std::mem::take(live)),
         "next" => merge(&mut exits.nexts, std::mem::take(live)),
+        kind if !is_scope(kind) && !kind.starts_with("macro_") => {
+            nested(live)?;
+        }
         _ => {}
     }
     Some(())
