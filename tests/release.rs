@@ -7,7 +7,11 @@ fn release_has_matching_editor_notes_and_benchmark_record() {
 
     let features = include_str!("../FEATURES.md");
     assert!(features.contains(&format!("**Microlite {version} ·")));
-    let changes = features.split("\n## ").nth(1).unwrap();
+    let mut sections = features.split("\n## ").skip(1);
+    let mut changes = sections.next().unwrap();
+    if changes.lines().next() == Some("Unreleased") {
+        changes = sections.next().expect("missing release notes");
+    }
     assert_eq!(
         changes.lines().next().unwrap(),
         format!("Changes in {version}")
