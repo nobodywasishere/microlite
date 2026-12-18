@@ -436,45 +436,57 @@ impl Document {
         }
         if let Some((dot, at, suffix)) = enclosure.or(partial)
             && (self.recovered_dots.is_empty() || self.recovered_dots == [dot])
+            && let Some(tree) = with_suffix(parser, self.text.clone(), dot, at, suffix)
         {
-            let mut text = self.text.clone();
-            text.insert_str(at, suffix);
-            if let Some(mut tree) = parser.parse(&text, None)
-                && !tree.root_node().has_error()
-                && !tree
-                    .root_node()
-                    .named_children(&mut tree.walk())
-                    .any(|n| stray_end(n, &text))
-                && tree
-                    .root_node()
-                    .named_descendant_for_byte_range(dot, at)
-                    .is_some_and(|n| {
-                        n.kind() == "call"
-                            || n.parent()
-                                .is_some_and(|p| p.kind() == "implicit_object_call")
-                    })
-            {
-                // Collapse the temporary tokens to zero width so a missing
-                // name has no spelling and all user ranges stay exact.
-                let pos = point(&self.text, at);
-                tree.edit(&InputEdit {
-                    start_byte: at,
-                    old_end_byte: at + suffix.len(),
-                    new_end_byte: at,
-                    start_position: pos,
-                    old_end_position: Point::new(pos.row, pos.column + suffix.len()),
-                    new_end_position: pos,
-                });
-                self.recovered_dots = vec![dot];
-                self.original = Some(std::mem::replace(&mut self.tree, tree));
-                return;
-            }
+            self.recovered_dots = vec![dot];
+            self.original = Some(std::mem::replace(&mut self.tree, tree));
+            return;
         }
         if let Some((text, old)) = repaired
             && let Some(tree) = parser.parse(&text, Some(&old))
         {
             self.original = Some(std::mem::replace(&mut self.tree, tree));
         }
+    }
+
+    // A dot at the cursor can make the first word of the body parse as
+    // the method name of an otherwise valid condition. Only a cursor
+    // query may split this call. A real multiline send must stay intact
+    // for navigation, diagnostics, and the index.
+    pub fn split_condition(&self, parser: &mut Parser, byte: usize) -> Option<(Self, usize)> {
+        let dot = if self.text.get(..byte)?.ends_with('.') {
+            byte - 1
+        } else {
+            self.text.len() - self.text[byte..].trim_start_matches(word).len()
+        };
+        if self.text.as_bytes().get(dot) != Some(&b'.')
+            || !self.text[dot + 1..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with(['\n', '\r'])
+        {
+            return None;
+        }
+        let call = self
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(dot, dot + 1)?;
+        if !matches!(call.kind(), "call" | "assign_call")
+            || self.recovered_dots.contains(&dot)
+            || self.macro_context(call)
+            || in_text(call)
+        {
+            return None;
+        }
+        condition_keyword(call)?;
+        let mut text = self.projected(0..self.text.len());
+        normalize_cr(&mut text);
+        // A separator alone leaves a missing identifier. Supply both,
+        // then collapse them to the cursor so user offsets stay exact.
+        let tree = with_suffix(parser, text, dot, dot + 1, "x;")?;
+        let mut projected = self.clone();
+        projected.tree = tree;
+        projected.recovered_dots.push(dot);
+        Some((projected, dot))
     }
 
     // Retain the condition's scope when completion is retriggered after
@@ -513,7 +525,10 @@ impl Document {
     /// Recover parser input for a detached syntax fragment without reviving
     /// inactive branches or template markup from the editor buffer.
     pub fn fragment(&self, node: Node) -> Box<str> {
-        let range = node.byte_range();
+        self.projected(node.byte_range()).into_boxed_str()
+    }
+
+    fn projected(&self, range: std::ops::Range<usize>) -> String {
         let mut bytes = match &self.template {
             Some(template) => template.crystal(&self.text).as_bytes()[range.clone()].to_vec(),
             None => self.text.as_bytes()[range.clone()].to_vec(),
@@ -529,9 +544,7 @@ impl Document {
                 }
             }
         }
-        String::from_utf8(bytes)
-            .expect("projected source")
-            .into_boxed_str()
+        String::from_utf8(bytes).expect("projected source")
     }
 
     pub fn source(&self, node: Node) -> &str {
@@ -587,6 +600,45 @@ impl Document {
         }
         (units == 0).then_some(offset)
     }
+}
+
+// Insert a temporary method and any missing delimiters. Collapse the
+// tokens to zero width so no invented name or shifted range escapes.
+fn with_suffix(
+    parser: &mut Parser,
+    mut text: String,
+    dot: usize,
+    at: usize,
+    suffix: &str,
+) -> Option<Tree> {
+    text.insert_str(at, suffix);
+    let mut tree = parser.parse(&text, None)?;
+    let root = tree.root_node();
+    if root.has_error()
+        || root
+            .named_children(&mut root.walk())
+            .any(|n| n.kind() == "identifier" && &text[n.byte_range()] == "end")
+    {
+        return None;
+    }
+    let node = root.named_descendant_for_byte_range(dot, at)?;
+    if node.kind() != "call"
+        && !node
+            .parent()
+            .is_some_and(|p| p.kind() == "implicit_object_call")
+    {
+        return None;
+    }
+    let pos = point(&text, at);
+    tree.edit(&InputEdit {
+        start_byte: at,
+        old_end_byte: at + suffix.len(),
+        new_end_byte: at,
+        start_position: pos,
+        old_end_position: Point::new(pos.row, pos.column + suffix.len()),
+        new_end_position: pos,
+    });
+    Some(tree)
 }
 
 // In an unfinished condition the parser can read the next assignment

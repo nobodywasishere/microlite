@@ -800,3 +800,62 @@ end"#;
         None,
     );
 }
+
+#[test]
+fn trailing_condition_dot_does_not_consume_receiver_evidence_from_the_body() {
+    let lib = "class Sequence\n  def slice(n : Int32); end\n  def head?; end\n  def length; end\nend\nclass Other\n  def seq; end\nend";
+    for keyword in ["if", "unless", "while", "until"] {
+        for prefix in ["", "true && "] {
+            for newline in ["\n", "\r\n"] {
+                let src = format!(
+                    "def f(seq)\n  {keyword} {prefix}seq.¦\n    seq.slice(seq.length)\n  end\nend"
+                )
+                .replace('\n', newline);
+                let (mut s, pos) = setup(lib, &src);
+                let result = request(&mut s, "completion", &pos);
+                let items = result["result"].as_array().unwrap();
+                assert!(
+                    items.iter().any(|i| i["label"] == "head?"),
+                    "{src}: {result}"
+                );
+                assert!(!items.iter().any(|i| i["label"] == "seq"));
+                let hover = query(lib, &src.replace("seq.¦", "se¦q."), "hover");
+                assert_eq!(hover["contents"]["value"], "seq : ~Sequence", "{src}");
+            }
+        }
+    }
+}
+
+#[test]
+fn multiline_conditions_keep_their_only_evidence_and_navigation() {
+    let lib = "class Flag\n  def enabled?; end\n  def activate; end\nend";
+    let src = "def f(flag)\n  if flag.¦\n    enabled?\n    true\n  end\nend";
+    let (mut s, pos) = setup(lib, src);
+    let items = request(&mut s, "completion", &pos);
+    assert!(
+        items["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "activate"),
+        "{items}"
+    );
+    let nav = request(&mut s, "definition", &json!({"line":3,"character":5}));
+    assert_eq!(nav["result"][0]["uri"], LIB, "{nav}");
+    assert_eq!(nav["result"][0]["range"]["start"]["line"], 1);
+}
+
+#[test]
+fn a_reassignment_in_a_condition_body_is_not_a_setter_on_the_open_parameter() {
+    let lib = "class Sequence\n  def cut; end\n  def head?; end\nend\nclass Other\n  def seq=(v); end\nend";
+    let src = "def f(seq)\n  if seq.¦\n    seq = seq.cut\n  end\nend";
+    let items = query(lib, src, "completion");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "head?"),
+        "{items}"
+    );
+}

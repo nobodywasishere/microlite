@@ -153,10 +153,27 @@ impl Server {
             (doc, byte, byte)
         };
 
+        let split = if matches!(method, Query::Completion | Query::Hover) {
+            doc.split_condition(&mut self.parser, start)
+        } else {
+            None
+        };
         let saved = self.types.take().filter(|m| m.key == uri).map(|m| m.value);
-        let mut analysis = self.analysis(uri, doc);
+        // Keep the real continuation when splitting it loses the only
+        // evidence. Temporary syntax node IDs must never enter the cache.
+        let recovered = split.as_ref().and_then(|(alternate, dot)| {
+            let call = alternate
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(*dot, *dot + 1)?;
+            let ctx = self.analysis(uri, alternate);
+            ctx.receiver(call.child_by_field_name("receiver")?, 0)?;
+            Some(ctx)
+        });
+        let cacheable = recovered.is_none() && view.is_none();
+        let mut analysis = recovered.unwrap_or_else(|| self.analysis(uri, doc));
         analysis.options.compact_unknowns = compact;
-        if view.is_none() && doc.template.is_none() {
+        if cacheable && doc.template.is_none() {
             analysis.restore_types(saved);
         }
         let result = match method {
@@ -188,7 +205,7 @@ impl Server {
         if self.cancelled() {
             return Err(dispatch::CANCELLED);
         }
-        if view.is_none() {
+        if cacheable {
             self.types = analysis
                 .into_cached_types()
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
