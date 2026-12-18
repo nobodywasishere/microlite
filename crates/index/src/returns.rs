@@ -124,7 +124,7 @@ fn static_constructor(text: &str) -> Option<Constructor> {
 pub(super) fn forward(doc: &Document, method: Node, expr: Node) -> Option<Summary> {
     let recv = expr.child_by_field_name("receiver")?;
     if expr.kind() != "call"
-        || !matches!(recv.kind(), "identifier" | "instance_var")
+        || !matches!(recv.kind(), "identifier" | "instance_var" | "class_var")
         || method.child_by_field_name("ensure").is_some()
         || method.has_error()
     {
@@ -269,7 +269,7 @@ fn call_receiver<'a>(doc: &Document, method: Node<'a>, recv: Node<'a>) -> Option
     };
     let assignment = id.parent()?;
     let field = assignment.child_by_field_name("rhs")?;
-    if field.kind() != "instance_var"
+    if !matches!(field.kind(), "instance_var" | "class_var")
         || assignment
             .named_children(&mut assignment.walk())
             .filter(|n| !n.is_extra())
@@ -362,7 +362,7 @@ pub(super) fn projection_shape(doc: &Document, expr: Node) -> Option<(usize, boo
 }
 
 pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<String> {
-    if !matches!(id.kind(), "identifier" | "instance_var") {
+    if !matches!(id.kind(), "identifier" | "instance_var" | "class_var") {
         return None;
     }
     let name = doc.source(id);
@@ -405,7 +405,7 @@ fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<
     };
     Some(match expr.kind() {
         "constant" => Source::Constant(types.typed(doc.source(expr))),
-        "identifier" | "instance_var" => Source::Member(member(expr)?),
+        "identifier" | "instance_var" | "class_var" => Source::Member(member(expr)?),
         "index_call" => indexed(expr, false)?,
         "call" if doc.source(expr.child_by_field_name("method")?) == "try" => {
             // @items.try &.[key]? guards the receiver and sends []?.

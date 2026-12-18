@@ -51,6 +51,22 @@ fn definition(lib: &str, usage: &str, line: usize, col: usize) {
 }
 
 #[test]
+fn class_storage_is_visible_from_both_sides_of_a_reopened_type() {
+    let lib = "class Meter\n  @@count = 0\n  @count : String\n  def self.count; @@count; end\nend";
+    for method in ["read", "self.read"] {
+        let usage = format!("class Meter\n def {method}; ¦@@count; end\nend");
+        hover(lib, &usage, "@@count : Int32");
+        definition(lib, &usage, 1, 2);
+    }
+    hover(
+        lib,
+        "class Meter\n def read; ¦@count; end\nend",
+        "@count : String",
+    );
+    hover(lib, "n = Meter.count\n¦n", "n : Int32");
+}
+
+#[test]
 fn property_constructor_supplies_a_namespaced_field_to_reopened_types() {
     let lib = r#"module App
   class Tracker

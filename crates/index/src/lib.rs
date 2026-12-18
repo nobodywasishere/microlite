@@ -691,7 +691,7 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
-        "instance_var" => returns::collect(paths, doc, method, expr),
+        "instance_var" | "class_var" => returns::collect(paths, doc, method, expr),
         "index_call" => {
             let receiver = expr.child_by_field_name("receiver")?;
             let args = expr.child_by_field_name("arguments")?;
@@ -969,7 +969,7 @@ fn receiver_projection(
             })?;
             alternatives(arms)
         }
-        "instance_var" => returns::collect(paths, doc, method, expr),
+        "instance_var" | "class_var" => returns::collect(paths, doc, method, expr),
         "call" if expr.child_by_field_name("receiver").is_none() => {
             summarize_value(paths, doc, method, expr, depth + 1)
         }
@@ -1636,7 +1636,7 @@ impl Index {
         if declaration.is_type() || matches!(declaration.kind, 14 | 22) {
             self.constants
                 .push(&self.paths, &declaration.qualified(), pos);
-        } else if declaration.kind == 8 {
+        } else if matches!(declaration.kind, 8 | 13) {
             self.fields.push_id(&self.paths, declaration.owner, pos);
         } else if declaration.callable() {
             self.methods.push_id(&self.paths, declaration.owner, pos);
@@ -1698,7 +1698,7 @@ impl Index {
                         summarize(&self.paths, doc, node)
                     } else if node.kind() == "macro_def" {
                         macros::expression(&self.paths, doc, body?)
-                    } else if kind == 8 {
+                    } else if matches!(kind, 8 | 13) {
                         field_initializer(&self.paths, doc, node).map(Summary::Named)
                     } else if node.kind() == "const_assign" {
                         returns::constant(&self.paths, doc, node, owner)
@@ -1798,7 +1798,7 @@ impl Index {
             protected: visibility == Some("protected"),
             descendants: 0,
             generated: false,
-            field_restriction: kind == 8 && node.kind() == "type_declaration",
+            field_restriction: matches!(kind, 8 | 13) && node.kind() == "type_declaration",
             lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
             enum_predicate: false,
             literal_enum: node.kind() == "enum_def"

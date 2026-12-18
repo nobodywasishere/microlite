@@ -355,7 +355,7 @@ impl<'a> Ctx<'a> {
                         return self.call_result(expr, depth);
                     }
                     let owner = self.implicit(expr);
-                    if owner.class {
+                    if owner.class && expr.kind() == "instance_var" {
                         return None;
                     }
                     return self.field_type(&owner, self.doc.source(expr));

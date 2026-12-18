@@ -196,7 +196,13 @@ impl<'a> Ctx<'a> {
         if at.is_some_and(|n| {
             matches!(
                 n.kind(),
-                "identifier" | "constant" | "instance_var" | "operator"
+                "identifier"
+                    | "constant"
+                    | "instance_var"
+                    | "class_var"
+                    | "self"
+                    | "yield"
+                    | "operator"
             )
         }) {
             return at;
@@ -930,12 +936,12 @@ impl<'a> Ctx<'a> {
         self.assigned_value(assign, id, infer).or_else(|| {
             // The field restriction holds after every successful write.
             // Other constructor evidence may no longer describe this value.
-            if id.kind() != "instance_var" {
+            if !matches!(id.kind(), "instance_var" | "class_var") {
                 return None;
             }
             let owner = self.implicit(id);
             let name = self.doc.source(id);
-            if owner.class {
+            if owner.class && id.kind() == "instance_var" {
                 return None;
             }
             let (_, field) = self.field_targets(&owner, name).into_iter().next()?;
@@ -1279,9 +1285,9 @@ impl<'a> Ctx<'a> {
             return vec![];
         }
         let name = self.doc.source(node);
-        if node.kind() == "instance_var" {
+        if matches!(node.kind(), "instance_var" | "class_var") {
             let owner = self.implicit(node);
-            return if owner.class {
+            return if owner.class && node.kind() == "instance_var" {
                 vec![]
             } else {
                 self.field_targets(&owner, name)
