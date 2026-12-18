@@ -209,9 +209,11 @@ A `~` prefix means Microlite knows some possible types and could not infer the r
 
 ## Project settings
 
-Open the project root. For navigation, Microlite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
+For live analysis, Microlite uses the active entrypoint if its `require` graph reaches the open Crystal file. With automatic discovery it tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order and uses the first match.
 
-Put `.microlite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. For example, this configuration covers Ameba’s CLI and schema builder.
+If no program reaches the file, Microlite treats it as its own entrypoint. This works for one-off scripts, new library files and specs, even without an open folder. The file gets the prelude and everything it requires, including a spec helper if imported. Workspace flags and the selected Crystal version still apply. A type reopening in another file only counts if the program loads it.
+
+To configure targets, add `.microlite.json` to the workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. For example, this configuration covers Ameba’s CLI and schema builder.
 
 ```json
 {

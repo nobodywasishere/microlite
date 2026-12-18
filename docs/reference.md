@@ -93,9 +93,9 @@ Microlite checks unsaved Crystal and ECR buffers without running Crystal. Syntax
 
 After indexing, Microlite checks calls against the active program, even in methods nobody calls. It can flag missing or extra arguments, invalid labels, missing or unexpected blocks, and incompatible argument types. For a union, the message can show a combination of types that no overload accepts. It also checks literal initializers and returns against explicit types.
 
-For a complete call like `"tea".szie`, Microlite underlines `szie` when it can rule out every provider of that name. It checks scalar literals, simple local assignments, type names and verified constructors in the active Crystal program. For example, when a local can hold a string or `nil`, `value.size` can report an undefined method on `Nil`. The guard in `value.size if value` rules out that case.
+For a complete call like `"tea".szie`, Microlite underlines `szie` when it can rule out every provider of that name. It checks scalar literals, initialized locals, type names and verified constructors. Both `foo = 1` and `foo : Int32 = 1` give Microlite enough evidence to flag `foo.meow`. A type annotation alone is insufficient. For example, when a local can hold a string or `nil`, `value.size` can report an undefined method on `Nil`. The guard in `value.size if value` rules out that case.
 
-This check needs a known target, a reachable entrypoint and an indexed prelude. An unresolved import or macro that could reopen any type can silence it across the program. Uncertain effects confined to one type only affect lookups that depend on it. Microlite also leaves uncertain receivers, custom factories, `method_missing` hooks and ECR template calls out of this check. It checks the latest edit first and limits work in large files.
+This check needs a known platform, an indexed prelude and a complete set of imports. Standalone scripts need no configuration. An unresolved import or macro that could reopen any type can silence it across the program. Uncertain effects confined to one type only affect lookups that depend on it. Microlite also leaves uncertain receivers, custom factories, `method_missing` hooks and ECR template calls out of this check. It checks the latest edit first and limits work in large files.
 
 In VS Code, type `foo(1` and open **Quick Fix** to insert the closing parenthesis. Microlite checks the proposed edit against the current buffer before offering it.
 
@@ -119,9 +119,11 @@ With Crystal on PATH, VS Code checks files saved inside an open, trusted local w
 
 ## Project settings
 
-Open the project root. For navigation, Microlite tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order. It uses the first program whose relative requires reach the open file. Otherwise it follows the file's own requires. Files from unrelated programs and specs stay separate.
+For live analysis, Microlite uses the active entrypoint if its `require` graph reaches the open Crystal file. With automatic discovery it tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order and uses the first match.
 
-Put `.microlite.json` in each workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. The [Ameba example](../examples/ameba/.microlite.json) covers its CLI and schema builder. For just the two CLI versions on either side of the `1.23.0-dev` guard, use the following settings.
+If no program reaches the file, Microlite treats it as its own entrypoint. This works for one-off scripts, new library files and specs, even without an open folder. The file gets the prelude and everything it requires, including a spec helper if imported. Workspace flags and the selected Crystal version still apply. A type reopening in another file only counts if the program loads it.
+
+To configure targets, add `.microlite.json` to the workspace folder. Give each entrypoint a unique name to analyze the same source under different Crystal versions. The [Ameba example](../examples/ameba/.microlite.json) covers its CLI and schema builder. For just the two CLI versions on either side of the `1.23.0-dev` guard, use the following settings.
 
 ```json
 {
