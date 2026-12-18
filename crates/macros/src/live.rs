@@ -606,6 +606,16 @@ fn opaque_splice(doc: &Document) -> bool {
     }
 }
 
+// Declarations and nested expansions stay in the file of the invocation.
+// Keep diagnostic effects with that file so a replay can retire them too.
+#[derive(Default)]
+struct FileEffects {
+    incomplete: bool,
+    open_owners: HashSet<String>,
+    reflections: Vec<(HashSet<String>, Site)>,
+    finished: bool,
+}
+
 #[derive(Default)]
 pub struct Live {
     // Reflection and runtime lookup share the same require order and
@@ -620,10 +630,20 @@ pub struct Live {
     incomplete: bool,
     open_owners: HashSet<String>,
     source_gaps: HashMap<String, HashSet<String>>,
-    reflections: Vec<(HashSet<String>, Site)>,
+    effects: Vec<FileEffects>,
+    order: Vec<usize>,
+    // Keep at most one unpublished graph and the count of reusable files.
+    // Consecutive edits can shorten the prefix before the next query.
+    prefix: Option<(Box<Live>, usize)>,
 }
 
 impl Live {
+    fn reflections(&self) -> impl Iterator<Item = &(HashSet<String>, Site)> {
+        self.order
+            .iter()
+            .flat_map(|&i| &self.effects[i].reflections)
+    }
+
     pub fn complete_for(&self, owner: &str) -> bool {
         !self.incomplete
             && effects::complete(&self.open_owners, owner)
@@ -653,13 +673,13 @@ impl Live {
         self.displaced(uri, old, next).is_none()
     }
 
-    // Return the previous graph on an incompatible change. An immediate
-    // repair can then run the same validity checks against its old source.
+    // An incompatible edit displaces the graph. If we can keep a prefix,
+    // return an empty graph instead of retaining a second copy for undo.
     pub fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
-        if !self.paths.iter().any(|path| path == uri) {
-            return None;
-        }
-        if old.same_macro_declarations(next)
+        let graph = self.prefix.as_ref().map_or(&*self, |(old, _)| old.as_ref());
+        let file = graph.paths.iter().position(|path| path == uri)?;
+        let same = old.same_macro_declarations(next);
+        if self.prefix.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
             // Hygienic names embed invocation offsets. Body edits can
             // reuse them when every expansion starts at the same byte.
@@ -677,7 +697,36 @@ impl Live {
             }
             // Rebasing may have consumed part of the overlay.
             *self = Self::default();
+            return Some(Self::default());
         }
+        // All physical declarations are registered before the first call.
+        // Earlier files can read them (including macro definition lines), but
+        // cannot see later generated declarations. Finished hooks, including
+        // generated ones, run last and can observe the entire suffix.
+        if same
+            && old
+                .declarations
+                .iter()
+                .zip(&next.declarations)
+                .all(|(a, b)| {
+                    a.macro_scope.is_none() || a.range.start_line() == b.range.start_line()
+                })
+            && let Some(edit) = graph.order.iter().position(|&i| i == file)
+        {
+            let end = graph.order[..edit]
+                .iter()
+                .position(|&i| graph.effects[i].finished)
+                .unwrap_or(edit);
+            if end > 0 {
+                if let Some((_, retained)) = &mut self.prefix {
+                    *retained = (*retained).min(end);
+                } else {
+                    self.prefix = Some((Box::new(std::mem::take(self)), end));
+                }
+                return Some(Self::default());
+            }
+        }
+        self.prefix = None;
         Some(std::mem::take(self))
     }
 
@@ -711,7 +760,23 @@ impl Live {
         inputs: Option<super::Inputs<'_>>,
         order: Vec<usize>,
     ) -> Self {
+        Self::default().recollect_with(files, target, inputs, order)
+    }
+
+    pub fn recollect_with(
+        mut self,
+        files: &[(&str, &Index)],
+        target: &crate::target::Target,
+        inputs: Option<super::Inputs<'_>>,
+        order: Vec<usize>,
+    ) -> Self {
+        let prefix = self
+            .prefix
+            .take()
+            .filter(|(old, _)| old.matches(files, target) && old.order == order);
+        drop(self);
         let mut live = Self {
+            effects: (0..files.len()).map(|_| FileEffects::default()).collect(),
             target: target.clone(),
             paths: files.iter().map(|f| f.0.to_owned()).collect(),
             ..Self::default()
@@ -722,7 +787,6 @@ impl Live {
         let mut macros = Macros::default();
         let mut hooks = Macros::default();
         let owners = &mut live.owners;
-        let generated = crate::types::Interner::default();
         let mut overlays: Vec<Option<Index>> = (0..files.len()).map(|_| None).collect();
         let mut pending = Vec::new();
         let mut finished = Vec::new();
@@ -736,6 +800,7 @@ impl Live {
             sources.push((i, std::mem::take(&mut added[i])));
             let index = files[i].1;
             for site in index.sites.iter().rev().filter(|s| s.finished()) {
+                live.effects[i].finished = true;
                 finished.push(Work::source(i, site));
             }
         }
@@ -743,6 +808,27 @@ impl Live {
         for cached in added {
             install(&mut hooks, cached);
         }
+        // Reinstall generated definitions and hooks at their original point
+        // in require order. No macro evaluation or fragment parsing here.
+        if let Some((mut old, end)) = prefix {
+            live.location_macros = old.location_macros;
+            for &i in &order[..end] {
+                let (_, added) = sources.pop().unwrap();
+                install(&mut hooks, added);
+                let (uri, source) = files[i];
+                live.effects[i] = std::mem::take(&mut old.effects[i]);
+                if old.position_sensitive.contains(uri) {
+                    live.position_sensitive.insert(uri.to_owned());
+                }
+                if let Some(index) = old.indexes.remove(uri) {
+                    let from = source.declarations.len();
+                    install(&mut hooks, register(&mut macros, i, &index, from));
+                    owners.register(i, &index, from);
+                    overlays[i] = Some(index);
+                }
+            }
+        }
+        live.order = order;
         let mut parser = crate::parser();
         loop {
             // Schedule a file only after its dependencies had a chance to
@@ -755,7 +841,14 @@ impl Live {
                 for site in index.sites.iter().rev().filter(|s| !s.finished()) {
                     pending.push(Work::source(i, site));
                 }
-                schedule(&mut pending, &hooks, i, index, 0, &mut live.incomplete);
+                schedule(
+                    &mut pending,
+                    &hooks,
+                    i,
+                    index,
+                    0,
+                    &mut live.effects[i].incomplete,
+                );
             }
             let Some(Work {
                 file: i,
@@ -774,11 +867,12 @@ impl Live {
             {
                 continue;
             }
+            let file = &mut live.effects[i];
             let depth = trail.ancestors.len();
             if let Job::Site(site) = &job
                 && !trail.enter(site)
             {
-                live.incomplete = true;
+                file.incomplete = true;
                 continue;
             }
             let (uri, original) = files[i];
@@ -821,8 +915,8 @@ impl Live {
                 effects,
                 reads,
             } = job.expand(i, &ctx, &mut parser, tables, depth);
-            live.incomplete |= effects.unbounded;
-            live.open_owners.extend(effects.open_owners);
+            file.incomplete |= effects.unbounded;
+            file.open_owners.extend(effects.open_owners);
             let Some((source, origin)) = output else {
                 continue;
             };
@@ -832,7 +926,7 @@ impl Live {
                     Job::Added { hook, .. } => {
                         let candidate = &hooks[owner][*hook];
                         let Some(parsed) = candidate.parsed(&ctx, &mut parser) else {
-                            live.incomplete = true;
+                            file.incomplete = true;
                             continue;
                         };
                         Site {
@@ -847,13 +941,13 @@ impl Live {
                         }
                     }
                 };
-                live.reflections.push((reads, site));
+                file.reflections.push((reads, site));
             }
             if source.trim().is_empty() {
                 continue;
             }
             if !trail.charge(source.len()) {
-                live.incomplete = true;
+                file.incomplete = true;
                 continue;
             }
             // Hygienic temporary names include the invocation byte offset.
@@ -861,21 +955,27 @@ impl Live {
                 live.position_sensitive.insert(uri.into());
             }
             let local = !owner.is_empty() && !escapes_owner(&source);
+            // Reusing a single file must not pin every discarded expansion
+            // from that generation in a shared interner.
+            let generated = overlays[i]
+                .as_ref()
+                .map(|index| index.paths.clone())
+                .unwrap_or_default();
             let Some(mut fragment) = Index::fragment_in(&generated, &mut parser, source, owner)
             else {
                 if local {
-                    live.open_owners.insert(owner.to_owned());
+                    file.open_owners.insert(owner.to_owned());
                 } else {
-                    live.incomplete = true;
+                    file.incomplete = true;
                 }
                 continue;
             };
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
             }
-            live.open_owners
+            file.open_owners
                 .extend(fragment.incomplete_sites.iter().cloned());
-            live.incomplete |= fragment.requires.iter().any(|path| {
+            file.incomplete |= fragment.requires.iter().any(|path| {
                 !original.requires.contains(path)
                     && !original
                         .project_requires
@@ -896,7 +996,7 @@ impl Live {
                 };
                 let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
                 let Some(&id) = index.constants.get(&owner).and_then(|ids| ids.last()) else {
-                    live.open_owners.insert(owner.to_owned());
+                    file.open_owners.insert(owner.to_owned());
                     continue;
                 };
                 let d = &mut index.declarations[id];
@@ -909,6 +1009,7 @@ impl Live {
                     nested.start = start;
                     nested.anchor = anchor;
                     let queue = if nested.finished() {
+                        file.finished = true;
                         &mut finished
                     } else {
                         &mut pending
@@ -921,7 +1022,7 @@ impl Live {
                     });
                 }
             } else if !fragment.sites.is_empty() {
-                live.incomplete = true;
+                file.incomplete = true;
             }
             if fragment.declarations.is_empty() {
                 continue;
@@ -938,7 +1039,7 @@ impl Live {
                 install(&mut hooks, register(&mut macros, i, index, from));
                 owners.register(i, index, from);
                 if !in_hook {
-                    schedule(&mut pending, &hooks, i, index, from, &mut live.incomplete);
+                    schedule(&mut pending, &hooks, i, index, from, &mut file.incomplete);
                 }
             }
         }
@@ -947,6 +1048,12 @@ impl Live {
                 live.indexes.insert((*uri).into(), index);
             }
         }
+        for effects in &live.effects {
+            live.incomplete |= effects.incomplete;
+            live.open_owners.extend(effects.open_owners.iter().cloned());
+        }
+        live.location_macros
+            .retain(|name| macros.contains_key(name));
         for (name, candidates) in macros {
             if candidates.iter().any(|c| {
                 c.template.get().is_some_and(|d| {
@@ -1302,6 +1409,183 @@ end"#;
             assert!(doc.recovered_dots.is_empty());
             assert!(live.refresh("source", &next, &Index::collect(&doc)));
             assert!(!live.refresh("source", &old, &index(&editing.replace("mine", "other"))));
+        }
+    }
+
+    fn generated(live: &Live, path: &str) -> Vec<String> {
+        live.get(path)
+            .into_iter()
+            .flat_map(|(_, index)| &index.declarations)
+            .filter(|d| d.generated)
+            .map(|d| d.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn edits_in_a_macro_block_reuse_dependencies_and_replay_later_reflection() {
+        // The compiler's record CompilerConfig probe. The record and its
+        // methods remain indexed while recovery drops the whole invocation.
+        let lib = index(
+            r#"macro record(name, *properties)
+  struct {{name.id}}
+    {{yield}}
+    def copy_with; end
+  end
+end
+{% if true %}def retained; end{% end %}"#,
+        );
+        let source = r#"record CompilerConfig, compiler : Compiler do
+  def compile
+    compiler.compile sources, output_filename
+  end
+end"#;
+        let consumer =
+            index("{% if CompilerConfig.has_method?(:copy_with) %}def copied; end{% end %}");
+        let mut old = index(source);
+        let mut live = Live::collect(
+            &[("main", &consumer), ("record", &old), ("lib", &lib)],
+            &DEFAULT_TARGET,
+        );
+        assert_eq!(generated(&live, "main"), ["copied"]);
+        let retained = live.get("lib").unwrap().1.paths.clone();
+        for edit in [
+            "compiler.",
+            "compiler.compil",
+            "compiler.compile",
+            "compiler.",
+            "compiler.finish",
+        ] {
+            let next = index(&source.replace("compiler.compile sources, output_filename", edit));
+            let files = [("main", &consumer), ("record", &next), ("lib", &lib)];
+            let retired = live.get("record").map(|(_, i)| i.paths.release_probe());
+            assert!(!live.refresh("record", &old, &next));
+            assert!(live.get("lib").is_none());
+            live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+            assert!(
+                retained.shared_with(&live.get("lib").unwrap().1.paths),
+                "{edit}"
+            );
+            assert!(retired.is_none_or(|released| released()));
+            let fresh = Live::collect(&files, &DEFAULT_TARGET);
+            for path in ["lib", "record", "main"] {
+                assert_eq!(
+                    generated(&live, path),
+                    generated(&fresh, path),
+                    "{edit} {path}"
+                );
+            }
+            assert_eq!(
+                generated(&live, "main").contains(&"copied".into()),
+                !edit.ends_with('.')
+            );
+            assert_eq!(live.complete_for("CompilerConfig"), !edit.ends_with('.'));
+            old = next;
+        }
+    }
+
+    #[test]
+    fn replays_reinstall_generated_macros_and_hooks_and_retire_old_errors() {
+        let lib = index(
+            r#"macro install
+  macro expose(name)
+    def \{{name.id}}; end
+  end
+end
+install
+class A
+  macro method_added(m)
+    def self.saw_{{m.name}}; end
+  end
+end
+class Other
+  {% if env("UNKNOWN") %}def uncertain; end{% end %}
+end"#,
+        );
+        let old = index("class A\n  {% if env(\"FLAG\") %}def fallback; end{% end %}\nend");
+        let next = index("class A\n  expose :replacement\nend");
+        let mut live = Live::collect(&[("main", &old), ("lib", &lib)], &DEFAULT_TARGET);
+        assert!(!live.complete_for("A"));
+        assert!(!live.refresh("main", &old, &next));
+        let files = [("main", &next), ("lib", &lib)];
+        let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![1, 0]);
+        assert_eq!(generated(&live, "main"), ["replacement", "saw_replacement"]);
+        assert_eq!(
+            generated(&live, "main"),
+            generated(&Live::collect(&files, &DEFAULT_TARGET), "main")
+        );
+        assert!(live.complete_for("A"));
+        assert!(!live.complete_for("Other"));
+    }
+
+    #[test]
+    fn finished_hooks_even_in_earlier_files_see_the_replayed_suffix() {
+        let lib = index("{% if true %}def retained; end{% end %}");
+        let hook = index(
+            r#"class Item
+  macro finished
+    {% if @type.has_method?(:added) %}def seen; end{% end %}
+  end
+end"#,
+        );
+        let old = index("class Item\n  {% if true %}def added; end{% end %}\nend");
+        let next = index("class Item\n  {% if false %}def added; end{% end %}\nend");
+        let mut live = Live::collect(
+            &[("main", &old), ("hook", &hook), ("lib", &lib)],
+            &DEFAULT_TARGET,
+        );
+        assert_eq!(generated(&live, "hook"), ["seen"]);
+        let retained = live.get("lib").unwrap().1.paths.clone();
+        assert!(!live.refresh("main", &old, &next));
+        let files = [("main", &next), ("hook", &hook), ("lib", &lib)];
+        let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+        assert!(retained.shared_with(&live.get("lib").unwrap().1.paths));
+        assert!(generated(&live, "hook").is_empty());
+    }
+
+    #[test]
+    fn queued_edits_replay_from_the_earliest_change_and_recheck_order() {
+        let lib = index("{% if true %}def retained; end{% end %}");
+        let old = index("{% if true %}def added; end{% end %}");
+        let next = index("{% if false %}def added; end{% end %}");
+        for order in [vec![2, 1, 0], vec![1, 2, 0]] {
+            let mut live = Live::collect(
+                &[("main", &old), ("dep", &old), ("lib", &lib)],
+                &DEFAULT_TARGET,
+            );
+            let retained = live.get("lib").unwrap().1.paths.clone();
+            assert!(!live.refresh("main", &old, &next));
+            assert!(!live.refresh("dep", &old, &next));
+            let files = [("main", &next), ("dep", &next), ("lib", &lib)];
+            let same_order = order[0] == 2;
+            let live = live.recollect_with(&files, &DEFAULT_TARGET, None, order);
+            assert_eq!(
+                retained.shared_with(&live.get("lib").unwrap().1.paths),
+                same_order
+            );
+            assert!(generated(&live, "dep").is_empty());
+            assert!(generated(&live, "main").is_empty());
+        }
+    }
+
+    #[test]
+    fn source_dependencies_and_intervening_edits_discard_the_prefix() {
+        let lib = index("{% if Registry.has_constant?(:ACTIVE) %}def active; end{% end %}");
+        let old = index("module Registry; ACTIVE = true; end\n{% if true %}def yes; end{% end %}");
+        let edited =
+            index("module Registry; ACTIVE = true; end\n{% if false %}def yes; end{% end %}");
+        let changed = index("module Registry; end\n{% if false %}def yes; end{% end %}");
+        for intermediate in [false, true] {
+            let mut live = Live::collect(&[("main", &old), ("lib", &lib)], &DEFAULT_TARGET);
+            assert_eq!(generated(&live, "lib"), ["active"]);
+            if intermediate {
+                assert!(!live.refresh("main", &old, &edited));
+                live.refresh("main", &edited, &changed);
+            } else {
+                assert!(!live.refresh("main", &old, &changed));
+            }
+            let files = [("main", &changed), ("lib", &lib)];
+            let live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![1, 0]);
+            assert!(generated(&live, "lib").is_empty());
         }
     }
 

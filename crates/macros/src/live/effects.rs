@@ -411,7 +411,10 @@ impl Live {
         alternatives: &[(&str, &Index)],
     ) -> Option<Box<Self>> {
         let mut extra = Box::new(Self::default());
-        if alternatives.is_empty() && self.reflections.is_empty() && sdk.reflections.is_empty() {
+        if alternatives.is_empty()
+            && self.reflections().next().is_none()
+            && sdk.reflections().next().is_none()
+        {
             return Some(extra);
         }
         let mut macros = Macros::new();
@@ -449,9 +452,8 @@ impl Live {
         // A successful reflection check depends on what declarations were
         // visible to it. Revisit affected checks until no more owners open.
         let mut guards = self
-            .reflections
-            .iter()
-            .chain(&sdk.reflections)
+            .reflections()
+            .chain(sdk.reflections())
             .collect::<Vec<_>>();
         loop {
             let mut changed = false;

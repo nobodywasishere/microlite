@@ -345,14 +345,14 @@ impl Server {
         if self.live.matches(&self.reachable(uri), target) {
             return;
         }
-        self.live = Default::default();
+        let previous_live = std::mem::take(&mut self.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
         if let Some(root) = sdk
             && !self.sdk.matches(&self.sdk_files(uri, root), target)
         {
-            let outgoing = std::mem::take(&mut self.sdk);
+            let mut outgoing = std::mem::take(&mut self.sdk);
             let mut previous = self.previous_sdk.take();
             let files = self.sdk_files(uri, root);
             if let Some(saved) = previous
@@ -368,13 +368,11 @@ impl Server {
                         .is_none_or(|saved| outgoing.file_count() > saved.graph.file_count())
                 {
                     previous = Some(Box::new(PreviousSdk {
-                        graph: outgoing,
+                        graph: std::mem::take(&mut outgoing),
                         edit: None,
                     }));
-                } else {
-                    drop(outgoing);
                 }
-                self.sdk = crate::macros::Live::collect_with(
+                self.sdk = outgoing.recollect_with(
                     &files,
                     target,
                     None,
@@ -384,7 +382,7 @@ impl Server {
             }
         }
         let files = self.reachable(uri);
-        self.live = crate::macros::Live::collect_with(
+        self.live = previous_live.recollect_with(
             &files,
             target,
             self.inputs_for(uri),
@@ -700,6 +698,55 @@ mod expression_cache {
             json!({"textDocument":{"uri":MAIN},"position":{"line":2,"character":2}}),
         )["contents"]["value"]
             .clone()
+    }
+
+    #[test]
+    fn editing_a_macro_block_keeps_required_expansions_in_the_sdk_and_project() {
+        let lib = r#"macro wrap(&block)
+  class Tool
+    {{block.body}}
+  end
+end
+{% if true %}class Compiler; def compile; end; end{% end %}"#;
+        let source = |expr: &str| {
+            format!(
+                "require \"./lib\"\nwrap do\n  def run(compiler : Compiler)\n    {expr}\n  end\nend"
+            )
+        };
+        for sdk in [false, true] {
+            let mut s = Server::default();
+            if sdk {
+                s.stdlib_root = Some("file:///app/".into());
+            }
+            rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":lib}));
+            open(&mut s, MAIN, &source("compiler.compile"));
+            s.prepare_live(MAIN);
+            let retained = s.indexed(LIB).unwrap().1.paths.clone();
+            assert!(s.indexed(MAIN).unwrap().1.methods.get("Tool").is_some());
+            for (version, expr) in ["compiler.", "compiler.compil", "compiler.compile"]
+                .iter()
+                .enumerate()
+            {
+                rpc(
+                    &mut s,
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument":{"uri":MAIN,"version":version+2},
+                        "contentChanges":[{"text":source(expr)}]
+                    }),
+                );
+                s.prepare_live(MAIN);
+                assert!(
+                    retained.shared_with(&s.indexed(LIB).unwrap().1.paths),
+                    "{sdk} {expr}"
+                );
+                assert_eq!(
+                    s.indexed(MAIN).unwrap().1.methods.get("Tool").is_some(),
+                    !expr.ends_with('.'),
+                    "{sdk} {expr}"
+                );
+            }
+        }
     }
 
     #[test]
