@@ -15,7 +15,7 @@ const userUri = workspaceUri + "/user.cr";
 const caller = 'require "./user"\r\ndef greet(user : User)\r\n  user.ready?\r\nend\r\n';
 const user = "class User\n  @name : String\n  def ready?\n    true\n  end\n  def debug\n    @na\n  end\nend\n";
 const other = user.replace("ready?", "other?");
-const doc = (uri, text, languageId = "crystal") => ({ uri, languageId, version: 1, getText: () => text });
+const doc = (uri, text, languageId = "crystal") => ({ uri, languageId, version: 1, getText: () => text, validateRange: range => range });
 const pos = (line, character) => ({ line, character });
 const span = (line, a, b) => ({ start: pos(line, a), end: pos(line, b) });
 const args = (...names) => function (...values) {
@@ -498,6 +498,58 @@ for (const browser of [true, false]) {
     assert.deepEqual(await visible(), expected.slice(3));
   });
 }
+
+test("inlay hints stay pending through edits until the latest range is ready", async t => {
+  const main = doc(sourceUri, 'value = "old"\nnext_line = 1');
+  const host = await activate(t, { documents: [main] });
+  host.configure("inlayHints.enabled", true);
+  const visible = { start: pos(0, 0), end: pos(1, 13) };
+  const hints = () => host.providers.get("hints")(main, visible, {});
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await hints()).map(h => h.label), [": String", ": Int32"]);
+
+  host.delay = true;
+  let settled = false;
+  const pending = hints().finally(() => { settled = true; });
+  await tick();
+  host.edit(main, "value = 2");
+  host.edit(main, "value = false");
+  main.validateRange = () => span(0, 0, 13);
+  host.replies.shift()();
+  await tick();
+  assert.equal(settled, false, "a stale reply must not clear the editor");
+  assert.equal(host.replies.length, 1);
+  host.replies.shift()();
+  assert.deepEqual((await pending).map(h => h.label), [": Bool"]);
+
+  // A current empty response must still remove obsolete hints.
+  host.delay = false;
+  host.edit(main, "value : Bool = false");
+  assert.deepEqual(await host.providers.get("hints")(main, span(0, 0, 20), {}), []);
+});
+
+test("inlay refresh follows dependency edits but stops after cancellation or close", async t => {
+  const main = doc(sourceUri, 'require "./user"\nlog(1)');
+  const lib = doc(userUri, "def log(count : Int32); end");
+  const host = await activate(t, { documents: [main, lib] });
+  host.configure("inlayHints.enabled", true);
+  const hints = token => host.providers.get("hints")(main, span(1, 0, 6), token);
+  assert.equal((await hints({}))[0].label, "count:");
+  for (const action of ["retry", "cancel", "close"]) {
+    host.delay = true;
+    const token = {};
+    const pending = hints(token);
+    await new Promise(resolve => setImmediate(resolve));
+    host.edit(lib, "def log(size : Int32); end");
+    if (action === "cancel") token.isCancellationRequested = true;
+    if (action === "close") main.isClosed = true;
+    host.delay = false;
+    host.replies.shift()();
+    const items = await pending;
+    if (action === "retry") assert.equal(items[0].label, "size:");
+    else assert.equal(items, undefined);
+  }
+});
 
 test("hints are opt-in and live settings discard replies with stale type displays", async t => {
   const manifest = JSON.parse(await readFile(new URL("package.json", root), "utf8"));

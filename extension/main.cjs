@@ -1174,9 +1174,17 @@ exports.activate = async context => {
     languages.registerInlayHintsProvider(selector, {
       onDidChangeInlayHints: client.hints.event,
       async provideInlayHints(doc, visible, token) {
-        const items = await typeRequest("inlayHint", doc, token, {
-          range: { start: point(visible.start), end: point(visible.end) }
-        });
+        // VS Code keeps the old decorations while this promise is pending.
+        // Returning a discarded reply would clear them just as the user types.
+        let items;
+        while (!token.isCancellationRequested && !doc.isClosed && !client.stopped) {
+          const revision = client.revision;
+          const range = doc.validateRange(visible);
+          items = await typeRequest("inlayHint", doc, token, {
+            range: { start: point(range.start), end: point(range.end) }
+          });
+          if (items !== undefined || revision === client.revision) break;
+        }
         return items?.map(item => {
           const hint = new vscode.InlayHint(position(item.position), item.label, item.kind);
           hint.paddingLeft = item.paddingLeft;
