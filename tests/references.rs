@@ -1260,3 +1260,83 @@ fn highlights_in_templates_share_captures_but_exclude_markup_and_escaped_tags() 
     assert!(highlights(&mut server, VIEW, 0, 0).is_empty());
     assert!(highlights(&mut server, VIEW, 1, 4).is_empty());
 }
+
+#[test]
+fn compiler_traced_structural_calls_and_generated_readers_never_authorize_partial_renames() {
+    let model = include_str!("fixtures/references/src/model.cr");
+    let main = include_str!("fixtures/references/src/main.cr");
+    // All eleven physical calls to play, label and title in the compiler
+    // trace. Two unrelated getters have the same spelling and virtual line.
+    let groups = [
+        (
+            3,
+            6,
+            vec![location(ENTRY, 3, 6, 10), location(ENTRY, 9, 6, 10)],
+        ),
+        (
+            7,
+            6,
+            vec![location(ENTRY, 5, 6, 11), location(ENTRY, 11, 6, 11)],
+        ),
+        (
+            1,
+            9,
+            vec![
+                location(ENTRY, 4, 6, 11),
+                location(ENTRY, 10, 6, 11),
+                location(MODEL, 4, 4, 9),
+                location(MODEL, 8, 4, 9),
+            ],
+        ),
+        (
+            13,
+            9,
+            vec![location(ENTRY, 13, 10, 15), location(MODEL, 16, 4, 9)],
+        ),
+        (15, 6, vec![location(ENTRY, 14, 10, 14)]),
+    ];
+    let mut server = Server::default();
+    disk(&mut server, MODEL, model);
+    disk(&mut server, ENTRY, main);
+    open(&mut server, MODEL, model);
+    for (line, column, calls) in &groups {
+        assert_eq!(&refs(&mut server, MODEL, *line, *column, false), calls);
+        // Even a rename from a concrete declaration could miss an
+        // unrestricted receiver in a closed file.
+        let reply = rename(&mut server, MODEL, *line, *column, Some("converted"));
+        assert_eq!(reply["error"]["code"], -32803, "{reply}");
+    }
+    server
+        .request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":MODEL}}}));
+    open(&mut server, ENTRY, main);
+    for (_, _, calls) in &groups {
+        for hit in calls.iter().filter(|hit| hit["uri"] == ENTRY) {
+            let at = &hit["range"]["start"];
+            let line = at["line"].as_u64().unwrap() as usize;
+            let col = at["character"].as_u64().unwrap() as usize;
+            assert_eq!(&refs(&mut server, ENTRY, line, col, false), calls);
+            let reply = rename(&mut server, ENTRY, line, col, Some("converted"));
+            assert_eq!(reply["error"]["code"], -32803, "{reply}");
+        }
+    }
+
+    // With an explicit receiver restriction, both calls and only the
+    // intended physical definition can change. A getter is still generated.
+    let typed = main.replace("render(row)", "render(row : Track)");
+    server.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":ENTRY,"version":8},"contentChanges":[{"text":typed}]
+    }}));
+    let reply = rename(&mut server, ENTRY, 3, 6, Some("start"));
+    let edit = |uri, line| json!({"range":location(uri,line,6,10)["range"],"newText":"start"});
+    assert_eq!(
+        reply["result"]["documentChanges"],
+        json!([
+            {"textDocument":{"uri":ENTRY,"version":8},"edits":[edit(ENTRY,3),edit(ENTRY,9)]},
+            {"textDocument":{"uri":MODEL,"version":null},"edits":[edit(MODEL,3)]}
+        ])
+    );
+    for new in [None, Some("converted")] {
+        let reply = rename(&mut server, ENTRY, 4, 6, new);
+        assert_eq!(reply["error"]["code"], -32803, "{reply}");
+    }
+}
