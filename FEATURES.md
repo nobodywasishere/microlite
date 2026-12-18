@@ -1,8 +1,18 @@
 # Microlite feature inventory
 
-**Microlite 0.41.0 · December 18, 2026**
+**Microlite 0.42.0 · December 18, 2026**
 
 Microlite advertises 17 standard LSP providers. Version 0.28.0 added Go to Implementation for types, method declarations and calls, including calls on untyped parameters. The VS Code extension also offers [automatic block closing](extension/README.md#navigation-and-editing) on Enter.
+
+## Changes in 0.42.0
+
+- VS Code pairs brackets and quotes, indents Crystal blocks and aligns branches such as `else` and `rescue`. Automatic insertion of `end` remains optional.
+- Double-clicking selects the whole name in `@user`, `empty?`, `save!` and `Foo::Bar`. [Toggle Line Comment](extension/README.md#navigation-and-editing) uses the appropriate syntax in Crystal, ECR and Slang.
+- Rename Symbol and Find References narrow the search for local variables and parameters to the relevant scopes and templates. Rename still checks for shadowing and conflicts in captured variables.
+- Editing a method signature reuses macro expansions that did not inspect the changed information. Macros that inspect method names, arguments or block support still update as you type.
+- Hover responds faster on untyped parameters in large methods. Microlite reuses earlier checks within each request and still infers types without relying on callers.
+
+The [release benchmark](bench/phase-baseline.md#0410-to-0420) matched all 30,636 definition responses from 0.41.0 and passed all 20 timing checks. The largest slowdown was the 95th percentile for Go to Definition after saving, from 36.3 to 39.4 ms.
 
 ## Changes in 0.41.0
 

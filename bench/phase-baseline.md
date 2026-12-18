@@ -611,6 +611,39 @@ All ten sessions completed 240 edit cycles each with 24/24 exact initial jumps a
 - 0.40.0 used native SHA-256 `855b30292d59684f930ab72021515c9d3763d71a58343c8ee2e61eaa69a8cb7c` and WASM SHA-256 `220bbf0bcf4d23c30217f56488c539e52f2ba6eaf04860bfaec29e4f4518c91b`.
 - 0.41.0 used native SHA-256 `7f20be07a872a594132841e12baf690bc0fea65766d2b802f0565e1832ed9cb0` and WASM SHA-256 `4559100b158cb67719eb06f57a7dbfd888e3bd2d80637c4c6d1d05341dc9c774`.
 
+## 0.41.0 to 0.42.0
+
+On December 18, 2026, we compared the recorded 0.41.0 binaries (`66e128f`) with 0.42.0 built from `1b52009` plus the version changes on Apple Silicon. All 30,636 paired definition responses matched, including destination order and ranges. The two hosts agreed at all 5,092 shared sites.
+
+| Host | Exact | Incorrect or extra | Empty |
+| --- | ---: | ---: | ---: |
+| Native | 4,757 | 91 | 244 |
+| WASM | 4,784 | 91 | 245 |
+
+Times are median p50 / p95 in milliseconds across three definition rounds and five edit rounds.
+
+| Workload | Per build per round | 0.41.0 | 0.42.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.700 / 9.170 | 0.703 / 7.629 |
+| WASM definitions, initial | 1,024 | 1.825 / 8.516 | 1.852 / 6.437 |
+| Native definitions, additional | 4,072 | 0.593 / 5.684 | 0.590 / 4.965 |
+| WASM definitions, additional | 4,096 | 1.769 / 6.837 | 1.765 / 6.020 |
+| Open to definition | 240 | 3.483 / 13.437 | 3.435 / 12.267 |
+| References | 20 | 20.206 / 64.069 | 19.296 / 59.732 |
+| Incomplete line completion | 240 | 4.117 / 29.125 | 3.908 / 30.459 |
+| Save to definition | 240 | 3.100 / 36.329 | 3.135 / 39.405 |
+| Reopen to hover | 240 | 3.034 / 14.303 | 3.004 / 15.379 |
+| Revert to definition | 240 | 2.369 / 12.630 | 2.386 / 11.228 |
+
+**The timing gate passed.** All 20 comparisons stayed within the 15% limit.
+
+All ten sessions completed 240 edit cycles each with 24/24 exact initial jumps and no stale definitions or references. Median session wall time went from 14.84 to 15.07 seconds. Median sampled peak server RSS went from 196.22 to 197.27 MiB.
+
+In a separate replay on a private Crystal application, we loaded both packaged workers and alternated which one received each unsaved edit first. Both returned identical hover and rename preparation responses across 26 edits in the same large method. For the 22 signature changes, median time from the edit through `prepareRename` fell from 953.58 to 6.67 ms. On the eight edits that left the parameter untyped, median time for the subsequent hover fell from 123.38 to 21.38 ms. These measurements exclude applying the rename and are outside the timing gate.
+
+- 0.41.0 used native SHA-256 `7f20be07a872a594132841e12baf690bc0fea65766d2b802f0565e1832ed9cb0` and WASM SHA-256 `4559100b158cb67719eb06f57a7dbfd888e3bd2d80637c4c6d1d05341dc9c774`.
+- 0.42.0 used native SHA-256 `1f8fcfc8b6e57198942002dd930c4acdcc0f105995e2ec0c636506427536ccf7` and WASM SHA-256 `625c8c5aac5cd8d339eaa41342e578ab66333739aaca4d5f7170b48c13bdf10f`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
