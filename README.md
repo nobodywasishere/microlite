@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="extension/icon.png" alt="Microlite icon" width="96">
+</p>
+
 # Microlite
 
 A language server for [Crystal](https://crystal-lang.org) that works as you type, with no compiler run needed. Microlite provides completion, hover with inferred types, diagnostics, Go to Definition, Go to Implementation, Find References, and rename. These work on unsaved buffers, in methods nothing calls yet, and inside ECR templates.
