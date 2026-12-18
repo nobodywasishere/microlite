@@ -59,7 +59,7 @@ impl Server {
     // A method local can escape its document only through a template.
     // Even a bare macro call can insert a template or a generated file
     // from another entrypoint. Use the same wrapper test as host discovery.
-    fn may_render(&self, uri: &str, range: std::ops::Range<usize>) -> bool {
+    fn may_render(&self, uri: &str, range: &std::ops::Range<usize>) -> bool {
         let file = &self.open[uri];
         let scope = &file.doc.text[range.clone()];
         if file.index.templates.iter().any(|s| range.contains(&s.at))
@@ -142,12 +142,32 @@ impl Server {
             jobs.push((uri, text, predicate, candidates, guarded));
         }
 
-        // Avoid even inspecting wrappers when no other file matches.
+        // Local conflicts can rule out an edit immediately. Check the
+        // declaring method and the templates it names first. Keep indirect
+        // captures in the search and preserve reference result order.
         if jobs.len() > 1
             && let Some(range) = local
-            && !self.may_render(&symbol.targets[0].uri, range)
         {
-            jobs.retain(|(uri, ..)| *uri == symbol.targets[0].uri);
+            let source = symbol.targets[0].uri.as_str();
+            if !self.may_render(source, &range) {
+                jobs.retain(|(uri, ..)| *uri == source);
+            } else if new_name.is_some() {
+                let sites = &self.open[source].index.templates;
+                jobs.sort_by_cached_key(|(uri, ..)| {
+                    if *uri == source {
+                        return 0;
+                    }
+                    let path = percent_decode_str(uri).decode_utf8_lossy();
+                    if sites
+                        .iter()
+                        .any(|s| range.contains(&s.at) && s.matches(source, &path))
+                    {
+                        1
+                    } else {
+                        2
+                    }
+                });
+            }
         }
 
         // Each worker has a parser and import traversal. All read the same

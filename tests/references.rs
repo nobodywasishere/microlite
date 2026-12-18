@@ -1497,10 +1497,21 @@ end"#;
     }
 }
 
-#[test]
-fn local_rename_stays_in_the_binding_method_even_with_many_template_namesakes() {
+// Bound work by cancellation polls instead of a machine-dependent timeout.
+fn bounded_rename(server: &mut Server, line: usize, character: usize, new_name: &str) -> Value {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    let query = json!({"id":3,"method":"textDocument/rename","params":{
+        "textDocument":{"uri":ENTRY},"position":{"line":line,"character":character},"newName":new_name
+    }});
+    let checks = AtomicUsize::new(0);
+    server
+        .request_cancellable(query, move || checks.fetch_add(1, Ordering::Relaxed) >= 256)
+        .unwrap()
+}
+
+#[test]
+fn local_rename_stays_in_the_binding_method_even_with_many_template_namesakes() {
     let mut server = workspace();
     let mut text = String::from(
         "def process(context : Post)\n  [1].each { context.title }\n  [1].each { |context| context }\n  context = context\n  occupied = 0\nend\n",
@@ -1517,15 +1528,7 @@ fn local_rename_stays_in_the_binding_method_even_with_many_template_namesakes() 
     }
     text.push_str("process(context: Post.new)\n");
     open(&mut server, ENTRY, &text);
-    // Use a work budget instead of a wall clock. Traversing the other
-    // methods and their templates exhausts this many cancellation polls.
-    let query = json!({"id":3,"method":"textDocument/rename","params":{
-        "textDocument":{"uri":ENTRY},"position":{"line":1,"character":15},"newName":"value"
-    }});
-    let checks = AtomicUsize::new(0);
-    let reply = server
-        .request_cancellable(query, move || checks.fetch_add(1, Ordering::Relaxed) >= 256)
-        .unwrap();
+    let reply = bounded_rename(&mut server, 1, 15, "value");
     let edits = [
         (1, 13, "value"),
         (3, 2, "value"),
@@ -1613,7 +1616,14 @@ fn local_rename_still_rejects_a_template_shared_with_another_method() {
         ENTRY,
         "def show(context)\n  ECR.render(\"row.html.ecr\")\nend\ndef other(context)\n  ECR.render(\"row.html.ecr\")\nend",
     );
-    let reply = rename(&mut server, ENTRY, 0, 10, Some("item"));
+    // This template sorts first but has no connection to either method.
+    // The directly named template should rule out the edit before we scan it.
+    disk(
+        &mut server,
+        "file:///app/archive.ecr",
+        &"<%= context %>".repeat(256),
+    );
+    let reply = bounded_rename(&mut server, 0, 10, "item");
     assert_eq!(reply["error"]["code"], -32803, "{reply}");
     assert_eq!(
         refs(&mut server, ENTRY, 0, 10, false),
