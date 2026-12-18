@@ -30,7 +30,10 @@ function native(messages) {
   const capabilities = replies[0].result.capabilities;
   assert.deepEqual(capabilities.referencesProvider, { workDoneProgress: true });
   capabilities.referencesProvider = true;
-  return replies;
+  // Interactive reads can overtake pending searches. Match JSON-RPC
+  // responses by request order without dropping duplicates or extra frames.
+  const order = new Map(messages.map(({ id }, index) => [id, index]));
+  return replies.sort((a, b) => order.get(a.id) - order.get(b.id));
 }
 
 test("native and WASM agree through unsaved edits and undo", { skip: !process.env.MICROLITE }, async () => {
@@ -406,7 +409,8 @@ test("bundled standard library imports and navigation agree across WASM and nati
     ["json", "JSON", 'JSON.parse("{}")', /def self.parse\(input : String \| IO\)/],
     ["xml", "XML", 'XML.parse("<a/>")', /def self.parse\(string : String/],
     ["digest/sha256", "Digest::SHA256", "sha.dup", /def dup/],
-    ["spec", "Spec", "Spec.to_human(1.second)", /def self.to_human\(span : Time::Span\)/, "spec/dsl"],
+    ["spec", "Spec", "Spec.to_human(1.second)", /def self.to_human\(span : Time::Span\)/, "spec/dsl", false],
+    ["spec", "Spec", "Spec.before_suite { }", /def self.before_suite\(&block\)/, "spec/dsl"],
     ["compress/gzip/reader", "Compress::Gzip::Reader", "reader.unbuffered_rewind", /def unbuffered_rewind : Nil/],
   ];
   const text = [
@@ -415,15 +419,16 @@ test("bundled standard library imports and navigation agree across WASM and nati
     ...examples.map(([, , call]) => call), "end", ""
   ].join("\n");
   send("textDocument/didChange", { textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text }] });
-  for (const [i, [name, owner, call, signature, target = name]] of examples.entries()) {
+  for (const [i, [name, owner, call, signature, target = name, suggested = true]] of examples.entries()) {
     const cursor = 'require "'.length + name.length - 1;
     const path = at("completion", i, cursor).find(item => item.label === name);
     assert.equal(path?.textEdit.newText, name);
     assert.deepEqual(at("definition", i, cursor).map(d => d.uri), [file(name).uri]);
 
-    const member = call.split(".")[1].split("(")[0];
+    const member = call.split(".")[1].split(/[ (]/)[0];
     const line = examples.length + 1 + i, character = call.indexOf(".") + 3;
-    assert.ok(at("completion", line, character).some(item => item.label === member), call);
+    // A :nodoc: method stays navigable when explicitly written.
+    assert.equal(at("completion", line, character).some(item => item.label === member), suggested, call);
     assert.match(at("hover", line, character).contents.value, signature);
     const locations = at("definition", line, character);
     const source = file(target);
