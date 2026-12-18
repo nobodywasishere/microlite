@@ -408,6 +408,46 @@ The `compiler.` edit at `src/compiler/crystal/command.cr:380:16` accounted for a
 - 0.36.0 used native SHA-256 `d1dd672e3e72ce753a29cbb518596dff096f717de454e3f622c716a40c652c40` and WASM SHA-256 `a09974aaa8b52c514bd9c12e0d5671eb7a5641cfce520aa94d6936def48af8e8`.
 - 0.37.0 used native SHA-256 `af09a037b069571c29c7348d1ec1a2f667b88462ac68fd1c901111a04d7c7fe6` and WASM SHA-256 `8377645b87407a2c9acc20407fb59fb3b48aa3dbf264d7f071bf552abaf16c25`.
 
+## 0.37.0 to 0.38.0
+
+On December 17, 2026, we compared `78bfe0a` and `e5bc692` on the same Apple Silicon host. The strict gate rejects any definition change. For this comparison we used a temporary copy that recorded both replies at each disagreement and continued with the same samples, edit checks and 15% timing limit.
+
+Of 30,636 paired definition responses, 30,456 matched exactly. The same 30 sites improved on both hosts in all three rounds. We checked the target file, line and method name of every changed result. All 30 now resolve to the compiler’s single target. No exact answers were lost.
+
+- 28 previously empty results gained definitions. Half were implicit `when .` calls.
+- `context.response.puts` with a heredoc and `LibC::SizeT.new(OUT_BUFFER_SIZE)` each stopped returning two extra overloads.
+
+| Host | Version | Exact | Incorrect | Empty |
+| --- | --- | ---: | ---: | ---: |
+| Native | 0.37.0 | 4,632 | 122 | 338 |
+| Native | 0.38.0 | 4,662 | 120 | 310 |
+| WASM | 0.37.0 | 4,659 | 122 | 339 |
+| WASM | 0.38.0 | 4,689 | 120 | 311 |
+
+Timings show median p50 / p95 in milliseconds across three definition rounds and five edit rounds.
+
+| Workload | Per build per round | 0.37.0 | 0.38.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.543 / 6.752 | 0.552 / 6.854 |
+| WASM definitions, initial | 1,024 | 1.427 / 5.213 | 1.439 / 5.323 |
+| Native definitions, additional | 4,072 | 0.484 / 4.236 | 0.483 / 4.312 |
+| WASM definitions, additional | 4,096 | 1.452 / 4.626 | 1.466 / 4.585 |
+| Open to definition | 240 | 3.232 / 8.778 | 3.372 / 11.487 |
+| References | 20 | 19.305 / 56.674 | 19.642 / 59.055 |
+| Incomplete line completion | 240 | 2.125 / 29.328 | 2.288 / 29.837 |
+| Save to definition | 240 | 2.725 / 26.533 | 2.867 / 26.968 |
+| Reopen to hover | 240 | 2.674 / 12.628 | 2.827 / 13.085 |
+| Revert to definition | 240 | 2.127 / 10.616 | 2.232 / 13.491 |
+
+**The timing gate failed.** Open to definition rose 30.9% at p95 and revert to definition rose 27.1% at p95. The other 18 comparisons passed. Median edit session wall time went from 17.85 to 18.88 seconds.
+
+All ten serial edit sessions completed 240 cycles with 24/24 exact initial jumps and no stale definitions or references. Median sampled peak server RSS was 209.98 MiB for 0.37.0 and 212.20 MiB for 0.38.0.
+
+A separate 24-site completion replay returned the same 3,798 suggestions in the same order, including documentation and insertion edits. Both builds offered the expected method at 22 sites and returned empty lists for the two trailing-dot edits at `src/uri.cr:208`.
+
+- 0.37.0 used native SHA-256 `af09a037b069571c29c7348d1ec1a2f667b88462ac68fd1c901111a04d7c7fe6` and WASM SHA-256 `8377645b87407a2c9acc20407fb59fb3b48aa3dbf264d7f071bf552abaf16c25`.
+- 0.38.0 used native SHA-256 `c2b1a52ae73d952dbdffdc7959e42a10493d6b0c07a752a60280860a341c61ff` and WASM SHA-256 `5705a4ee3712b8c97db06064e9a8f162e45f818e02b4043396ae3f143fe6d07c`.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-one-shared-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
