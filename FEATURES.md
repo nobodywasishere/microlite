@@ -1,10 +1,10 @@
 # Microlite features and release notes
 
-**Microlite 0.42.0 · December 18, 2026**
+**Microlite 0.42.1 · December 18, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
 
-## Unreleased
+## Changes in 0.42.1
 
 - Crystal inside ECR and Slang templates is highlighted even when no `.cr` file has been opened in the window yet.
 - ECR highlighting follows Crystal's ECR lexer. A tag ends at the first `%>`, `<%%` and `<%-%` are literal escapes, and `<%-=` trims and outputs. Multi-line tags keep their Crystal highlighting.
