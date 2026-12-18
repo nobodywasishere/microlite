@@ -12,6 +12,10 @@ The first run fetches four pinned commits into `target/snapshot/git`. For offlin
 
 Each project gets a fresh server, a Linux x86-64 target, the same virtual paths and the complete Crystal 1.22.3 SDK. The [driver](../../examples/snapshot.rs) calls `Server::request` directly.
 
+### Compiler definition checks
+
+The same command opens the pinned Crystal sources as a compiler workspace and checks [19 call sites](definitions.txt) against their compiler targets. Each call must resolve to exactly one location at the expected file and line. This check runs even with `--update`. The fixture uses the [definition benchmark](../README.md) format with one-based UTF-16 positions.
+
 ### Diagnostic sweep
 
 Linux CI also passes `--diagnose-all`. A separate release process tests a standalone typed local in every workspace, including the folderless SDK session. For each application it opens every unmodified Crystal source under `src/` and fails on any diagnostic. It then inserts a missing String method at the start of each buffer. The scan reports how many errors it can detect, saves the silent paths in `target/snapshot/<project>-silent.json` and fails if coverage falls below the pinned counts.

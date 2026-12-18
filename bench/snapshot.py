@@ -44,18 +44,21 @@ def encode(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
-def requests(name, sdk, files, probes):
+def requests(name, sdk, files, probes, *, compiler=False):
     root = f"file:///{name}"
     entry = PROJECTS[name][2]
     folders = [] if not entry else [{"uri": root, "microlite": {"entrypoints": [
         {"path": entry, "crystalVersion": "1.22.3"}]}}]
+    if compiler:
+        folders = [{"uri": root, "microlite": {"stdlibPath": "src", "entrypoints": [
+            {"path": "src/compiler/crystal.cr", "flags": ["i_know_what_im_doing"]}]}}]
     yield {"method": "initialize", "params": {"workspaceFolders": folders,
                                              "microliteHost": {"platform": "linux", "arch": "x64"}}}
     yield {"method": "initialized", "params": {}}
     for file, text in sorted(sdk.items()):
         yield {"method": "microlite/stdlib", "params": {"rootUri": "file:///crystal/src",
                                                         "uri": f"file:///crystal/{file}", "text": text}}
-    if entry:
+    if folders:
         for file, text in sorted(files.items()):
             yield {"method": "microlite/file", "params": {"uri": f"{root}/{file}", "text": text}}
     active = None
@@ -141,6 +144,33 @@ def diagnose_all(name, sdk, files):
         raise ValueError(f"{name}: expected at least {MIN_CONTROLS[name]} missing-method controls")
 
 
+def check_definitions(sdk):
+    # Exact compiler targets are independent of the updatable response hashes.
+    cases = []
+    for row in (CORPUS / "definitions.txt").read_text().splitlines():
+        site, name, target, _ = row.split()
+        file, line, column = site.split(":")
+        probe = dict(file=file, line=int(line)-1, character=int(column)-1, anchor=name)
+        cases.append((probe, target))
+    if len(cases) != 19 or len({(p["file"], p["line"], p["character"]) for p, _ in cases}) != 19:
+        raise ValueError("expected 19 distinct compiler calls")
+    messages = requests("crystal", sdk, sdk, [p for p, _ in cases], compiler=True)
+    data = "".join(encode(m) + "\n" for m in messages
+                   if "id" not in m or m["method"] == "textDocument/definition")
+    output = subprocess.check_output(["cargo", "run", "--release", "--locked", "--quiet",
+                                      "--example", "snapshot"], input=data.encode())
+    errors = []
+    for (probe, expected), line in zip(cases, output.splitlines(), strict=True):
+        locations = json.loads(line)["result"]
+        actual = [loc["uri"].removeprefix("file:///crystal/") + ":" +
+                  str(loc["range"]["start"]["line"] + 1) for loc in locations]
+        if actual != [expected]:
+            errors.append(f"{probe}: expected {expected}, got {actual}")
+    if errors:
+        raise ValueError("\n".join(errors))
+    print(f"Crystal: verified {len(cases)} exact definition targets", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repos", type=Path, help="parent of four local git clones, for offline use")
@@ -154,6 +184,7 @@ def main():
             (q["project"], q["file"], q["line"], q["character"], q.get("replace")) for q in probes}) != len(probes):
         raise ValueError("missing project or duplicate position")
     sdk = sources("crystal", args.repos)
+    check_definitions(sdk)
     types, hashes, limits = set(), [], {}
     with (OUT / "responses.jsonl").open("w") as log:
         for name in PROJECTS:
