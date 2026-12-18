@@ -6,10 +6,16 @@ impl<'a> Ctx<'a> {
         self.resolve_path(&self.owner(node), name, true)
     }
 
-    pub fn visible_members(&self, obj: Node, recv: &Receiver) -> Vec<(&str, &Declaration)> {
+    pub fn visible_members(
+        &self,
+        obj: Node,
+        recv: &Receiver,
+        include: impl Fn(&str, &Declaration) -> bool,
+    ) -> Vec<(&str, &Declaration)> {
         let public = |r: &Receiver| {
-            self.methods(r)
-                .filter(|(_, d)| obj.kind() == "self" || self.accessible(obj, d))
+            self.methods(r).filter(|(uri, d)| {
+                include(uri, d) && (obj.kind() == "self" || self.accessible(obj, d))
+            })
         };
         let mut arms = recv
             .alternatives(&self.paths)
@@ -28,13 +34,21 @@ impl<'a> Ctx<'a> {
         methods
     }
 
-    pub fn constructor(&self, obj: Node, recv: &Receiver) -> Option<&Declaration> {
-        if self.methods(recv).any(|(_, d)| d.name == "new") {
+    pub fn constructor(
+        &self,
+        obj: Node,
+        recv: &Receiver,
+        include: impl Fn(&str, &Declaration) -> bool,
+    ) -> Option<&Declaration> {
+        if self
+            .methods(recv)
+            .any(|(uri, d)| d.name == "new" && include(uri, d))
+        {
             return None;
         }
         self.lookup(recv, "new", true)
             .into_iter()
-            .find(|(_, d)| self.accessible(obj, d))
+            .find(|(uri, d)| include(uri, d) && self.accessible(obj, d))
             .map(|(_, d)| d)
     }
 
@@ -43,13 +57,15 @@ impl<'a> Ctx<'a> {
         recv: &Receiver,
         prefix: &str,
         in_macro: bool,
+        include: impl Fn(&str, &Declaration) -> bool,
     ) -> Vec<&Declaration> {
         let mut result = Vec::new();
         for (scope, macros_only) in self.implicit_scopes(recv) {
             let mut items = self
                 .owner_methods(scope.name, scope.class, !recv.class)
-                .filter(|(_, d)| {
+                .filter(|(uri, d)| {
                     d.name.starts_with(prefix)
+                        && include(uri, d)
                         && ((!macros_only && !in_macro) || d.macro_scope.is_some())
                 })
                 .collect::<Vec<_>>();

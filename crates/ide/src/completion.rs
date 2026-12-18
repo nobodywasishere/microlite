@@ -34,13 +34,18 @@ pub enum CompletionKind {
 }
 
 // Suggest only members available at every known render site.
-pub fn completion(ctx: &mut Ctx<'_>, byte: usize) -> Vec<Completion> {
+pub fn completion(
+    ctx: &mut Ctx<'_>,
+    byte: usize,
+    same_shard: impl Fn(&str) -> bool,
+) -> Vec<Completion> {
+    let include = |uri: &str, d: &Declaration| !d.nodoc || same_shard(uri);
     if !ctx.multiple_renderers() {
-        return completion_at(ctx, byte);
+        return completion_at(ctx, byte, &include);
     }
     let mut result = Vec::new();
     ctx.each_renderer(|analysis| {
-        let items = completion_at(analysis, byte);
+        let items = completion_at(analysis, byte, &include);
         if result.is_empty() {
             result = items;
         } else {
@@ -53,8 +58,12 @@ pub fn completion(ctx: &mut Ctx<'_>, byte: usize) -> Vec<Completion> {
     result
 }
 
-fn completion_at(ctx: &Ctx<'_>, byte: usize) -> Vec<Completion> {
-    let (left, mut out) = Candidates::at(ctx.doc, byte);
+fn completion_at(
+    ctx: &Ctx<'_>,
+    byte: usize,
+    include: &dyn Fn(&str, &Declaration) -> bool,
+) -> Vec<Completion> {
+    let (left, mut out) = Candidates::at(ctx.doc, byte, include);
     if let Some(receiver) = left.strip_suffix('.') {
         members::complete(ctx, receiver, &mut out);
     } else if byte == 0
@@ -73,6 +82,7 @@ fn completion_at(ctx: &Ctx<'_>, byte: usize) -> Vec<Completion> {
 // Provider order is the ranking. A duplicate may supply missing documentation
 // without moving the original item or replacing a higher-priority kind.
 struct Candidates<'a> {
+    include: &'a dyn Fn(&str, &Declaration) -> bool,
     prefix: &'a str,
     range: Span,
     has_operator: bool,
@@ -81,7 +91,11 @@ struct Candidates<'a> {
 }
 
 impl<'a> Candidates<'a> {
-    fn at(doc: &'a Document, byte: usize) -> (&'a str, Self) {
+    fn at(
+        doc: &'a Document,
+        byte: usize,
+        include: &'a dyn Fn(&str, &Declaration) -> bool,
+    ) -> (&'a str, Self) {
         let before = &doc.text[..byte];
         // Editors disagree on whether @, ? and ! belong to a word. Supply
         // the full replacement, including any suffix to the right of the caret.
@@ -105,6 +119,7 @@ impl<'a> Candidates<'a> {
         (
             left,
             Self {
+                include,
                 prefix,
                 range,
                 has_operator,
@@ -112,6 +127,14 @@ impl<'a> Candidates<'a> {
                 seen: BTreeMap::new(),
             },
         )
+    }
+
+    fn macro_methods(&mut self, methods: Vec<(&str, &Declaration)>) {
+        for (uri, d) in methods {
+            if (self.include)(uri, d) {
+                self.method(d);
+            }
+        }
     }
 
     fn method(&mut self, d: &Declaration) {
@@ -184,7 +207,7 @@ def finish; end"#;
         let index = Index::collect(&doc);
         let target = Default::default();
         let mut ctx = Ctx::new("file", &doc, vec![("file", &index)], &target);
-        let items = completion(&mut ctx, byte);
+        let items = completion(&mut ctx, byte, |_| true);
         assert_eq!(
             items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["false", "filter", "find", "fetch", "finish"],

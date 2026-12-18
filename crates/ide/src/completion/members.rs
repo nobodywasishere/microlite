@@ -61,9 +61,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
     };
     if left.ends_with('&') && ctx.doc.macro_context(leaf) && !in_text(leaf) {
         if let Some(ty) = ctx.shorthand_type(leaf, end, 0) {
-            for (_, d) in ctx.api_members(&ty) {
-                out.method(d);
-            }
+            out.macro_methods(ctx.api_members(&ty));
         }
         return;
     }
@@ -89,9 +87,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         return;
     };
     if ctx.doc.macro_context(obj) {
-        for (_, d) in ctx.macro_members(obj) {
-            out.method(d);
-        }
+        out.macro_methods(ctx.macro_members(obj));
         return;
     }
     if let Some(recv) = ctx.receiver(obj, 0) {
@@ -102,7 +98,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
 fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut Candidates<'_>) {
     // A suggestion must be accessible on every known alternative.
     // Unknown arms retain useful candidates while editing.
-    for (_, d) in ctx.visible_members(obj, &recv) {
+    for (_, d) in ctx.visible_members(obj, &recv, out.include) {
         if d.name != "initialize" {
             out.method(d);
         }
@@ -129,7 +125,7 @@ fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut C
         );
     }
     if recv.class
-        && let Some(ctor) = ctx.constructor(obj, &recv)
+        && let Some(ctor) = ctx.constructor(obj, &recv, out.include)
     {
         out.add(
             "new",

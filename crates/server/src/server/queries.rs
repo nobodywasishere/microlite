@@ -55,6 +55,35 @@ impl Server {
         Ok(protocol::actions(uri, f.doc.version, fixes))
     }
 
+    // Use the nearest manifest, even in a monorepo. The SDK and installed
+    // shards can also arrive as source-only trees without a manifest.
+    fn shard<'a>(&self, uri: &'a str) -> &'a str {
+        if let Some(root) = self
+            .stdlib_root
+            .as_ref()
+            .filter(|root| uri.starts_with(*root))
+        {
+            return &uri[..root.len()];
+        }
+        let workspace = Project::find(&self.projects, uri).map_or("", |p| p.root.as_str());
+        let root = uri
+            .rmatch_indices('/')
+            .map(|(i, _)| &uri[..=i])
+            .take_while(|dir| dir.len() > workspace.len())
+            .find(|dir| self.shard_roots.contains(*dir))
+            .unwrap_or(workspace);
+        let mut rest = &uri[root.len()..];
+        if root.is_empty()
+            && let Some((prefix, _)) = uri.rsplit_once("/lib/")
+        {
+            rest = &uri[prefix.len() + 1..];
+        }
+        while let Some((_, tail)) = rest.strip_prefix("lib/").and_then(|s| s.split_once('/')) {
+            rest = tail;
+        }
+        &uri[..uri.len() - rest.len()]
+    }
+
     pub(super) fn query(&mut self, request: Editor<'_>) -> Reply {
         let Editor {
             method,
@@ -117,7 +146,10 @@ impl Server {
                 |uri, path| self.imports(uri, path),
             )),
             Query::Completion => {
-                protocol::completion(microlite_ide::completion(&mut analysis, start))
+                let shard = self.shard(uri);
+                protocol::completion(microlite_ide::completion(&mut analysis, start, |source| {
+                    self.shard(source) == shard
+                }))
             }
         };
         if self.cancelled() {

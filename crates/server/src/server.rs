@@ -71,6 +71,7 @@ pub struct Server {
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
     pub(crate) projects: Vec<Project>,
+    shard_roots: HashSet<String>,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
     pub(crate) spellings: Spellings,
@@ -99,6 +100,7 @@ impl Default for Server {
             macro_api: Default::default(),
             graphs: Mutex::default(),
             projects: vec![],
+            shard_roots: HashSet::new(),
             sources: BTreeMap::new(),
             spellings: Spellings::default(),
             index_state: IndexState::Ready,

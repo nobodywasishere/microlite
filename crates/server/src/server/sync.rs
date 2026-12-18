@@ -12,6 +12,16 @@ impl Server {
             language,
             text,
         } = file;
+        // Only the presence of a manifest matters. It is never a Crystal
+        // source and changing the boundary does not invalidate type inference.
+        if let Some(root) = uri.strip_suffix("shard.yml").filter(|r| r.ends_with('/')) {
+            if text?.is_some() {
+                self.shard_roots.insert(root.into());
+            } else {
+                self.shard_roots.remove(root);
+            }
+            return Ok(Value::Null);
+        }
         let source = text.ok().flatten();
         if !sdk
             && source

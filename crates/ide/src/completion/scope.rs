@@ -31,8 +31,10 @@ pub(super) fn complete(ctx: &Ctx<'_>, byte: usize, path: Option<&str>, out: &mut
         if let Some(api) = ctx.macro_api()
             && namespace.as_deref().unwrap_or("").is_empty()
         {
-            for (_, d) in api.types() {
-                out.add(&d.name, Class, &d.signature, d.documentation.as_deref());
+            for (uri, d) in api.types() {
+                if (out.include)(uri, d) {
+                    out.add(&d.name, Class, &d.signature, d.documentation.as_deref());
+                }
             }
         }
         return;
@@ -53,7 +55,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, byte: usize, path: Option<&str>, out: &mut
         && let Some(recv) = &owner
         && !recv.name.is_empty()
     {
-        for d in ctx.implicit_members(recv, out.prefix, macro_node.is_some()) {
+        for d in ctx.implicit_members(recv, out.prefix, macro_node.is_some(), out.include) {
             out.method(d);
         }
     }
@@ -98,9 +100,7 @@ fn macro_names<'a>(ctx: &Ctx<'a>, node: Node<'a>, byte: usize, out: &mut Candida
         );
     }
     if let Some(api) = ctx.macro_api() {
-        for (_, d) in api.methods("Crystal::Macros") {
-            out.method(d);
-        }
+        out.macro_methods(api.methods("Crystal::Macros"));
     }
 }
 
@@ -129,7 +129,10 @@ fn declarations(
     in_macro: bool,
     out: &mut Candidates<'_>,
 ) {
-    for (_, d) in ctx.declarations() {
+    for (uri, d) in ctx.declarations() {
+        if !(out.include)(uri, d) {
+            continue;
+        }
         if constant(d) {
             let path = d.qualified();
             let (parent, leaf) = path.rsplit_once("::").unwrap_or(("", &path));
