@@ -1,0 +1,218 @@
+3 += -
+1 .. -
+1 < def <(other : Int32) : Bool
+1 << def <<(entry : T) : self
+1 == == : Bool
+3 @@count @@count : Int32
+3 @kind @kind : Catalog::Kind
+3 @stored @stored : Catalog::Entry
+3 @title @title : String
+2 @value @value : T
+2 Array class Array(T)
+4 Bar Bar
+3 Base abstract class Base
+2 Baz Baz
+1 Bool struct Bool
+2 Box struct Box(T)
+2 CODE CODE : Symbol = :ok
+14 Catalog module Catalog
+2 DEFAULT_KIND DEFAULT_KIND : Catalog::Kind = Kind::Foo
+2 Enabled module Enabled
+17 Entry class Entry < Base
+1 Exception class Exception
+2 FLAGS FLAGS : {enabled: Bool, limit: Int32} = {enabled: true, limit: 4}
+5 Foo Foo
+14 Int32 struct Int32
+2 Internal annotation Internal
+2 KINDS KINDS : Array(Catalog::Kind) = [Kind::Foo, Kind::Bar, Kind::Baz]
+14 Kind enum Kind
+2 LABELS LABELS : Hash(Catalog::Kind, String) = {Kind::Foo => "first", Kind::Bar => "second"}
+2 LETTER LETTER : Char = 'A'
+3 LIMIT LIMIT : Int32 = 3
+2 MaybeName alias MaybeName = String?
+3 Named module Named
+2 Native lib Native
+2 RANGE RANGE : Range(Int32, Int32) = 1..4
+3 Shelf class Shelf
+12 String class String
+6 T T : _
+2 [ def [](index : Int32) : T
+1 [ def [](key : Symbol | String) : Catalog::Kind
+1 [ def []=(index : Int32, value : Entry) : Catalog::Entry
+1 [ def [](index : Int32) : Entry
+1 [ def [](index : Int32) : T
+1 [ def [](index : Int32) : Entry
+1 [] def [](index : Int32) : Entry
+1 []= def []=(index : Int32, value : Entry) : Catalog::Entry
+1 active active : String?
+1 active active : String
+2 address address : Pointer(Int32)
+2 adjust fun adjust(amount : Int32) : Int32
+2 adjusted adjusted : Int32
+2 aligned aligned : Int32
+1 amount amount : Int32
+2 arg arg : Catalog::Entry
+1 as as : Catalog::Base
+1 as? as? : Catalog::Named?
+4 bar? def bar? : Bool
+2 baz? def baz? : Bool
+1 block block : Catalog::Entry -> String
+2 boxed boxed : Catalog::Box(Catalog::Entry)
+2 bytes bytes : Int32
+1 call def call(*args : *T) : R
+2 callback callback : Proc(Catalog::Entry, String)
+2 called called : String
+2 caption caption : String
+2 change def change(replacement : Entry) : String
+1 checked checked : Bool
+2 choice choice : Catalog::Kind
+2 chosen chosen : String
+1 clean clean : Bool
+1 converted converted : Catalog::Base
+1 copied copied : Int32 | String
+2 copy copy : _
+1 copy copy : String
+2 count def self.count : Int32
+2 current current : Catalog::Kind
+5 cursor cursor : Int32
+1 describe def describe(prefix : String = "title", *, limit : Int32 = LIMIT) : {String, Int32}
+1 describe def describe(prefix = "title", *, limit : Int32 = LIMIT) : {String, Int32}
+1 describe def self.describe(value : Int32) : Int32
+2 describe def self.describe(value : String) : String
+1 describe def self.describe(value : Int32) : Int32
+2 description description : String
+1 each def each(&block : T ->) : Bool
+1 each def each(&block : T ->) : Catalog::Entry
+4 element element : Catalog::Entry
+2 enabled enabled : Bool
+2 enabled? def enabled? : Bool
+6 entries entries : Array(Catalog::Entry)
+10 entry entry : Catalog::Entry
+2 entrée entrée : Catalog::Entry
+2 ex ex : Exception
+2 exhaustive def self.exhaustive(choice : Kind) : String
+2 exposed fun exposed(num : Int32) : Int32
+3 fallback fallback : String
+1 first_kind first_kind : Catalog::Kind
+2 flag macro flag(method)
+4 foo? def foo? : Bool
+1 format def self.format(person label : String, *parts : Int32, **options) : {String, Int32, _}
+1 format def self.format(person label : String, *parts : Int32, **options) : {String, {Int32, Int32}, _}
+2 formatted formatted : {String, {Int32, Int32}, _}
+2 fresh fresh : Bool
+2 groups groups : Array({Catalog::Entry, String})
+1 heading heading : String
+3 holder holder : Catalog::Shelf
+1 id def id : MacroId
+2 identity def self.identity(item : T) : T forall T
+6 index index : Int32
+1 inferred inferred : Catalog::Entry
+3 initial initial : Catalog::Entry
+1 initialize def initialize(@title : String, @kind : Catalog::Kind = DEFAULT_KIND)
+1 initialize def initialize(@value : T) : T
+1 initialize def initialize(@stored : Entry) : Catalog::Entry
+2 input input : Int32 | String
+1 input input : String
+1 input input : Int32
+2 inspect_kind def self.inspect_kind(kind : Kind) : String?
+1 is_a? is_a? : Bool
+2 item item : T
+9 item item : Catalog::Entry
+1 items items : Array(Catalog::Entry)
+2 iterate def self.iterate(entries : Array(Entry)) : ~Int32
+1 kind abstract def kind : Kind
+1 kind def kind : Kind
+4 kind kind : Catalog::Kind
+1 kind def kind : Kind
+1 kind kind : Catalog::Kind
+1 kind def kind : Kind
+1 kind kind : Catalog::Kind
+3 kind def kind : Kind
+1 kind_code kind_code : Symbol
+4 label label : String
+3 labels labels : Array(String)
+1 letter letter : Char
+1 lifted lifted : Catalog::Named?
+5 limit limit : Int32
+4 list list : Array(Catalog::Entry)
+1 loose def self.loose(raw)
+2 map def map(&block : T -> U) : Array(U) forall U
+2 maybe maybe : Catalog::Entry?
+2 maybe maybe : Catalog::Entry
+2 member member : Catalog::Entry
+2 method method : ASTNode
+2 more def self.more(initial : Entry) : {String, String, {String, {Int32, Int32}, _}}
+2 name def name : String
+1 name name : String?
+2 name def name : String
+1 name name : String?
+1 name name : String
+1 name def name : String
+4 name name : String
+1 name def name : String
+3 name name : String
+1 new def initialize(@title : String, @kind = DEFAULT_KIND)
+1 new def initialize(@value : T)
+1 new def initialize(@title : String, @kind = DEFAULT_KIND)
+1 new def initialize(@stored : Entry)
+2 normalize private def self.normalize(text : String) : String
+5 num num : Int32
+1 number number : Int32
+2 options options : _
+1 output output : String
+1 output output : Exception
+1 output output : Exception | String
+2 parts parts : Int32
+1 person person : String
+3 picked picked : Catalog::Entry
+4 prefix prefix : String
+2 present def self.present(maybe : Entry?) : String?
+2 processed processed : String
+1 range range : Range(Int32, Int32)
+2 raw raw : _
+1 raw_copy def self.raw_copy(num : Int32) : {Pointer(Int32), Int32, Int32, Int32}
+2 record record : Catalog::Entry
+1 render def render : {String, Int32}
+2 replacement replacement : Catalog::Entry
+4 result result : String
+2 result result : {String, String, {String, {Int32, Int32}, _}}
+2 row row : {String, Int32}
+2 run def self.run(input : String | Int32, name : MaybeName) : Exception | String
+9 sample sample : Catalog::Entry
+1 self self : Catalog::Entry.class
+13 self self : Catalog.class
+2 self self : Catalog::Shelf
+4 self self : Catalog.class
+1 settings settings : {enabled: Bool, limit: Int32}
+1 short short : Bool
+2 shown shown : String
+2 size def size : Int32
+2 summarize def self.summarize(entries : Array(Entry)) : Array(String)
+2 summary summary : String
+1 super def name : String
+2 tag tag : {name: String, kind: Catalog::Kind}
+1 tagged tagged : Catalog::Kind
+3 target target : Catalog::Entry
+3 target target : Int32
+5 text text : String
+9 title def title : String
+1 title title : String
+1 title def title : String
+1 title title : String
+1 title def title : String
+1 titles titles : Hash(Catalog::Kind, String)
+2 transform def self.transform(value : String?, fresh : Bool = false) : String
+2 unicode def self.unicode(étagère : Shelf) : String
+1 value def value : T
+2 value value : Int32
+2 value value : String
+1 value def value : T
+2 value value : Catalog::Entry
+2 value value : String?
+2 value value : Catalog::Entry
+1 visible visible : Bool
+2 visible? def visible? : Bool
+3 visit def self.visit(entry : Entry, &block : Entry -> String) : String
+2 width width : Int32
+1 yield yield : String
+2 étagère étagère : Catalog::Shelf
