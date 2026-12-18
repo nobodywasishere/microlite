@@ -30,7 +30,7 @@ Package locally with `@vscode/vsce` on a compatible Node LTS release. The extens
 
 ```sh
 cd extension
-vsce package --no-dependencies --allow-missing-repository
+vsce package --no-dependencies
 python3 ../scripts/test-vsix.py "microlite-$(node -p "require('./package.json').version").vsix"
 ```
 
