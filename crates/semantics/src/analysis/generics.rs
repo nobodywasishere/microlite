@@ -163,6 +163,11 @@ impl Ctx<'_> {
                     _ => self.type_parameter(owner, pack.text())?,
                 };
                 let arms = values.get(start..)?;
+                if let [pack] = arms
+                    && let Some(element) = pack.strip_prefix('*')
+                {
+                    return Some(element.to_owned());
+                }
                 if arms.is_empty() {
                     return None;
                 }

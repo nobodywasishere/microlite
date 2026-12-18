@@ -90,8 +90,6 @@ fn mixed_recursive_and_ambiguous_calls_leave_parameters_open() {
         "def run(n¦); end\n# run(1)\n\"run(1)\"",
         "def run(n¦); run(n); end",
         "def run(n¦); end\ndef run(n : String); end\nrun(\"x\")",
-        "def run(*args¦); end\nrun(1, 2)",
-        "def run(**opts¦); end\nrun(n: 1)",
         "def run(&block¦); end\nrun { 1 }",
     ] {
         check(example, "_");
@@ -139,4 +137,37 @@ fn inherited_and_aliased_calls_do_not_change_the_original_parameter() {
             "_",
         );
     }
+}
+
+#[test]
+fn splat_bindings_are_collections_even_without_calls() {
+    for calls in ["", "\nrun(123, true)", "\nrun()"] {
+        check(&format!("def run(*args¦); end{calls}"), "Tuple");
+        check(&format!("def run(**opts¦); end{calls}"), "NamedTuple");
+    }
+}
+
+#[test]
+fn splat_restrictions_describe_elements_without_assuming_a_fixed_length() {
+    let lib = "class Token\n  def value : String; end\nend\nmodule Items(T)\n  def each(& : T ->); end\nend\nstruct Tuple\n  include Items(Union(*T))\n  def size : Int32; end\nend\n";
+    for calls in ["", "\nread(Token.new)", "\nread(Token.new, Token.new)"] {
+        for (body, ty) in [
+            ("copy¦ = tokens", "Tuple(*Token)"),
+            ("count¦ = tokens.size", "Int32"),
+            ("tokens.each { |item¦| item.value }", "Token"),
+        ] {
+            check(
+                &format!("{lib}def read(*tokens : Token)\n  {body}\nend{calls}"),
+                ty,
+            );
+        }
+    }
+    check(
+        "def f(*args : *Tuple(Int32, Bool))\n copy¦ = args\nend",
+        "Tuple(Int32, Bool)",
+    );
+    check(
+        "def f(**options : Int32)\n copy¦ = options\nend",
+        "NamedTuple",
+    );
 }

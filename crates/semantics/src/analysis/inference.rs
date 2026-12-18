@@ -414,11 +414,11 @@ impl<'a> Ctx<'a> {
                     return narrow(self.joined_type(root, id, depth));
                 }
                 let def = id.parent()?;
-                if let Some(ty) = declared_spelling(self.doc, def).filter(|&ty| ty != UNKNOWN) {
-                    return narrow(value(&self.resolve_type(expr, ty)));
-                }
                 if parameter(def.kind()) {
                     return narrow(infer(def));
+                }
+                if let Some(ty) = declared_spelling(self.doc, def).filter(|&ty| ty != UNKNOWN) {
+                    return narrow(value(&self.resolve_type(expr, ty)));
                 }
                 if def.kind() == "rescue" {
                     return value("Exception");
@@ -458,6 +458,33 @@ impl<'a> Ctx<'a> {
                 self.expanded_result(expr, None, depth)
             }
             "method_def" => self.inferred_return(expr),
+            // A restriction on *args is per element. The body always sees
+            // a tuple, whose length is unknown without specializing a call.
+            "splat_param" | "double_splat_param" => {
+                let named = expr.kind() == "double_splat_param";
+                let container = if named { "NamedTuple" } else { "Tuple" };
+                let Some(ty) = declared_spelling(self.doc, expr).filter(|&t| t != UNKNOWN) else {
+                    return value(container);
+                };
+                if let Some(pack) = ty.strip_prefix(if named { "**" } else { "*" }) {
+                    let ty = self.resolve_type(expr, pack);
+                    return value(if super::generics::base(&ty) == container {
+                        &ty
+                    } else {
+                        container
+                    });
+                }
+                if named {
+                    // A value restriction supplies no field names.
+                    return value(container);
+                }
+                let ty = self.resolve_type(expr, ty);
+                if unions::members(&ty).len() > 1 {
+                    value(&format!("Tuple(*({ty}))"))
+                } else {
+                    value(&format!("Tuple(*{ty})"))
+                }
+            }
             kind if parameter(kind) => {
                 if let Some(ty) = declared_spelling(self.doc, expr).filter(|&ty| ty != UNKNOWN) {
                     return value(&self.resolve_type(expr, ty));

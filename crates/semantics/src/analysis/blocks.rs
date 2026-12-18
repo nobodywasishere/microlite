@@ -73,7 +73,7 @@ fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
     fields
         .items
         .iter()
-        .all(|field| !matches!(field.kind, Kind::Field { .. }))
+        .all(|field| !matches!(field.kind, Kind::Field { .. } | Kind::Splat(_)))
         .then(|| fields.texts())
 }
 
