@@ -215,8 +215,8 @@ pub struct Declaration {
     pub literal_enum: bool,
     extends: Box<[PathId]>,
     pub signature: String,
-    // Relative to the signature, before any forall clause. Only real
-    // method headers without an explicit result have an insertion point.
+    // Insertion point for inferred types in method and constant signatures,
+    // relative to the signature and before any forall clause.
     pub return_slot: Option<u32>,
     pub documentation: Option<String>,
     pub yields: bool,
@@ -1810,7 +1810,8 @@ impl Index {
                 }),
             class_method: class.is_some() || (kind == 12 && !owner.is_empty()),
             signature: signature.to_string(),
-            return_slot: if node.kind() == "method_def"
+            return_slot: if (node.kind() == "method_def"
+                || kind == 14 && node.kind() == "const_assign")
                 && node.child_by_field_name("type").is_none()
             {
                 return_anchor(node, id)

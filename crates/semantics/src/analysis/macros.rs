@@ -301,15 +301,7 @@ impl<'a> Ctx<'a> {
         if root.has_error() || !fragment.recovered_dots.is_empty() {
             return None;
         }
-        let mut generated = Ctx::new(
-            self.uri,
-            fragment,
-            self.program.files.clone(),
-            self.program.target,
-        );
-        generated.paths = self.paths.clone();
-        generated.program.inputs = self.program.inputs;
-        generated.queries.names.program = self.queries.names.program;
+        let mut generated = self.nested(self.uri, fragment);
         generated.expansion = Some(Expansion {
             owner,
             lookup,

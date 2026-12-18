@@ -23,6 +23,105 @@ fn hover(source: &str, lib: &str, compact: bool) -> Value {
 }
 
 #[test]
+fn constant_hover_types_preserve_documentation_visibility_and_explicit_annotations() {
+    for (source, expected) in [
+        ("private D¦EF = 7", "private DEF : Int32 = 7"),
+        ("SIZE : Int64 = 7\nSI¦ZE", "SIZE : Int64 = 7"),
+        ("SIZE : Int64 = 7\nx¦ = SIZE", "x : Int64"),
+        ("VAL¦UE = missing", "VALUE : _ = missing"),
+        ("R¦OW = {1, :a}", "ROW : {Int32, Symbol} = {1, :a}"),
+        ("NUM¦S = 1..5", "NUMS : Range(Int32, Int32) = 1..5"),
+        (
+            "TABLE = [1, unknown]\nT¦ABLE",
+            "TABLE : Array(~Int32) = [1, unknown]",
+        ),
+    ] {
+        assert_eq!(
+            hover(source, "", true)["contents"]["value"],
+            expected,
+            "{source}"
+        );
+    }
+    let lib = "module Box\n  # How many.\n  SIZE = 42\nend";
+    for (source, lib) in [
+        ("module Box\n  # How many.\n  SI¦ZE = 42\nend", ""),
+        ("Box::SI¦ZE", lib),
+    ] {
+        assert_eq!(
+            hover(source, lib, true)["contents"]["value"],
+            "```crystal\nSIZE : Int32 = 42\n```\n\nHow many."
+        );
+    }
+    assert_eq!(
+        hover("B¦ox::SIZE", lib, true)["contents"]["value"],
+        "module Box"
+    );
+}
+
+#[test]
+fn active_and_required_constant_initializers_use_lexical_expression_inference() {
+    let library = r#"module Catalog
+  enum Kind
+    Foo
+    Bar
+  end
+  DEFAULT = Kind::Foo
+  KINDS = [DEFAULT, Kind::Bar]
+  INDEX = begin
+    labels = {Kind::Foo => "first", Kind::Bar => "second"}
+    labels
+  end
+  def self.labels
+    INDEX
+  end
+end"#;
+    for (read, expected) in [
+        ("Catalog::DE¦FAULT", "DEFAULT : Catalog::Kind = Kind::Foo"),
+        (
+            "Catalog::KI¦NDS",
+            "KINDS : Array(Catalog::Kind) = [DEFAULT, Kind::Bar]",
+        ),
+        ("Catalog::IN¦DEX", "INDEX : Hash(Catalog::Kind, String)"),
+        ("it¦em = Catalog::KINDS[0]", "item : Catalog::Kind"),
+        (
+            "co¦py = Catalog::INDEX",
+            "copy : Hash(Catalog::Kind, String)",
+        ),
+        (
+            "re¦ad = Catalog.labels",
+            "read : Hash(Catalog::Kind, String)",
+        ),
+    ] {
+        let reader = format!("class Kind; end\nlabels = false\n{read}");
+        for (source, lib) in [(format!("{library}\n{reader}"), ""), (reader, library)] {
+            assert_eq!(
+                hover(&source, lib, true)["contents"]["value"],
+                expected,
+                "{source}"
+            );
+        }
+    }
+    let declaration = library.replace("INDEX =", "IN¦DEX =");
+    assert_eq!(
+        hover(&declaration, "", true)["contents"]["value"],
+        "INDEX : Hash(Catalog::Kind, String)"
+    );
+}
+
+#[test]
+fn constant_cycles_stop_at_unknown_without_losing_independent_members() {
+    let library = "FIRST = SECOND\nSECOND = FIRST\nROW = {FIRST, 42}";
+    for (source, expected) in [
+        ("F¦IRST", "FIRST : _ = SECOND"),
+        ("R¦OW", "ROW : {_, Int32} = {FIRST, 42}"),
+    ] {
+        assert_eq!(hover(source, library, true)["contents"]["value"], expected);
+        let active = format!("{library}\n{source}");
+        assert_eq!(hover(&active, "", true)["contents"]["value"], expected);
+    }
+}
+
+#[test]
 fn hovering_an_overload_uses_only_its_own_signature_docs_and_return_paths() {
     let source = r#"module Syntax
   class Empty; end

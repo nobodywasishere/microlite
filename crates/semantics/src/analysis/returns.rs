@@ -705,23 +705,21 @@ impl<'a> Ctx<'a> {
             Source::Constant(name) => {
                 let key = self.resolve_in(method.owner(), name);
                 let mut constants = self
-                    .program
-                    .files
-                    .iter()
-                    .flat_map(|(_, index)| {
+                    .contributing(&key)
+                    .flat_map(|(uri, index)| {
                         index
                             .constants
                             .get(&key)
                             .into_iter()
                             .flatten()
-                            .map(|&id| &index.declarations[id])
+                            .map(move |&id| (*uri, &index.declarations[id]))
                     })
-                    .filter(|d| d.kind == 14);
-                let value = constants.next()?;
+                    .filter(|(_, d)| d.kind == 14);
+                let (uri, value) = constants.next()?;
                 if constants.next().is_some() {
                     return None;
                 }
-                self.method_result(target, value, budget)?.name
+                self.constant_result(uri, value, budget)?.name
             }
             Source::Call {
                 member,

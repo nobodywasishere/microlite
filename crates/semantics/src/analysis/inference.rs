@@ -2,7 +2,7 @@
 //! A change of tree, imports, macro expansion or target starts a fresh query.
 //! Indexed method summaries survive independently with their source files.
 use super::{
-    Ctx, Node, Outcome, Reason, Receiver, conditions, declared_spelling,
+    Ctx, Declaration, Document, Node, Outcome, Reason, Receiver, conditions, declared_spelling,
     hints::parameter,
     unions::{self, UNKNOWN},
 };
@@ -11,6 +11,7 @@ use microlite_types::Limits;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    rc::Rc,
 };
 
 // Only the active physical Crystal tree can reuse expression types. Node
@@ -29,15 +30,27 @@ impl CachedTypes {
     }
 }
 
-enum Slot {
+pub(super) enum Slot {
     Pending,
     Resolved(Outcome<Option<Receiver>>),
+}
+
+impl Slot {
+    fn result(&self) -> Outcome<Option<Receiver>> {
+        match self {
+            Self::Resolved(result) => result.clone(),
+            Self::Pending => Outcome::partial(None, Reason::RecursiveExpression),
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Inference {
     pub(super) depth: Cell<u8>,
     slots: RefCell<HashMap<usize, Slot>>,
+    // Declaration identities outlive any nested initializer trees in this
+    // query. Share their slots so cross-file cycles see pending evaluations.
+    pub(super) constants: Rc<RefCell<HashMap<*const Declaration, Slot>>>,
     summaries: RefCell<Vec<Frame>>,
 }
 
@@ -174,10 +187,7 @@ impl<'a> Ctx<'a> {
         if let Some(slot) = query.slots.borrow().get(&expr.id()) {
             // A back edge is provisional. Keep the pending slot intact until
             // its owner returns and memoize the reason with the result.
-            return match slot {
-                Slot::Resolved(result) => result.clone(),
-                Slot::Pending => Outcome::partial(None, Reason::RecursiveExpression),
-            };
+            return slot.result();
         }
         query.slots.borrow_mut().insert(expr.id(), Slot::Pending);
         query.depth.set(depth + 1);
@@ -201,6 +211,74 @@ impl<'a> Ctx<'a> {
         result
     }
 
+    pub(super) fn constant_result(
+        &self,
+        uri: &str,
+        declaration: &Declaration,
+        budget: &mut u8,
+    ) -> Option<Receiver> {
+        if declaration.ty.is_some() {
+            return self.method_result(&self.paths.class(declaration.owner()), declaration, budget);
+        }
+        let slots = &self.queries.inference.constants;
+        let key = std::ptr::from_ref(declaration);
+        let deps = &self.queries.dependencies;
+        if let Some(slot) = slots.borrow().get(&key) {
+            return deps.read(slot.result());
+        }
+        slots.borrow_mut().insert(key, Slot::Pending);
+        let result = deps.capture(|| self.initializer(uri, declaration));
+        slots
+            .borrow_mut()
+            .insert(key, Slot::Resolved(result.clone()));
+        deps.read(result)
+    }
+
+    fn initializer(&self, uri: &str, declaration: &Declaration) -> Option<Receiver> {
+        let value = declaration.value.as_deref()?;
+        fn rhs_at(doc: &Document, at: usize) -> Option<Node<'_>> {
+            let lhs = doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(at, at + 1)?;
+            lhs.parent()?.child_by_field_name("rhs")
+        }
+        if self.uri == uri
+            && self.expansion.is_none()
+            && !declaration.generated
+            && let Some(at) = self.doc.byte_offset(declaration.selection.start)
+            && let Some(rhs) = rhs_at(self.doc, at)
+            && self.doc.source(rhs) == value
+        {
+            return self.hint_type(rhs);
+        }
+
+        // Other files keep source for initializers, not syntax trees. Restore
+        // the declaration's lexical owner without capturing the reader's locals.
+        let owner = declaration.owner();
+        let (source, start) = if owner.is_empty() {
+            (format!("{} = {value}", declaration.name), 0)
+        } else {
+            let prefix = format!("module {owner}\n");
+            (
+                format!("{prefix}{} = {value}\nend", declaration.name),
+                prefix.len(),
+            )
+        };
+        let doc = Document::new(&mut crate::parser(), source, 0);
+        let rhs = rhs_at(&doc, start)?;
+        let mut child = self.nested(uri, &doc);
+        child.program.inputs = self.program.inputs.map(|inputs| inputs.at(uri));
+        child
+            .queries
+            .inference
+            .depth
+            .set(self.queries.inference.depth.get());
+        let result = child.hint_type(rhs);
+        self.depend_on(&child);
+        result
+    }
+
     fn expression(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
         let value = |name: &str| Some(self.paths.member(name));
         let infer = |node| self.hint_type(node);
@@ -209,7 +287,7 @@ impl<'a> Ctx<'a> {
             "yield" => self.template_yield_type(expr),
             "constant" => {
                 let name = self.resolve_type(expr, self.doc.source(expr));
-                for (_, index) in self.contributing(&name) {
+                for (uri, index) in self.contributing(&name) {
                     if let Some(ids) = index.constants.get(&name)
                         && let Some(d) = ids
                             .iter()
@@ -219,8 +297,8 @@ impl<'a> Ctx<'a> {
                         if d.kind == 22 {
                             return value(d.owner());
                         }
-                        return self.method_result(
-                            &self.implicit(expr),
+                        return self.constant_result(
+                            uri,
                             d,
                             &mut (Limits::EXPRESSION_DEPTH - depth),
                         );

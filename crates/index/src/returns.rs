@@ -483,7 +483,16 @@ fn constant_value(
         Limits::hit("INDEX_CONSTANT_DEPTH");
         return None;
     }
-    if let Some(ty) = super::literal_summary(paths, doc, rhs) {
+    // Collection elements may depend on lexical names and other constants.
+    // Leave these for expression inference instead of freezing partial types
+    // (e.g. Array(_) or a bare Tuple) into the index.
+    if matches!(
+        rhs.kind(),
+        "tuple" | "named_tuple" | "array" | "hash" | "range"
+    ) {
+        return None;
+    }
+    if let Some(ty) = literal_type(paths, doc, rhs) {
         return Some(Summary::Named(ty));
     }
     if !matches!(rhs.kind(), "call" | "identifier") {
