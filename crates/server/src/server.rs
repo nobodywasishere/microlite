@@ -380,11 +380,10 @@ impl Server {
         if !self.live.complete_for("") || !self.sdk.complete_for("") {
             return None;
         }
-        let project = Project::find(&self.projects, uri)?;
-        let target = &project.program().target;
+        let project = Project::find(&self.projects, uri);
+        let target = self.target(uri);
         target.arch?;
         target.os?;
-        let project = Some(project);
         let mut alternatives = Vec::new();
         let mut seen: HashSet<_> = files.iter().map(|(path, _)| *path).collect();
         // Walk potential dependencies independently. Don't let an optional
@@ -551,29 +550,36 @@ impl Server {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
         let project = Project::find(&self.projects, uri);
-        project
-            .and_then(|project| {
-                project
-                    .program()
-                    .entries
-                    .iter()
-                    .filter_map(|entry| {
-                        if entry.starts_with("./") {
-                            self.imports(&project.root, entry)
-                                .into_iter()
-                                .next()
-                                .filter(|uri| uri.starts_with(&project.root))
-                        } else {
-                            self.index(entry).map(|_| entry.clone())
-                        }
-                    })
-                    .map(|entry| self.shared_graph(entry, Some(project), cache))
-                    .find(|files| implicit_member || files.iter().any(|(path, _)| *path == uri))
-            })
-            .unwrap_or_else(|| {
-                cache.incomplete = true;
-                self.graph(uri, project, cache)
-            })
+        if let Some(project) = project {
+            let entries = &project.program().entries;
+            // An invalid configuration leaves the selected target unknown.
+            cache.incomplete |= entries.is_empty();
+            for entry in entries {
+                let root = if entry.starts_with("./") {
+                    self.imports(&project.root, entry)
+                        .into_iter()
+                        .next()
+                        .filter(|uri| uri.starts_with(&project.root))
+                } else {
+                    self.index(entry).map(|_| entry.clone())
+                };
+                let Some(root) = root else { continue };
+                let prior = cache.incomplete;
+                let files = self.shared_graph(root, Some(project), cache);
+                if implicit_member || files.iter().any(|(path, _)| *path == uri) {
+                    return files;
+                }
+                // Missing imports in an unrelated program do not affect this one.
+                cache.incomplete = prior;
+            }
+        }
+        // A standalone Crystal file is its own root. SDK fragments can
+        // depend on other files loaded only by their importing program.
+        cache.incomplete |= self
+            .stdlib_root
+            .as_ref()
+            .is_some_and(|root| uri.starts_with(root));
+        self.graph(uri, project, cache)
     }
 
     pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {

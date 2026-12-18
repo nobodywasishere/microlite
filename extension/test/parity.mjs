@@ -360,6 +360,14 @@ test("bundled standard library imports and navigation agree across WASM and nati
   }
   send("textDocument/didClose", { textDocument: large });
 
+  // Outside both workspace folders, with only the SDK and unsaved text.
+  const script = { uri: "file:///workspace/test.cr" };
+  open({ ...script, text: "foo = 1\nfoo.meow" });
+  const missingInScript = () => send("textDocument/diagnostic", { textDocument: script }, true)
+    .items.map(item => item.message);
+  assert.deepEqual(missingInScript(), ["Undefined method 'meow' for Int32"]);
+  send("textDocument/didClose", { textDocument: script });
+
   const mixed = { uri: "file:///workspace/mixed.cr" };
   open({ ...mixed, text: [
     "def report(flag : Bool) : Nil", '  values = [1, "ok"]',

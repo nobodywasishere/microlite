@@ -66,10 +66,13 @@ fn open(s: &mut Server, uri: &str, text: &str) {
     );
 }
 fn report(s: &mut Server) -> Vec<Value> {
+    report_at(s, MAIN)
+}
+fn report_at(s: &mut Server, uri: &str) -> Vec<Value> {
     let r = request(
         s,
         "textDocument/diagnostic",
-        json!({"textDocument":{"uri":MAIN}}),
+        json!({"textDocument":{"uri":uri}}),
     );
     r["items"]
         .as_array()
@@ -209,12 +212,166 @@ fn a_complete_program_and_sdk_are_required() {
     expect(&mut s, &["Undefined method 'drink' for String"]);
     let other = "file:///app/src/leaf.cr";
     open(&mut s, other, "\"tea\".drink");
-    let items = request(
+    let errors = report_at(&mut s, other);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["message"], "Undefined method 'drink' for String");
+}
+
+#[test]
+fn standalone_files_use_their_own_program_with_or_without_a_workspace() {
+    for folders in [
+        json!([]),
+        json!([{"uri":ROOT}]),
+        json!([{"uri":"file:///elsewhere"}]),
+    ] {
+        let mut s = Server::default();
+        request(
+            &mut s,
+            "initialize",
+            json!({
+                "microliteHost":{"platform":"linux","arch":"x64"}, "workspaceFolders":folders
+            }),
+        );
+        sdk(&mut s, "prelude", SDK);
+        let uri = "file:///app/test.cr";
+        open(&mut s, uri, "foo = 1\nfoo.meow");
+        let hover = request(
+            &mut s,
+            "textDocument/hover",
+            json!({
+                "textDocument":{"uri":uri}, "position":{"line":1,"character":1}
+            }),
+        );
+        assert_eq!(hover["contents"]["value"], "foo : Int32");
+        let errors = report_at(&mut s, uri);
+        assert_eq!(errors.len(), 1, "{folders}");
+        assert_eq!(errors[0]["message"], "Undefined method 'meow' for Int32");
+        assert_eq!(
+            errors[0]["range"],
+            json!({"start":{"line":1,"character":4},"end":{"line":1,"character":8}})
+        );
+    }
+}
+
+#[test]
+fn only_the_selected_program_contributes_methods_and_import_gaps() {
+    let mut s = Server::default();
+    request(
         &mut s,
-        "textDocument/diagnostic",
-        json!({"textDocument":{"uri":other}}),
+        "initialize",
+        json!({"workspaceFolders":[{"uri":ROOT}]}),
     );
-    assert_eq!(items["items"], json!([]));
+    sdk(&mut s, "prelude", SDK);
+    let patch = "file:///app/src/patch.cr";
+    let lib = "file:///app/src/app.cr";
+    let leaf = "file:///app/src/leaf.cr";
+    let script = "file:///app/test.cr";
+    let spec = "file:///app/spec/app_spec.cr";
+    open(&mut s, MAIN, "require \"./missing\"");
+    open(&mut s, patch, "struct Int32; def meow; end; end");
+    open(&mut s, lib, "require \"./patch\"\nrequire \"./leaf\"");
+    open(&mut s, leaf, "1.meow\n1.other");
+    open(&mut s, script, "1.meow");
+    open(&mut s, spec, "require \"./spec_helper\"\n1.meow\n1.other");
+    let messages = |s: &mut Server, uri| {
+        report_at(s, uri)
+            .iter()
+            .map(|d| d["message"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let meow = "Undefined method 'meow' for Int32";
+    let other = "Undefined method 'other' for Int32";
+    assert_eq!(messages(&mut s, leaf), [other]);
+    assert_eq!(messages(&mut s, script), [meow]);
+    assert!(messages(&mut s, spec).is_empty());
+    open(
+        &mut s,
+        "file:///app/spec/spec_helper.cr",
+        "require \"../src/app\"",
+    );
+    assert_eq!(messages(&mut s, spec), [other]);
+    edit(&mut s, lib, 2, "require \"./leaf\"");
+    assert_eq!(messages(&mut s, leaf), [meow, other]);
+    assert_eq!(messages(&mut s, spec), [meow, other]);
+    edit(&mut s, MAIN, 2, "require \"./missing\"\nrequire \"./leaf\"");
+    assert!(messages(&mut s, leaf).is_empty());
+    assert_eq!(messages(&mut s, script), [meow]);
+}
+
+#[test]
+fn standalone_requires_and_macro_effects_must_be_accounted_for() {
+    let mut s = Server::default();
+    let uri = "file:///app/test.cr";
+    let patch = "file:///app/patch.cr";
+    open(&mut s, uri, "require \"./patch\"\n1.meow");
+    open(&mut s, patch, "");
+    sdk(&mut s, "prelude", "require \"support\"");
+    assert!(report_at(&mut s, uri).is_empty());
+    sdk(&mut s, "support", SDK);
+    assert_eq!(report_at(&mut s, uri).len(), 1);
+    for (i, source) in [
+        "require \"./missing\"",
+        "struct Int32; def meow; end; end",
+        "struct Int32; def me",
+        "struct Int32; {% if env(\"FEATURE\") %}def meow; end{% end %}; end",
+        "{{ read_file(\"methods.cr\").id }}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        edit(&mut s, patch, i as i32 + 2, source);
+        assert!(report_at(&mut s, uri).is_empty(), "{source}");
+    }
+    edit(&mut s, patch, 7, "struct Int32; def purr; end; end");
+    assert_eq!(report_at(&mut s, uri).len(), 1);
+}
+
+#[test]
+fn a_script_inherits_target_flags_but_only_its_own_imports() {
+    let mut s = ready("struct Int32; def meow; end; end");
+    let uri = "file:///app/script.cr";
+    open(
+        &mut s,
+        uri,
+        "{% if flag?(:feature) %}\nrequire \"./extra\"\n{% end %}\n1.meow",
+    );
+    open(
+        &mut s,
+        "file:///app/extra.cr",
+        "struct Int32; def meow; end; end",
+    );
+    for (name, count) in [("regular", 1), ("feature", 0), ("regular", 1)] {
+        request(
+            &mut s,
+            "microlite/selectEntrypoint",
+            json!({"rootUri":ROOT,"name":name}),
+        );
+        assert_eq!(report_at(&mut s, uri).len(), count, "{name}");
+    }
+}
+
+#[test]
+fn malformed_project_settings_do_not_establish_a_target() {
+    let mut s = Server::default();
+    request(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{
+            "uri":ROOT,"microlite":{"entrypoints":[{"path":"../app.cr"}]}
+        }]}),
+    );
+    sdk(&mut s, "prelude", SDK);
+    open(&mut s, MAIN, "1.meow");
+    expect(&mut s, &[]);
+}
+
+#[test]
+fn standalone_fallback_does_not_treat_sdk_fragments_as_scripts() {
+    let mut s = Server::default();
+    sdk(&mut s, "prelude", SDK);
+    let uri = "file:///sdk/part.cr";
+    open(&mut s, uri, "1.meow");
+    assert!(report_at(&mut s, uri).is_empty());
 }
 
 #[test]
