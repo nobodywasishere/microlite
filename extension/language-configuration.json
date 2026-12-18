@@ -1,3 +1,13 @@
 {
-  "brackets": [["(", ")"], ["[", "]"], ["{", "}"]]
+  "comments": { "lineComment": "#" },
+  "brackets": [["(", ")"], ["[", "]"], ["{", "}"]],
+  "autoClosingPairs": [
+    ["(", ")"], ["[", "]"], ["{", "}"],
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [
+    ["(", ")"], ["[", "]"], ["{", "}"], ["\"", "\""], ["'", "'"], ["|", "|"]
+  ],
+  "wordPattern": "\\d[\\d_]*\\.\\d\\w*|(?:@@?|(?<!:):)?[\\w\\u00a0-\\uffff]+(?:\\?|!(?!=))?"
 }

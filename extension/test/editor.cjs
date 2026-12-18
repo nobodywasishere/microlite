@@ -50,21 +50,58 @@ exports.run = async function () {
     }
     assert.fail(message + " " + JSON.stringify(vscode.languages.getDiagnostics()));
   };
-  // Use real typing so VS Code handles both insertion and skipping the closer.
-  const callDoc = await vscode.workspace.openTextDocument({ language: "crystal", content: "total" });
-  const caller = await vscode.window.showTextDocument(callDoc);
-  const end = callDoc.lineAt(0).range.end;
-  caller.selection = new vscode.Selection(end, end);
-  await run("workbench.action.focusActiveEditorGroup");
-  await waitFor(() => vscode.window.state.focused && vscode.window.activeTextEditor === caller,
-    "Typing requires the VS Code test window to have focus");
-  await run("type", { text: "(" });
-  await waitFor(() => callDoc.getText().includes("("), "Opening parenthesis was not typed");
-  assert.equal(callDoc.getText(), "total()");
-  await run("type", { text: "1" });
-  await run("type", { text: ")" });
+  // Use VS Code's actual typing path, including token-aware pairing.
+  const typing = async (language, content, offset = content.length) => {
+    const document = await vscode.workspace.openTextDocument({ language, content });
+    const editor = await vscode.window.showTextDocument(document);
+    const caret = document.positionAt(offset);
+    editor.selection = new vscode.Selection(caret, caret);
+    await run("workbench.action.focusActiveEditorGroup");
+    await waitFor(() => vscode.window.state.focused && vscode.window.activeTextEditor === editor,
+      "Typing requires the VS Code test window to have focus");
+    return editor;
+  };
+  const typeText = text => run("type", { text });
+  const caller = await typing("crystal", "total");
+  await typeText("(");
+  await waitFor(() => caller.document.getText().includes("("), "Opening parenthesis was not typed");
+  assert.equal(caller.document.getText(), "total()");
+  await typeText("1");
+  await typeText(")");
   await waitFor(() => caller.selection.active.character === 8, "Caret should skip the closing parenthesis");
-  assert.equal(callDoc.getText(), "total(1)");
+  assert.equal(caller.document.getText(), "total(1)");
+
+  for (const [language, expected] of [
+    ["crystal", "# text"], ["html.ecr", "<%# text %>"], ["slang", "/ text"]
+  ]) {
+    const { document } = await typing(language, "text");
+    await run("editor.action.commentLine");
+    assert.equal(document.getText(), expected, language);
+    await run("editor.action.commentLine");
+    assert.equal(document.getText(), "text", language);
+  }
+
+  const words = await typing("crystal", "@@pool.empty?");
+  for (const [column, expected] of [[3, "@@pool"], [9, "empty?"]]) {
+    const range = words.document.getWordRangeAtPosition(new vscode.Position(0, column));
+    assert.equal(words.document.getText(range), expected);
+  }
+  await run("editor.action.selectAll");
+  await typeText("|");
+  assert.equal(words.document.getText(), "|@@pool.empty?|");
+
+  for (const [prefix, expected] of [["s = ", 's = ""'], ["# ", '# "'], ["'x", "'x\""]]) {
+    const { document } = await typing("crystal", prefix);
+    await typeText('"');
+    assert.equal(document.getText(), expected);
+  }
+
+  const tag = await typing("html.ecr", "<p></p>", 3);
+  await typeText("<");
+  await typeText("%");
+  assert.equal(tag.document.getText(), "<p><%%></p>");
+  await typeText("=");
+  assert.equal(tag.document.getText(), "<p><%=%></p>");
 
   // Enter should be a single undoable action with the caret in the body.
   const config = vscode.workspace.getConfiguration("microlite");

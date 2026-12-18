@@ -20,13 +20,48 @@ test("Enter is opt-in and only binds a plain Crystal caret", () => {
   }
 });
 
-test("Crystal declares bracket pairs for native editor auto-closing", () => {
-  const crystal = contributes.languages.find(language => language.id === "crystal");
-  const config = json(crystal.configuration);
-  const pairs = config.autoClosingPairs ?? config.brackets;
-  for (const [open, close] of ["()", "[]", "{}"]) {
-    assert.ok(pairs.some(pair => pair[0] === open && pair[1] === close), open);
+const languageConfig = id => json(contributes.languages.find(lang => lang.id === id).configuration);
+
+test("comment commands use each file's own delimiters", () => {
+  assert.deepEqual(languageConfig("crystal").comments, { lineComment: "#" });
+  assert.deepEqual(languageConfig("html.ecr").comments, { blockComment: ["<%#", "%>"] });
+  assert.deepEqual(languageConfig("slang").comments, { lineComment: "/" });
+});
+
+test("native pairing keeps brackets, guards quotes and surrounds selections", () => {
+  for (const id of ["crystal", "html.ecr", "slang"]) {
+    const config = languageConfig(id);
+    const pairs = config.autoClosingPairs ?? config.brackets;
+    for (const [open, close] of ["()", "[]", "{}"]) {
+      assert.ok(pairs.some(pair => pair[0] === open && pair[1] === close), id + open);
+    }
+    for (const quote of ["'", '"']) {
+      const pair = pairs.find(p => p.open === quote);
+      assert.equal(pair.close, quote);
+      assert.deepEqual(pair.notIn, ["string", "comment"]);
+    }
+    assert.ok(!pairs.some(pair => (pair.open ?? pair[0]) === "|"));
   }
+  const crystal = languageConfig("crystal");
+  assert.deepEqual(crystal.surroundingPairs.map(p => p.join("")).sort(),
+    ["()", "[]", "{}", '""', "''", "||"].sort());
+});
+
+test("only the ECR opener inserts a template closer", () => {
+  const pairs = languageConfig("html.ecr").autoClosingPairs;
+  const delimiters = pairs.filter(p => /[<%]/.test(p.open ?? p[0]));
+  assert.deepEqual(delimiters, [["<%", "%>"]]);
+});
+
+test("Crystal words retain sigils and method suffixes without swallowing operators", () => {
+  const words = new RegExp(languageConfig("crystal").wordPattern, "g");
+  for (const [source, expected] of [
+    ["@name @@pool _private :symbol", ["@name", "@@pool", "_private", ":symbol"]],
+    ["Foo::Bar::Baz.new.empty?", ["Foo", "Bar", "Baz", "new", "empty?"]],
+    ["π.保存! :café?", ["π", "保存!", ":café?"]],
+    ["x!=y ? save! : nil", ["x", "y", "save!", "nil"]],
+    ["3.14_f64 0xAB_u32 1..2", ["3.14_f64", "0xAB_u32", "1", "2"]]
+  ]) assert.deepEqual(source.match(words), expected, source);
 });
 
 test("language grammars are self-contained", () => {
