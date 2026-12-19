@@ -154,3 +154,39 @@ fn include_changes_recompute_cached_positive_and_negative_answers() {
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":LIB}}}));
     check(&mut s, Some("Pipe"));
 }
+
+#[test]
+fn top_level_includes_expose_required_helpers_until_removed() {
+    let mut s = Server::default();
+    let imports = "file:///app/imports.cr";
+    let helpers = "module Helpers\n  def matches(value) : Bool; true; end\nend\nmodule DSL\n  include Helpers\nend";
+    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":helpers}}));
+    s.request(json!({"method":"microlite/file","params":{"uri":imports,"text":"require \"./ports\"\ninclude DSL"}}));
+    s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
+        "uri":MAIN,"version":1,"text":"require \"./imports\"\ntrue.should matches(1)\nclass Example\n  def run\n    matches(2)\n  end\nend"
+    }}}));
+    for (line, col) in [(1, 14), (4, 6)] {
+        assert_eq!(query(&mut s, "definition", line, col)[0]["uri"], LIB);
+        let hover = query(&mut s, "hover", line, col);
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("def matches"),
+            "{hover}"
+        );
+        let items = query(&mut s, "completion", line, col);
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["label"] == "matches"),
+            "{items}"
+        );
+    }
+    s.request(
+        json!({"method":"microlite/file","params":{"uri":imports,"text":"require \"./ports\""}}),
+    );
+    assert_eq!(query(&mut s, "definition", 1, 14), json!([]));
+}

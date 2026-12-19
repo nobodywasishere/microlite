@@ -59,6 +59,9 @@ impl Owners {
     }
 
     pub(super) fn register(&mut self, file: usize, index: &crate::index::Index, from: usize) {
+        if !index.global_includes.is_empty() {
+            self.add("", file);
+        }
         for d in index.declarations.iter().skip(from) {
             if d.is_type() || matches!(d.kind, 14 | 22) {
                 let path = d.qualified();

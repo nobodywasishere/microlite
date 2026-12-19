@@ -53,7 +53,6 @@ pub(super) fn complete(ctx: &Ctx<'_>, byte: usize, path: Option<&str>, out: &mut
     let owner = context.map(|node| ctx.implicit(node));
     if namespace.is_none()
         && let Some(recv) = &owner
-        && !recv.name.is_empty()
     {
         for d in ctx.implicit_members(recv, out.prefix, macro_node.is_some(), out.include) {
             out.method(d);

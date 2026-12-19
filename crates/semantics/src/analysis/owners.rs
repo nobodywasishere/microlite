@@ -28,6 +28,7 @@ fn record<'a, T: Copy + Eq>(owners: &mut HashMap<&'a str, Vec<T>>, index: &'a In
         .unordered_keys()
         .chain(index.methods.unordered_keys())
         .chain(index.fields.unordered_keys())
+        .chain((!index.global_includes.is_empty()).then_some(""))
     {
         let files = owners.entry(key).or_default();
         if files.last() != Some(&file) {

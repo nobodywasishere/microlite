@@ -70,7 +70,15 @@ impl<'a> Ctx<'a> {
         include: impl Fn(&str, &Declaration) -> bool,
     ) -> Vec<&Declaration> {
         let mut result = Vec::new();
-        for (scope, macros_only) in self.implicit_scopes(recv) {
+        let mut scopes = self.implicit_scopes(recv);
+        if !recv.name.is_empty() {
+            scopes.extend(self.implicit_scopes(&self.paths.instance("")));
+        }
+        for (scope, macros_only) in scopes {
+            // Direct top-level declarations are added in source order by the IDE.
+            if scope.name.is_empty() {
+                continue;
+            }
             let mut items = self
                 .owner_methods(scope.name, scope.class, !recv.class)
                 .filter(|(uri, d)| {

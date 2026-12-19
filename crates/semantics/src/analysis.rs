@@ -500,9 +500,6 @@ impl<'a> Ctx<'a> {
     // methods from extended modules and ultimately Class. Track the side of
     // each edge so those modules can themselves include other modules.
     fn method_scopes(&self, recv: &Receiver) -> Vec<Receiver> {
-        if recv.name.is_empty() {
-            return vec![recv.clone()];
-        }
         let key = Receiver {
             name: self.paths.resolved(&recv.name, generics::base(&recv.name)),
             class: recv.class,
@@ -533,6 +530,14 @@ impl<'a> Ctx<'a> {
             let mut metaclass = false;
             let mut includes = vec![];
             for (_, index) in self.contributing(&name) {
+                if name.is_empty() && !class {
+                    for module in &index.global_includes {
+                        includes.push(
+                            self.paths
+                                .instance(generics::base(module).trim_start_matches("::")),
+                        );
+                    }
+                }
                 let Some(ids) = index.constants.get(&name) else {
                     continue;
                 };
@@ -773,14 +778,12 @@ impl<'a> Ctx<'a> {
             // receiver's overloads can actually accept this bare call.
             if !target.name.is_empty()
                 && let Some(call) = crate::parameters::Call::from_expr(self.doc, expr)
-                && self
-                    .owner_methods(self.paths.typed(""), false, false)
-                    .any(|(uri, d)| {
-                        d.name == name
-                            && (!d.private || uri == self.uri)
-                            && d.macro_scope.is_none()
-                            && self.viable(&call, d, depth)
-                    })
+                && self.methods(&self.paths.instance("")).any(|(uri, d)| {
+                    d.name == name
+                        && (!d.private || uri == self.uri)
+                        && d.macro_scope.is_none()
+                        && self.viable(&call, d, depth)
+                })
                 && !self
                     .lookup(&target, &name, false)
                     .iter()

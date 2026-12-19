@@ -40,6 +40,7 @@ pub struct Index {
     pub incomplete_sites: std::collections::BTreeSet<String>,
     pub declarations: Vec<Declaration>,
     pub requires: Vec<String>,
+    pub global_includes: Vec<String>,
     pub uncertain_requires: BTreeMap<Option<usize>, Option<Vec<String>>>,
     pub incomplete: bool,
     pub skipped_by: Vec<Option<usize>>,
@@ -1457,6 +1458,14 @@ impl Index {
                 }
                 self.accessors(doc, node, owner);
                 self.generated_type(doc, node, owner);
+                return;
+            }
+            "include" if owner.is_empty() => {
+                if let Some(module) = node.named_child(0)
+                    && matches!(module.kind(), "constant" | "generic_instance_type")
+                {
+                    self.global_includes.push(doc.source(module).to_owned());
+                }
                 return;
             }
             "require" => {
