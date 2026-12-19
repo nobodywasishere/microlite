@@ -636,9 +636,12 @@ impl<'a> Ctx<'a> {
             });
         }
         if matches.is_empty() && !dispatch.distributed {
-            // Keep the declaration available for navigation even when
-            // the call cannot satisfy the external signature.
-            if targets.iter().all(|(_, d)| d.foreign) {
+            // Retain navigation targets without supplying a return type
+            // for a failed foreign call or an incompatible block shape.
+            if targets
+                .iter()
+                .all(|(_, d)| d.foreign || !call.block_matches(d))
+            {
                 dispatch.incompatible = true;
             }
             targets

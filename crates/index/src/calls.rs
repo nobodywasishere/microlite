@@ -364,7 +364,9 @@ impl<'a> Call<'a> {
     }
 
     pub fn block_matches(&self, d: &Declaration) -> bool {
-        self.block.is_some() == d.accepts_block()
+        // Macro lookup only checks positional and keyword arguments. A
+        // missing &block becomes a Nop, and yield can use an unnamed block.
+        d.macro_scope.is_some() || self.block.is_some() == d.accepts_block()
     }
 
     // Match shape, not types. An unknown expansion makes later positions

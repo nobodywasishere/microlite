@@ -681,6 +681,32 @@ class String; end"#;
 }
 
 #[test]
+fn a_macro_can_test_an_optional_block_or_yield_without_naming_it() {
+    let lib = r#"macro emit(value, &block)
+  {% if block %}
+    {{yield value}}
+  {% else %}
+    {{value}}
+  {% end %}
+end
+macro wrap
+  {{yield}}
+end
+def strict(&block)
+  1
+end"#;
+    for (expr, ty) in [
+        ("emit(3)", "Int32"),
+        ("emit(3) { |x| { {{x}}, :ok } }", "{Int32, Symbol}"),
+        ("wrap { 1_u8 }", "UInt8"),
+        ("strict()", "_"),
+    ] {
+        let h = hover(&format!("result = {expr}\nres¦ult"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("result : {ty}"), "{expr}");
+    }
+}
+
+#[test]
 fn magic_constants_and_call_site_defaults_have_literal_types() {
     let lib = "def location(file = __FILE__, line = __LINE__, dir = __DIR__, last = __END_LINE__)
   {file, line, dir, last}
