@@ -1,6 +1,7 @@
 //! Workspace changes and their effects on derived query data.
 use super::*;
 use crate::analysis::inference::CachedTypes;
+use microlite_index::observable::Changes;
 
 /// Each memo was read against a single immutable snapshot. The newest
 /// revision of its inputs is enough to check the entire read set.
@@ -210,17 +211,8 @@ impl Server {
                 self.revisions.types = self.revisions.now;
             }
             Rebuilt(changes) => {
-                use microlite_index::observable::Changes;
                 self.revisions.program = self.revisions.now;
-                match changes {
-                    Changes::None => {}
-                    Changes::Members(changed) => self.types.0.retain(|m| {
-                        !changed.iter().any(|(owner, qualified, name)| {
-                            m.value.depends_on(owner, qualified, name)
-                        })
-                    }),
-                    Changes::All => self.revisions.types = self.revisions.now,
-                }
+                self.invalidate_types(changes);
             }
         }
 
@@ -333,7 +325,6 @@ impl Server {
         drop(macros);
         // Other files' types read only what this file declares. Keep them
         // when nothing they can observe changed.
-        use microlite_index::observable::Changes;
         let forced =
             !kept || imports_changed || input_changed || sdk_file || self.expansions.involves(uri);
         let changes = if forced {
@@ -342,35 +333,49 @@ impl Server {
         } else {
             f.index.observable_changes(&next)
         };
-        let observable = changes != Changes::None;
-        // Within the edited file, types outside the edited methods stay valid
-        // under the same conditions.
-        if !observable
-            && let Some((old, old_root, _)) = old
-            && let Some(keep) = super::carry::reusable(old, &f.doc)
-        {
+        // A change confined to one method can reuse other methods' slots
+        // only when the declarations they read are unchanged.
+        let body = old
+            .filter(|_| changes == Changes::None)
+            .and_then(|(tree, root, text)| {
+                super::carry::BodyEdit::new(tree, text, &f.doc).map(|edit| (edit, root))
+            });
+        if let Some((edit, old_root)) = &body {
             let new_root = f.doc.tree.root_node().id();
             self.carried = self
                 .types
                 .take(uri)
-                .and_then(|saved| saved.carry(old_root, new_root, |id| keep.contains(&id)))
+                .and_then(|saved| {
+                    let keep = edit.reusable()?;
+                    saved.carry(*old_root, new_root, |id| keep.contains(&id))
+                })
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
         }
-        // Reports, references and ECR hosts read call sites anywhere. An
-        // edit inside method bodies that changed nothing observable can
-        // only affect the ones whose names those methods spell.
-        let region = (!observable && !pending)
-            .then(|| {
-                old.and_then(|(tree, _, text)| super::carry::edited_region(tree, text, &f.doc))
-            })
-            .flatten();
+        // A pending expansion or template capture can affect references
+        // without spelling the symbol in the edited method.
+        let local = body.filter(|_| {
+            !pending
+                && f.index.templates.is_empty()
+                && next.templates.is_empty()
+                && f.index.template_origins.is_empty()
+        });
         f.index = next;
         f.view.take();
-        if let Some(region) = region {
-            self.forget_call_sites(uri, &region);
+        if let Some((edit, _)) = local {
+            self.references.retain(|memo| !memo.affected_by(uri, &edit));
+            // Reports and template hosts have no complete read set.
+            for file in self.open.values_mut() {
+                file.report.take();
+                file.hosts.take();
+            }
         } else {
             self.revisions.program = self.revisions.now;
         }
+        self.invalidate_types(changes);
+        self.refresh_expansions(uri);
+    }
+
+    fn invalidate_types(&mut self, changes: Changes) {
         match changes {
             Changes::None => {}
             // Only types whose queries looked up one of these members.
@@ -381,44 +386,6 @@ impl Server {
             }),
             Changes::All => self.revisions.types = self.revisions.now,
         }
-        self.refresh_expansions(uri);
-    }
-}
-
-impl Server {
-    // Drop what the old and new text of edited methods can change: this
-    // file's report and hosts, reports of files declaring a method spelled
-    // there, references with a location here or named there, and ECR hosts
-    // if a method renders.
-    fn forget_call_sites(&mut self, uri: &str, region: &str) {
-        let words: HashSet<&str> = region
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        let spelled = |name: &str| words.contains(name.trim_end_matches(['?', '!', '=']));
-        let renders = ["render", "embed", "ECR"].iter().any(|w| words.contains(w));
-        for (key, file) in &mut self.open {
-            if key == uri
-                || renders
-                || file
-                    .index
-                    .declarations
-                    .iter()
-                    .any(|d| d.kind == 6 && spelled(&d.name))
-            {
-                file.report.take();
-                file.hosts.take();
-            }
-        }
-        self.references.retain(|m| {
-            let name = serde_json::from_slice::<(String, bool, serde_json::Value)>(&m.key.symbol)
-                .map(|(name, _, _)| name)
-                .unwrap_or_default();
-            m.key.uri != uri
-                && !name.is_empty()
-                && !spelled(&name)
-                && !String::from_utf8_lossy(&m.value).contains(uri)
-        });
     }
 }
 

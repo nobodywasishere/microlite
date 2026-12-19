@@ -13,19 +13,46 @@ use std::collections::BTreeSet;
 // Share answers only for the same spelling, binding and exact target set.
 // A repeated request at the same position skips resolution altogether.
 // Rename always rechecks the program without consulting this cache.
-pub(super) type CachedReferences = Memo<ReferenceKey, Vec<u8>>;
+pub(super) type CachedReferences = Memo<ReferenceKey, Box<[Location]>>;
 
 pub(super) struct ReferenceKey {
-    pub(super) uri: String,
+    uri: String,
     byte: usize,
     include: bool,
-    // The serialized name, locality and targets of the symbol.
-    pub(super) symbol: Vec<u8>,
+    symbol: Symbol,
 }
 
 impl CachedReferences {
     fn size(&self) -> usize {
-        self.key.uri.len() + self.key.symbol.len() + self.value.len()
+        let symbol = &self.key.symbol;
+        size_of::<Self>()
+            + self.key.uri.capacity()
+            + symbol.name.capacity()
+            + symbol.targets.capacity() * size_of::<Location>()
+            + size_of_val(&*self.value)
+            + symbol
+                .targets
+                .iter()
+                .chain(self.value.iter())
+                .map(|l| l.uri.capacity())
+                .sum::<usize>()
+    }
+
+    // A cached search depends on its query, its binding (even when the
+    // declaration was excluded), and the positions of every result. A new
+    // hit must pass exactly the same spelling filter as a fresh search.
+    pub(super) fn affected_by(&self, uri: &str, edit: &super::carry::BodyEdit<'_>) -> bool {
+        let symbol = &self.key.symbol;
+        self.key.uri == uri
+            || symbol
+                .targets
+                .iter()
+                .chain(self.value.iter())
+                .any(|l| l.uri == uri)
+            || edit
+                .texts()
+                .iter()
+                .any(|text| offsets(text, &symbol.name).next().is_some())
     }
 }
 
@@ -365,9 +392,8 @@ impl Server {
             .references
             .iter()
             .find(|r| r.key.uri == uri && r.key.byte == byte && r.key.include == include)
-            && let Ok(value) = serde_json::from_slice(&hit.value)
         {
-            return value;
+            return protocol::locations(&hit.value);
         }
         let file = &self.open[uri];
         let doc = match file.view(self.target(uri)) {
@@ -384,19 +410,14 @@ impl Server {
         if symbol.targets.is_empty() {
             return json!([]);
         }
-        let key = serde_json::to_vec(&(
-            &symbol.name,
-            symbol.local,
-            protocol::locations(&symbol.targets),
-        ))
-        .unwrap();
-        if let Some(hit) = self
-            .references
-            .iter()
-            .find(|r| r.key.include == include && r.key.symbol == key)
-            && let Ok(value) = serde_json::from_slice(&hit.value)
-        {
-            return value;
+        if let Some(hit) = self.references.iter().find(|r| {
+            let cached = &r.key.symbol;
+            r.key.include == include
+                && cached.name == symbol.name
+                && cached.local == symbol.local
+                && cached.targets == symbol.targets
+        }) {
+            return protocol::locations(&hit.value);
         }
         let Ok(hits) = self.search(&symbol, &analysis, include, None) else {
             // Interrupted searches must never cache a partial or empty result.
@@ -406,18 +427,16 @@ impl Server {
         // Charge the whole cache, so a large list can use free space while
         // preserving the original 2 MiB ceiling.
         const LIMIT: usize = 2 * 1024 * 1024;
-        if let Ok(data) = serde_json::to_vec(&result)
-            && data.len() + key.len() + uri.len() <= LIMIT
-        {
-            let entry = self.revisions.memo(
-                ReferenceKey {
-                    uri: uri.to_owned(),
-                    byte,
-                    include,
-                    symbol: key,
-                },
-                data,
-            );
+        let entry = self.revisions.memo(
+            ReferenceKey {
+                uri: uri.to_owned(),
+                byte,
+                include,
+                symbol,
+            },
+            hits.into_boxed_slice(),
+        );
+        if entry.size() <= LIMIT {
             let mut used = self
                 .references
                 .iter()
@@ -452,7 +471,7 @@ mod tests {
         assert_eq!(first.as_array().unwrap().len(), 18);
         assert_eq!(server.references(&uri, at("act(2)"), false), first);
         assert_eq!(server.references.len(), 1);
-        assert!(server.references[0].value.len() > 64 * 1024);
+        assert!(server.references[0].size() > 64 * 1024);
         assert_eq!(
             server
                 .references(&uri, at("act(\""), false)

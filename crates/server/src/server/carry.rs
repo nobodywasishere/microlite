@@ -8,68 +8,66 @@ use crate::document::Document;
 use std::collections::HashSet;
 use tree_sitter::{Node, Tree};
 
-/// Node ids of the new tree whose cached types remain valid, or None when
-/// the edit can affect the whole file.
-pub(super) fn reusable(old: &Tree, doc: &Document) -> Option<HashSet<usize>> {
-    if !doc.recovered_dots.is_empty() || doc.template.is_some() {
-        return None;
-    }
-    let new = &doc.tree;
-    let (start, old_end, new_end) = doc.last_edit?;
-    // The text that changed, and anything the reparse restructured.
-    let mut ranges = vec![(start, new_end)];
-    ranges.extend(
-        doc.edited
-            .as_ref()?
-            .changed_ranges(new)
-            .map(|r| (r.start_byte, r.end_byte)),
-    );
-    let mut edited = HashSet::new();
-    for (from, to) in ranges {
-        let def = enclosing_method(new.root_node(), from, to)?;
-        if writes_fields(def) {
-            return None;
-        }
-        edited.insert(def.id());
-    }
-    if writes_fields(enclosing_method(old.root_node(), start, old_end)?) {
-        return None;
-    }
-    let mut keep = HashSet::new();
-    let mut pending = vec![new.root_node()];
-    while let Some(node) = pending.pop() {
-        if edited.contains(&node.id()) {
-            continue;
-        }
-        keep.insert(node.id());
-        pending.extend(node.children(&mut node.walk()));
-    }
-    Some(keep)
+/// Proof that the old and new text, including any syntax restructured by
+/// the edit, belong to the same method body.
+pub(super) struct BodyEdit<'a> {
+    before: Node<'a>,
+    after: Node<'a>,
+    old_text: &'a str,
+    doc: &'a Document,
 }
 
-/// The old and new text of the methods an edit changed, or None when it
-/// reached outside method bodies.
-pub(super) fn edited_region(old: &Tree, old_text: &str, doc: &Document) -> Option<String> {
-    if !doc.recovered_dots.is_empty() || doc.template.is_some() {
-        return None;
+impl<'a> BodyEdit<'a> {
+    pub(super) fn new(old: &'a Tree, old_text: &'a str, doc: &'a Document) -> Option<Self> {
+        if old.root_node().has_error()
+            || doc.tree.root_node().has_error()
+            || !doc.recovered_dots.is_empty()
+            || doc.template.is_some()
+        {
+            return None;
+        }
+        let (start, old_end, new_end) = doc.last_edit?;
+        let before = enclosing_method(old.root_node(), start, old_end)?;
+        let root = doc.tree.root_node();
+        let after = enclosing_method(root, start, new_end)?;
+        if before.start_byte() != after.start_byte()
+            || before.end_byte() - old_end != after.end_byte() - new_end
+            || doc
+                .edited
+                .as_ref()?
+                .changed_ranges(&doc.tree)
+                .any(|r| enclosing_method(root, r.start_byte, r.end_byte) != Some(after))
+        {
+            return None;
+        }
+        Some(Self {
+            before,
+            after,
+            old_text: old_text.get(before.byte_range())?,
+            doc,
+        })
     }
-    let (start, old_end, new_end) = doc.last_edit?;
-    let mut ranges = vec![(start, new_end)];
-    ranges.extend(
-        doc.edited
-            .as_ref()?
-            .changed_ranges(&doc.tree)
-            .map(|r| (r.start_byte, r.end_byte)),
-    );
-    let mut text = String::new();
-    for (from, to) in ranges {
-        let def = enclosing_method(doc.tree.root_node(), from, to)?;
-        text.push_str(&doc.text[def.byte_range()]);
-        text.push('\n');
+
+    pub(super) fn texts(&self) -> [&str; 2] {
+        [self.old_text, self.doc.source(self.after)]
     }
-    let def = enclosing_method(old.root_node(), start, old_end)?;
-    text.push_str(old_text.get(def.byte_range())?);
-    Some(text)
+
+    /// Node ids outside the affected method in the new tree.
+    pub(super) fn reusable(&self) -> Option<HashSet<usize>> {
+        if writes_fields(self.before) || writes_fields(self.after) {
+            return None;
+        }
+        let mut keep = HashSet::new();
+        let mut pending = vec![self.doc.tree.root_node()];
+        while let Some(node) = pending.pop() {
+            if node == self.after {
+                continue;
+            }
+            keep.insert(node.id());
+            pending.extend(node.children(&mut node.walk()));
+        }
+        Some(keep)
+    }
 }
 
 // The method whose body strictly contains the range, not its header.
