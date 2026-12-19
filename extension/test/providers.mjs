@@ -232,6 +232,7 @@ async function activate(t, {
     },
     SignatureHelp: class {}, SignatureInformation: args("label", "documentation"),
     ParameterInformation: args("label", "documentation"), InlayHint: args("position", "label", "kind"),
+    CompletionList: args("items", "isIncomplete"),
     Hover: args("contents", "range"), CompletionItem: args("label", "kind"),
     FoldingRange: args("start", "end", "kind"), FoldingRangeKind: { Comment: "comment", Imports: "imports" },
     SelectionRange: args("range", "parent"),
@@ -355,6 +356,19 @@ for (const browser of [true, false]) {
     assert.deepEqual(await implementations(2), [4, 8]);
     host.edit(b, library);
     assert.deepEqual(await implementations(6), [4, 11]);
+  });
+
+  test(`${browser ? "web" : "desktop"} requests more matches only for unknown receivers`, async t => {
+    const a = doc(sourceUri, "class Object\n  def inspect; end\nend\nclass User\n  def ready?; end\nend\ndef greet(x)\n  x.re\nend\n");
+    const host = await activate(t, { browser, documents: [a] });
+    const complete = host.providers.get("completion");
+    const initial = await complete(a, pos(7, 4), {});
+    assert.equal(initial.isIncomplete, true);
+    assert.ok(initial.items.some(i => i.label === "inspect"));
+    assert.ok(!initial.items.some(i => i.label === "ready?"));
+    const typed = await complete(a, pos(7, 6), {});
+    assert.equal(typed.isIncomplete, true);
+    assert.ok(typed.items.some(i => i.label === "ready?"));
   });
 
   test(`${browser ? "web" : "desktop"} binds navigation and completion to already-open unsaved virtual files`, async t => {

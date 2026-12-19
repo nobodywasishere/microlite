@@ -1166,8 +1166,9 @@ exports.activate = async context => {
     }),
     languages.registerCompletionItemProvider(selector, {
       async provideCompletionItems(doc, pos, token) {
-        const items = await request("completion", doc, token, { position: point(pos) });
-        return items?.map(item => {
+        const list = await request("completion", doc, token, { position: point(pos) });
+        if (!list) return;
+        const items = (Array.isArray(list) ? list : list.items).map(item => {
           const result = new vscode.CompletionItem(item.label, item.kind - 1);
           result.detail = item.detail;
           result.documentation = documentation(item.documentation);
@@ -1177,6 +1178,7 @@ exports.activate = async context => {
           }
           return result;
         });
+        return list.isIncomplete ? new vscode.CompletionList(items, true) : items;
       }
     }, ".", ":", '"', "/", "@"),
     languages.registerSignatureHelpProvider(selector, {
