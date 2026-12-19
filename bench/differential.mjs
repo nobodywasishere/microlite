@@ -117,6 +117,34 @@ const classMethods = text => {
 };
 const literals = ["true", '"text"', "1", "nil", ":symbol", "1.5", "[1, 2]"];
 const edits = {
+  selfprobe(text) {
+    // A local in one method holding the result of another in this file.
+    const defsAt = text.map((row, i) => [row, i]).filter(([row]) => /^\s*(?:private |protected )?def [a-z_]/.test(row));
+    const plain = defsAt.map(([row]) => row.match(/def ([a-z_][a-z0-9_]*[?!]?)\s*(?::.*)?$/)?.[1]).filter(Boolean);
+    if (defsAt.length < 2 || !plain.length) return edits.insert(text);
+    const name = pick(plain);
+    const [row, at] = pick(defsAt);
+    text.splice(at + 1, 0, `${row.match(/^\s*/)[0]}  probe_self_${int(0, 99)} = ${name}`);
+    probed.push(name);
+    return `selfprobe ${name} after line ${at}`;
+  },
+  ivread(text) {
+    const ivars = [...new Set(text.join("\n").match(/(?<![@\w])@[a-z_]\w*/g) ?? [])];
+    const defsAt = text.map((row, i) => [row, i]).filter(([row]) => /^\s*(?:private |protected )?def [a-z_]/.test(row));
+    if (!ivars.length || !defsAt.length) return edits.insert(text);
+    const [row, at] = pick(defsAt);
+    text.splice(at + 1, 0, `${row.match(/^\s*/)[0]}  probe_iv_${int(0, 99)} = ${pick(ivars)}`);
+    return `ivread after line ${at}`;
+  },
+  ivwrite(text) {
+    // Another method's assignment changes the variable's type everywhere.
+    const ivars = [...new Set(text.join("\n").match(/(?<![@\w])@[a-z_]\w*/g) ?? [])];
+    const defsAt = text.map((row, i) => [row, i]).filter(([row]) => /^\s*(?:private |protected )?def [a-z_]/.test(row) && !/def initialize/.test(row));
+    if (!ivars.length || !defsAt.length) return edits.insert(text);
+    const [row, at] = pick(defsAt);
+    text.splice(at + 1, 0, `${row.match(/^\s*/)[0]}  ${pick(ivars)} = ${pick(literals)}`);
+    return `ivwrite after line ${at}`;
+  },
   link(text, path) {
     // A small module whose result another open file will depend on.
     const n = links.length;
