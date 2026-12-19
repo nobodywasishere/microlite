@@ -655,3 +655,50 @@ fn a_subclass_can_satisfy_a_module_guard_on_its_parent() {
     let text = source("Base", "case x; when Named; x.la¦bel; end");
     assert_eq!(query("definition", &text)[0]["range"]["start"]["line"], 2);
 }
+
+#[test]
+fn only_fully_unknown_receivers_offer_speculative_completions() {
+    let at = |expr: &str| {
+        query(
+            "completion",
+            &format!(
+                r#"class Object
+  def inspect; end
+  private def hidden; end
+end
+class Known
+  def find_known; end
+end
+class Other
+  def find_other; end
+  def self.find_class; end
+  private def find_private; end
+  protected def find_protected; end
+end
+def test(value, flag : Bool)
+  partial = flag ? Known.new : value
+  {expr}
+end"#
+            ),
+        )
+    };
+    let bare = at("value.¦");
+    assert_eq!(bare["isIncomplete"], true, "{bare}");
+    assert_eq!(bare["items"].as_array().unwrap().len(), 1, "{bare}");
+    assert_eq!(bare["items"][0]["label"], "inspect");
+    let typed = at("value.find_¦");
+    assert_eq!(typed["isIncomplete"], true);
+    let labels: Vec<_> = typed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["find_known", "find_other"]);
+    for expr in ["partial.find_¦", "Known.new.find_¦"] {
+        let items = at(expr);
+        assert_eq!(items.as_array().unwrap().len(), 1, "{expr} {items}");
+        assert_eq!(items[0]["label"], "find_known");
+    }
+    assert_eq!(at("typo.find_¦"), json!([]));
+}

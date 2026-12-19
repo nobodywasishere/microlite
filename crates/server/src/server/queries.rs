@@ -197,9 +197,16 @@ impl Server {
             )),
             Query::Completion => {
                 let shard = self.shard(uri);
-                protocol::completion(microlite_ide::completion(&mut analysis, start, |source| {
-                    self.shard(source) == shard
-                }))
+                let (items, incomplete) =
+                    microlite_ide::completion(&mut analysis, start, |source| {
+                        self.shard(source) == shard
+                    });
+                let items = protocol::completion(items);
+                if incomplete {
+                    json!({"isIncomplete": true, "items": items})
+                } else {
+                    items
+                }
             }
         };
         if self.cancelled() {

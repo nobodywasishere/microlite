@@ -35,10 +35,18 @@ fn query(source: &str) -> Answer {
         assert!(response.get("error").is_none(), "{source}\n{response}");
         response["result"].take()
     };
+    let definition = ask("definition");
+    let hover = ask("hover");
+    let completions = ask("completion");
     Answer {
-        definition: ask("definition"),
-        hover: ask("hover"),
-        items: ask("completion").as_array().unwrap().clone(),
+        definition,
+        hover,
+        items: completions
+            .get("items")
+            .unwrap_or(&completions)
+            .as_array()
+            .unwrap()
+            .clone(),
         source,
     }
 }

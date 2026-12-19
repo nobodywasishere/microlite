@@ -90,8 +90,56 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         out.macro_methods(ctx.macro_members(obj));
         return;
     }
-    if let Some(recv) = ctx.receiver(obj, 0) {
-        runtime_members(ctx, obj, recv, out);
+    match ctx.receiver(obj, 0) {
+        Some(recv) if !recv.name.is_unknown() => runtime_members(ctx, obj, recv, out),
+        Some(_) => unknown_members(ctx, obj, out),
+        None => {
+            // Unresolved names (including typos) aren't evidence of a value.
+            let name = obj.child_by_field_name("method").unwrap_or(obj);
+            if ctx.local_value(obj)
+                || !ctx
+                    .resolved_targets(name, name.start_byte(), false)
+                    .is_empty()
+            {
+                unknown_members(ctx, obj, out);
+            }
+        }
+    }
+}
+
+// Only broaden a completely unknown value. An empty prefix asks for the
+// common Object API, then the editor re-queries as the user types.
+fn unknown_members(ctx: &Ctx<'_>, obj: Node, out: &mut Candidates<'_>) {
+    out.incomplete = true;
+    for (_, d) in ctx.object_members(obj, out.include) {
+        out.method(d);
+    }
+    if out.prefix.is_empty() {
+        return;
+    }
+    for (uri, d) in ctx.declarations() {
+        if !d.name.starts_with(out.prefix)
+            || !d.callable()
+            || d.class_method
+            || d.owner().is_empty()
+            || d.private
+            || d.protected
+            || d.name == "initialize"
+            || d.macro_scope.is_some()
+            || !(out.include)(uri, d)
+            || out.seen.contains_key(&d.name)
+        {
+            continue;
+        }
+        out.add(
+            &d.name,
+            Method,
+            &format!("Possible match: {}#{}", d.owner(), d.name),
+            None,
+        );
+        if out.items.len() >= 100 || (ctx.cancelled)() {
+            break;
+        }
     }
 }
 

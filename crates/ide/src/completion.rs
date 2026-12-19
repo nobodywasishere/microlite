@@ -38,14 +38,16 @@ pub fn completion(
     ctx: &mut Ctx<'_>,
     byte: usize,
     same_shard: impl Fn(&str) -> bool,
-) -> Vec<Completion> {
+) -> (Vec<Completion>, bool) {
     let include = |uri: &str, d: &Declaration| !d.nodoc || same_shard(uri);
     if !ctx.multiple_renderers() {
         return completion_at(ctx, byte, &include);
     }
     let mut result = Vec::new();
+    let mut incomplete = true;
     ctx.each_renderer(|analysis| {
-        let items = completion_at(analysis, byte, &include);
+        let (items, unknown) = completion_at(analysis, byte, &include);
+        incomplete &= unknown;
         if result.is_empty() {
             result = items;
         } else {
@@ -55,14 +57,14 @@ pub fn completion(
         }
         !result.is_empty()
     });
-    result
+    (result, incomplete)
 }
 
 fn completion_at(
     ctx: &Ctx<'_>,
     byte: usize,
     include: &dyn Fn(&str, &Declaration) -> bool,
-) -> Vec<Completion> {
+) -> (Vec<Completion>, bool) {
     let (left, mut out) = Candidates::at(ctx.doc, byte, include);
     if let Some(receiver) = left.strip_suffix('.') {
         members::complete(ctx, receiver, &mut out);
@@ -76,7 +78,7 @@ fn completion_at(
     {
         scope::complete(ctx, byte, left.strip_suffix("::"), &mut out);
     }
-    out.items
+    (out.items, out.incomplete)
 }
 
 // Provider order is the ranking. A duplicate may supply missing documentation
@@ -86,6 +88,7 @@ struct Candidates<'a> {
     prefix: &'a str,
     range: Span,
     has_operator: bool,
+    incomplete: bool,
     items: Vec<Completion>,
     seen: BTreeMap<String, usize>,
 }
@@ -123,6 +126,7 @@ impl<'a> Candidates<'a> {
                 prefix,
                 range,
                 has_operator,
+                incomplete: false,
                 items: Vec::new(),
                 seen: BTreeMap::new(),
             },
@@ -207,7 +211,7 @@ def finish; end"#;
         let index = Index::collect(&doc);
         let target = Default::default();
         let mut ctx = Ctx::new("file", &doc, vec![("file", &index)], &target);
-        let items = completion(&mut ctx, byte, |_| true);
+        let (items, _) = completion(&mut ctx, byte, |_| true);
         assert_eq!(
             items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["false", "filter", "find", "fetch", "finish"],

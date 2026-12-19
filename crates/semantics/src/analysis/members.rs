@@ -6,6 +6,16 @@ impl<'a> Ctx<'a> {
         self.resolve_path(&self.owner(node), name, true)
     }
 
+    pub fn object_members(
+        &self,
+        obj: Node,
+        include: impl Fn(&str, &Declaration) -> bool,
+    ) -> Vec<(&str, &Declaration)> {
+        self.visible_members(obj, &self.paths.instance("Object"), |uri, d| {
+            !d.private && !d.protected && d.name != "initialize" && include(uri, d)
+        })
+    }
+
     pub fn visible_members(
         &self,
         obj: Node,
