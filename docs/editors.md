@@ -4,7 +4,7 @@ Use the native `microlite --stdio` server for [Neovim](#neovim), [Helix](#helix)
 
 ## Install the server
 
-Starting with the release after 0.42.3, **Releases** includes prebuilt `microlite-<target>` archives for macOS, Linux (glibc 2.28 or newer) and Windows. Extract `microlite` somewhere on `PATH`.
+Starting with 0.42.3, **Releases** includes prebuilt `microlite-<target>` archives for macOS, Linux (glibc 2.28 or newer) and Windows. Extract `microlite` somewhere on `PATH`.
 
 To build it yourself from a Microlite checkout, with stable Rust, a C compiler, Node.js and the [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.27.2) 0.27.2 on `PATH`, run
 
