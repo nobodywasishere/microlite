@@ -147,6 +147,11 @@ pub(super) struct Expansion<'a> {
     remaining: &'a std::cell::Cell<u8>,
 }
 
+pub(super) enum Site<'a> {
+    Call(Node<'a>),
+    Method(&'a Declaration),
+}
+
 impl<'a> Ctx<'a> {
     pub(super) fn binding_type_at(
         &self,
@@ -214,24 +219,9 @@ impl<'a> Ctx<'a> {
         {
             return Some(self.paths.member(ty));
         }
-        use crate::macros::{Expansion, Invocation, TypeBindings};
-        let mut arguments = Vec::new();
-        let receiver;
+        use crate::macros::{Expansion, Invocation};
         let types = if let Some((recv, _)) = explicit {
-            receiver = self.unalias(&recv.name)?;
-            let actual = self.paths.class(&receiver);
-            for name in self.type_parameters(owner).unwrap_or_default() {
-                if let Some(ty) = self.specialize(&actual, owner, name)
-                    && ty != name
-                    && ty != crate::types::unions::UNKNOWN
-                {
-                    arguments.push((name, ty));
-                }
-            }
-            Some(TypeBindings {
-                receiver: &receiver,
-                arguments: &arguments,
-            })
+            Some(self.macro_types(recv, owner)?)
         } else {
             None
         };
@@ -257,7 +247,82 @@ impl<'a> Ctx<'a> {
         }
         let fragment = crate::document::Document::new(&mut crate::parser(), source, 0);
         let lookup = |name: &str| self.captured_at(node, name, depth);
-        self.analyze_fragment(node, &fragment, caller, &lookup, depth, binding)
+        self.analyze_fragment(Site::Call(node), &fragment, caller, &lookup, depth, binding)
+    }
+
+    fn macro_types(&self, recv: &Receiver, owner: &str) -> Option<crate::macros::TypeBindings<'a>> {
+        let receiver = self.unalias(&recv.name)?;
+        let actual = Receiver {
+            name: self.paths.typed(&receiver),
+            class: recv.class,
+        };
+        let mut arguments = BTreeMap::new();
+        for name in self.type_parameters(owner).unwrap_or_default() {
+            let ty = self
+                .specialize(&actual, owner, name)
+                .filter(|ty| ty != name && ty != crate::types::unions::UNKNOWN);
+            arguments.insert(name, ty);
+        }
+        Some(crate::macros::TypeBindings {
+            receiver,
+            arguments,
+        })
+    }
+
+    // An inline macro runs in the callee. Its generated code can read
+    // method arguments, never arbitrary locals at the call site.
+    pub(super) fn inline_method(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        source: &str,
+        call: Option<super::returns::Inputs<'a, '_>>,
+        depth: u8,
+    ) -> Option<Receiver> {
+        use crate::{
+            document::Document,
+            index,
+            macros::{Context, Invocation},
+        };
+        self.charge_expansion(depth)?;
+        let mut parser = crate::parser();
+        let def = Document::new(&mut parser, source.into(), 0);
+        let node = index::method_fragment(&def)?;
+        let body = index::inline_body(node)?;
+        let uri = self.declaration_uri(method);
+        let ctx = Context {
+            inputs: self.program.inputs.map(|view| view.at(uri)),
+            owners: self.queries.names.program,
+            files: &self.program.files,
+            owner: method.owner(),
+            target: self.program.target,
+            uri,
+            before: method.start,
+        };
+        let mut types = self.macro_types(target, method.owner())?;
+        if let Some(vars) = call.and_then(|c| c.vars) {
+            types.arguments.extend(vars.arguments_at_call());
+        }
+        let result = ctx.expand_in(&def, body, Invocation::Inline, Some(types))?;
+        let fragment = Document::new(&mut parser, result.source, 0);
+        let lookup = |name: &str| {
+            let summary = index::argument_summary(&self.paths, &def, node, name)?;
+            Some(self.summary_result(
+                target,
+                method,
+                &summary,
+                call,
+                &mut Limits::summary_budget(depth)?,
+            ))
+        };
+        self.analyze_fragment(
+            Site::Method(method),
+            &fragment,
+            target.clone(),
+            &lookup,
+            depth,
+            None,
+        )
     }
 
     // Nested expansions share a limit, including failed and sibling calls.
@@ -284,7 +349,7 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn analyze_fragment(
         &self,
-        node: Node,
+        site: Site,
         fragment: &crate::document::Document,
         owner: Receiver,
         lookup: &dyn Fn(&str) -> Option<Option<Receiver>>,
@@ -298,12 +363,15 @@ impl<'a> Ctx<'a> {
             .expansion
             .as_ref()
             .map_or(&budget, |frame| frame.remaining);
-        let before = self.expansion_site(node);
+        let (uri, before) = match site {
+            Site::Call(node) => (self.uri, self.expansion_site(node)),
+            Site::Method(method) => (self.declaration_uri(method), method.start),
+        };
         let root = fragment.tree.root_node();
         if root.has_error() || !fragment.recovered_dots.is_empty() {
             return None;
         }
-        let mut generated = self.nested(self.uri, fragment);
+        let mut generated = self.nested(uri, fragment);
         generated.expansion = Some(Expansion {
             owner,
             lookup,
@@ -326,6 +394,8 @@ impl<'a> Ctx<'a> {
                 .find(|id| fragment.source(*id) == name)?;
             identifiers.binary_search(&id.start_byte()).ok()?;
             generated.binding_type_at(id, start, depth + 1)
+        } else if matches!(site, Site::Method(_)) {
+            generated.expanded_method_result()
         } else {
             generated.hint_type(root)
         };

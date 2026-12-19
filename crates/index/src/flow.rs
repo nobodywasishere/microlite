@@ -245,6 +245,14 @@ impl<'a> Flow<'a> {
         )
     }
 
+    // An expanded method body has no enclosing method_def node, but return
+    // still contributes a value to that method, even from inside a block.
+    pub fn method_body(doc: &'a Document, budget: Steps) -> Option<Self> {
+        let mut paths = Self::new(doc, Scope::Method, budget);
+        paths.return_paths(Some(doc.tree.root_node()), true)?;
+        Some(paths)
+    }
+
     pub fn collect_with(doc: &'a Document, node: Node<'a>, budget: Steps) -> Option<Self> {
         // An unfinished expression can swallow the closing end. Only
         // collect explicit exits from intact statements after the signature.

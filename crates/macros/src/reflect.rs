@@ -121,8 +121,9 @@ fn literal(text: &str) -> Option<Value> {
 impl Eval<'_> {
     pub(super) fn resolve(&mut self, path: &str, optional: bool, depth: usize) -> Option<Value> {
         if let Some(types) = &self.types
-            && let Some((_, ty)) = types.arguments.iter().find(|(name, _)| *name == path)
+            && let Some(ty) = types.arguments.get(path)
         {
+            let ty = ty.as_ref()?;
             return Some(
                 ty.parse()
                     .map_or_else(|_| Value::Type(ty.clone()), Value::Int),

@@ -198,7 +198,14 @@ impl<'a> Ctx<'a> {
             let (_, arg) = expansion.arguments.iter().find(|(key, _)| key == id)?;
             Some(self.hint_type(*arg))
         };
-        self.analyze_fragment(expr, &expansion.body, expansion.owner, &lookup, depth, None)
+        self.analyze_fragment(
+            super::macros::Site::Call(expr),
+            &expansion.body,
+            expansion.owner,
+            &lookup,
+            depth,
+            None,
+        )
     }
 
     // A hook explains a dynamic call, but its signature is not the call's

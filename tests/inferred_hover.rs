@@ -750,3 +750,58 @@ end";
         assert_eq!(hover(src, "", false)["contents"]["value"], label, "{src}");
     }
 }
+
+#[test]
+fn inline_macro_methods_use_their_own_scope_and_specialized_arguments() {
+    let lib = r#"struct Number; end
+struct Int32 < Number; end
+class String; end
+def storage(value : T) forall T
+  {% if T < Number %}
+    :number
+  {% else %}
+    {{T.stringify}}
+  {% end %}
+end
+def project(external internal)
+  {% begin %}
+    return {internal, :ok}
+  {% end %}
+end
+def independent
+  {% begin %}
+    secret
+  {% end %}
+end
+class Settings
+  def initialize(@enabled : Bool)
+  end
+  def fields
+    {% for field in @type.instance_vars %}
+      return { {{field.name.stringify}}, @{{field.name}} }
+    {% end %}
+  end
+end
+"#;
+    for (expr, ty) in [
+        ("storage(1)", "Symbol"),
+        ("storage(\"a\")", "String"),
+        ("storage(unknown)", "_"),
+        ("project(external: 5_u8)", "{UInt8, Symbol}"),
+        ("independent", "_"),
+        ("Settings.new(true).fields", "{String, Bool}"),
+    ] {
+        for (source, dep) in [(lib, ""), ("", lib)] {
+            let h = hover(
+                &format!("{source}\ninternal = secret = false\nanswer = {expr}\nans¦wer"),
+                dep,
+                false,
+            );
+            assert_eq!(
+                h["contents"]["value"],
+                format!("answer : {ty}"),
+                "{expr} {dep}"
+            );
+        }
+    }
+}

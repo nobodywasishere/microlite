@@ -64,6 +64,9 @@ pub struct Index {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Summary {
     Named(TypeRef),
+    // A complete method consisting of one inline macro. Its source is
+    // bounded like any other summary and is expanded after specialization.
+    InlineMacro(Box<str>),
     Receiver,
     BlockResult,
     LiteralBlock {
@@ -185,6 +188,7 @@ impl Summary {
                 }
             }
             Receiver
+            | InlineMacro(_)
             | BlockResult
             | Pack(_)
             | NonNilGetter(_)
@@ -846,6 +850,13 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         Limits::hit("INDEX_BODY_BYTES");
         return None;
     }
+    if can_defer(method)
+        && method.child_by_field_name("rescue").is_none()
+        && method.child_by_field_name("ensure").is_none()
+        && inline_body(method).is_some()
+    {
+        return Some(Summary::InlineMacro(doc.fragment(method)));
+    }
     let flow = flow::Flow::collect(
         doc,
         method,
@@ -1085,12 +1096,24 @@ fn can_defer(method: Node) -> bool {
         && method.byte_range().len() <= Limits::INDEX_BODY_BYTES
 }
 
-fn method_fragment(doc: &Document) -> Option<Node<'_>> {
+pub fn method_fragment(doc: &Document) -> Option<Node<'_>> {
     let root = doc.tree.root_node();
     if root.has_error() || !doc.recovered_dots.is_empty() || root.named_child_count() != 1 {
         return None;
     }
     root.named_child(0).filter(|m| m.kind() == "method_def")
+}
+
+pub fn inline_body(method: Node) -> Option<Node> {
+    let body = method.child_by_field_name("body")?;
+    let mut cursor = body.walk();
+    let mut statements = body.named_children(&mut cursor).filter(|n| !n.is_extra());
+    let node = statements.next()?;
+    (matches!(
+        node.kind(),
+        "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for"
+    ) && statements.next().is_none())
+    .then_some(node)
 }
 
 fn receiver_projection(
@@ -1284,35 +1307,48 @@ fn summarize_value(
             summarize_value(paths, doc, method, field, depth + 1)
         }),
         "identifier" => {
-            let params = method.child_by_field_name("params")?;
-            let mut arity = 0;
-            for param in params.named_children(&mut params.walk()) {
-                // Match the declaration's parameter slots. A bare * separates
-                // named arguments but takes no slot of its own.
-                if param.is_extra()
-                    || (param.kind() == "splat_param"
-                        && param.child_by_field_name("name").is_none())
-                {
-                    continue;
-                }
-                if matches!(param.kind(), "param" | "splat_param")
-                    && doc.source(param.child_by_field_name("name")?) == doc.source(expr)
-                {
-                    if param.kind() == "splat_param" {
-                        return Some(Summary::Pack(arity));
-                    }
-                    let argument = Summary::Argument {
-                        index: arity,
-                        default: default_value(param).and_then(|n| literal_summary(paths, doc, n)),
-                    };
-                    return Some(conditions::guarded_argument(doc, method, expr, argument));
-                }
-                arity += 1;
+            let arg = argument_summary(paths, doc, method, doc.source(expr))?;
+            if matches!(arg, Summary::Pack(_)) {
+                return Some(arg);
             }
-            None
+            Some(conditions::guarded_argument(doc, method, expr, arg))
         }
         _ => literal_summary(paths, doc, expr).map(Summary::Named),
     }
+}
+
+// An inline expansion and the original body refer to the same parameter
+// slots. A bare * separates named arguments without taking a slot.
+pub fn argument_summary(
+    paths: &Interner,
+    doc: &Document,
+    method: Node,
+    name: &str,
+) -> Option<Summary> {
+    let params = method.child_by_field_name("params")?;
+    let mut index = 0;
+    for param in params.named_children(&mut params.walk()) {
+        if param.is_extra()
+            || (param.kind() == "splat_param" && param.child_by_field_name("name").is_none())
+        {
+            continue;
+        }
+        if param
+            .child_by_field_name("name")
+            .is_some_and(|id| doc.source(id) == name)
+        {
+            return match param.kind() {
+                "splat_param" => Some(Summary::Pack(index)),
+                "param" => Some(Summary::Argument {
+                    index,
+                    default: default_value(param).and_then(|n| literal_summary(paths, doc, n)),
+                }),
+                _ => None,
+            };
+        }
+        index += 1;
+    }
+    None
 }
 
 fn summarize_tuple<'a>(

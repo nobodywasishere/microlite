@@ -135,8 +135,8 @@ pub struct Expansion {
 /// The receiver at the call site can specialize a generic or inherit
 /// a macro. Ordinary constants still resolve in the definition's scope.
 pub struct TypeBindings<'a> {
-    pub receiver: &'a str,
-    pub arguments: &'a [(&'a str, String)],
+    pub receiver: String,
+    pub arguments: BTreeMap<&'a str, Option<String>>,
 }
 
 /// All offsets refer to the emitted source. Keep literal identifiers distinct

@@ -277,6 +277,13 @@ impl<'a> Ctx<'a> {
         budget: &mut u8,
     ) -> Option<Receiver> {
         match summary {
+            Summary::InlineMacro(source) => self.inline_method(
+                target,
+                method,
+                source,
+                call,
+                Limits::depth_from_budget(*budget),
+            ),
             Summary::Alternatives(arms) => {
                 let mut result = Results::new(&self.paths);
                 for arm in arms {
@@ -1085,7 +1092,7 @@ mod tests {
         let ctx = Ctx::new("main.cr", &doc, vec![("lib.cr", &index)], &DEFAULT_TARGET);
         let fragment = Document::new(&mut crate::parser(), "pair(1)".into(), 1);
         let value = ctx.analyze_fragment(
-            doc.tree.root_node().named_child(0).unwrap(),
+            super::super::macros::Site::Call(doc.tree.root_node().named_child(0).unwrap()),
             &fragment,
             ctx.paths.instance(""),
             &|_| None,

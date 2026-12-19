@@ -106,7 +106,10 @@ impl Eval<'_> {
             "instance_var" => match word {
                 "@top_level" => Type("::".into()),
                 "@type" => {
-                    let receiver = self.types.as_ref().map_or(self.ctx.owner, |t| t.receiver);
+                    let receiver = self
+                        .types
+                        .as_ref()
+                        .map_or(self.ctx.owner, |t| t.receiver.as_str());
                     Type(if receiver.is_empty() { "::" } else { receiver }.into())
                 }
                 "@caller" if self.call.kind().starts_with("macro_") => Nil,

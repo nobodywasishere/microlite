@@ -97,6 +97,7 @@ fn summary(value: &Summary) {
             record(super::UNKNOWN);
         }
         Receiver
+        | InlineMacro(_)
         | BlockResult
         | Pack(_)
         | NonNilGetter(_)

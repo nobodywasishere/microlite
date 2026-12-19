@@ -102,6 +102,18 @@ pub(super) fn mentions(method: &Declaration, ty: &str) -> bool {
 pub(super) struct Bindings<'d>(BTreeMap<&'d str, Option<TypeRef>>);
 
 impl<'d> Bindings<'d> {
+    pub(super) fn arguments_at_call(&self) -> impl Iterator<Item = (&'d str, Option<String>)> + '_ {
+        self.0.iter().map(|(&name, value)| {
+            (
+                name,
+                value
+                    .as_ref()
+                    .filter(|ty| !ty.has_unknown_arm())
+                    .map(ToString::to_string),
+            )
+        })
+    }
+
     fn new(method: &'d Declaration) -> Option<Self> {
         Some(Self::empty(&variables(method)?))
     }
@@ -592,7 +604,7 @@ impl<'a> Ctx<'a> {
         }
         // A block may bind variables used inside a nested call, such as
         // the K and V in a typed hash passed as an accumulator.
-        let Some(summary @ (Summary::Named(_) | Summary::Send { .. })) =
+        let Some(summary @ (Summary::Named(_) | Summary::Send { .. } | Summary::InlineMacro(_))) =
             self.indexed_summary(method)
         else {
             return self.call_summary_result(target, method, (node, dispatch), depth);

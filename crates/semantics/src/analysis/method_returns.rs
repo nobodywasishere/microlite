@@ -123,11 +123,18 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn block_result(&self, node: Node<'a>) -> Option<Receiver> {
-        let flow = Flow::collect_with(
-            self.doc,
-            node,
-            crate::index::Steps::new(Limits::DECLARED_FLOW, "DECLARED_FLOW"),
-        )?;
+        self.flow_result(Flow::collect_with(self.doc, node, Self::flow_budget())?)
+    }
+
+    fn flow_budget() -> crate::index::Steps {
+        crate::index::Steps::new(Limits::DECLARED_FLOW, "DECLARED_FLOW")
+    }
+
+    pub(super) fn expanded_method_result(&self) -> Option<Receiver> {
+        self.flow_result(Flow::method_body(self.doc, Self::flow_budget())?)
+    }
+
+    fn flow_result(&self, flow: Flow<'a>) -> Option<Receiver> {
         let mut result = Results::new(&self.paths);
         if flow.incomplete {
             result.add(UNKNOWN, false)?;
