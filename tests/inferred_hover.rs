@@ -562,3 +562,62 @@ fn compound_assignment_updates_its_original_local() {
         assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{src}");
     }
 }
+
+#[test]
+fn typeof_evaluates_expression_types_in_their_lexical_scope() {
+    for (expr, ty) in [
+        ("typeof(a, 2)", "Int32.class"),
+        ("typeof(a, label)", "(Int32 | String).class"),
+        ("typeof(`printf test`)", "String.class"),
+        ("typeof(a.to_s)", "String.class"),
+        (
+            "uninitialized StaticArray(typeof(a, 2), 2)",
+            "StaticArray(Int32, 2)",
+        ),
+        ("uninitialized Pointer(typeof(label))", "Pointer(String)"),
+        (
+            "uninitialized Tuple(typeof(a), typeof(label))",
+            "Tuple(Int32, String)",
+        ),
+    ] {
+        let src = format!("a = 1\nlabel = \"yes\"\nanswer = {expr}\nans¦wer");
+        let h = hover(&src, "struct Int32; def to_s : String; end; end", false);
+        assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{expr}");
+    }
+}
+
+#[test]
+fn special_variable_reads_keep_capture_optionality_and_process_status() {
+    for (expr, ty) in [
+        ("$~", "Regex::MatchData"),
+        ("$0", "String"),
+        ("$12", "String"),
+        ("$2?", "String?"),
+        ("$?", "Process::Status"),
+    ] {
+        let src = format!("`true`\nif \"hello\" =~ /(he)(llo)/\n  v = {expr}\n  ¦v\nend");
+        let h = hover(&src, "", false);
+        assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+    let lib = "def status; `true`; $?; end";
+    let h = hover("v = typeof(status)\n¦v", lib, false);
+    assert_eq!(h["contents"]["value"], "v : Process::Status.class");
+}
+
+#[test]
+fn quoted_named_tuple_labels_match_literal_strings_and_symbols() {
+    for (key, ty) in [
+        ("\"first name\"", "String"),
+        (":\"first name\"", "String"),
+        ("age", "_"),
+        (":age", "Int32"),
+    ] {
+        let src = format!(
+            r#"row = {{"first name": "Ada", age: 42}}
+v = row[{key}]
+¦v"#
+        );
+        let h = hover(&src, "", false);
+        assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{key}");
+    }
+}

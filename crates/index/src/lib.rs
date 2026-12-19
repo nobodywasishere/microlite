@@ -545,7 +545,22 @@ pub fn literal_spelling(doc: &Document, node: Node) -> Option<&'static str> {
         "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
         "float" if doc.source(node).ends_with("f32") => "Float32",
         "float" => "Float64",
-        "string" | "heredoc_start" => "String",
+        "string" | "heredoc_start" | "command" => "String",
+        // Reads of the two special globals implicitly assert non-nil.
+        // A numbered capture is an index into the current match data.
+        "special_variable" => match doc.source(node) {
+            "$~" => "Regex::MatchData",
+            "$?" => "Process::Status",
+            capture => {
+                let digits = capture.strip_prefix('$')?;
+                digits.trim_end_matches('?').parse::<i32>().ok()?;
+                if digits.ends_with('?') {
+                    "String?"
+                } else {
+                    "String"
+                }
+            }
+        },
         "char" => "Char",
         "regex" => "Regex",
         "tuple" => "Tuple",

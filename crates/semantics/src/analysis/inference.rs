@@ -427,6 +427,54 @@ impl<'a> Ctx<'a> {
         result
     }
 
+    // typeof joins the operand types without evaluating the expressions.
+    // In a type position it denotes the join itself; as a value it denotes
+    // the corresponding metaclass.
+    fn typeof_name(&self, expr: Node<'a>) -> Option<String> {
+        if expr.has_error()
+            || Limits::reached(
+                "LITERAL_ITEMS",
+                expr.named_child_count() > Limits::LITERAL_ITEMS,
+            )
+        {
+            return None;
+        }
+        let mut types = unions::Results::new(&self.paths);
+        for arg in expr
+            .named_children(&mut expr.walk())
+            .filter(|n| !n.is_extra())
+        {
+            types.add_type(self.hint_type(arg))?;
+        }
+        types.name().filter(|name| name != UNKNOWN)
+    }
+
+    fn type_expression(&self, node: Node<'a>) -> Option<String> {
+        let text = self.doc.source(node);
+        if !text.contains("typeof") {
+            return Some(self.resolve_type(node, text));
+        }
+        // Use the parsed operands in this exact lexical context, including
+        // caller locals spliced into an expanded macro. Keep the rest of
+        // the written type under normal namespace substitution.
+        if !Limits::fits_type(text) || node.has_error() {
+            return None;
+        }
+        let mut stack = vec![node];
+        let mut operands = HashMap::new();
+        while let Some(child) = stack.pop() {
+            if child.kind() == "typeof" {
+                operands.insert(self.doc.source(child), self.typeof_name(child)?);
+            } else {
+                stack.extend(child.named_children(&mut child.walk()));
+            }
+        }
+        let owner = self.owner(node);
+        self.substitute_in(Some(&owner), &owner, text, 0, &|part| {
+            operands.get(part).cloned()
+        })
+    }
+
     fn expression(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
         let value = |name: &str| Some(self.paths.member(name));
         let infer = |node| self.hint_type(node);
@@ -462,10 +510,16 @@ impl<'a> Ctx<'a> {
                 }
                 Some(self.paths.class(&name))
             }
-            "generic_instance_type" => Some(
-                self.paths
-                    .class(&self.resolve_type(expr, self.doc.source(expr))),
-            ),
+            "typeof" => {
+                let name = self.typeof_name(expr)?;
+                let ty = if unions::members(&name).len() > 1 {
+                    format!("({name})")
+                } else {
+                    name
+                };
+                Some(self.paths.class(&ty))
+            }
+            "generic_instance_type" => Some(self.paths.class(&self.type_expression(expr)?)),
             "self" => Some(self.implicit(expr)),
             "pointerof" => {
                 let var = expr.named_child(0)?;
@@ -484,9 +538,7 @@ impl<'a> Ctx<'a> {
                 };
                 value(&format!("Pointer({inner})"))
             }
-            "uninitialized_var" => {
-                value(&self.resolve_type(expr, self.doc.source(expr.named_child(0)?)))
-            }
+            "uninitialized_var" => value(&self.type_expression(expr.named_child(0)?)?),
             "identifier" | "instance_var" | "class_var" => {
                 let binding = self.binding(expr, self.doc.source(expr));
                 let narrow = |recv| self.narrow(binding, expr, recv);
@@ -560,7 +612,7 @@ impl<'a> Ctx<'a> {
                     .is_some_and(|m| matches!(self.doc.source(m), "as" | "as?")) =>
             {
                 let ty = expr.child_by_field_name("arguments")?.named_child(0)?;
-                let name = self.resolve_type(expr, self.doc.source(ty));
+                let name = self.type_expression(ty)?;
                 if self.doc.source(expr.child_by_field_name("method")?) == "as?" {
                     return value(&unions::optional(&name)?);
                 }

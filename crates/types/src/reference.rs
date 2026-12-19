@@ -84,7 +84,10 @@ impl TypeRef {
                     return None;
                 }
                 fields.iter().find_map(|id| match self.paths.get(*id)? {
-                    Ty::Field { name, ty } if self.paths.resolve(*name) == key => Some(*ty),
+                    Ty::Field { name, ty } => {
+                        let label = self.paths.resolve(*name);
+                        (unquote(label).unwrap_or(label) == key).then_some(*ty)
+                    }
                     _ => None,
                 })
             }
