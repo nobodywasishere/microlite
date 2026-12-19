@@ -52,7 +52,11 @@ fn guard(test: &Guard) {
 fn summary(value: &Summary) {
     use Summary::*;
     match value {
-        Named(ty) | LiteralBlock { result: ty, .. } => {
+        Named(ty)
+        | LiteralBlock { result: ty, .. }
+        | Argument {
+            default: Some(ty), ..
+        } => {
             record(ty);
         }
         Construct(call) | ClassCall { call, .. } => {
@@ -98,7 +102,7 @@ fn summary(value: &Summary) {
         | NonNilGetter(_)
         | Forward { .. }
         | Recursion
-        | Argument { .. } => {}
+        | Argument { default: None, .. } => {}
     }
 }
 

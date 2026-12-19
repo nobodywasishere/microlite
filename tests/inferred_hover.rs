@@ -679,3 +679,48 @@ class String; end"#;
         assert_eq!(h["contents"]["value"], format!("result : {ty}"), "{expr}");
     }
 }
+
+#[test]
+fn magic_constants_and_call_site_defaults_have_literal_types() {
+    let lib = "def location(file = __FILE__, line = __LINE__, dir = __DIR__, last = __END_LINE__)
+  {file, line, dir, last}
+end
+def optional(value = 1_u8)
+  value
+end";
+    for (expr, ty) in [
+        ("__FILE__", "String"),
+        ("__DIR__", "String"),
+        ("__LINE__", "Int32"),
+        ("__END_LINE__", "_"),
+        ("location", "{String, Int32, String, Int32}"),
+        ("location(unknown)", "{_, Int32, String, Int32}"),
+        (
+            "location(\n  :file, last: :finish\n)",
+            "{Symbol, Int32, String, Symbol}",
+        ),
+        ("optional", "UInt8"),
+        ("optional(false)", "Bool"),
+        ("optional(unknown)", "_"),
+    ] {
+        for (source, dep) in [(lib, ""), ("", lib)] {
+            let h = hover(&format!("{source}\nanswer = {expr}\nans¦wer"), dep, false);
+            assert_eq!(
+                h["contents"]["value"],
+                format!("answer : {ty}"),
+                "{expr} {dep}"
+            );
+        }
+    }
+    for (src, label) in [
+        ("file = __F¦ILE__", "__FILE__ : String"),
+        ("dir = ¦__DIR__", "__DIR__ : String"),
+        ("line = __LI¦NE__", "__LINE__ : Int32"),
+        (
+            "def span(last = __END_L¦INE__); last; end",
+            "__END_LINE__ : Int32",
+        ),
+    ] {
+        assert_eq!(hover(src, "", false)["contents"]["value"], label, "{src}");
+    }
+}

@@ -131,7 +131,7 @@ pub enum Summary {
     },
     Argument {
         index: usize,
-        arity: usize,
+        default: Option<TypeRef>,
     },
 }
 
@@ -139,7 +139,11 @@ impl Summary {
     fn rebind(&mut self, paths: &Interner) {
         use Summary::*;
         match self {
-            Named(ty) | LiteralBlock { result: ty, .. } => ty.rebind(paths),
+            Named(ty)
+            | LiteralBlock { result: ty, .. }
+            | Argument {
+                default: Some(ty), ..
+            } => ty.rebind(paths),
             Construct(call) | ClassCall { call, .. } => {
                 call.reset_inputs();
                 if let Some(args) = &mut call.args {
@@ -187,7 +191,7 @@ impl Summary {
             | Forward { .. }
             | Recursion
             | Unknown
-            | Argument { .. } => {}
+            | Argument { default: None, .. } => {}
         }
     }
 }
@@ -484,6 +488,12 @@ fn mixins(paths: &Interner, doc: &Document, body: Node, kind: &str) -> Vec<PathI
         .collect()
 }
 
+pub fn default_value(param: Node) -> Option<Node> {
+    param
+        .children_by_field_name("default", &mut param.walk())
+        .find(Node::is_named)
+}
+
 fn parameters(paths: &Interner, doc: &Document, method: Node) -> Vec<Parameter> {
     use ParameterKind::*;
     let Some(params) = method.child_by_field_name("params") else {
@@ -542,6 +552,12 @@ pub fn literal_type(paths: &Interner, doc: &Document, node: Node) -> Option<Type
 pub fn literal_spelling(doc: &Document, node: Node) -> Option<&'static str> {
     Some(traced_type!(match node.kind() {
         "integer" => return integer_type(doc.source(node)).ok(),
+        "pseudo_constant" => match doc.source(node) {
+            "__FILE__" | "__DIR__" => "String",
+            "__LINE__" => "Int32",
+            "__END_LINE__" if default_value(node.parent()?) == Some(node) => "Int32",
+            _ => return None,
+        },
         "sizeof" | "instance_sizeof" | "alignof" | "instance_alignof" | "offsetof" => "Int32",
         "float" if doc.source(node).ends_with("f32") => "Float32",
         "float" => "Float64",
@@ -1269,7 +1285,6 @@ fn summarize_value(
         }),
         "identifier" => {
             let params = method.child_by_field_name("params")?;
-            let mut index = None;
             let mut arity = 0;
             for param in params.named_children(&mut params.walk()) {
                 // Match the declaration's parameter slots. A bare * separates
@@ -1286,15 +1301,15 @@ fn summarize_value(
                     if param.kind() == "splat_param" {
                         return Some(Summary::Pack(arity));
                     }
-                    index = Some(arity);
+                    let argument = Summary::Argument {
+                        index: arity,
+                        default: default_value(param).and_then(|n| literal_summary(paths, doc, n)),
+                    };
+                    return Some(conditions::guarded_argument(doc, method, expr, argument));
                 }
                 arity += 1;
             }
-            let argument = Summary::Argument {
-                index: index?,
-                arity,
-            };
-            Some(conditions::guarded_argument(doc, method, expr, argument))
+            None
         }
         _ => literal_summary(paths, doc, expr).map(Summary::Named),
     }

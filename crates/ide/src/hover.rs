@@ -42,8 +42,10 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
         .filter(|n| n.child_by_field_name("extern_name") == Some(node))
     {
         value(param.child_by_field_name("name")?)
-    } else if matches!(node.kind(), "instance_var" | "class_var" | "yield" | "self")
-        || ctx.local_value(node)
+    } else if matches!(
+        node.kind(),
+        "instance_var" | "class_var" | "pseudo_constant" | "yield" | "self"
+    ) || ctx.local_value(node)
     {
         value(node)
     } else if let Some(def) = node.parent().filter(|n| {

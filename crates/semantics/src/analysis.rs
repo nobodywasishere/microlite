@@ -217,6 +217,7 @@ impl<'a> Ctx<'a> {
                     | "constant"
                     | "instance_var"
                     | "class_var"
+                    | "pseudo_constant"
                     | "self"
                     | "yield"
                     | "operator"
@@ -1339,6 +1340,7 @@ impl<'a> Ctx<'a> {
                     method.summary().0,
                     Some(Summary::Alternatives(_) | Summary::Named(_) | Summary::Tuple(_))
                 ))
+            && self.can_use_local_body(node, method)
             && let Some(local) = self
                 .queries
                 .dependencies

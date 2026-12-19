@@ -570,7 +570,7 @@ impl<'a> Ctx<'a> {
                 std::ptr::eq(*only, method).then(|| self.paths.member("NoReturn"))
             }
             Summary::Unknown => None,
-            Summary::Argument { index, .. } => {
+            Summary::Argument { index, default } => {
                 // An argument may supply just one branch of a result. Keep
                 // its call-site type even when other branches are unrelated.
                 if let Some(Inputs { dispatch, .. }) = call
@@ -581,11 +581,24 @@ impl<'a> Ctx<'a> {
                 if let Some(Inputs {
                     node: Some(node), ..
                 }) = call
-                    && let Some(arg) =
-                        crate::parameters::argument_for(self.doc, node, method, *index)?
-                    && let Some(value) = self.receiver(arg, Limits::depth_from_budget(*budget))
                 {
-                    return Some(value);
+                    // An unknown argument still overrides the default.
+                    if let Some(arg) =
+                        crate::parameters::argument_for(self.doc, node, method, *index)?
+                    {
+                        if let Some(value) = self.receiver(arg, Limits::depth_from_budget(*budget))
+                        {
+                            return Some(value);
+                        }
+                    } else if let Some(ty) = default
+                        && method.parameters.get(*index)?.ty.is_none()
+                    {
+                        return Some(self.paths.member(&self.specialize(
+                            target,
+                            method.owner(),
+                            ty,
+                        )?));
+                    }
                 }
                 let ty = method.parameters.get(*index)?.ty.as_ref()?;
                 if call.is_some() && super::forall::mentions(method, ty) {

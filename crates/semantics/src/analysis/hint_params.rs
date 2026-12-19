@@ -12,11 +12,7 @@ enum Reads {
     UnguardedReceivers,
 }
 
-pub(super) fn default_value(param: Node) -> Option<Node> {
-    param
-        .children_by_field_name("default", &mut param.walk())
-        .find(Node::is_named)
-}
+pub(super) use crate::index::default_value;
 
 // A fallback's operands can reach the surrounding destination unchanged.
 // The left side of && only contributes a falsey value, so it cannot be

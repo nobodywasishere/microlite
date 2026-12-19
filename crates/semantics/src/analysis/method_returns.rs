@@ -10,6 +10,22 @@ pub(super) type LocalBodies<'a> =
     std::cell::RefCell<std::collections::HashMap<usize, Outcome<Option<Node<'a>>>>>;
 
 impl<'a> Ctx<'a> {
+    // A local body is inferred once in declaration scope. Its hints can
+    // assume the literal default of an unrestricted parameter, which is
+    // invalid even for an explicit argument of unknown type.
+    pub(super) fn can_use_local_body(&self, node: Node<'a>, method: &super::Declaration) -> bool {
+        use crate::index::{
+            Parameter,
+            ParameterKind::{Named, Positional},
+        };
+        let has_default =
+            |p: &Parameter| !p.required && p.ty.is_none() && matches!(p.kind, Named | Positional);
+        !method.parameters.iter().any(has_default)
+            || crate::parameters::Call::from_expr(self.doc, node)
+                .and_then(|call| call.mapping(method, true))
+                .is_some_and(|slots| slots.iter().all(|&i| !has_default(&method.parameters[i])))
+    }
+
     pub(super) fn local_return_hint(
         &self,
         method: &super::Declaration,
