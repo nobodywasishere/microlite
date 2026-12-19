@@ -621,3 +621,29 @@ v = row[{key}]
         assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{key}");
     }
 }
+
+#[test]
+fn named_collection_literals_specialize_only_open_generic_constructors() {
+    let lib = "class Group(T); end
+class Mapping(K, V); end
+class Fixed; end
+class Factory; def self.new; Fixed.new; end; end
+class NeedsArg; def initialize(x); end; end
+module Outer; class Queue(Item); end; end";
+    for (expr, ty) in [
+        ("Group{1, 2, 3}", "Group(Int32)"),
+        ("Group{a, :ok}", "Group(Int32 | Symbol)"),
+        ("Group(UInt8){1, 2}", "Group(UInt8)"),
+        ("Mapping{1 => \"x\", 2 => \"y\"}", "Mapping(Int32, String)"),
+        ("Outer::Queue{a}", "Outer::Queue(Int32)"),
+        ("Fixed{1, true}", "Fixed"),
+        ("Factory{1, true}", "Fixed"),
+        ("NeedsArg{1}", "_"),
+        ("Mapping{1, 2}", "_"),
+        ("Missing{1, 2}", "_"),
+    ] {
+        let src = format!("a = 1\nanswer = {expr}\nans¦wer");
+        let h = hover(&src, lib, false);
+        assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{expr}");
+    }
+}

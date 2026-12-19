@@ -79,6 +79,20 @@ pub fn collection_literal<'a>(
         };
         return Some(format!("Range({}, {})", endpoint("begin"), endpoint("end")));
     }
+    let owner = if expr.kind() == "hash" {
+        "Hash"
+    } else {
+        "Array"
+    };
+    named_collection(paths, owner, expr, infer)
+}
+
+pub fn named_collection<'a>(
+    paths: &Interner,
+    owner: &str,
+    expr: Node<'a>,
+    mut infer: impl FnMut(Node<'a>) -> Option<Receiver>,
+) -> Option<String> {
     // Large tables often have just one element type. Results bounds the
     // number of distinct alternatives as it joins each row.
     let mut keys = unions::Results::new(paths);
@@ -104,8 +118,8 @@ pub fn collection_literal<'a>(
     let values = values.name().unwrap_or_else(|| UNKNOWN.into());
     if expr.kind() == "hash" {
         let keys = keys.name().unwrap_or_else(|| UNKNOWN.into());
-        Some(format!("Hash({keys}, {values})"))
+        Some(format!("{owner}({keys}, {values})"))
     } else {
-        Some(format!("Array({values})"))
+        Some(format!("{owner}({values})"))
     }
 }

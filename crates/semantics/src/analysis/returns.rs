@@ -25,7 +25,7 @@ impl<'a> Ctx<'a> {
         summary
     }
 
-    fn member_type(
+    pub(super) fn member_type(
         &self,
         target: &Receiver,
         name: &str,

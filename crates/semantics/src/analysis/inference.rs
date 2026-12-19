@@ -449,7 +449,7 @@ impl<'a> Ctx<'a> {
         types.name().filter(|name| name != UNKNOWN)
     }
 
-    fn type_expression(&self, node: Node<'a>) -> Option<String> {
+    pub(super) fn type_expression(&self, node: Node<'a>) -> Option<String> {
         let text = self.doc.source(node);
         if !text.contains("typeof") {
             return Some(self.resolve_type(node, text));
@@ -713,6 +713,7 @@ impl<'a> Ctx<'a> {
             | "modifier_rescue" | "modifier_ensure" | "modifier_if" | "modifier_unless"
             | "while" | "until" => self.block_result(expr),
             "array" | "hash" | "range" => value(&self.collection_literal(expr)?),
+            "array_like" | "hash_like" => self.named_collection_literal(expr, depth),
             kind if matches!(kind, "tuple" | "named_tuple")
                 || crate::index::flow::exit_tuple(expr) =>
             {

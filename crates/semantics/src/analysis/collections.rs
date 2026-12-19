@@ -1,5 +1,5 @@
 use super::{Ctx, Receiver, unions};
-use crate::types::collection_literal;
+use crate::types::{collection_literal, generics, named_collection};
 use crate::{index::Declaration, parameters::argument_for};
 use microlite_types::Limits;
 use tree_sitter::Node;
@@ -19,6 +19,43 @@ impl<'a> Ctx<'a> {
             return Some(format!("Hash({k}, {})", annotation("of_value")?));
         }
         collection_literal(&self.paths, expr, |child| self.hint_type(child))
+    }
+
+    // A named literal calls the written type's constructor. Crystal
+    // injects typeof(element...) only for an uninstantiated generic.
+    pub(super) fn named_collection_literal(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
+        if expr.has_error() {
+            return None;
+        }
+        let name = self.type_expression(expr.child_by_field_name("name")?)?;
+        let owner = generics::base(&name);
+        if !self
+            .constant_targets(owner)
+            .iter()
+            .any(|(_, d)| matches!(d.kind, 5 | 23))
+        {
+            return None;
+        }
+        let class = if name == owner
+            && let Some(params) = self.type_parameters(owner)
+        {
+            let items = expr.child_by_field_name("values")?;
+            let arity = if items.kind() == "hash" { 2 } else { 1 };
+            if params.len() != arity || items.named_child_count() == 0 {
+                return None;
+            }
+            named_collection(&self.paths, owner, items, |item| self.hint_type(item))?
+        } else {
+            name
+        };
+        self.member_type(
+            &self.paths.class(&class),
+            "new",
+            true,
+            0,
+            false,
+            &mut Limits::summary_budget(depth)?,
+        )
     }
 
     pub(crate) fn range_or_integer(&self, node: Node<'a>, depth: u8) -> Option<bool> {
