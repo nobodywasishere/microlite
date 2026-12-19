@@ -345,6 +345,13 @@ function questions(stepIndex) {
       out.push(["textDocument/hover", { textDocument, position }]);
       out.push(["textDocument/definition", { textDocument, position }]);
     }
+    // References read call sites in every file, so ask at one cross-file
+    // call, or anywhere if there is none.
+    const crossing = out.filter(([m, p]) => m === "textDocument/hover" && p.textDocument.uri === textDocument.uri).at(0);
+    const position = crossing?.[1].position ?? words[Math.floor(ask() * words.length)];
+    if (position) {
+      out.push(["textDocument/references", { textDocument, position, context: { includeDeclaration: true } }]);
+    }
     for (let i = 0; i < 2 && dots.length; i++) {
       out.push(["textDocument/completion", { textDocument, position: dots[Math.floor(ask() * dots.length)] }]);
     }
