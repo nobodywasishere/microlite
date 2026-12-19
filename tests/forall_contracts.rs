@@ -16,6 +16,16 @@ end
 class Item
   def code : Symbol; end
 end
+struct Registry
+  def [](key : String, kind : P.class) forall P
+    @items[key].as(P)
+  end
+  def [](key : String) : Object; @items[key]; end
+  def fetch?(key : String, kind : P.class) forall P
+    @items[key].as?(P)
+  end
+end
+Items = Registry.new
 class Store(T)
   class U; end
   def zip(a : U, b : V) : {T, U, V, Store::U} forall U, V; end
@@ -241,4 +251,12 @@ fn bare_generic_constructors_bind_owner_slots_in_declaration_order() {
     );
     check("Mirror.new(1, false)", None);
     check("Parcel(Int32, Symbol).new(:key, [true])", None);
+}
+
+#[test]
+fn indexed_casts_bind_the_class_argument_at_each_call() {
+    check(r#"Items["first", Item]"#, Some("Item"));
+    check(r#"Items["second", String]"#, Some("String"));
+    check(r#"Items.fetch?("first", Item)"#, Some("Item?"));
+    check(r#"Items["first"]"#, Some("Object"));
 }

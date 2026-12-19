@@ -1095,10 +1095,7 @@ fn summarize_value(
     match expr.kind() {
         "call" if is_cast(doc, expr) => {
             let args = expr.child_by_field_name("arguments")?;
-            if args.has_error()
-                || args.named_child_count() != 1
-                || method.child_by_field_name("forall").is_some()
-            {
+            if args.has_error() || args.named_child_count() != 1 {
                 return None;
             }
             let ty = doc.source(args.named_child(0)?);
