@@ -1678,6 +1678,11 @@ impl Index {
                     });
                 } else {
                     d.signature.push_str(&restriction);
+                    // An untyped reader's result is inferred from its field,
+                    // like a method without a return annotation.
+                    if restriction.is_empty() {
+                        d.return_slot = u32::try_from(d.signature.len()).ok();
+                    }
                 }
                 d.ty = match lazy {
                     Some(default) if class && *suffix != "=" => {

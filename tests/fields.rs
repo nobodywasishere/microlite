@@ -660,3 +660,27 @@ end"#;
     );
     definition(lib, "Store.new.entries.co¦unt", 5, 6);
 }
+
+#[test]
+fn untyped_getter_hovers_show_the_inferred_type() {
+    let lib = r#"class Parcel(T)
+  def initialize(@item : T)
+  end
+
+  getter item
+end
+class Route
+  getter path, typed : Int32 = 1
+  getter? ready
+  def initialize(@path = "", @ready = false)
+  end
+end"#;
+    hover(
+        lib,
+        "parcel = Parcel.new(42)\nparcel.it¦em",
+        "def item : Int32",
+    );
+    hover(lib, "Route.new.pa¦th", "def path : String");
+    hover(lib, "Route.new.rea¦dy?", "def ready? : Bool");
+    hover(lib, "Route.new.ty¦ped", "def typed : Int32");
+}
