@@ -150,17 +150,30 @@ impl Server {
         } else {
             Default::default()
         };
+        let mut index = Project::collect(&paths, &self.projects, &self.default_target, &doc);
+        // Programs already use the open or saved file. A different buffer is
+        // an edit of it, which only invalidates what its declarations affect.
+        // Only a file that is new to every program resets them all.
+        let saved_index = changed
+            .then(|| self.open.get(uri).map(|f| &f.index).or(self.disk.get(uri)))
+            .flatten()
+            .cloned();
+        let edit = saved_index.is_some();
         self.open.insert(
             uri.to_owned(),
             OpenFile {
                 hosts: OnceLock::new(),
                 view: OnceLock::new(),
                 report: OnceLock::new(),
-                index: Project::collect(&paths, &self.projects, &self.default_target, &doc),
+                index: saved_index.unwrap_or_else(|| std::mem::take(&mut index)),
                 doc,
             },
         );
-        self.invalidate(ChangeSet::Overlay { uri, changed });
+        if edit {
+            self.invalidate(ChangeSet::Edit(uri, &mut index));
+        } else {
+            self.invalidate(ChangeSet::Overlay { uri, changed });
+        }
         Ok(Value::Null)
     }
 
@@ -183,8 +196,23 @@ impl Server {
     }
 
     pub(super) fn did_close(&mut self, uri: &str) -> Reply {
-        if let Some(file) = self.open.remove(uri) {
-            let changed = !self.matches_disk(uri, &file.doc) && !self.foreign(uri);
+        let Some(file) = self.open.get(uri) else {
+            return Ok(Value::Null);
+        };
+        let changed = !self.matches_disk(uri, &file.doc) && !self.foreign(uri);
+        if changed && let Some(saved) = self.disk.get(uri) {
+            // Closing an unsaved buffer edits the file back to its saved
+            // declarations. Then the saved document replaces the overlay.
+            let mut saved = saved.clone();
+            self.invalidate(ChangeSet::Edit(uri, &mut saved));
+            self.open.remove(uri);
+            self.invalidate(ChangeSet::Overlay {
+                uri,
+                changed: false,
+            });
+            self.refresh_expansions(uri);
+        } else {
+            self.open.remove(uri);
             self.invalidate(ChangeSet::Overlay { uri, changed });
         }
         Ok(Value::Null)

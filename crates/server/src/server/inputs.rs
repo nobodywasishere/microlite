@@ -251,6 +251,9 @@ impl MacroHost for Server {
 
     fn run(&self, root: &str, uri: String, argv: Vec<String>) -> Option<String> {
         let project = Project::find(&self.projects, &uri)?;
+        // The result depends on whether the generator has unsaved changes.
+        // Saving, reverting or closing it must re-evaluate this macro.
+        self.inputs.lock().unwrap().indexed.insert(uri.clone());
         if project.root != root
             || !self.sources.contains_key(&uri)
             || self

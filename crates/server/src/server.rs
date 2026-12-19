@@ -1325,4 +1325,49 @@ end
         assert!(at(&server, &files[0]).is_none());
         assert!(at(&server, files.last().unwrap()).is_some());
     }
+
+    #[test]
+    fn unsaved_buffers_open_and_close_as_edits_of_the_saved_file() {
+        let mut server = Server::default();
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":MAIN,"text":"require \"./lib\"\nanswer = read\nanswer"}),
+        );
+        rpc(
+            &mut server,
+            "microlite/file",
+            json!({"uri":LIB,"text":"def read; 1; end"}),
+        );
+        open(
+            &mut server,
+            MAIN,
+            "require \"./lib\"\nanswer = read\nanswer",
+        );
+        assert_eq!(hover(&mut server), "answer : Int32");
+        let graphs = server.revisions.membership;
+        // A body change keeps every import graph.
+        open(&mut server, LIB, "def read; true; end");
+        assert_eq!(hover(&mut server), "answer : Bool");
+        open(&mut server, LIB, "def read; 1.5; end");
+        assert_eq!(hover(&mut server), "answer : Float64");
+        rpc(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":LIB}}),
+        );
+        assert_eq!(hover(&mut server), "answer : Int32");
+        assert_eq!(server.revisions.membership, graphs);
+        // A changed require still invalidates the graphs that read it.
+        let imports = server.revisions.imports;
+        open(&mut server, LIB, "require \"./other\"\ndef read; :ok; end");
+        assert!(server.revisions.imports > imports);
+        assert_eq!(hover(&mut server), "answer : Symbol");
+        rpc(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":LIB}}),
+        );
+        assert_eq!(hover(&mut server), "answer : Int32");
+    }
 }

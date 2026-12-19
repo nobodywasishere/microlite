@@ -59,8 +59,8 @@ pub(super) struct Revisions {
     files: HashMap<String, File>,
     // Negative lookups, globs, target guards and macro inputs can affect
     // any import, including files absent from an earlier traversal.
-    membership: u64,
-    imports: u64,
+    pub(super) membership: u64,
+    pub(super) imports: u64,
     // Caller searches, macros and ECR captures can read outside a graph.
     program: u64,
 }
