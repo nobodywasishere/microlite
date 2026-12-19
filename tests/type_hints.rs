@@ -88,7 +88,7 @@ fn class_constants_fields_properties_and_rescues() {
   getter name«String»
   getter complete«Bool» = false
   property active : Bool
-  def initialize(@name«String», note«String» = "hi")«String»
+  def initialize(@name«String», note«String» = "hi")
     @name = note
   end
   def read : Nil

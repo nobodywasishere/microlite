@@ -71,6 +71,10 @@ impl<'a> Ctx<'a> {
                 let Some(name) = node.child_by_field_name("name").or_else(|| field("name")) else {
                     return;
                 };
+                // The last assignment in an initializer is not the result of .new.
+                if self.doc.source(name) == "initialize" && field("class").is_none() {
+                    return;
+                }
                 let Some(anchor) = crate::index::return_anchor(node, name) else {
                     return;
                 };

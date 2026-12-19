@@ -103,12 +103,10 @@ fn method_tails_use_local_evidence_and_the_signature_end() {
         ("private def tag(name = \"💎\")¦; name; end", "String"),
         (
             "class Box\n def initialize(@name : String, @id : Int32)¦; end\nend",
-            "Int32",
+            "",
         ),
-        (
-            "class Box\n def initialize¦; @ready = true; end\nend",
-            "Bool",
-        ),
+        ("class Box\n def initialize¦; @ready = true; end\nend", ""),
+        ("class Box\n def self.initialize¦; true; end\nend", "Bool"),
         ("class Box\n def same¦; self; end\nend", "Box"),
         ("def known¦ : String; \"ok\"; end", ""),
         ("def known(key : String)¦ : Int32; 1; end", ""),
