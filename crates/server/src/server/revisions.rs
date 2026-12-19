@@ -106,6 +106,9 @@ pub(super) enum ChangeSet<'a> {
         uri: &'a str,
         changed: bool,
     },
+    // A displaced live graph was rebuilt for the same files, generating
+    // declarations that changed this much.
+    Rebuilt(microlite_index::observable::Changes),
     Edit(
         &'a str,
         &'a mut Index,
@@ -206,6 +209,19 @@ impl Server {
                 self.revisions.program = self.revisions.now;
                 self.revisions.types = self.revisions.now;
             }
+            Rebuilt(changes) => {
+                use microlite_index::observable::Changes;
+                self.revisions.program = self.revisions.now;
+                match changes {
+                    Changes::None => {}
+                    Changes::Members(changed) => self.types.0.retain(|m| {
+                        !changed.iter().any(|(owner, qualified, name)| {
+                            m.value.depends_on(owner, qualified, name)
+                        })
+                    }),
+                    Changes::All => self.revisions.types = self.revisions.now,
+                }
+            }
         }
 
         // Evict immediately. A stale entry could otherwise retain the last
@@ -268,8 +284,10 @@ impl Server {
             self.revisions.files.get_mut(uri).unwrap().imports = self.revisions.now;
         }
         let macros = super::profile::span("macros");
-        // Whether the live macro graph survives this edit unchanged.
+        // Whether the live macro graph survives this edit, and whether it
+        // still has to be rebuilt and compared.
         let mut kept = false;
+        let mut pending = false;
         if imports_changed
             || input_changed
             || self.expansions.affects(uri, &f.index)
@@ -294,7 +312,17 @@ impl Server {
                 }));
             }
         } else {
-            kept = self.live.refresh(uri, &f.index, &next);
+            // A displaced graph is rebuilt on the next request, which then
+            // compares what it generates with what this one did.
+            match self.live.displaced(uri, &f.index, &next) {
+                None => kept = true,
+                Some(graph) if graph.file_count() > 0 => {
+                    kept = true;
+                    pending = true;
+                    self.displaced_live = Some(Box::new(graph));
+                }
+                Some(_) => {}
+            }
         }
         if self.live.file_count() == 0 && self.inputs.get_mut().unwrap().forget(uri) {
             kept = false;
@@ -309,6 +337,7 @@ impl Server {
         let forced =
             !kept || imports_changed || input_changed || sdk_file || self.expansions.involves(uri);
         let changes = if forced {
+            self.displaced_live = None;
             Changes::All
         } else {
             f.index.observable_changes(&next)
@@ -330,7 +359,7 @@ impl Server {
         // Reports, references and ECR hosts read call sites anywhere. An
         // edit inside method bodies that changed nothing observable can
         // only affect the ones whose names those methods spell.
-        let region = (!observable)
+        let region = (!observable && !pending)
             .then(|| {
                 old.and_then(|(tree, _, text)| super::carry::edited_region(tree, text, &f.doc))
             })

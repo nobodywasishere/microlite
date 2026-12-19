@@ -69,6 +69,8 @@ pub struct Server {
     cancellation: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
+    // A graph an edit displaced, kept to compare with its rebuild.
+    displaced_live: Option<Box<crate::macros::Live>>,
     sdk: crate::macros::Live,
     previous_sdk: Option<Box<PreviousSdk>>,
     pub(crate) macro_api: crate::analysis::macro_api::MacroApi,
@@ -103,6 +105,7 @@ impl Default for Server {
             cancellation: None,
             expansions: expansions::Expansions::default(),
             live: Default::default(),
+            displaced_live: None,
             sdk: Default::default(),
             previous_sdk: None,
             macro_api: Default::default(),
@@ -400,14 +403,42 @@ impl Server {
         }
         drop(sdk_span);
         let _macros = profile::span("macros");
+        let displaced = self.displaced_live.take();
         let files = self.reachable(uri);
+        // After an edit displaced the graph, only what the expansions now
+        // generate differently can change other results.
+        let compare = displaced.filter(|old| old.matches(&files, target));
+        let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
         self.live = previous_live.recollect_with(
             &files,
             target,
             self.inputs_for(uri),
             self.macro_order(uri, &files, sdk),
         );
-        self.invalidate(ChangeSet::Scope);
+        let changes = compare.map(|old| {
+            use microlite_index::observable::Changes;
+            let mut changes = Changes::None;
+            for path in &paths {
+                let next = match (old.get(path), self.live.get(path)) {
+                    (None, None) => Changes::None,
+                    (Some((_, a)), Some((_, b))) => a.observable_changes(b),
+                    _ => Changes::All,
+                };
+                changes = match (changes, next) {
+                    (Changes::All, _) | (_, Changes::All) => Changes::All,
+                    (Changes::None, other) | (other, Changes::None) => other,
+                    (Changes::Members(mut a), Changes::Members(b)) => {
+                        a.extend(b);
+                        Changes::Members(a)
+                    }
+                };
+            }
+            changes
+        });
+        match changes {
+            Some(changes) => self.invalidate(ChangeSet::Rebuilt(changes)),
+            None => self.invalidate(ChangeSet::Scope),
+        }
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
@@ -1505,5 +1536,54 @@ end
         }
         assert_eq!(hover_in(&mut server, &file("a")), "answer : Bool");
         assert_eq!(hover_in(&mut server, &file("b")), "answer : Int32");
+    }
+
+    #[test]
+    fn a_rebuilt_macro_graph_keeps_types_unless_what_it_generates_changes() {
+        let mut server = Server::default();
+        rpc(
+            &mut server,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{
+                "entrypoints":[{"path":"main.cr"}]
+            }}]}),
+        );
+        let lib = |body: &str| {
+            format!(
+                "macro make(name)\n  def {{{{name.id}}}}\n    {body}\n  end\nend\nclass Box\n  make value\nend\n"
+            )
+        };
+        open(&mut server, LIB, &lib("1"));
+        open(
+            &mut server,
+            MAIN,
+            "require \"./lib\"\nanswer = Box.new.value\nanswer",
+        );
+        assert_eq!(hover(&mut server), "answer : Int32");
+        let change = |s: &mut Server, version: u64, text: &str| {
+            rpc(
+                s,
+                "textDocument/didChange",
+                json!({"textDocument":{"uri":LIB,"version":version},
+                "contentChanges":[{"text":text}]}),
+            );
+        };
+        // The template changes, but it generates the same method, so the
+        // rebuild keeps the types.
+        change(&mut server, 2, &lib("1 # one"));
+        server.prepare_live(MAIN);
+        assert!(
+            server.types.get(MAIN).is_some(),
+            "kept after an identical rebuild"
+        );
+        assert_eq!(hover(&mut server), "answer : Int32");
+        // Now the generated method returns something else.
+        change(&mut server, 3, &lib("true"));
+        server.prepare_live(MAIN);
+        assert!(
+            server.types.get(MAIN).is_none(),
+            "dropped after a different rebuild"
+        );
+        assert_eq!(hover(&mut server), "answer : Bool");
     }
 }
