@@ -142,6 +142,9 @@ pub(super) fn inlay_hints(hints: Vec<InlayHint<'_>>) -> Value {
             .into_iter()
             .map(|hint| {
                 let mut item = match hint.label {
+                    HintLabel::ExplicitInitializer => {
+                        json!({"kind":1,"paddingLeft":true,"label":":"})
+                    }
                     HintLabel::Type(ty) => {
                         json!({"kind":1,"paddingLeft":true,"label":format!(": {ty}")})
                     }

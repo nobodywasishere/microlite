@@ -23,6 +23,23 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn initializer_type(&self, assignment: Node<'a>) -> Option<String> {
+        let rhs = assignment.child_by_field_name("rhs")?;
+        if rhs.has_error() {
+            return None;
+        }
+        match rhs.kind() {
+            "call" if self.doc.source(rhs.child_by_field_name("method")?) == "new" => {
+                let receiver = rhs.child_by_field_name("receiver")?;
+                matches!(receiver.kind(), "constant" | "generic_instance_type")
+                    .then(|| self.resolve_type(receiver, self.doc.source(receiver)))
+            }
+            "array" if rhs.child(1)?.kind() == "]" => self.collection_literal(rhs),
+            "hash" if rhs.child(1)?.kind() == "}" => self.collection_literal(rhs),
+            _ => None,
+        }
+    }
+
     pub fn type_hints_for(
         &self,
         node: Node<'a>,
@@ -49,7 +66,16 @@ impl<'a> Ctx<'a> {
         let mut add = |id: Node, ty: Option<Receiver>| {
             hints.push(InlayHint {
                 position: self.doc.span(id).end,
-                label: HintLabel::Type(self.type_label(ty)),
+                label: if node.kind() == "assign"
+                    && id.kind() == "identifier"
+                    && let Some(inferred) = &ty
+                    && !inferred.class
+                    && self.initializer_type(node).as_deref() == Some(inferred.name.as_str())
+                {
+                    HintLabel::ExplicitInitializer
+                } else {
+                    HintLabel::Type(self.type_label(ty))
+                },
             });
         };
         match node.kind() {

@@ -24,7 +24,9 @@ fn hint(source: &str, expected: &str) {
         .filter(|h| h["kind"] == 1 && h["position"] == pos)
         .map(|h| &h["label"])
         .collect();
-    if expected.is_empty() {
+    if expected == ":" {
+        assert_eq!(labels, [&json!(":")], "{source}\n{hints:?}");
+    } else if expected.is_empty() {
         assert!(labels.is_empty(), "{source}\n{hints:?}");
     } else {
         assert_eq!(
@@ -342,4 +344,25 @@ fn logical_assignment_tails_use_the_same_truthiness_rules_as_boolean_operators()
             expected,
         );
     }
+}
+
+#[test]
+fn first_assignments_compact_only_matching_explicit_initializers() {
+    hint("class Job; end\njob¦ = Job.new", ":");
+    hint(
+        "class Job; def initialize(id : Int32); end; end\njob¦ = Job.new(1)",
+        ":",
+    );
+    hint("names¦ = [] of String", ":");
+    hint("counts¦ = {} of String => Int32", ":");
+    hint("names¦ = [\"Ada\"] of String", "Array(String)");
+    hint(
+        "counts¦ = {\"a\" => 1} of String => Int32",
+        "Hash(String, Int32)",
+    );
+    hint(
+        "class Job; def self.new : String; \"job\"; end; end\njob¦ = Job.new",
+        "String",
+    );
+    hint("class Job; end\njob = Job.new\njob¦ = Job.new", "");
 }

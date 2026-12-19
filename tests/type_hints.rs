@@ -24,7 +24,7 @@ fn check(marked: &str) {
                 .unwrap()
                 .split_once('»')
                 .unwrap();
-            expected.push(json!({"position":point(&text), "kind":1, "label": format!(": {ty}"), "paddingLeft":true}));
+            expected.push(json!({"position":point(&text), "kind":1, "label": format!(": {ty}").trim_end(), "paddingLeft":true}));
             rest = tail;
         }
     }
@@ -112,8 +112,8 @@ coords«{Int32, Bool}» = {x, y}
 options«{size: Int32, ready: Bool}» = {size: x, ready: y}
 items«Array(String)» = [a, "there"]
 table«Hash(Int32, String)» = {1 => "one", 2 => "two"}
-strings«Array(String)» = [] of String
-flags«Hash(String, Bool)» = {} of String => Bool
+strings«» = [] of String
+flags«» = {} of String => Bool
 mixed«Array(Int32 | String)» = [1, "two"]
 nullable«Array(String?)» = ["x", nil, "x"]
 mapping«Hash(Int32 | String, Bool | Symbol)» = {1 => true, "two" => :maybe}

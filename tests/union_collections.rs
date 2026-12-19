@@ -43,6 +43,10 @@ end
 
 // Use the same declarations from a closed file for hover and type hints.
 fn check(expr: &str, ty: &str) {
+    check_label(expr, ty, &format!(": {ty}"));
+}
+
+fn check_label(expr: &str, ty: &str, label: &str) {
     let mut server = Server::default();
     server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":LIB}}));
     let uri = "file:///demo.cr";
@@ -70,15 +74,12 @@ end
     let hints = server.request(json!({"id":2,"method":"textDocument/inlayHint","params":{
         "textDocument":{"uri":uri},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":9}}
     }})).unwrap();
-    assert_eq!(
-        hints["result"][0]["label"],
-        format!(": {ty}"),
-        "{expr}\n{hints}"
-    );
+    assert_eq!(hints["result"][0]["label"], label, "{expr}\n{hints}");
 }
 
 #[test]
 fn mixed_elements_preserve_nil_generic_boundaries_and_index_types() {
+    check_label("[] of String | Int32", "Array(Int32 | String)", ":");
     for (expr, ty) in [
         (r#"[1, "two", 1][0]"#, "Int32 | String"),
         (r#"[1, "two", nil][0]?"#, "Int32 | String | Nil"),
@@ -93,7 +94,6 @@ fn mixed_elements_preserve_nil_generic_boundaries_and_index_types() {
             r#"[[1, "two"], [3, "four"]]"#,
             "Array(Array(Int32 | String))",
         ),
-        ("[] of String | Int32", "Array(Int32 | String)"),
         ("items[0]?", "Book | Photo | Nil"),
         ("rows[0]", "Int32 | String"),
         ("rows[0..2]", "Array(Int32) | Array(String)"),
@@ -104,6 +104,11 @@ fn mixed_elements_preserve_nil_generic_boundaries_and_index_types() {
 
 #[test]
 fn hash_lookups_keep_keys_values_and_fallbacks_separate() {
+    check_label(
+        "{} of Symbol | String => Int32 | Bool",
+        "Hash(String | Symbol, Bool | Int32)",
+        ":",
+    );
     for (expr, ty) in [
         (r#"{1 => true, "b" => :ok}[1]"#, "Bool | Symbol"),
         (r#"{1 => true, "b" => :ok}[1]?"#, "Bool | Symbol | Nil"),
@@ -114,10 +119,6 @@ fn hash_lookups_keep_keys_values_and_fallbacks_separate() {
         (
             r#"{1 => true, "b" => :ok}.fetch(2) { "other" }"#,
             "Bool | String | Symbol",
-        ),
-        (
-            r#"{} of Symbol | String => Int32 | Bool"#,
-            "Hash(String | Symbol, Bool | Int32)",
         ),
     ] {
         check(expr, ty);

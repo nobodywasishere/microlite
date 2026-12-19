@@ -53,6 +53,10 @@ def create(kind : T.class, value : U) : {T, U} forall T, U; end
 "#;
 
 fn check(expr: &str, expected: Option<&str>) {
+    check_label(expr, expected, &format!(": {}", expected.unwrap_or("_")));
+}
+
+fn check_label(expr: &str, expected: Option<&str>, label: &str) {
     let mut server = Server::default();
     server.request(
         json!({"method":"microlite/file","params":{"uri":"file:///library.cr","text":LIB}}),
@@ -80,11 +84,7 @@ end"#
     let hints = server.request(json!({"id":2,"method":"textDocument/inlayHint","params":{
         "textDocument":{"uri":uri},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":9}}
     }})).unwrap();
-    assert_eq!(
-        hints["result"][0]["label"],
-        format!(": {}", expected.unwrap_or("_")),
-        "{expr}: {hints}"
-    );
+    assert_eq!(hints["result"][0]["label"], label, "{expr}: {hints}");
 }
 
 #[test]
@@ -230,14 +230,15 @@ fn bare_generic_constructors_bind_owner_slots_in_declaration_order() {
         ("Parcel.new(42, [false]).key", "Int32"),
         ("Parcel.new(:key, unknown)", "Parcel(_, Symbol)"),
         ("Parcel.new(:key, Array.new)", "Parcel(_, Symbol)"),
-        (
-            "Parcel(Int32, Symbol).new(:key, [1])",
-            "Parcel(Int32, Symbol)",
-        ),
         ("Mirror.new(1, 2)", "Mirror(Int32)"),
     ] {
         check(expr, Some(ty));
     }
+    check_label(
+        "Parcel(Int32, Symbol).new(:key, [1])",
+        Some("Parcel(Int32, Symbol)"),
+        ":",
+    );
     check("Mirror.new(1, false)", None);
     check("Parcel(Int32, Symbol).new(:key, [true])", None);
 }
