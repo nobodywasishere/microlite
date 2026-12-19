@@ -90,7 +90,9 @@ pub fn arithmetic<'a>(lhs: &'a str, op: &str, rhs: &'a str) -> Option<&'a str> {
         "/" if left == "Float" || right == "Float" => Some("Float32"),
         "/" => Some("Float64"),
         "//" | "%" if lhs == rhs || (left == "Int" && right == "Int") => Some(lhs),
-        "<<" | ">>" if left == "Int" && right == "Int" => Some(lhs),
+        "<<" | ">>" | "&+" | "&-" | "&*" | "&" | "|" | "^" if left == "Int" && right == "Int" => {
+            Some(lhs)
+        }
         "==" | "!=" | "<" | ">" | ">=" | "<=" => Some("Bool"),
         _ => None,
     }

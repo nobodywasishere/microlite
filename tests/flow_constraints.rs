@@ -331,3 +331,18 @@ fn indexed_case_and_elsif_returns_keep_guards_in_lexical_scope() {
         check_indexed_guard("Input?", body, expected);
     }
 }
+
+#[test]
+fn logical_assignments_are_writes_only_after_their_operands() {
+    for (body, ty) in [
+        ("v = nil; v ||= 1; v", "Int32"),
+        ("v = false; v &&= 1; v", "Bool | Int32"),
+        ("v = nil; if flag; v ||= 1; end; v", "Int32?"),
+        (
+            "v = nil; v ||= 1; if flag; v = :x; end; v",
+            "Int32 | Symbol",
+        ),
+    ] {
+        check_result(body, ty);
+    }
+}

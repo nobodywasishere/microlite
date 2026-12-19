@@ -365,3 +365,22 @@ n«Int32», *values«Array(Int32)» = [1, 2, 3]
 "#,
     );
 }
+#[test]
+fn compound_assignment_reads_the_previous_value_and_updates_later_reads() {
+    check(
+        r#"def choose(slot : String?, flag : Bool) : Nil
+  before«String?» = slot
+  slot ||= "none"
+  after«String» = slot
+  flag &&= 1
+  result«Bool | Int32» = flag
+end
+x«Int32» = 1
+x /= 2
+half«Float64» = x
+wrapped«Int32» = 1
+wrapped &*= 2
+later«Int32» = wrapped
+"#,
+    );
+}

@@ -303,7 +303,7 @@ fn collect_bindings<'a>(statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
     let mut stack = vec![statement];
     while let Some(node) = stack.pop() {
         match node.kind() {
-            "assign" => {
+            "assign" | "op_assign" => {
                 for write in assignments(node) {
                     visible.extend(
                         write
@@ -329,7 +329,9 @@ fn collect_bindings<'a>(statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
 }
 
 pub(super) fn joined_at<'a>(id: Node<'a>, use_site: Node<'a>) -> Option<Node<'a>> {
-    if id.kind() != "identifier" || super::binding_parent(id)?.kind() != "assign" {
+    if id.kind() != "identifier"
+        || !matches!(super::binding_parent(id)?.kind(), "assign" | "op_assign")
+    {
         return None;
     }
     ancestors(id)
@@ -373,10 +375,17 @@ impl<'a> Ctx<'a> {
         }
         let name = self.doc.source(id);
         let writes = reaching_writes(self.doc, root, name)?;
+        let written = |id: Node<'a>| {
+            let value = id
+                .parent()
+                .filter(|n| n.kind() == "op_assign")
+                .unwrap_or(id);
+            self.hint_type(value)
+        };
         let mut result = unions::Results::new(&self.paths);
         for write in writes {
             let (binding, ty) = match write {
-                Some(binding) => (binding, self.hint_type(binding)),
+                Some(binding) => (binding, written(binding)),
                 None => {
                     let Some(prev) = self.binding(root, name) else {
                         let incoming = self.capture_type(name);
@@ -385,7 +394,7 @@ impl<'a> Ctx<'a> {
                     };
                     let incoming = match joined_at(prev, root) {
                         Some(earlier) => self.joined_type(earlier, prev, depth + 1),
-                        None => self.hint_type(prev),
+                        None => written(prev),
                     };
                     (prev, self.narrow(Some(prev), root, incoming))
                 }

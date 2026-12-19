@@ -68,6 +68,11 @@ pub enum Assigned<'a> {
 }
 
 pub fn assigned<'a>(assign: Node<'a>, id: Node<'a>) -> Option<Assigned<'a>> {
+    // A compound write stores the operator's result. Its left operand
+    // still refers to the previous write.
+    if assign.kind() == "op_assign" && assign.child_by_field_name("lhs") == Some(id) {
+        return Some(Assigned::Direct(assign));
+    }
     // Ordinary writes need no allocation or field projection.
     if assign.named_child_count() == 2 && assign.child_by_field_name("lhs") == Some(id) {
         return Some(Assigned::Direct(assign.child_by_field_name("rhs")?));
@@ -110,7 +115,7 @@ pub fn assignments(node: Node) -> impl Iterator<Item = Node> {
         while value.kind() == "expressions" && value.named_child_count() == 1 {
             value = value.named_child(0)?;
         }
-        (value.kind() == "assign"
+        (matches!(value.kind(), "assign" | "op_assign")
             && n.kind() == "assign"
             && n.children_by_field_name("rhs", &mut n.walk())
                 .nth(1)

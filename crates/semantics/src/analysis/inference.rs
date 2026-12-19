@@ -532,6 +532,9 @@ impl<'a> Ctx<'a> {
                 if def.kind() == "rescue" {
                     return value("Exception");
                 }
+                if def.kind() == "op_assign" {
+                    return narrow(infer(def));
+                }
                 if def.kind() == "assign" && id.kind() == "identifier" {
                     // Cache the value of this write once, before per-read narrowing.
                     if expr != id {

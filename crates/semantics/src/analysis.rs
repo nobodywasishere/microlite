@@ -409,7 +409,7 @@ impl<'a> Ctx<'a> {
                             }
                             continue;
                         }
-                        "assign" => "lhs",
+                        "assign" | "op_assign" => "lhs",
                         "type_declaration" => "var",
                         _ => {
                             self.branch_bindings(statement, &mut visible);
@@ -422,7 +422,9 @@ impl<'a> Ctx<'a> {
                                 .children_by_field_name(field, &mut write.walk())
                                 .map(write_target)
                                 .filter(|t| {
-                                    matches!(t.kind(), "identifier" | "instance_var" | "class_var")
+                                    t.kind() == "identifier"
+                                        || write.kind() != "op_assign"
+                                            && matches!(t.kind(), "instance_var" | "class_var")
                                 }),
                         );
                     }

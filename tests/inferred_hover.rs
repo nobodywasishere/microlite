@@ -548,3 +548,17 @@ def right(a, b); left, right = a, b; right; end";
         );
     }
 }
+
+#[test]
+fn compound_assignment_updates_its_original_local() {
+    let lib = "def fallback(word : String?); word ||= \"x\"; word; end";
+    for (src, ty) in [
+        ("a = nil\na ||= 'a'\nanswer = a", "Char"),
+        ("n = 2\nn /= 1\nanswer = n", "Float64"),
+        ("answer = fallback(nil)", "String"),
+        ("answer = fallback(\"yes\")", "String"),
+    ] {
+        let h = hover(&format!("{src}\nans¦wer"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{src}");
+    }
+}

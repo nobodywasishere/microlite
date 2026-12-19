@@ -616,7 +616,7 @@ fn follow<'a>(
                 run(stmt, live)?;
             }
         }
-        "assign" | "type_declaration" => {
+        "assign" | "op_assign" | "type_declaration" => {
             let field = if node.kind() == "type_declaration" {
                 if node.child_by_field_name("value").is_none() {
                     return Some(());
@@ -767,13 +767,6 @@ fn follow<'a>(
                 merge(live, exits.breaks);
                 merge(live, exits.nexts);
             }
-        }
-        "op_assign"
-            if node
-                .child_by_field_name("lhs")
-                .is_some_and(|id| doc.source(id) == name) =>
-        {
-            return None;
         }
         "out" if node.named_child(0).is_some_and(|id| doc.source(id) == name) => return None,
         "identifier" if doc.source(node) == "raise" => live.clear(),
