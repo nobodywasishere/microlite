@@ -262,7 +262,20 @@ impl Document {
         // Tree-sitter can recover from an error differently when it reuses
         // the old tree, so a broken buffer would depend on its edit history.
         // Parse it from scratch, as a fresh server would.
-        if self.tree.root_node().has_error() {
+        // After a heredoc terminator, whether a newline ends the statement
+        // depends on how the next line starts, and tree-sitter can keep the
+        // old decision. Reparse when an edited line starts like a
+        // continuation in a file with heredocs.
+        let continuation = |source: &str, from: usize, to: usize| {
+            let first = source[..from].rfind('\n').map_or(0, |n| n + 1);
+            source[first..to.min(source.len())]
+                .lines()
+                .any(|line| line.trim_start().starts_with(['.', ':', '#']))
+        };
+        if self.tree.root_node().has_error()
+            || (text.contains("<<-")
+                && (continuation(&text, start, new_end) || continuation(old, start, old_end)))
+        {
             self.edited = None;
             self.tree = parser.parse(&text, None).expect("parser configured");
         }
@@ -784,6 +797,32 @@ fn position(text: &str, byte: usize, point: Point) -> Position {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_continuation_after_a_heredoc_parses_as_it_would_from_scratch() {
+        let text = "def a\n  x = <<-SQL\n    S\n    SQL\n\n  x\nend\n";
+        let at = text.find("    SQL\n\n").unwrap() + "    SQL\n".len();
+        let mut parser = crate::parser();
+        for insert in [".abs", "  .abs", ": X", "# note"] {
+            let edited = format!("{}{insert}{}", &text[..at], &text[at..]);
+            let mut doc = Document::new(&mut parser, text.into(), 1);
+            doc.change(&mut parser, edited.clone(), 2);
+            let fresh = Document::new(&mut parser, edited.clone(), 1);
+            assert_eq!(
+                doc.tree.root_node().to_sexp(),
+                fresh.tree.root_node().to_sexp(),
+                "{insert}"
+            );
+            // Deleting it again too.
+            doc.change(&mut parser, text.into(), 3);
+            let back = Document::new(&mut parser, text.into(), 1);
+            assert_eq!(
+                doc.tree.root_node().to_sexp(),
+                back.tree.root_node().to_sexp(),
+                "{insert}"
+            );
+        }
+    }
+
     #[test]
     fn a_broken_buffer_parses_as_it_would_from_scratch() {
         let text = "def select(id)\n  request = <<-SQL\n    SELECT 1\n    SQL\n\n  request\nend\n";
