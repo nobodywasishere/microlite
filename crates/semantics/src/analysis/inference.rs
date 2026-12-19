@@ -619,7 +619,7 @@ impl<'a> Ctx<'a> {
                 value(&name)
             }
             "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for" => {
-                self.expanded_result(expr, None, depth).or_else(|| {
+                self.expanded(expr, None, depth, None).or_else(|| {
                     // A final stringify emits a quoted literal even when we
                     // cannot evaluate its receiver (e.g. a shell command).
                     let call = expr.named_child(0)?;

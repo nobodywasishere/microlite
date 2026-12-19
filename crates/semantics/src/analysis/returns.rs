@@ -220,7 +220,7 @@ impl<'a> Ctx<'a> {
         // Fast summaries skip fragment parsing, but may lack evidence
         // such as the expansion of a default argument.
         if is_macro {
-            self.expanded_result(call.0, Some(method), depth)
+            self.expanded(call.0, Some((target, method)), depth, None)
         } else {
             self.method_result(target, method, &mut budget)
         }

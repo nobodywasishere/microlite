@@ -316,7 +316,7 @@ impl<'a> Ctx<'a> {
                 .nth(pos)?;
             let name = self.doc.source(param.child_by_field_name("name")?);
             return self
-                .expanded(call, Some(method), depth, Some(name))
+                .expanded(call, Some((recv, method)), depth, Some(name))
                 .filter(|ty| !ty.class);
         }
         if let [(_, wrapper)] = candidates.as_slice()

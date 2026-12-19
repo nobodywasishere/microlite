@@ -180,19 +180,10 @@ impl<'a> Ctx<'a> {
         None
     }
 
-    pub(super) fn expanded_result(
-        &self,
-        node: Node<'a>,
-        method: Option<&Declaration>,
-        depth: u8,
-    ) -> Option<Receiver> {
-        self.expanded(node, method, depth, None)
-    }
-
     pub(super) fn expanded(
         &self,
         node: Node<'a>,
-        method: Option<&Declaration>,
+        selected: Option<(&Receiver, &Declaration)>,
         depth: u8,
         parameter: Option<&str>,
     ) -> Option<Receiver> {
@@ -203,9 +194,9 @@ impl<'a> Ctx<'a> {
         self.charge_expansion(depth)?;
         let before = self.expansion_site(node);
         let caller = self.implicit(node);
-        let owner = method
-            .filter(|_| node.child_by_field_name("receiver").is_some())
-            .map_or(caller.name.as_str(), |d| d.owner());
+        let method = selected.map(|(_, d)| d);
+        let explicit = selected.filter(|_| node.child_by_field_name("receiver").is_some());
+        let owner = explicit.map_or(caller.name.as_str(), |(_, d)| d.owner());
         let ctx = crate::macros::Context {
             inputs: self.program.inputs.map(|view| {
                 let origin = method.map_or(self.uri, |d| self.declaration_uri(d));
@@ -223,7 +214,27 @@ impl<'a> Ctx<'a> {
         {
             return Some(self.paths.member(ty));
         }
-        use crate::macros::{Expansion, Invocation};
+        use crate::macros::{Expansion, Invocation, TypeBindings};
+        let mut arguments = Vec::new();
+        let receiver;
+        let types = if let Some((recv, _)) = explicit {
+            receiver = self.unalias(&recv.name)?;
+            let actual = self.paths.class(&receiver);
+            for name in self.type_parameters(owner).unwrap_or_default() {
+                if let Some(ty) = self.specialize(&actual, owner, name)
+                    && ty != name
+                    && ty != crate::types::unions::UNKNOWN
+                {
+                    arguments.push((name, ty));
+                }
+            }
+            Some(TypeBindings {
+                receiver: &receiver,
+                arguments: &arguments,
+            })
+        } else {
+            None
+        };
         let mode = match method {
             Some(d) => Invocation::Call {
                 template: d.macro_scope.as_ref()?.template.as_deref()?,
@@ -234,7 +245,7 @@ impl<'a> Ctx<'a> {
         let Expansion {
             source,
             effects: splices,
-        } = ctx.expand(self.doc, node, mode)?;
+        } = ctx.expand_in(self.doc, node, mode, types)?;
         // Multiple splices can see different bindings for the same parameter.
         let binding = match (parameter, splices.bodies.as_slice()) {
             (Some(name), [at]) => Some((name, *at, splices.identifiers.as_slice())),

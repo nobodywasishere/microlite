@@ -120,6 +120,14 @@ fn literal(text: &str) -> Option<Value> {
 
 impl Eval<'_> {
     pub(super) fn resolve(&mut self, path: &str, optional: bool, depth: usize) -> Option<Value> {
+        if let Some(types) = &self.types
+            && let Some((_, ty)) = types.arguments.iter().find(|(name, _)| *name == path)
+        {
+            return Some(
+                ty.parse()
+                    .map_or_else(|_| Value::Type(ty.clone()), Value::Int),
+            );
+        }
         self.ctx.resolve_with(path, optional, |uri, d| {
             let text = d.initializer()?;
             let doc = syntax(text);

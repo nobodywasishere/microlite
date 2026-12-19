@@ -647,3 +647,35 @@ module Outer; class Queue(Item); end; end";
         assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{expr}");
     }
 }
+
+#[test]
+fn macro_type_bindings_follow_the_receiver_through_inheritance_and_aliases() {
+    let lib = r#"class Parent
+  macro build
+    {{@type}}.new
+  end
+end
+class Child < Parent; end
+class Bag(T)
+  macro make(*args)
+    {% if T < Number %}
+      {{T}}.new
+    {% else %}
+      {{T.stringify}}
+    {% end %}
+  end
+end
+alias BytesBag = Bag(UInt8)
+alias StringBag = Bag(String)
+struct Number; end
+struct UInt8 < Number; end
+class String; end"#;
+    for (expr, ty) in [
+        ("Child.build", "Child"),
+        ("BytesBag.make(3)", "UInt8"),
+        ("StringBag.make(3)", "String"),
+    ] {
+        let h = hover(&format!("result = {expr}\nres¦ult"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("result : {ty}"), "{expr}");
+    }
+}

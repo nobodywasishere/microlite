@@ -132,6 +132,13 @@ pub struct Expansion {
     pub effects: Effects,
 }
 
+/// The receiver at the call site can specialize a generic or inherit
+/// a macro. Ordinary constants still resolve in the definition's scope.
+pub struct TypeBindings<'a> {
+    pub receiver: &'a str,
+    pub arguments: &'a [(&'a str, String)],
+}
+
 /// All offsets refer to the emitted source. Keep literal identifiers distinct
 /// from block splices even if the identifiers have the same spelling.
 #[derive(Default)]
@@ -147,14 +154,27 @@ impl Context<'_> {
     /// None discards partial output and offsets. The host can still complete
     /// a requested input and trigger re-evaluation of an unresolved call.
     pub fn expand(&self, doc: &Document, call: Node, mode: Invocation<'_>) -> Option<Expansion> {
+        self.expand_in(doc, call, mode, None)
+    }
+
+    pub fn expand_in(
+        &self,
+        doc: &Document,
+        call: Node,
+        mode: Invocation<'_>,
+        types: Option<TypeBindings<'_>>,
+    ) -> Option<Expansion> {
         if call.has_error() && !matches!(mode, Invocation::Missing { .. }) {
             return None;
         }
+        let mut eval = Eval::new(self, doc, call);
+        eval.types = types;
         match mode {
-            Invocation::Inline => inline_at(self, doc, call, 0),
+            Invocation::Inline => eval.emit(doc, call, DEPTH)?,
             Invocation::Call { template, line } => {
                 let def = Document::new(&mut crate::parser(), template.into(), 0);
-                expand_parsed(self, &def, line, doc, call, (0, 0))
+                eval.definition_line = line;
+                eval.render(&def)?;
             }
             Invocation::Missing {
                 template,
@@ -166,19 +186,18 @@ impl Context<'_> {
                 let column = doc.text[call.start_byte() - point.column..call.start_byte()]
                     .chars()
                     .count();
-                method_hook(
+                return method_hook(
                     self,
                     &def,
                     line,
                     Value::GeneratedCall(invocation, point.row + 1, column + 1),
-                )
+                );
             }
             Invocation::Trace {
                 template,
                 line,
                 indexed,
             } => {
-                let mut eval = Eval::new(self, doc, call);
                 eval.indexed = Some(indexed);
                 eval.definition_line = line;
                 if template.is_empty() {
@@ -187,9 +206,9 @@ impl Context<'_> {
                     let def = Document::new(&mut crate::parser(), template.into(), 0);
                     eval.render(&def)?;
                 }
-                Some(eval.finish())
             }
         }
+        Some(eval.finish())
     }
 }
 
@@ -250,6 +269,7 @@ fn inline_at(ctx: &Context<'_>, doc: &Document, node: Node, line: usize) -> Opti
 
 struct Eval<'a> {
     ctx: &'a Context<'a>,
+    types: Option<TypeBindings<'a>>,
     call: Node<'a>,
     caller: &'a Document,
     // Both documents can be fragments. Defaults observe the caller,
@@ -271,6 +291,7 @@ impl<'a> Eval<'a> {
     fn new(ctx: &'a Context<'a>, caller: &'a Document, call: Node<'a>) -> Self {
         Self {
             ctx,
+            types: None,
             caller,
             call,
             origin: (0, 0),
