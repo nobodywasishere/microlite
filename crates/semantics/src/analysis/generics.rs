@@ -391,6 +391,34 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    // Whether a result still names a generic type's own parameter, as the T
+    // in Array(T) from `Array.new(n) { ... }` evaluated without its block.
+    pub(super) fn leaks_parameters(&self, ty: &str) -> bool {
+        Syntax::parse(ty).is_some_and(|syntax| self.leaks_syntax(&syntax))
+    }
+
+    fn leaks_syntax(&self, syntax: &Syntax<'_>) -> bool {
+        match &syntax.kind {
+            Kind::Path {
+                name,
+                args: Some(args),
+            } => {
+                let params = self.type_parameters(name).unwrap_or_default();
+                args.items.iter().any(|arg| {
+                    matches!(arg.kind, Kind::Path { name: param, args: None }
+                        if params.contains(&param) && self.constant_targets(param).is_empty())
+                        || self.leaks_syntax(arg)
+                })
+            }
+            Kind::Nilable(inner) | Kind::Group(inner) | Kind::Partial(inner) => {
+                self.leaks_syntax(inner)
+            }
+            Kind::Union(arms) => arms.iter().any(|arm| self.leaks_syntax(arm)),
+            Kind::Tuple(list) => list.items.iter().any(|item| self.leaks_syntax(item)),
+            _ => false,
+        }
+    }
+
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
         self.type_parameters(owner)?
             .into_iter()

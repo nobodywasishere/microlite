@@ -85,3 +85,11 @@ fn class_methods_on_an_uninstantiated_generic_bind_its_parameters() {
         );
     }
 }
+
+// A summary cannot evaluate the block in a constant's value, which left
+// Crate(T). The constant's initializer binds T.
+#[test]
+fn constants_built_by_a_block_bind_the_generic_parameter() {
+    assert_eq!(hover("BUILT"), "result : Crate(Text)");
+    assert_eq!(hover("BUILT.get"), "result : Text");
+}

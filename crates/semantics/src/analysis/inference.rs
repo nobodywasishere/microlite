@@ -361,6 +361,14 @@ impl<'a> Ctx<'a> {
             if let Some(summary) = &declaration.ty {
                 let target = self.paths.class(declaration.owner());
                 let value = self.method_result(&target, declaration, budget);
+                // A summary cannot evaluate a block, so `Array.new(n) { ... }`
+                // leaves Array(T). The initializer's syntax binds T.
+                if value
+                    .as_ref()
+                    .is_some_and(|v| self.leaks_parameters(&v.name))
+                {
+                    return self.initializer(uri, declaration).or(value);
+                }
                 if value.is_some() || matches!(summary, super::Summary::Named(_)) || *budget == 0 {
                     return value;
                 }
