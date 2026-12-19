@@ -9,7 +9,7 @@ mod queries;
 mod references;
 mod requires;
 mod revisions;
-use revisions::{ChangeSet, Memo, Revisions};
+use revisions::{ChangeSet, Memo, Revisions, TypeMemos};
 mod symbols;
 mod sync;
 use crate::occurrences::{Source, Spellings};
@@ -57,7 +57,7 @@ pub struct Server {
     paths: crate::types::Interner,
     inputs: Mutex<inputs::Cache>,
     revisions: Revisions,
-    types: Option<Memo<String, crate::analysis::inference::CachedTypes>>,
+    types: TypeMemos,
     references: VecDeque<references::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
@@ -90,7 +90,7 @@ impl Default for Server {
             paths: Default::default(),
             inputs: Default::default(),
             revisions: Default::default(),
-            types: None,
+            types: TypeMemos::default(),
             references: VecDeque::new(),
             parser: crate::parser(),
             compact_unknowns: true,
@@ -1058,9 +1058,9 @@ end
         let lib = "def read(value); false; end";
         open(&mut server, MAIN, source);
         assert_eq!(hover(&mut server), "answer : _");
-        assert!(server.types.is_some());
+        assert!(server.types.get(MAIN).is_some());
         rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":lib}));
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Bool");
         assert_eq!(hover(&mut server), "answer : Bool");
         open(
@@ -1068,9 +1068,9 @@ end
             LIB,
             &format!("{lib}\ndef read(value : Int32); 42; end"),
         );
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Int32");
-        let released = server.types.as_ref().unwrap().value.release_probe();
+        let released = server.types.get(MAIN).unwrap().value.release_probe();
         assert!(!released());
         rpc(
             &mut server,
@@ -1078,7 +1078,7 @@ end
             json!({"textDocument":{"uri":LIB,"version":2},
             "contentChanges":[{"text":"def read(value); :ok; end"}]}),
         );
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         assert!(released());
         assert_eq!(hover(&mut server), "answer : Symbol");
         rpc(
@@ -1092,7 +1092,7 @@ end
             "microlite/file",
             json!({"uri":LIB,"text":null}),
         );
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         assert_eq!(hover(&mut server), "answer : _");
     }
 
@@ -1107,13 +1107,13 @@ end
         );
         open(&mut server, MAIN, disk);
         assert_eq!(hover(&mut server), "answer : Int32");
-        assert!(server.types.is_some());
+        assert!(server.types.get(MAIN).is_some());
         rpc(
             &mut server,
             "textDocument/didClose",
             json!({"textDocument":{"uri":MAIN}}),
         );
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         open(&mut server, MAIN, disk);
         assert_eq!(hover(&mut server), "answer : Int32");
         rpc(
@@ -1122,7 +1122,7 @@ end
             json!({"textDocument":{"uri":MAIN,"version":2},
             "contentChanges":[{"text":"\nanswer = true\nanswer"}]}),
         );
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Bool");
     }
 
@@ -1142,7 +1142,7 @@ end
             "{% if flag?(:feature) %}\nanswer = 1\nanswer\n{% end %}",
         );
         assert_eq!(hover(&mut server), "answer : Int32");
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
         let view = "file:///app/view.ecr";
         open(&mut server, view, "<% answer = true %>\n<%= answer %>");
         let result = rpc(
@@ -1151,7 +1151,7 @@ end
             json!({"textDocument":{"uri":view},"position":{"line":1,"character":6}}),
         );
         assert_eq!(result["contents"]["value"], "answer : Bool");
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
     }
 
     #[test]
@@ -1178,9 +1178,9 @@ end
                 "microlite/selectEntrypoint",
                 json!({"rootUri":"file:///app","name":name}),
             );
-            assert!(server.types.is_none());
+            assert!(server.types.is_empty());
             assert_eq!(hover(&mut server), format!("answer : {expected}"));
-            assert!(server.types.is_some());
+            assert!(server.types.get(MAIN).is_some());
         }
     }
 
@@ -1244,7 +1244,7 @@ end
         rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":""}));
         open(&mut server, MAIN, source);
         assert_eq!(hover(&mut server), "answer : Int32");
-        let at = server.types.as_ref().unwrap().at;
+        let at = server.types.get(MAIN).unwrap().at;
         open(&mut server, LIB, "");
         rpc(
             &mut server,
@@ -1256,9 +1256,73 @@ end
             "microlite/file",
             json!({"uri":MAIN,"text":source}),
         );
-        assert_eq!(server.types.as_ref().unwrap().at, at);
+        assert_eq!(server.types.get(MAIN).unwrap().at, at);
         assert_eq!(hover(&mut server), "answer : Int32");
         open(&mut server, MAIN, source);
-        assert!(server.types.is_none());
+        assert!(server.types.is_empty());
+    }
+
+    #[test]
+    fn switching_between_files_keeps_each_files_types() {
+        let mut server = Server::default();
+        let at = |s: &Server, uri: &str| s.types.get(uri).map(|m| m.at);
+        let hover_in = |s: &mut Server, uri: &str| {
+            rpc(
+                s,
+                "textDocument/hover",
+                json!({"textDocument":{"uri":uri},"position":{"line":2,"character":2}}),
+            )["contents"]["value"]
+                .clone()
+        };
+        // Files of one program share its macro scope.
+        rpc(
+            &mut server,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{
+                "entrypoints":[{"path":"main.cr"}]
+            }}]}),
+        );
+        open(&mut server, MAIN, "require \"./lib\"\nanswer = 1\nanswer");
+        open(&mut server, LIB, "\nanswer = true\nanswer");
+        assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
+        let main = at(&server, MAIN).unwrap();
+        assert_eq!(hover_in(&mut server, LIB), "answer : Bool");
+        // Switching back reuses the first file's types.
+        assert_eq!(at(&server, MAIN), Some(main));
+        assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
+        assert_eq!(at(&server, MAIN), Some(main));
+        assert!(at(&server, LIB).is_some());
+        // An edit invalidates every file that could depend on it.
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":LIB,"version":2},
+            "contentChanges":[{"text":"\nanswer = :ok\nanswer"}]}),
+        );
+        assert!(server.types.is_empty());
+        assert_eq!(hover_in(&mut server, LIB), "answer : Symbol");
+        assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
+        // Only the most recent files stay cached.
+        let files: Vec<String> = (0..TypeMemos::FILES + 1)
+            .map(|i| format!("file:///app/file{i}.cr"))
+            .collect();
+        let requires: String = (0..files.len())
+            .map(|i| format!("require \"./file{i}\"\n"))
+            .collect();
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":MAIN,"version":2},
+            "contentChanges":[{"text":format!("{requires}answer = 1\nanswer")}]}),
+        );
+        for uri in &files {
+            open(&mut server, uri, "\nanswer = 1\nanswer");
+        }
+        for uri in &files {
+            assert_eq!(hover_in(&mut server, uri), "answer : Int32");
+        }
+        assert_eq!(server.types.len(), TypeMemos::FILES);
+        assert!(at(&server, &files[0]).is_none());
+        assert!(at(&server, files.last().unwrap()).is_some());
     }
 }

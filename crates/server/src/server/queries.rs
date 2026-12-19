@@ -19,7 +19,7 @@ impl Server {
         let f = &self.open[uri];
         let view = f.view(self.target(uri));
         let doc = view.map_or(&f.doc, |v| &v.doc);
-        let saved = self.types.take().filter(|m| m.key == uri).map(|m| m.value);
+        let saved = self.types.take(uri);
         let mut graph = SearchGraphs::default();
         let files = self.reachable_in(uri, &mut graph);
         let mut analysis = self.analysis_in(uri, doc, files, false);
@@ -38,9 +38,10 @@ impl Server {
             let _ = f.report.set(report.value);
         }
         if view.is_none() {
-            self.types = analysis
+            let memo = analysis
                 .into_cached_types()
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
+            self.types.keep(memo);
         }
         Ok(response)
     }
@@ -158,7 +159,7 @@ impl Server {
         } else {
             None
         };
-        let saved = self.types.take().filter(|m| m.key == uri).map(|m| m.value);
+        let saved = self.types.take(uri);
         // Keep the real continuation when splitting it loses the only
         // evidence. Temporary syntax node IDs must never enter the cache.
         let recovered = split.as_ref().and_then(|(alternate, dot)| {
@@ -213,9 +214,10 @@ impl Server {
             return Err(dispatch::CANCELLED);
         }
         if cacheable {
-            self.types = analysis
+            let memo = analysis
                 .into_cached_types()
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
+            self.types.keep(memo);
         }
         Ok(result)
     }

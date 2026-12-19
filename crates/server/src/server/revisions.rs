@@ -1,5 +1,6 @@
 //! Workspace changes and their effects on derived query data.
 use super::*;
+use crate::analysis::inference::CachedTypes;
 
 /// Each memo was read against a single immutable snapshot. The newest
 /// revision of its inputs is enough to check the entire read set.
@@ -7,6 +8,43 @@ pub(super) struct Memo<K, V> {
     pub key: K,
     pub value: V,
     pub at: u64,
+}
+
+/// Expression types for the most recently analyzed files. Switching between
+/// a few files keeps each one's types until a change invalidates them.
+/// Each entry is already bounded in size before it is cached.
+#[derive(Default)]
+pub(super) struct TypeMemos(VecDeque<Memo<String, CachedTypes>>);
+
+impl TypeMemos {
+    pub(super) const FILES: usize = 8;
+
+    pub(super) fn take(&mut self, uri: &str) -> Option<CachedTypes> {
+        let i = self.0.iter().position(|m| m.key == uri)?;
+        self.0.remove(i).map(|m| m.value)
+    }
+
+    pub(super) fn keep(&mut self, memo: Option<Memo<String, CachedTypes>>) {
+        if let Some(memo) = memo {
+            self.0.push_front(memo);
+            self.0.truncate(Self::FILES);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn get(&self, uri: &str) -> Option<&Memo<String, CachedTypes>> {
+        self.0.iter().find(|m| m.key == uri)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 #[derive(Default)]
@@ -163,8 +201,8 @@ impl Server {
         // Evict immediately. A stale entry could otherwise retain the last
         // program's interner until the editor asks another question.
         let rev = &self.revisions;
-        self.types.take_if(|m| {
-            m.at < rev.program || rev.files.get(&m.key).is_none_or(|file| m.at < file.tree)
+        self.types.0.retain(|m| {
+            m.at >= rev.program && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
         });
         if rev.program == rev.now {
             self.references.retain(|m| m.at >= rev.program);
