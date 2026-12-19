@@ -23,6 +23,30 @@ pub struct CachedTypes {
     paths: Interner,
 }
 
+impl CachedTypes {
+    /// Carry the slots of nodes that an incremental reparse reused into
+    /// the new tree. Only a cache for the immediately previous tree can
+    /// be carried: its nodes were alive while the new tree was built, so
+    /// a shared id means a shared node.
+    pub fn carry(
+        mut self,
+        old_root: usize,
+        new_root: usize,
+        keep: impl Fn(usize) -> bool,
+    ) -> Option<Self> {
+        if self.root != old_root {
+            return None;
+        }
+        self.slots.retain(|&id, slot| {
+            keep(id) && matches!(slot, Slot::Resolved(result) if result.is_complete())
+        });
+        (!self.slots.is_empty()).then(|| {
+            self.root = new_root;
+            self
+        })
+    }
+}
+
 #[cfg(feature = "test-probes")]
 impl CachedTypes {
     pub fn release_probe(&self) -> impl Fn() -> bool + use<> {
