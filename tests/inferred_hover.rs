@@ -407,3 +407,48 @@ end"#}}}),
         );
     }
 }
+
+#[test]
+fn extended_module_factories_construct_the_receiving_subclass() {
+    let lib = r#"module Loader
+  def load
+    new(root: "src")
+  end
+end
+class Base
+  extend Loader
+  protected def initialize(*, root = nil)
+    nil
+  end
+end
+class Config < Base
+end"#;
+    let hover =
+        |source: &str| hover("it¦em = Config.load", source, true)["contents"]["value"].clone();
+    assert_eq!(hover(lib), "item : Config");
+    assert_eq!(
+        hover(&lib.replace("new(root: \"src\")", "new()")),
+        "item : Config"
+    );
+    assert_eq!(
+        hover(&lib.replace(
+            "class Config < Base",
+            "class Config < Base\n  def self.new(*, root = nil) : String; root.to_s; end"
+        )),
+        "item : String"
+    );
+}
+
+#[test]
+fn implicit_new_on_an_instance_is_an_ordinary_method() {
+    let lib = r#"class Example
+  def new
+    42
+  end
+  def run
+    new()
+  end
+end"#;
+    let result = hover("it¦em = Example.new.run", lib, true);
+    assert_eq!(result["contents"]["value"], "item : Int32");
+}

@@ -756,6 +756,22 @@ impl<'a> Ctx<'a> {
         } else {
             return None;
         };
+        // A module method can run on a metaclass via extend. Only dispatch
+        // tells us whether its implicit new is a constructor or an ordinary send.
+        if target.class
+            && name == "new"
+            && matches
+                .iter()
+                .all(|(_, d, _)| self.constructs_receiver(target, d, budget))
+        {
+            return self.class_result(
+                Receiver {
+                    name: target.name.clone(),
+                    class: false,
+                },
+                dispatch.uncovered || dispatch.open_input,
+            );
+        }
         let mut result = Results::new(&self.paths);
         if dispatch.uncovered || dispatch.open_input {
             result.add(UNKNOWN, false)?;
