@@ -461,7 +461,20 @@ impl<'a> Ctx<'a> {
                 value(&name)
             }
             "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for" => {
-                self.expanded_result(expr, None, depth)
+                self.expanded_result(expr, None, depth).or_else(|| {
+                    // A final stringify emits a quoted literal even when we
+                    // cannot evaluate its receiver (e.g. a shell command).
+                    let call = expr.named_child(0)?;
+                    (expr.kind() == "macro_expression"
+                        && !expr.has_error()
+                        && expr.named_child_count() == 1
+                        && call.kind() == "call"
+                        && call.child_by_field_name("receiver").is_some()
+                        && call.child_by_field_name("arguments").is_none()
+                        && call.child_by_field_name("block").is_none()
+                        && self.doc.source(call.child_by_field_name("method")?) == "stringify")
+                        .then(|| self.paths.member("String"))
+                })
             }
             "method_def" => self.inferred_return(expr),
             // A restriction on *args is per element. The body always sees

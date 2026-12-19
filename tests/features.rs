@@ -1162,3 +1162,26 @@ fn operators_and_loops_share_their_type_with_member_lookup() {
         query(&format!("{src}value.¦")).completion("probe");
     }
 }
+
+#[test]
+fn stringify_splices_have_string_type_even_when_command_output_is_unknown() {
+    for (expr, ty) in [
+        (
+            r##"`shards version "#{__DIR__}"`.chomp.stringify"##,
+            "String",
+        ),
+        ("`shards version`.chomp", "_"),
+        ("`shards version`.stringify.id", "_"),
+    ] {
+        let source =
+            format!("module AmebaLS\n  VERSION = {{{{ {expr} }}}}\nend\nputs AmebaLS::V¦ERSION");
+        let hover = query(&source).hover;
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("VERSION : {ty} =")),
+            "{hover}"
+        );
+    }
+}
