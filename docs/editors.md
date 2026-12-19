@@ -1,10 +1,12 @@
 # Microlite in other editors
 
-Use the native `microlite --stdio` server for [Neovim](#neovim), [Helix](#helix), [Vim](#vim) and [other LSP clients](#other-clients). The [VS Code extension](vscode.md) runs its own WebAssembly copy.
+Use the native `microlite --stdio` server for [Neovim](#neovim), [Helix](#helix), [Vim](#vim), [Zed](#zed) and [other LSP clients](#other-clients). The [VS Code extension](vscode.md) runs its own WebAssembly copy.
 
 ## Install the server
 
-From a Microlite checkout, with stable Rust, a C compiler, Node.js and the [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.27.2) 0.27.2 on `PATH`, run
+Starting with the release after 0.42.3, **Releases** includes prebuilt `microlite-<target>` archives for macOS, Linux (glibc 2.35 or newer) and Windows. Extract `microlite` somewhere on `PATH`.
+
+To build it yourself from a Microlite checkout, with stable Rust, a C compiler, Node.js and the [Tree-sitter CLI](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.27.2) 0.27.2 on `PATH`, run
 
 ```sh
 cargo install --path . --bin microlite --locked
@@ -164,7 +166,17 @@ For [Kate 26.08 and earlier](https://github.com/KDE/kate/blob/v26.08.0/addons/ls
 
 ### Zed
 
-The [Crystal extension](https://github.com/crystal-lang-tools/zed-crystal/blob/main/src/crystal.rs) needs a Microlite adapter. Adding `"microlite"` to `language_servers` alone does not register one.
+Install the [Crystal extension](https://github.com/crystal-lang-tools/zed-crystal) from **zed: extensions**. Its Microlite adapter runs `microlite --stdio` in Crystal and ECR files. It uses `microlite` from `PATH` if there is one. Otherwise it downloads the executable from the latest Microlite release. Zed also starts the other Crystal servers it finds, so to use only Microlite and Ameba, add this to Zed's `settings.json`.
+
+```json
+{
+  "languages": {
+    "Crystal": {
+      "language_servers": ["microlite", "ameba-ls"]
+    }
+  }
+}
+```
 
 ## Troubleshooting
 

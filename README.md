@@ -6,7 +6,7 @@
 
 A language server for [Crystal](https://crystal-lang.org) that works as you type, with no compiler run needed. Microlite provides completion, hover with inferred types, diagnostics, Go to Definition, Go to Implementation, Find References, and rename. These work on unsaved buffers, in methods nothing calls yet, and inside ECR templates.
 
-It ships as a [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nobodywasishere.microlite) and as a native `microlite --stdio` server for [Neovim, Helix, Vim and other editors](docs/editors.md).
+It ships as a [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nobodywasishere.microlite) and as a native `microlite --stdio` server for [Neovim, Helix, Vim, Zed, and other editors](docs/editors.md).
 
 ## How it works
 
@@ -34,7 +34,7 @@ Expect rough edges. Bug reports with a small reproduction are very welcome.
 
 Open your project folder and a `.cr` file. The extension bundles the language server and the Crystal standard library.
 
-**Other editors:** build the native server with `cargo install --path . --bin microlite --locked` and follow the [editor guide](docs/editors.md).
+**Other editors:** download a `microlite-<target>` archive from **Releases**, or build the native server with `cargo install --path . --bin microlite --locked`. Then follow the [editor guide](docs/editors.md). The Zed Crystal extension downloads the server itself.
 
 ## Documentation
 

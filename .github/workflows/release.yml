@@ -2,19 +2,75 @@ name: Release
 
 # Push a tag such as v0.42.2 from a commit that passed CI. The tag must match
 # Cargo.toml, extension/package.json and a "Changes in" section of FEATURES.md.
+# Run the workflow by hand to build the native archives without releasing.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  # Editor extensions such as zed-crystal download these by name from the
+  # latest release, so keep the asset names free of the version.
+  native:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Build on the oldest available glibc so the binary runs on older distributions.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # The CLI builds the parser. tree-sitter/setup-action fails with 0.27.2, which logs its config path to stderr.
+      - name: Install tree-sitter CLI 0.27.2
+        run: npm install --global tree-sitter-cli@0.27.2
+      - name: Build the release executable
+        shell: bash
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --locked --release --bin microlite --target ${{ matrix.target }}
+      - name: Run the release executable
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/microlite --help
+      - name: Package the executable
+        shell: bash
+        run: |
+          mkdir dist
+          cp LICENSE dist/
+          if [ "${{ runner.os }}" = Windows ]; then
+            cp target/${{ matrix.target }}/release/microlite.exe dist/
+            (cd dist && 7z a -tzip ../microlite-${{ matrix.target }}.zip .)
+          else
+            cp target/${{ matrix.target }}/release/microlite dist/
+            tar -czf microlite-${{ matrix.target }}.tar.gz -C dist .
+          fi
+      - uses: actions/upload-artifact@v5
+        with:
+          name: microlite-${{ matrix.target }}
+          path: microlite-${{ matrix.target }}.*
+          if-no-files-found: error
+
   release:
+    needs: native
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -57,6 +113,11 @@ jobs:
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: vsce publish --packagePath "extension/microlite-$VERSION.vsix"
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: microlite-*
+          path: native
+          merge-multiple: true
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,5 +129,5 @@ jobs:
             found { print }
           ' FEATURES.md > "$RUNNER_TEMP/notes.md"
           test -s "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" "extension/microlite-$VERSION.vsix" \
+          gh release create "$GITHUB_REF_NAME" "extension/microlite-$VERSION.vsix" native/* \
             --title "Microlite $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
