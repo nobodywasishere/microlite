@@ -1437,4 +1437,73 @@ end
         assert!(server.types.get(MAIN).is_none());
         assert_eq!(hover_at(&mut server, 4, 5), "count : Int32");
     }
+
+    #[test]
+    fn a_changed_method_drops_only_the_types_that_can_reach_it() {
+        let mut server = Server::default();
+        rpc(
+            &mut server,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{
+                "entrypoints":[{"path":"main.cr"}]
+            }}]}),
+        );
+        let file = |name: &str| format!("file:///app/{name}.cr");
+        let lib = |foo: &str| {
+            format!(
+                "def foo\n  {foo}\nend\ndef bar\n  1\nend\ndef wrap\n  foo\nend\ndef to_s\n  \"\"\nend\n"
+            )
+        };
+        open(
+            &mut server,
+            MAIN,
+            "require \"./lib\"\nrequire \"./a\"\nrequire \"./b\"\nrequire \"./c\"",
+        );
+        open(&mut server, &file("lib"), &lib("1"));
+        for (name, call) in [("a", "foo"), ("b", "bar"), ("c", "wrap")] {
+            open(
+                &mut server,
+                &file(name),
+                &format!("\nanswer = {call}\nanswer"),
+            );
+        }
+        let hover_in = |s: &mut Server, uri: &str| {
+            rpc(
+                s,
+                "textDocument/hover",
+                json!({"textDocument":{"uri":uri},"position":{"line":2,"character":2}}),
+            )["contents"]["value"]
+                .clone()
+        };
+        for name in ["a", "b", "c"] {
+            assert_eq!(hover_in(&mut server, &file(name)), "answer : Int32");
+        }
+        let cached = |s: &Server, name: &str| s.types.get(&file(name)).is_some();
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":file("lib"),"version":2},
+            "contentChanges":[{"text":lib("true")}]}),
+        );
+        // `b` never reaches foo. `c` reaches it through wrap.
+        assert!(!cached(&server, "a"));
+        assert!(cached(&server, "b"));
+        assert!(!cached(&server, "c"));
+        assert_eq!(hover_in(&mut server, &file("a")), "answer : Bool");
+        assert_eq!(hover_in(&mut server, &file("b")), "answer : Int32");
+        assert_eq!(hover_in(&mut server, &file("c")), "answer : Bool");
+        // No query looked up to_s, so changing it keeps every file's types.
+        let to_s = lib("true").replace("  \"\"\n", "  :text\n");
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":file("lib"),"version":3},
+            "contentChanges":[{"text":to_s}]}),
+        );
+        for name in ["a", "b", "c"] {
+            assert!(cached(&server, name), "{name}");
+        }
+        assert_eq!(hover_in(&mut server, &file("a")), "answer : Bool");
+        assert_eq!(hover_in(&mut server, &file("b")), "answer : Int32");
+    }
 }

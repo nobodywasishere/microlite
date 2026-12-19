@@ -300,12 +300,15 @@ impl Server {
         drop(macros);
         // Other files' types read only what this file declares. Keep them
         // when nothing they can observe changed.
-        let observable = !kept
-            || imports_changed
-            || input_changed
-            || sdk_file
-            || self.expansions.involves(uri)
-            || f.index.observable_changes(&next) != microlite_index::observable::Changes::None;
+        use microlite_index::observable::Changes;
+        let forced =
+            !kept || imports_changed || input_changed || sdk_file || self.expansions.involves(uri);
+        let changes = if forced {
+            Changes::All
+        } else {
+            f.index.observable_changes(&next)
+        };
+        let observable = changes != Changes::None;
         // Within the edited file, types outside the edited methods stay valid
         // under the same conditions.
         if !observable
@@ -322,8 +325,15 @@ impl Server {
         f.index = next;
         f.view.take();
         self.revisions.program = self.revisions.now;
-        if observable {
-            self.revisions.types = self.revisions.now;
+        match changes {
+            Changes::None => {}
+            // Only types whose queries looked up one of these members.
+            Changes::Members(changed) => self.types.0.retain(|m| {
+                !changed
+                    .iter()
+                    .any(|(owner, qualified, name)| m.value.depends_on(owner, qualified, name))
+            }),
+            Changes::All => self.revisions.types = self.revisions.now,
         }
         self.refresh_expansions(uri);
     }
