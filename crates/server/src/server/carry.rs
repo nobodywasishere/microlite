@@ -47,6 +47,31 @@ pub(super) fn reusable(old: &Tree, doc: &Document) -> Option<HashSet<usize>> {
     Some(keep)
 }
 
+/// The old and new text of the methods an edit changed, or None when it
+/// reached outside method bodies.
+pub(super) fn edited_region(old: &Tree, old_text: &str, doc: &Document) -> Option<String> {
+    if !doc.recovered_dots.is_empty() || doc.template.is_some() {
+        return None;
+    }
+    let (start, old_end, new_end) = doc.last_edit?;
+    let mut ranges = vec![(start, new_end)];
+    ranges.extend(
+        doc.edited
+            .as_ref()?
+            .changed_ranges(&doc.tree)
+            .map(|r| (r.start_byte, r.end_byte)),
+    );
+    let mut text = String::new();
+    for (from, to) in ranges {
+        let def = enclosing_method(doc.tree.root_node(), from, to)?;
+        text.push_str(&doc.text[def.byte_range()]);
+        text.push('\n');
+    }
+    let def = enclosing_method(old.root_node(), start, old_end)?;
+    text.push_str(old_text.get(def.byte_range())?);
+    Some(text)
+}
+
 // The method whose body strictly contains the range, not its header.
 fn enclosing_method(root: Node, from: usize, to: usize) -> Option<Node> {
     let mut node = root.descendant_for_byte_range(from, to.max(from))?;

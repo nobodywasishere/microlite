@@ -16,10 +16,11 @@ use std::collections::BTreeSet;
 pub(super) type CachedReferences = Memo<ReferenceKey, Vec<u8>>;
 
 pub(super) struct ReferenceKey {
-    uri: String,
+    pub(super) uri: String,
     byte: usize,
     include: bool,
-    symbol: Vec<u8>,
+    // The serialized name, locality and targets of the symbol.
+    pub(super) symbol: Vec<u8>,
 }
 
 impl CachedReferences {

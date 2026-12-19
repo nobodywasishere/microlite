@@ -109,7 +109,7 @@ pub(super) enum ChangeSet<'a> {
     Edit(
         &'a str,
         &'a mut Index,
-        Option<(&'a tree_sitter::Tree, usize)>,
+        Option<(&'a tree_sitter::Tree, usize, &'a str)>,
     ),
     Target(Option<&'a str>),
     Input(Option<&'a str>),
@@ -242,7 +242,12 @@ impl Server {
         self.live = Default::default();
     }
 
-    fn replace_index(&mut self, uri: &str, next: Index, old: Option<(&tree_sitter::Tree, usize)>) {
+    fn replace_index(
+        &mut self,
+        uri: &str,
+        next: Index,
+        old: Option<(&tree_sitter::Tree, usize, &str)>,
+    ) {
         let sdk_file = self.sdk_file(uri);
         let f = self.open.get_mut(uri).expect("editing an open document");
         let previous = self.previous_sdk.take();
@@ -312,7 +317,7 @@ impl Server {
         // Within the edited file, types outside the edited methods stay valid
         // under the same conditions.
         if !observable
-            && let Some((old, old_root)) = old
+            && let Some((old, old_root, _)) = old
             && let Some(keep) = super::carry::reusable(old, &f.doc)
         {
             let new_root = f.doc.tree.root_node().id();
@@ -322,9 +327,21 @@ impl Server {
                 .and_then(|saved| saved.carry(old_root, new_root, |id| keep.contains(&id)))
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
         }
+        // Reports, references and ECR hosts read call sites anywhere. An
+        // edit inside method bodies that changed nothing observable can
+        // only affect the ones whose names those methods spell.
+        let region = (!observable)
+            .then(|| {
+                old.and_then(|(tree, _, text)| super::carry::edited_region(tree, text, &f.doc))
+            })
+            .flatten();
         f.index = next;
         f.view.take();
-        self.revisions.program = self.revisions.now;
+        if let Some(region) = region {
+            self.forget_call_sites(uri, &region);
+        } else {
+            self.revisions.program = self.revisions.now;
+        }
         match changes {
             Changes::None => {}
             // Only types whose queries looked up one of these members.
@@ -336,6 +353,43 @@ impl Server {
             Changes::All => self.revisions.types = self.revisions.now,
         }
         self.refresh_expansions(uri);
+    }
+}
+
+impl Server {
+    // Drop what the old and new text of edited methods can change: this
+    // file's report and hosts, reports of files declaring a method spelled
+    // there, references with a location here or named there, and ECR hosts
+    // if a method renders.
+    fn forget_call_sites(&mut self, uri: &str, region: &str) {
+        let words: HashSet<&str> = region
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let spelled = |name: &str| words.contains(name.trim_end_matches(['?', '!', '=']));
+        let renders = ["render", "embed", "ECR"].iter().any(|w| words.contains(w));
+        for (key, file) in &mut self.open {
+            if key == uri
+                || renders
+                || file
+                    .index
+                    .declarations
+                    .iter()
+                    .any(|d| d.kind == 6 && spelled(&d.name))
+            {
+                file.report.take();
+                file.hosts.take();
+            }
+        }
+        self.references.retain(|m| {
+            let name = serde_json::from_slice::<(String, bool, serde_json::Value)>(&m.key.symbol)
+                .map(|(name, _, _)| name)
+                .unwrap_or_default();
+            m.key.uri != uri
+                && !name.is_empty()
+                && !spelled(&name)
+                && !String::from_utf8_lossy(&m.value).contains(uri)
+        });
     }
 }
 

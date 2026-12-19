@@ -186,7 +186,11 @@ impl Server {
         // Keep the old tree alive through the reparse, so node ids it
         // shares with the new tree identify reused nodes. A copy has its
         // own root id, so record the one cached types were keyed by.
-        let old = (f.doc.tree.clone(), f.doc.tree.root_node().id());
+        let old = (
+            f.doc.tree.clone(),
+            f.doc.tree.root_node().id(),
+            f.doc.text.clone(),
+        );
         {
             let _parse = super::profile::span("parse");
             f.doc
@@ -216,7 +220,11 @@ impl Server {
                     )
                 })
         };
-        self.invalidate(ChangeSet::Edit(uri, &mut next, Some((&old.0, old.1))));
+        self.invalidate(ChangeSet::Edit(
+            uri,
+            &mut next,
+            Some((&old.0, old.1, &old.2)),
+        ));
         Ok(Value::Null)
     }
 
