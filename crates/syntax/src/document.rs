@@ -786,8 +786,17 @@ fn position(text: &str, byte: usize, point: Point) -> Position {
 mod tests {
     #[test]
     fn a_continuation_after_a_heredoc_parses_as_it_would_from_scratch() {
-        let text = "def a\n  x = <<-SQL\n    S\n    SQL\n\n  x\nend\n";
-        let at = text.find("    SQL\n\n").unwrap() + "    SQL\n".len();
+        for text in [
+            "def a\n  x = <<-SQL\n    S\n    SQL\n\n  x\nend\n",
+            "x = foo(<<-SQL, <<-SQL)\n  S\n  SQL\n  S\n  SQL\n\nx\n",
+            "x = <<-A\n#{<<-B}\nA\nB\nA\n\nx\n",
+        ] {
+            check_continuation(text);
+        }
+    }
+
+    fn check_continuation(text: &str) {
+        let at = text.rfind("\n\n").unwrap() + 1;
         let mut parser = crate::parser();
         for insert in [".abs", "  .abs", ": X", "# note"] {
             let edited = format!("{}{insert}{}", &text[..at], &text[at..]);
