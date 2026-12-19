@@ -178,6 +178,17 @@ Install the [Crystal extension](https://github.com/crystal-lang-tools/zed-crysta
 }
 ```
 
+The VS Code settings have these Zed equivalents. Restart the server after changing them.
+
+| VS Code | Zed `settings.json` |
+| --- | --- |
+| `microlite.inlayHints.enabled` | `"inlay_hints": {"enabled": true}` |
+| `microlite.compactUnknowns` | `"lsp": {"microlite": {"initialization_options": {"compactUnknowns": false}}}` |
+| Entrypoint picker | `"activeEntrypoint": "name"` in the same `initialization_options` |
+| `microlite.checkOnSave` and `microlite.autoEnd` | Not available. These are VS Code extension features. |
+
+To run a specific build or [`--macros`](reference.md#optional-compiler-reflection), set `"lsp": {"microlite": {"binary": {"path": "/path/to/microlite", "arguments": ["--stdio", "--macros"]}}}`. Custom arguments replace `--stdio`, so include it.
+
 ## Troubleshooting
 
 - **No standard library results** — Native Microlite looks for Crystal sources using `CRYSTAL_PATH`, `crystal env CRYSTAL_PATH` and common install directories. Set `MICROLITE_STDLIB_PATH` to the absolute directory containing `string.cr` if discovery fails. A Crystal executable is optional.
