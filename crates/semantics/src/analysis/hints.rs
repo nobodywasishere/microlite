@@ -66,8 +66,7 @@ impl<'a> Ctx<'a> {
         let mut add = |id: Node, ty: Option<Receiver>| {
             hints.push(InlayHint {
                 position: self.doc.span(id).end,
-                label: if node.kind() == "assign"
-                    && matches!(id.kind(), "identifier" | "instance_var" | "class_var")
+                label: if matches!(node.kind(), "assign" | "const_assign")
                     && let Some(inferred) = &ty
                     && !inferred.class
                     && self.initializer_type(node).as_deref() == Some(inferred.name.as_str())

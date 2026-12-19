@@ -408,3 +408,17 @@ end"#;
         "Int32",
     );
 }
+
+#[test]
+fn constants_compact_only_matching_explicit_initializers() {
+    hint(
+        "module App\n  Registry¦ = RegistryMap.new\n  struct RegistryMap; end\nend",
+        ":",
+    );
+    hint("NAMES¦ = [] of String", ":");
+    hint("COUNTS¦ = {} of String => Int32", ":");
+    hint(
+        "class Job; def self.count : Int32; 0; end; end\nCOUNT¦ = Job.count",
+        "Int32",
+    );
+}
