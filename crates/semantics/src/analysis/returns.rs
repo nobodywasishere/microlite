@@ -400,10 +400,12 @@ impl<'a> Ctx<'a> {
                     let name = vars.resolve(self, target, method, ty, false)?;
                     return (name != UNKNOWN).then(|| self.paths.member(&name));
                 }
+                let mut result = self.specialize(target, method.owner(), ty)?;
+                if method.foreign {
+                    result = self.abi_type(&result)?;
+                }
                 Some(Receiver {
-                    name: self
-                        .paths
-                        .resolved(ty, &self.specialize(target, method.owner(), ty)?),
+                    name: self.paths.resolved(ty, &result),
                     class: false,
                 })
             }

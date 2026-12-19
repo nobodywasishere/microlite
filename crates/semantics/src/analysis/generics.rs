@@ -455,6 +455,22 @@ impl<'a> Ctx<'a> {
             })
     }
 
+    // An alias names the underlying C type. A lib 'type' remains opaque.
+    pub(super) fn abi_type(&self, ty: &str) -> Option<String> {
+        let mut ty = ty.to_owned();
+        for hop in 0..=Limits::C_ALIASES {
+            let Some((scope, target)) = self.alias_target(&ty) else {
+                return Some(ty);
+            };
+            if hop == Limits::C_ALIASES {
+                Limits::hit("C_ALIASES");
+                return None;
+            }
+            ty = self.resolve_in(scope, target);
+        }
+        None
+    }
+
     // A lib function accepts C conversions that don't participate in
     // normal method dispatch. Preserve exact matches ahead of conversions.
     pub(crate) fn lib_conversion(
@@ -464,10 +480,7 @@ impl<'a> Ctx<'a> {
         actual: &str,
         wanted: &str,
     ) -> bool {
-        if method.kind != 12
-            || !method.class_method
-            || method.signature.split_whitespace().next() != Some("fun")
-        {
+        if !method.foreign || method.kind != 12 {
             return false;
         }
         if arg.kind() == "named_expr" {
@@ -477,19 +490,9 @@ impl<'a> Ctx<'a> {
             arg = value;
         }
         let original = self.resolve_in(method.owner(), wanted);
-        let mut expected = original.clone();
-        // Simple aliases retain their names for hover. A C parameter
-        // still has the conversion rules of its underlying ABI type.
-        for hop in 0..=Limits::C_ALIASES {
-            let Some((scope, target)) = self.alias_target(&expected) else {
-                break;
-            };
-            if hop == Limits::C_ALIASES {
-                Limits::hit("C_ALIASES");
-                break;
-            }
-            expected = self.resolve_in(scope, target);
-        }
+        let Some(expected) = self.abi_type(&original) else {
+            return false;
+        };
         if actual == expected {
             return true;
         }

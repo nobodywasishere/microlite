@@ -255,3 +255,43 @@ end"#;
         );
     }
 }
+
+fn result_type(api: &str, call: &str, expected: &str) {
+    let source = format!("{api}\nresult = {call}\nres¦ult");
+    assert_eq!(
+        query("hover", &source)["contents"]["value"],
+        format!("result : {expected}"),
+        "{call}"
+    );
+}
+
+#[test]
+fn lib_fields_share_the_source_declaration_and_expose_their_abi_types() {
+    let api = r#"lib Native
+  alias Coordinate = Int32
+  type Token = UInt16
+  struct Pair
+    x, y : Coordinate
+    token : Token
+  end
+  union Bits
+    float : Float32
+    bits : UInt32
+  end
+  $status = real_status : Int16
+end"#;
+    for (expr, ty) in [
+        ("Native::Pair.new.x", "Int32"),
+        ("Native::Pair.new.y", "Int32"),
+        ("Native::Pair.new.token", "Native::Token"),
+        ("Native::Bits.new.float", "Float32"),
+        ("Native::Bits.new.bits", "UInt32"),
+        ("Native.status", "Int16"),
+    ] {
+        result_type(api, expr, ty);
+    }
+    points_to(&format!("{api}\nNative::Pair.new.¦y"), 4, 7);
+    points_to(&format!("{api}\nNative.sta¦tus"), 11, 3);
+    points_to(&format!("{api}\nNative::Pair.new.¦x = 1"), 4, 4);
+    points_to(&format!("{api}\nNative.sta¦tus = 2_i16"), 11, 3);
+}

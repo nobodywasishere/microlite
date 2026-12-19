@@ -229,6 +229,8 @@ pub struct Declaration {
     owner: PathId,
     pub kind: u8,
     pub class_method: bool,
+    /// A lib function or a lib field exposed as a method.
+    pub foreign: bool,
     pub private: bool,
     pub protected: bool,
     descendants: usize,
@@ -261,6 +263,33 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    fn accessor(&mut self, base: &str, suffix: &str, class: bool, ty: Option<&TypeRef>) {
+        self.generated = true;
+        self.class_method = class;
+        self.name = format!("{base}{suffix}");
+        let receiver = if class { "self." } else { "" };
+        let restriction = ty.map_or(String::new(), |ty| format!(" : {ty}"));
+        self.signature = format!("def {receiver}{}", self.name);
+        if suffix == "=" {
+            let label = format!("value{restriction}");
+            self.signature.push_str(&format!("({label})"));
+            self.parameters.push(Parameter {
+                name: "value".into(),
+                label,
+                ty: ty.cloned(),
+                kind: ParameterKind::Positional,
+                required: true,
+            });
+        } else {
+            self.signature.push_str(&restriction);
+            // An untyped reader's result is inferred from its field,
+            // like a method without a return annotation.
+            if restriction.is_empty() {
+                self.return_slot = u32::try_from(self.signature.len()).ok();
+            }
+        }
+    }
+
     pub fn annotations(&self) -> Option<&str> {
         self.saved.as_ref()?.annotations.as_deref()
     }
@@ -1648,10 +1677,6 @@ impl Index {
             for suffix in suffixes {
                 self.declare(doc, call, id, owner, 6);
                 let d = self.declarations.last_mut().unwrap();
-                d.generated = true;
-                d.class_method = class;
-                d.name = format!("{base}{suffix}");
-                let receiver = if class { "self." } else { "" };
                 let (ty, optional_limit) = Limits::capture(|| {
                     if *suffix == "?" && name.ends_with('!') {
                         ty.as_deref()
@@ -1666,26 +1691,7 @@ impl Index {
                     || (*suffix != "="
                         && default_limit.is_some()
                         && matches!(arg.kind(), "identifier" | "symbol"));
-                let restriction = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
-                d.signature = format!("def {receiver}{}", d.name);
-                if *suffix == "=" {
-                    let label = format!("value{restriction}");
-                    d.signature.push_str(&format!("({label})"));
-                    d.parameters.push(Parameter {
-                        name: "value".into(),
-                        label,
-                        ty: ty.clone(),
-                        kind: ParameterKind::Positional,
-                        required: true,
-                    });
-                } else {
-                    d.signature.push_str(&restriction);
-                    // An untyped reader's result is inferred from its field,
-                    // like a method without a return annotation.
-                    if restriction.is_empty() {
-                        d.return_slot = u32::try_from(d.signature.len()).ok();
-                    }
-                }
+                d.accessor(base, suffix, class, ty.as_ref());
                 d.ty = match lazy {
                     Some(default) if class && *suffix != "=" => {
                         Some(Summary::Named(default.clone()))
@@ -1969,6 +1975,12 @@ impl Index {
                     })
                 }),
             class_method: class.is_some() || (kind == 12 && !owner.is_empty()),
+            foreign: matches!(node.kind(), "c_struct_fields" | "union_fields")
+                || matches!(node.kind(), "fun_def" | "global_var")
+                    && node
+                        .parent()
+                        .and_then(|n| n.parent())
+                        .is_some_and(|n| n.kind() == "lib_def"),
             signature: signature.to_string(),
             return_slot: if (node.kind() == "method_def"
                 || kind == 14 && node.kind() == "const_assign")
@@ -1996,6 +2008,21 @@ impl Index {
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
         self.push(declaration);
+        // External variables and C fields expose a reader and writer at
+        // the field's declaration. The '$' belongs only to the variable.
+        if self.declarations[pos].foreign && matches!(kind, 8 | 13) {
+            for suffix in ["", "="] {
+                let mut accessor = self.declarations[pos].clone();
+                accessor.kind = 6;
+                accessor.selection = doc.span(id);
+                let ty = match &self.declarations[pos].ty {
+                    Some(Summary::Named(ty)) => Some(ty),
+                    _ => None,
+                };
+                accessor.accessor(doc.source(id), suffix, kind == 13, ty);
+                self.push(accessor);
+            }
+        }
         if kind == 6
             && class.is_none()
             && let Some(params) = node.child_by_field_name("params")
