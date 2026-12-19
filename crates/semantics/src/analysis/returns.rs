@@ -467,6 +467,16 @@ impl<'a> Ctx<'a> {
                     self.member_type(arm, name, true, *arity, *block, budget)
                 })
             }
+            Summary::Unpack {
+                source,
+                target: slot,
+            } => {
+                let recv = self.summary_result(target, method, source, call, budget)?;
+                if recv.class {
+                    return None;
+                }
+                Some(self.paths.member(&slot.project(&recv.name)?))
+            }
             Summary::Indexed { operands, optional } => {
                 let recv = self.summary_result(target, method, &operands[0], call, budget)?;
                 let key = self.summary_result(target, method, &operands[1], call, budget)?;

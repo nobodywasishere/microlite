@@ -527,3 +527,24 @@ def choose(x : Float32); true; end";
         assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{expr}");
     }
 }
+
+#[test]
+fn closed_methods_unpack_tuple_arguments_at_the_call_site() {
+    let lib = "def interior(items); head, *middle, tail = items; middle; end
+def ending(a, b); head, *empty, tail = a, b; tail; end
+def right(a, b); left, right = a, b; right; end";
+    for (expr, expected) in [
+        ("interior({1, 'a', 'b', true})", "Tuple(Char, Char)"),
+        ("interior({1, 2})", "Tuple()"),
+        ("interior([1, 2, 3])", "Array(Int32)"),
+        ("ending(1, :ok)", "Symbol"),
+        ("right(1, true)", "Bool"),
+    ] {
+        let h = hover(&format!("answer = {expr}\nans¦wer"), lib, false);
+        assert_eq!(
+            h["contents"]["value"],
+            format!("answer : {expected}"),
+            "{expr}"
+        );
+    }
+}

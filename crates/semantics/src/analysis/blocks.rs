@@ -1,5 +1,6 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::{ParameterKind, YieldSite};
+use crate::types::generics::tuple_fields;
 use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
@@ -43,38 +44,8 @@ fn case_subject(call: Node) -> Option<Node> {
     }
 }
 
-// Destructure after substitution: a single yielded T may itself be a
-// tuple or a union of tuples. Each surviving slot keeps all of its types.
-pub(super) fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
-    let mut result = Vec::new();
-    for tuple in unions::members(name) {
-        if tuple == UNKNOWN {
-            result.push(UNKNOWN);
-            continue;
-        }
-        let fields = tuple_fields(tuple)?;
-        if fields.len() != count {
-            return None;
-        }
-        result.push(*fields.get(pos)?);
-    }
-    unions::join(result)
-}
-
-fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
-    let fields = match Syntax::parse(tuple)?.kind {
-        Kind::Tuple(fields)
-        | Kind::Path {
-            name: "Tuple",
-            args: Some(fields),
-        } => fields,
-        _ => return None,
-    };
-    fields
-        .items
-        .iter()
-        .all(|field| !matches!(field.kind, Kind::Field { .. } | Kind::Splat(_)))
-        .then(|| fields.texts())
+fn tuple_field(name: &str, pos: usize, count: usize) -> Option<String> {
+    crate::types::generics::destructure(name, pos, count, None)
 }
 
 // A spread expands in place before the compiler binds any block parameters.

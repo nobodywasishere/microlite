@@ -519,7 +519,7 @@ impl<'a> Ctx<'a> {
                 if let Some(root) = conditions::joined_at(id, expr) {
                     return narrow(self.joined_type(root, id, depth));
                 }
-                let def = id.parent()?;
+                let def = super::binding_parent(id)?;
                 if parameter(def.kind()) {
                     return narrow(infer(def));
                 }

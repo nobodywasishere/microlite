@@ -33,7 +33,11 @@ pub(crate) mod super_calls;
 pub(crate) mod templates;
 use crate::{
     document::{Document, Position, Span},
-    index::{Declaration, PathMap, Summary, declared_spelling, literal_spelling, qualify},
+    index::{
+        Declaration, PathMap, Summary, declared_spelling,
+        flow::{binding_parent, write_target},
+        literal_spelling, qualify,
+    },
     syntax::{ancestors, in_text, is_namespace, is_scope},
     types::{
         Receiver, TypeRef, numbers,
@@ -416,6 +420,7 @@ impl<'a> Ctx<'a> {
                         visible.extend(
                             write
                                 .children_by_field_name(field, &mut write.walk())
+                                .map(write_target)
                                 .filter(|t| {
                                     matches!(t.kind(), "identifier" | "instance_var" | "class_var")
                                 }),
@@ -476,7 +481,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn binding(&self, node: Node<'a>, name: &str) -> Option<Node<'a>> {
-        if let Some(def) = node.parent() {
+        if let Some(def) = binding_parent(node) {
             let field = match def.kind() {
                 kind if hints::parameter(kind) || kind == "fun_param" => "name",
                 "out" if node.kind() == "identifier" => return Some(node),
@@ -488,7 +493,7 @@ impl<'a> Ctx<'a> {
             if !field.is_empty()
                 && def
                     .children_by_field_name(field, &mut def.walk())
-                    .any(|n| n == node)
+                    .any(|n| write_target(n) == node)
             {
                 return Some(node);
             }
@@ -1043,40 +1048,29 @@ impl<'a> Ctx<'a> {
         id: Node<'a>,
         infer: impl Fn(Node<'a>) -> Option<Receiver>,
     ) -> Option<Receiver> {
-        let lhs = assign
-            .children_by_field_name("lhs", &mut assign.walk())
-            .filter(Node::is_named)
-            .collect::<Vec<_>>();
-        let pos = lhs.iter().position(|n| *n == id)?;
-        let rhs = assign
-            .children_by_field_name("rhs", &mut assign.walk())
-            .filter(Node::is_named)
-            .collect::<Vec<_>>();
-        if lhs.len() == rhs.len() {
-            return infer(rhs[pos]);
-        }
-        if let [tuple] = rhs.as_slice()
-            && matches!(tuple.kind(), "tuple" | "array")
-            && tuple.named_child_count() == lhs.len()
-        {
-            return infer(tuple.named_child(pos)?);
-        }
-        // Either a tuple literal or a call returning a tuple can supply
-        // several targets. Both hover and hints must select the same slot.
-        let [source] = rhs.as_slice() else {
-            return None;
+        use crate::index::flow::{Assigned, assigned};
+        let (target, rhs) = match assigned(assign, id)? {
+            Assigned::Direct(value) => return infer(value),
+            Assigned::Unpack(target, rhs) => (target, rhs),
         };
-        if lhs.iter().any(|n| n.kind() == "splat") {
-            return None;
-        }
-        let ty = infer(*source)?;
-        if ty.class {
-            return None;
-        }
-        Some(
-            self.paths
-                .instance(&blocks::tuple_field(&ty.name, pos, lhs.len())?),
-        )
+        // Crystal packs a parallel RHS into a tuple for a splat. A single
+        // expression (including a call) supplies its own collection type.
+        let ty = if let [source] = rhs.as_slice() {
+            let ty = infer(*source)?;
+            if ty.class {
+                return None;
+            }
+            ty.name
+        } else {
+            let fields = rhs
+                .into_iter()
+                .map(|n| crate::types::display(infer(n)))
+                .collect::<Vec<_>>();
+            let name = format!("Tuple({})", fields.join(", "));
+            Limits::fits_type(&name).then(|| self.paths.typed(&name))?
+        };
+        let field = target.project(&ty)?;
+        Some(self.paths.member(&field))
     }
 
     fn call_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {

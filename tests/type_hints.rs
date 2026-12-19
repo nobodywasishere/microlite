@@ -351,3 +351,17 @@ class Scope
 end"#,
     );
 }
+
+#[test]
+fn splat_assignments_project_the_prefix_capture_and_suffix() {
+    check(
+        r#"head«Int32», *middle«Tuple(Char, Char)», tail«Bool» = {1, 'a', 'b', true}
+pair«{Int32, Bool}» = {head, tail}
+*h«Tuple(Int32)», last«Bool» = pair
+first«Int32», *empty«Tuple()», end_value«Bool» = pair
+one«Int32», *rest«Tuple(String, Symbol)» = 3, "four", :five
+*all«Tuple(Int32, Bool)» = pair
+n«Int32», *values«Array(Int32)» = [1, 2, 3]
+"#,
+    );
+}

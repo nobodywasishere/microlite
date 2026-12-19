@@ -97,6 +97,10 @@ pub enum Summary {
         arity: usize,
         block: bool,
     },
+    Unpack {
+        target: flow::Unpack,
+        source: Box<Summary>,
+    },
     Indexed {
         operands: Box<[Summary; 2]>,
         optional: bool,
@@ -157,9 +161,10 @@ impl Summary {
                 }
             }
             Operator { operand, .. } => operand.rebind(paths),
-            Yielded { source, .. } | Projection { source, .. } | Guarded { source, .. } => {
-                source.rebind(paths)
-            }
+            Unpack { source, .. }
+            | Yielded { source, .. }
+            | Projection { source, .. }
+            | Guarded { source, .. } => source.rebind(paths),
             Send { args, .. } => {
                 for (_, arg) in &mut args.inputs {
                     arg.rebind(paths);
@@ -839,8 +844,8 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         let local = expr.kind() == "identifier"
             && flow.writes.iter().any(|n| {
                 n.start_byte() < expr.start_byte()
-                    && n.child_by_field_name("lhs")
-                        .is_some_and(|lhs| doc.source(lhs) == doc.source(expr))
+                    && n.children_by_field_name("lhs", &mut n.walk())
+                        .any(|lhs| doc.source(flow::write_target(lhs)) == doc.source(expr))
             });
         if local && expr.parent() == Some(body) {
             let writes = conditions::reaching_writes(doc, body, doc.source(expr))?;
@@ -910,17 +915,30 @@ fn summarize_writes<'a>(
             )?;
             continue;
         };
-        let assign = id.parent()?;
-        if assign
-            .children_by_field_name("lhs", &mut assign.walk())
-            .filter(Node::is_named)
-            .count()
-            != 1
-        {
-            add_alternative(arms, Summary::Unknown)?;
-            continue;
-        }
-        let Some(flow) = flow::Flow::expression(doc, assign) else {
+        let assign = flow::binding_parent(id)?;
+        let rhs = match flow::assigned(assign, id) {
+            Some(flow::Assigned::Direct(rhs)) => rhs,
+            Some(flow::Assigned::Unpack(target, values)) => {
+                let source = if let [value] = values.as_slice() {
+                    summarize_rhs(*value).unwrap_or(Summary::Unknown)
+                } else {
+                    summarize_fields(values.into_iter(), &mut summarize_rhs)?
+                };
+                add_alternative(
+                    arms,
+                    Summary::Unpack {
+                        target,
+                        source: Box::new(source),
+                    },
+                )?;
+                continue;
+            }
+            None => {
+                add_alternative(arms, Summary::Unknown)?;
+                continue;
+            }
+        };
+        let Some(flow) = flow::Flow::expression(doc, rhs) else {
             add_alternative(arms, Summary::Unknown)?;
             continue;
         };
@@ -1269,17 +1287,20 @@ fn summarize_value(
 
 fn summarize_tuple<'a>(
     expr: Node<'a>,
+    summarize_field: impl FnMut(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    summarize_fields(expr.named_children(&mut expr.walk()), summarize_field)
+}
+
+fn summarize_fields<'a>(
+    nodes: impl ExactSizeIterator<Item = Node<'a>>,
     mut summarize_field: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
-    if expr.named_child_count() > Limits::INDEX_TUPLE_WIDTH {
-        Limits::hit("INDEX_TUPLE_WIDTH");
+    if Limits::reached("INDEX_TUPLE_WIDTH", nodes.len() > Limits::INDEX_TUPLE_WIDTH) {
         return None;
     }
     let mut fields = Vec::new();
-    for field in expr
-        .named_children(&mut expr.walk())
-        .filter(|n| !n.is_extra())
-    {
+    for field in nodes.filter(|n| !n.is_extra()) {
         if field.kind() == "splat" {
             return None;
         }

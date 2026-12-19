@@ -15,6 +15,93 @@ pub(super) fn raises(doc: &Document, node: Node) -> bool {
     }
 }
 
+// A splat changes which values a write receives, not the identity or
+// source range of its target. Call only for left-hand side fields.
+pub fn write_target(lhs: Node) -> Node {
+    if lhs.kind() == "splat" {
+        lhs.named_child(0).unwrap_or(lhs)
+    } else {
+        lhs
+    }
+}
+
+pub fn binding_parent(id: Node) -> Option<Node> {
+    let parent = id.parent()?;
+    if parent.kind() == "splat" {
+        parent.parent()
+    } else {
+        Some(parent)
+    }
+}
+
+// Keep only the target's position in closed files. The shape on the
+// right can depend on a type supplied much later by a caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unpack {
+    pos: usize,
+    count: usize,
+    splat: Option<usize>,
+}
+
+impl Unpack {
+    pub fn project(self, ty: &str) -> Option<String> {
+        use super::types::generics;
+        // Only assignments slice arrays. A single array yielded to a
+        // block remains one argument, regardless of its parameters.
+        if let Some(("Array", args)) = generics::applied(ty)
+            && let [element] = args.as_slice()
+        {
+            let result = if self.splat == Some(self.pos) {
+                ty
+            } else {
+                element
+            };
+            return Some(result.to_owned());
+        }
+        generics::destructure(ty, self.pos, self.count, self.splat)
+    }
+}
+
+pub enum Assigned<'a> {
+    Direct(Node<'a>),
+    Unpack(Unpack, Vec<Node<'a>>),
+}
+
+pub fn assigned<'a>(assign: Node<'a>, id: Node<'a>) -> Option<Assigned<'a>> {
+    // Ordinary writes need no allocation or field projection.
+    if assign.named_child_count() == 2 && assign.child_by_field_name("lhs") == Some(id) {
+        return Some(Assigned::Direct(assign.child_by_field_name("rhs")?));
+    }
+    let lhs = assign
+        .children_by_field_name("lhs", &mut assign.walk())
+        .filter(Node::is_named)
+        .collect::<Vec<_>>();
+    let pos = lhs.iter().position(|&n| write_target(n) == id)?;
+    let mut splats = lhs.iter().enumerate().filter(|(_, n)| n.kind() == "splat");
+    let splat = splats.next().map(|(i, _)| i);
+    if splats.next().is_some() {
+        return None;
+    }
+    let rhs = assign
+        .children_by_field_name("rhs", &mut assign.walk())
+        .filter(Node::is_named)
+        .collect::<Vec<_>>();
+    if rhs.is_empty() || rhs.iter().any(|n| n.kind() == "splat") {
+        return None;
+    }
+    if splat.is_none() && lhs.len() == rhs.len() {
+        return Some(Assigned::Direct(rhs[pos]));
+    }
+    Some(Assigned::Unpack(
+        Unpack {
+            pos,
+            count: lhs.len(),
+            splat,
+        },
+        rhs,
+    ))
+}
+
 // In a = cache[key] = b = value every write receives the same value.
 // Follow only a single RHS, never calls, block bodies or conditional writes.
 pub fn assignments(node: Node) -> impl Iterator<Item = Node> {

@@ -1708,3 +1708,23 @@ fn cached_field_references_track_new_reads_in_a_reopening() {
         );
     }
 }
+
+#[test]
+fn a_destructured_splat_binds_the_name_without_the_star() {
+    let mut server = workspace();
+    open(
+        &mut server,
+        ENTRY,
+        "first, *rest = {1, true, :ok}\np rest\n",
+    );
+    for (line, col) in [(0, 9), (1, 3)] {
+        let hits = refs(&mut server, ENTRY, line, col, true);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.contains(&location(ENTRY, 0, 8, 12)));
+        assert!(hits.contains(&location(ENTRY, 1, 2, 6)));
+        assert_eq!(
+            refs(&mut server, ENTRY, line, col, false),
+            [location(ENTRY, 1, 2, 6)]
+        );
+    }
+}

@@ -64,6 +64,9 @@ fn summary(value: &Summary) {
             }
         }
         Operator { operand, .. }
+        | Unpack {
+            source: operand, ..
+        }
         | Yielded {
             source: operand, ..
         }

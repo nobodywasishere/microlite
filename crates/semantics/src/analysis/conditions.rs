@@ -308,6 +308,7 @@ fn collect_bindings<'a>(statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
                     visible.extend(
                         write
                             .children_by_field_name("lhs", &mut write.walk())
+                            .map(crate::index::flow::write_target)
                             .filter(|id| id.kind() == "identifier"),
                     );
                 }
@@ -328,7 +329,7 @@ fn collect_bindings<'a>(statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
 }
 
 pub(super) fn joined_at<'a>(id: Node<'a>, use_site: Node<'a>) -> Option<Node<'a>> {
-    if id.kind() != "identifier" || id.parent()?.kind() != "assign" {
+    if id.kind() != "identifier" || super::binding_parent(id)?.kind() != "assign" {
         return None;
     }
     ancestors(id)

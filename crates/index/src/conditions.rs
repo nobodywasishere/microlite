@@ -628,6 +628,7 @@ fn follow<'a>(
             if let Some(id) = assignments(node).find_map(|write| {
                 write
                     .children_by_field_name(field, &mut write.walk())
+                    .map(super::flow::write_target)
                     .find(|id| id.kind() == "identifier" && doc.source(*id) == name)
             }) {
                 live.clear();

@@ -161,11 +161,7 @@ impl<'a> Ctx<'a> {
                     .children_by_field_name("lhs", &mut node.walk())
                     .filter(Node::is_named)
                 {
-                    let id = if lhs.kind() == "splat" {
-                        lhs.named_child(0).unwrap_or(lhs)
-                    } else {
-                        lhs
-                    };
+                    let id = crate::index::flow::write_target(lhs);
                     if !matches!(
                         id.kind(),
                         "identifier" | "instance_var" | "class_var" | "constant"
@@ -185,12 +181,12 @@ impl<'a> Ctx<'a> {
                     if matches!(id.kind(), "instance_var" | "class_var") && self.typed_field(id) {
                         continue;
                     }
-                    let ty = if node.kind() == "op_assign" || lhs.kind() == "splat" {
+                    let ty = if node.kind() == "op_assign" {
                         None
                     } else if id.kind() == "identifier" {
                         self.hint_type(id)
                     } else {
-                        self.assignment_type(node, lhs, |rhs| self.hint_type(rhs))
+                        self.assignment_type(node, id, |rhs| self.hint_type(rhs))
                     };
                     add(id, ty);
                 }

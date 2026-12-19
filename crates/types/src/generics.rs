@@ -40,6 +40,59 @@ fn tuple(name: &str) -> Option<(&'static str, List<'_>)> {
     }
 }
 
+pub fn tuple_fields(tuple: &str) -> Option<Vec<&str>> {
+    let fields = match Syntax::parse(tuple)?.kind {
+        Kind::Tuple(fields)
+        | Kind::Path {
+            name: "Tuple",
+            args: Some(fields),
+        } => fields,
+        _ => return None,
+    };
+    fields
+        .items
+        .iter()
+        .all(|field| !matches!(field.kind, Kind::Field { .. } | Kind::Splat(_)))
+        .then(|| fields.texts())
+}
+
+// Project a destructured write or block parameter after substitution.
+// The part after a splat is anchored to the end, independently in each arm.
+pub fn destructure(name: &str, pos: usize, count: usize, splat: Option<usize>) -> Option<String> {
+    if pos >= count || splat.is_some_and(|i| i >= count) {
+        return None;
+    }
+    let mut result = Vec::new();
+    for ty in unions::members(name) {
+        if ty == UNKNOWN {
+            result.push(UNKNOWN.to_owned());
+            continue;
+        }
+        let fields = tuple_fields(ty)?;
+        if let Some(start) = splat {
+            let suffix = count.checked_sub(start + 1)?;
+            let end = fields.len().checked_sub(suffix)?;
+            let rest = fields.get(start..end)?;
+            if pos == start {
+                result.push(format!("Tuple({})", rest.join(", ")));
+                continue;
+            }
+            let index = if pos < start {
+                pos
+            } else {
+                fields.len() - (count - pos)
+            };
+            result.push(fields.get(index)?.to_string());
+        } else {
+            if fields.len() != count {
+                return None;
+            }
+            result.push(fields.get(pos)?.to_string());
+        }
+    }
+    unions::join(result)
+}
+
 pub fn application<'s, 'a>(ty: &'s Syntax<'a>) -> Option<(&'a str, &'s List<'a>)> {
     match &ty.kind {
         Kind::Path {
@@ -121,6 +174,18 @@ pub fn applied(name: &str) -> Option<(&str, Vec<&str>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splat_suffixes_follow_each_tuple_in_a_union() {
+        let input = "{Int32, Bool} | Tuple(Int32, Char, Char, String)";
+        assert_eq!(destructure(input, 0, 3, Some(1)).as_deref(), Some("Int32"));
+        assert_eq!(
+            destructure(input, 2, 3, Some(1)).as_deref(),
+            Some("Bool | String")
+        );
+        assert_eq!(destructure("{Int32}", 0, 3, Some(1)), None);
+        assert_eq!(destructure("Array(Int32)", 0, 2, None), None);
+    }
 
     #[test]
     fn declaration_parameters_exclude_keywords_and_superclasses() {
