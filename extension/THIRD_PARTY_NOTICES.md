@@ -10,11 +10,9 @@ Microlite adapts behavior from the [Crystal macro interpreter and methods](https
 
 ## Crystal grammar and scanner
 
-Microlite modifies the grammar and scanner from [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/8ba1681adf69b79c39fd60f65468bb8ea25ab64b), MIT, Copyright (c) 2021 Gabriel Holodak.
+Microlite uses the grammar and scanner from [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/b61d5c3efa3285fdafa3f32bde9beb1802efa7e1), MIT, Copyright (c) 2021 Gabriel Holodak.
 
-Local changes include parsing Crystal macro bodies, branch separators, typed constants and percent literals.
-
-The scanner includes [src/unicode.c](https://github.com/crystal-lang-tools/tree-sitter-crystal/blob/8ba1681adf69b79c39fd60f65468bb8ea25ab64b/src/unicode.c). Its UTF-8 and UTF-32 conversion routines are adaptations of [Stack Overflow answer 70760522](https://stackoverflow.com/a/70760522/910109) and [Code Review question 197548 and its replies](https://codereview.stackexchange.com/q/197548) by their respective contributors. The grammar authors changed function signatures and variable names. These adapted routines remain licensed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
+The scanner includes [src/unicode.c](https://github.com/crystal-lang-tools/tree-sitter-crystal/blob/b61d5c3efa3285fdafa3f32bde9beb1802efa7e1/src/unicode.c). Its UTF-8 and UTF-32 conversion routines are adaptations of [Stack Overflow answer 70760522](https://stackoverflow.com/a/70760522/910109) and [Code Review question 197548 and its replies](https://codereview.stackexchange.com/q/197548) by their respective contributors. The grammar authors changed function signatures and variable names. These adapted routines remain licensed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
 
 ## Crystal TextMate grammar
 
