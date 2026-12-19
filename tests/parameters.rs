@@ -889,3 +889,31 @@ fn common_unrestricted_slots_do_not_erase_evidence_from_other_arguments() {
     let both = candidates(split, r#""hello", 1, true"#);
     assert_eq!(both.as_array().unwrap().len(), 2, "{both}");
 }
+
+#[test]
+fn a_single_string_labels_a_literal_block_without_a_parameter_hint() {
+    let source = r#"
+def task(title, priority = 0, &); yield; end
+def record(message); end
+task "build" do
+  record("started")
+end
+task("test") { record("done") }
+task("deploy", 2) { nil }
+task(42) { nil }
+task("forward", &callback)
+record("finished")
+"#;
+    assert_eq!(
+        labels(&hints(source)),
+        [
+            "message:",
+            "message:",
+            "title:",
+            "priority:",
+            "title:",
+            "title:",
+            "message:"
+        ]
+    );
+}

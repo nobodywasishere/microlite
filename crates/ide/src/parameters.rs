@@ -61,6 +61,13 @@ fn hints_for_call<'a, 'b>(
     end: usize,
     hints: &mut Vec<InlayHint<'b>>,
 ) {
+    // A lone string commonly labels the block that follows it.
+    if call.block.is_some_and(|block| block.kind() == "block")
+        && let [arg] = call.args.as_slice()
+        && arg.node.kind() == "string"
+    {
+        return;
+    }
     let matches: Vec<_> = ctx
         .resolved_targets(call.method, call.method.start_byte(), false)
         .into_iter()
