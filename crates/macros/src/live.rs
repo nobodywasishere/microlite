@@ -800,6 +800,10 @@ impl Live {
         self.paths.len()
     }
 
+    pub fn contains_file(&self, uri: &str) -> bool {
+        self.paths.iter().any(|path| path == uri)
+    }
+
     pub fn matches(&self, files: &[(&str, &Index)], target: &crate::target::Target) -> bool {
         self.target == *target
             && self

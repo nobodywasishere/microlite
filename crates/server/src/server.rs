@@ -260,10 +260,15 @@ impl Server {
     }
 
     fn sdk_files(&self, uri: &str, root: &str) -> Scope<'_> {
-        self.reachable(uri)
-            .into_iter()
-            .filter(|(path, _)| path.starts_with(root))
-            .collect()
+        // An explicit require of a prelude dependency must not reorder
+        // the SDK or re-expand it on every switch between standalone files.
+        // Preserve the order of optional libraries outside the prelude.
+        let (mut files, mut prelude) = self.program_and_prelude(uri, &mut SearchGraphs::default());
+        prelude.retain(|(path, _)| path.starts_with(root));
+        let implicit: HashSet<_> = prelude.iter().map(|(path, _)| *path).collect();
+        files.retain(|(path, _)| path.starts_with(root) && !implicit.contains(path));
+        files.extend(prelude);
+        files
     }
 
     pub(crate) fn target(&self, uri: &str) -> &crate::target::Target {
@@ -667,6 +672,19 @@ impl Server {
     }
 
     pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
+        let (mut files, prelude) = self.program_and_prelude(uri, cache);
+        if !prelude.is_empty() {
+            let mut seen: HashSet<_> = files.iter().map(|(uri, _)| *uri).collect();
+            files.extend(prelude.into_iter().filter(|(uri, _)| seen.insert(*uri)));
+        }
+        files
+    }
+
+    fn program_and_prelude<'a>(
+        &'a self,
+        uri: &str,
+        cache: &mut SearchGraphs<'a>,
+    ) -> (Scope<'a>, Scope<'a>) {
         let template = self.is_template(uri);
         let project = Project::find(&self.projects, uri);
         let prelude = self.stdlib_root.as_ref().and_then(|root| {
@@ -696,25 +714,18 @@ impl Server {
         }
         // The SDK is a search path, not an implicit require of every
         // optional library, compiler tool and platform implementation.
-        if let Some(root) = &self.stdlib_root {
-            let implicit = prelude.unwrap_or_else(|| {
-                // Small SDK fixtures and incomplete installations can lack a prelude.
-                include_str!("../../../stdlib.txt")
-                    .lines()
-                    .filter_map(|name| {
-                        let uri = format!("{root}{name}");
-                        self.indexed(&uri)
-                    })
-                    .collect()
-            });
-            let mut seen: HashSet<_> = files.iter().map(|(uri, _)| *uri).collect();
-            files.extend(
-                implicit
-                    .into_iter()
-                    .filter(|(uri, index)| !index.skipped(project) && seen.insert(*uri)),
-            );
-        }
-        files
+        let mut implicit = prelude.unwrap_or_else(|| {
+            // Small SDK fixtures and incomplete installations can lack a prelude.
+            let Some(root) = &self.stdlib_root else {
+                return Vec::new();
+            };
+            include_str!("../../../stdlib.txt")
+                .lines()
+                .filter_map(|name| self.indexed(&format!("{root}{name}")))
+                .collect()
+        });
+        implicit.retain(|(_, index)| !index.skipped(project));
+        (files, implicit)
     }
 }
 
@@ -748,6 +759,62 @@ mod expression_cache {
             json!({"textDocument":{"uri":MAIN},"position":{"line":2,"character":2}}),
         )["contents"]["value"]
             .clone()
+    }
+
+    #[test]
+    fn explicit_prelude_imports_preserve_the_sdk_expansion_order() {
+        let mut server = Server::default();
+        let root = "file:///sdk/";
+        for (name, text) in [
+            ("prelude", "require \"./set\""),
+            ("set", "class Set; end"),
+            ("extra", ""),
+        ] {
+            rpc(
+                &mut server,
+                "microlite/stdlib",
+                json!({"rootUri":root, "uri":format!("{root}{name}.cr"), "text":text}),
+            );
+        }
+        open(&mut server, MAIN, "1");
+        open(&mut server, LIB, "require \"set\"");
+        let files = |uri| {
+            server
+                .sdk_files(uri, root)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            files(MAIN),
+            ["file:///sdk/prelude.cr", "file:///sdk/set.cr"]
+        );
+        assert_eq!(files(LIB), files(MAIN));
+    }
+
+    #[test]
+    fn sdk_additions_only_rebuild_expansions_when_the_import_graph_changes() {
+        let mut server = Server::default();
+        let add = |s: &mut Server, name: &str, text: &str| {
+            rpc(
+                s,
+                "microlite/stdlib",
+                json!({"rootUri":"file:///sdk",
+                "uri":format!("file:///sdk/{name}.cr"), "text":text}),
+            );
+        };
+        server.begin_indexing();
+        add(&mut server, "prelude", "require \"./needed\"");
+        open(&mut server, MAIN, "1");
+        server.prepare_live(MAIN);
+        assert_eq!(server.sdk.file_count(), 1);
+        add(&mut server, "unrelated", "class Other; end");
+        assert_eq!(server.sdk.file_count(), 1);
+        add(&mut server, "needed", "class Needed; end");
+        server.prepare_live(MAIN);
+        assert_eq!(server.sdk.file_count(), 2);
+        add(&mut server, "needed", "class Replacement; end");
+        assert_eq!(server.sdk.file_count(), 0);
     }
 
     #[test]

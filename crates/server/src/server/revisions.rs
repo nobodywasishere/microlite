@@ -146,7 +146,11 @@ impl Server {
                     let inputs = self.inputs.get_mut().unwrap();
                     inputs.changed(uri);
                     inputs.forget(uri);
-                    if sdk || self.sdk_file(uri) {
+                    // A new disk file can change which paths are reachable.
+                    // prepare_live checks those again before the next query.
+                    // Only a replaced input can change an existing expansion
+                    // while leaving that path list identical.
+                    if (sdk || self.sdk_file(uri)) && self.sdk.contains_file(uri) {
                         self.sdk = Default::default();
                     }
                 }
