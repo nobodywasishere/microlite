@@ -105,3 +105,35 @@ fn eager_defaults_and_restrictions_take_precedence_but_nil_allows_lazy_writes() 
         );
     }
 }
+
+#[test]
+fn editing_a_method_can_add_and_remove_a_lazy_field_read_by_another_method() {
+    let uri = "file:///box.cr";
+    let source = "class Box\n  def value\n    1\n  end\n  def read\n    @memo\n  end\nend\n";
+    let mut server = Server::default();
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"version":1,"text":source
+        }}}),
+    );
+    let hover = |server: &mut Server| {
+        let reply = server
+            .request(json!({"id":1,"method":"textDocument/hover","params":{
+                "textDocument":{"uri":uri},"position":{"line":5,"character":6}
+            }}))
+            .unwrap();
+        reply["result"]["contents"]["value"].clone()
+    };
+    let before = hover(&mut server);
+    for (version, body, expected) in [
+        (2, "@memo ||= 1", json!("@memo : Int32?")),
+        (3, "@memo ||= true", json!("@memo : Bool?")),
+        (4, "1", before),
+    ] {
+        server.request(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":uri,"version":version},
+            "contentChanges":[{"text":source.replace('1', body)}]
+        }}));
+        assert_eq!(hover(&mut server), expected, "{body}");
+    }
+}

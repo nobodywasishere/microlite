@@ -2,63 +2,9 @@
 //! it are unchanged and later ones move by the edit. Anything that could add
 //! or remove a declaration, macro site or template falls back to a full
 //! collection.
-use super::{
-    BlockInputs, Index, Limits, SavedSource, Summary, UNKNOWN, declared_type, summarize, yields,
-};
+use super::{BlockInputs, Index, lexical_owner};
 use crate::document::{Document, Position, Span};
 use tree_sitter::Node;
-
-// Words that can declare something, expand a macro or render a template,
-// unless they are a method call such as `.includes?` or `self.class`.
-const DECLARING: &[&str] = &[
-    "def",
-    "macro",
-    "class",
-    "module",
-    "struct",
-    "enum",
-    "lib",
-    "fun",
-    "alias",
-    "annotation",
-    "getter",
-    "setter",
-    "property",
-    "record",
-    "include",
-    "extend",
-    "require",
-    "method_missing",
-    "delegate",
-    "forward_missing_to",
-    "skip_file",
-    "render",
-    "embed",
-];
-
-fn declares(text: &str) -> bool {
-    if ["{{", "{%", "ECR"].iter().any(|s| text.contains(s)) {
-        return true;
-    }
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut rest = text;
-    while let Some(at) = rest.find(|c: char| ident(c)) {
-        let before = rest[..at].chars().last();
-        let word_end = rest[at..]
-            .find(|c: char| !ident(c) && c != '?' && c != '!')
-            .map_or(rest.len(), |n| at + n);
-        let word = rest[at..word_end].trim_end_matches(['?', '!']);
-        if before != Some('.')
-            && before != Some('@')
-            && before != Some(':')
-            && (DECLARING.contains(&word) || word.starts_with("def_"))
-        {
-            return true;
-        }
-        rest = &rest[word_end..];
-    }
-    false
-}
 
 impl Index {
     /// The index after an edit inside one method body, or None when only a
@@ -76,35 +22,36 @@ impl Index {
             .parent()
             .filter(|n| n.kind() == "visibility_modifier")
             .unwrap_or(method);
-        let name = method.child_by_field_name("name")?;
-        // The body, after the header line, which the edit didn't touch.
-        let source = &doc.text[method.byte_range()];
-        let rest = &source[source.find('\n')?..];
         if self.incomplete
             || doc.tree.root_node().has_error()
             || !doc.recovered_dots.is_empty()
             || doc.template.is_some()
-            || doc.source(name) == "initialize"
-            // A forall method binds its types to a scope when it is pushed.
-            || crate::types::generics::forall(&doc.text[full.start_byte()..method.end_byte()]).is_some()
-            || declares(rest)
+            // An enclosing macro site can retain the entire method as input.
+            || crate::syntax::ancestors(full).skip(1).any(|n| {
+                !crate::syntax::is_namespace(n.kind())
+                    && !matches!(n.kind(), "expressions" | "visibility_modifier")
+            })
         {
             return None;
         }
         // The reparse must not have restructured anything outside the body.
+        let edited = doc.edited.as_ref()?;
+        let previous = edited
+            .root_node()
+            .named_descendant_for_byte_range(method.start_byte(), method.end_byte())?;
+        if previous.kind() != "method_def" || previous.byte_range() != method.byte_range() {
+            return None;
+        }
         let body = method.child_by_field_name("body")?;
         let inside =
             |from: usize, to: usize| body.start_byte() <= from && to + 3 <= method.end_byte();
         if !inside(edit.0, new_end)
-            || doc
-                .edited
-                .as_ref()?
+            || edited
                 .changed_ranges(&doc.tree)
                 .any(|r| !inside(r.start_byte, r.end_byte))
         {
             return None;
         }
-        let old_method_end = (method.end_byte() as isize - delta) as usize;
         let i = self
             .declarations
             .iter()
@@ -112,11 +59,9 @@ impl Index {
         let old = &self.declarations[i];
         // Nothing else may be declared inside the method, and nothing that
         // moves may come after it on the same line.
-        if self
-            .declarations
-            .iter()
-            .enumerate()
-            .any(|(j, d)| j != i && d.start >= full.start_byte() && d.start < old_method_end)
+        if old.generated
+            || old.descendants != 0
+            || crate::types::generics::forall(&old.signature).is_some()
             || self.declarations[i + 1..]
                 .iter()
                 // Generated declarations keep positions relative to their macro.
@@ -132,7 +77,28 @@ impl Index {
         {
             return None;
         }
-        let range = doc.span(full);
+        // Use the same visitor as full collection. A method may declare
+        // additional fields (e.g. @memo ||= 1). Only replace a single row
+        // in place when the existing lookup tables still describe it.
+        let mut part = Self {
+            paths: self.paths.clone(),
+            ..Self::default()
+        };
+        part.visit(doc, method, &lexical_owner(doc, method));
+        let mut updated = part.declarations.pop()?;
+        if !part.declarations.is_empty()
+            || !part.sites.is_empty()
+            || updated.kind != old.kind
+            || updated.owner() != old.owner()
+            || updated.signature != old.signature
+            || updated.name != old.name
+        {
+            return None;
+        }
+        // :ditto: and inherited :nodoc: depend on the enclosing index.
+        updated.documentation.clone_from(&old.documentation);
+        updated.nodoc = old.nodoc;
+        let range = updated.range;
         let lines = range.end.line as isize - old.range.end.line as isize;
         // Enclosing types end later. One that ends on the method's last
         // line would also move sideways.
@@ -149,34 +115,7 @@ impl Index {
                 d.range.end.line = (d.range.end.line as isize + lines) as usize;
             }
         }
-        let d = &mut next.declarations[i];
-        let (ty, summary_limit) = Limits::capture(|| {
-            declared_type(&next.paths, doc, method)
-                .filter(|name| name.as_str() != UNKNOWN)
-                .map(Summary::Named)
-                .or_else(|| summarize(&next.paths, doc, method))
-        });
-        let ((yielding, block_inputs), block_limit) =
-            Limits::capture(|| yields(&next.paths, doc, method, &d.parameters));
-        let deferred = if summary_limit.is_some() || block_limit.is_some() {
-            super::deferred::Deferred::new(doc, method)
-        } else {
-            None
-        };
-        let annotations = d.annotations().map(Into::into);
-        d.ty = ty;
-        d.summary_limited = summary_limit.is_some();
-        d.yields = yielding;
-        d.block_inputs = block_inputs;
-        d.block_inputs_limited = block_limit.is_some();
-        d.saved = (annotations.is_some() || deferred.is_some()).then(|| {
-            Box::new(SavedSource {
-                annotations,
-                value: None,
-                deferred,
-            })
-        });
-        d.range = range;
+        next.declarations[i] = updated;
         for d in &mut next.declarations[i + 1..] {
             d.start = (d.start as isize + delta) as usize;
             d.range = shift(d.range, lines);
@@ -237,6 +176,7 @@ mod tests {
             let deferred = |d: &super::super::Declaration| d.deferred().map(|f| f.start());
             if x.start != y.start
                 || x.range != y.range
+                || x.documentation != y.documentation
                 || x.selection != y.selection
                 || yield_starts(x) != yield_starts(y)
                 || deferred(x) != deferred(y)
@@ -270,6 +210,7 @@ mod tests {
         };
         if templates(a) != templates(b)
             || sites(a) != sites(b)
+            || a.sites.iter().zip(&b.sites).any(|(x, y)| !x.same_input(y))
             || a.template_origins != b.template_origins
         {
             return Err("sites or templates differ".into());
@@ -297,7 +238,7 @@ mod tests {
         methods(original.tree.root_node(), &mut bodies);
         let (mut applied, mut edits) = (0, 0);
         for (start, end) in bodies {
-            for replacement in ["\nprobe = 42\n", "\"text\"", ""] {
+            for replacement in ["\nprobe = 42\n", "\"text\"", "@memo ||= 1", ""] {
                 let line_end = text[start..end].find('\n').map_or(end, |n| start + n);
                 let edited = format!("{}{}{}", &text[..start], replacement, &text[line_end..]);
                 let mut doc = Document::new(&mut parser, text.to_owned(), 1);
@@ -333,6 +274,11 @@ mod tests {
 
     #[test]
     fn partial_reindexing_matches_a_full_collection() {
+        check("class Item\n  def value\n    1\n  end\nend\n");
+        check("class Item\n  def value\n    return @memo ||= 1\n  end\nend\n");
+        check(
+            "# :nodoc:\nclass Item\n  # doc\n  def prev; end\n  # :ditto:\n  private def value\n    1\n  end\nend\n",
+        );
         let sample = "class Box(T)\n  getter size = 0\n\n  def read(a)\n    a + 1\n  end\n\n  def each(&)\n    yield 1\n    yield \"two\"\n  end\n\n  # Documented.\n  def write : Nil\n    nil\n  end\nend\n\nmodule Util\n  def self.run(x)\n    x.to_s\n  end\nend\n";
         let (applied, _) = check(sample);
         assert!(applied > 0, "the partial path never applied");
