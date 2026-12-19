@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct Reads {
     pub owners: HashSet<String>,
+    // Owners whose instance or class variables were listed.
+    pub fields: HashSet<String>,
     pub methods: HashSet<(usize, usize)>,
     pub method_names: HashSet<String>,
 }
@@ -44,6 +46,12 @@ impl Owners {
     fn observe(&self, path: &str) {
         if let Some(reads) = self.reads.lock().unwrap().as_mut() {
             reads.owners.insert(path.to_owned());
+        }
+    }
+
+    fn observe_fields(&self, path: &str) {
+        if let Some(reads) = self.reads.lock().unwrap().as_mut() {
+            reads.fields.insert(path.to_owned());
         }
     }
 
@@ -555,6 +563,9 @@ impl Context<'_> {
             let owner = base(&scope);
             if let Some(owners) = self.owners {
                 owners.observe(owner);
+                if fields {
+                    owners.observe_fields(owner);
+                }
                 if name == "has_method?"
                     && let Some(method) = args.first().and_then(key)
                 {

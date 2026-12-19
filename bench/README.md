@@ -112,6 +112,8 @@ Release build at 97911fb, milliseconds per keystroke, median / 95th percentile:
 
 Macro graph rebuilds cause the slow keystrokes. On ameba they take 14.2 of the 15.6 seconds spent on inlay hints, although the edits only touch method bodies. Inference sets the typical cost on invidious, because every edit discards the file's cached types. Parsing is incremental and re-indexing a whole file costs at most a few milliseconds. The compiler corpus uses its own `src` as the standard library, so editing it also rebuilds the standard library graph.
 
+Most of the ameba rebuilds came from typing an instance variable assignment in `initialize`: every keystroke on the name declared a new field. Since fields only matter to macros that list a type's instance or class variables, such edits now keep the graph unless one does. That cut macro rebuild time on ameba from 14.2 to 7.7 seconds. The rest come from `include` lines, which can run hooks, and from unfinished calls whose parse errors briefly change the file's declarations.
+
 ## VS Code
 
 ```sh

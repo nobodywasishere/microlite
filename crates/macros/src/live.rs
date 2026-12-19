@@ -5,7 +5,10 @@
 use super::{CompilerTarget, Context, Document, Index, Node, Value, WORK_BYTES};
 use crate::{
     document::Span,
-    index::sites::{Site, escapes_owner},
+    index::{
+        Declaration,
+        sites::{Site, escapes_owner},
+    },
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -612,6 +615,9 @@ fn opaque_splice(doc: &Document) -> bool {
 struct FileEffects {
     incomplete: bool,
     open_owners: HashSet<String>,
+    // Types whose instance or class variables an expansion listed, even
+    // one without output.
+    field_owners: HashSet<String>,
     reflections: Vec<(HashSet<String>, Site)>,
     methods: HashSet<(usize, usize)>,
     method_names: HashSet<String>,
@@ -694,36 +700,75 @@ impl Live {
     pub fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
         let graph = self.replay.as_ref().map_or(&*self, |old| &old.graph);
         let file = graph.paths.iter().position(|path| path == uri)?;
-        let same = old.same_macro_declarations_with(next, |i, a, b| {
-            // Physical declarations are visible even to earlier files.
-            let emitted = &graph.effects[file].emitted_methods;
-            let old = a.qualified();
-            if emitted.contains(&old)
-                || graph.effects.iter().any(|e| e.methods.contains(&(file, i)))
-            {
-                return false;
-            }
-            if a.name == b.name {
-                return true;
-            }
-            let new = b.qualified();
-            !emitted.contains(&new)
-                && graph
-                    .effects
-                    .iter()
-                    .all(|e| !e.method_names.contains(&old) && !e.method_names.contains(&new))
-        });
+        // A field matters only if some expansion read its owner's members.
+        let hidden = |d: &Declaration| {
+            graph.effects.iter().all(|e| {
+                !e.incomplete
+                    && !e.open_owners.contains(d.owner())
+                    && !e.field_owners.contains(d.owner())
+            })
+        };
+        let pairs = old.macro_declaration_pairs(
+            next,
+            |i, a, b| {
+                // Physical declarations are visible even to earlier files.
+                let emitted = &graph.effects[file].emitted_methods;
+                let old = a.qualified();
+                if emitted.contains(&old)
+                    || graph.effects.iter().any(|e| e.methods.contains(&(file, i)))
+                {
+                    return false;
+                }
+                if a.name == b.name {
+                    return true;
+                }
+                let new = b.qualified();
+                !emitted.contains(&new)
+                    && graph
+                        .effects
+                        .iter()
+                        .all(|e| !e.method_names.contains(&old) && !e.method_names.contains(&new))
+            },
+            hidden,
+        );
+        let same = pairs.is_some();
+        let pairs = pairs.unwrap_or_default();
+        // Fields can be added or removed, which shifts later declarations.
+        let exact = same
+            && old.declarations.len() == next.declarations.len()
+            && pairs.iter().all(|&(i, j)| i == j);
         if self.replay.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
             // Hygienic names embed invocation offsets. Body edits can
             // reuse them when every expansion starts at the same byte.
             && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
         {
-            if self
-                .indexes
-                .get_mut(uri)
-                .is_none_or(|overlay| overlay.refresh_source(next, &anchors).is_some())
-            {
+            if self.indexes.get_mut(uri).is_none_or(|overlay| {
+                overlay
+                    .refresh_source(next, &anchors, old.declarations.len(), &pairs)
+                    .is_some()
+            }) {
+                if !exact {
+                    // Method reads recorded by any expansion follow their
+                    // declarations to the new positions.
+                    let moved: HashMap<usize, usize> = pairs.iter().copied().collect();
+                    for effects in &mut self.effects {
+                        effects.methods = effects
+                            .methods
+                            .drain()
+                            .map(|(f, i)| {
+                                (
+                                    f,
+                                    if f == file {
+                                        moved.get(&i).copied().unwrap_or(i)
+                                    } else {
+                                        i
+                                    },
+                                )
+                            })
+                            .collect();
+                    }
+                }
                 if old.incomplete_sites != next.incomplete_sites {
                     self.update_gaps(uri, next);
                 }
@@ -736,7 +781,7 @@ impl Live {
         // All physical declarations are registered before the first call.
         // Earlier files can read them (including macro definition lines), but
         // cannot see later generated declarations during ordinary expansion.
-        if same && graph.order.contains(&file) && same_definition_lines(old, next) {
+        if exact && graph.order.contains(&file) && same_definition_lines(old, next) {
             if let Some(old) = &mut self.replay {
                 old.changed.insert(file);
             } else {
@@ -960,6 +1005,7 @@ impl Live {
             } = job.expand(i, &ctx, &mut parser, tables, depth);
             file.incomplete |= effects.unbounded;
             file.open_owners.extend(effects.open_owners);
+            file.field_owners.extend(reads.fields.iter().cloned());
             // An edit can turn a failed or empty expansion into a successful one.
             file.methods.extend(reads.methods);
             file.method_names.extend(reads.method_names);
@@ -1521,6 +1567,43 @@ end"#;
             );
             old = next;
         }
+    }
+
+    #[test]
+    fn unread_fields_keep_the_graph_and_move_recorded_method_reads() {
+        // The consumer reads Item's last method and Other's fields.
+        let consumer = index(
+            "{% if Item.methods.last.args.size == 1 %}def single; end{% end %}\n\
+             {% if Other.instance_vars.size == 1 %}def one_field; end{% end %}",
+        );
+        let source = |item: &str, write: &str, other: &str| {
+            index(&format!(
+                "class Item\n  def initialize; {item}; end\n  def write({write}); end\nend\n\
+                 class Other\n  def initialize; {other}; end\nend"
+            ))
+        };
+        let old = source("nil", "b", "nil");
+        let mut live = Live::collect(&[("lib", &old), ("consumer", &consumer)], &DEFAULT_TARGET);
+        assert_eq!(generated(&live, "consumer"), ["single"]);
+        // No macro lists Item's fields. A new one, declared before `write`,
+        // keeps the graph and matches a fresh expansion.
+        let field = source("@cache = 1", "b", "nil");
+        assert!(live.refresh("lib", &old, &field));
+        let files = [("lib", &field), ("consumer", &consumer)];
+        assert!(live.matches(&files, &DEFAULT_TARGET));
+        assert_eq!(generated(&live, "consumer"), ["single"]);
+        // The read of `write` moved with it, so its arity still matters.
+        let arity = source("@cache = 1", "b, c", "nil");
+        assert!(!live.refresh("lib", &field, &arity));
+        // A macro lists Other's fields, so a new one rebuilds the graph.
+        let mut live = Live::collect(&files, &DEFAULT_TARGET);
+        assert!(!live.refresh("lib", &field, &source("@cache = 1", "b", "@count = 1")));
+        let counted = source("@cache = 1", "b", "@count = 1");
+        let live = Live::collect(
+            &[("lib", &counted), ("consumer", &consumer)],
+            &DEFAULT_TARGET,
+        );
+        assert_eq!(generated(&live, "consumer"), ["single", "one_field"]);
     }
 
     #[test]

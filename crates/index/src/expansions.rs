@@ -153,45 +153,79 @@ impl Index {
         next: &Self,
         unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
     ) -> bool {
-        self.declarations.len() == next.declarations.len()
-            && self
+        self.macro_declaration_pairs(next, unobserved, |_| false)
+            .is_some_and(|pairs| pairs.iter().all(|&(i, j)| i == j))
+            && self.declarations.len() == next.declarations.len()
+    }
+
+    /// Pair the declarations macros can observe, as (old, new) indexes.
+    /// Fields for which `hidden` holds are skipped on both sides, so adding
+    /// or renaming an instance variable no macro reads keeps the rest paired.
+    pub fn macro_declaration_pairs(
+        &self,
+        next: &Self,
+        unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
+        hidden: impl Fn(&Declaration) -> bool,
+    ) -> Option<Vec<(usize, usize)>> {
+        fn shown<'a>(
+            index: &'a Index,
+            hidden: &impl Fn(&Declaration) -> bool,
+        ) -> Vec<(usize, &'a Declaration)> {
+            index
                 .declarations
                 .iter()
-                .zip(&next.declarations)
                 .enumerate()
-                .all(|(i, (a, b))| {
-                    a.kind == b.kind
-                        && a.owner() == b.owner()
-                        && a.class_method == b.class_method
-                        && ((a.name == b.name
-                            && a.signature == b.signature
-                            && a.accepts_block() == b.accepts_block())
-                            || (a.kind == 6 && !a.generated && unobserved(i, a, b)))
-                        && a.documentation == b.documentation
-                        && a.nodoc == b.nodoc
-                        && a.generated == b.generated
-                        && a.private == b.private
-                        && a.protected == b.protected
-                        && a.superclass() == b.superclass()
-                        && a.mixins(false).eq(b.mixins(false))
-                        && a.mixins(true).eq(b.mixins(true))
-                        && a.annotations() == b.annotations()
-                        && a.initializer() == b.initializer()
-                        && (a.kind == 6 || a.ty == b.ty)
-                        && a.macro_scope.as_ref().map(|s| &s.template)
-                            == b.macro_scope.as_ref().map(|s| &s.template)
-                })
+                .filter(|(_, d)| !(matches!(d.kind, 8 | 13) && hidden(d)))
+                .collect()
+        }
+        let (old, new) = (shown(self, &hidden), shown(next, &hidden));
+        let same = old.len() == new.len()
+            && old.iter().zip(&new).all(|(&(i, a), &(_, b))| {
+                a.kind == b.kind
+                    && a.owner() == b.owner()
+                    && a.class_method == b.class_method
+                    && ((a.name == b.name
+                        && a.signature == b.signature
+                        && a.accepts_block() == b.accepts_block())
+                        || (a.kind == 6 && !a.generated && unobserved(i, a, b)))
+                    && a.documentation == b.documentation
+                    && a.nodoc == b.nodoc
+                    && a.generated == b.generated
+                    && a.private == b.private
+                    && a.protected == b.protected
+                    && a.superclass() == b.superclass()
+                    && a.mixins(false).eq(b.mixins(false))
+                    && a.mixins(true).eq(b.mixins(true))
+                    && a.annotations() == b.annotations()
+                    && a.initializer() == b.initializer()
+                    && (a.kind == 6 || a.ty == b.ty)
+                    && a.macro_scope.as_ref().map(|s| &s.template)
+                        == b.macro_scope.as_ref().map(|s| &s.template)
+            });
+        same.then(|| {
+            old.iter()
+                .zip(&new)
+                .map(|(&(i, _), &(j, _))| (i, j))
+                .collect()
+        })
     }
 
     // Refresh physical summaries and translate the appended declarations
     // back to their new source positions, including injected macro locals.
+    // `physical` is the number of source declarations before the edit, and
+    // `pairs` maps each kept one to its new index.
     pub fn refresh_source(
         &mut self,
         next: &Self,
         anchors: &std::collections::BTreeMap<usize, (usize, super::Span, super::Span)>,
+        physical: usize,
+        pairs: &[(usize, usize)],
     ) -> Option<()> {
         let mut refreshed = next.overlay(&Default::default());
-        for mut d in self.declarations.drain(next.declarations.len()..) {
+        for mut d in self
+            .declarations
+            .drain(physical.min(self.declarations.len())..)
+        {
             let &(start, old, new) = anchors.get(&d.start)?;
             d.start = start;
             d.range = d.range.rebase(old, new)?;
@@ -205,11 +239,13 @@ impl Index {
         }
         // A fragment can mix a module into a physical type. The caller
         // already checked that source declarations and macro inputs match.
-        for (d, old) in refreshed
-            .declarations
-            .iter_mut()
-            .zip(&mut self.declarations)
-        {
+        for &(i, j) in pairs {
+            let (Some(d), Some(old)) = (
+                refreshed.declarations.get_mut(j),
+                self.declarations.get_mut(i),
+            ) else {
+                continue;
+            };
             old.rebind(&refreshed.paths);
             d.includes = std::mem::take(&mut old.includes);
             d.extends = std::mem::take(&mut old.extends);

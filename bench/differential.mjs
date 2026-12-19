@@ -104,6 +104,15 @@ const edits = {
     probed.push(name);
     return `probe ${call} after line ${line}`;
   },
+  field(text) {
+    // A new instance variable, which changes the type's declared fields.
+    const rows = text.map((row, i) => [row, i]).filter(([row]) => /\bdef initialize\b/.test(row));
+    if (!rows.length) return edits.insert(text);
+    const [row, at] = pick(rows);
+    const indent = row.match(/^\s*/)[0] + "  ";
+    text.splice(at + 1, 0, `${indent}@field_${int(0, 99)} = ${pick(literals)}`);
+    return `field after line ${at}`;
+  },
   retype(text) {
     // An early return changes the method's inferred result for its callers.
     const rows = called(text.map((row, i) => [row, i]).filter(([row]) => /^\s*(?:private |protected )?def /.test(row)));
