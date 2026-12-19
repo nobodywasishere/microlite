@@ -142,6 +142,11 @@ fn unfinished_collection_types_name_what_is_missing() {
             "String",
             "Expected '=>' and a value type after the key type",
         ),
+        (
+            "x = {} of Array(String) # key",
+            "Array(String)",
+            "Expected '=>' and a value type after the key type",
+        ),
         ("x = {} of String =>", "=>", "Expected a type after '=>'"),
         (
             "x = foo({} of Int32 =>\ny = 1",
@@ -167,6 +172,11 @@ fn unfinished_collection_types_name_what_is_missing() {
         "x = {} of String => Int32 +",
         "proof = 1 +",
         "x = [] of +",
+        "x = {} of +",
+        "x = ) # {} of String",
+        "puts \"{} of String\"; x = )",
+        "x = ) # [] of",
+        "x = {} of Int32 => String; puts \"{} of String\"; )",
     ] {
         let mut s = open(CR, source);
         let items = report(&mut s, CR);

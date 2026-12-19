@@ -374,64 +374,78 @@ fn close_block(doc: &Document, block: Node, at: usize) -> Problem {
     .replace(at..at, closing, "Insert 'end'".into())
 }
 
-// While a collection's type is being typed, a line ends in `[] of`,
-// `{} of K` or `{} of K =>`. Error recovery then guesses an unrelated
-// token, such as `->`, so name the missing type instead.
-fn collection_type_problem(doc: &Document, at: usize) -> Option<Problem> {
-    let start = doc.text.get(..at)?.rfind('\n').map_or(0, |i| i + 1);
-    let end = doc.text[at..]
-        .find('\n')
-        .map_or(doc.text.len(), |i| at + i)
-        .min(doc.code_end(at)?);
-    let line = doc.text.get(start..end)?.trim_end();
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let of = line.rmatch_indices("of").map(|(i, _)| i).find(|&i| {
-        let prefix = line[..i].trim_end();
-        let rest = &line[i + 2..];
-        line[..i].ends_with([' ', '\t'])
-            && (prefix.ends_with("[]") || prefix.ends_with("{}"))
-            && !rest.starts_with(word)
-    })?;
-    let hash = line[..of].trim_end().ends_with("{}");
-    let rest = &line[of + 2..];
-    let types = rest.trim();
-    let after_of =
-        |message: &str| Problem::new(start + of..start + of + 2, "missing-type", message);
+// Tree-sitter either recovers an unfinished collection as ERROR or
+// invents a zero-width proc type for a missing element or value type.
+// Only diagnose the collection whose tokens participate in that recovery.
+fn collection_type_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Problem> {
+    let node = cursor.node();
+    let collection = if node.is_error() {
+        node
+    } else {
+        let mut cursor = cursor.clone();
+        if node.kind() != "->"
+            || !cursor.goto_parent()
+            || cursor.node().kind() != "proc_type"
+            || !cursor.node().byte_range().is_empty()
+            || !cursor.goto_parent()
+            || !matches!(cursor.node().kind(), "array" | "hash")
+        {
+            return None;
+        }
+        cursor.node()
+    };
+    let of = collection
+        .children(&mut collection.walk())
+        .find(|n| n.kind() == "of")?;
+    let close = of.prev_sibling()?;
+    let open = close.prev_sibling()?;
+    let hash = match (open.kind(), close.kind()) {
+        ("[", "]") => false,
+        ("{", "}") => true,
+        _ => return None,
+    };
+    // An ERROR can swallow the start of the next statement, or omit a
+    // simple key type from its children. Inspect only its first type line.
+    let end = collection.end_byte().min(doc.code_end(of.start_byte())?);
+    let rest = doc
+        .text
+        .get(of.end_byte()..end)?
+        .split(['\r', '\n'])
+        .next()?
+        .trim_end();
+    let types = rest.trim_start();
     if types.is_empty() {
-        return Some(after_of("Expected a type after 'of'"));
+        return Some(Problem::new(
+            of.byte_range(),
+            "missing-type",
+            "Expected a type after 'of'",
+        ));
     }
     if !hash {
         return None;
     }
-    match types.find("=>") {
-        None => {
-            let key = start + of + 2 + (rest.len() - rest.trim_start().len());
-            Some(Problem::new(
-                key..key + types.len(),
-                "missing-type",
-                "Expected '=>' and a value type after the key type",
-            ))
-        }
-        Some(arrow)
-            if types[arrow + 2..].trim().is_empty() && !types[..arrow].trim().is_empty() =>
-        {
-            let arrow = start + line.rfind("=>")?;
-            Some(Problem::new(
-                arrow..arrow + 2,
-                "missing-type",
-                "Expected a type after '=>'",
-            ))
-        }
-        _ => None,
+    let start = of.end_byte() + rest.len() - types.len();
+    if let Some(key) = types.strip_suffix("=>") {
+        crate::types::parse::Syntax::parse(key)?;
+        let arrow = start + key.len();
+        return Some(Problem::new(
+            arrow..arrow + 2,
+            "missing-type",
+            "Expected a type after '=>'",
+        ));
     }
+    crate::types::parse::Syntax::parse(types)?;
+    Some(Problem::new(
+        start..start + types.len(),
+        "missing-type",
+        "Expected '=>' and a value type after the key type",
+    ))
 }
 
 fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Problem> {
     let node = cursor.node();
     let at = node.start_byte();
-    if node.kind() != "end"
-        && let Some(problem) = collection_type_problem(doc, at)
-    {
+    if let Some(problem) = collection_type_problem(doc, cursor) {
         return Some(problem);
     }
     if node.is_missing() || node.kind() == "end" {
