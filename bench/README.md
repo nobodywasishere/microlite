@@ -80,6 +80,16 @@ node bench/stress.mjs "$project" target/release/microlite 2000 > "$stage/stress.
 
 Each cycle opens a file, edits and saves it, reopens it and reverts the change. Requests between those steps check that every answer is current. The run fails on any stale answer. It records server RSS every 100 cycles and prints timing distributions and the executable's SHA-256.
 
+## Incremental against fresh answers
+
+```sh
+node bench/differential.mjs "$project" target/release/microlite 40 7   # steps, seed
+```
+
+One server receives seeded random edits built from the project's own source: copied and deleted lines, typed words, renamed methods, early returns that change a method's result and copies of cross-file calls into new locals. After each step a freshly started server opens the same buffers, and both answer the same inlay hint, symbol, diagnostic, hover, definition and completion requests. Any difference is a stale or history-dependent answer. The run prints the seed, step and recent edits for each one and exits nonzero. It never writes to disk. A fifth argument compares only every Nth step.
+
+Run several seeds before and after a change to caching or invalidation. A build that skips the program-wide invalidation on edits fails within 30 steps on ameba.
+
 ## VS Code
 
 ```sh
