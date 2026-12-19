@@ -707,23 +707,9 @@ impl<'a> Ctx<'a> {
             }
             "not" => value("Bool"),
             "return" | "break" | "next" => value("NoReturn"),
-            "call" => {
-                let method = self.doc.source(expr.child_by_field_name("method")?);
-                if let Some(ty) = self.call_result(expr, depth) {
-                    return Some(ty);
-                }
-                let obj = expr.child_by_field_name("receiver")?;
-                let arg = expr.child_by_field_name("arguments")?.named_child(0)?;
-                let (lhs, rhs) = (next(obj)?, next(arg)?);
-                if matches!(method, "==" | "!=" | "<" | "<=" | ">" | ">=") && lhs == rhs {
-                    return value("Bool");
-                }
-                if method == "+" && lhs == "String" && lhs == rhs {
-                    return value(&lhs);
-                }
-                value(super::numbers::arithmetic(&lhs, method, &rhs)?)
+            "call" | "index_call" | "assign_call" | "implicit_object_call" => {
+                self.call_result(expr, depth)
             }
-            "index_call" | "assign_call" | "implicit_object_call" => self.call_result(expr, depth),
             _ => Some(Receiver {
                 name: crate::index::literal_type(&self.paths, self.doc, expr)?,
                 class: false,

@@ -754,6 +754,27 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    // The compiler normalizes a < b < c to a < b && b < c. Use the
+    // middle operand to look up the second operator, including navigation.
+    // Parentheses put an expressions node between the two calls.
+    fn comparison_chain(&self, expr: Node<'a>, name: &str) -> Option<(Node<'a>, Node<'a>)> {
+        let comparison = |op: &str| matches!(op, "<" | "<=" | ">" | ">=" | "==" | "!=" | "===");
+        if !comparison(name) {
+            return None;
+        }
+        let left = expr.child_by_field_name("receiver")?;
+        if left.kind() != "call"
+            || !comparison(self.doc.source(left.child_by_field_name("method")?))
+        {
+            return None;
+        }
+        let call = crate::parameters::Call::from_expr(self.doc, left)?;
+        let [middle] = call.args.as_slice() else {
+            return None;
+        };
+        Some((left, middle.value()))
+    }
+
     // Calls, setters and index operations have different syntax but need
     // the same dispatch for navigation and for subsequent calls in a chain.
     fn dispatch(&self, expr: Node<'a>, depth: u8) -> Option<(Receiver, String, bool)> {
@@ -768,7 +789,11 @@ impl<'a> Ctx<'a> {
             return Some((source, name.into(), true));
         }
         let method = expr.child_by_field_name("method").unwrap_or(expr);
-        let obj = expr.child_by_field_name("receiver");
+        let name = self.call_name(expr, method);
+        let obj = self
+            .comparison_chain(expr, &name)
+            .map(|(_, middle)| middle)
+            .or_else(|| expr.child_by_field_name("receiver"));
         let mut target = match obj {
             Some(obj) => self.receiver(obj, depth + 1)?,
             // A leading :: binds a call to the top level even inside a
@@ -778,7 +803,6 @@ impl<'a> Ctx<'a> {
             }
             None => self.implicit(expr),
         };
-        let name = self.call_name(expr, method);
         if name == "super" && super_calls::is_super(self.doc, expr) {
             return self.super_target(&target, expr);
         }
@@ -1065,6 +1089,11 @@ impl<'a> Ctx<'a> {
             node.child_by_field_name("block").is_some(),
             |arm| self.call_on(node, arm, &name, external, depth),
         );
+        if let Some((left, _)) = self.comparison_chain(node, &name) {
+            let left = self.receiver(left, depth + 1)?;
+            let right = result?;
+            return unions::logical(&self.paths, Some(left), true, || Some(right));
+        }
         if let Some(block) = node
             .child_by_field_name("block")
             .filter(|n| n.kind() == "block")
@@ -1123,6 +1152,24 @@ impl<'a> Ctx<'a> {
             return Some(ty);
         }
         let mut candidates = self.call_targets(node, target, name, external);
+        // Before the SDK is available, compare against the normalized
+        // receiver as well. The syntactic left side can itself be a Bool.
+        if candidates.is_empty()
+            && !target.class
+            && matches!(name, "==" | "!=" | "<" | "<=" | ">" | ">=" | "+")
+            && let Some(args) = node.child_by_field_name("arguments")
+            && args.named_child_count() == 1
+            && self.receiver(args.named_child(0)?, depth + 1).as_ref() == Some(target)
+        {
+            match name {
+                "+" if target.name == "String" => return Some(target.clone()),
+                "==" | "!=" => return Some(self.paths.instance("Bool")),
+                "<" | "<=" | ">" | ">=" if matches!(target.name.as_str(), "String" | "Char") => {
+                    return Some(self.paths.instance("Bool"));
+                }
+                _ => {}
+            }
+        }
         // Projections need an actual result. Ordinary editor lookup tolerates
         // incomplete calls and would otherwise infer from a mismatched reader.
         if Self::shorthand(node).is_some() {

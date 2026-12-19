@@ -130,6 +130,10 @@ fn numeric_bounds_preserve_the_unknown_arm_and_concrete_promotions() {
         ("Int", "*", "Int32", "~Int"),
         ("Int", "//", "Int32", "~Int"),
         ("UInt8", "%", "Int32", "UInt8"),
+        ("UInt64", "<<", "Int32", "UInt64"),
+        ("Int8", ">>", "UInt32", "Int8"),
+        ("Int32", ">>", "Float32", "_"),
+        ("Float64", "<<", "Int32", "_"),
         ("Number", "-", "Int32", "~Number"),
         ("Float64", "*", "Number", "~Float64"),
         ("Float64", "*", "Float32", "Float64"),
@@ -224,4 +228,35 @@ end"##,
     );
     assert_eq!(query("definition", "Other.ma¦x(1,2)"), json!([]));
     assert_eq!(query("definition", "(1.0 + unknown).ro¦und"), json!([]));
+}
+
+#[test]
+fn a_chained_comparison_dispatches_to_the_middle_operand() {
+    for (expr, ty) in [
+        ("1 < 2 < 3", "Bool"),
+        ("1 < 2 <= 3 < 4", "Bool"),
+        ("1 < 2 < true", "_"),
+        ("(1 < 2) < 3", "_"),
+        ("1 < 2 < 3.0", "Bool"),
+    ] {
+        let h = query("hover", &format!("¦check = {expr}"));
+        assert_eq!(h["contents"]["value"], format!("check : {ty}"), "{expr}");
+    }
+}
+
+#[test]
+fn a_chained_comparison_uses_both_overloaded_results_and_the_second_definition() {
+    let types = "struct First
+  def <(middle : Second); true; end
+end
+struct Second
+  def <(last : Int32); :done; end
+end";
+    let source = format!("{types}\nresult = First.new < Second.new < 3");
+    let h = query("hover", &format!("{source}\nres¦ult"));
+    assert_eq!(h["contents"]["value"], "result : Bool | Symbol");
+    let targets = query("definition", &source.replace("< 3", "¦< 3"));
+    assert_eq!(targets.as_array().unwrap().len(), 1);
+    assert_eq!(targets[0]["uri"], "file:///check.cr");
+    assert_eq!(targets[0]["range"]["start"]["line"], 5);
 }
