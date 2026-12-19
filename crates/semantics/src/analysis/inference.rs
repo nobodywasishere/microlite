@@ -148,13 +148,17 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn into_cached_types(self) -> Option<CachedTypes> {
-        if !self.queries.dependencies.status().is_complete()
-            || self.expansion.is_some()
-            || self.doc.template.is_some()
-        {
+        if self.expansion.is_some() || self.doc.template.is_some() {
             return None;
         }
-        let slots = self.queries.inference.slots.into_inner();
+        let complete = self.queries.dependencies.status().is_complete();
+        let mut slots = self.queries.inference.slots.into_inner();
+        // A missing dependency or an exhausted budget can leave some slots
+        // partial. A complete slot only read complete results, so keep those
+        // and let the next query recompute the rest with a fresh budget.
+        if !complete {
+            slots.retain(|_, slot| matches!(slot, Slot::Resolved(result) if result.is_complete()));
+        }
         // Drop a large query as a unit. A prefix would depend on traversal
         // order and keep a potentially large backing allocation alive.
         if slots.is_empty() || slots.len() > 4096 || !self.paths.fits(4096, 256 * 1024) {
@@ -707,7 +711,14 @@ mod tests {
             ));
         }
         assert_eq!(ctx.receiver(tuple, 0).unwrap().name, "{_, Bool}");
-        assert!(ctx.into_cached_types().is_none());
+        // Only complete slots are cached. A later query recomputes the rest.
+        let saved = ctx.into_cached_types().unwrap();
+        let flag = tuple.named_child(1).unwrap();
+        assert_eq!(saved.slots.keys().copied().collect::<Vec<_>>(), [flag.id()]);
+        let mut warm = query(&doc);
+        warm.restore_types(Some(saved));
+        assert_eq!(warm.receiver(tuple, 0).unwrap().name, "{Int32, Bool}");
+        assert!(warm.queries.dependencies.status().is_complete());
     }
 
     #[test]
@@ -729,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_or_over_budget_queries_are_discarded_as_a_unit() {
+    fn partial_queries_keep_complete_slots_and_over_budget_queries_are_discarded() {
         let mut parser = crate::parser();
         let doc = Document::new(&mut parser, "1\n2".into(), 1);
         let root = doc.tree.root_node();
@@ -769,7 +780,19 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            assert!(a.into_cached_types().is_none(), "{limit}");
+            let saved = a.into_cached_types();
+            if matches!(limit, "depth" | "solver" | "recursive") {
+                // Each slot captured its own reads, so a reason outside the
+                // literal's slot cannot have changed its type.
+                let saved = saved.expect(limit);
+                assert_eq!(
+                    saved.slots.keys().copied().collect::<Vec<_>>(),
+                    [literal.id()],
+                    "{limit}"
+                );
+            } else {
+                assert!(saved.is_none(), "{limit}");
+            }
         }
     }
 }
