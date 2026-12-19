@@ -1,8 +1,22 @@
 # Microlite features and release notes
 
-**Microlite 0.42.3 · December 18, 2026**
+**Microlite 0.43.0 · December 19, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
+
+## Changes in 0.43.0
+
+- Each release includes prebuilt `microlite` executables for Apple silicon macOS, Linux on x64 and arm64 (glibc 2.28 or newer) and Windows on x64. The Crystal extension for Zed can download them. The [editor guide](docs/editors.md) explains how to enable Microlite in Zed, lists the Zed equivalents of the VS Code settings and shows how to allow trusted generators.
+- The native server watches `.cr`, `.ecr` and `shard.yml` files, so installing, upgrading or removing a shard updates the index without reopening files. It logs startup and indexing status to stderr.
+- Method completions show the declaring type in the format the API docs use, such as `App::Actions#execute(job : Job) : Bool` and `Store.open(path : String) : Store`. Constructors appear as `Store.new(…)`. VS Code also shows the declaring type to the right of each suggestion.
+- When a value's type is completely unknown, typing a dot offers public `Object` methods. As you type a name, up to 100 methods from the indexed program appear, marked "Possible match". They don't affect type inference.
+- Methods brought in by a top-level `include`, such as spec helpers, work with completion, hover and Go to Definition.
+- A type hint shows only `:` when the initializer already shows the type, as in `job = Job.new`, `names = [] of String`, `user = User.from_json(text)` or `opts = {retries: 3}`. This applies to locals, instance and class variables and constants.
+- Named tuples appear as `NamedTuple` in hints, including inside other types, such as `Array(NamedTuple)` or `NamedTuple?`. Hover still shows every key.
+- `initialize` methods no longer get a return type hint. A single string that labels a block, as in `task "build" do`, no longer gets a parameter hint.
+- A `forall` method that returns `value.as(P)`, such as `def [](key : String, kind : P.class) forall P`, returns the type passed at each call.
+- A factory in an extended module that calls `new` returns the receiving subclass. With `class Config < Base` and `Base` extending the module, `Config.load` is a `Config`.
+- In macros, a splice ending in `stringify` has type `String` even when the command output is unknown, as in ``VERSION = {{ `shards version`.chomp.stringify }}``. Collection blocks destructure nested parameters, as in `reject { |(key, _)| … }`. A nilable type argument such as `as: String?` expands to `::Union(String, ::Nil)`, as in Crystal.
 
 ## Changes in 0.42.3
 

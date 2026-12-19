@@ -6,7 +6,7 @@
 
 Try the [VS Code walkthrough](vscode.md) to see unsaved changes and completion in an uncalled method.
 
-In VS Code, hovering a method declaration shows that overload’s documentation and inferred types. Inline type and argument hints are off by default. Set `"microlite.inlayHints.enabled": true` in VS Code settings to enable them. Set `"microlite.compactUnknowns": false` there to expand `~String` to `String | _` in hints and hovers. The old `compactUnknowns` field in `.microlite.json` is ignored. Native clients can set `initializationOptions.compactUnknowns` or pass `compactUnknowns` on individual hover and inlay hint requests.
+In VS Code, hovering a method declaration shows that overload’s documentation and inferred types. Inline type and argument hints are off by default. Set `"microlite.inlayHints.enabled": true` in VS Code settings to enable them. A type hint shows only `:` when the initializer already shows the type, as in `job = Job.new`, and named tuples appear as `NamedTuple`. Hover shows the full type. Set `"microlite.compactUnknowns": false` there to expand `~String` to `String | _` in hints and hovers. The old `compactUnknowns` field in `.microlite.json` is ignored. Native clients can set `initializationOptions.compactUnknowns` or pass `compactUnknowns` on individual hover and inlay hint requests.
 
 For a single lookup from the shell, pass a file and a 1-based line and UTF-16 column.
 
