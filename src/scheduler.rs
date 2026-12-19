@@ -61,6 +61,7 @@ fn update(
 
 // The native host scans lazily, so the final file count is unknown until
 // both iterators finish. Never pause the scan for the client's token reply.
+const WATCH_ID: &str = "microlite/workspace-files";
 const INDEX_TOKEN: &str = "microlite/indexing";
 
 enum Progress {
@@ -311,6 +312,7 @@ impl<W: Write> Scheduler<W> {
             Shutdown,
         }
         let mut state = State::Starting;
+        let mut register_watchers = false;
         let mut pending = files(Vec::new()).peekable();
         let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
         while let Some((mut request, indexing)) = self.next(&mut stdlib, &mut pending)? {
@@ -331,6 +333,10 @@ impl<W: Write> Scheduler<W> {
                         self.indicator = Progress::Ready;
                     }
                     let (roots, setting) = workspace(&mut message["params"]);
+                    register_watchers = !roots.is_empty()
+                        && message["params"]["capabilities"]["workspace"]["didChangeWatchedFiles"]
+                            ["dynamicRegistration"]
+                            == true;
                     let _ = writeln!(
                         io::stderr(),
                         "Microlite {}: roots={}, macros={}",
@@ -367,6 +373,22 @@ impl<W: Write> Scheduler<W> {
                     continue;
                 }
                 (State::Running, "initialized") => {
+                    if std::mem::take(&mut register_watchers) {
+                        write_message(
+                            &mut self.output,
+                            &json!({
+                                "jsonrpc":"2.0", "id":WATCH_ID, "method":"client/registerCapability",
+                                "params":{"registrations":[{
+                                    "id":WATCH_ID, "method":"workspace/didChangeWatchedFiles",
+                                    "registerOptions":{"watchers":[
+                                        {"globPattern":"**/*.cr"},
+                                        {"globPattern":"**/*.ecr"},
+                                        {"globPattern":"**/shard.yml"}
+                                    ]}
+                                }]}
+                            }),
+                        )?;
+                    }
                     self.builds.ready = true;
                     self.inputs.generators.ready = self.macros;
                     if matches!(self.indicator, Progress::Ready) && (indexing || self.indexed != 0)
@@ -534,6 +556,15 @@ impl<W: Write> Scheduler<W> {
     }
 
     fn reply(&mut self, message: &Value) -> io::Result<()> {
+        if message["id"] == WATCH_ID {
+            if let Some(error) = message.get("error") {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Microlite file watcher registration failed: {error}"
+                );
+            }
+            return Ok(());
+        }
         if message["id"] == REFRESH_ID {
             self.diagnostics.awaiting_reply = false;
             return Ok(());

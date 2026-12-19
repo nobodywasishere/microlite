@@ -1909,3 +1909,62 @@ fn watched_crystal_symlinks_cannot_smuggle_external_macro_inputs_into_the_source
     );
     c.finish();
 }
+
+#[test]
+fn registered_watchers_track_shard_install_upgrade_and_removal() {
+    let project = Project::new();
+    let main = project.write("main.cr", SOURCE.replace("./user", "user"));
+    let mut c = Client::init(json!({"rootUri":project.uri(""),
+        "capabilities":{"workspace":{"didChangeWatchedFiles":{"dynamicRegistration":true}}}}));
+    let request = c.recv();
+    c.open(
+        &main,
+        &fs::read_to_string(project.0.join("main.cr")).unwrap(),
+    );
+    assert_eq!(request["method"], "client/registerCapability");
+    let registration = &request["params"]["registrations"][0];
+    assert_eq!(registration["method"], "workspace/didChangeWatchedFiles");
+    let watchers = registration["registerOptions"]["watchers"]
+        .as_array()
+        .unwrap();
+    for glob in ["**/*.cr", "**/*.ecr", "**/shard.yml"] {
+        assert!(watchers.iter().any(|w| w["globPattern"] == glob));
+    }
+    c.frame(&json!({"jsonrpc":"2.0","id":request["id"],"result":null}).to_string());
+    assert_eq!(c.at(&main, "definition", 2, 5), json!([]));
+
+    let file = "lib/user/src/user.cr";
+    let user = project.write(file, USER);
+    c.watched(&user, 1);
+    assert_eq!(c.at(&main, "definition", 2, 5)[0]["uri"], user);
+    project.write(file, format!("\n{USER}"));
+    c.watched(&user, 2);
+    assert_eq!(
+        c.at(&main, "definition", 2, 5)[0]["range"]["start"]["line"],
+        2
+    );
+    fs::remove_file(project.0.join(file)).unwrap();
+    c.watched(&user, 3);
+    assert_eq!(c.at(&main, "definition", 2, 5), json!([]));
+    c.finish();
+}
+
+#[test]
+fn rejected_watcher_registration_does_not_break_requests() {
+    let project = Project::new();
+    let main = project.write("main.cr", SOURCE);
+    project.write("user.cr", USER);
+    let mut c = Client::init(json!({"rootUri":project.uri(""),
+        "capabilities":{"workspace":{"didChangeWatchedFiles":{"dynamicRegistration":true}}}}));
+    let request = c.recv();
+    c.open(
+        &main,
+        &fs::read_to_string(project.0.join("main.cr")).unwrap(),
+    );
+    c.frame(&json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"unsupported"}}).to_string());
+    assert_eq!(
+        c.at(&main, "definition", 2, 5)[0]["uri"],
+        project.uri("user.cr")
+    );
+    c.finish();
+}
