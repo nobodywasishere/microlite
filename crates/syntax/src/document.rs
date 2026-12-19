@@ -259,6 +259,13 @@ impl Document {
         self.tree = parser
             .parse(&text, Some(&self.tree))
             .expect("parser configured");
+        // Tree-sitter can recover from an error differently when it reuses
+        // the old tree, so a broken buffer would depend on its edit history.
+        // Parse it from scratch, as a fresh server would.
+        if self.tree.root_node().has_error() {
+            self.edited = None;
+            self.tree = parser.parse(&text, None).expect("parser configured");
+        }
         self.text = text;
         self.recover(parser);
         if edited_dot {
@@ -777,6 +784,22 @@ fn position(text: &str, byte: usize, point: Point) -> Position {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_broken_buffer_parses_as_it_would_from_scratch() {
+        let text = "def select(id)\n  request = <<-SQL\n    SELECT 1\n    SQL\n\n  request\nend\n";
+        let at = text.find("    SQL\n").unwrap() + 4;
+        let edited = format!("{}x{}", &text[..at], &text[at..]);
+        let mut parser = crate::parser();
+        let mut doc = Document::new(&mut parser, text.into(), 1);
+        doc.change(&mut parser, edited.clone(), 2);
+        let fresh = Document::new(&mut parser, edited, 1);
+        assert!(doc.tree.root_node().has_error());
+        assert_eq!(
+            doc.tree.root_node().to_sexp(),
+            fresh.tree.root_node().to_sexp()
+        );
+    }
+
     use super::*;
 
     #[test]
