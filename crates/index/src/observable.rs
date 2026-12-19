@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 pub enum Changes {
     /// Only positions, documentation or macro call sites changed.
     None,
-    /// The declarations of these member names changed.
-    Names(BTreeSet<String>),
+    /// These member declarations changed, as (owner, qualified path, name).
+    Members(BTreeSet<(String, String, String)>),
     /// Imports, types or the set of declarations changed.
     All,
 }
@@ -39,14 +39,15 @@ impl Index {
                 continue;
             }
             if !same_member(a, b) {
-                names.insert(a.name.clone());
-                names.insert(b.name.clone());
+                for d in [a, b] {
+                    names.insert((d.owner().to_owned(), d.qualified(), d.name.clone()));
+                }
             }
         }
         if names.is_empty() {
             Changes::None
         } else {
-            Changes::Names(names)
+            Changes::Members(names)
         }
     }
 }
@@ -128,7 +129,19 @@ mod tests {
             changes(base, &base.replace("\n\n", "\n  # spacing\n\n")),
             Changes::None
         );
-        let names = |list: &[&str]| Changes::Names(list.iter().map(|s| s.to_string()).collect());
+        let names = |list: &[&str]| {
+            Changes::Members(
+                list.iter()
+                    .map(|name| {
+                        (
+                            "Item".to_string(),
+                            format!("Item::{name}"),
+                            name.to_string(),
+                        )
+                    })
+                    .collect(),
+            )
+        };
         // A body edit is observable through the method's summary only.
         assert_eq!(
             changes(base, &base.replace("a + 1", "a + 2")),
