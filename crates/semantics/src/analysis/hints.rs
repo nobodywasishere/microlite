@@ -29,7 +29,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         match rhs.kind() {
-            "call" if self.doc.source(rhs.child_by_field_name("method")?) == "new" => {
+            "call" => {
                 let receiver = rhs.child_by_field_name("receiver")?;
                 matches!(receiver.kind(), "constant" | "generic_instance_type")
                     .then(|| self.resolve_type(receiver, self.doc.source(receiver)))

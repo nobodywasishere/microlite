@@ -366,3 +366,23 @@ fn first_assignments_compact_only_matching_explicit_initializers() {
     );
     hint("class Job; end\njob = Job.new\njob¦ = Job.new", "");
 }
+
+#[test]
+fn compact_class_calls_require_the_exact_receiver_type() {
+    let lib = r#"class User
+  def self.from_json(text : String) : User; new; end
+  def self.bind; new; end
+  def self.find : User?; nil; end
+  def self.count : Int32; 0; end
+  def copy : User; self; end
+end"#;
+    for (call, label) in [
+        (r#"User.from_json("{}")"#, ":"),
+        ("User.bind", ":"),
+        ("User.find", "User?"),
+        ("User.count", "Int32"),
+        ("User.new.copy", "User"),
+    ] {
+        hint(&format!("{lib}\nresult¦ = {call}"), label);
+    }
+}
