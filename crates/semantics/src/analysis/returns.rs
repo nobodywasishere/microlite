@@ -522,7 +522,11 @@ impl<'a> Ctx<'a> {
                         &if method.macro_scope.is_some() {
                             self.resolve_type(call?.node?, owner)
                         } else {
-                            self.resolve_in(method.owner(), owner)
+                            // `Box(T).new` in a class method of `Box(String)`
+                            // names `Box(String)`: bind the owner's type
+                            // parameters from the receiver.
+                            self.specialize(target, method.owner(), owner)
+                                .unwrap_or_else(|| self.resolve_in(method.owner(), owner))
                         },
                     ),
                     class: true,
