@@ -422,3 +422,52 @@ fn constants_compact_only_matching_explicit_initializers() {
         "Int32",
     );
 }
+
+#[test]
+fn named_tuple_hints_leave_out_their_keys() {
+    // A literal already shows the keys, so it only gets the marker.
+    hint("opts¦ = {name: \"a\", size: 1}", ":");
+    hint(
+        "class Job\n  def initialize\n    @opts¦ = {retries: 3}\n  end\nend",
+        ":",
+    );
+    hint("LIMITS¦ = {low: 1, high: 9}", ":");
+    // Elsewhere the hint names the kind without listing every key.
+    hint(
+        "def config : NamedTuple(path: String, debug: Bool); end\nconf¦ = config",
+        "NamedTuple",
+    );
+    hint("def defaults¦\n  {retries: 3}\nend", "NamedTuple");
+    hint("def run(opts¦ = {retries: 3}); end", "NamedTuple");
+    hint(
+        "def maybe : NamedTuple(a: Int32)?; end\nvalue¦ = maybe",
+        "NamedTuple?",
+    );
+    hint("pair¦ = {1, \"a\"}", "{Int32, String}");
+    // Nested named tuples drop their keys too.
+    hint("rows¦ = [{id: 1, name: \"a\"}]", "Array(NamedTuple)");
+    hint(
+        "def index : Hash(String, NamedTuple(id: Int32, tags: Array(String))); end\nall¦ = index",
+        "Hash(String, NamedTuple)",
+    );
+    hint("pair¦ = {1, {ok: true}}", "{Int32, NamedTuple}");
+}
+
+#[test]
+fn named_tuple_hover_keeps_the_full_type() {
+    let uri = "file:///app.cr";
+    let text = "def config : NamedTuple(path: String, debug: Bool); end\nconf = config\nconf\n";
+    let mut server = Server::default();
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"version":1,"text":text}
+    }}));
+    let hover = server
+        .request(json!({"id":1,"method":"textDocument/hover","params":{
+            "textDocument":{"uri":uri},"position":{"line":2,"character":1}
+        }}))
+        .unwrap();
+    assert_eq!(
+        hover["result"]["contents"]["value"], "conf : NamedTuple(path: String, debug: Bool)",
+        "{hover}"
+    );
+}

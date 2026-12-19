@@ -40,6 +40,20 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether the initializer already shows the hinted type: a type it
+    /// spells out, or a named tuple literal and its keys.
+    fn explicit_initializer(&self, node: Node<'a>, ty: &Receiver) -> bool {
+        matches!(node.kind(), "assign" | "const_assign")
+            && !ty.class
+            && (matches!(
+                &*super::unions::members(&ty.name),
+                [only] if super::generics::base(only) == "NamedTuple"
+            ) && node
+                .child_by_field_name("rhs")
+                .is_some_and(|rhs| rhs.kind() == "named_tuple")
+                || self.initializer_type(node).as_deref() == Some(ty.name.as_str()))
+    }
+
     pub fn type_hints_for(
         &self,
         node: Node<'a>,
@@ -66,14 +80,17 @@ impl<'a> Ctx<'a> {
         let mut add = |id: Node, ty: Option<Receiver>| {
             hints.push(InlayHint {
                 position: self.doc.span(id).end,
-                label: if matches!(node.kind(), "assign" | "const_assign")
-                    && let Some(inferred) = &ty
-                    && !inferred.class
-                    && self.initializer_type(node).as_deref() == Some(inferred.name.as_str())
+                label: if ty
+                    .as_ref()
+                    .is_some_and(|inferred| self.explicit_initializer(node, inferred))
                 {
-                    HintLabel::ExplicitInitializer
+                    HintLabel::Compact
                 } else {
-                    HintLabel::Type(self.type_label(ty))
+                    // Named tuples repeat every key. Hover still shows them.
+                    let label = self.type_label(ty);
+                    HintLabel::Type(
+                        microlite_types::parse::without_named_tuple_keys(&label).unwrap_or(label),
+                    )
                 },
             });
         };

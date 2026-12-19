@@ -27,7 +27,12 @@ fn check(source: &str, expected: &str) {
         .filter(|h| h["kind"] == 1 && h["position"] == position(left))
         .map(|h| h["label"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(hints, [format!(": {expected}")], "{source}\n{reply}");
+    let label = if expected == ":" {
+        ":".to_owned()
+    } else {
+        format!(": {expected}")
+    };
+    assert_eq!(hints, [label], "{source}\n{reply}");
 }
 
 #[test]

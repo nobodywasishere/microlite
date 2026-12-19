@@ -412,65 +412,146 @@ pub fn proc_label(mut args: String, result: Option<String>, parens: Option<&str>
     }
 }
 
-fn sequence(f: &mut Formatter<'_>, items: &[Syntax<'_>], sep: &str) -> fmt::Result {
+/// Print a type with every named tuple as a bare `NamedTuple`. Labels can
+/// repeat many keys. Union arms that become identical are written once.
+pub fn without_named_tuple_keys(text: &str) -> Option<String> {
+    Some(Short(&Syntax::parse(text)?).to_string())
+}
+
+struct Short<'s, 'a>(&'s Syntax<'a>);
+
+impl Display for Short<'_, '_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.write(f, true)
+    }
+}
+
+fn sequence(f: &mut Formatter<'_>, items: &[Syntax<'_>], sep: &str, short: bool) -> fmt::Result {
+    if short && sep == "|" {
+        // Arms can become identical once their keys are gone.
+        let mut arms: Vec<String> = Vec::new();
+        for ty in items {
+            let text = Short(ty).to_string().trim().to_owned();
+            if !arms.contains(&text) {
+                arms.push(text);
+            }
+        }
+        return f.write_str(&arms.join(" | "));
+    }
     for (i, ty) in items.iter().enumerate() {
         if i > 0 {
             f.write_str(sep)?;
         }
-        ty.fmt(f)?;
+        ty.write(f, short)?;
     }
     Ok(())
 }
 
+impl List<'_> {
+    fn write(&self, f: &mut Formatter<'_>, short: bool) -> fmt::Result {
+        sequence(f, &self.items, ",", short)?;
+        f.write_str(self.tail)
+    }
+}
+
 impl Display for List<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        sequence(f, &self.items, ",")?;
-        f.write_str(self.tail)
+        self.write(f, false)
     }
 }
 
 impl Display for Syntax<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.write(f, false)
+    }
+}
+
+impl Syntax<'_> {
+    fn write(&self, f: &mut Formatter<'_>, short: bool) -> fmt::Result {
         use Kind::*;
         f.write_str(&self.raw[..self.raw.len() - self.raw.trim_start().len()])?;
         match &self.kind {
+            NamedTuple(_) if short => f.write_str("NamedTuple")?,
+            Path {
+                name,
+                args: Some(_),
+            } if short && name.trim_start_matches("::") == "NamedTuple" => f.write_str(name)?,
             Path { name, args: None } | Number(name) => f.write_str(name)?,
             Path {
                 name,
                 args: Some(args),
-            } => write!(f, "{name}({args})")?,
+            } => {
+                write!(f, "{name}(")?;
+                args.write(f, short)?;
+                f.write_str(")")?;
+            }
             Member { owner, name, args } => {
                 write!(f, "{owner}.{name}")?;
                 if let Some(args) = args {
-                    write!(f, "({args})")?;
+                    f.write_str("(")?;
+                    args.write(f, short)?;
+                    f.write_str(")")?;
                 }
             }
             SelfTy => f.write_str("self")?,
             Unknown => f.write_str("_")?,
             TypeOf(expr) => write!(f, "typeof({expr})")?,
-            Group(ty) => write!(f, "({ty})")?,
-            Partial(ty) => write!(f, "~{ty}")?,
-            Splat(ty) => write!(f, "*{ty}")?,
-            Nilable(ty) => write!(f, "{ty}?")?,
-            Pointer(ty) => write!(f, "{ty}*")?,
-            StaticArray { element, size } => write!(f, "{element}[{size}]")?,
-            Metaclass(ty) => write!(f, "{ty}.class")?,
-            Union(arms) => sequence(f, arms, "|")?,
-            Tuple(fields) | NamedTuple(fields) => write!(f, "{{{fields}}}")?,
-            Field { name, ty } => write!(f, "{name}:{ty}")?,
+            Group(ty) => {
+                f.write_str("(")?;
+                ty.write(f, short)?;
+                f.write_str(")")?;
+            }
+            Partial(ty) => {
+                f.write_str("~")?;
+                ty.write(f, short)?;
+            }
+            Splat(ty) => {
+                f.write_str("*")?;
+                ty.write(f, short)?;
+            }
+            Nilable(ty) => {
+                ty.write(f, short)?;
+                f.write_str("?")?;
+            }
+            Pointer(ty) => {
+                ty.write(f, short)?;
+                f.write_str("*")?;
+            }
+            StaticArray { element, size } => {
+                element.write(f, short)?;
+                f.write_str("[")?;
+                size.write(f, short)?;
+                f.write_str("]")?;
+            }
+            Metaclass(ty) => {
+                ty.write(f, short)?;
+                f.write_str(".class")?;
+            }
+            Union(arms) => sequence(f, arms, "|", short)?,
+            Tuple(fields) | NamedTuple(fields) => {
+                f.write_str("{")?;
+                fields.write(f, short)?;
+                f.write_str("}")?;
+            }
+            Field { name, ty } => {
+                write!(f, "{name}:")?;
+                ty.write(f, short)?;
+            }
             Proc {
                 params,
                 result,
                 parens,
             } => {
                 if let Some(space) = parens {
-                    write!(f, "({params}){space}")?;
+                    f.write_str("(")?;
+                    params.write(f, short)?;
+                    write!(f, "){space}")?;
                 } else {
-                    params.fmt(f)?;
+                    params.write(f, short)?;
                 }
                 f.write_str("->")?;
                 if let Some(result) = result {
-                    result.fmt(f)?;
+                    result.write(f, short)?;
                 }
             }
         }
@@ -481,6 +562,29 @@ impl Display for Syntax<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Kind::*, List, Syntax};
+
+    #[test]
+    fn named_tuples_drop_their_keys_at_any_depth() {
+        use super::without_named_tuple_keys as short;
+        for (input, expected) in [
+            ("{a: Int32, b: String}", "NamedTuple"),
+            ("NamedTuple(a: Int32)", "NamedTuple"),
+            ("::NamedTuple(a: Int32)?", "::NamedTuple?"),
+            ("Array({a: Int32})", "Array(NamedTuple)"),
+            (
+                "Hash(String, NamedTuple(a: {b: Bool}))",
+                "Hash(String, NamedTuple)",
+            ),
+            ("{a: Int32} | {b: String} | Nil", "NamedTuple | Nil"),
+            ("Array({a: Int32} | {b: String})", "Array(NamedTuple)"),
+            ("{Int32, {a: Bool}}", "{Int32, NamedTuple}"),
+            ("{a: Int32} -> {b: Bool}", "NamedTuple -> NamedTuple"),
+            ("{Int32, String}", "{Int32, String}"),
+            ("Array(Int32 | String)", "Array(Int32 | String)"),
+        ] {
+            assert_eq!(short(input).as_deref(), Some(expected), "{input}");
+        }
+    }
 
     #[test]
     fn argument_slices_borrow_trimmed_input() {

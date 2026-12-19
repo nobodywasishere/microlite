@@ -63,7 +63,21 @@ def create(kind : T.class, value : U) : {T, U} forall T, U; end
 "#;
 
 fn check(expr: &str, expected: Option<&str>) {
-    check_label(expr, expected, &format!(": {}", expected.unwrap_or("_")));
+    // Named tuple hints leave out their keys. Hover still checks the type.
+    let named = expected.is_some_and(|ty| {
+        ty.starts_with('{')
+            && ty.ends_with('}')
+            && ty[1..]
+                .split([',', '}'])
+                .next()
+                .is_some_and(|field| field.contains(": "))
+    });
+    let label = if named {
+        ": NamedTuple".to_owned()
+    } else {
+        format!(": {}", expected.unwrap_or("_"))
+    };
+    check_label(expr, expected, &label);
 }
 
 fn check_label(expr: &str, expected: Option<&str>, label: &str) {

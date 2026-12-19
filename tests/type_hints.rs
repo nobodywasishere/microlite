@@ -109,7 +109,7 @@ fn parallel_destructured_and_composite_types() {
         r#"x«Int32», y«Bool» = 1, false
 a«String», b«Symbol» = {"hello", :ok}
 coords«{Int32, Bool}» = {x, y}
-options«{size: Int32, ready: Bool}» = {size: x, ready: y}
+options«» = {size: x, ready: y}
 items«Array(String)» = [a, "there"]
 table«Hash(Int32, String)» = {1 => "one", 2 => "two"}
 strings«» = [] of String

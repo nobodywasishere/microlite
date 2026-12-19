@@ -23,7 +23,7 @@ pub struct InlayHint<'a> {
 }
 
 pub enum HintLabel<'a> {
-    ExplicitInitializer,
+    Compact,
     Type(String),
     Parameter(&'a str),
 }
