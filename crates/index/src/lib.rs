@@ -1893,7 +1893,10 @@ impl Index {
         }
         let is_macro = node.kind() == "macro_def";
         let scope = if is_macro {
-            body.map(|b| macros::MacroScope::collect(doc, b))
+            Some(match body {
+                Some(b) => macros::MacroScope::collect(doc, b),
+                None => macros::MacroScope::empty(doc, node),
+            })
         } else {
             None
         };

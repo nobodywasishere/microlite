@@ -27,6 +27,15 @@ pub enum Source {
 }
 
 impl MacroScope {
+    // A macro without a body, such as `macro mark(name)\nend`, expands to
+    // nothing, but it is still a macro with a template.
+    pub fn empty(doc: &Document, def: Node) -> Self {
+        Self {
+            template: (!def.has_error()).then(|| doc.source(def).into()),
+            ..Self::default()
+        }
+    }
+
     pub fn collect(doc: &Document, body: Node) -> Self {
         let mut scope = Self::block_scope(doc, body).unwrap_or_default();
         scope.generated_type = Self::type_header(doc, body);
