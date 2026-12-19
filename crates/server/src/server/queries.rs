@@ -21,15 +21,22 @@ impl Server {
         let doc = view.map_or(&f.doc, |v| &v.doc);
         let saved = self.types.take(uri);
         let mut graph = SearchGraphs::default();
-        let files = self.reachable_in(uri, &mut graph);
+        let files = {
+            let _graph = super::profile::span("graph");
+            self.reachable_in(uri, &mut graph)
+        };
         let mut analysis = self.analysis_in(uri, doc, files, false);
         if !graph.incomplete && doc.template.is_none() {
+            let _evidence = super::profile::span("evidence");
             analysis.program.method_evidence = self.method_evidence(uri, &analysis.program.files);
         }
         if view.is_none() && doc.template.is_none() {
             analysis.restore_types(saved);
         }
-        let report = crate::diagnostics::report(&f.doc, Some(&analysis));
+        let report = {
+            let _answer = super::profile::span("answer");
+            crate::diagnostics::report(&f.doc, Some(&analysis))
+        };
         if self.cancelled() {
             return Err(dispatch::CANCELLED);
         }
@@ -177,6 +184,7 @@ impl Server {
         if cacheable && doc.template.is_none() {
             analysis.restore_types(saved);
         }
+        let answer = super::profile::span("answer");
         let result = match method {
             Query::InlayHint => {
                 protocol::inlay_hints(microlite_ide::inlay_hints(&analysis, start, end))
@@ -210,6 +218,7 @@ impl Server {
                 }
             }
         };
+        drop(answer);
         if self.cancelled() {
             return Err(dispatch::CANCELLED);
         }

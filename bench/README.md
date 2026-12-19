@@ -90,6 +90,28 @@ One server receives seeded random edits built from the project's own source: cop
 
 Run several seeds before and after a change to caching or invalidation. A build that skips the program-wide invalidation on edits fails within 30 steps on ameba.
 
+## Where typing time goes
+
+```sh
+MICROLITE_PROFILE=1 node bench/typing.mjs "$project" target/release/microlite src/file.cr 8 2> profile.log
+node bench/typing.mjs --summary profile.log
+```
+
+With `MICROLITE_PROFILE` set, the server logs one line per message with the time spent in each phase: `parse`, `index`, `macros` (live macro graph), `sdk` (standard library macro graph), `graph` (import graphs), `setup`, `evidence` and `answer` (inference and the response). The script types copies of real statement lines into a file one character at a time and sends what VS Code sends for each keystroke: the change, inlay hints for the visible lines, completion after a dot and diagnostics at each word boundary. The summary skips the first message of each kind, which includes startup.
+
+Release build at 97911fb, milliseconds per keystroke, median / 95th percentile:
+
+| Phase | ameba `ast/liveness_analyzer.cr`, 632 lines | invidious `yt_backend/extractors.cr`, 1,297 lines | Crystal compiler `semantic/main_visitor.cr`, 3,673 lines |
+|---|---|---|---|
+| Parse | 0.12 / 0.67 | 0.25 / 3.4 | 0.39 / 9.1 |
+| Index the whole file | 0.70 / 0.76 | 1.06 / 1.24 | 5.3 / 5.6 |
+| Live macro graph, during hints | 0 / 278 | 0 / 54 | 12.8 / 13.3 |
+| Standard library macro graph | 0 / 0.1 | 0 / 0.1 | 8.4 / 456 |
+| Inference for 60 lines of hints | 3.9 / 7.1 | 15.9 / 29.9 | 4.3 / 10.8 |
+| Diagnostics | 2.4 / 6.8 | 4.3 / 4.6 | 14 / 14.6 |
+
+Macro graph rebuilds cause the slow keystrokes. On ameba they take 14.2 of the 15.6 seconds spent on inlay hints, although the edits only touch method bodies. Inference sets the typical cost on invidious, because every edit discards the file's cached types. Parsing is incremental and re-indexing a whole file costs at most a few milliseconds. The compiler corpus uses its own `src` as the standard library, so editing it also rebuilds the standard library graph.
+
 ## VS Code
 
 ```sh

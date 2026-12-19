@@ -183,14 +183,20 @@ impl Server {
         if version <= f.doc.version {
             return Ok(Value::Null);
         }
-        f.doc
-            .change(&mut self.parser, text.ok_or(INVALID)?.to_owned(), version);
-        let mut next = Project::collect(
-            &Default::default(),
-            &self.projects,
-            &self.default_target,
-            &f.doc,
-        );
+        {
+            let _parse = super::profile::span("parse");
+            f.doc
+                .change(&mut self.parser, text.ok_or(INVALID)?.to_owned(), version);
+        }
+        let mut next = {
+            let _index = super::profile::span("index");
+            Project::collect(
+                &Default::default(),
+                &self.projects,
+                &self.default_target,
+                &f.doc,
+            )
+        };
         self.invalidate(ChangeSet::Edit(uri, &mut next));
         Ok(Value::Null)
     }

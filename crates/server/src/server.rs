@@ -2,6 +2,7 @@ mod dispatch;
 mod expansions;
 mod inputs;
 mod params;
+mod profile;
 #[cfg(test)]
 mod project;
 mod protocol;
@@ -155,7 +156,7 @@ impl Server {
         let response = if self.cancelled() {
             Err(dispatch::CANCELLED)
         } else {
-            let response = self.dispatch(method, params);
+            let response = profile::message(method, || self.dispatch(method, params));
             if self.cancelled() {
                 Err(dispatch::CANCELLED)
             } else {
@@ -278,7 +279,11 @@ impl Server {
     }
 
     pub(crate) fn analysis<'a>(&'a self, uri: &'a str, doc: &'a Document) -> Ctx<'a> {
-        self.analysis_in(uri, doc, self.reachable(uri), false)
+        let files = {
+            let _graph = profile::span("graph");
+            self.reachable(uri)
+        };
+        self.analysis_in(uri, doc, files, false)
     }
 
     pub(crate) fn analysis_in<'a>(
@@ -288,6 +293,7 @@ impl Server {
         files: Scope<'a>,
         renaming: bool,
     ) -> Ctx<'a> {
+        let _setup = profile::span("setup");
         let mut analysis = Ctx::new(uri, doc, files, self.target(uri));
         if let Some(check) = &self.cancellation {
             analysis.cancelled = &**check;
@@ -346,13 +352,16 @@ impl Server {
     fn prepare_live(&mut self, uri: &str) {
         let target = Project::find(&self.projects, uri)
             .map_or(&self.default_target, |p| &p.program().target);
+        let check = profile::span("graph");
         if self.live.matches(&self.reachable(uri), target) {
             return;
         }
+        drop(check);
         let previous_live = std::mem::take(&mut self.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
+        let sdk_span = profile::span("sdk");
         if let Some(root) = sdk
             && !self.sdk.matches(&self.sdk_files(uri, root), target)
         {
@@ -385,6 +394,8 @@ impl Server {
                 self.previous_sdk = previous;
             }
         }
+        drop(sdk_span);
+        let _macros = profile::span("macros");
         let files = self.reachable(uri);
         self.live = previous_live.recollect_with(
             &files,

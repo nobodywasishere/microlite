@@ -249,6 +249,7 @@ impl Server {
             self.revisions.imports = self.revisions.now;
             self.revisions.files.get_mut(uri).unwrap().imports = self.revisions.now;
         }
+        let macros = super::profile::span("macros");
         if imports_changed
             || input_changed
             || self.expansions.affects(uri, &f.index)
@@ -280,6 +281,7 @@ impl Server {
             // file expands it. Re-evaluate those callers to renew the watches.
             self.live = Default::default();
         }
+        drop(macros);
         f.index = next;
         f.view.take();
         self.revisions.program = self.revisions.now;
