@@ -119,6 +119,7 @@ pub(super) enum ChangeSet<'a> {
     Input(Option<&'a str>),
     BeginExpansions(&'a str),
     InstalledExpansions,
+    Indexing,
     Scope,
 }
 
@@ -208,6 +209,14 @@ impl Server {
             }
             InstalledExpansions => {
                 self.clear_reflected_sdk();
+                self.reset_program();
+            }
+            Indexing => {
+                // During a scan only the SDK's source declarations are
+                // available. Never reuse expansions or answers across
+                // the switch between source and expanded declarations.
+                self.sdk = Default::default();
+                self.displaced_live = None;
                 self.reset_program();
             }
             Scope => {

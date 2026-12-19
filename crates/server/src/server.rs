@@ -126,10 +126,16 @@ impl Default for Server {
 
 impl Server {
     pub fn begin_indexing(&mut self) {
+        if self.index_state != IndexState::Scanning {
+            self.invalidate(ChangeSet::Indexing);
+        }
         self.index_state = IndexState::Scanning;
     }
 
     pub fn finish_indexing(&mut self, complete: bool) {
+        if self.index_state == IndexState::Scanning {
+            self.invalidate(ChangeSet::Indexing);
+        }
         self.index_state = if complete {
             IndexState::Ready
         } else {
@@ -374,7 +380,10 @@ impl Server {
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
         let sdk_span = profile::span("sdk");
+        // While the SDK is arriving, its require graph can change in
+        // every batch. Expand it only once the scan has settled.
         if let Some(root) = sdk
+            && self.index_state != IndexState::Scanning
             && !self.sdk.matches(&self.sdk_files(uri, root), target)
         {
             let mut outgoing = std::mem::take(&mut self.sdk);
@@ -793,6 +802,42 @@ mod expression_cache {
     }
 
     #[test]
+    fn finishing_a_scan_expands_sdk_macros_and_retypes_partial_answers() {
+        let mut server = Server::default();
+        server.begin_indexing();
+        rpc(
+            &mut server,
+            "microlite/stdlib",
+            json!({"rootUri":"file:///sdk", "uri":"file:///sdk/prelude.cr",
+                "text":"def plain; 1; end\n{% if true %}def generated; true; end{% end %}"}),
+        );
+        open(
+            &mut server,
+            MAIN,
+            "first = plain\nanswer = generated\nanswer",
+        );
+        assert_eq!(hover(&mut server), "answer : _");
+        assert_eq!(server.sdk.file_count(), 0);
+        assert_eq!(
+            rpc(
+                &mut server,
+                "textDocument/hover",
+                json!({
+                    "textDocument":{"uri":MAIN},"position":{"line":0,"character":1}
+                })
+            )["contents"]["value"],
+            "first : Int32"
+        );
+        server.finish_indexing(true);
+        assert_eq!(hover(&mut server), "answer : Bool");
+        assert_eq!(server.sdk.file_count(), 1);
+        server.begin_indexing();
+        assert_eq!(hover(&mut server), "answer : _");
+        server.finish_indexing(false);
+        assert_eq!(hover(&mut server), "answer : Bool");
+    }
+
+    #[test]
     fn sdk_additions_only_rebuild_expansions_when_the_import_graph_changes() {
         let mut server = Server::default();
         let add = |s: &mut Server, name: &str, text: &str| {
@@ -803,7 +848,6 @@ mod expression_cache {
                 "uri":format!("file:///sdk/{name}.cr"), "text":text}),
             );
         };
-        server.begin_indexing();
         add(&mut server, "prelude", "require \"./needed\"");
         open(&mut server, MAIN, "1");
         server.prepare_live(MAIN);
