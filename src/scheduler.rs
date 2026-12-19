@@ -283,6 +283,8 @@ struct Scheduler<W> {
     // queries once both iterators finish.
     scan_ok: Option<bool>,
     queued: VecDeque<Frame>,
+    // Renames held until indexing ends, answered in arrival order.
+    deferred: VecDeque<Request>,
     // Ask the client to request hints again once indexing finishes.
     hint_refresh: bool,
 }
@@ -301,6 +303,7 @@ pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -
         indexed: 0,
         scan_ok: None,
         queued: VecDeque::new(),
+        deferred: VecDeque::new(),
         hint_refresh: false,
     }
     .run()
@@ -407,6 +410,7 @@ impl<W: Write> Scheduler<W> {
                     }
                 }
                 (_, "shutdown") if message.get("id").is_some() => {
+                    self.cancel_deferred(|_| true, -32800, "Server shutting down")?;
                     self.indicator
                         .update(&mut self.output, self.indexed, false)?;
                     self.indicator = Progress::Off;
@@ -416,6 +420,12 @@ impl<W: Write> Scheduler<W> {
                     self.diagnostics = Diagnostics::default();
                     pending = files(Vec::new()).peekable();
                     stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
+                }
+                _ if (indexing || !self.deferred.is_empty()) && Server::waits_for_index(method) => {
+                    if message.get("id").is_some() {
+                        self.deferred.push_back(request);
+                    }
+                    continue;
                 }
                 _ if self.observe(method, message)? => continue,
                 _ => {}
@@ -454,11 +464,20 @@ impl<W: Write> Scheduler<W> {
             let queued = !self.queued.is_empty();
             let frame = if let Some(frame) = self.queued.pop_front() {
                 frame?
-            } else if indexing {
+            } else if indexing || !self.deferred.is_empty() {
                 // Answer requests between batches, from what is indexed so far.
+                // Once indexing ends, read what has already arrived before
+                // answering held renames, so an edit or cancellation wins.
                 match self.rx.try_recv() {
                     Ok(message) => message?,
+                    Err(_) if !indexing => {
+                        let request = self.deferred.pop_front().unwrap();
+                        self.respond(request)?;
+                        continue;
+                    }
                     Err(mpsc::TryRecvError::Empty) => continue,
+                    // Finish the scan to answer held renames.
+                    Err(mpsc::TryRecvError::Disconnected) if !self.deferred.is_empty() => continue,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                 }
             } else if let Some(wait) = wake {
@@ -584,7 +603,56 @@ impl<W: Write> Scheduler<W> {
     }
 
     // Return true for messages handled entirely by the native host.
+    fn cancel_deferred(
+        &mut self,
+        matches: impl Fn(&Value) -> bool,
+        code: i32,
+        reason: &str,
+    ) -> io::Result<()> {
+        for request in self.deferred.iter().filter(|r| matches(&r.message)) {
+            write_message(
+                &mut self.output,
+                &rpc_error(&request.message["id"], code, reason),
+            )?;
+        }
+        self.deferred.retain(|r| !matches(&r.message));
+        Ok(())
+    }
+
     fn observe(&mut self, method: &str, message: &Value) -> io::Result<bool> {
+        if !self.deferred.is_empty() && message.get("id").is_none() {
+            let params = &message["params"];
+            if method == "$/cancelRequest"
+                && self
+                    .deferred
+                    .iter()
+                    .any(|r| r.message["id"] == params["id"])
+            {
+                self.cancel_deferred(|r| r["id"] == params["id"], -32800, "Request cancelled")?;
+                return Ok(true);
+            }
+            if matches!(
+                method,
+                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+            ) && let Some(uri) = params["textDocument"]["uri"].as_str()
+            {
+                // The server ignores out-of-order changes. They must not
+                // cancel a rename for the newer buffer either.
+                let version = params["textDocument"]["version"].as_i64();
+                if method != "textDocument/didChange"
+                    || self
+                        .server
+                        .open_versions()
+                        .any(|(key, v)| key == uri && version > Some(v))
+                {
+                    self.cancel_deferred(
+                        |r| r["params"]["textDocument"]["uri"] == uri,
+                        -32801,
+                        "Document changed during indexing",
+                    )?;
+                }
+            }
+        }
         if matches!(
             method,
             "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
@@ -797,6 +865,82 @@ mod tests {
         assert_eq!(replies[5]["result"]["contents"]["value"], "def old : Bool");
         // The out-of-order change is ignored.
         assert_eq!(replies[7]["result"][0]["name"], "old");
+    }
+
+    #[test]
+    fn renames_wait_for_the_scan_unless_cancelled_or_their_document_changes() {
+        let root = std::env::temp_dir().join(format!("microlite renames {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for i in 0..96 {
+            std::fs::write(
+                root.join(format!("{i}.cr")),
+                format!("class Indexed{i}; end"),
+            )
+            .unwrap();
+        }
+        let uri = Url::from_file_path(&root).unwrap();
+        let kept = Url::from_file_path(root.join("kept.cr")).unwrap();
+        let kept = kept.as_str();
+        let edited = Url::from_file_path(root.join("edited.cr")).unwrap();
+        let edited = edited.as_str();
+        let open = |name: &str| {
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":name,"version":1,"text":"total = 1\nputs total"
+            }}})
+        };
+        let at = |name: &str| {
+            json!({"textDocument":{"uri":name},"position":{"line":0,"character":0},
+                "newName":"sum"})
+        };
+        let (tx, rx) = mpsc::channel();
+        let mut reader = Reader::default();
+        for frame in [
+            json!({"id":0,"method":"initialize","params":{"rootUri":uri.as_str(),
+                "initializationOptions":{"stdlibPath":false}}}),
+            open(kept),
+            open(edited),
+            json!({"id":"kept","method":"textDocument/rename","params":at(kept)}),
+            json!({"id":"prepare","method":"textDocument/prepareRename","params":at(kept)}),
+            json!({"id":"cancelled","method":"textDocument/rename","params":at(kept)}),
+            json!({"method":"$/cancelRequest","params":{"id":"cancelled"}}),
+            json!({"id":"edited","method":"textDocument/rename","params":at(edited)}),
+            json!({"method":"textDocument/didChange","params":{"textDocument":{
+                "uri":edited,"version":2},"contentChanges":[{"text":"other = 2"}]}}),
+            json!({"id":"hover","method":"textDocument/hover","params":at(kept)}),
+        ] {
+            tx.send(Ok(reader.decode(&serde_json::to_vec(&frame).unwrap())))
+                .unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        let result = run(false, rx, &mut bytes);
+        std::fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        let mut input = bytes.as_slice();
+        let mut replies = Vec::new();
+        while let Some(body) = read_frame(&mut input).unwrap() {
+            replies.push(serde_json::from_slice::<Value>(&body).unwrap());
+        }
+        // The hover is answered during the scan, after the cancellation and
+        // the edit settled their renames. The others wait for the scan.
+        assert_eq!(
+            replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
+            [
+                json!(0),
+                json!("cancelled"),
+                json!("edited"),
+                json!("hover"),
+                json!("kept"),
+                json!("prepare"),
+            ]
+        );
+        assert_eq!(replies[1]["error"]["code"], -32800);
+        assert_eq!(replies[2]["error"]["code"], -32801);
+        let change = &replies[4]["result"]["documentChanges"][0];
+        assert_eq!(change["textDocument"]["uri"], kept);
+        let edits = &change["edits"];
+        assert_eq!(edits.as_array().map(Vec::len), Some(2), "{}", replies[4]);
+        assert!(replies[5]["result"].is_object(), "{}", replies[5]);
     }
 
     #[test]

@@ -11,6 +11,13 @@ pub(super) const CANCELLED: (i32, &str) = (-32800, "Request cancelled");
 type Handler = fn(&mut Server, &Value) -> Reply;
 
 impl Server {
+    // Rename edits every use, so it needs the complete index. The native
+    // host holds these requests until indexing ends. Synchronous callers
+    // get an error instead.
+    pub fn waits_for_index(method: &str) -> bool {
+        matches!(method, "textDocument/prepareRename" | "textDocument/rename")
+    }
+
     pub fn is_query(method: &str) -> bool {
         Self::project_query(method).is_some()
             || matches!(
