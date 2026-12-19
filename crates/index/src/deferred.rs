@@ -51,6 +51,10 @@ pub(super) struct Deferred {
 }
 
 impl Deferred {
+    pub(super) fn source(&self) -> &str {
+        &self.source
+    }
+
     pub(super) fn new(doc: &Document, node: Node) -> Option<Box<Self>> {
         if node.kind() != "method_def"
             || node.has_error()

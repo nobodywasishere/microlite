@@ -17,6 +17,7 @@ pub mod flow;
 mod limit_tests;
 mod loops;
 pub mod macros;
+pub mod observable;
 mod origins;
 mod path_map;
 pub use path_map::PathMap;
