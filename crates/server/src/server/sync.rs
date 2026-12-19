@@ -194,12 +194,27 @@ impl Server {
         }
         let mut next = {
             let _index = super::profile::span("index");
-            Project::collect(
-                &Default::default(),
-                &self.projects,
-                &self.default_target,
-                &f.doc,
-            )
+            // An edit inside one method body only re-indexes that method.
+            f.doc
+                .last_edit
+                .and_then(|edit| {
+                    let node = f
+                        .doc
+                        .tree
+                        .root_node()
+                        .descendant_for_byte_range(edit.0, edit.2.max(edit.0))?;
+                    let method = std::iter::successors(Some(node), |n| n.parent())
+                        .find(|n| n.kind() == "method_def")?;
+                    f.index.reindex_body(&f.doc, method, edit)
+                })
+                .unwrap_or_else(|| {
+                    Project::collect(
+                        &Default::default(),
+                        &self.projects,
+                        &self.default_target,
+                        &f.doc,
+                    )
+                })
         };
         self.invalidate(ChangeSet::Edit(uri, &mut next, Some((&old.0, old.1))));
         Ok(Value::Null)
