@@ -83,7 +83,7 @@ fn typed_and_defaulted_fields_are_read_only_and_keep_their_documentation() {
         ("active", "Bool"),
     ] {
         let item = items.iter().find(|item| item["label"] == key).unwrap();
-        assert_eq!(item["detail"], format!("def {key} : {expected}"));
+        assert_eq!(item["detail"], format!("Feed::Hour#{key} : {expected}"));
         assert!(!items.iter().any(|item| item["label"] == format!("{key}=")));
     }
     assert!(

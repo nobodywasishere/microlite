@@ -67,7 +67,7 @@ fn generated_overloads_resolve_to_the_matching_template_and_keep_types_and_docs(
         .iter()
         .find(|x| x["label"] == "send")
         .unwrap();
-    assert_eq!(item["detail"], "def self.send(url : String) : Reply");
+    assert_eq!(item["detail"], "Wire::Client.send(url : String) : Reply");
     assert_eq!(item["documentation"]["value"], "Executes a SEND request.");
     assert_eq!(
         request(CLIENT, "Wire::Client.se¦nd(\"/\")", "rename")["error"]["code"],

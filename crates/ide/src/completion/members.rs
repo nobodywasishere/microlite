@@ -180,7 +180,7 @@ fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut C
             ctor.owner(),
             "new",
             Constructor,
-            &ctor.signature,
+            &super::doc_signature(ctor, "new"),
             ctor.documentation.as_deref(),
         );
     }

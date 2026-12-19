@@ -70,7 +70,7 @@ end"#;
         .iter()
         .find(|i| i["label"] == "inspect_data")
         .unwrap();
-    assert_eq!(inspect["detail"], "def inspect_data(id : Int32)");
+    assert_eq!(inspect["detail"], "Client#inspect_data(id : Int32)");
     assert_eq!(
         labels(&mut s, APP, &source),
         ["connect", "debug", "inspect_data", "local"]
@@ -124,7 +124,7 @@ end"#,
     }
     let items = query(&mut s, APP, &format!("{header}\nAlpha.¦"), "completion");
     assert_eq!(items[0]["label"], "new");
-    assert_eq!(items[0]["detail"], "def initialize(public : String)");
+    assert_eq!(items[0]["detail"], "Alpha.new(public : String)");
     assert!(labels(&mut s, APP, &format!("{header}\nBeta.¦")).is_empty());
 }
 

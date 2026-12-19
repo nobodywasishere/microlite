@@ -387,7 +387,7 @@ for (const browser of [true, false]) {
     const method = completions.find(item => completionLabel(item) === "ready?");
     assert.equal(method.label.description, "User");
     assert.equal(method.kind, 1);
-    assert.equal(method.detail, "def ready?");
+    assert.equal(method.detail, "User#ready?");
     const symbols = await providers.get("symbols")(b, {});
     assert.deepEqual(symbols.map(i => i.name), ["User"]);
     assert.equal(symbols[0].kind, 4);

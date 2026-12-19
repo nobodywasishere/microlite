@@ -57,7 +57,7 @@ end";
     let items = query(model, check, "completion");
     assert_eq!(items[0]["label"], "imperial?");
     assert_eq!(items[0]["textEdit"]["newText"], "imperial?");
-    assert_eq!(items[0]["detail"], "def imperial? : Bool");
+    assert_eq!(items[0]["detail"], "Prefs::Unit#imperial? : Bool");
 }
 
 #[test]
@@ -190,7 +190,7 @@ end";
     target(model, "def run(s : Status); s.sl¦ow?(3); end", 8, 6, 5);
     let items = query(model, "def run(s : Status); s.go¦; end", "completion");
     assert_eq!(items.as_array().unwrap().len(), 1);
-    assert_eq!(items[0]["detail"], "def good? : String");
+    assert_eq!(items[0]["detail"], "Status#good? : String");
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn a_reopened_enum_can_override_an_implicit_predicate_from_another_file() {
     );
     assert_eq!(
         query(model, source, "completion")[0]["detail"],
-        "def good? : String"
+        "Status#good? : String"
     );
 }
 

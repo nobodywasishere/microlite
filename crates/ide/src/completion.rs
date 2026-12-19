@@ -147,7 +147,7 @@ impl<'a> Candidates<'a> {
             d.owner(),
             &d.name,
             CompletionKind::Method,
-            &d.signature,
+            &doc_signature(d, &d.name),
             d.documentation.as_deref(),
         );
     }
@@ -200,6 +200,50 @@ impl<'a> Candidates<'a> {
             });
         }
     }
+}
+
+/// Write a method the way the API docs do: `Owner#name(params) : T` for
+/// instance methods and `Owner.name(params)` for class methods. `label` is
+/// the name being completed, which is `new` for an `initialize` constructor.
+/// Other declarations, such as macros, keep their source header.
+pub(crate) fn doc_signature(d: &Declaration, label: &str) -> String {
+    api_signature(d, label).unwrap_or_else(|| d.signature.clone())
+}
+
+fn api_signature(d: &Declaration, label: &str) -> Option<String> {
+    let (modifiers, rest) = d.signature.split_once("def ")?;
+    if !modifiers
+        .split_whitespace()
+        .all(|word| matches!(word, "abstract" | "private" | "protected"))
+    {
+        return None;
+    }
+    let rest = rest.trim_start();
+    // Drop the `self.` or `Owner.` receiver of a class method header.
+    let rest = match rest.split_once('.') {
+        Some((receiver, tail))
+            if d.class_method
+                && !receiver.is_empty()
+                && receiver
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':')) =>
+        {
+            tail
+        }
+        _ => rest,
+    };
+    let tail = rest.strip_prefix(d.name.as_str())?;
+    let owner = d.owner();
+    let separator = if d.class_method || label != d.name {
+        "."
+    } else {
+        "#"
+    };
+    Some(if owner.is_empty() {
+        format!("{label}{tail}")
+    } else {
+        format!("{owner}{separator}{label}{tail}")
+    })
 }
 
 #[cfg(test)]

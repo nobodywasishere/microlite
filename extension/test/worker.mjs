@@ -288,7 +288,7 @@ test("macro editing follows the bundled SDK through incomplete and unsaved expre
   }
   const items = await at("completion", "{{ foo.¦ }}");
   const id = items.find(i => i.label === "id");
-  assert.equal(id.detail, "def id : MacroId");
+  assert.equal(id.detail, "Crystal::Macros::ASTNode#id : MacroId");
   assert.match(id.documentation.value, /identifier/);
   assert.ok(items.some(i => i.label === "stringify"));
   assert.ok(!items.some(i => i.label === "camelcase"));

@@ -112,7 +112,7 @@ fn incomplete_macro_arguments_complete_the_ast_api_with_docs_and_exact_edits() {
         );
         assert!(!names.contains(&"unrelated") && !names.contains(&"upcase"));
         let id = &items[names.iter().position(|n| *n == "id").unwrap()];
-        assert_eq!(id["detail"], "def id : MacroId");
+        assert_eq!(id["detail"], "Crystal::Macros::ASTNode#id : MacroId");
         assert!(
             id["documentation"]["value"]
                 .as_str()

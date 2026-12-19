@@ -706,7 +706,10 @@ end"#;
     assert!(!boolean.labels().contains(&"starts_with?"));
     let text = query(&src.replace("HERE", "q.sta¦"));
     let item = text.completion("starts_with?");
-    assert_eq!(item["detail"], "def starts_with?(prefix : String) : Bool");
+    assert_eq!(
+        item["detail"],
+        "String#starts_with?(prefix : String) : Bool"
+    );
     assert_eq!(item["documentation"]["value"], "Tests the given prefix.");
 }
 
@@ -852,7 +855,10 @@ end
         answer.completion("name")["documentation"]["value"],
         "Public name."
     );
-    assert_eq!(answer.completion("online?")["detail"], "def online? : Bool");
+    assert_eq!(
+        answer.completion("online?")["detail"],
+        "User#online? : Bool"
+    );
     let class = query(&format!("{src}User.¦"));
     class.completion("total");
     class.completion("total=");
@@ -1138,7 +1144,7 @@ fn rooted_calls_bypass_shadowing_and_keep_the_global_return_type() {
     assert_eq!(answer.labels(), ["pick"]);
     assert_eq!(
         answer.completion("pick")["detail"],
-        "def pick(x : Int32) : Global"
+        "pick(x : Int32) : Global"
     );
     let answer = query(&body.replace("HERE", "::pick(1).¦"));
     answer.completion("landed");
@@ -1194,32 +1200,66 @@ fn stringify_splices_have_string_type_even_when_command_output_is_unknown() {
     }
 }
 
+fn complete(capabilities: Value, source: &str) -> Value {
+    let mut server = Server::default();
+    server.request(json!({"method":"initialize","params":{"capabilities":capabilities}}));
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":URI,"version":1,"text":source
+        }}}),
+    );
+    server
+        .request(json!({"method":"textDocument/completion","id":1,
+        "params":{"textDocument":{"uri":URI},"position":position(source)}}))
+        .unwrap()
+}
+
 #[test]
-fn method_completions_show_the_declaring_mixin_without_changing_edits() {
-    let source = "module App::Actions\n  def execute; end\nend\nclass Job\n  include App::Actions\nend\nJob.new.ex";
-    for client in ["Zed", "other"] {
-        let mut server = Server::default();
-        server.request(json!({"method":"initialize","params":{"clientInfo":{"name":client}}}));
-        server.request(
-            json!({"method":"textDocument/didOpen","params":{"textDocument":{
-                "uri":URI,"version":1,"text":source
-            }}}),
-        );
-        let response = server
-            .request(json!({"method":"textDocument/completion","id":1,
-            "params":{"textDocument":{"uri":URI},"position":position(source)}}))
-            .unwrap();
+fn method_completions_name_the_declaring_mixin_without_changing_edits() {
+    let source = "module App::Actions\n  def execute(job : Job) : Bool; true; end\nend\nclass Job\n  include App::Actions\nend\nJob.new.ex";
+    let supported =
+        json!({"textDocument":{"completion":{"completionItem":{"labelDetailsSupport":true}}}});
+    for (capabilities, label_details) in [(supported, true), (json!({}), false)] {
+        let response = complete(capabilities, source);
         let item = &response["result"][0];
         assert_eq!(item["label"], "execute", "{response}");
         assert_eq!(item["textEdit"]["newText"], "execute");
-        assert_eq!(item["labelDetails"]["description"], "App::Actions");
+        assert_eq!(item["detail"], "App::Actions#execute(job : Job) : Bool");
+        // Only clients that declare support receive labelDetails.
         assert_eq!(
-            item["detail"],
-            if client == "Zed" {
-                "def execute · App::Actions"
+            item["labelDetails"]["description"],
+            if label_details {
+                json!("App::Actions")
             } else {
-                "def execute"
+                Value::Null
             }
         );
     }
+}
+
+#[test]
+fn completion_details_follow_the_api_docs_format() {
+    let detail = |source: &str, label: &str| {
+        let response = complete(json!({}), source);
+        let items = response["result"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label}: {response}"));
+        item["detail"].as_str().unwrap().to_owned()
+    };
+    let lib = "class Store\n  def self.open(path : String) : Store; new; end\n  def self.wipe; end\n  def initialize(@size : Int32); end\nend\n";
+    assert_eq!(
+        detail(&format!("{lib}Store.op"), "open"),
+        "Store.open(path : String) : Store"
+    );
+    assert_eq!(detail(&format!("{lib}Store.wi"), "wipe"), "Store.wipe");
+    assert_eq!(
+        detail(&format!("{lib}Store.ne"), "new"),
+        "Store.new(@size : Int32)"
+    );
+    assert_eq!(
+        detail("def shout(text : String); end\nsho", "shout"),
+        "shout(text : String)"
+    );
 }
