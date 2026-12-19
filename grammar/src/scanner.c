@@ -414,6 +414,41 @@ static size_t scan_heredoc_identifier(TSLexer *lexer, uint8_t *word, size_t capa
 // Usually scan_whitespace will handle starting heredocs, but it won't be called if a heredoc is
 // already active. This function is called before heredoc contents or whitespace is scanned, so it
 // can handle the start of a nested heredoc.
+// Whether a statement continues after a heredoc depends on the line after
+// its terminator, which the parser only sees after the body. Read ahead to
+// that point when lexing the heredoc start, without consuming anything.
+// Tree-sitter treats all of it as lookahead of the start token, so an edit
+// in the body or right after it reparses the statement instead of reusing
+// a node that ended before the body.
+static void peek_past_heredoc(TSLexer *lexer, const uint8_t *word, size_t length) {
+    int32_t codepoints[MAX_HEREDOC_WORD_SIZE];
+    size_t count = utf8_to_codepoints(codepoints, word, length);
+    for (;;) {
+        while (!lexer->eof(lexer) && lexer->lookahead != '\n') {
+            lex_advance(lexer);
+        }
+        if (lexer->eof(lexer)) {
+            return;
+        }
+        lex_advance(lexer);
+        while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+            lex_advance(lexer);
+        }
+        size_t matched = 0;
+        while (matched < count && !lexer->eof(lexer) && lexer->lookahead == codepoints[matched]) {
+            lex_advance(lexer);
+            matched++;
+        }
+        if (matched == count
+            && (lexer->eof(lexer) || lexer->lookahead == '\n' || lexer->lookahead == '\r')) {
+            break;
+        }
+    }
+    while (!lexer->eof(lexer) && iswspace(lexer->lookahead)) {
+        lex_advance(lexer);
+    }
+}
+
 static bool check_for_heredoc_start(State *state, TSLexer *lexer, const bool *valid_symbols) {
     // Note: calling get_column(lexer) at EOF seems to cause loops, so make sure EOF is checked first
     if (valid_symbols[HEREDOC_BODY_START]
@@ -2626,6 +2661,8 @@ static bool inner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols)
                         array_extend(&heredoc.identifier, length, word);
                         push_heredoc(state, heredoc);
                         lexer->result_symbol = HEREDOC_START;
+                        lexer->mark_end(lexer);
+                        peek_past_heredoc(lexer, word, length);
                         return true;
                     }
                 }

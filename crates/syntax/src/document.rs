@@ -262,20 +262,7 @@ impl Document {
         // Tree-sitter can recover from an error differently when it reuses
         // the old tree, so a broken buffer would depend on its edit history.
         // Parse it from scratch, as a fresh server would.
-        // After a heredoc terminator, whether a newline ends the statement
-        // depends on how the next line starts, and tree-sitter can keep the
-        // old decision. Reparse when an edited line starts like a
-        // continuation in a file with heredocs.
-        let continuation = |source: &str, from: usize, to: usize| {
-            let first = source[..from].rfind('\n').map_or(0, |n| n + 1);
-            source[first..to.min(source.len())]
-                .lines()
-                .any(|line| line.trim_start().starts_with(['.', ':', '#']))
-        };
-        if self.tree.root_node().has_error()
-            || (text.contains("<<-")
-                && (continuation(&text, start, new_end) || continuation(old, start, old_end)))
-        {
+        if self.tree.root_node().has_error() {
             self.edited = None;
             self.tree = parser.parse(&text, None).expect("parser configured");
         }
