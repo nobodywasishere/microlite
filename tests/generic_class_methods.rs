@@ -66,3 +66,22 @@ fn class_methods_on_an_instantiated_generic_keep_its_arguments() {
         assert_eq!(hover(expression), "result : Crate(Text)", "{expression}");
     }
 }
+
+// Crystal binds an uninstantiated generic type's parameters from the
+// arguments and block of any class method, not only `new`.
+#[test]
+fn class_methods_on_an_uninstantiated_generic_bind_its_parameters() {
+    for (expression, expected) in [
+        ("Crate.from(1)", "Crate(Int32)"),
+        ("Crate.make { 1 }", "Crate(Int32)"),
+        ("Crate.declared { Text.new }", "Crate(Text)"),
+        ("Crate.sized(3) { |i| i }", "Crate(Int32)"),
+        ("Crate.make { 1 }.get", "Int32"),
+    ] {
+        assert_eq!(
+            hover(expression),
+            format!("result : {expected}"),
+            "{expression}"
+        );
+    }
+}

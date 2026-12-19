@@ -1193,6 +1193,19 @@ impl<'a> Ctx<'a> {
         dispatch: &crate::parameters::Dispatch,
         depth: u8,
     ) -> Option<Receiver> {
+        // On an uninstantiated generic type, bind its parameters from the
+        // arguments and block, then answer for the bound type.
+        if target.class
+            && let [(_, method)] = matches
+            && let Some(bound) = self.constructed_type(node, target, method, dispatch, depth + 1)
+            && !forall::any_name(&bound, |part| part == UNKNOWN)
+        {
+            let target = Receiver {
+                name: self.paths.typed(&bound),
+                class: true,
+            };
+            return self.selected_result(node, &target, name, matches, dispatch, depth + 1);
+        }
         let mut budget = Limits::summary_budget(depth)?;
         if target.class
             && name == "new"

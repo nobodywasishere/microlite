@@ -375,10 +375,13 @@ impl<'a> Ctx<'a> {
 
     // Calling new on a bare generic gives the initializer its owner's
     // free variables. An explicit instantiation already has concrete ones.
+    // A class method called on an uninstantiated generic type, such as
+    // `Array.new(3) { |i| i.to_s }` or `Crate.from("x")`, binds the type's
+    // parameters from its arguments and block, as Crystal does.
     fn constructor_parameters(&self, recv: &Receiver, d: &Declaration) -> Option<Vec<&'a str>> {
         if !recv.class
             || recv.name != d.owner()
-            || !(d.name == "initialize" || d.class_method && d.name == "new")
+            || !(d.name == "initialize" || d.class_method)
             || d.signature.contains("forall")
         {
             return None;
@@ -435,7 +438,7 @@ impl<'a> Ctx<'a> {
         wanted: &str,
         whole: Option<&str>,
     ) -> Option<(u8, Vec<(usize, String)>)> {
-        if !decl.signature.contains("forall") && decl.name != "initialize" && decl.name != "new" {
+        if !decl.signature.contains("forall") && decl.name != "initialize" && !decl.class_method {
             return None;
         }
         let recv = receiver();
@@ -512,6 +515,29 @@ impl<'a> Ctx<'a> {
             };
             vars.constrain(self, recv, method, ty, value)?;
         }
+        // A block's declared result binds variables too, as the T in
+        // `def self.new(size : Int, & : Int32 -> T)`.
+        if let Some(ty) = method
+            .parameters
+            .iter()
+            .find(|p| p.kind == ParameterKind::Block)
+            .and_then(|p| p.ty.as_deref())
+            && let Some((inputs, output)) = super::blocks::signature(ty)
+            && vars.mentions(output)
+        {
+            let actual = if let Some(block) = node.child_by_field_name("block") {
+                self.block_result(block)
+            } else {
+                let args = node.child_by_field_name("arguments")?;
+                let block = args
+                    .named_children(&mut args.walk())
+                    .find(|n| n.kind() == "block_argument")?;
+                let input = *inputs.first()?;
+                let source = vars.resolve(self, recv, method, input, false)?;
+                self.project_member(self.paths.member(&source), block.named_child(0)?, depth)
+            };
+            vars.constrain(self, recv, method, output, actual)?;
+        }
         Some(vars)
     }
 
@@ -571,28 +597,7 @@ impl<'a> Ctx<'a> {
         else {
             return self.call_summary_result(target, method, (node, dispatch), depth);
         };
-        let mut vars = self.bind_inputs(node, target, method, dispatch, depth)?;
-        if let Some(ty) = method
-            .parameters
-            .iter()
-            .find(|p| p.kind == ParameterKind::Block)
-            .and_then(|p| p.ty.as_deref())
-            && let Some((inputs, output)) = super::blocks::signature(ty)
-            && vars.mentions(output)
-        {
-            let actual = if let Some(block) = node.child_by_field_name("block") {
-                self.block_result(block)
-            } else {
-                let args = node.child_by_field_name("arguments")?;
-                let block = args
-                    .named_children(&mut args.walk())
-                    .find(|n| n.kind() == "block_argument")?;
-                let input = *inputs.first()?;
-                let source = vars.resolve(self, target, method, input, false)?;
-                self.project_member(self.paths.member(&source), block.named_child(0)?, depth)
-            };
-            vars.constrain(self, target, method, output, actual)?;
-        }
+        let vars = self.bind_inputs(node, target, method, dispatch, depth)?;
         self.summary_result(
             target,
             method,
