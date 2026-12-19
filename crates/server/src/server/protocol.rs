@@ -172,7 +172,7 @@ pub(super) fn hover(hover: Option<Hover<'_>>) -> Value {
     json!({"contents":contents, "range":hover.range.json()})
 }
 
-pub(super) fn completion(items: Vec<Completion>) -> Value {
+pub(super) fn completion(items: Vec<Completion>, zed: bool) -> Value {
     Value::Array(
         items
             .into_iter()
@@ -192,6 +192,13 @@ pub(super) fn completion(items: Vec<Completion>) -> Value {
                 };
                 let mut result = json!({"label":item.label,"kind":kind,"detail":item.detail,
             "textEdit":{"newText":item.edit.text,"range":item.edit.span.json()}});
+                if let Some(owner) = item.owner {
+                    // Zed uses detail in preference to labelDetails.description.
+                    if zed && !item.detail.starts_with("Possible match: ") {
+                        result["detail"] = json!(format!("{} · {owner}", item.detail));
+                    }
+                    result["labelDetails"] = json!({"description":owner});
+                }
                 if let Some(docs) = item.documentation {
                     result["documentation"] = json!({"kind":"markdown","value":docs});
                 }

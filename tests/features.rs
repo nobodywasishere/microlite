@@ -1193,3 +1193,33 @@ fn stringify_splices_have_string_type_even_when_command_output_is_unknown() {
         );
     }
 }
+
+#[test]
+fn method_completions_show_the_declaring_mixin_without_changing_edits() {
+    let source = "module App::Actions\n  def execute; end\nend\nclass Job\n  include App::Actions\nend\nJob.new.ex";
+    for client in ["Zed", "other"] {
+        let mut server = Server::default();
+        server.request(json!({"method":"initialize","params":{"clientInfo":{"name":client}}}));
+        server.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":URI,"version":1,"text":source
+            }}}),
+        );
+        let response = server
+            .request(json!({"method":"textDocument/completion","id":1,
+            "params":{"textDocument":{"uri":URI},"position":position(source)}}))
+            .unwrap();
+        let item = &response["result"][0];
+        assert_eq!(item["label"], "execute", "{response}");
+        assert_eq!(item["textEdit"]["newText"], "execute");
+        assert_eq!(item["labelDetails"]["description"], "App::Actions");
+        assert_eq!(
+            item["detail"],
+            if client == "Zed" {
+                "def execute · App::Actions"
+            } else {
+                "def execute"
+            }
+        );
+    }
+}

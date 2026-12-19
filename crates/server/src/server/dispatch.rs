@@ -182,6 +182,9 @@ impl Server {
     fn initialize(&mut self, params: &Value) -> Reply {
         self.invalidate(ChangeSet::Target(None));
         self.projects = Project::folders(params);
+        self.zed_completion_details = params["clientInfo"]["name"]
+            .as_str()
+            .is_some_and(|name| name.split_whitespace().next() == Some("Zed"));
         self.windows_files = params["microliteHost"]["platform"]
             .as_str()
             .map_or(cfg!(windows), |host| host == "win32");

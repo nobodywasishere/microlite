@@ -201,7 +201,7 @@ impl Server {
                     microlite_ide::completion(&mut analysis, start, |source| {
                         self.shard(source) == shard
                     });
-                let items = protocol::completion(items);
+                let items = protocol::completion(items, self.zed_completion_details);
                 if incomplete {
                     json!({"isIncomplete": true, "items": items})
                 } else {

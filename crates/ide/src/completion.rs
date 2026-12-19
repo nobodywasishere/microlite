@@ -14,6 +14,7 @@ pub struct Completion {
     pub label: String,
     pub kind: CompletionKind,
     pub detail: String,
+    pub owner: Option<String>,
     pub documentation: Option<String>,
     pub edit: TextEdit,
 }
@@ -142,7 +143,8 @@ impl<'a> Candidates<'a> {
     }
 
     fn method(&mut self, d: &Declaration) {
-        self.add(
+        self.add_owned(
+            d.owner(),
             &d.name,
             CompletionKind::Method,
             &d.signature,
@@ -151,6 +153,18 @@ impl<'a> Candidates<'a> {
     }
 
     fn add(&mut self, name: &str, kind: CompletionKind, detail: &str, docs: Option<&str>) {
+        self.add_owned("", name, kind, detail, docs);
+    }
+
+    fn add_owned(
+        &mut self,
+        owner: &str,
+        name: &str,
+        kind: CompletionKind,
+        detail: &str,
+        docs: Option<&str>,
+    ) {
+        let owner = || (!owner.is_empty()).then(|| owner.to_owned());
         if !name.starts_with(self.prefix) {
             return;
         }
@@ -163,6 +177,7 @@ impl<'a> Candidates<'a> {
             {
                 self.items[i].documentation = Some(text.to_owned());
                 self.items[i].detail = detail.to_owned();
+                self.items[i].owner = owner();
             }
         } else {
             self.seen.insert(name.to_owned(), self.items.len());
@@ -176,6 +191,7 @@ impl<'a> Candidates<'a> {
                 label: name.to_owned(),
                 kind,
                 detail: detail.to_owned(),
+                owner: owner(),
                 documentation: docs.map(str::to_owned),
                 edit: TextEdit {
                     span: self.range,

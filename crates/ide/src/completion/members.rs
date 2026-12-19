@@ -131,7 +131,8 @@ fn unknown_members(ctx: &Ctx<'_>, obj: Node, out: &mut Candidates<'_>) {
         {
             continue;
         }
-        out.add(
+        out.add_owned(
+            d.owner(),
             &d.name,
             Method,
             &format!("Possible match: {}#{}", d.owner(), d.name),
@@ -175,7 +176,8 @@ fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut C
     if recv.class
         && let Some(ctor) = ctx.constructor(obj, &recv, out.include)
     {
-        out.add(
+        out.add_owned(
+            ctor.owner(),
             "new",
             Constructor,
             &ctor.signature,
