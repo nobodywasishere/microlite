@@ -526,6 +526,9 @@ impl<'a> Ctx<'a> {
                 if let Some(ty) = declared_spelling(self.doc, def).filter(|&ty| ty != UNKNOWN) {
                     return narrow(value(&self.resolve_type(expr, ty)));
                 }
+                if def.kind() == "out" {
+                    return narrow(self.out_type(def, depth + 1));
+                }
                 if def.kind() == "rescue" {
                     return value("Exception");
                 }

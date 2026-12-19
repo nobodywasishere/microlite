@@ -295,3 +295,142 @@ end"#;
     points_to(&format!("{api}\nNative::Pair.new.¦x = 1"), 4, 4);
     points_to(&format!("{api}\nNative.sta¦tus = 2_i16"), 11, 3);
 }
+
+#[test]
+fn lib_conversions_check_the_result_of_to_unsafe_and_callback_parameters() {
+    let api = r#"lib Native
+  alias BytePtr = UInt8*
+  alias Compare = Int32, Int32 -> Int32
+  fun print(ptr : BytePtr, ...) : Int32
+  fun compare(left : Int32, right : Int32, f : Compare) : Int32
+  fun subscribe(f : Int32 -> Void) : Bool
+  fun context(p : Void*) : Bool
+end
+class String
+  def to_unsafe : UInt8*; end
+end
+struct Label
+  def to_unsafe; "label".to_unsafe; end
+end
+struct Other
+  def to_unsafe : Int32*; end
+end
+struct TakesArg
+  def to_unsafe(x : Int32) : UInt8*; end
+end"#;
+    for (call, expected) in [
+        (r#"Native.print("%d", 123)"#, "Int32"),
+        ("Native.print(Label.new)", "Int32"),
+        ("Native.print(ptr: Label.new)", "Int32"),
+        ("Native.context(Other.new)", "Bool"),
+        ("Native.print(Other.new)", "_"),
+        ("Native.print(TakesArg.new)", "_"),
+        ("Native.print(123)", "_"),
+        ("Native.print", "_"),
+        (
+            "Native.compare(1, 2, ->(a : Int32, b : Int32) { a <=> b })",
+            "Int32",
+        ),
+        (
+            "Native.compare(1, 2, ->(a : Int32, b : Int32) { true })",
+            "_",
+        ),
+        ("Native.compare(1, 2, ->(a : Int32) { a })", "_"),
+        ("Native.subscribe(->(a : Int32) { true })", "Bool"),
+        ("Native.subscribe(->(a : Int64) { true })", "_"),
+        ("Native.subscribe(nil)", "Bool"),
+    ] {
+        result_type(api, call, expected);
+    }
+}
+
+#[test]
+fn exported_functions_do_not_apply_lib_conversions() {
+    let api = "fun check(x : UInt8*) : Bool; true; end";
+    result_type(api, "check(nil)", "_");
+    result_type(api, "check(false)", "_");
+    result_type(api, "check(out value)", "_");
+}
+
+#[test]
+fn variadic_arguments_must_have_a_c_representation() {
+    let api = r#"lib Native
+  fun report(n : UInt64, ...) : Int32
+end
+struct Count
+  def to_u64! : UInt64; end
+end
+struct Broken
+  def to_u64! : UInt8; end
+end
+struct Message
+  def to_unsafe : UInt8*; end
+end
+struct NonPrimitive
+  def to_unsafe : Message; end
+end"#;
+    for expr in [
+        "Native.report(Count.new, 123, nil)",
+        "Native.report(1, Message.new)",
+    ] {
+        result_type(api, expr, "Int32");
+    }
+    for expr in [
+        "Native.report(Broken.new)",
+        "Native.report(1, Count.new)",
+        "Native.report(1, NonPrimitive.new)",
+        "Native.report(1, out value)",
+    ] {
+        result_type(api, expr, "_");
+    }
+}
+
+#[test]
+fn out_arguments_bind_the_pointee_only_on_matching_lib_calls() {
+    let api = r#"lib Native
+  alias Count = UInt32
+  alias Target = Count*
+  fun read(flag : Bool, result : Target) : Bool
+  fun read_pointer(UInt8**) : Int32
+  fun address(x : Void*) : Int32
+  type Opaque = Void
+  fun void_handle(x : Opaque*) : Int32
+end"#;
+    for call in [
+        "Native.read(true, out count)",
+        "ok = Native.read(result: out count, flag: false)",
+        "ok = Native.read(true, out count)",
+    ] {
+        let src = format!("{api}\n{call}\nco¦unt");
+        assert_eq!(
+            query("hover", &src)["contents"]["value"],
+            "count : UInt32",
+            "{call}"
+        );
+        points_to(&src, api.lines().count(), call.find("count").unwrap());
+        let hints = query("inlayHint", &src);
+        assert!(
+            hints
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == ": UInt32"),
+            "{hints}"
+        );
+    }
+    result_type(
+        &format!("{api}\nNative.read_pointer(out buffer)"),
+        "buffer",
+        "Pointer(UInt8)",
+    );
+    result_type(api, "Native.read(true, out _)", "Bool");
+    result_type(api, "Native.read(out flag, nil)", "_");
+    result_type(api, "Native.address(out ptr)", "_");
+    result_type(api, "Native.void_handle(out ptr)", "_");
+    result_type(&format!("{api}\nNative.read(123, out count)"), "count", "_");
+    result_type(
+        &format!("{api}\nNative.read(true, out count)\ncount = 3"),
+        "count",
+        "Int32",
+    );
+}

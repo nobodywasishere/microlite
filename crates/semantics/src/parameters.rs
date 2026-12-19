@@ -471,18 +471,26 @@ impl<'a> Ctx<'a> {
         dispatch: &mut Dispatch<'b>,
         receiver: Option<&Receiver>,
     ) -> Vec<(&'b str, &'b Declaration, Vec<usize>)> {
-        let result: Vec<_> = candidates
+        let has_out = call.args.iter().any(|arg| arg.value().kind() == "out");
+        let mut result: Vec<_> = candidates
+            .filter(|(_, d)| !has_out || d.foreign || d.macro_scope.is_some())
             .filter_map(|(uri, d)| Some((uri, d, call.mapping(d, true)?)))
             .collect();
+        if has_out && result.is_empty() {
+            dispatch.incompatible = true;
+        }
         if !call.args.is_empty()
             && (result.len() > 1
                 || result.first().is_some_and(|(_, d, map)| {
-                    map.iter()
-                        .any(|&slot| restriction(&d.parameters[slot]).is_some())
+                    d.foreign
+                        || map
+                            .iter()
+                            .any(|&slot| restriction(&d.parameters[slot]).is_some())
                 }))
         {
             let api = self.call_macro_api(call);
             let types = self.call_evidence(call, depth, api.is_some());
+            result.retain(|(_, d, slots)| !d.foreign || self.lib_arguments(call, d, slots, &types));
             let selected = select(
                 self,
                 result,
@@ -572,6 +580,11 @@ impl<'a> Ctx<'a> {
             });
         }
         if matches.is_empty() && !dispatch.distributed {
+            // Keep the declaration available for navigation even when
+            // the call cannot satisfy the external signature.
+            if targets.iter().all(|(_, d)| d.foreign) {
+                dispatch.incompatible = true;
+            }
             targets
         } else {
             matches.into_iter().map(|(uri, d, _)| (uri, d)).collect()

@@ -146,9 +146,12 @@ impl<'a> Ctx<'a> {
                 if let Some(id) = node.named_child(0)
                     && id.kind() == "identifier"
                     && visible(id)
-                    && self.binding(id, self.doc.source(id)).is_none()
+                    && !self
+                        .bindings(id, id.start_byte())
+                        .iter()
+                        .any(|&prior| self.doc.source(prior) == self.doc.source(id))
                 {
-                    add(id, None);
+                    add(id, self.hint_type(id));
                 }
             }
             "assign" | "const_assign" | "op_assign"

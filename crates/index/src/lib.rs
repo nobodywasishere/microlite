@@ -229,7 +229,7 @@ pub struct Declaration {
     owner: PathId,
     pub kind: u8,
     pub class_method: bool,
-    /// A lib function or a lib field exposed as a method.
+    /// A C type, function or field declared in a lib, including field accessors.
     pub foreign: bool,
     pub private: bool,
     pub protected: bool,
@@ -1082,7 +1082,7 @@ fn receiver_projection(
         "call" => projection(paths, doc, expr, |obj| {
             receiver_projection(paths, doc, method, obj, depth + 1)
         }),
-        _ => None,
+        _ => literal_summary(paths, doc, expr).map(Summary::Named),
     }
 }
 
@@ -1975,12 +1975,14 @@ impl Index {
                     })
                 }),
             class_method: class.is_some() || (kind == 12 && !owner.is_empty()),
-            foreign: matches!(node.kind(), "c_struct_fields" | "union_fields")
-                || matches!(node.kind(), "fun_def" | "global_var")
-                    && node
-                        .parent()
-                        .and_then(|n| n.parent())
-                        .is_some_and(|n| n.kind() == "lib_def"),
+            foreign: matches!(
+                node.kind(),
+                "c_struct_fields" | "union_fields" | "c_struct_def" | "union_def" | "type_def"
+            ) || matches!(node.kind(), "fun_def" | "global_var")
+                && node
+                    .parent()
+                    .and_then(|n| n.parent())
+                    .is_some_and(|n| n.kind() == "lib_def"),
             signature: signature.to_string(),
             return_slot: if (node.kind() == "method_def"
                 || kind == 14 && node.kind() == "const_assign")

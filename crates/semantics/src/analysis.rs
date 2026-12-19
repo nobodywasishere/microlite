@@ -2,6 +2,7 @@ mod blocks;
 mod collections;
 mod conditions;
 mod declared_checks;
+mod ffi;
 mod fields;
 mod forall;
 pub(crate) use forall::free_parameter;
@@ -387,6 +388,7 @@ impl<'a> Ctx<'a> {
                     if statement.end_byte() > byte {
                         break;
                     }
+                    ffi::out_bindings(statement, &mut visible);
                     let field = match statement.kind() {
                         "macro_statement" if self.doc.macro_context(node) => {
                             if let Some(stmts) = statement.named_child(0) {
@@ -475,6 +477,7 @@ impl<'a> Ctx<'a> {
         if let Some(def) = node.parent() {
             let field = match def.kind() {
                 kind if hints::parameter(kind) || kind == "fun_param" => "name",
+                "out" if node.kind() == "identifier" => return Some(node),
                 "rescue" => "variable",
                 "assign" => "lhs",
                 "type_declaration" | "macro_for" => "var",

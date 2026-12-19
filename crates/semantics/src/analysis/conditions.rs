@@ -52,6 +52,7 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 "call" => {
+                    super::ffi::out_bindings(n, visible);
                     if let Some(receiver) = n.child_by_field_name("receiver") {
                         pending.push((receiver, None));
                     }
