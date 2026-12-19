@@ -5,6 +5,15 @@ use super::*;
 use std::borrow::Cow;
 
 impl Server {
+    // Additional files can add candidates even for a known receiver.
+    fn completion_list(&self, items: Value, incomplete: bool) -> Value {
+        if incomplete || self.index_state != IndexState::Ready {
+            json!({"isIncomplete": true, "items": items})
+        } else {
+            items
+        }
+    }
+
     pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
         let f = self.open.get(uri).ok_or(INVALID)?;
         if self.index_state != IndexState::Ready || syntax_only {
@@ -148,15 +157,15 @@ impl Server {
                 return Ok(match method {
                     Query::Definition
                     | Query::TypeDefinition
-                    | Query::Implementation
-                    | Query::Completion => json!([]),
+                    | Query::Implementation => json!([]),
+                    Query::Completion => self.completion_list(json!([]), false),
                     _ => Value::Null,
                 });
             };
             if method == Query::Completion
                 && let Some(items) = self.require_completion(uri, doc, byte)
             {
-                return Ok(items);
+                return Ok(self.completion_list(items, false));
             }
             (doc, byte, byte)
         };
@@ -211,11 +220,7 @@ impl Server {
                         self.shard(source) == shard
                     });
                 let items = protocol::completion(items, self.completion_label_details);
-                if incomplete {
-                    json!({"isIncomplete": true, "items": items})
-                } else {
-                    items
-                }
+                self.completion_list(items, incomplete)
             }
         };
         drop(answer);

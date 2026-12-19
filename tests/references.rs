@@ -218,6 +218,10 @@ fn an_active_scan_answers_project_queries_but_blocks_rename() {
             .request(json!({"id":2,"method":method,"params":at}))
             .unwrap();
         assert!(response.get("result").is_some(), "{method}: {response}");
+        if method == "textDocument/completion" {
+            assert_eq!(response["result"]["isIncomplete"], true);
+            assert!(response["result"]["items"].is_array());
+        }
     }
     // A rename from a partial index could miss edits.
     for method in ["textDocument/prepareRename", "textDocument/rename"] {
@@ -227,7 +231,35 @@ fn an_active_scan_answers_project_queries_but_blocks_rename() {
         assert_eq!(response["error"]["code"], -32803, "{method}: {response}");
     }
     server.request(json!({"method":"microlite/indexing","params":{"active":false}}));
+    let completed = server
+        .request(json!({"id":3,"method":"textDocument/completion","params":at}))
+        .unwrap();
+    assert!(completed["result"].is_array(), "{completed}");
     assert_eq!(refs(&mut server, ENTRY, 2, 6, true).len(), 3);
+}
+
+#[test]
+fn incomplete_scans_do_not_finalize_require_candidates_or_allow_rename() {
+    let mut server = workspace();
+    open(&mut server, ENTRY, CALLER);
+    let at = json!({"textDocument":{"uri":ENTRY},"position":{"line":0,"character":13}});
+    let completion = |server: &mut Server| {
+        server
+            .request(json!({"id":1,"method":"textDocument/completion","params":at}))
+            .unwrap()["result"]
+            .clone()
+    };
+    let expected = completion(&mut server);
+    assert!(!expected.as_array().unwrap().is_empty());
+    server.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+    assert_eq!(completion(&mut server)["items"], expected);
+    server
+        .request(json!({"method":"microlite/indexing","params":{"active":false,"complete":false}}));
+    assert_eq!(completion(&mut server)["isIncomplete"], true);
+    assert_eq!(
+        rename(&mut server, ENTRY, 2, 6, None)["error"]["code"],
+        -32803
+    );
 }
 
 #[test]

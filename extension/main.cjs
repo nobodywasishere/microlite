@@ -589,6 +589,7 @@ async function connect(context) {
     if (failure) return;
     failure = error;
     indexing?.dispose();
+    changed.fire();
     for (const entry of pending.values()) entry.reject(error);
     pending.clear();
     worker.terminate();
@@ -623,7 +624,10 @@ async function connect(context) {
     worker.on("exit", code => fail(new Error("Microlite worker exited with code " + code)));
   }
   const hints = new vscode.EventEmitter(), changed = new vscode.EventEmitter();
-  context.subscriptions.push(hints, changed, { dispose: () => fail(new Error("Microlite stopped")) });
+  context.subscriptions.push(hints, { dispose() {
+    fail(new Error("Microlite stopped"));
+    changed.dispose();
+  } });
 
   // A reply may refer to a different document than the one under the cursor.
   // Background indexing and disk updates hidden by open buffers don't
@@ -684,6 +688,7 @@ async function connect(context) {
     const capabilities = { textDocument: { completion: { completionItem: { labelDetailsSupport: true } } } };
     await request("initialize", { processId: null, capabilities, workspaceFolders, microliteHost });
     notify("initialized", {});
+    notify("microlite/indexing", { active: true }, true);
     indexing = indexingStatus();
   } finally {
     if (browser) URL.revokeObjectURL(url);
@@ -881,7 +886,7 @@ function liveDiagnostics(context, client) {
     pending.set(uri, timer);
   }
   function refresh(changed) {
-    if (!client.indexed) return;
+    if (!client.indexed || client.stopped) return;
     // A buffer edit already schedules its own check. Debounce its siblings
     // separately so the worker can check the active document first.
     const folder = changed && root(changed);
@@ -896,7 +901,7 @@ function liveDiagnostics(context, client) {
     pending.clear();
     open.clear();
   } });
-  return { schedule, clear, refresh };
+  return { schedule, clear };
 }
 
 function diagnostic(item) {
@@ -1027,9 +1032,26 @@ async function enter(client) {
   }
 }
 
+// Hold renames on the host until both initial scans settle. Other queries
+// can continue, and an edit, cancellation or worker failure ends the wait.
+async function waitForIndex(client, token, stale) {
+  let changed, cancellation;
+  await new Promise(resolve => {
+    changed = client.changed.event(() => {
+      if (client.indexed !== undefined || client.stopped || stale()) resolve();
+    });
+    cancellation = token.onCancellationRequested?.(resolve);
+  });
+  changed.dispose();
+  cancellation?.dispose();
+}
+
 exports.activate = async context => {
   const client = await connect(context);
-  const library = await loadLibrary(context, client).catch(error => console.warn("Microlite:", error));
+  const library = await loadLibrary(context, client).catch(error => {
+    client.scanFailed = true;
+    console.warn("Microlite:", error);
+  });
   if (client.stopped) return;
   const live = liveDiagnostics(context, client);
   const documentId = doc => ({ uri: doc.uri.toString() });
@@ -1046,10 +1068,16 @@ exports.activate = async context => {
     if (token.isCancellationRequested || !languageId(doc)) return;
     const renaming = method === "rename" || method === "prepareRename";
     const incomplete = () => !client.indexed || client.scanFailed || client.reading.size;
-    if (renaming && incomplete()) throw new Error("Rename requires a complete workspace index.");
     const local = ["documentSymbol", "foldingRange", "selectionRange", "codeAction"].includes(method);
     const version = doc.version;
     const stale = () => token.isCancellationRequested || doc.isClosed || version !== doc.version;
+    if (renaming) {
+      if (client.indexed === undefined && !client.stopped && !stale()) {
+        await waitForIndex(client, token, stale);
+      }
+      if (stale() || client.stopped) return;
+      if (incomplete()) throw new Error("Rename requires a complete workspace index.");
+    }
     const revision = client.revision;
     const result = await client.request("textDocument/" + method, {
       textDocument: documentId(doc), ...params
@@ -1258,10 +1286,11 @@ exports.activate = async context => {
   client.filesReady = syncFiles(context, client, library);
   Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
+    client.notify("microlite/indexing", { active: false, complete: client.indexed && !client.scanFailed }, true);
     client.indexing.dispose();
     // Answers given during indexing used a partial index. Ask again.
     client.hints.fire();
-    live.refresh();
+    client.changed.fire();
     for (const result of results) {
       if (result.status === "rejected" && !client.stopped) console.error(result.reason);
     }

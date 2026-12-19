@@ -220,12 +220,13 @@ async function activate(t, {
     Uri, FileType: { File: 1, Directory: 2, SymbolicLink: 64 }, env: { remoteName },
     Location: args("uri", "range"), Position: args("line", "character"), Range: args("start", "end"),
     EventEmitter: class {
+      listeners = new Set();
       event = listener => {
-        this.listener = listener;
-        return { dispose: () => { this.listener = undefined; } };
+        this.listeners.add(listener);
+        return { dispose: () => this.listeners.delete(listener) };
       };
-      fire(value) { this.listener?.(value); }
-      dispose() { this.listener = undefined; }
+      fire(value) { for (const listener of this.listeners) listener(value); }
+      dispose() { this.listeners.clear(); }
     },
     MarkdownString: class {
       constructor(value) { this.value = value; }
@@ -253,7 +254,10 @@ async function activate(t, {
       document.getText = () => text;
       events.get("change")({ document, contentChanges: [{ text }] });
     },
-    labels: async (d, p = pos(2, 7)) => (await providers.get("completion")(d, p, {})).map(completionLabel),
+    async labels(d, p = pos(2, 7)) {
+      const list = await providers.get("completion")(d, p, {});
+      return (list.items ?? list).map(completionLabel);
+    },
     dispose() { context.subscriptions.splice(0).forEach(d => d.dispose()); }
   };
   // Exercise the classic worker script with a browser-style self and MessagePort.
@@ -693,7 +697,8 @@ test("plain documentation stays literal and signature offsets survive conversion
 
 test("applying completion edits cannot duplicate Crystal @ or ? punctuation", async t => {
   const a = doc(sourceUri, caller), b = doc(userUri, user);
-  const { providers } = await activate(t, { documents: [a, b] });
+  const { providers, indexing } = await activate(t, { documents: [a, b] });
+  await indexing.closed.promise;
   for (const [document, cursor, label, expected] of [
     [a, pos(2, 12), "ready?", "  user.ready?"], [b, pos(6, 7), "@name", "    @name"]
   ]) {
@@ -854,6 +859,7 @@ test("outlines survive unrelated edits but never changes to their own buffer", a
 test("cancellation releases a request immediately, even with no worker reply", async t => {
   const a = doc(sourceUri, caller);
   const host = await activate(t, { documents: [a] });
+  await host.indexing.closed.promise;
   const symbols = host.providers.get("symbols");
   const before = host.sent.length;
   assert.equal(await symbols(a, { isCancellationRequested: true }), undefined);
@@ -890,11 +896,12 @@ test("non-Crystal documents, empty changes and reads after disposal have no side
   slow.resolve(user);
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(host.stopped);
-  assert.deepEqual(host.sent.map(m => m.method), ["initialize", "initialized"]);
+  assert.deepEqual(host.sent.map(m => m.method), ["initialize", "initialized", "microlite/indexing"]);
 });
 
 test("documents outside the workspace schemes, such as git: copies, are never synced", async t => {
   const host = await activate(t);
+  await host.indexing.closed.promise;
   const before = host.sent.length;
   const copy = doc(sourceUri.replace(/^memfs:/, "git:") + "?ref=HEAD", caller);
   host.events.get("open")(copy);
@@ -1089,6 +1096,7 @@ test("project queries are answered during indexing and inlay hints refresh after
   }
   assert.ok(host.sent.some(m => m.method === "workspace/symbol"));
   assert.equal(results.length, 11);
+  assert.equal(results[4].isIncomplete, true);
   // When indexing finishes, visible hints are requested again.
   const before = host.refreshes;
   slow.resolve("class Dependency\nend");
@@ -1426,6 +1434,7 @@ test("ECR.render resolves enum predicates and Float64 rounding on indexed getter
   ];
   const view = doc(Uri.parse(workspaceUri + "/src/svg/weather.ecr"), lines.join("\r\n"), "html.ecr");
   const host = await activate(t, { documents: [doc(entry, source.join("\n")), view], manifest: null });
+  await host.indexing.closed.promise;
   const number = new URL("stdlib/number.cr", root);
   const sdk = (await readFile(number, "utf8")).split("\n");
   const round = "def round(mode : RoundingMode = :ties_even) : self";
@@ -1556,6 +1565,7 @@ test("nodoc completion respects nested shards and unsaved overrides in the WASM 
 test("require completion replaces the path and leaves exactly one closing quote", async t => {
   const main = doc(sourceUri, "");
   const host = await activate(t, { documents: [main, doc(userUri, user)] });
+  await host.indexing.closed.promise;
   for (const suffix of ['"', ""]) {
     const before = 'require "./us';
     const line = before + suffix;
@@ -1958,13 +1968,16 @@ for (const browser of [true, false]) {
     const slow = Promise.withResolvers();
     const host = await activate(t, { browser, documents: [a], files: new Map([[userUri, slow.promise]]) });
     const where = pos(2, 10);
-    await assert.rejects(host.prepare(a, where, {}), /complete workspace index/);
+    const rename = name => host.providers.get("rename")(a, where, name, {});
+    const preparing = host.prepare(a, where, {});
+    const renaming = rename("active?");
+    await workerTurn();
+    assert.ok(!host.sent.some(m => /rename$/i.test(m.method)));
     slow.resolve(user);
     await host.indexing.closed.promise;
-    assert.deepEqual(structuredClone(await host.prepare(a, where, {})),
+    assert.deepEqual(structuredClone(await preparing),
       { placeholder: "ready?", range: span(2, 7, 13) });
-    const rename = name => host.providers.get("rename")(a, where, name, {});
-    const change = await rename("active?");
+    const change = await renaming;
     assert.deepEqual(structuredClone(change.edits), [
       { uri: sourceUri, range: span(2, 7, 13), text: "active?" },
       { uri: userUri, range: span(2, 6, 12), text: "active?" }
@@ -1976,6 +1989,47 @@ for (const browser of [true, false]) {
     assert.equal(a.getText(), caller.replace("ready?", "debug"));
   });
 }
+
+test("held renames stop on cancellation, edit, close or worker failure", { timeout: 5000 }, async t => {
+  const a = doc(sourceUri, caller);
+  const slow = Promise.withResolvers();
+  const host = await activate(t, { documents: [a], files: new Map([[userUri, slow.promise]]) });
+  const prepare = token => host.prepare(a, pos(2, 10), token);
+  let cancel, disposed = false;
+  const token = { onCancellationRequested(fn) {
+    cancel = fn;
+    return { dispose() { disposed = true; } };
+  } };
+  const cancelled = prepare(token);
+  token.isCancellationRequested = true;
+  cancel();
+  assert.equal(await cancelled, undefined);
+  assert.ok(disposed);
+  const edited = prepare({});
+  host.edit(a, caller + "\n");
+  assert.equal(await edited, undefined);
+  const closed = prepare({});
+  a.isClosed = true;
+  host.events.get("close")(a);
+  assert.equal(await closed, undefined);
+  a.isClosed = false;
+  host.events.get("open")(a);
+  const stopped = prepare({});
+  host.failWorker();
+  assert.equal(await stopped, undefined);
+  slow.resolve(user);
+  assert.ok(!host.sent.some(m => /rename$/i.test(m.method)));
+});
+
+test("a failed initial read rejects a held rename without sending partial edits", async t => {
+  const a = doc(sourceUri, caller);
+  const slow = Promise.withResolvers();
+  const host = await activate(t, { documents: [a], files: new Map([[userUri, slow.promise]]) });
+  const rename = host.providers.get("rename")(a, pos(2, 10), "active?", {});
+  slow.reject(new Error("unreadable file"));
+  await assert.rejects(rename, /complete workspace index/);
+  assert.ok(!host.sent.some(m => /rename$/i.test(m.method)));
+});
 
 test("automatic end ignores stale worker replies and never intercepts other document edits", async t => {
   const file = doc(sourceUri, "def run");

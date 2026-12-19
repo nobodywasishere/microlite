@@ -49,7 +49,11 @@ impl Server {
                 if p["active"].as_bool().ok_or(INVALID)? {
                     s.begin_indexing();
                 } else {
-                    s.finish_indexing(true);
+                    let complete = match p.get("complete") {
+                        Some(value) => value.as_bool().ok_or(INVALID)?,
+                        None => true,
+                    };
+                    s.finish_indexing(complete);
                 }
                 Ok(Value::Null)
             },
