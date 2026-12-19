@@ -1,3 +1,4 @@
+const completionLabel = item => item.label.label ?? item.label;
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
@@ -252,7 +253,7 @@ async function activate(t, {
       document.getText = () => text;
       events.get("change")({ document, contentChanges: [{ text }] });
     },
-    labels: async (d, p = pos(2, 7)) => (await providers.get("completion")(d, p, {})).map(i => i.label),
+    labels: async (d, p = pos(2, 7)) => (await providers.get("completion")(d, p, {})).map(completionLabel),
     dispose() { context.subscriptions.splice(0).forEach(d => d.dispose()); }
   };
   // Exercise the classic worker script with a browser-style self and MessagePort.
@@ -364,11 +365,11 @@ for (const browser of [true, false]) {
     const complete = host.providers.get("completion");
     const initial = await complete(a, pos(7, 4), {});
     assert.equal(initial.isIncomplete, true);
-    assert.ok(initial.items.some(i => i.label === "inspect"));
-    assert.ok(!initial.items.some(i => i.label === "ready?"));
+    assert.ok(initial.items.some(item => completionLabel(item) === "inspect"));
+    assert.ok(!initial.items.some(item => completionLabel(item) === "ready?"));
     const typed = await complete(a, pos(7, 6), {});
     assert.equal(typed.isIncomplete, true);
-    assert.ok(typed.items.some(i => i.label === "ready?"));
+    assert.ok(typed.items.some(item => completionLabel(item) === "ready?"));
   });
 
   test(`${browser ? "web" : "desktop"} binds navigation and completion to already-open unsaved virtual files`, async t => {
@@ -383,7 +384,8 @@ for (const browser of [true, false]) {
     assert.deepEqual(hover.contents, { value: "def ready? : Bool", language: "crystal" });
     assert.deepEqual(structuredClone(hover.range), span(2, 7, 13));
     const completions = await providers.get("completion")(a, pos(2, 7), {});
-    const method = completions.find(i => i.label === "ready?");
+    const method = completions.find(item => completionLabel(item) === "ready?");
+    assert.equal(method.label.description, "User");
     assert.equal(method.kind, 1);
     assert.equal(method.detail, "def ready?");
     const symbols = await providers.get("symbols")(b, {});
@@ -443,7 +445,7 @@ for (const browser of [true, false]) {
     assert.match(hover.contents.value, /Search records/);
     assert.ok(!hover.contents.isTrusted);
     const items = await providers.get("completion")(a, pos(2, 10), {});
-    const docs = items.find(i => i.label === "search").documentation;
+    const docs = items.find(item => completionLabel(item) === "search").documentation;
     assert.match(docs.value ?? docs, /Search records/);
     for (const [column, expected] of [[14, 0], [20, 1]]) {
       const help = await providers.get("signature")(a, pos(2, column), {});
@@ -696,7 +698,7 @@ test("applying completion edits cannot duplicate Crystal @ or ? punctuation", as
     [a, pos(2, 12), "ready?", "  user.ready?"], [b, pos(6, 7), "@name", "    @name"]
   ]) {
     const items = await providers.get("completion")(document, cursor, {});
-    const item = items.find(i => i.label === label);
+    const item = items.find(item => completionLabel(item) === label);
     const line = document.getText().split(/\r?\n/)[cursor.line];
     assert.equal(item.range.start.line, cursor.line);
     assert.equal(item.range.end.line, cursor.line);
@@ -1150,7 +1152,7 @@ test("cancelled, changed and closed documents never send deferred analysis", asy
   const fresh = host.providers.get("completion")(a, pos(2, 7), {});
   slow.resolve(other);
   assert.deepEqual(await Promise.all([changed, closed]), [undefined, undefined]);
-  assert.ok((await fresh).some(c => c.label === "other?"));
+  assert.ok((await fresh).some(c => completionLabel(c) === "other?"));
   assert.ok(!host.sent.some(m => /\/(hover|definition|documentLink)$/.test(m.method)));
 });
 
@@ -1475,7 +1477,7 @@ test("ECR.render resolves enum predicates and Float64 rounding on indexed getter
       const token = span(line, column, column + name.length);
       assert.deepEqual(structuredClone(hover.range), token);
       const items = await host.providers.get("completion")(view, pos(line, column + name.length - 1), {});
-      const matches = items.filter(item => item.label === name);
+      const matches = items.filter(item => completionLabel(item) === name);
       assert.deepEqual(matches.map(item => [item.insertText, structuredClone(item.range)]), [[name, token]]);
     });
   }
@@ -1532,7 +1534,7 @@ for (const [file, language, browser] of [
       const left = "💡 <%-= " + expr;
       host.edit(template, lines.slice(0, 2).concat(left + " -%>").join("\r\n"));
       const items = await providers.get("completion")(template, pos(2, left.length), {});
-      const item = items.find(i => i.label === label);
+      const item = items.find(item => completionLabel(item) === label);
       assert.ok(item, expr);
       assert.deepEqual(structuredClone(item.range), span(2, left.length, left.length));
     }
@@ -1581,7 +1583,7 @@ test("require completion replaces the path and leaves exactly one closing quote"
     const line = before + suffix;
     host.edit(main, line);
     const items = await host.providers.get("completion")(main, pos(0, before.length), {});
-    const choice = items.find(i => i.label === "./user");
+    const choice = items.find(item => completionLabel(item) === "./user");
     assert.ok(choice, line);
     assert.equal(choice.kind, 16);
     assert.deepEqual(structuredClone(choice.range), span(0, 9, before.length));

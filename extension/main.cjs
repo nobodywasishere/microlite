@@ -1169,7 +1169,8 @@ exports.activate = async context => {
         const list = await request("completion", doc, token, { position: point(pos) });
         if (!list) return;
         const items = (Array.isArray(list) ? list : list.items).map(item => {
-          const result = new vscode.CompletionItem(item.label, item.kind - 1);
+          const label = item.labelDetails ? { label: item.label, ...item.labelDetails } : item.label;
+          const result = new vscode.CompletionItem(label, item.kind - 1);
           result.detail = item.detail;
           result.documentation = documentation(item.documentation);
           if (item.textEdit) {

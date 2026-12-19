@@ -1,3 +1,4 @@
+const completionLabel = item => item.label.label ?? item.label;
 const assert = require("node:assert/strict");
 const vscode = require("vscode");
 
@@ -35,7 +36,7 @@ exports.run = async function () {
   const at = (cmd, col, line = 2) => vscode.commands.executeCommand(
     "vscode.execute" + cmd + "Provider", main, new vscode.Position(line, col)
   );
-  const labels = async () => (await at("CompletionItem", 7)).items.map(i => i.label);
+  const labels = async () => (await at("CompletionItem", 7)).items.map(completionLabel);
   const edit = async (uri, range, text) => {
     const edits = new vscode.WorkspaceEdit();
     edits.replace(uri, range, text);
@@ -207,7 +208,7 @@ exports.run = async function () {
     assert.equal(source[start.line].slice(start.character, end.character), "starts_with?");
     assert.match(source[start.line], /str : String/);
   }
-  assert.ok((await at("CompletionItem", 8, 14)).items.some(i => i.label === "starts_with?"));
+  assert.ok((await at("CompletionItem", 8, 14)).items.some(item => completionLabel(item) === "starts_with?"));
   const [required] = await vscode.commands.executeCommand(
     "vscode.executeDefinitionProvider", main, new vscode.Position(0, 13)
   );
@@ -251,7 +252,7 @@ exports.run = async function () {
   assert.equal(doc.getText(search.range), "search");
   assert.match(search.contents[0].value, /Search records/);
   const matches = (await at("CompletionItem", 10, 8)).items;
-  const docs = matches.find(i => i.label === "search").documentation;
+  const docs = matches.find(item => completionLabel(item) === "search").documentation;
   assert.match(docs.value ?? docs, /Search records/);
   for (const [column, active] of [[14, 0], [20, 1]]) {
     const help = await at("SignatureHelp", column, 8);
@@ -362,7 +363,7 @@ exports.run = async function () {
     const list = await vscode.commands.executeCommand(
       "vscode.executeCompletionItemProvider", document.uri, new vscode.Position(line, column)
     );
-    const item = list.items.find(i => i.label === label);
+    const item = list.items.find(item => completionLabel(item) === label);
     assert.ok(item, "missing " + label);
     const range = item.range.replacing || item.range;
     assert.equal(document.getText(range), before);
@@ -385,7 +386,7 @@ exports.run = async function () {
   for (const line of [1, 4, 5]) {
     const offset = template.lineAt(line).text.lastIndexOf("starts_with?");
     assert.equal((await inView("Definition", line, offset + 1)).length, 0);
-    assert.ok(!(await inView("CompletionItem", line, offset)).items.some(i => i.label === "starts_with?"));
+    assert.ok(!(await inView("CompletionItem", line, offset)).items.some(item => completionLabel(item) === "starts_with?"));
   }
   await edit(view, new vscode.Range(1, start, 1, markup.indexOf(" %>")), "");
   await checkEdit(template, 1, start, "starts_with?", "");
@@ -485,7 +486,7 @@ exports.run = async function () {
   await edit(model.uri, methodInput, "");
   const expectGenerated = (present, absent) => waitFor(async () => {
     const list = await run("vscode.executeCompletionItemProvider", model.uri, methodStart);
-    const names = list.items.map(item => item.label);
+    const names = list.items.map(completionLabel);
     return names.includes(present) && !names.includes(absent);
   }, `Expected Imported. to offer ${present} without ${absent}`);
   await expectGenerated("journal_score", "journal_rating");
