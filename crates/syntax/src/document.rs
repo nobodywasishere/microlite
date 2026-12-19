@@ -84,6 +84,12 @@ pub struct Document {
     // multiline send. This affects live diagnostics only.
     pending_dot: Option<usize>,
     pub edit_start: Option<usize>,
+    /// The last change as (start, old end, new end) byte offsets, for
+    /// reusing results outside the edited region.
+    pub last_edit: Option<(usize, usize, usize)>,
+    /// The previous tree after that edit was applied to it, as tree-sitter
+    /// needs for changed ranges. None after a recovery swapped trees.
+    pub edited: Option<Tree>,
     pub template: Option<Template>,
     pub version: i64,
 }
@@ -135,6 +141,8 @@ impl Document {
             recovered_dots: Vec::new(),
             pending_dot: None,
             edit_start: None,
+            last_edit: None,
+            edited: None,
             template: None,
             version,
         };
@@ -177,6 +185,8 @@ impl Document {
             return;
         }
         self.version = version;
+        self.last_edit = None;
+        self.edited = None;
         if text == self.text {
             return;
         }
@@ -231,9 +241,12 @@ impl Document {
         let edited_dot = text[..new_end].ends_with('.')
             && !text[start..new_end].contains('\n')
             && !old[start..old_end].contains('\n');
-        if let Some(original) = self.original.take() {
-            self.tree = original;
-        }
+        let swapped = self
+            .original
+            .take()
+            .map(|original| self.tree = original)
+            .is_some();
+        self.last_edit = Some((start, old_end, new_end));
         self.tree.edit(&InputEdit {
             start_byte: start,
             old_end_byte: old_end,
@@ -242,6 +255,7 @@ impl Document {
             old_end_position: point(old, old_end),
             new_end_position: point(&text, new_end),
         });
+        self.edited = (!swapped).then(|| self.tree.clone());
         self.tree = parser
             .parse(&text, Some(&self.tree))
             .expect("parser configured");
