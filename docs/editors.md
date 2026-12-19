@@ -233,6 +233,8 @@ Setting `"macros": true` in `.microlite.json` or `initialization_options` doesn�
 
 ## Troubleshooting
 
+The native server logs startup and indexing status to stderr. To inspect individual requests in Zed, open **dev: open language server logs** and select Microlite.
+
 - **No standard library results** — Native Microlite looks for Crystal sources using `CRYSTAL_PATH`, `crystal env CRYSTAL_PATH` and common install directories. Set `MICROLITE_STDLIB_PATH` to the absolute directory containing `string.cr` if discovery fails. A Crystal executable is optional.
 - **Missing project methods** — Check the project root, active entrypoint, flags and required files. See [project settings](reference.md#project-settings). If the editor does not send file watcher events, restart after changing files outside it.
 - **No build or formatting on save** — These are VS Code extension features. Native Microlite provides live analysis on unsaved buffers. The optional [`--macros` mode](reference.md#optional-compiler-reflection) executes project macros after indexing and on save, and runs generators on demand. Enable it only in trusted workspaces. Direct file reads and the SDK ECR processor work without this option.

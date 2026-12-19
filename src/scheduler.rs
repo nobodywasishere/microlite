@@ -331,6 +331,13 @@ impl<W: Write> Scheduler<W> {
                         self.indicator = Progress::Ready;
                     }
                     let (roots, setting) = workspace(&mut message["params"]);
+                    let _ = writeln!(
+                        io::stderr(),
+                        "Microlite {}: roots={}, macros={}",
+                        env!("CARGO_PKG_VERSION"),
+                        roots.len(),
+                        self.macros
+                    );
                     self.diagnostics.initialize(&message["params"]);
                     self.inputs = native_inputs::Inputs::new(&roots);
                     if self.macros {
@@ -496,6 +503,11 @@ impl<W: Write> Scheduler<W> {
             .update(&mut self.output, self.indexed, indexing)?;
         if !indexing && let Some(complete) = self.scan_ok.take() {
             self.server.finish_indexing(complete);
+            let _ = writeln!(
+                io::stderr(),
+                "Microlite: indexed {} files, complete={complete}",
+                self.indexed
+            );
             if complete {
                 self.diagnostics.invalidate(&self.server, None);
             }
