@@ -51,6 +51,15 @@ pub(super) struct Deferred {
 }
 
 impl Deferred {
+    #[cfg(test)]
+    pub(super) fn start(&self) -> usize {
+        self.start
+    }
+
+    pub(super) fn shift(&mut self, delta: isize) {
+        self.start = (self.start as isize + delta) as usize;
+    }
+
     pub(super) fn source(&self) -> &str {
         &self.source
     }

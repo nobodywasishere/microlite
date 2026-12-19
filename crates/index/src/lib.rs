@@ -20,6 +20,7 @@ pub mod macros;
 pub mod observable;
 mod origins;
 mod path_map;
+mod reindex;
 pub use path_map::PathMap;
 mod record;
 pub mod sites;
