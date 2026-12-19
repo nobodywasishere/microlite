@@ -8,6 +8,7 @@ use super::{
 };
 use crate::types::{Interner, display};
 use microlite_types::Limits;
+use std::collections::HashSet;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -21,9 +22,65 @@ pub struct CachedTypes {
     root: usize,
     slots: HashMap<usize, Slot>,
     paths: Interner,
+    deps: Deps,
+}
+
+/// A lookup that reads only type declarations, which never change alone.
+pub(crate) const TYPES_ONLY: &str = "\0types";
+
+/// What a query looked up: the owners and constant paths whose members it
+/// read, and member names it looked up on any owner. `*` is everything.
+#[derive(Clone, Default)]
+pub struct Deps {
+    owners: HashSet<Box<str>>,
+    names: HashSet<Box<str>>,
+    // A member of an owner looked up by name, as `owner#name`.
+    members: HashSet<Box<str>>,
+}
+
+impl<'a> Ctx<'a> {
+    pub(crate) fn depend_on_owner(&self, path: &str) {
+        let mut deps = self.queries.deps.borrow_mut();
+        if let Some(name) = self.queries.lookup_names.borrow().last() {
+            if &**name == TYPES_ONLY {
+                return;
+            }
+            let member = format!("{path}#{name}");
+            if !deps.members.contains(member.as_str()) {
+                deps.members.insert(member.into());
+            }
+        } else if !deps.owners.contains(path) {
+            deps.owners.insert(path.into());
+        }
+    }
+
+    /// Run a lookup of one member name, so owners record only that member.
+    pub(crate) fn looking_up<T>(&self, name: &str, run: impl FnOnce() -> T) -> T {
+        self.queries.lookup_names.borrow_mut().push(name.into());
+        let result = run();
+        self.queries.lookup_names.borrow_mut().pop();
+        result
+    }
+
+    pub(crate) fn depend_on_name(&self, name: &str) {
+        let mut deps = self.queries.deps.borrow_mut();
+        if !deps.names.contains(name) {
+            deps.names.insert(name.into());
+        }
+    }
 }
 
 impl CachedTypes {
+    /// Whether these types could depend on a member declaration.
+    pub fn depends_on(&self, owner: &str, qualified: &str, name: &str) -> bool {
+        let deps = &self.deps;
+        deps.names.contains("*")
+            || deps.names.contains(name)
+            || deps.owners.contains(owner)
+            || deps.owners.contains(qualified)
+            || deps.members.contains(format!("{owner}#{name}").as_str())
+    }
+
     /// Carry the slots of nodes that an incremental reparse reused into
     /// the new tree. Only a cache for the immediately previous tree can
     /// be carried: its nodes were alive while the new tree was built, so
@@ -168,6 +225,11 @@ impl<'a> Ctx<'a> {
         {
             *self.queries.inference.slots.get_mut() = saved.slots;
             self.paths = saved.paths;
+            // Reused slots keep the lookups that produced them.
+            let mut deps = self.queries.deps.borrow_mut();
+            deps.owners.extend(saved.deps.owners);
+            deps.names.extend(saved.deps.names);
+            deps.members.extend(saved.deps.members);
         }
     }
 
@@ -188,10 +250,12 @@ impl<'a> Ctx<'a> {
         if slots.is_empty() || slots.len() > 4096 || !self.paths.fits(4096, 256 * 1024) {
             return None;
         }
+        let deps = self.queries.deps.borrow().clone();
         Some(CachedTypes {
             root: self.doc.tree.root_node().id(),
             slots,
             paths: self.paths,
+            deps,
         })
     }
 

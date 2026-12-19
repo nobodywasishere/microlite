@@ -144,6 +144,7 @@ impl<'a> Ctx<'a> {
     ) -> Option<()> {
         let base = super::generics::base(&target.name);
         let mut budget = Limits::summary_budget(depth)?;
+        self.depend_on_name(&method.name);
         for (uri, file) in &self.program.files {
             for child in file.instance_methods(&method.name) {
                 if child.owner() == base

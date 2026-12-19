@@ -82,6 +82,7 @@ impl<'a> Ctx<'a> {
         &'b self,
         name: &str,
     ) -> impl Iterator<Item = &'b (&'a str, &'a Index)> + use<'a, 'b> {
+        self.depend_on_owner(name);
         let subset: Option<Cow<'_, [usize]>> = if let Some(owners) = self.queries.names.program {
             Some(Cow::Borrowed(owners.files_for(name)))
         } else if let Some(visible) = &self.visible {

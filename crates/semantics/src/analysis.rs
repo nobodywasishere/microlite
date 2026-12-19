@@ -90,6 +90,10 @@ pub(crate) struct Queries<'a> {
     pub(crate) solver_budget: std::cell::RefCell<crate::parameters::coverage::Budget>,
     local_bodies: method_returns::LocalBodies<'a>,
     missing_hooks: std::cell::OnceCell<bool>,
+    // Owners and names this query looked up, shared with nested queries.
+    pub(crate) deps: std::rc::Rc<std::cell::RefCell<inference::Deps>>,
+    // The member names being looked up, so owners record only those.
+    pub(crate) lookup_names: std::cell::RefCell<Vec<Box<str>>>,
 }
 
 pub struct Ctx<'a> {
@@ -183,6 +187,7 @@ impl<'a> Ctx<'a> {
         child.program.inputs = self.program.inputs;
         child.queries.names.program = self.queries.names.program;
         child.queries.inference.constants = self.queries.inference.constants.clone();
+        child.queries.deps = self.queries.deps.clone();
         child.options.renaming = self.options.renaming;
         child
     }
@@ -901,7 +906,10 @@ impl<'a> Ctx<'a> {
             return found;
         }
         let mut methods: Vec<(&str, &Declaration)> = Vec::new();
-        for (uri, d) in self.methods(recv).filter(|(_, d)| d.name == name) {
+        let candidates: Vec<_> = self.looking_up(name, || {
+            self.methods(recv).filter(|(_, d)| d.name == name).collect()
+        });
+        for (uri, d) in candidates {
             // A local override hides its inherited signature, but distinct
             // overloads on ancestors remain candidates.
             if !methods
@@ -923,10 +931,11 @@ impl<'a> Ctx<'a> {
             let owners = self.lineage(&instance);
             let mut ctors = Vec::new();
             for (i, owner) in owners.iter().enumerate() {
-                ctors.extend(
+                ctors.extend(self.looking_up("initialize", || {
                     self.owner_methods(owner.clone(), false, false)
-                        .filter(|(_, d)| d.name == "initialize"),
-                );
+                        .filter(|(_, d)| d.name == "initialize")
+                        .collect::<Vec<_>>()
+                }));
                 if !ctors.is_empty() {
                     methods.retain(|(_, d)| owners[..=i].iter().any(|owner| owner == d.owner()));
                     break;

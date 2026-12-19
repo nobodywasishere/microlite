@@ -515,14 +515,17 @@ impl<'a> Ctx<'a> {
 
     fn dynamic_type(&self, ty: &str, include_modules: bool) -> bool {
         let name = base(ty);
-        self.contributing(name).any(|(_, index)| {
-            let Some(ids) = index.constants.get(name) else {
-                return false;
-            };
-            ids.iter().any(|&id| {
-                let d = &index.declarations[id];
-                matches!(d.kind, 5 | 23) && d.is_abstract()
-                    || include_modules && d.kind == 2 && !d.signature.starts_with("lib ")
+        // Only type declarations are read. Changing one changes everything.
+        self.looking_up(super::inference::TYPES_ONLY, || {
+            self.contributing(name).any(|(_, index)| {
+                let Some(ids) = index.constants.get(name) else {
+                    return false;
+                };
+                ids.iter().any(|&id| {
+                    let d = &index.declarations[id];
+                    matches!(d.kind, 5 | 23) && d.is_abstract()
+                        || include_modules && d.kind == 2 && !d.signature.starts_with("lib ")
+                })
             })
         })
     }
