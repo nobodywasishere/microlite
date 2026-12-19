@@ -63,6 +63,9 @@ pub(super) struct Revisions {
     pub(super) imports: u64,
     // Caller searches, macros and ECR captures can read outside a graph.
     program: u64,
+    // Inferred types read only declarations, imports and macro expansions,
+    // so an edit that keeps those observably the same keeps them.
+    types: u64,
 }
 
 impl Revisions {
@@ -195,14 +198,17 @@ impl Server {
                 self.clear_reflected_sdk();
                 self.reset_program();
             }
-            Scope => self.revisions.program = self.revisions.now,
+            Scope => {
+                self.revisions.program = self.revisions.now;
+                self.revisions.types = self.revisions.now;
+            }
         }
 
         // Evict immediately. A stale entry could otherwise retain the last
         // program's interner until the editor asks another question.
         let rev = &self.revisions;
         self.types.0.retain(|m| {
-            m.at >= rev.program && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
+            m.at >= rev.types && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
         });
         if rev.program == rev.now {
             self.references.retain(|m| m.at >= rev.program);
@@ -225,6 +231,7 @@ impl Server {
     fn reset_program(&mut self) {
         self.revisions.membership = self.revisions.now;
         self.revisions.program = self.revisions.now;
+        self.revisions.types = self.revisions.now;
         self.previous_sdk = None;
         self.live = Default::default();
     }
@@ -250,6 +257,8 @@ impl Server {
             self.revisions.files.get_mut(uri).unwrap().imports = self.revisions.now;
         }
         let macros = super::profile::span("macros");
+        // Whether the live macro graph survives this edit unchanged.
+        let mut kept = false;
         if imports_changed
             || input_changed
             || self.expansions.affects(uri, &f.index)
@@ -274,17 +283,29 @@ impl Server {
                 }));
             }
         } else {
-            self.live.refresh(uri, &f.index, &next);
+            kept = self.live.refresh(uri, &f.index, &next);
         }
         if self.live.file_count() == 0 && self.inputs.get_mut().unwrap().forget(uri) {
+            kept = false;
             // A constant reads inputs under its own URI, even when another
             // file expands it. Re-evaluate those callers to renew the watches.
             self.live = Default::default();
         }
         drop(macros);
+        // Other files' types read only what this file declares. Keep them
+        // when nothing they can observe changed.
+        let observable = !kept
+            || imports_changed
+            || input_changed
+            || sdk_file
+            || self.expansions.involves(uri)
+            || f.index.observable_changes(&next) != microlite_index::observable::Changes::None;
         f.index = next;
         f.view.take();
         self.revisions.program = self.revisions.now;
+        if observable {
+            self.revisions.types = self.revisions.now;
+        }
         self.refresh_expansions(uri);
     }
 }

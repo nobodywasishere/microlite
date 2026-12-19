@@ -13,6 +13,11 @@ pub(super) struct Expansions {
 }
 
 impl Expansions {
+    /// A compiler snapshot covers this file, or its unsaved edits withdrew one.
+    pub(super) fn involves(&self, uri: &str) -> bool {
+        self.files.contains_key(uri) || self.edited_providers.contains_key(uri)
+    }
+
     pub(super) fn affects(&self, uri: &str, index: &Index) -> bool {
         self.files.contains_key(uri)
             || !self.files.is_empty()

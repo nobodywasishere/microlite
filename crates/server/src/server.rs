@@ -1303,15 +1303,26 @@ end
         assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
         assert_eq!(at(&server, MAIN), Some(main));
         assert!(at(&server, LIB).is_some());
-        // An edit invalidates every file that could depend on it.
+        // A top-level local is invisible to other files. Only the edited
+        // file's types go.
         rpc(
             &mut server,
             "textDocument/didChange",
             json!({"textDocument":{"uri":LIB,"version":2},
             "contentChanges":[{"text":"\nanswer = :ok\nanswer"}]}),
         );
-        assert!(server.types.is_empty());
+        assert_eq!(at(&server, MAIN), Some(main));
+        assert!(at(&server, LIB).is_none());
         assert_eq!(hover_in(&mut server, LIB), "answer : Symbol");
+        assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
+        // A new declaration can change any file that reads it.
+        rpc(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":LIB,"version":3},
+            "contentChanges":[{"text":"def read; 1; end\nanswer = :ok\nanswer"}]}),
+        );
+        assert!(server.types.is_empty());
         assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
         // Only the most recent files stay cached.
         let files: Vec<String> = (0..TypeMemos::FILES + 1)
