@@ -85,6 +85,11 @@ impl Value {
         let mut cursor = node.walk();
         let children = node.named_children(&mut cursor).filter(|n| !n.is_extra());
         Some(match node.kind() {
+            // In expression position Crystal lowers T? to a generic invocation.
+            "nilable_constant" => {
+                let base = read(node.named_child(0)?)?.render()?;
+                Ast("Generic".into(), format!("::Union({base}, ::Nil)"))
+            }
             "nil" => Nil,
             "true" | "false" => Bool(text == "true"),
             "integer" | "float" => numeric::literal(text).unwrap_or_else(|| ast("NumberLiteral")),
@@ -1692,6 +1697,18 @@ mod tests {
             let decl = prop(&args, "first");
             assert_eq!(prop(&decl, "var"), Id(name.into()));
             assert_eq!(prop(&decl, "type").class_name(), "Union");
+        }
+    }
+
+    #[test]
+    fn nilable_expression_arguments_expand_to_union_generics() {
+        for base in ["String", "Int32", "Foo::Bar", "Array(String)"] {
+            let ty = parse(&format!("{base}?"));
+            let expanded = parse(&format!("::Union({base}, ::Nil)"));
+            assert_eq!(ty.class_name(), "Generic");
+            for name in ["stringify", "id", "type_vars"] {
+                assert_eq!(prop(&ty, name), prop(&expanded, name));
+            }
         }
     }
 

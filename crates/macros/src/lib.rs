@@ -946,6 +946,24 @@ mod tests {
     }
 
     #[test]
+    fn schema_macros_recognize_nilable_named_argument_values() {
+        let def = r#"macro make(&block)
+          {% type = block.body.named_args.first.value.stringify %}
+          {% if type == "::Union(String, ::Nil)" %}
+            text
+          {% elsif type =~ /^::Union\((Int|Float)\d+, ::Nil\)$/ %}
+            number
+          {% else %}
+            {% raise "unexpected schema type" %}
+          {% end %}
+        end"#;
+        let schema = |ty| render(def, &format!("make do\n  limit nil, as: {ty}\nend"));
+        assert_eq!(schema("String?").as_deref(), Some("text"));
+        assert_eq!(schema("Int32?").as_deref(), Some("number"));
+        assert!(schema("Bool?").is_none());
+    }
+
+    #[test]
     fn destructures_macro_rows_before_interpolating_declarations() {
         let def = r#"macro make
           {% for row in [{Int32, "size", 1}, {String, "text", 2}] %}
