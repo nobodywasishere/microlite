@@ -237,7 +237,7 @@ pub struct Declaration {
     pub generated: bool,
     pub field_restriction: bool,
     pub lazy_field: Option<LazyField>,
-    pub enum_predicate: bool,
+    pub implicit_enum_method: bool,
     pub literal_enum: bool,
     extends: Box<[PathId]>,
     pub signature: String,
@@ -1966,7 +1966,7 @@ impl Index {
             generated: false,
             field_restriction: matches!(kind, 8 | 13) && node.kind() == "type_declaration",
             lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
-            enum_predicate: false,
+            implicit_enum_method: false,
             literal_enum: node.kind() == "enum_def"
                 && !node.has_error()
                 && body.is_some_and(|b| {
@@ -2071,7 +2071,7 @@ impl Index {
             let sites = self.sites.len();
             self.visit(doc, body, &owner);
             if kind == 10 {
-                self.enum_predicates(doc, full, body, id, &owner);
+                self.implicit_enum_methods(doc, full, body, id, &owner);
             }
             if nodoc {
                 self.hide_since(pos + 1, sites);

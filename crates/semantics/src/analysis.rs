@@ -117,10 +117,10 @@ pub fn constant(d: &Declaration) -> bool {
     d.is_type() || matches!(d.kind, 14 | 22)
 }
 
-// A reopened enum can supply its own zero-argument predicate in another
+// A reopened enum can supply its own zero-argument method in another
 // file. Suppress the generated one before merging completion documentation.
-fn hide_overridden_predicates(methods: &mut Vec<(&str, &Declaration)>) {
-    if !methods.iter().any(|(_, d)| d.enum_predicate) {
+fn hide_overridden_enum_methods(methods: &mut Vec<(&str, &Declaration)>) {
+    if !methods.iter().any(|(_, d)| d.implicit_enum_method) {
         return;
     }
     let explicit = methods
@@ -128,7 +128,9 @@ fn hide_overridden_predicates(methods: &mut Vec<(&str, &Declaration)>) {
         .filter(|(_, d)| !d.generated && d.parameters.is_empty() && !d.yields)
         .map(|(_, d)| (d.owner(), d.name.as_str()))
         .collect::<std::collections::BTreeSet<_>>();
-    methods.retain(|(_, d)| !d.enum_predicate || !explicit.contains(&(d.owner(), d.name.as_str())));
+    methods.retain(|(_, d)| {
+        !d.implicit_enum_method || !explicit.contains(&(d.owner(), d.name.as_str()))
+    });
 }
 
 fn named_key(node: Node) -> bool {
@@ -922,7 +924,7 @@ impl<'a> Ctx<'a> {
                 methods.push((uri, d));
             }
         }
-        hide_overridden_predicates(&mut methods);
+        hide_overridden_enum_methods(&mut methods);
         if recv.class && name == "new" {
             let instance = Receiver {
                 name: recv.name.clone(),

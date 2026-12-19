@@ -52,7 +52,7 @@ impl Index {
         })
     }
 
-    pub(super) fn enum_predicates(
+    pub(super) fn implicit_enum_methods(
         &mut self,
         doc: &Document,
         node: Node,
@@ -60,7 +60,7 @@ impl Index {
         id: Node,
         owner: &str,
     ) {
-        let mut predicates = BTreeMap::new();
+        let mut readers = BTreeMap::new();
         for member in body.named_children(&mut body.walk()) {
             let name = match member.kind() {
                 "constant" => member,
@@ -72,12 +72,19 @@ impl Index {
             };
             if !name.has_error() {
                 // If spellings collide, the last matching member wins.
-                predicates.insert(predicate(doc.source(name)), name);
+                readers.insert(predicate(doc.source(name)), (name, "Bool"));
             }
         }
-        if predicates.is_empty() {
+        if readers.is_empty() {
             return;
         }
+        // Enum#value delegates to the compiler's reader for the actual
+        // backing integer. A reopening with no members adds no reader.
+        let backing = id
+            .parent()
+            .and_then(|node| super::declared_spelling(doc, node))
+            .unwrap_or("Int32");
+        readers.insert("value".into(), (id, backing));
         let previous_doc = self.last_doc;
         if flags(doc, node) {
             // Implicit None and All map to the enum. Only None gets a
@@ -91,7 +98,7 @@ impl Index {
                 d.generated = true;
                 d.signature = name.into();
                 if name == "None" {
-                    predicates.insert("none?".into(), id);
+                    readers.insert("none?".into(), (id, "Bool"));
                 }
             }
         }
@@ -99,17 +106,17 @@ impl Index {
             for &i in methods {
                 let d = &self.declarations[i];
                 if d.kind == 6 && !d.class_method && d.parameters.is_empty() && !d.yields {
-                    predicates.remove(&d.name);
+                    readers.remove(&d.name);
                 }
             }
         }
-        for (name, member) in predicates {
+        for (name, (member, ty)) in readers {
             self.declare_as(doc, member, member, owner, 6, Some(&name));
             let d = self.declarations.last_mut().unwrap();
             d.generated = true;
-            d.enum_predicate = true;
-            d.signature = format!("def {name} : Bool");
-            d.ty = Some(Summary::Named(self.paths.typed("Bool")));
+            d.implicit_enum_method = true;
+            d.signature = format!("def {name} : {ty}");
+            d.ty = Some(Summary::Named(self.paths.typed(ty)));
         }
         self.last_doc = previous_doc;
     }

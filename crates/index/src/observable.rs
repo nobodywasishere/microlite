@@ -62,7 +62,7 @@ fn same_member(a: &Declaration, b: &Declaration) -> bool {
         && a.generated == b.generated
         && a.field_restriction == b.field_restriction
         && a.lazy_field == b.lazy_field
-        && a.enum_predicate == b.enum_predicate
+        && a.implicit_enum_method == b.implicit_enum_method
         && a.literal_enum == b.literal_enum
         && a.signature == b.signature
         && a.nodoc == b.nodoc

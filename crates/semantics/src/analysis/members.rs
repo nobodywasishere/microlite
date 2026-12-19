@@ -1,5 +1,5 @@
 //! Visibility and intersection of methods across possible receiver types.
-use super::{Ctx, Declaration, Node, Receiver, hide_overridden_predicates};
+use super::{Ctx, Declaration, Node, Receiver, hide_overridden_enum_methods};
 
 impl<'a> Ctx<'a> {
     pub fn namespace(&self, node: Node, name: &str) -> String {
@@ -39,7 +39,7 @@ impl<'a> Ctx<'a> {
             let names: std::collections::BTreeSet<_> = public(&arm).map(|(_, d)| &d.name).collect();
             methods.retain(|(_, d)| names.contains(&d.name));
         }
-        hide_overridden_predicates(&mut methods);
+        hide_overridden_enum_methods(&mut methods);
 
         methods
     }

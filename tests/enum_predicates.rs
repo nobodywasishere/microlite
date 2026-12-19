@@ -126,7 +126,11 @@ fn case_calls_use_the_subject_and_dispatch_subsequent_methods_normally() {
     ] {
         let items = query(model, source, "completion");
         assert_eq!(items[0]["label"], "foo?", "{source}: {items}");
-        assert_eq!(items.as_array().unwrap().len(), 1, "{source}: {items}");
+        assert_eq!(
+            items[1]["detail"], "Kind#value : Int32",
+            "{source}: {items}"
+        );
+        assert_eq!(items.as_array().unwrap().len(), 2, "{source}: {items}");
     }
     target(
         model,
@@ -316,4 +320,22 @@ enum Status
 end";
     target(model, "Status::Ready.la¦bel", 8, 6, 5);
     target(model, "Status.pi¦ck(1)", 9, 11, 4);
+}
+
+#[test]
+fn value_uses_the_backing_type_unless_the_enum_supplies_its_own_reader() {
+    let base = "struct Enum; def value : Int; end; end\n";
+    for (model, ty) in [
+        ("enum Mode; On; Off; end", "Int32"),
+        ("enum Mode : UInt8; On; Off; end", "UInt8"),
+        ("enum Mode : UInt8; On; def value; true; end; end", "Bool"),
+        (
+            "enum Mode; On; end\nenum Mode; def value; 'x'; end; end",
+            "Char",
+        ),
+    ] {
+        let model = format!("{base}{model}");
+        let h = query(&model, "raw = Mode::On.value\nr¦aw", "hover");
+        assert_eq!(h["contents"]["value"], format!("raw : {ty}"), "{model}");
+    }
 }
