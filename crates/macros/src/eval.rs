@@ -602,13 +602,27 @@ impl Eval<'_> {
         depth: usize,
     ) -> Option<Value> {
         let shorthand = block.kind() == "implicit_object_call";
+        let mut pattern = Vec::new();
         let params = if shorthand {
             vec!["&"]
         } else if let Some(params) = block.child_by_field_name("params") {
-            params
-                .named_children(&mut params.walk())
-                .map(|p| Some(doc.source(p.child_by_field_name("name")?)))
-                .collect::<Option<Vec<_>>>()?
+            // The grammar flattens nested parameters, retaining the parentheses.
+            let mut names = Vec::new();
+            for child in params
+                .children(&mut params.walk())
+                .filter(|n| !n.is_extra())
+            {
+                match child.kind() {
+                    "(" | ")" => pattern.push(child.kind()),
+                    "param" => {
+                        names.push(doc.source(child.child_by_field_name("name")?));
+                        pattern.push("param");
+                    }
+                    "," | "|" => {}
+                    _ => return None,
+                }
+            }
+            names
         } else {
             vec![]
         };
@@ -617,7 +631,30 @@ impl Eval<'_> {
         } else {
             block.child_by_field_name("body")?
         };
-        let mut evaluate = |row| {
+        let destructure = pattern.contains(&"(");
+        let mut evaluate = |mut row: Vec<Value>| {
+            if destructure {
+                let mut inputs = vec![row.into_iter()];
+                row = Vec::with_capacity(params.len());
+                for token in &pattern {
+                    match *token {
+                        "(" => {
+                            let (Tuple(parts) | Array(parts)) =
+                                inputs.last_mut()?.next()?.without_doc()
+                            else {
+                                return None;
+                            };
+                            inputs.push(parts.into_iter());
+                        }
+                        ")" => {
+                            inputs.pop()?;
+                        }
+                        _ => row.push(inputs.last_mut()?.next()?),
+                    }
+                }
+            } else if params.len() > row.len() {
+                return None;
+            }
             let old = self.push(&params, row);
             let value = self.eval(doc, body, depth);
             self.restore(old);
@@ -652,9 +689,6 @@ impl Eval<'_> {
                 row.insert(0, previous);
             } else if matches!(name, "each_with_index" | "map_with_index") {
                 row.push(Int(i as i64));
-            }
-            if params.len() > row.len() {
-                return None;
             }
             let value = evaluate(row.clone())?;
             let first = || row.first().cloned();

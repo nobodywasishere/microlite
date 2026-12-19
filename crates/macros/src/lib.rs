@@ -921,6 +921,31 @@ mod tests {
     }
 
     #[test]
+    fn collection_blocks_destructure_without_changing_filtered_rows() {
+        let def = r#"macro make
+          {% key = "outer" %}
+          {% props = {"description" => 1, "limit" => 2} %}
+          {% kept = props.to_a.reject { |(key, _)| key == "description" } %}
+          {% for pair in kept %}
+            {{ pair[0].id }} = {{ pair[1] }}
+          {% end %}
+          {{ key.id }}
+        end"#;
+        assert_eq!(render(def, "make").as_deref(), Some("limit = 2 outer"));
+        assert!(render(&def.replace("|(key, _)|", "|key, _|"), "make").is_none());
+    }
+
+    #[test]
+    fn collection_blocks_bind_nested_patterns_and_indices() {
+        let def = r#"macro make
+          {% values = [{ {1, 2}, 3 }].map_with_index { |((a, b), c), i| a + b + c + i } %}
+          {{ values.first }}
+        end"#;
+        assert_eq!(render(def, "make").as_deref(), Some("6"));
+        assert!(render(&def.replace("{1, 2}", "1"), "make").is_none());
+    }
+
+    #[test]
     fn destructures_macro_rows_before_interpolating_declarations() {
         let def = r#"macro make
           {% for row in [{Int32, "size", 1}, {String, "text", 2}] %}
