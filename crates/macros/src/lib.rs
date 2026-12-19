@@ -783,6 +783,7 @@ mod tests {
     }
 
     #[test]
+    // Crystal does not expand a splice after `\#`: "\#{{key.id}}" stays as written.
     fn expands_macros_inside_literal_strings_and_preserves_runtime_interpolation() {
         let template = r###"macro show(key)
           puts "pre {{key.id}} post"
@@ -793,7 +794,7 @@ mod tests {
         assert_eq!(
             render(template, r#"show("bob")"#).as_deref(),
             Some(
-                r###"puts "pre bob post" puts "mode: yes" puts "num #{ bob_count } #{runtime}" puts "\#bob""###
+                r###"puts "pre bob post" puts "mode: yes" puts "num #{ bob_count } #{runtime}" puts "\#{{key.id}}""###
             )
         );
         assert_eq!(render(r#"macro m; puts "x {{missing}} y"; end"#, "m"), None);

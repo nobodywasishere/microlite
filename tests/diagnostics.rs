@@ -98,10 +98,6 @@ fn incomplete_expressions_and_collections_never_offer_guessed_values_or_types() 
         ("foo do |x|\n  a =\nend", "missing-expression"),
         ("x = []", "empty-collection"),
         ("{}", "empty-collection"),
-        ("x = [] of", "missing-type"),
-        ("x = {} of", "missing-type"),
-        ("x = {} of String", "missing-type"),
-        ("x = {} of String =>", "missing-type"),
         ("end", "unexpected-end"),
         ("def foo(x", "missing-token"), // Inserting ')' alone still leaves a broken block.
     ] {

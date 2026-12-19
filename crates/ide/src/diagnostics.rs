@@ -114,9 +114,6 @@ fn problems(doc: &Document) -> Vec<Problem> {
                 "case" | "select" if node.is_named() && !node.has_error() => {
                     issues.extend(branches::check(doc, node));
                 }
-                "array" | "hash" if !node.has_error() => {
-                    issues.extend(collection_problem(doc, node));
-                }
                 "integer" if !node.has_error() => {
                     if let Err(message) = crate::types::numbers::integer_type(doc.source(node)) {
                         issues.push(Problem::new(node.byte_range(), "invalid-integer", message));
@@ -375,50 +372,6 @@ fn close_block(doc: &Document, block: Node, at: usize) -> Problem {
         "Expected 'end' to close this block",
     )
     .replace(at..at, closing, "Insert 'end'".into())
-}
-
-// The grammar accepts collections while their types are being typed.
-// Crystal needs a type for an empty one, and both types in an `of` clause.
-fn collection_problem(doc: &Document, node: tree_sitter::Node) -> Option<Problem> {
-    let mut cursor = node.walk();
-    let children: Vec<_> = node.children(&mut cursor).collect();
-    let field = |i: usize| node.field_name_for_child(i as u32);
-    let of = children.iter().position(|c| c.kind() == "of");
-    let Some(of) = of else {
-        // Percent literals like `%w()` may be empty.
-        let bracketed = doc.source(node).starts_with(['[', '{']);
-        let empty = bracketed && children.iter().all(|c| !c.is_named());
-        return empty.then(|| {
-            let hint = if node.kind() == "array" {
-                "[] of ElementType"
-            } else {
-                "{} of KeyType => ValueType"
-            };
-            Problem::new(
-                node.start_byte()..node.start_byte() + 2,
-                "empty-collection",
-                format!("Specify the type of an empty collection with '{hint}'"),
-            )
-        });
-    };
-    let typed =
-        |name: &str| (of..children.len()).any(|i| field(i) == Some(name) && children[i].is_named());
-    let arrow = children[of..].iter().find(|c| c.kind() == "=>");
-    let (missing, after) = if node.kind() == "array" {
-        (!typed("of"), children[of])
-    } else if !typed("of_key") {
-        (true, children[of])
-    } else {
-        (!typed("of_value"), *arrow.unwrap_or(&children[of]))
-    };
-    let expected = if after.kind() == "=>" { "'=>'" } else { "'of'" };
-    missing.then(|| {
-        Problem::new(
-            after.byte_range(),
-            "missing-type",
-            format!("Expected a type after {expected}"),
-        )
-    })
 }
 
 fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Problem> {

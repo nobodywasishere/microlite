@@ -39,27 +39,6 @@ const operator_tokens = [
   '&**',
 ]
 
-// https://crystal-lang.org/reference/1.5/syntax_and_semantics/operators.html#combined-assignments
-const COMBINED_ASSIGNMENT_OPERATORS = [
-  '+=',
-  '&+=',
-  '-=',
-  '&-=',
-  '*=',
-  '&*=',
-  '/=',
-  '//=',
-  '%=',
-  '|=',
-  '&=',
-  '^=',
-  '**=',
-  '<<=',
-  '>>=',
-  '||=',
-  '&&=',
-]
-
 module.exports = grammar({
   name: 'crystal',
 
@@ -167,6 +146,8 @@ module.exports = grammar({
 
     // signal to reset the macro state
     $._macro_start,
+    // The same after a macro's parameters, consuming the separator Crystal drops there
+    $._macro_start_after_params,
     $._macro_whitespace_trim,
 
     // Special versions of the `{%` token that look ahead for the next keyword.
@@ -184,8 +165,6 @@ module.exports = grammar({
     $._start_of_parenless_args,
     $._end_of_range,
     $._start_of_macro_var_exps,
-    // A newline after `of` or `=>` that continues a collection's type.
-    $._of_type_continuation,
 
     // This symbol is not used in the grammar. It signals to the scanner when
     // error recovery mode is active.
@@ -813,7 +792,7 @@ module.exports = grammar({
       $._line_continuation,
       alias($._macro_string_contents, $.literal_content),
       alias($.string_escape_sequence, $.escape_sequence),
-      // ignored_backslash consumes \# only. The next {{ or {% starts a macro.
+      alias(token.immediate('\\#{'), $.escape_sequence),
       alias($.ignored_backslash, $.escape_sequence),
       alias($.macro_interpolation, $.interpolation),
       $._macro_node,
@@ -1013,12 +992,7 @@ module.exports = grammar({
     _trailing_curly_end: $ => seq(optional($._trailing_comma), '}'),
 
     array: $ => {
-      // The type can be missing while typing, as in `[] of`.
-      const of_type = field('of', prec.right(seq(
-        'of',
-        optional($._of_type_continuation),
-        optional($._bare_type),
-      )))
+      const of_type = field('of', seq('of', $._bare_type))
       const element = choice($._expression, $.splat)
 
       return choice(
@@ -1032,25 +1006,18 @@ module.exports = grammar({
         seq(
           '[',
           ']',
-          optional(of_type),
+          of_type,
         ),
       )
     },
 
     hash: $ => {
-      // Either type can be missing while typing, as in `{} of String =>`.
-      const of_type = prec.right(seq(
+      const of_type = seq(
         'of',
-        optional($._of_type_continuation),
-        optional(prec.right(seq(
-          field('of_key', $._bare_type),
-          optional(prec.right(seq(
-            '=>',
-            optional($._of_type_continuation),
-            optional(field('of_value', $._bare_type)),
-          ))),
-        ))),
-      ))
+        field('of_key', $._bare_type),
+        '=>',
+        field('of_value', $._bare_type),
+      )
 
       return choice(
         seq(
@@ -1063,7 +1030,7 @@ module.exports = grammar({
         seq(
           alias($._start_of_hash_or_tuple, '{'),
           '}',
-          optional(of_type),
+          of_type,
         ),
       )
     },
@@ -1522,14 +1489,16 @@ module.exports = grammar({
       return seq(
         'macro',
         name,
-        choice(params, $._terminator),
+        choice(
+          seq(params, $._macro_start_after_params),
+          seq($._terminator, $._macro_start),
+        ),
       )
     },
 
     macro_def: $ => {
       return seq(
         $._macro_signature,
-        $._macro_start,
         field('body', optional(alias(
           repeat($._macro_def_content),
           $.expressions,
@@ -1563,11 +1532,11 @@ module.exports = grammar({
     forall: $ => {
       const constant = alias($._constant_segment, $.constant)
 
-      return seq(
+      return prec.right(seq(
         'forall',
         constant,
         repeat(seq(',', constant)),
-      )
+      ))
     },
 
     param_list: $ => {
@@ -2332,9 +2301,28 @@ module.exports = grammar({
       )
     },
 
+    // A declaration can be the only argument, as in `memoize def foo`,
+    // `memoize private def foo` or `wrap class Foo`.
     special_argument_list: $ => choice(
-      $.method_def,
+      $._declaration_argument,
+      alias($._declaration_visibility_argument, $.visibility_modifier),
       alias($._constant_assignment_argument, $.const_assign),
+    ),
+
+    _declaration_argument: $ => choice(
+      $.method_def,
+      $.abstract_method_def,
+      $.macro_def,
+      $.class_def,
+      $.struct_def,
+      $.module_def,
+      $.enum_def,
+      $.alias,
+    ),
+
+    _declaration_visibility_argument: $ => seq(
+      field('visibility', choice($.private, $.protected)),
+      $._declaration_argument,
     ),
 
     _constant_assignment_argument: $ => prec.right('assignment_operator', seq(
@@ -2483,13 +2471,6 @@ module.exports = grammar({
     implicit_object_assign: $ => prec('assignment_operator', seq(
       field('lhs', alias($.implicit_object_call_chainable, $.implicit_object_call)),
       '=',
-      field('rhs', $._expression),
-    )),
-
-    // `&.count += 1`, a combined assignment through the block argument.
-    implicit_object_operator_assign: $ => prec('assignment_operator', seq(
-      field('lhs', alias($.implicit_object_call_chainable, $.implicit_object_call)),
-      alias(choice(...COMBINED_ASSIGNMENT_OPERATORS), $.operator),
       field('rhs', $._expression),
     )),
 
@@ -2868,6 +2849,26 @@ module.exports = grammar({
     },
 
     operator_assign: $ => {
+      // https://crystal-lang.org/reference/1.5/syntax_and_semantics/operators.html#combined-assignments
+      const combined_operators = [
+        '+=',
+        '&+=',
+        '-=',
+        '&-=',
+        '*=',
+        '&*=',
+        '/=',
+        '//=',
+        '%=',
+        '|=',
+        '&=',
+        '^=',
+        '**=',
+        '<<=',
+        '>>=',
+        '||=',
+        '&&=',
+      ]
 
       const lhs = field('lhs', choice(
         $.identifier,
@@ -2881,7 +2882,7 @@ module.exports = grammar({
       const rhs = field('rhs', $._expression)
 
       const operator = alias(
-        choice(...COMBINED_ASSIGNMENT_OPERATORS),
+        choice(...combined_operators),
         $.operator,
       )
 
@@ -3034,7 +3035,6 @@ module.exports = grammar({
           $._expression,
           $._implicit_object_call,
           alias($.implicit_object_assign, $.assign),
-          alias($.implicit_object_operator_assign, $.op_assign),
         ),
       ))
     },
