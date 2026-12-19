@@ -811,7 +811,7 @@ impl<'a> Ctx<'a> {
             };
             unions::members(&restriction).contains(&unions::UNKNOWN)
                 || self.resolved_rank(actual, &restriction) > 0
-                || actual == "Symbol" && self.enum_cast(value, method.owner(), wanted)
+                || self.implicit_cast(value, actual, &restriction).is_some()
         })
     }
 }

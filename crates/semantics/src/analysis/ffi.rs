@@ -27,21 +27,6 @@ fn compatible(actual: &str, expected: &str) -> bool {
 }
 
 impl<'a> Ctx<'a> {
-    // An alias names the underlying C type. A lib 'type' remains opaque.
-    pub(super) fn abi_type(&self, ty: &str) -> Option<String> {
-        let mut ty = ty.to_owned();
-        let mut remaining = Limits::C_ALIASES;
-        while let Some((scope, target)) = self.alias_target(&ty) {
-            if remaining == 0 {
-                Limits::hit("C_ALIASES");
-                return None;
-            }
-            remaining -= 1;
-            ty = self.resolve_in(scope, target);
-        }
-        Some(ty)
-    }
-
     fn can_pass_to_c(&self, ty: &str) -> bool {
         matches!(ty, "Bool" | "Char" | "Symbol" | "Nil")
             || matches!(numbers::parent(ty), Some("Int" | "Float"))
@@ -89,14 +74,14 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let ty = method.parameters.get(slot)?.ty.as_deref()?;
-        let pointer = self.abi_type(&self.resolve_in(method.owner(), ty))?;
+        let pointer = self.unalias(&self.resolve_in(method.owner(), ty))?;
         let ("Pointer", elements) = super::generics::applied(&pointer)? else {
             return None;
         };
         let [element] = elements.as_slice() else {
             return None;
         };
-        let value = self.abi_type(element)?;
+        let value = self.unalias(element)?;
         // A typedef to Void also has no storage for an out parameter.
         if value == "Void" || self.constant_targets(&value).iter().any(|(_, d)| {
             d.foreign
@@ -133,21 +118,15 @@ impl<'a> Ctx<'a> {
     pub(crate) fn lib_conversion(
         &self,
         method: &Declaration,
-        mut arg: Node<'a>,
+        arg: Node<'a>,
         actual: &str,
         wanted: &str,
     ) -> bool {
         if !method.foreign || method.kind != 12 {
             return false;
         }
-        if arg.kind() == "named_expr" {
-            let Some(value) = arg.named_child(1) else {
-                return false;
-            };
-            arg = value;
-        }
         let original = self.resolve_in(method.owner(), wanted);
-        let Some(expected) = self.abi_type(&original) else {
+        let Some(expected) = self.unalias(&original) else {
             return false;
         };
         if compatible(actual, &expected) {

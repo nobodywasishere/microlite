@@ -16,6 +16,37 @@ pub fn parent(name: &str) -> Option<&'static str> {
     }
 }
 
+// Crystal compares the value of a literal, but the entire range of a
+// variable. Integer variables must fit in the destination's significand.
+pub fn autocast(actual: &str, expected: &str, literal: Option<&str>) -> bool {
+    match (parent(actual), parent(expected)) {
+        (Some("Int"), Some("Int")) => {
+            if let Some(literal) = literal {
+                return !integer_out_of_range(literal, expected);
+            }
+            let width = |ty: &str| match ty {
+                "Int8" | "UInt8" => 8,
+                "Int16" | "UInt16" => 16,
+                "Int32" | "UInt32" => 32,
+                "Int64" | "UInt64" => 64,
+                _ => 128,
+            };
+            match (actual.starts_with('U'), expected.starts_with('U')) {
+                (false, true) => false,
+                (true, false) => width(actual) < width(expected),
+                _ => width(actual) <= width(expected),
+            }
+        }
+        (Some("Int"), Some("Float")) => {
+            literal.is_some()
+                || matches!(actual, "Int8" | "UInt8" | "Int16" | "UInt16")
+                || expected == "Float64" && matches!(actual, "Int32" | "UInt32")
+        }
+        (Some("Float"), Some("Float")) => literal.is_some() || expected == "Float64",
+        _ => false,
+    }
+}
+
 // An abstract numeric restriction admits the built-in primitive overloads
 // and user-defined implementations. Only the former have known promotions.
 pub fn abstract_arithmetic(lhs: &str, op: &str, rhs: &str) -> Option<String> {

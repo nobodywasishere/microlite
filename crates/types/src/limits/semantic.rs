@@ -41,8 +41,6 @@ impl Limits {
     pub const OWNER_SCOPES: usize = 64;
     /// Namespace aliases followed when resolving a constant.
     pub const ALIASES: usize = 16;
-    /// Alias hops when comparing a C parameter to a literal.
-    pub const C_ALIASES: usize = 8;
     /// Source bytes inspected when collecting local parameter reads.
     pub const HINT_BODY_BYTES: usize = 65_536;
     /// Flow visits per read when tracing an untyped parameter.

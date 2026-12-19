@@ -436,23 +436,68 @@ impl<'a> Ctx<'a> {
         Some(ty.name)
     }
 
-    pub(crate) fn enum_cast(&self, mut arg: Node<'a>, owner: &str, wanted: &str) -> bool {
-        if arg.kind() == "named_expr" {
-            let Some(value) = arg.named_child(1) else {
-                return false;
+    // Follow simple aliases for value conversions only. A lib 'type' remains opaque.
+    pub(super) fn unalias(&self, ty: &str) -> Option<String> {
+        let mut ty = ty.to_owned();
+        let mut remaining = Limits::ALIASES;
+        while let Some((scope, target)) = self.alias_target(&ty) {
+            if remaining == 0 {
+                Limits::hit("ALIASES");
+                return None;
+            }
+            remaining -= 1;
+            ty = self.resolve_in(scope, target);
+        }
+        Some(ty)
+    }
+
+    // Cast only to a unique matching arm. In particular, a symbol
+    // variable doesn't carry the name of an enum member.
+    pub(crate) fn implicit_cast(
+        &self,
+        arg: Node<'a>,
+        actual: &str,
+        restriction: &str,
+    ) -> Option<TypeRef> {
+        let symbol = if actual == "Symbol" {
+            if arg.kind() != "symbol" || arg.named_child_count() != 1 || arg.has_error() {
+                return None;
+            }
+            Some(self.doc.source(arg.named_child(0)?))
+        } else if matches!(numbers::parent(actual), Some("Int" | "Float")) {
+            None
+        } else {
+            return None;
+        };
+        let literal = matches!(arg.kind(), "integer" | "float").then(|| self.doc.source(arg));
+        if symbol.is_none()
+            && literal.is_none()
+            && self
+                .program
+                .target
+                .flags
+                .iter()
+                .any(|f| f == "no_number_autocast")
+        {
+            return None;
+        }
+        let mut result = None;
+        for arm in unions::members(restriction) {
+            let ty = self.unalias(arm)?;
+            let accepts = match symbol {
+                Some(word) => self
+                    .contributing(&ty)
+                    .any(|(_, idx)| idx.accepts_symbol(&ty, word)),
+                None => numbers::autocast(actual, &ty, literal),
             };
-            arg = value;
+            if accepts {
+                if result.as_deref().is_some_and(|prev| prev != ty) {
+                    return None;
+                }
+                result = Some(self.paths.typed(&ty));
+            }
         }
-        if arg.kind() != "symbol" || arg.named_child_count() != 1 || arg.has_error() {
-            return false;
-        }
-        let word = self.doc.source(arg.named_child(0).unwrap());
-        unions::members(&self.resolve_in(owner, wanted))
-            .into_iter()
-            .any(|ty| {
-                self.contributing(ty)
-                    .any(|(_, idx)| idx.accepts_symbol(ty, word))
-            })
+        result
     }
 
     pub(crate) fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
@@ -555,24 +600,13 @@ impl<'a> Ctx<'a> {
         actual: &str,
         wanted: &str,
     ) -> u8 {
-        self.argument_restriction_rank(method, owner, actual, wanted, false)
-    }
-
-    pub(crate) fn argument_restriction_rank(
-        &self,
-        method: Node<'a>,
-        owner: &str,
-        actual: &str,
-        wanted: &str,
-        open: bool,
-    ) -> u8 {
         let restriction = self.restriction_type(method, owner, wanted);
         // Substitution on an open receiver can turn T into _. It can
         // accept a value but must lose to a concrete restriction.
         if restriction == UNKNOWN {
             return 1;
         }
-        self.argument_type_rank(actual, &restriction, open)
+        self.resolved_rank(actual, &restriction)
     }
 
     pub(crate) fn resolved_rank(&self, actual: &str, restriction: &str) -> u8 {

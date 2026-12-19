@@ -61,7 +61,7 @@ impl<'a> Ctx<'a> {
             {
                 let path = self.resolve_in(owner, expected);
                 matches!(self.constant_targets(&path).as_slice(), [(_, d)] if d.literal_enum && !d.generated)
-                    && !self.enum_cast(value, owner, expected)
+                    && self.implicit_cast(value, "Symbol", &path).is_none()
             }
             "array" if value.child_by_field_name("of").is_none() => {
                 let Some((outer, params)) = generics::applied(expected) else {

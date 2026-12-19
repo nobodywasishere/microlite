@@ -452,3 +452,78 @@ end"#;
     let result = hover("it¦em = Example.new.run", lib, true);
     assert_eq!(result["contents"]["value"], "item : Int32");
 }
+
+#[test]
+fn implicit_casts_bind_the_selected_parameter_type() {
+    let lib = "enum Shade; BrightRed; Blue; end
+alias Byte = UInt8
+alias Id = Int64 | String
+def pair(number : Byte, color : Shade); {number, color}; end
+def widen(n : Id); n; end
+def ratio(n : Float32); n; end
+def smaller(n : Int8); n; end
+def signed(n : Int32); n; end
+def both(n : Float64 | Int32); n; end";
+    for (expr, expected) in [
+        ("pair(color: :bright_red, number: 0xff)", "{UInt8, Shade}"),
+        ("smaller(-128)", "Int8"),
+        ("widen(1)", "Int64"),
+        ("widen(num)", "Int64"),
+        ("ratio(1.5)", "Float32"),
+        ("ratio(5)", "Float32"),
+        ("ratio(num)", "Float32"),
+        ("signed(num)", "Int32"),
+        ("ratio(1_u64)", "Float32"),
+        ("both(1)", "Int32"),
+    ] {
+        let source = format!("num = 1_u16\nanswer = {expr}\nans¦wer");
+        let h = hover(&source, lib, false);
+        assert_eq!(
+            h["contents"]["value"],
+            format!("answer : {expected}"),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn implicit_casts_require_one_representable_destination() {
+    let lib = "enum Shade; Blue; end
+def byte(x : UInt8); x; end
+def ratio(x : Float32); x; end
+def paint(x : Shade); x; end
+def signed(x : Int32); x; end
+def two(x : Int8 | UInt8); x; end
+def pick(x : UInt8); true; end
+def pick(x : Int8); true; end";
+    for expr in [
+        "byte(256)",
+        "byte(-1)",
+        "byte(1.5)",
+        "byte(n)",
+        "byte(true)",
+        "signed(unsigned)",
+        "ratio(n)",
+        "paint(:red)",
+        "paint(sym)",
+        "two(3)",
+        "pick(3)",
+    ] {
+        let source = format!("n = 1\nunsigned = 1_u32\nsym = :blue\nanswer = {expr}\nans¦wer");
+        let h = hover(&source, lib, false);
+        assert_eq!(h["contents"]["value"], "answer : _", "{expr}");
+    }
+}
+
+#[test]
+fn direct_matches_precede_implicit_casts() {
+    let lib = "def pick(x : Int8); true; end
+def pick(x : UInt8); :symbol; end
+def pick(x : Int32); 'c'; end
+def choose(x); x; end
+def choose(x : Float32); true; end";
+    for (expr, ty) in [("pick(1)", "Char"), ("choose(1.0)", "Float64")] {
+        let h = hover(&format!("answer = {expr}\nans¦wer"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("answer : {ty}"), "{expr}");
+    }
+}

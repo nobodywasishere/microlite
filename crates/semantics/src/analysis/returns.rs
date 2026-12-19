@@ -1,6 +1,6 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::returns::{Arguments, CallShape, Exit, Source};
-use crate::parameters::{Dispatch, Mapped, map_slots, select};
+use crate::parameters::{Dispatch, Mapped, Rank, map_slots, select};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
 use microlite_types::traced_type;
@@ -402,7 +402,7 @@ impl<'a> Ctx<'a> {
                 }
                 let mut result = self.specialize(target, method.owner(), ty)?;
                 if method.foreign {
-                    result = self.abi_type(&result)?;
+                    result = self.unalias(&result)?;
                 }
                 Some(Receiver {
                     name: self.paths.resolved(ty, &result),
@@ -638,17 +638,17 @@ impl<'a> Ctx<'a> {
             |i, d, slot, ty, open| {
                 let Some(pattern) = d.parameters[slot].ty.as_deref().filter(|p| *p != UNKNOWN)
                 else {
-                    return (2, vec![]);
+                    return Rank::direct(2);
                 };
                 if let Some(found) =
                     self.forall_match(|| target.clone(), d, ty, pattern, types[i].as_deref())
                 {
-                    return found;
+                    return Rank::generic(found);
                 }
                 let rank = self
                     .specialize(target, d.owner(), pattern)
                     .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
-                (if rank == 0 { 0 } else { rank + 2 }, vec![])
+                Rank::direct(if rank == 0 { 0 } else { rank + 2 })
             },
         );
         self.queries.dependencies.read(matches)

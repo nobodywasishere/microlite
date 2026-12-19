@@ -10,6 +10,7 @@ use crate::{
         unions::{self, UNKNOWN},
     },
 };
+use std::collections::BTreeMap;
 use tree_sitter::Node;
 
 pub struct Signature<'a> {
@@ -89,6 +90,32 @@ fn zero_argument_matches(mut candidates: Vec<Mapped<'_>>) -> Vec<Mapped<'_>> {
     candidates
 }
 
+// Keep inferred bindings with the rank that justified them. A losing
+// candidate must not change the type read by the selected method.
+#[derive(Default)]
+pub(crate) struct Rank {
+    score: u8,
+    bindings: Vec<(usize, String)>,
+    cast: Option<TypeRef>,
+}
+
+impl Rank {
+    pub fn direct(score: u8) -> Self {
+        Self {
+            score,
+            ..Self::default()
+        }
+    }
+
+    pub fn generic((score, bindings): (u8, Vec<(usize, String)>)) -> Self {
+        Self {
+            score,
+            bindings,
+            cast: None,
+        }
+    }
+}
+
 // Share the exact same precedence, coverage and projection rules between
 // open expressions and calls in an indexed method contract.
 pub(crate) fn select<'d>(
@@ -97,7 +124,7 @@ pub(crate) fn select<'d>(
     types: &[Option<TypeRef>],
     dispatch: &mut Dispatch<'d>,
     resolve: impl Fn(&'d Declaration, &str) -> Option<String>,
-    rank: impl Fn(usize, &'d Declaration, usize, &str, bool) -> (u8, Vec<(usize, String)>),
+    rank: impl Fn(usize, &'d Declaration, usize, &str, bool) -> Rank,
 ) -> Outcome<Vec<Mapped<'d>>> {
     if types.is_empty() {
         return Outcome::complete(zero_argument_matches(result));
@@ -127,7 +154,7 @@ pub(crate) fn select<'d>(
             .filter_map(|(_, d, map)| Some((*d, map[i], restriction(&d.parameters[map[i]])?)));
         if let Some(ty) =
             analysis.dispatch_types(actual, restrictions, &resolve, |d, slot, bound| {
-                rank(i, d, slot, bound, false).0 > 0
+                rank(i, d, slot, bound, false).score > 0
             })
         {
             expanded.to_mut()[i] = Some(ty);
@@ -180,6 +207,7 @@ pub(crate) fn select<'d>(
         return Outcome::partial(result, reason);
     }
     let mut uncertain = Vec::new();
+    let mut casts = BTreeMap::new();
     let mut candidates: Vec<_> = result
         .iter()
         .enumerate()
@@ -195,13 +223,20 @@ pub(crate) fn select<'d>(
                             let Some(ty) = arm else {
                                 return 6;
                             };
-                            let (score, vars) = rank(i, d, map[i], ty, false);
+                            let Rank {
+                                score,
+                                bindings: vars,
+                                cast,
+                            } = rank(i, d, map[i], ty, false);
+                            if let Some(cast) = cast {
+                                casts.insert((id, i), cast);
+                            }
                             // An unknown element can still satisfy a concrete
                             // restriction. Retry only the unproven cell, keeping
                             // every known sibling and the outer type intact.
                             if score == 0
                                 && ty.contains(UNKNOWN)
-                                && rank(i, d, map[i], ty, true).0 > 0
+                                && rank(i, d, map[i], ty, true).score > 0
                             {
                                 uncertain.push((id, i, j));
                                 return 2;
@@ -301,15 +336,28 @@ pub(crate) fn select<'d>(
         dispatch.incompatible = true;
         return Outcome::complete(result);
     }
-    let mut winners = coverage.winners.into_iter();
+    let mut winners = coverage.winners.into_iter().enumerate();
+    let mut destinations = BTreeMap::new();
     result.retain(|(_, method, map)| {
-        let Some(projected) = winners.next().flatten() else {
+        let Some((id, Some(projected))) = winners.next() else {
             return false;
         };
-        if !dispatch.distributed {
+        if !dispatch.distributed && casts.is_empty() {
             return true;
         }
-        for ((arms, selected), &slot) in axes.iter().zip(projected).zip(map) {
+        for (i, ((arms, selected), &slot)) in axes.iter().zip(projected).zip(map).enumerate() {
+            if let Some(ty) = casts.get(&(id, i)) {
+                // Crystal casts a whole argument exactly once. Two distinct
+                // destinations among viable overloads are ambiguous.
+                if destinations.insert(i, ty).is_some_and(|prev| prev != ty) {
+                    dispatch.incompatible = true;
+                }
+                dispatch.bind(method, slot, ty.clone());
+                continue;
+            }
+            if !dispatch.distributed {
+                continue;
+            }
             for (ty, keep) in arms.iter().zip(selected) {
                 if keep && let Some(ty) = ty {
                     dispatch.bind(method, slot, analysis.paths.typed(ty));
@@ -318,7 +366,7 @@ pub(crate) fn select<'d>(
         }
         true
     });
-    dispatch.incompatible = result.is_empty();
+    dispatch.incompatible |= result.is_empty();
     Outcome::complete(result)
 }
 
@@ -333,11 +381,7 @@ impl<'a> Ctx<'a> {
         call.args
             .iter()
             .map(|arg| {
-                let node = if arg.node.kind() == "named_expr" {
-                    arg.node.named_child(1)?
-                } else {
-                    arg.node
-                };
+                let node = arg.value();
                 if syntax {
                     self.macro_type(node, depth + 1)
                         .map(|name| self.paths.typed(&name))
@@ -356,22 +400,22 @@ impl<'a> Ctx<'a> {
         map: &[usize],
         api: Option<&MacroApi>,
     ) -> u8 {
-        let mut bound = std::collections::BTreeMap::new();
+        let mut bound = BTreeMap::new();
         types
             .iter()
             .zip(map)
             .zip(&call.args)
             .filter_map(|((ty, &slot), arg)| {
                 let ty = (*ty)?;
-                let (rank, bindings) =
-                    self.argument_rank(call, (d, slot), arg.node, (ty, None, true), api, None);
-                for (var, value) in bindings {
+                let rank =
+                    self.argument_rank(call, (d, slot), arg.value(), (ty, None, true), api, None);
+                for (var, value) in rank.bindings {
                     if bound.get(&var).is_some_and(|prior| prior != &value) {
                         return Some(0);
                     }
                     bound.insert(var, value);
                 }
-                Some(rank)
+                Some(rank.score)
             })
             .min()
             .unwrap_or(0)
@@ -385,9 +429,9 @@ impl<'a> Ctx<'a> {
         (ty, whole, open): (&str, Option<&str>, bool),
         api: Option<&MacroApi>,
         receiver: Option<&Receiver>,
-    ) -> (u8, Vec<(usize, String)>) {
+    ) -> Rank {
         // Direct matches (including unrestricted arguments) precede
-        // Crystal's implicit casts, which only apply to literals.
+        // Crystal's implicit casts.
         let rank = match (restriction(&d.parameters[slot]), api) {
             (None, _) => 2,
             // Macro arguments are syntax nodes. Use only the SDK's
@@ -421,27 +465,39 @@ impl<'a> Ctx<'a> {
                     restriction,
                     whole,
                 ) {
-                    return rank;
+                    return Rank::generic(rank);
                 }
                 // Implementation search tests each possible concrete receiver.
                 // Its bindings can differ from the static type of the expression.
-                let rank = if let Some(receiver) = receiver {
-                    match self.specialize(receiver, d.owner(), restriction).as_deref() {
-                        None | Some(UNKNOWN) => 1,
-                        Some(wanted) => self.argument_type_rank(ty, wanted, open),
-                    }
+                let wanted = if let Some(receiver) = receiver {
+                    let Some(wanted) = self.specialize(receiver, d.owner(), restriction) else {
+                        return Rank::direct(3);
+                    };
+                    wanted
                 } else {
-                    self.argument_restriction_rank(call.method, d.owner(), ty, restriction, open)
+                    self.restriction_type(call.method, d.owner(), restriction)
                 };
-                match rank {
-                    0 if ty == "Symbol" && self.enum_cast(arg, d.owner(), restriction) => 1,
-                    0 if self.lib_conversion(d, arg, ty, restriction) => 1,
-                    0 => 0,
-                    rank => rank + 2,
+                if wanted == UNKNOWN {
+                    return Rank::direct(3);
+                }
+                let rank = self.argument_type_rank(ty, &wanted, open);
+                if rank > 0 {
+                    rank + 2
+                } else if self.lib_conversion(d, arg, ty, restriction) {
+                    1
+                } else if whole.is_none_or(|actual| actual == ty)
+                    && let Some(cast) = self.implicit_cast(arg, ty, &wanted)
+                {
+                    return Rank {
+                        cast: Some(cast),
+                        ..Rank::direct(1)
+                    };
+                } else {
+                    0
                 }
             }
         };
-        (rank, vec![])
+        Rank::direct(rank)
     }
 
     // When deciding whether to invoke a fallback, unknown evidence must
@@ -504,7 +560,7 @@ impl<'a> Ctx<'a> {
                     self.argument_rank(
                         call,
                         (d, slot),
-                        call.args[i].node,
+                        call.args[i].value(),
                         (ty, types[i].as_deref(), open),
                         api,
                         receiver,

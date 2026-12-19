@@ -160,7 +160,7 @@ pub(crate) type Bindings = BTreeMap<usize, BTreeMap<String, Vec<(usize, usize)>>
 pub(crate) struct Candidate {
     pub bindings: Bindings,
     pub shape: Option<(bool, usize)>,
-    // ranks[argument][arm]. Zero means incompatible, one is a literal cast.
+    // ranks[argument][arm]. Zero means incompatible, one requires an implicit conversion.
     pub ranks: Vec<Vec<u8>>,
 }
 
