@@ -106,7 +106,11 @@ pub(super) enum ChangeSet<'a> {
         uri: &'a str,
         changed: bool,
     },
-    Edit(&'a str, &'a mut Index),
+    Edit(
+        &'a str,
+        &'a mut Index,
+        Option<(&'a tree_sitter::Tree, usize)>,
+    ),
     Target(Option<&'a str>),
     Input(Option<&'a str>),
     BeginExpansions(&'a str),
@@ -167,7 +171,7 @@ impl Server {
                     self.refresh_expansions(uri);
                 }
             }
-            Edit(uri, index) => self.replace_index(uri, std::mem::take(index)),
+            Edit(uri, index, old) => self.replace_index(uri, std::mem::take(index), old),
             Target(root) => {
                 self.inputs.get_mut().unwrap().reset(root);
                 for (uri, file) in &mut self.open {
@@ -210,6 +214,8 @@ impl Server {
         self.types.0.retain(|m| {
             m.at >= rev.types && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
         });
+        let carried = self.carried.take();
+        self.types.keep(carried);
         if rev.program == rev.now {
             self.references.retain(|m| m.at >= rev.program);
             for file in self.open.values_mut() {
@@ -236,7 +242,7 @@ impl Server {
         self.live = Default::default();
     }
 
-    fn replace_index(&mut self, uri: &str, next: Index) {
+    fn replace_index(&mut self, uri: &str, next: Index, old: Option<(&tree_sitter::Tree, usize)>) {
         let sdk_file = self.sdk_file(uri);
         let f = self.open.get_mut(uri).expect("editing an open document");
         let previous = self.previous_sdk.take();
@@ -300,6 +306,19 @@ impl Server {
             || sdk_file
             || self.expansions.involves(uri)
             || f.index.observable_changes(&next) != microlite_index::observable::Changes::None;
+        // Within the edited file, types outside the edited methods stay valid
+        // under the same conditions.
+        if !observable
+            && let Some((old, old_root)) = old
+            && let Some(keep) = super::carry::reusable(old, &f.doc)
+        {
+            let new_root = f.doc.tree.root_node().id();
+            self.carried = self
+                .types
+                .take(uri)
+                .and_then(|saved| saved.carry(old_root, new_root, |id| keep.contains(&id)))
+                .map(|value| self.revisions.memo(uri.to_owned(), value));
+        }
         f.index = next;
         f.view.take();
         self.revisions.program = self.revisions.now;

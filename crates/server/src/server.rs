@@ -1,3 +1,4 @@
+mod carry;
 mod dispatch;
 mod expansions;
 mod inputs;
@@ -59,6 +60,8 @@ pub struct Server {
     inputs: Mutex<inputs::Cache>,
     revisions: Revisions,
     types: TypeMemos,
+    // The edited file's types, carried across an edit and kept after eviction.
+    carried: Option<Memo<String, crate::analysis::inference::CachedTypes>>,
     references: VecDeque<references::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
@@ -92,6 +95,7 @@ impl Default for Server {
             inputs: Default::default(),
             revisions: Default::default(),
             types: TypeMemos::default(),
+            carried: None,
             references: VecDeque::new(),
             parser: crate::parser(),
             compact_unknowns: true,
@@ -1391,5 +1395,46 @@ end
             json!({"textDocument":{"uri":LIB}}),
         );
         assert_eq!(hover(&mut server), "answer : Int32");
+    }
+
+    #[test]
+    fn edits_inside_one_method_keep_the_other_methods_types() {
+        let mut server = Server::default();
+        let source = |read: &str| {
+            format!(
+                "class Box\n  def size\n    count = 1\n    count\n  end\n\n  def read\n    {read}\n    1\n  end\nend\n"
+            )
+        };
+        let hover_at = |s: &mut Server, line: u32, character: u32| {
+            rpc(
+                s,
+                "textDocument/hover",
+                json!({"textDocument":{"uri":MAIN},"position":{"line":line,"character":character}}),
+            )["contents"]["value"]
+                .clone()
+        };
+        open(&mut server, MAIN, &source("text = \"a\""));
+        assert_eq!(hover_at(&mut server, 3, 5), "count : Int32");
+        let change = |s: &mut Server, version: u64, text: &str| {
+            rpc(
+                s,
+                "textDocument/didChange",
+                json!({"textDocument":{"uri":MAIN,"version":version},
+                "contentChanges":[{"text":text}]}),
+            );
+        };
+        // The edit stays inside `read`, so `size` keeps its types.
+        change(&mut server, 2, &source("text = :a"));
+        assert!(server.types.get(MAIN).is_some(), "carried");
+        assert_eq!(hover_at(&mut server, 3, 5), "count : Int32");
+        assert_eq!(hover_at(&mut server, 7, 5), "text : Symbol");
+        // Writing an instance variable can change every method's types.
+        change(&mut server, 3, &source("@text = :a"));
+        assert!(server.types.get(MAIN).is_none());
+        assert_eq!(hover_at(&mut server, 3, 5), "count : Int32");
+        // So can an edit outside any method.
+        change(&mut server, 4, &format!("X = 1\n{}", source("@text = :a")));
+        assert!(server.types.get(MAIN).is_none());
+        assert_eq!(hover_at(&mut server, 4, 5), "count : Int32");
     }
 }

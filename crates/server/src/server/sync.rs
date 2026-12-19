@@ -170,7 +170,7 @@ impl Server {
             },
         );
         if edit {
-            self.invalidate(ChangeSet::Edit(uri, &mut index));
+            self.invalidate(ChangeSet::Edit(uri, &mut index, None));
         } else {
             self.invalidate(ChangeSet::Overlay { uri, changed });
         }
@@ -183,6 +183,10 @@ impl Server {
         if version <= f.doc.version {
             return Ok(Value::Null);
         }
+        // Keep the old tree alive through the reparse, so node ids it
+        // shares with the new tree identify reused nodes. A copy has its
+        // own root id, so record the one cached types were keyed by.
+        let old = (f.doc.tree.clone(), f.doc.tree.root_node().id());
         {
             let _parse = super::profile::span("parse");
             f.doc
@@ -197,7 +201,7 @@ impl Server {
                 &f.doc,
             )
         };
-        self.invalidate(ChangeSet::Edit(uri, &mut next));
+        self.invalidate(ChangeSet::Edit(uri, &mut next, Some((&old.0, old.1))));
         Ok(Value::Null)
     }
 
@@ -210,7 +214,7 @@ impl Server {
             // Closing an unsaved buffer edits the file back to its saved
             // declarations. Then the saved document replaces the overlay.
             let mut saved = saved.clone();
-            self.invalidate(ChangeSet::Edit(uri, &mut saved));
+            self.invalidate(ChangeSet::Edit(uri, &mut saved, None));
             self.open.remove(uri);
             self.invalidate(ChangeSet::Overlay {
                 uri,
