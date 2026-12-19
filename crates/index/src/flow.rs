@@ -15,6 +15,28 @@ pub(super) fn raises(doc: &Document, node: Node) -> bool {
     }
 }
 
+// Only a normally completed protected body reaches its else clause.
+// Its writes need not have occurred on a rescue or ensure path.
+pub fn successful_body(clause: Node) -> Option<Node> {
+    if clause.kind() != "else" {
+        return None;
+    }
+    let parent = clause.parent()?;
+    if !matches!(parent.kind(), "begin" | "method_def" | "block" | "proc") {
+        return None;
+    }
+    parent.child_by_field_name("body")
+}
+
+// In "a = f rescue g" the grammar wraps the statement, but the
+// assignment receives either f's value or the fallback g.
+pub fn protected_write(statement: Node) -> Option<Node> {
+    if !matches!(statement.kind(), "modifier_rescue" | "modifier_ensure") {
+        return None;
+    }
+    statement.named_child(0).filter(|n| n.kind() == "assign")
+}
+
 // A splat changes which values a write receives, not the identity or
 // source range of its target. Call only for left-hand side fields.
 pub fn write_target(lhs: Node) -> Node {
@@ -75,6 +97,12 @@ pub fn assigned<'a>(assign: Node<'a>, id: Node<'a>) -> Option<Assigned<'a>> {
     }
     // Ordinary writes need no allocation or field projection.
     if assign.named_child_count() == 2 && assign.child_by_field_name("lhs") == Some(id) {
+        if let Some(parent) = assign
+            .parent()
+            .filter(|p| protected_write(*p) == Some(assign))
+        {
+            return Some(Assigned::Direct(parent));
+        }
         return Some(Assigned::Direct(assign.child_by_field_name("rhs")?));
     }
     let lhs = assign
@@ -375,11 +403,12 @@ impl<'a> Flow<'a> {
                 let no = self.return_paths(node.child_by_field_name("else"), tail)?;
                 Some(yes || no)
             }
-            "case" => {
+            "case" | "select" => {
                 if !self.return_paths(node.child_by_field_name("cond"), false)? {
                     return Some(false);
                 }
-                let mut complete = false;
+                // A select without else waits until an arm is ready.
+                let mut complete = node.kind() == "select";
                 let mut continues = false;
                 for arm in node
                     .named_children(&mut node.walk())

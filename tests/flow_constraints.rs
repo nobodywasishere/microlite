@@ -346,3 +346,94 @@ fn logical_assignments_are_writes_only_after_their_operands() {
         check_result(body, ty);
     }
 }
+
+#[test]
+fn select_waits_for_one_arm_and_binds_only_its_receive() {
+    let source = "class Queue(T); def receive : T; end; end
+def worker(q : Queue(Int32))
+  select
+  when received = q.receive
+    p received
+    \"ok\"
+  when timeout(1)
+    \"late\"
+  end
+  p received
+end";
+    let inside = source.replacen("p received", "p rec¦eived", 1);
+    assert_eq!(
+        query("hover", &inside, "")["contents"]["value"],
+        "received : Int32"
+    );
+    let after = source.replace("p received\nend", "p rec¦eived\nend");
+    assert_eq!(
+        query("hover", &after, "")["contents"]["value"],
+        "received : Int32?"
+    );
+    for (body, expected) in [
+        (
+            "select; when queue.receive; 1; when other.receive; 2; end",
+            "Int32",
+        ),
+        (
+            "select; when queue.receive; 1; else; :ready; end",
+            "Int32 | Symbol",
+        ),
+        ("select; when queue.receive; 1; else; end", "Int32?"),
+    ] {
+        check_result(body, expected);
+    }
+}
+
+#[test]
+fn select_does_not_assume_the_received_value_is_truthy() {
+    let source = "class Queue; def receive : String?; end; end
+def worker(q : Queue)
+  result = select
+  when value = q.receive
+    value
+  else
+    \"empty\"
+  end
+  res¦ult
+end";
+    assert_eq!(
+        query("hover", source, "")["contents"]["value"],
+        "result : String?"
+    );
+}
+
+#[test]
+fn postfix_rescue_assigns_the_fallback_and_ensure_only_runs_cleanup() {
+    for (body, ty) in [
+        ("v = 1 rescue :no; v", "Int32 | Symbol"),
+        ("v = 1 rescue 2; v", "Int32"),
+        ("v = 1 ensure :cleanup; v", "Int32"),
+    ] {
+        check_result(body, ty);
+    }
+}
+
+#[test]
+fn an_exception_else_sees_the_successful_body_writes() {
+    let source = "def read(flag : Bool)
+  begin
+    count = 7
+  rescue
+    0
+  else
+    cou¦nt + 1
+  ensure
+    :cleanup
+  end
+end";
+    assert_eq!(
+        query("hover", source, "")["contents"]["value"],
+        "count : Int32"
+    );
+    let use_site = format!("{}\nparsed = read(true)\npar¦sed", source.replace('¦', ""));
+    assert_eq!(
+        query("hover", &use_site, "")["contents"]["value"],
+        "parsed : Int32"
+    );
+}

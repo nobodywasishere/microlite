@@ -386,8 +386,11 @@ impl<'a> Ctx<'a> {
                         .filter(|id| id.kind() == "identifier"),
                 );
             }
-            if matches!(outer.kind(), "expressions" | "then" | "ERROR") {
-                let body = outer;
+            let body = match outer.kind() {
+                "expressions" | "then" | "ERROR" => Some(outer),
+                _ => crate::index::flow::successful_body(outer),
+            };
+            if let Some(body) = body {
                 let start = visible.len();
                 let mut cursor = body.walk();
                 for statement in body.named_children(&mut cursor) {
@@ -395,6 +398,8 @@ impl<'a> Ctx<'a> {
                         break;
                     }
                     ffi::out_bindings(statement, &mut visible);
+                    let statement =
+                        crate::index::flow::protected_write(statement).unwrap_or(statement);
                     let field = match statement.kind() {
                         "macro_statement" if self.doc.macro_context(node) => {
                             if let Some(stmts) = statement.named_child(0) {

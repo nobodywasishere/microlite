@@ -52,6 +52,7 @@ pub fn branch(kind: &str) -> bool {
             | "modifier_unless"
             | "conditional"
             | "case"
+            | "select"
             | "begin"
             | "while"
             | "until"
@@ -525,6 +526,16 @@ fn writes_from<'a>(
                 budget,
             )?;
         }
+        if let Some(body) = super::flow::successful_body(scope) {
+            follow(
+                doc,
+                body,
+                name,
+                &mut live,
+                &mut LoopExits::default(),
+                budget,
+            )?;
+        }
         match scope.kind() {
             "expressions" | "then" | "else" | "argument_list" | "call" => {
                 for stmt in scope
@@ -686,18 +697,23 @@ fn follow<'a>(
             merge(&mut exits.breaks, local.breaks);
             merge(&mut exits.nexts, local.nexts);
         }
-        "case" => {
+        "case" | "select" => {
             if let Some(cond) = node.child_by_field_name("cond") {
                 run(cond, live)?;
             }
             let mut values = vec![];
-            let mut complete = false;
+            let mut complete = node.kind() == "select";
             for arm in node
                 .named_children(&mut node.walk())
                 .filter(|n| matches!(n.kind(), "when" | "in" | "else"))
             {
                 complete |= arm.kind() != "when";
                 let mut other = live.clone();
+                if node.kind() == "select"
+                    && let Some(test) = arm.child_by_field_name("cond")
+                {
+                    run(test, &mut other)?;
+                }
                 if let Some(body) = arm.child_by_field_name("body") {
                     run(body, &mut other)?;
                 }

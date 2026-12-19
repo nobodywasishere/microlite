@@ -16,9 +16,11 @@ impl<'a> Ctx<'a> {
         byte: usize,
         visible: &mut Vec<Node<'a>>,
     ) {
-        // Every arm evaluates after the case subject. Its truth value
-        // is unconstrained here. The selected pattern narrows it later.
-        let initial = if outer.kind() == "case" {
+        // Case evaluates its subject before any arm. Select binds a
+        // receive only in the chosen arm. Neither tests truthiness.
+        let initial = if outer.kind() == "case"
+            || outer.kind() == "when" && outer.parent().is_some_and(|p| p.kind() == "select")
+        {
             outer
                 .child_by_field_name("cond")
                 .filter(|n| n.end_byte() <= byte)
@@ -302,6 +304,7 @@ impl<'a> Ctx<'a> {
 fn collect_bindings<'a>(statement: Node<'a>, visible: &mut Vec<Node<'a>>) {
     let mut stack = vec![statement];
     while let Some(node) = stack.pop() {
+        let node = crate::index::flow::protected_write(node).unwrap_or(node);
         match node.kind() {
             "assign" | "op_assign" => {
                 for write in assignments(node) {

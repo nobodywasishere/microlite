@@ -657,10 +657,9 @@ impl<'a> Ctx<'a> {
                 }
                 super::unions::logical(&self.paths, lhs, and, || infer(right))
             }
-            "if" | "unless" | "elsif" | "conditional" | "case" | "begin" | "modifier_rescue"
-            | "modifier_ensure" | "modifier_if" | "modifier_unless" | "while" | "until" => {
-                self.block_result(expr)
-            }
+            "if" | "unless" | "elsif" | "conditional" | "case" | "select" | "begin"
+            | "modifier_rescue" | "modifier_ensure" | "modifier_if" | "modifier_unless"
+            | "while" | "until" => self.block_result(expr),
             "array" | "hash" | "range" => value(&self.collection_literal(expr)?),
             kind if matches!(kind, "tuple" | "named_tuple")
                 || crate::index::flow::exit_tuple(expr) =>
