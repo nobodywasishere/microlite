@@ -386,3 +386,25 @@ end"#;
         hint(&format!("{lib}\nresult¦ = {call}"), label);
     }
 }
+
+#[test]
+fn fields_compact_only_when_the_initializer_spells_out_their_type() {
+    let source = r#"module App
+  class Provider; end
+  struct Registry
+    getter inner
+    def initialize
+      @inner¦ = Hash(String, Provider).new
+    end
+  end
+end"#;
+    hint(source, ":");
+    hint(
+        "class Cache\n  @@entries¦ = {} of String => Int32\nend",
+        ":",
+    );
+    hint(
+        "class Cache\n  def initialize\n    @limit¦ = 10\n  end\nend",
+        "Int32",
+    );
+}

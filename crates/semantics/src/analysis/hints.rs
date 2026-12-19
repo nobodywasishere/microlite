@@ -67,7 +67,7 @@ impl<'a> Ctx<'a> {
             hints.push(InlayHint {
                 position: self.doc.span(id).end,
                 label: if node.kind() == "assign"
-                    && id.kind() == "identifier"
+                    && matches!(id.kind(), "identifier" | "instance_var" | "class_var")
                     && let Some(inferred) = &ty
                     && !inferred.class
                     && self.initializer_type(node).as_deref() == Some(inferred.name.as_str())
