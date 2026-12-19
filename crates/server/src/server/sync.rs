@@ -116,6 +116,21 @@ impl Server {
         Ok(Value::Null)
     }
 
+    /// No program can import a document outside the workspace schemes, such
+    /// as the git: copy an editor opens to show changes. Opening or closing
+    /// it must not invalidate the programs that are already built.
+    fn foreign(&self, uri: &str) -> bool {
+        let Some((scheme, _)) = uri.split_once(':') else {
+            return true;
+        };
+        !matches!(scheme, "file" | "untitled")
+            && !self.projects.iter().any(|p| {
+                p.root
+                    .split_once(':')
+                    .is_some_and(|(root, _)| root == scheme)
+            })
+    }
+
     pub(super) fn did_open(&mut self, file: Open<'_>) -> Reply {
         let Open {
             uri,
@@ -129,7 +144,7 @@ impl Server {
             Document::new(&mut self.parser, text.to_owned(), version)
         };
         let saved = self.matches_disk(uri, &doc);
-        let changed = self.open.contains_key(uri) || !saved;
+        let changed = (self.open.contains_key(uri) || !saved) && !self.foreign(uri);
         let paths = if saved {
             self.disk[uri].paths.clone()
         } else {
@@ -169,7 +184,7 @@ impl Server {
 
     pub(super) fn did_close(&mut self, uri: &str) -> Reply {
         if let Some(file) = self.open.remove(uri) {
-            let changed = !self.matches_disk(uri, &file.doc);
+            let changed = !self.matches_disk(uri, &file.doc) && !self.foreign(uri);
             self.invalidate(ChangeSet::Overlay { uri, changed });
         }
         Ok(Value::Null)

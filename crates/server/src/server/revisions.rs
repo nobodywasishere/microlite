@@ -281,4 +281,37 @@ mod tests {
             .unwrap();
         assert!(server.revisions.files.is_empty());
     }
+
+    #[test]
+    fn foreign_documents_do_not_invalidate_built_programs() {
+        let mut server = Server::default();
+        let uri = "file:///app/main.cr";
+        server
+            .dispatch("microlite/file", &json!({"uri":uri, "text":"def run; end"}))
+            .unwrap();
+        let program = server.revisions.program;
+        // An editor's git: copy of the file differs from every disk entry.
+        let copy = "git:/app/main.cr?%7B%22ref%22%3A%22HEAD%22%7D";
+        server
+            .dispatch(
+                "textDocument/didOpen",
+                &json!({"textDocument":{"uri":copy, "version":1,"text":"def old; end"}}),
+            )
+            .unwrap();
+        server
+            .dispatch(
+                "textDocument/didClose",
+                &json!({"textDocument":{"uri":copy}}),
+            )
+            .unwrap();
+        assert_eq!(server.revisions.program, program);
+        // An unsaved workspace buffer still changes the program.
+        server
+            .dispatch(
+                "textDocument/didOpen",
+                &json!({"textDocument":{"uri":uri, "version":1,"text":"def other; end"}}),
+            )
+            .unwrap();
+        assert!(server.revisions.program > program);
+    }
 }

@@ -893,6 +893,19 @@ test("non-Crystal documents, empty changes and reads after disposal have no side
   assert.deepEqual(host.sent.map(m => m.method), ["initialize", "initialized"]);
 });
 
+test("documents outside the workspace schemes, such as git: copies, are never synced", async t => {
+  const host = await activate(t);
+  const before = host.sent.length;
+  const copy = doc(sourceUri.replace(/^memfs:/, "git:") + "?ref=HEAD", caller);
+  host.events.get("open")(copy);
+  host.events.get("change")({ document: copy, contentChanges: [{ text: caller + "\n" }] });
+  assert.equal(await host.providers.get("hover")(copy, pos(2, 9), {}), undefined);
+  await host.providers.get("hints")(copy, span(0, 0, 0), {});
+  host.events.get("close")(copy);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.deepEqual(host.sent.slice(before).map(m => m.method), []);
+});
+
 test("a failed WASM boot releases the worker and registers no providers", async t => {
   await assert.rejects(activate(t, { wasm: Uint8Array.of(0) }), /WebAssembly/);
 });

@@ -716,7 +716,17 @@ async function connect(context) {
 
 const selector = ["crystal", "html.ecr", "ecr", { pattern: "**/*.ecr" }];
 
+// Sync only workspace files and new buffers. Other schemes, such as the git:
+// copy that VS Code opens for change markers, never match a file on disk.
+function synced(uri) {
+  const text = String(uri);
+  const scheme = text.slice(0, text.indexOf(":"));
+  return scheme === "file" || scheme === "untitled" ||
+    (workspace.workspaceFolders || []).some(folder => String(folder.uri).startsWith(scheme + ":"));
+}
+
 function languageId(doc) {
+  if (!synced(doc.uri)) return;
   if (doc.languageId === "html.ecr" || doc.languageId === "ecr" || doc.uri?.path?.endsWith(".ecr")) {
     return "html.ecr";
   }
@@ -1049,7 +1059,7 @@ exports.activate = async context => {
     live.schedule(doc);
   };
   const request = async (method, doc, token, params, retryNavigation = false) => {
-    if (token.isCancellationRequested) return;
+    if (token.isCancellationRequested || !languageId(doc)) return;
     const renaming = method === "rename" || method === "prepareRename";
     const incomplete = () => !client.indexed || client.scanFailed || client.reading.size;
     if (renaming && incomplete()) throw new Error("Rename requires a complete workspace index.");
