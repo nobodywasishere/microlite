@@ -86,9 +86,9 @@ Each cycle opens a file, edits and saves it, reopens it and reverts the change. 
 node bench/differential.mjs "$project" target/release/microlite 40 7   # steps, seed
 ```
 
-One server receives seeded random edits built from the project's own source: copied and deleted lines, typed words, renamed methods, early returns that change a method's result and copies of cross-file calls into new locals. After each step a freshly started server opens the same buffers, and both answer the same inlay hint, symbol, diagnostic, hover, definition and completion requests. Any difference is a stale or history-dependent answer. The run prints the seed, step and recent edits for each one and exits nonzero. It never writes to disk. A fifth argument compares only every Nth step.
+One server receives seeded random edits built from the project's own source: copied and deleted lines, typed words, new instance variables, renamed methods, method bodies replaced by literals and copies of cross-file calls into new locals. It also links pairs of open files: a small module in one, a local in the other that depends on its result, and later edits that change that result. Most edits keep the file's structure, so the questions test stale state rather than error recovery. After each step a freshly started server opens the same buffers, and both answer the same inlay hint, symbol, diagnostic, hover, definition and completion requests. Any difference is a stale or history-dependent answer. The run prints the seed, step and recent edits for each one and exits nonzero. It never writes to disk. A fifth argument compares only every Nth step.
 
-Run several seeds before and after a change to caching or invalidation. A build that skips the program-wide invalidation on edits fails within 30 steps on ameba.
+Run several seeds before and after a change to caching or invalidation. A build that skips the program-wide invalidation on edits fails within 30 steps on ameba. A build that keeps other files' types after an observable change fails on about half of the 40-step seeds.
 
 ## Where typing time goes
 

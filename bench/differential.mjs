@@ -49,10 +49,25 @@ const open = new Map(); // path -> { text, version }
 // Edits borrow real lines from the project, so they look like code people
 // write: copied statements, renamed calls, deleted branches, new methods.
 const lines = path => (open.get(path)?.text ?? disk.get(path)).split("\n");
+// Most edits keep the file's structure, so later questions test stale
+// state rather than error recovery. One in thirty may break it.
+const simple = row => !/\b(end|do|def|class|module|struct|if|unless|while|until|case|when|else|elsif|begin|rescue|ensure|macro|lib|enum|annotation)\b|[{}]/.test(row);
+const structural = () => rand() < 1 / 30;
 const donor = () => {
   const source = lines(pick(files));
-  const start = int(0, source.length - 1);
-  return source.slice(start, start + int(1, 5));
+  const loose = structural();
+  const starts = source.map((row, i) => i).filter(i => loose || simple(source[i]));
+  const start = starts.length ? pick(starts) : 0;
+  const out = [];
+  for (let i = start; i < source.length && out.length < int(1, 5); i++) {
+    if (!loose && !simple(source[i])) break;
+    out.push(source[i]);
+  }
+  return out.length ? out : [source[start] ?? ""];
+};
+const simpleLine = text => {
+  const rows = text.map((row, i) => i).filter(i => simple(text[i]));
+  return rows.length && !structural() ? pick(rows) : int(0, Math.max(0, text.length - 1));
 };
 // Method definitions, so edits and questions can follow cross-file uses.
 const defs = text => [...text.matchAll(/^[ \t]*(?:private |protected )?def (?:self\.)?([a-z_][a-z0-9_]*[?!]?)/gm)]
@@ -71,6 +86,7 @@ const uses = (text, name) => {
     .map(m => m.index);
 };
 // Prefer methods that some open buffer calls, so their callers notice.
+const links = [];
 let focus;
 const probed = [];
 const called = rows => {
@@ -85,9 +101,54 @@ const called = rows => {
   });
   return used.length && rand() < 0.8 ? used : rows;
 };
+// Class methods without required arguments, with their full owner path
+// from the enclosing class and module lines.
+const classMethods = text => {
+  const stack = [], out = [];
+  for (const row of text.split("\n")) {
+    const indent = row.match(/^\s*/)[0].length;
+    while (stack.length && stack.at(-1).indent >= indent && /^\s*end\b/.test(row)) stack.pop();
+    const type = row.match(/^\s*(?:abstract\s+)?(?:class|module|struct)\s+([A-Z][\w:]*)/);
+    if (type && !/\bend\s*$/.test(row)) stack.push({ indent, name: type[1] });
+    const method = row.match(/^\s*def self\.([a-z_][a-z0-9_]*[?!]?)\s*(?:\(\s*\))?\s*(?::.*)?$/);
+    if (method && stack.length) out.push({ owner: stack.map(s => s.name).join("::"), name: method[1] });
+  }
+  return out;
+};
 const literals = ["true", '"text"', "1", "nil", ":symbol", "1.5", "[1, 2]"];
 const edits = {
+  link(text, path) {
+    // A small module whose result another open file will depend on.
+    const n = links.length;
+    links.push({ n, path });
+    text.push(`module DiffProbe${n}`, `  def self.value`, `    ${pick(literals)}`, `  end`, `end`);
+    return `link DiffProbe${n}`;
+  },
+  use(text, path) {
+    const candidates = links.filter(l => l.path !== path && open.has(l.path));
+    if (!candidates.length) return edits.link(text, path);
+    const { n } = pick(candidates);
+    text.push(`probe_link_${n} = DiffProbe${n}.value`);
+    return `use DiffProbe${n}`;
+  },
+  relink(text, path) {
+    const modules = text.map((row, i) => [row, i]).filter(([row]) => /^module DiffProbe\d+$/.test(row));
+    if (!modules.length) return edits.link(text, path);
+    const [, at] = pick(modules);
+    if (text[at + 2] === undefined) return edits.link(text, path);
+    text[at + 2] = `    ${pick(literals)}`;
+    return `relink ${text[at]}`;
+  },
   probe(text, path) {
+    // Half the time, call a class method of another open file by its full
+    // path, so the probe's type comes straight from that method.
+    const statics = [...open].filter(([p]) => p !== path).flatMap(([, f]) => classMethods(f.text));
+    if (statics.length && rand() < 0.5) {
+      const { owner, name } = pick(statics);
+      text.push(`probe_${int(0, 99)} = ${owner}.${name}`);
+      probed.push(name);
+      return `probe ${owner}.${name} at the end`;
+    }
     // Copy a call to a method from another open file into a new local, so
     // this file's hints depend on that method's result.
     const joined = text.join("\n");
@@ -114,15 +175,21 @@ const edits = {
     return `field after line ${at}`;
   },
   retype(text) {
-    // An early return changes the method's inferred result for its callers.
+    // Replace the whole body with a literal, so callers see a new result.
     const rows = called(text.map((row, i) => [row, i]).filter(([row]) => /^\s*(?:private |protected )?def /.test(row)));
     if (!rows.length) return edits.insert(text);
     const [row, at] = pick(rows);
+    const indent = row.match(/^\s*/)[0];
+    let close = at + 1;
+    while (close < text.length && !(text[close].startsWith(indent + "end") && text[close].match(/^\s*/)[0] === indent)) close++;
     // A declared result would hide the change from callers.
     text[at] = row.replace(/(\bdef [^(]*(?:\([^)]*\))?)\s*:\s*[^=#]+$/, "$1");
-    const indent = row.match(/^\s*/)[0] + "  ";
-    text.splice(at + 1, 0, `${indent}return ${pick(literals)} if rand > 2`);
-    return `retype method at line ${at}`;
+    if (close >= text.length || /;\s*end\s*$/.test(row)) {
+      text.splice(at + 1, 0, `${indent}  return ${pick(literals)} if rand > 2`);
+      return `retype method at line ${at}`;
+    }
+    text.splice(at + 1, close - at - 1, `${indent}  ${pick(literals)}`);
+    return `retype method at line ${at} to a literal`;
   },
   rename(text) {
     const rows = called(text.map((row, i) => [row, i]).filter(([row]) => /\bdef (?:self\.)?[a-z_]/.test(row)));
@@ -137,19 +204,22 @@ const edits = {
     return `insert at line ${at}`;
   },
   delete(text) {
-    const at = int(0, Math.max(0, text.length - 1));
-    text.splice(at, int(1, 4));
+    const at = simpleLine(text);
+    let count = 1;
+    while (count < int(1, 4) && at + count < text.length && simple(text[at + count])) count++;
+    text.splice(at, count);
     return `delete at line ${at}`;
   },
   replace(text) {
-    const at = int(0, Math.max(0, text.length - 1));
+    const at = simpleLine(text);
     text[at] = donor()[0];
     return `replace line ${at}`;
   },
   type(text) {
     // Typing a word, often a method name, inside an existing line.
-    const at = int(0, Math.max(0, text.length - 1));
-    const words = donor().join(" ").match(/[a-z_][a-z0-9_]*[?!]?/g) ?? ["x"];
+    const at = simpleLine(text);
+    const words = (donor().join(" ").match(/[a-z_][a-z0-9_]*[?!]?/g) ?? []).filter(w => simple(w));
+    if (!words.length) words.push("x");
     const column = int(0, text[at].length);
     text[at] = text[at].slice(0, column) + pick(["", "."]) + pick(words) + text[at].slice(column);
     return `type at ${at}:${column}`;
@@ -196,6 +266,9 @@ function step() {
     const callers = [...open].filter(([p, f]) => [...open].some(([q, g]) =>
       q !== p && defs(g.text).some(d => uses(f.text, d.name).length)));
     if (callers.length) target = pick(callers)[0];
+  } else if (kind === "relink") {
+    const owners = [...open].filter(([, f]) => /^module DiffProbe\d+$/m.test(f.text));
+    if (owners.length) target = pick(owners)[0];
   } else if ((kind === "retype" || kind === "rename") && probed.length && rand() < 0.7) {
     // Change a method that an earlier probe made another file depend on.
     const name = pick(probed);
@@ -220,7 +293,7 @@ function questions(stepIndex) {
     const textDocument = { uri: uriOf(path) };
     const rows = text.split("\n");
     out.push(["textDocument/inlayHint", { textDocument, range: {
-      start: { line: 0, character: 0 }, end: { line: rows.length - 1, character: 0 }
+      start: { line: 0, character: 0 }, end: { line: rows.length - 1, character: rows.at(-1).length }
     } }]);
     out.push(["textDocument/documentSymbol", { textDocument }]);
     out.push(["textDocument/diagnostic", { textDocument }]);
