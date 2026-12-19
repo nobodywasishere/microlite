@@ -21,15 +21,7 @@ impl Default for Budget {
 }
 
 impl Budget {
-    // Reserve the work for one call up front, so a call never returns a
-    // result from a partial scan.
-    fn charge(&mut self, candidates: &[Candidate]) -> bool {
-        let rows = candidates.first().map_or(1, |c| {
-            c.ranks
-                .iter()
-                .fold(1usize, |n, axis| n.saturating_mul(axis.len()))
-        });
-        let work = rows.saturating_mul(candidates.len());
+    fn charge(&mut self, work: usize) -> bool {
         if work > self.scores {
             Limits::hit("DISPATCH_SCORES");
             return false;
@@ -118,17 +110,20 @@ pub(crate) fn check(candidates: &[Candidate], budget: &mut Budget) -> Outcome<Ve
     let Some(first) = candidates.first() else {
         return Outcome::complete(Verdict::Unknown);
     };
-    if !budget.charge(candidates) {
-        return Outcome::partial(Verdict::Unknown, Reason::DispatchBudget);
-    }
     let sizes: Vec<_> = first.ranks.iter().map(Vec::len).collect();
     let accepts = |c: &Candidate, row: &[usize]| {
         !c.conflicts(row) && (0..c.ranks.len()).all(|i| c.rank(i, row) > 0)
     };
-    for row in rows(&sizes) {
-        if !candidates.iter().any(|c| accepts(c, &row)) {
-            return Outcome::complete(Verdict::Contradiction(row));
+    'rows: for row in rows(&sizes) {
+        for candidate in candidates {
+            if !budget.charge(1) {
+                return Outcome::partial(Verdict::Unknown, Reason::DispatchBudget);
+            }
+            if accepts(candidate, &row) {
+                continue 'rows;
+            }
         }
+        return Outcome::complete(Verdict::Contradiction(row));
     }
     Outcome::complete(Verdict::Satisfied)
 }
@@ -139,7 +134,12 @@ pub(super) fn solve(
     precedes: impl Fn(usize, usize) -> bool,
 ) -> Option<Coverage> {
     let sizes: Vec<_> = candidates.first()?.ranks.iter().map(Vec::len).collect();
-    if !budget.charge(candidates) {
+    // Selecting winners requires the full product. Reserve its cost before
+    // scanning any rows.
+    let work = sizes
+        .iter()
+        .fold(candidates.len(), |n, &size| n.saturating_mul(size));
+    if !budget.charge(work) {
         return None;
     }
     let mut missing = false;
@@ -268,20 +268,26 @@ mod tests {
 
     #[test]
     fn exhaustion_is_distinct_from_proven_unreachability() {
-        let candidate = || Candidate {
-            ranks: vec![vec![0, 1]],
+        let candidate = |ranks| Candidate {
+            ranks: vec![ranks],
             shape: None,
             bindings: Bindings::default(),
         };
-        let mut budget = Budget::default();
-        let proven = check(&[candidate()], &mut budget);
+        let mut budget = Budget { scores: 1 };
+        assert!(solve(&[candidate(vec![0, 1])], &mut budget, |_, _| false).is_none());
+        assert_eq!(budget.scores, 1);
+
+        let proven = check(&[candidate(vec![0, 1])], &mut budget);
         assert!(matches!(proven.value, Verdict::Contradiction(ref row) if row == &[0]));
         assert!(proven.is_complete());
+        assert_eq!(budget.scores, 0);
+
         budget.scores = 1;
-        let result = check(&[candidate()], &mut budget);
+        let result = check(&[candidate(vec![1, 0])], &mut budget);
         assert!(matches!(result.value, Verdict::Unknown));
         assert_eq!(result.reason, Some(Reason::DispatchBudget));
-        assert!(solve(&[candidate()], &mut budget, |_, _| false).is_none());
+        assert_eq!(budget.scores, 0);
+
         let no_evidence = check(&[], &mut budget);
         assert!(matches!(no_evidence.value, Verdict::Unknown));
         assert!(no_evidence.is_complete());

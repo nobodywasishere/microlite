@@ -167,6 +167,25 @@ combine(a, b)"#,
 }
 
 #[test]
+fn report_an_uncovered_row_even_when_the_full_product_exceeds_the_budget() {
+    // The first slot rejects either union member. One check proves the error,
+    // even though 18 binary unions would take 262,144 checks to exhaust.
+    let params = (1..18).map(|i| format!(", p{i}")).collect::<String>();
+    let bindings = (0..18)
+        .map(|i| format!("x{i} = ARGV.empty? ? 1 : \"s\"\n"))
+        .collect::<String>();
+    let args = (0..18)
+        .map(|i| format!("x{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!("def take(p0 : Bool{params}); end\n{bindings}take({args})");
+    let items = report(&mut open(&source));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["code"], "argument-type");
+    assert_eq!(items[0]["message"], "Expected Bool for take, got Int32");
+}
+
+#[test]
 fn flow_guards_reassignment_partial_types_and_convertible_free_variables() {
     for (body, errors) in [
         ("x = ARGV.empty? ? 1 : nil\nif x; take(x); end", 0),
