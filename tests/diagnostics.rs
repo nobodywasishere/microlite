@@ -98,6 +98,12 @@ fn incomplete_expressions_and_collections_never_offer_guessed_values_or_types() 
         ("foo do |x|\n  a =\nend", "missing-expression"),
         ("x = []", "empty-collection"),
         ("{}", "empty-collection"),
+        ("x = [] of", "missing-type"),
+        ("x = {} of", "missing-type"),
+        ("x = {} of String", "missing-type"),
+        ("x = {} of String =>", "missing-type"),
+        ("foo [] of\nbar", "missing-type"),
+        ("x = {} of String =>\ny = 1", "missing-type"),
         ("end", "unexpected-end"),
         ("def foo(x", "missing-token"), // Inserting ')' alone still leaves a broken block.
     ] {
@@ -122,6 +128,51 @@ fn typed_collections_split_across_lines_report_nothing() {
             report(&mut s, CR),
             Vec::<serde_json::Value>::new(),
             "{source}"
+        );
+    }
+}
+
+#[test]
+fn unfinished_collection_types_name_what_is_missing() {
+    for (source, marked, message) in [
+        ("x = [] of", "of", "Expected a type after 'of'"),
+        ("x = {} of", "of", "Expected a type after 'of'"),
+        (
+            "x = {} of String",
+            "String",
+            "Expected '=>' and a value type after the key type",
+        ),
+        ("x = {} of String =>", "=>", "Expected a type after '=>'"),
+        (
+            "x = foo({} of Int32 =>\ny = 1",
+            "=>",
+            "Expected a type after '=>'",
+        ),
+    ] {
+        let mut s = open(CR, source);
+        let items = report(&mut s, CR);
+        assert_eq!(items.len(), 1, "{source}: {items:?}");
+        let start = source.rfind(marked).unwrap() as u32;
+        assert_eq!(items[0]["message"], message, "{source}");
+        assert_eq!(items[0]["range"]["start"]["character"], start, "{source}");
+        assert_eq!(
+            items[0]["range"]["end"]["character"],
+            start + marked.len() as u32,
+            "{source}"
+        );
+    }
+    // Other syntax errors on a line that mentions `of` keep their own report.
+    for source in [
+        "x = [] of Int32 +",
+        "x = {} of String => Int32 +",
+        "proof = 1 +",
+        "x = [] of +",
+    ] {
+        let mut s = open(CR, source);
+        let items = report(&mut s, CR);
+        assert!(
+            items.iter().all(|i| i["code"] != "missing-type"),
+            "{source}: {items:?}"
         );
     }
 }
