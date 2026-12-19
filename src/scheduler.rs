@@ -107,6 +107,7 @@ fn work_done(output: &mut impl Write, token: &Value, value: Value) -> io::Result
 }
 
 const REFRESH_ID: &str = "microlite/diagnostics";
+const HINTS_ID: &str = "microlite/inlayHints";
 
 // The client already checks the edited buffer. Revisit other open reports
 // in the same project after a quiet interval, without walking the workspace.
@@ -281,8 +282,9 @@ struct Scheduler<W> {
     // Set only while scanning. A failed read must still release waiting
     // queries once both iterators finish.
     scan_ok: Option<bool>,
-    deferred: VecDeque<Request>,
     queued: VecDeque<Frame>,
+    // Ask the client to request hints again once indexing finishes.
+    hint_refresh: bool,
 }
 
 pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -> io::Result<()> {
@@ -298,8 +300,8 @@ pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -
         indicator: Progress::Off,
         indexed: 0,
         scan_ok: None,
-        deferred: VecDeque::new(),
         queued: VecDeque::new(),
+        hint_refresh: false,
     }
     .run()
 }
@@ -332,6 +334,9 @@ impl<W: Write> Scheduler<W> {
                     if message["params"]["capabilities"]["window"]["workDoneProgress"] == true {
                         self.indicator = Progress::Ready;
                     }
+                    self.hint_refresh = message["params"]["capabilities"]["workspace"]["inlayHint"]
+                        ["refreshSupport"]
+                        == true;
                     let (roots, setting) = workspace(&mut message["params"]);
                     register_watchers = !roots.is_empty()
                         && message["params"]["capabilities"]["workspace"]["didChangeWatchedFiles"]
@@ -402,7 +407,6 @@ impl<W: Write> Scheduler<W> {
                     }
                 }
                 (_, "shutdown") if message.get("id").is_some() => {
-                    self.cancel_deferred(|_| true, -32800, "Server shutting down")?;
                     self.indicator
                         .update(&mut self.output, self.indexed, false)?;
                     self.indicator = Progress::Off;
@@ -412,14 +416,6 @@ impl<W: Write> Scheduler<W> {
                     self.diagnostics = Diagnostics::default();
                     pending = files(Vec::new()).peekable();
                     stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
-                }
-                _ if (indexing || !self.deferred.is_empty())
-                    && Server::defer_during_indexing(method) =>
-                {
-                    if message.get("id").is_some() {
-                        self.deferred.push_back(request);
-                    }
-                    continue;
                 }
                 _ if self.observe(method, message)? => continue,
                 _ => {}
@@ -458,23 +454,11 @@ impl<W: Write> Scheduler<W> {
             let queued = !self.queued.is_empty();
             let frame = if let Some(frame) = self.queued.pop_front() {
                 frame?
-            } else if indexing || !self.deferred.is_empty() {
+            } else if indexing {
+                // Answer requests between batches, from what is indexed so far.
                 match self.rx.try_recv() {
                     Ok(message) => message?,
-                    Err(_) if !indexing => {
-                        let best = self
-                            .deferred
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, r)| priority(r))
-                            .unwrap()
-                            .0;
-                        let request = self.deferred.remove(best).unwrap();
-                        self.respond(request)?;
-                        continue;
-                    }
                     Err(mpsc::TryRecvError::Empty) => continue,
-                    Err(mpsc::TryRecvError::Disconnected) if !self.deferred.is_empty() => continue,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                 }
             } else if let Some(wait) = wake {
@@ -501,7 +485,7 @@ impl<W: Write> Scheduler<W> {
                 )?;
                 continue;
             };
-            if !queued && !indexing && self.deferred.is_empty() && priority(&request) > 0 {
+            if !queued && !indexing && priority(&request) > 0 {
                 // Never wait for a batch to fill. Drain it before starting the
                 // next so a stream of hovers can't starve an older search.
                 self.queued.push_back(Ok(Ok(request)));
@@ -532,6 +516,12 @@ impl<W: Write> Scheduler<W> {
             );
             if complete {
                 self.diagnostics.invalidate(&self.server, None);
+            }
+            if self.hint_refresh {
+                write_message(
+                    &mut self.output,
+                    &json!({"jsonrpc":"2.0","id":HINTS_ID,"method":"workspace/inlayHint/refresh"}),
+                )?;
             }
         }
         if !indexing {
@@ -569,6 +559,9 @@ impl<W: Write> Scheduler<W> {
             self.diagnostics.awaiting_reply = false;
             return Ok(());
         }
+        if message["id"] == HINTS_ID {
+            return Ok(());
+        }
         if message["id"] == INDEX_TOKEN {
             // Accept only a successful create response. A rejection,
             // duplicate or late reply must not trigger a JSON-RPC error.
@@ -590,52 +583,8 @@ impl<W: Write> Scheduler<W> {
         )
     }
 
-    fn cancel_deferred(
-        &mut self,
-        matches: impl Fn(&Value) -> bool,
-        code: i32,
-        reason: &str,
-    ) -> io::Result<()> {
-        for request in self.deferred.iter().filter(|r| matches(&r.message)) {
-            write_message(
-                &mut self.output,
-                &rpc_error(&request.message["id"], code, reason),
-            )?;
-        }
-        self.deferred.retain(|r| !matches(&r.message));
-        Ok(())
-    }
-
     // Return true for messages handled entirely by the native host.
     fn observe(&mut self, method: &str, message: &Value) -> io::Result<bool> {
-        if !self.deferred.is_empty() && message.get("id").is_none() {
-            let params = &message["params"];
-            if method == "$/cancelRequest" {
-                self.cancel_deferred(|r| r["id"] == params["id"], -32800, "Request cancelled")?;
-                return Ok(true);
-            }
-            if matches!(
-                method,
-                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
-            ) && let Some(uri) = params["textDocument"]["uri"].as_str()
-            {
-                // The server ignores out-of-order changes. They must not
-                // cancel a request for the newer buffer either.
-                let version = params["textDocument"]["version"].as_i64();
-                if method != "textDocument/didChange"
-                    || self
-                        .server
-                        .open_versions()
-                        .any(|(key, v)| key == uri && version > Some(v))
-                {
-                    self.cancel_deferred(
-                        |r| r["params"]["textDocument"]["uri"] == uri,
-                        -32801,
-                        "Document changed during indexing",
-                    )?;
-                }
-            }
-        }
         if matches!(
             method,
             "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
@@ -771,7 +720,7 @@ mod tests {
     use crate::transport::{Reader, read_frame};
 
     #[test]
-    fn only_current_queries_run_after_the_scan_and_local_requests_can_pass_them() {
+    fn queries_are_answered_in_order_between_scan_batches() {
         // Preload the channel so every frame arrives between known batches.
         let root = std::env::temp_dir().join(format!("microlite queue {}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
@@ -824,26 +773,58 @@ mod tests {
         while let Some(body) = read_frame(&mut input).unwrap() {
             replies.push(serde_json::from_slice::<Value>(&body).unwrap());
         }
+        // Nothing waits for the scan. Each request is answered between
+        // batches, from the files indexed so far.
         assert_eq!(
             replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
             [
                 json!(0),
+                json!(1),
                 json!("cancel"),
                 json!(2),
                 json!(3),
-                json!(6),
-                json!(5),
                 json!(4),
-                json!(1)
+                json!(6),
+                json!(5)
             ]
         );
-        assert_eq!(replies[1]["error"]["code"], -32800);
-        assert_eq!(replies[2]["error"]["code"], -32801);
-        assert_eq!(replies[3]["error"]["code"], -32801);
-        assert_eq!(replies[4]["error"]["code"], -32800);
-        assert_eq!(replies[5]["result"][0]["name"], "old");
-        assert_eq!(replies[6]["result"]["contents"]["value"], "def old : Bool");
-        assert_eq!(replies[7]["result"].as_array().unwrap().len(), 96);
+        let symbols = replies[1]["result"].as_array().unwrap().len();
+        assert!(symbols < 96, "{symbols} symbols before the scan finished");
+        // A cancellation queued behind its request still wins.
+        assert_eq!(replies[2]["error"]["code"], -32800);
+        assert_eq!(replies[6]["error"]["code"], -32800);
+        assert_eq!(replies[3]["result"][0]["uri"], "untitled:sample");
+        assert_eq!(replies[5]["result"]["contents"]["value"], "def old : Bool");
+        // The out-of-order change is ignored.
+        assert_eq!(replies[7]["result"][0]["name"], "old");
+    }
+
+    #[test]
+    fn clients_that_support_it_refresh_hints_after_the_scan() {
+        let root = std::env::temp_dir().join(format!("microlite hints {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("main.cr"), "class Main; end").unwrap();
+        let uri = Url::from_file_path(&root).unwrap();
+        for support in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let mut reader = Reader::default();
+            let init = json!({"id":0,"method":"initialize","params":{"rootUri":uri.as_str(),
+                "initializationOptions":{"stdlibPath":false},
+                "capabilities":{"workspace":{"inlayHint":{"refreshSupport":support}}}}});
+            tx.send(Ok(reader.decode(&serde_json::to_vec(&init).unwrap())))
+                .unwrap();
+            drop(tx);
+            let mut bytes = Vec::new();
+            run(false, rx, &mut bytes).unwrap();
+            let mut input = bytes.as_slice();
+            let mut refreshes = 0;
+            while let Some(body) = read_frame(&mut input).unwrap() {
+                let message = serde_json::from_slice::<Value>(&body).unwrap();
+                refreshes += usize::from(message["method"] == "workspace/inlayHint/refresh");
+            }
+            assert_eq!(refreshes, usize::from(support), "refreshSupport {support}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

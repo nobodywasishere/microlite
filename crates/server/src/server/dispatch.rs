@@ -11,12 +11,6 @@ pub(super) const CANCELLED: (i32, &str) = (-32800, "Request cancelled");
 type Handler = fn(&mut Server, &Value) -> Reply;
 
 impl Server {
-    // The native host can defer these requests. Synchronous callers get
-    // an error before any handler prepares a partial program.
-    pub fn defer_during_indexing(method: &str) -> bool {
-        Self::project_query(method).is_some()
-    }
-
     pub fn is_query(method: &str) -> bool {
         Self::project_query(method).is_some()
             || matches!(
@@ -87,9 +81,8 @@ impl Server {
                     }
                     return Err((-32601, "Unknown method"));
                 };
-                if self.index_state == IndexState::Scanning {
-                    return Err((-32803, "Workspace indexing is in progress"));
-                }
+                // Answer from the files indexed so far. Clients refresh
+                // hints and diagnostics once indexing finishes.
                 query
             }
         };

@@ -998,8 +998,8 @@ test("one status item combines both scans and advances only after worker replies
   for (const name of names) files.set(new URL("stdlib/" + name, root).href, sdk.promise);
   const host = await activate(t, { files, manifest: ["", "", ...names] });
   const status = host.indexing;
-  const search = host.providers.get("workspace")("User", {});
-  const sent = () => host.sent.some(m => m.method === "workspace/symbol");
+  // Searches are answered from what is indexed so far.
+  assert.ok(Array.isArray(await host.providers.get("workspace")("User", {})));
   assert.equal(status.visible, true);
   assert.match(status.text, /~spin.*Microlite.*Indexing… 0%$/);
   host.delay = true;
@@ -1011,16 +1011,13 @@ test("one status item combines both scans and advances only after worker replies
   assert.match(status.text, /50%$/);
   assert.equal(status.visible, true);
   assert.equal(status.tooltip, "Workspace · 8 / 8\nStandard library · 0 / 8");
-  assert.equal(sent(), false);
   sdk.resolve(user);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(status.visible, true);
   assert.match(status.text, /50%$/);
-  assert.equal(sent(), false);
   host.delay = false;
   host.replies.shift()();
-  await search;
-  assert.equal(sent(), true);
+  await status.closed.promise;
   assert.equal(status.visible, false);
   assert.match(status.text, /100%$/);
   assert.equal(status.disposed, true);
@@ -1054,7 +1051,6 @@ test("worker failure clears the indicator even during an outstanding read", asyn
   host.failWorker();
   assert.equal(host.indexing.disposed, true);
   await assert.rejects(query, /worker failed/);
-  assert.ok(!host.sent.some(m => m.method === "workspace/symbol"));
   slow.resolve(user);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(host.indexing.visible, false);
@@ -1069,7 +1065,7 @@ test("no work leaves no spinner, and later edits never restart the initial scan"
   assert.equal(host.indexing.visible, false);
 });
 
-test("project queries wait for the last workspace batch while local providers stay live", async t => {
+test("project queries are answered during indexing and inlay hints refresh after it", async t => {
   const a = doc(sourceUri, caller);
   const slow = Promise.withResolvers();
   const files = new Map(Array.from({ length: 8 }, (_, i) => [workspaceUri + "/lib/" + i + ".cr", slow.promise]));
@@ -1077,57 +1073,29 @@ test("project queries wait for the last workspace batch while local providers st
   const host = await activate(t, { documents: [a], files });
   const { providers } = host;
   host.configure("inlayHints.enabled", true);
-  const queries = [
+  assert.equal(host.indexing.visible, true);
+  // Everything is sent at once and answered from what is indexed so far.
+  const results = await Promise.all([
     ...["hover", "definition", "typeDefinition", "implementation", "completion", "signature", "highlights"]
       .map(key => providers.get(key)(a, pos(2, 8), {})),
     providers.get("references")(a, pos(2, 8), { includeDeclaration: true }, {}),
     providers.get("hints")(a, span(2, 0, 13), {}),
     providers.get("links")(a, {}),
     providers.get("workspace")("User", {})
-  ];
-  assert.equal((await providers.get("symbols")(a, {}))[0].name, "greet");
-  assert.ok((await providers.get("folding")(a, {}, {})).length);
-  assert.ok((await providers.get("selection")(a, [pos(2, 8)], {})).length);
-  assert.deepEqual(await providers.get("actions")(a, span(2, 0, 13), {}, {}), []);
-  const dispatched = () => host.sent.filter(m => m.id && m.method !== "initialize" &&
-    !["microlite/barrier", "textDocument/diagnostic"].includes(m.method)).map(m => m.method);
-  const local = ["documentSymbol", "foldingRange", "selectionRange", "codeAction"].map(m => "textDocument/" + m);
-  assert.deepEqual(dispatched(), local);
-  host.delay = true;
-  const indexed = () => host.sent.filter(m => m.method === "microlite/file").length;
+  ]);
+  assert.equal(host.indexing.visible, true);
+  for (const method of ["hover", "definition", "references", "inlayHint", "documentLink"]) {
+    assert.ok(host.sent.some(m => m.method === "textDocument/" + method), method);
+  }
+  assert.ok(host.sent.some(m => m.method === "workspace/symbol"));
+  assert.equal(results.length, 11);
+  // When indexing finishes, visible hints are requested again.
+  const before = host.refreshes;
   slow.resolve("class Dependency\nend");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(indexed(), 8);
-  assert.equal(host.sent.at(-1).method, "microlite/barrier");
-  host.replies.shift()();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(indexed(), 9);
-  assert.equal(host.sent.at(-1).method, "microlite/barrier");
-  assert.deepEqual(dispatched(), local);
-  host.delay = false;
-  host.replies.shift()();
-  const results = await Promise.all(queries);
-  assert.equal(dispatched().length, local.length + queries.length);
-  assert.equal(results[0].contents.value, "def ready? : Bool");
-  assert.equal(results[1][0].uri.toString(), userUri);
-  assert.equal(results.at(-2)[0].target.toString(), userUri);
-  assert.ok(results.at(-1).some(s => s.name === "User"));
-});
-
-test("queries wait for the watcher read that superseded the initial scan", async t => {
-  const scan = Promise.withResolvers(), newer = Promise.withResolvers();
-  const a = doc(sourceUri, caller);
-  const host = await activate(t, { documents: [a], files: new Map([[userUri, scan.promise]]) });
-  const query = host.providers.get("hover")(a, pos(2, 8), {});
-  host.files.set(userUri, newer.promise);
-  const read = host.events.get("disk")(userUri);
-  scan.resolve(other);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.ok(host.indexing.visible);
-  assert.ok(!host.sent.some(m => m.method === "textDocument/hover"));
-  newer.resolve(user);
-  await read;
-  assert.equal((await query).contents.value, "def ready? : Bool");
+  await host.indexing.closed.promise;
+  assert.ok(host.refreshes > before);
+  assert.equal((await providers.get("hover")(a, pos(2, 8), {})).contents.value, "def ready? : Bool");
+  assert.ok((await providers.get("workspace")("User", {})).some(s => s.name === "User"));
 });
 
 test("a save during indexing releases queries without waiting for the old disk read", async t => {
@@ -1144,29 +1112,25 @@ test("a save during indexing releases queries without waiting for the old disk r
   assert.equal(host.sent.filter(m => m.method === "microlite/file").length, 1);
 });
 
-test("cancelled, changed and closed documents never send deferred analysis", async t => {
-  const slow = Promise.withResolvers();
+test("cancelled requests are not sent and edits or closes discard pending answers", async t => {
   const a = doc(sourceUri, caller), b = doc(userUri, user);
-  const host = await activate(t, { documents: [a, b], files: new Map([[userUri, slow.promise]]) });
-  let cancel, disposed = false;
-  const token = { onCancellationRequested(fn) {
-    cancel = fn;
-    return { dispose() { disposed = true; } };
-  } };
-  const pending = host.providers.get("hover")(a, pos(2, 8), token);
-  cancel();
-  assert.equal(await Promise.race([pending, new Promise(r => setImmediate(() => r("waiting")))]), undefined);
-  assert.ok(disposed);
+  const host = await activate(t, { documents: [a, b] });
+  host.delay = true;
+  const before = host.sent.length;
+  assert.equal(await host.providers.get("hover")(a, pos(2, 8), { isCancellationRequested: true }), undefined);
+  assert.ok(!host.sent.slice(before).some(m => m.method === "textDocument/hover"));
   const changed = host.providers.get("definition")(a, pos(2, 8), {});
   const closed = host.providers.get("links")(b, {});
+  await new Promise(resolve => setImmediate(resolve));
   host.edit(a, caller.replace("ready?", "other?"));
   b.isClosed = true;
   host.events.get("close")(b);
-  const fresh = host.providers.get("completion")(a, pos(2, 7), {});
-  slow.resolve(other);
+  host.delay = false;
+  while (host.replies.length) host.replies.shift()();
   assert.deepEqual(await Promise.all([changed, closed]), [undefined, undefined]);
-  assert.ok((await fresh).some(c => completionLabel(c) === "other?"));
-  assert.ok(!host.sent.some(m => /\/(hover|definition|documentLink)$/.test(m.method)));
+  // A request made after the edit is still sent.
+  await host.providers.get("hover")(a, pos(2, 8), {});
+  assert.ok(host.sent.some(m => m.method === "textDocument/hover"));
 });
 
 test("only .microlite.json in each workspace root supplies entrypoint and build flags", async t => {
@@ -1251,17 +1215,17 @@ test("the bundle prioritizes core sources and waits for the worker between backg
   const indexed = () => host.sent.filter(m => m.method === "microlite/stdlib");
   assert.deepEqual(indexed().map(m => m.params.uri), [sdk + "/core.cr"]);
   assert.ok(host.sent.indexOf(indexed()[0]) < host.sent.findIndex(m => m.method === "textDocument/didOpen"));
+  // Queries don't wait for the background batches.
+  assert.equal((await host.providers.get("hover")(a, pos(2, 8), {})).contents.value, "def ready? : Bool");
   host.delay = true;
-  const hover = host.providers.get("hover")(a, pos(2, 8), {});
   slow.resolve("class Lib\nend\n");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indexed().length, 9);
   assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 8);
   assert.equal(host.sent.at(-1).method, "microlite/barrier");
-  assert.ok(!host.sent.some(m => m.method === "textDocument/hover"));
   host.delay = false;
   host.replies.shift()();
-  assert.equal((await hover).contents.value, "def ready? : Bool");
+  await host.indexing.closed.promise;
   assert.equal(indexed().length, 18);
   assert.ok(indexed().every(m => m.params.rootUri === sdk));
   assert.equal(host.sent.filter(m => m.method === "microlite/barrier").length, 3);
@@ -1575,6 +1539,7 @@ test("nodoc completion respects nested shards and unsaved overrides in the WASM 
   const spec = doc(shard + "/spec/main.cr", caller.replace("./user", "../src/user"));
   const files = new Map([[manifest, "name: account"], [model, library]]);
   const host = await activate(t, { documents: [a, spec], files });
+  await host.indexing.closed.promise;
   assert.deepEqual(await host.labels(a), ["visible"]);
   assert.deepEqual((await host.labels(spec)).sort(), ["hidden", "ready?", "visible"]);
   assert.ok(!host.reads.includes(manifest));

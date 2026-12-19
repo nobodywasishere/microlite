@@ -86,10 +86,10 @@ Box.fallback
 Box."#;
 
 #[test]
-fn deferred_queries_and_rejected_renames_never_request_macro_inputs() {
+fn rejected_renames_during_indexing_never_request_macro_inputs() {
     let mut s = workspace(INSTALL);
     s.begin_indexing();
-    for method in ["hover", "prepareRename", "rename"] {
+    for method in ["prepareRename", "rename"] {
         let response = s
             .request(json!({"id":1,"method":format!("textDocument/{method}"),
             "params":{"textDocument":{"uri":MAIN},"position":{"line":10,"character":6},

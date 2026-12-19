@@ -4,7 +4,7 @@ This guide covers everything the [Microlite extension](https://marketplace.visua
 
 The **Microlite · Indexing…** status bar item shows a file count while Microlite discovers files and a percentage once both totals are known. Hover to see the workspace and standard library counts separately. You can keep editing while Microlite indexes files in the background.
 
-Hover, completion, navigation and workspace searches wait for both scans to finish. Syntax diagnostics, quick fixes, outlines, folding and selection stay available. If a search, rename or type query takes more than 150 ms after indexing, the status bar shows the current operation until it finishes or you cancel it.
+Hover, completion, navigation and workspace searches work during indexing. They use the files indexed so far, so answers can be incomplete until both scans finish, and visible type hints refresh when they do. Rename waits for a complete index. If a search, rename or type query takes more than 150 ms, the status bar shows the current operation until it finishes or you cancel it.
 
 If another Crystal extension is enabled, disable it to avoid duplicate results, conflicting colors and duplicate build checks.
 

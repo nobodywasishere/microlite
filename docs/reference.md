@@ -150,7 +150,7 @@ VS Code shows **Microlite · Indexing…** in the status bar during the initial 
 
 Microlite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy.
 
-VS Code and the native server wait for the workspace and standard library scans to finish before running project queries. You can still edit, see syntax errors, apply quick fixes, fold code and browse the current file's outline. Cancelling a waiting request, editing its document or closing it discards the request.
+Hover, completion, navigation, references and searches work during the scan. They use the files indexed so far, so answers can be incomplete until the workspace and standard library scans finish. Afterwards, VS Code and native clients that support `workspace/inlayHint/refresh` request type hints again, and diagnostics are checked again. Rename waits for a complete index, and semantic diagnostics start after the scan.
 
 The prelude supplies types such as `String` and `Deque`. Add `require "http/client"` or `require "json"` to bring optional APIs into scope. Completion inside a require string searches the whole index. F12 opens the matching source in that same installation. Local shards take precedence.
 

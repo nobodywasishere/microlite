@@ -217,7 +217,6 @@ async function* installedFiles(root, client) {
 // show a count until both totals are known instead of revising a percentage.
 function indexingStatus() {
   let item = vscode.window.createStatusBarItem("microlite.indexing", vscode.StatusBarAlignment.Left);
-  const waiting = new Set();
   item.name = "Microlite indexing";
   const title = "$(loading~spin) Microlite · Indexing…";
   item.text = title;
@@ -244,24 +243,9 @@ function indexingStatus() {
   return {
     workspace: (done, total) => report(workspace, done, total),
     library: (done, total) => report(library, done, total),
-    get active() { return !!item; },
-    wait(token) {
-      // Drop cancelled providers immediately, even if a disk read is stuck.
-      return new Promise(resolve => {
-        let cancellation;
-        const finish = ready => {
-          waiting.delete(finish);
-          cancellation?.dispose();
-          resolve(ready);
-        };
-        waiting.add(finish);
-        cancellation = token.onCancellationRequested?.(() => finish(false));
-      });
-    },
     dispose() {
       item?.dispose();
       item = undefined;
-      for (const finish of waiting) finish(true);
     }
   };
 }
@@ -1066,7 +1050,6 @@ exports.activate = async context => {
     const local = ["documentSymbol", "foldingRange", "selectionRange", "codeAction"].includes(method);
     const version = doc.version;
     const stale = () => token.isCancellationRequested || doc.isClosed || version !== doc.version;
-    if (!local && client.indexing.active && (!await client.indexing.wait(token) || stale())) return;
     const revision = client.revision;
     const result = await client.request("textDocument/" + method, {
       textDocument: documentId(doc), ...params
@@ -1256,7 +1239,6 @@ exports.activate = async context => {
     languages.registerWorkspaceSymbolProvider({
       async provideWorkspaceSymbols(query, token) {
         if (token.isCancellationRequested) return;
-        if (client.indexing.active && !await client.indexing.wait(token)) return;
         const revision = client.revision;
         const items = await client.request("workspace/symbol", { query }, token);
         if (token.isCancellationRequested || revision !== client.revision) return;
@@ -1277,6 +1259,8 @@ exports.activate = async context => {
   Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
     client.indexing.dispose();
+    // Answers given during indexing used a partial index. Ask again.
+    client.hints.fire();
     live.refresh();
     for (const result of results) {
       if (result.status === "rejected" && !client.stopped) console.error(result.reason);
