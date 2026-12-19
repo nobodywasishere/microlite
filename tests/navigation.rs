@@ -509,3 +509,22 @@ AMBIGUOUS = Factory.select(unknown)"#,
     );
     assert_eq!(at(&mut s, "definition", 2, 11), json!([]));
 }
+
+#[test]
+fn compound_writes_keep_the_definition_and_pointerof_finds_the_storage() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        MAIN,
+        "n = uninitialized Int32\nn = 7\nn += 1\nn *= 2\np n\npointerof(n)\n",
+    );
+    for (line, col, expected) in [(2, 0, 1), (3, 0, 1), (4, 2, 1), (5, 10, 0)] {
+        let locations = at(&mut server, "definition", line, col);
+        assert_eq!(locations.as_array().unwrap().len(), 1, "{line}");
+        assert_eq!(
+            locations[0]["range"]["start"],
+            json!({"line":expected, "character":0}),
+            "{line}"
+        );
+    }
+}

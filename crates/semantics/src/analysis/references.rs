@@ -51,8 +51,8 @@ impl<'a> Ctx<'a> {
             .map(|n| n.byte_range())
     }
 
-    // F12 jumps to the most recent assignment. Find references groups
-    // reassignments with the original variable, respecting block parameters.
+    // References and pointerof group reassignments with the original
+    // variable, respecting block parameters.
     pub(super) fn first_binding(&self, id: Node<'a>) -> Node<'a> {
         let binder = |n: Node| {
             n.parent().is_some_and(|p| {

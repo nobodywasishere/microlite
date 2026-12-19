@@ -1615,7 +1615,22 @@ impl<'a> Ctx<'a> {
                 .collect();
         }
         if let Some(id) = self.local(node) {
-            return vec![Location::new(self.uri, self.doc.span(id))];
+            // pointerof addresses the original storage. Ordinary reads
+            // navigate to the latest assignment that could define a local.
+            // A compound operator mutates an existing binding.
+            let compound = |n: Node| n.parent().is_some_and(|p| p.kind() == "op_assign");
+            let definition = if node.parent().is_some_and(|p| p.kind() == "pointerof") {
+                self.first_binding(id)
+            } else if compound(id) {
+                let name = self.doc.source(id);
+                self.bindings(id, id.start_byte())
+                    .into_iter()
+                    .find(|&n| !compound(n) && self.doc.source(n) == name)
+                    .unwrap_or(id)
+            } else {
+                id
+            };
+            return vec![Location::new(self.uri, self.doc.span(definition))];
         }
         if let Some(local) = self.injected(node) {
             return vec![Location::new(local.uri, *local.span)];
