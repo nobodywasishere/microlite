@@ -122,6 +122,7 @@ enum Token {
     START_OF_PARENLESS_ARGS,
     END_OF_RANGE,
     START_OF_MACRO_VAR_EXPS,
+    OF_TYPE_CONTINUATION,
 
     // Only used when error recovery mode is active
     ERROR_RECOVERY,
@@ -381,6 +382,33 @@ static bool is_ident_part(int32_t codepoint) {
         || (0x00a0 <= codepoint && codepoint <= 0x10ffffff);
 }
 
+// Whether the next non-space text can start a type: a constant, a tuple or
+// proc type, a symbol-like type, `self` or `typeof`.
+static bool lookahead_can_start_type(TSLexer *lexer) {
+    while (iswspace(lexer->lookahead)) {
+        lex_advance(lexer);
+    }
+    int32_t c = lexer->lookahead;
+    if (('A' <= c && c <= 'Z') || c == ':' || c == '(' || c == '{' || c == '_' || c >= 0xa0) {
+        return true;
+    }
+    if (c == '-') {
+        lex_advance(lexer);
+        return lexer->lookahead == '>';
+    }
+    const char *word = c == 's' ? "self" : c == 't' ? "typeof" : NULL;
+    if (!word) {
+        return false;
+    }
+    for (; *word; ++word) {
+        if (lexer->lookahead != *word) {
+            return false;
+        }
+        lex_advance(lexer);
+    }
+    return !is_ident_part(lexer->lookahead);
+}
+
 static size_t scan_heredoc_identifier(TSLexer *lexer, uint8_t *word, size_t capacity, bool *allow_escapes) {
     bool quoted = lexer->lookahead == '\'';
     *allow_escapes = !quoted;
@@ -538,6 +566,13 @@ static bool scan_whitespace(State *state, TSLexer *lexer, const bool *valid_symb
                         } else {
                             lexer->result_symbol = LINE_BREAK;
                         }
+                    } else if (valid_symbols[OF_TYPE_CONTINUATION]
+                               && !valid_symbols[ERROR_RECOVERY]
+                               && lookahead_can_start_type(lexer)) {
+                        // A newline after `of` or `=>` followed by a type
+                        // continues the clause, as in `{} of\n  Int16 =>\n  Bool`.
+                        // Followed by a statement, it ends a half-typed clause.
+                        return false;
                     } else {
                         lexer->result_symbol = LINE_BREAK;
                     }
@@ -1884,6 +1919,17 @@ static bool scan_keyword_type_name(TSLexer *lexer) {
     return true;
 }
 
+// Advance over an exact prefix, returning whether all of it matched.
+static bool advance_prefix(TSLexer *lexer, const char *prefix) {
+    for (; *prefix; ++prefix) {
+        if (lexer->lookahead != *prefix) {
+            return false;
+        }
+        lex_advance(lexer);
+    }
+    return true;
+}
+
 // Reserved words can name arguments when followed by a single, adjacent colon.
 // Leave the colon for the grammar so it is excluded from the identifier range.
 static bool scan_keyword_name(TSLexer *lexer, const char *keyword, bool type_name, bool argument_name) {
@@ -1892,6 +1938,13 @@ static bool scan_keyword_name(TSLexer *lexer, const char *keyword, bool type_nam
             return false;
         }
         lex_advance(lexer);
+    }
+
+    // A predicate name such as `nil?:` or `as?:` can also name an argument.
+    bool suffix = false;
+    if (argument_name && (lexer->lookahead == '?' || lexer->lookahead == '!')) {
+        lex_advance(lexer);
+        suffix = true;
     }
 
     if (argument_name && lexer->lookahead == ':') {
@@ -1903,7 +1956,7 @@ static bool scan_keyword_name(TSLexer *lexer, const char *keyword, bool type_nam
         }
         return false;
     }
-    return type_name && scan_keyword_type_name(lexer);
+    return !suffix && type_name && scan_keyword_type_name(lexer);
 }
 
 // Advance while the next character is a space, tab, or newline
@@ -3296,12 +3349,23 @@ static bool inner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols)
         case 'w':
             return argument_name && scan_keyword_name(lexer, "with", false, true);
         case 'b':
-        case 't':
             if (argument_name || (valid_symbols[KEYWORD_TYPE_NAME] && !valid_symbols[ERROR_RECOVERY])) {
-                const char *keyword = lexer->lookahead == 'b' ? "begin" : "then";
-                return scan_keyword_name(lexer, keyword, valid_symbols[KEYWORD_TYPE_NAME], argument_name);
+                return scan_keyword_name(lexer, "begin", valid_symbols[KEYWORD_TYPE_NAME], argument_name);
             }
             break;
+        case 't':
+            if (argument_name || (valid_symbols[KEYWORD_TYPE_NAME] && !valid_symbols[ERROR_RECOVERY])) {
+                lex_advance(lexer);
+                if (argument_name && lexer->lookahead == 'r') {
+                    return scan_keyword_name(lexer, "rue", false, true);
+                }
+                return scan_keyword_name(lexer, "hen", valid_symbols[KEYWORD_TYPE_NAME], argument_name);
+            }
+            break;
+        case 'f':
+            return argument_name && scan_keyword_name(lexer, "false", false, true);
+        case 'n':
+            return argument_name && scan_keyword_name(lexer, "nil", false, true);
         case 'e':
             {
                 bool type_name = valid_symbols[KEYWORD_TYPE_NAME] && !valid_symbols[ERROR_RECOVERY];
@@ -3362,6 +3426,9 @@ static bool inner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols)
                 if (argument_name && lexer->lookahead == 'n') {
                     return scan_keyword_name(lexer, "n", false, true);
                 }
+                if (argument_name && lexer->lookahead == 's') {
+                    return scan_keyword_name(lexer, "s_a", false, true);
+                }
                 if (lexer->lookahead != 'f') {
                     return false;
                 }
@@ -3397,12 +3464,18 @@ static bool inner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols)
             }
             break;
         case 'r':
-            if (valid_symbols[REGULAR_RESCUE_KEYWORD] || valid_symbols[MODIFIER_RESCUE_KEYWORD]) {
+            if (argument_name || valid_symbols[REGULAR_RESCUE_KEYWORD] || valid_symbols[MODIFIER_RESCUE_KEYWORD]) {
                 lex_advance(lexer);
                 if (lexer->lookahead != 'e') { return false; }
                 lex_advance(lexer);
                 if (lexer->lookahead != 's') { return false; }
                 lex_advance(lexer);
+                if (argument_name && lexer->lookahead == 'p') {
+                    return scan_keyword_name(lexer, "ponds_to", false, true);
+                }
+                if (!valid_symbols[REGULAR_RESCUE_KEYWORD] && !valid_symbols[MODIFIER_RESCUE_KEYWORD]) {
+                    return false;
+                }
                 if (lexer->lookahead != 'c') { return false; }
                 lex_advance(lexer);
                 if (lexer->lookahead != 'u') { return false; }
@@ -3434,7 +3507,14 @@ static bool inner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols)
             break;
         case 's':
             if (argument_name || (valid_symbols[KEYWORD_TYPE_NAME] && !valid_symbols[ERROR_RECOVERY])) {
-                return scan_keyword_name(lexer, "select", valid_symbols[KEYWORD_TYPE_NAME], argument_name);
+                // `select` and `self` share their first three letters.
+                if (!advance_prefix(lexer, "sel")) {
+                    return false;
+                }
+                if (lexer->lookahead == 'f') {
+                    return argument_name && scan_keyword_name(lexer, "f", false, true);
+                }
+                return scan_keyword_name(lexer, "ect", valid_symbols[KEYWORD_TYPE_NAME], argument_name);
             }
             break;
         case 'u':
@@ -3633,6 +3713,7 @@ bool tree_sitter_crystal_external_scanner_scan(void *payload, TSLexer *lexer, co
     LOG_SYMBOL(START_OF_PARENLESS_ARGS);
     LOG_SYMBOL(END_OF_RANGE);
     LOG_SYMBOL(START_OF_MACRO_VAR_EXPS);
+    LOG_SYMBOL(OF_TYPE_CONTINUATION);
     LOG_SYMBOL(ERROR_RECOVERY);
 
     bool result = inner_scan(payload, lexer, valid_symbols);

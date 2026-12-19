@@ -98,6 +98,10 @@ fn incomplete_expressions_and_collections_never_offer_guessed_values_or_types() 
         ("foo do |x|\n  a =\nend", "missing-expression"),
         ("x = []", "empty-collection"),
         ("{}", "empty-collection"),
+        ("x = [] of", "missing-type"),
+        ("x = {} of", "missing-type"),
+        ("x = {} of String", "missing-type"),
+        ("x = {} of String =>", "missing-type"),
         ("end", "unexpected-end"),
         ("def foo(x", "missing-token"), // Inserting ')' alone still leaves a broken block.
     ] {
@@ -106,6 +110,23 @@ fn incomplete_expressions_and_collections_never_offer_guessed_values_or_types() 
         assert_eq!(items.len(), 1, "{source}: {items:?}");
         assert_eq!(items[0]["code"], code, "{source}: {items:?}");
         assert_eq!(actions(&mut s, CR, &items[0]), json!([]), "{source}");
+    }
+}
+
+#[test]
+fn typed_collections_split_across_lines_report_nothing() {
+    for source in [
+        "x = [] of Int32",
+        "x = {} of String => Int32",
+        "x = {} of\n  String =>\n  Int32",
+        "x = [1] of Int32",
+    ] {
+        let mut s = open(CR, source);
+        assert_eq!(
+            report(&mut s, CR),
+            Vec::<serde_json::Value>::new(),
+            "{source}"
+        );
     }
 }
 
