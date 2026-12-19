@@ -34,7 +34,7 @@ Expect rough edges. Bug reports with a small reproduction are very welcome.
 
 Open your project folder and a `.cr` file. The extension bundles the language server and the Crystal standard library.
 
-**Other editors:** download a `microlite-<target>` archive from **Releases**, or build the native server with `cargo install --path . --bin microlite --locked`. Then follow the [editor guide](docs/editors.md). The Zed Crystal extension downloads the server itself.
+**Other editors:** download a `microlite-<target>` archive from **Releases**, or build the native server with `cargo install --path . --bin microlite --locked`. Then follow the [editor guide](docs/editors.md). In [Zed](docs/editors.md#zed), enable Microlite in the Crystal extension (0.0.9 or later) to download the server automatically on supported platforms.
 
 ## Documentation
 

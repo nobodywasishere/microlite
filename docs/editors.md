@@ -166,28 +166,70 @@ For [Kate 26.08 and earlier](https://github.com/KDE/kate/blob/v26.08.0/addons/ls
 
 ### Zed
 
-Install the [Crystal extension](https://github.com/crystal-lang-tools/zed-crystal) from **zed: extensions**. Its Microlite adapter runs `microlite --stdio` in Crystal and ECR files. It uses `microlite` from `PATH` if there is one. Otherwise it downloads the executable from the latest Microlite release. Zed also starts the other Crystal servers it finds, so to use only Microlite and Ameba, add this to Zed's `settings.json`.
+Install the [Crystal extension](https://github.com/crystal-lang-tools/zed-crystal) (0.0.9 or later) from **zed: extensions**. Crystalline is the default server for Crystal.
+
+Microlite is opt-in for both Crystal and ECR. To try it, merge this example into your Zed settings. Omit either language to leave its settings unchanged.
+
+```json
+{
+  "languages": {
+    "Crystal": { "language_servers": ["microlite"] },
+    "ECR": { "language_servers": ["microlite"] }
+  }
+}
+```
+
+This replaces the default servers for each language. If you use ameba-ls for linting, list it alongside Microlite with `["microlite", "ameba-ls"]`.
+
+The extension looks for `microlite` on `$PATH` and runs it with `--stdio`. If it can't find the executable, it downloads the latest release on Apple silicon Macs, Linux (x64 and arm64), and Windows (x64). If you're offline, it can reuse a cached release.
+
+To show inlay hints in Crystal files and display partially known types as `String | _` instead of `~String`, use these settings.
 
 ```json
 {
   "languages": {
     "Crystal": {
-      "language_servers": ["microlite", "ameba-ls"]
+      "language_servers": ["microlite"],
+      "inlay_hints": { "enabled": true }
+    }
+  },
+  "lsp": {
+    "microlite": {
+      "initialization_options": { "compactUnknowns": false }
     }
   }
 }
 ```
 
-The VS Code settings have these Zed equivalents. Restart the server after changing them.
+Restart the language server after changing initialization options. If your project has a specific entrypoint, define it in [`.microlite.json`](reference.md#project-settings) at the project root. Microlite uses the first entry unless you set `activeEntrypoint` in that file.
 
-| VS Code | Zed `settings.json` |
-| --- | --- |
-| `microlite.inlayHints.enabled` | `"inlay_hints": {"enabled": true}` |
-| `microlite.compactUnknowns` | `"lsp": {"microlite": {"initialization_options": {"compactUnknowns": false}}}` |
-| Entrypoint picker | `"activeEntrypoint": "name"` in the same `initialization_options` |
-| `microlite.checkOnSave` and `microlite.autoEnd` | Not available. These are VS Code extension features. |
+To use a local build, set `lsp.microlite.binary.path` to the executable in your user settings.
 
-To run a specific build or [`--macros`](reference.md#optional-compiler-reflection), set `"lsp": {"microlite": {"binary": {"path": "/path/to/microlite", "arguments": ["--stdio", "--macros"]}}}`. Custom arguments replace `--stdio`, so include it.
+#### Macros
+
+Microlite interprets macros as you type, including in unsaved files. These operations work without the Crystal compiler or `--macros`.
+
+- `read_file`, `read_file?` and `file_exists?` resolve relative paths from the project root. The interpreter only reads files inside the workspace and prefers unsaved text when Zed supplies it. For a missing file, `read_file?` returns `nil` and `read_file` stays unresolved. A denied read stays unresolved even with `read_file?`.
+- Microlite handles `run("ecr/process", filename, buffer)` internally when it resolves to Crystal’s standard ECR processor. A project generator with the same name counts as an external generator.
+
+**Only use `--macros` in projects you trust.** It lets Microlite run project code through the installed Crystal compiler in two ways.
+
+- After indexing and when you save a Crystal or ECR file, Microlite can run `crystal build --no-codegen` to discover generated methods and constants.
+- During analysis, it can compile and run external generators called by `run(...)` macros.
+
+To opt in, add the following to the project’s `.zed/settings.json`. Zed replaces the default arguments, so the example includes `--stdio`.
+
+```json
+{
+  "lsp": {
+    "microlite": {
+      "binary": { "arguments": ["--stdio", "--macros"] }
+    }
+  }
+}
+```
+
+Setting `"macros": true` in `.microlite.json` or `initialization_options` doesn’t grant permission. If the active entrypoint pins `crystalVersion`, Microlite skips both [compiler reflection](reference.md#optional-compiler-reflection) and external generators. Live interpretation still works.
 
 ## Troubleshooting
 
