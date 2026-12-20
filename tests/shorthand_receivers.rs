@@ -91,6 +91,11 @@ fn nested_shorthand_propagates_the_inner_result() {
     for (expression, expected) in [
         ("items.try &.first?.try &.doc", "value : String?"),
         ("items.try(&.any?(&.doc))", "value : Bool?"),
+        (
+            "items.try(&.first?.as?(Model::Item))",
+            "value : Model::Item?",
+        ),
+        ("items.try &.first?.as(Model::Item).doc", "value : String?"),
     ] {
         let value = query("hover", &format!("value = {expression}\n va¦lue"));
         assert_eq!(

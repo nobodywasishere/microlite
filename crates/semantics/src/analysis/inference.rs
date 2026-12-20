@@ -500,6 +500,15 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    pub(super) fn cast_result(&self, expr: Node<'a>) -> Option<Receiver> {
+        let (ty, optional) = crate::index::cast_target(self.doc, expr)?;
+        let mut name = self.type_expression(ty)?;
+        if optional {
+            name = unions::optional(&name)?;
+        }
+        Some(self.paths.member(&name))
+    }
+
     fn expression(&self, expr: Node<'a>, depth: u8) -> Option<Receiver> {
         let value = |name: &str| Some(self.paths.member(name));
         let infer = |node| self.hint_type(node);
@@ -630,18 +639,6 @@ impl<'a> Ctx<'a> {
                     }) =>
             {
                 value("Bool")
-            }
-            "call"
-                if expr
-                    .child_by_field_name("method")
-                    .is_some_and(|m| matches!(self.doc.source(m), "as" | "as?")) =>
-            {
-                let ty = expr.child_by_field_name("arguments")?.named_child(0)?;
-                let name = self.type_expression(ty)?;
-                if self.doc.source(expr.child_by_field_name("method")?) == "as?" {
-                    return value(&unions::optional(&name)?);
-                }
-                value(&name)
             }
             "macro_expression" | "macro_begin" | "macro_if" | "macro_unless" | "macro_for" => {
                 self.expanded(expr, None, depth, None).or_else(|| {
@@ -798,9 +795,10 @@ impl<'a> Ctx<'a> {
             }
             "not" => value("Bool"),
             "return" | "break" | "next" => value("NoReturn"),
-            "call" | "index_call" | "assign_call" | "implicit_object_call" => {
-                self.call_result(expr, depth)
-            }
+            "call" | "implicit_object_call" => self
+                .cast_result(expr)
+                .or_else(|| self.call_result(expr, depth)),
+            "index_call" | "assign_call" => self.call_result(expr, depth),
             _ => Some(Receiver {
                 name: crate::index::literal_type(&self.paths, self.doc, expr)?,
                 class: false,

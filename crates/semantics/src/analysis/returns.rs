@@ -32,7 +32,7 @@ impl<'a> Ctx<'a> {
         name: &str,
         external: bool,
         arity: usize,
-        block: bool,
+        block: Option<&Receiver>,
         budget: &mut u8,
     ) -> Option<Receiver> {
         if name.starts_with('@') {
@@ -50,8 +50,20 @@ impl<'a> Ctx<'a> {
                     _ => {}
                 }
             }
-            remaining == 0 && d.accepts_block() == block
+            remaining == 0 && d.accepts_block() == block.is_some()
         });
+        // A block argument alone does not imply that its value is returned.
+        // In particular, Nil#try skips the block and returns the receiver.
+        if let Some(output) = block
+            && !output.name.is_unknown()
+            && !matches.is_empty()
+            && matches
+                .iter()
+                .all(|(_, d)| matches!(self.indexed_summary(d), Some(Summary::BlockResult)))
+        {
+            *budget = Limits::consume_summary(*budget)?;
+            return Some(output.clone());
+        }
         if target.class
             && name == "new"
             && !matches.is_empty()
@@ -248,7 +260,7 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let receiver = self.member_type(target, member, false, 0, false, budget)?;
+        let receiver = self.member_type(target, member, false, 0, None, budget)?;
         receiver.distribute(&self.paths, |arm| {
             if arm == target && name == &method.name {
                 return None;
@@ -450,21 +462,12 @@ impl<'a> Ctx<'a> {
                 }
                 *budget = Limits::consume_summary(*budget)?;
                 let types = self.input_types(target, method, args, call, budget);
-                let output = block_result
-                    .as_deref()
-                    .filter(|ty| !ty.is_unknown())
-                    .and_then(|ty| {
-                        let ty = if let Some(vars) = call.and_then(|c| c.vars) {
-                            vars.resolve(self, target, method, ty, false)?
-                        } else {
-                            self.specialize(target, method.owner(), ty)?
-                        };
-                        Some(self.paths.member(&ty))
-                    });
+                let output =
+                    self.indexed_block_result(target, method, call, block_result.as_deref());
                 self.apply(
                     target,
                     method,
-                    (name, block_result.is_some(), output.as_ref()),
+                    (name, output.as_ref()),
                     args,
                     &types,
                     budget,
@@ -474,11 +477,13 @@ impl<'a> Ctx<'a> {
                 source,
                 name,
                 arity,
-                block,
+                block_result,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
-                recv.distribute_call(&self.paths, name, Some(*arity), *block, |arm| {
-                    self.member_type(arm, name, true, *arity, *block, budget)
+                let block =
+                    self.indexed_block_result(target, method, call, block_result.as_deref());
+                recv.distribute_call(&self.paths, name, Some(*arity), block.is_some(), |arm| {
+                    self.member_type(arm, name, true, *arity, block.as_ref(), budget)
                 })
             }
             Summary::Unpack {
@@ -537,7 +542,7 @@ impl<'a> Ctx<'a> {
                 })
             }
             Summary::NonNilGetter(name) => {
-                let mut result = self.member_type(target, name, false, 0, false, budget)?;
+                let mut result = self.member_type(target, name, false, 0, None, budget)?;
                 result.name = self.paths.typed(&unions::non_nil(&result.name)?);
                 Some(result)
             }
@@ -634,6 +639,27 @@ impl<'a> Ctx<'a> {
                 })
             }
         }
+    }
+
+    // Keep an unresolved block distinct from an absent block for overload selection.
+    fn indexed_block_result(
+        &self,
+        target: &Receiver,
+        method: &Declaration,
+        call: Option<Inputs<'a, '_>>,
+        ty: Option<&super::TypeRef>,
+    ) -> Option<Receiver> {
+        let ty = ty?;
+        let resolved = if ty.is_unknown() {
+            None
+        } else if let Some(vars) = call.and_then(|c| c.vars) {
+            vars.resolve(self, target, method, ty, false)
+        } else if super::forall::mentions(method, ty) {
+            None
+        } else {
+            self.specialize(target, method.owner(), ty)
+        };
+        Some(self.paths.member(resolved.as_deref().unwrap_or(UNKNOWN)))
     }
 
     fn input_type(
@@ -771,7 +797,7 @@ impl<'a> Ctx<'a> {
         &self,
         target: &Receiver,
         caller: &Declaration,
-        (name, block, block_result): (&str, bool, Option<&Receiver>),
+        (name, block): (&str, Option<&Receiver>),
         args: &Arguments,
         types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
@@ -781,7 +807,7 @@ impl<'a> Ctx<'a> {
             let mut private = vec![];
             let mut ordinary = vec![];
             for (uri, d) in self.lookup(scope, name, false) {
-                if d.accepts_block() != block || d.macro_scope.is_some() {
+                if d.accepts_block() != block.is_some() || d.macro_scope.is_some() {
                     continue;
                 }
                 let Some(map) = map_slots(d, args.labels.iter().map(Option::as_deref), true) else {
@@ -846,7 +872,7 @@ impl<'a> Ctx<'a> {
                         node: None,
                         dispatch: &dispatch,
                         vars: None,
-                        block_result,
+                        block_result: block.filter(|ty| !ty.name.is_unknown()),
                     }),
                     budget,
                 ),
@@ -986,10 +1012,7 @@ impl<'a> Ctx<'a> {
     ) -> Option<super::TypeRef> {
         Some(match source {
             Source::Unknown => return None,
-            Source::Member(name) => {
-                self.member_type(target, name, false, 0, false, budget)?
-                    .name
-            }
+            Source::Member(name) => self.member_type(target, name, false, 0, None, budget)?.name,
             Source::Constant(name) => {
                 let key = self.resolve_in(method.owner(), name);
                 let mut constants = self
@@ -1014,14 +1037,16 @@ impl<'a> Ctx<'a> {
                 arity,
                 name,
                 guarded,
-                block,
+                block_result,
             } => {
-                let mut recv = self.member_type(target, member, false, *arity, false, budget)?;
+                let mut recv = self.member_type(target, member, false, *arity, None, budget)?;
                 if *guarded {
                     recv.name = self.paths.typed(&unions::non_nil(&recv.name)?);
                 }
-                recv.distribute_call(&self.paths, name, Some(0), *block, |arm| {
-                    self.member_type(arm, name, true, 0, *block, budget)
+                let block =
+                    self.indexed_block_result(target, method, None, block_result.as_deref());
+                recv.distribute_call(&self.paths, name, Some(0), block.is_some(), |arm| {
+                    self.member_type(arm, name, true, 0, block.as_ref(), budget)
                 })?
                 .name
             }
@@ -1031,7 +1056,7 @@ impl<'a> Ctx<'a> {
                 subscript,
             } => {
                 let name = if subscript.optional { "[]?" } else { "[]" };
-                let store = self.member_type(target, member, false, 0, false, budget)?;
+                let store = self.member_type(target, member, false, 0, None, budget)?;
                 store
                     .distribute(&self.paths, |arm| {
                         if let Some(value) = self.literal_subscript(arm, subscript) {
@@ -1051,7 +1076,7 @@ impl<'a> Ctx<'a> {
                             };
                             return Some(self.paths.instance(&value));
                         }
-                        self.member_type(arm, name, true, *arity, false, budget)
+                        self.member_type(arm, name, true, *arity, None, budget)
                     })?
                     .name
             }

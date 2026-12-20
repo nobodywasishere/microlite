@@ -17,7 +17,7 @@ pub enum Source {
         arity: usize,
         name: String,
         guarded: bool,
-        block: bool,
+        block_result: Option<Box<TypeRef>>,
     },
     Index {
         member: String,
@@ -722,7 +722,7 @@ fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<
                 arity,
                 name: doc.source(accessor).into(),
                 guarded,
-                block,
+                block_result: block.then(|| super::block_summary(types, doc, Some(method), expr)),
             }
         }
         _ => Source::Literal(literal_type(types, doc, expr)?),

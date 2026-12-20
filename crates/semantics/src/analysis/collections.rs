@@ -55,7 +55,7 @@ impl<'a> Ctx<'a> {
             "new",
             true,
             0,
-            false,
+            None,
             &mut Limits::summary_budget(depth)?,
         )
     }

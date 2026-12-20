@@ -72,10 +72,17 @@ fn summary(value: &Summary) {
         }
         | Yielded {
             source: operand, ..
-        }
-        | Projection {
-            source: operand, ..
         } => summary(operand),
+        Projection {
+            source,
+            block_result,
+            ..
+        } => {
+            summary(source);
+            if let Some(ty) = block_result.as_deref() {
+                record(ty);
+            }
+        }
         Send {
             args, block_result, ..
         } => {
@@ -96,6 +103,13 @@ fn summary(value: &Summary) {
             for exit in paths {
                 if let Source::Literal(ty) = &exit.source {
                     record(ty);
+                }
+                if let Source::Call {
+                    block_result: Some(ty),
+                    ..
+                } = &exit.source
+                {
+                    record(ty.as_ref());
                 }
             }
         }

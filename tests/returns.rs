@@ -46,6 +46,60 @@ fn query(lib: &str, main: &str, method: &str) -> Value {
 }
 
 #[test]
+fn closed_shorthand_casts_contribute_only_when_the_method_returns_its_block() {
+    let lib = r#"class Object
+  def try(&); yield self; end
+end
+struct Nil
+  def try(&block); self; end
+end
+class String
+  def starts_with?(prefix : String) : Bool; end
+end
+class Location
+  def expanded : Location?; end
+  def filename : String | Symbol; end
+  def original_filename
+    expanded.try &.filename.as?(String)
+  end
+  def name_if_present
+    expanded.try(&.filename.as(String))
+  end
+  def project(&); yield self; end
+  def ignore(&); false; end
+  def cast(other : Location)
+    other.project(&.filename.as(String))
+  end
+  def ignored(other : Location)
+    other.ignore(&.filename.as(String))
+  end
+end"#;
+    let src = r#"def check(location : Location)
+  filename = location.original_filename
+  return false unless filename
+  filename.starts_wi¦th?("lib")
+end"#;
+    let jump = query(lib, src, "definition");
+    assert_eq!(jump[0]["uri"], "file:///shop.cr", "{jump}");
+    assert_eq!(jump[0]["range"]["start"]["line"], 7);
+    for (call, expected) in [
+        ("original_filename", "String?"),
+        ("name_if_present", "String?"),
+        ("cast(Location.new)", "String"),
+        ("ignored(Location.new)", "Bool"),
+    ] {
+        let code = format!("value = Location.new.{call}\nva¦lue");
+        assert_eq!(
+            query(lib, &code, "hover")["contents"]["value"],
+            format!("value : {expected}"),
+            "{call}"
+        );
+    }
+    let other = lib.replace("as?(String)", "as?(Symbol)");
+    assert_eq!(query(&other, src, "definition"), json!([]));
+}
+
+#[test]
 fn inherited_indexer_joins_guarded_reads_recursive_parents_and_overridden_defaults() {
     let src = "if (item = Shop::Catalog.new[\"abc\"]) && !item.avail¦able?\n  item.available?\nend";
     let target = query(LIB, src, "definition");

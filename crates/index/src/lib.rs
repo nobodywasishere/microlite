@@ -95,7 +95,7 @@ pub enum Summary {
         source: Box<Summary>,
         name: String,
         arity: usize,
-        block: bool,
+        block_result: Option<Box<TypeRef>>,
     },
     Unpack {
         target: flow::Unpack,
@@ -156,18 +156,31 @@ impl Summary {
             }
             Paths(exits) => {
                 for exit in exits {
-                    if let returns::Source::Constant(ty) | returns::Source::Literal(ty) =
-                        &mut exit.source
-                    {
-                        ty.rebind(paths);
+                    use returns::Source;
+                    match &mut exit.source {
+                        Source::Constant(ty) | Source::Literal(ty) => ty.rebind(paths),
+                        Source::Call {
+                            block_result: Some(ty),
+                            ..
+                        } => ty.rebind(paths),
+                        _ => {}
                     }
                 }
             }
             Operator { operand, .. } => operand.rebind(paths),
-            Unpack { source, .. }
-            | Yielded { source, .. }
-            | Projection { source, .. }
-            | Guarded { source, .. } => source.rebind(paths),
+            Unpack { source, .. } | Yielded { source, .. } | Guarded { source, .. } => {
+                source.rebind(paths)
+            }
+            Projection {
+                source,
+                block_result,
+                ..
+            } => {
+                source.rebind(paths);
+                if let Some(ty) = block_result {
+                    ty.rebind(paths);
+                }
+            }
             Send {
                 args, block_result, ..
             } => {
@@ -813,7 +826,7 @@ fn summarize_input<'a>(
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
         "instance_var" | "class_var" | "constant" => returns::collect(paths, doc, method, expr),
-        "call" if is_cast(doc, expr) => summarize_expr(paths, doc, method, expr),
+        "call" if cast_target(doc, expr).is_some() => summarize_expr(paths, doc, method, expr),
         // Follow the receiver using the same reaching writes, casts and
         // argument bindings as a direct yield. Class factories and self.new
         // still use their normal constructor summaries below.
@@ -1103,13 +1116,33 @@ fn projection<'a>(
         source: Box::new(source(receiver)?),
         name,
         arity,
-        block,
+        block_result: block.then(|| block_summary(paths, doc, None, expr)),
     })
 }
 
-fn is_cast(doc: &Document, expr: Node) -> bool {
-    expr.child_by_field_name("method")
-        .is_some_and(|n| matches!(doc.source(n), "as" | "as?"))
+// The shorthand grammar includes the dot in the method name.
+pub fn cast_target<'a>(doc: &Document, expr: Node<'a>) -> Option<(Node<'a>, bool)> {
+    let name = doc.source(expr.child_by_field_name("method")?);
+    let optional = match name.trim_start_matches('.').trim_start() {
+        "as" => false,
+        "as?" => true,
+        _ => return None,
+    };
+    let args = expr.child_by_field_name("arguments")?;
+    if args.has_error() || args.named_child_count() != 1 {
+        return None;
+    }
+    Some((args.named_child(0)?, optional))
+}
+
+fn cast_type(paths: &Interner, doc: &Document, expr: Node) -> Option<TypeRef> {
+    let (ty, optional) = cast_target(doc, expr)?;
+    let ty = doc.source(ty);
+    Some(if optional {
+        paths.typed(&format!("{ty}?"))
+    } else {
+        paths.typed(ty)
+    })
 }
 
 fn can_defer(method: Node) -> bool {
@@ -1170,7 +1203,10 @@ fn receiver_projection(
             alternatives(arms)
         }
         "instance_var" | "class_var" => returns::collect(paths, doc, method, expr),
-        "call" if is_cast(doc, expr) || expr.child_by_field_name("receiver").is_none() => {
+        "call"
+            if cast_target(doc, expr).is_some()
+                || expr.child_by_field_name("receiver").is_none() =>
+        {
             summarize_value(paths, doc, method, expr, depth + 1)
         }
         "call" | "index_call" => projection(paths, doc, expr, |obj| {
@@ -1217,24 +1253,15 @@ fn summarize_value(
     {
         return Some(Summary::Recursion);
     }
+    if expr.kind() == "call"
+        && let Some(ty) = cast_type(paths, doc, expr)
+    {
+        return Some(Summary::Named(ty));
+    }
     match expr.kind() {
         "call" | "index_call" if returns::index_call(doc, expr).is_some() => {
             returns::collect(paths, doc, method, expr)
                 .or_else(|| receiver_projection(paths, doc, method, expr, depth))
-        }
-        "call" if is_cast(doc, expr) => {
-            let args = expr.child_by_field_name("arguments")?;
-            if args.has_error() || args.named_child_count() != 1 {
-                return None;
-            }
-            let ty = doc.source(args.named_child(0)?);
-            Some(Summary::Named(
-                if doc.source(expr.child_by_field_name("method")?) == "as?" {
-                    paths.typed(&format!("{ty}?"))
-                } else {
-                    paths.typed(ty)
-                },
-            ))
         }
         "call"
             if method.child_by_field_name("class").is_none()
@@ -1259,12 +1286,9 @@ fn summarize_value(
             )?;
             Some(Summary::Send {
                 name: name.into(),
-                block_result: call.block.then(|| {
-                    Box::new(
-                        sent_block_result(paths, doc, method, expr)
-                            .unwrap_or_else(|| paths.typed(UNKNOWN)),
-                    )
-                }),
+                block_result: call
+                    .block
+                    .then(|| block_summary(paths, doc, Some(method), expr)),
                 args: call.args?,
             })
         }
@@ -1460,10 +1484,19 @@ fn captured_signature<'a>(doc: &'a Document, param: Node<'a>) -> Option<(Vec<&'a
     Some((inputs, if output.is_empty() { "Nil" } else { output }))
 }
 
+fn block_summary(
+    paths: &Interner,
+    doc: &Document,
+    method: Option<Node>,
+    expr: Node,
+) -> Box<TypeRef> {
+    Box::new(sent_block_result(paths, doc, method, expr).unwrap_or_else(|| paths.typed(UNKNOWN)))
+}
+
 fn sent_block_result(
     paths: &Interner,
     doc: &Document,
-    method: Node,
+    method: Option<Node>,
     expr: Node,
 ) -> Option<TypeRef> {
     if let Some(value) = single_block_value(expr) {
@@ -1473,8 +1506,15 @@ fn sent_block_result(
     let read = args
         .named_children(&mut args.walk())
         .find(|n| n.kind() == "block_argument")?
-        .named_child(0)
-        .filter(|n| n.kind() == "identifier")?;
+        .named_child(0)?;
+    // Only a terminal cast fixes the output independently of the yielded value.
+    if read.kind() == "implicit_object_call" && !read.has_error() {
+        return cast_type(paths, doc, read);
+    }
+    if read.kind() != "identifier" {
+        return None;
+    }
+    let method = method?;
     let params = method.child_by_field_name("params")?;
     let param = params.named_children(&mut params.walk()).find(|p| {
         p.kind() == "block_param"
@@ -2318,9 +2358,9 @@ end"#;
 
     #[test]
     fn importing_a_declaration_rebinds_nested_returns_and_yield_inputs() {
-        let text = r#"def build
+        let text = r#"def build(item)
   yield [1]
-  {Widget.new, compute { 1 }, "done"}
+  {Widget.new, compute { 1 }, "done", item.try(&.as?(Article))}
 end"#;
         let generated = Index::fragment(&mut crate::parser(), text.into(), "Factory").unwrap();
         let mut dest = Index::default();
@@ -2336,6 +2376,10 @@ end"#;
                 ..
             },
             Summary::Named(value),
+            Summary::Projection {
+                block_result: Some(projected),
+                ..
+            },
         ] = &**parts
         else {
             panic!("{parts:?}")
@@ -2351,6 +2395,7 @@ end"#;
             (result, "Int32"),
             (value, "String"),
             (input, "Array(Int32)"),
+            (projected, "Article?"),
         ] {
             assert_eq!(ty.as_str(), text);
             assert!(std::ptr::eq(ty.as_str(), dest.paths.typed(text).as_str()));
@@ -2379,7 +2424,7 @@ end"#;
 
     #[test]
     fn importing_an_alternative_rebinds_both_literal_and_constant_exits() {
-        let src = "def result; @value || FALLBACK || 0; end";
+        let src = "def result; @value || FALLBACK || source.try(&.as?(Widget)) || 0; end";
         let mut fragment = Index::fragment(&mut crate::parser(), src.into(), "Factory").unwrap();
         let mut dest = Index::default();
         dest.push(fragment.declarations.pop().unwrap());
@@ -2389,10 +2434,21 @@ end"#;
         let returns::Source::Constant(name) = &exits[1].source else {
             panic!()
         };
-        let returns::Source::Literal(literal) = &exits[2].source else {
+        let returns::Source::Call {
+            block_result: Some(result),
+            ..
+        } = &exits[2].source
+        else {
             panic!()
         };
-        for (ty, expected) in [(name, "FALLBACK"), (literal, "Int32")] {
+        let returns::Source::Literal(literal) = &exits[3].source else {
+            panic!()
+        };
+        for (ty, expected) in [
+            (name, "FALLBACK"),
+            (literal, "Int32"),
+            (result.as_ref(), "Widget?"),
+        ] {
             assert!(std::ptr::eq(
                 ty.as_str(),
                 dest.paths.typed(expected).as_str()

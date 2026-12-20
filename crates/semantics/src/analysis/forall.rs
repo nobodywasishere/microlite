@@ -620,6 +620,9 @@ impl<'a> Ctx<'a> {
         if Limits::expression(depth) || call.kind() != "implicit_object_call" {
             return None;
         }
+        if let Some(ty) = self.cast_result(call) {
+            return Some(ty);
+        }
         let recv = if let Some(inner) = call.child_by_field_name("receiver") {
             self.project_member(source, inner, depth + 1)?
         } else {
