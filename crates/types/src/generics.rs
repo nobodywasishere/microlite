@@ -19,18 +19,27 @@ pub fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
 
 // Crystal accepts both `& : T, U -> V` and `& : Proc(T, U, V)`.
 pub fn proc_signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
-    match Syntax::parse(restriction)?.kind {
+    let ty = Syntax::parse(restriction)?;
+    let (inputs, result) = proc_parts(&ty)?;
+    Some((
+        inputs.iter().map(Syntax::text).collect(),
+        result.map_or("", Syntax::text),
+    ))
+}
+
+pub fn proc_parts<'s, 'a>(
+    ty: &'s Syntax<'a>,
+) -> Option<(&'s [Syntax<'a>], Option<&'s Syntax<'a>>)> {
+    match &ty.kind {
         Kind::Path {
-            name: "Proc",
+            name: "Proc" | "::Proc",
             args: Some(args),
         } => {
-            let mut args = args.texts();
-            let output = args.pop()?;
-            Some((args, output))
+            let (output, inputs) = args.items.split_last()?;
+            Some((inputs, Some(output)))
         }
-        Kind::Proc { params, result, .. } => {
-            Some((params.texts(), result.as_deref().map_or("", Syntax::text)))
-        }
+        Kind::Proc { params, result, .. } => Some((&params.items, result.as_deref())),
+        Kind::Group(inner) => proc_parts(inner),
         _ => None,
     }
 }

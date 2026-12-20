@@ -18,6 +18,50 @@ fn ask(source: &str, feature: &str) -> Value {
 }
 
 #[test]
+fn proc_aliases_match_the_same_parameter_and_result_types() {
+    let source = r#"alias Render = Int32 -> String
+def render(fn : Render)
+  fn.call(1)
+end
+def label(fn : Int32 -> String) : Symbol; :ok; end
+"#;
+    for (expr, ty) in [
+        (r#"render(->(n : Int32) { "yes" })"#, "String"),
+        (r#"label(->(n : Int32) { "yes" })"#, "Symbol"),
+        (r#"render(->(n : String) { "no" })"#, "_"),
+        ("render(->(n : Int32) { 1 })", "_"),
+        (r#"label(-> { "no" })"#, "_"),
+    ] {
+        let result = ask(&format!("{source}v = {expr}\n¦v"), "hover");
+        assert_eq!(result["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+}
+
+#[test]
+fn recursive_aliases_keep_their_name_inside_generic_arguments() {
+    let source = r#"module Model
+  alias Value = String | Array(Value)
+  def self.elements : Array(Value); [] of Value; end
+end
+def visit(value : Model::Value) : Bool; true; end
+def maybe(value : Model::Value?) : Bool; true; end
+"#;
+    for (expr, ty) in [
+        ("[] of Model::Value", "Array(Model::Value)"),
+        ("Model.elements", "Array(Model::Value)"),
+        ("visit([] of Model::Value)", "Bool"),
+        ("visit(Model.elements)", "Bool"),
+        ("visit([1])", "_"),
+        (r#"visit("text")"#, "Bool"),
+        (r#"maybe("text")"#, "Bool"),
+        ("maybe(nil)", "Bool"),
+    ] {
+        let result = ask(&format!("{source}v = {expr}\n¦v"), "hover");
+        assert_eq!(result["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+}
+
+#[test]
 fn a_variadic_class_binds_the_whole_pack_and_checks_each_initializer_argument() {
     let source = r#"struct Row(H, *T)
   getter values : Tuple(*T)

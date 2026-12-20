@@ -85,7 +85,7 @@ impl Default for Options {
 pub(crate) struct Queries<'a> {
     macro_types: outcome::Memo<(usize, u8), Option<String>>,
     names: owners::Names<'a>,
-    aliases: std::cell::RefCell<BTreeMap<String, Option<String>>>,
+    aliases: std::cell::RefCell<BTreeMap<String, Option<generics::Alias>>>,
     branch_bindings: std::cell::RefCell<std::collections::HashMap<usize, Vec<Node<'a>>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,

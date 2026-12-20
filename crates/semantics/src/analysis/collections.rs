@@ -10,13 +10,15 @@ impl<'a> Ctx<'a> {
             let ty = expr
                 .children_by_field_name(field, &mut expr.walk())
                 .find(Node::is_named)?;
-            Some(self.resolve_type(expr, self.doc.source(ty)))
+            Some(self.doc.source(ty))
         };
         if let Some(ty) = annotation("of") {
-            return Some(format!("Array({ty})"));
+            return Some(self.resolve_type(expr, &format!("::Array({ty})")));
         }
         if let Some(k) = annotation("of_key") {
-            return Some(format!("Hash({k}, {})", annotation("of_value")?));
+            return Some(
+                self.resolve_type(expr, &format!("::Hash({k}, {})", annotation("of_value")?)),
+            );
         }
         collection_literal(&self.paths, expr, |child| self.hint_type(child))
     }

@@ -1,13 +1,30 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
 use super::{Ctx, Receiver, TypeRef, numbers, unions};
-use crate::types::generics::{application, parameters};
+use crate::types::generics::{application, parameters, proc_parts};
 pub(super) use crate::types::generics::{applied, applied_name, base};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
+
+#[derive(Clone)]
+pub(super) struct Alias {
+    expansion: String,
+    recursive: bool,
+}
+
+impl Alias {
+    // A recursive union exposes its arms to dispatch, but remains a named
+    // type inside containers. Expanding Array(Value) again at each use
+    // changes its identity and eventually exhausts the substitution budget.
+    fn spelling(alias: Option<Self>, path: String, in_slot: bool) -> String {
+        alias
+            .filter(|a| !(in_slot && a.recursive))
+            .map_or(path, |a| a.expansion)
+    }
+}
 
 pub(super) fn any_part(syntax: &Syntax<'_>, test: &dyn Fn(&Kind<'_>) -> bool) -> bool {
     let child = |ty: &Syntax<'_>| any_part(ty, test);
@@ -72,7 +89,7 @@ impl Ctx<'_> {
         if !Limits::fits_type(ty) || Limits::generic(depth) {
             return None;
         }
-        self.substitute_syntax(concrete, scope, &Syntax::parse(ty)?, depth, variable)
+        self.substitute_syntax(concrete, scope, &Syntax::parse(ty)?, depth, variable, false)
     }
 
     fn substitute_syntax(
@@ -82,13 +99,15 @@ impl Ctx<'_> {
         syntax: &Syntax<'_>,
         depth: u8,
         variable: &dyn Fn(&str) -> Option<String>,
+        in_slot: bool,
     ) -> Option<String> {
         if Limits::generic(depth) {
             return None;
         }
         let ty = syntax.text();
-        let sub =
-            |node: &Syntax<'_>| self.substitute_syntax(concrete, scope, node, depth + 1, variable);
+        let sub = |node: &Syntax<'_>| {
+            self.substitute_syntax(concrete, scope, node, depth + 1, variable, true)
+        };
         let slots = |args: &List<'_>| {
             let mut fields = Vec::new();
             for arg in &args.items {
@@ -113,7 +132,7 @@ impl Ctx<'_> {
         if let Some(arms) = expanded_arms(syntax) {
             let mut result = unions::Results::new(&self.paths);
             for arm in arms {
-                let name = sub(arm);
+                let name = self.substitute_syntax(concrete, scope, arm, depth + 1, variable, false);
                 result.add(name.as_deref().unwrap_or(UNKNOWN), false)?;
             }
             return result.name();
@@ -204,7 +223,7 @@ impl Ctx<'_> {
         }
         let path = self.resolve_leaf(scope, ty);
         if let Some(cached) = self.queries.aliases.borrow().get(&path) {
-            return Some(cached.clone().unwrap_or(path));
+            return Some(Alias::spelling(cached.clone(), path, in_slot));
         }
         // Leave a recursive reference spelled as the alias. Only type
         // inference expands unions and instantiated types. Navigation still targets the alias.
@@ -215,9 +234,18 @@ impl Ctx<'_> {
             let value = Syntax::parse(&expanded)?;
             (application(&value).is_some()
                 || any_part(&value, &|k| {
-                    matches!(k, Kind::Union(_) | Kind::Nilable(_) | Kind::Partial(_))
+                    matches!(
+                        k,
+                        Kind::Union(_) | Kind::Nilable(_) | Kind::Partial(_) | Kind::Proc { .. }
+                    )
                 }))
-            .then_some(expanded)
+            .then_some(Alias {
+                recursive: any_part(
+                    &value,
+                    &|k| matches!(k, Kind::Path { name, args: None } if *name == path),
+                ),
+                expansion: expanded,
+            })
         });
         // A shallower substitution may have enough budget to expand this
         // alias. Do not leave the recursion sentinel behind after exhaustion.
@@ -229,7 +257,8 @@ impl Ctx<'_> {
                 .borrow_mut()
                 .insert(path.clone(), result.value.clone());
         }
-        Some(self.queries.dependencies.read(result).unwrap_or(path))
+        let alias = self.queries.dependencies.read(result);
+        Some(Alias::spelling(alias, path, in_slot))
     }
 
     pub(crate) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
@@ -252,12 +281,12 @@ impl Ctx<'_> {
         }
         if !self.needs_receiver(owner, leaf) {
             return Some(
-                self.substitute_syntax(None, owner, &syntax, 0, &|_| None)
+                self.substitute_syntax(None, owner, &syntax, 0, &|_| None, false)
                     .unwrap_or_else(|| self.resolve_leaf(owner, ty)),
             );
         }
         let concrete = self.ancestor(&recv.name, recv.class, owner)?;
-        self.substitute_syntax(Some(&concrete), owner, &syntax, 0, &|_| None)
+        self.substitute_syntax(Some(&concrete), owner, &syntax, 0, &|_| None, false)
     }
 
     fn needs_receiver(&self, owner: &str, syntax: &Syntax<'_>) -> bool {
@@ -403,6 +432,24 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8, open: bool) 
             arms.into_iter()
                 .any(|part| rank_syntax(actual, part, depth + 1, open) > 0),
         );
+    }
+    if let Some((args, output)) = proc_parts(actual)
+        && let Some((params, result)) = proc_parts(wanted)
+    {
+        // A Proc's result and argument types are part of its identity.
+        // The spelling of the signature does not participate in dispatch.
+        if args.len() != params.len() || output.is_some() != result.is_some() {
+            return 0;
+        }
+        let mut score = 4;
+        for (arg, param) in args.iter().chain(output).zip(params.iter().chain(result)) {
+            if matches!(param.kind, Kind::Unknown) || (open && matches!(arg.kind, Kind::Unknown)) {
+                score = 2;
+            } else if rank_syntax(arg, param, depth + 1, false) != 4 {
+                return 0;
+            }
+        }
+        return score;
     }
     if let Some((base, args)) = application(actual) {
         if restriction == base {
