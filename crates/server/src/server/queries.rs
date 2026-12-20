@@ -40,7 +40,7 @@ impl Server {
             analysis.program.method_evidence = self.method_evidence(uri, &analysis.program.files);
         }
         if view.is_none() && doc.template.is_none() {
-            analysis.restore_types(saved);
+            analysis.restore_types(saved.map(|m| m.value));
         }
         let report = {
             let _answer = super::profile::span("answer");
@@ -135,6 +135,37 @@ impl Server {
     }
 
     pub(super) fn query(&mut self, request: Editor<'_>) -> Reply {
+        let uri = request.range.uri;
+        if !self.open.contains_key(uri) {
+            return Err(INVALID);
+        }
+        // Reuse the scope checked against live expansions. A rebuild replaces
+        // indexes and can invalidate this file's memo, so let it see the memo
+        // and take a fresh view of both afterwards.
+        let mut saved = self.types.take(uri);
+        let files = if let Some(files) = self.live_files(uri) {
+            files
+        } else {
+            self.types.keep(saved);
+            self.rebuild_live(uri);
+            saved = self.types.take(uri);
+            let _graph = super::profile::span("graph");
+            self.reachable(uri)
+        };
+        let result = self.query_in(request, files, &mut saved);
+        self.types.keep(saved);
+        result
+    }
+
+    fn query_in(
+        &self,
+        request: Editor<'_>,
+        files: Scope<'_>,
+        saved: &mut Option<TypeMemo>,
+    ) -> Reply {
+        if self.cancelled() {
+            return Err(dispatch::CANCELLED);
+        }
         let Editor {
             method,
             range,
@@ -169,11 +200,11 @@ impl Server {
         };
 
         let split = if matches!(method, Query::Completion | Query::Hover) {
-            doc.split_condition(&mut self.parser, start)
+            doc.split_condition(start)
         } else {
             None
         };
-        let saved = self.types.take(uri);
+        let previous = saved.take();
         // Keep the real continuation when splitting it loses the only
         // evidence. Temporary syntax node IDs must never enter the cache.
         let recovered = split.as_ref().and_then(|(alternate, dot)| {
@@ -181,15 +212,15 @@ impl Server {
                 .tree
                 .root_node()
                 .named_descendant_for_byte_range(*dot, *dot + 1)?;
-            let ctx = self.analysis(uri, alternate);
+            let ctx = self.analysis_in(uri, alternate, files.clone(), false);
             ctx.receiver(call.child_by_field_name("receiver")?, 0)?;
             Some(ctx)
         });
         let cacheable = recovered.is_none() && view.is_none();
-        let mut analysis = recovered.unwrap_or_else(|| self.analysis(uri, doc));
+        let mut analysis = recovered.unwrap_or_else(|| self.analysis_in(uri, doc, files, false));
         analysis.options.compact_unknowns = compact;
         if cacheable && doc.template.is_none() {
-            analysis.restore_types(saved);
+            analysis.restore_types(previous.map(|m| m.value));
         }
         let answer = super::profile::span("answer");
         let result = match method {
@@ -226,10 +257,9 @@ impl Server {
             return Err(dispatch::CANCELLED);
         }
         if cacheable {
-            let memo = analysis
+            *saved = analysis
                 .into_cached_types()
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
-            self.types.keep(memo);
         }
         Ok(result)
     }

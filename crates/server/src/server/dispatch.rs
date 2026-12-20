@@ -145,7 +145,6 @@ impl Server {
 
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
-        self.live_file(uri)?;
         self.query(Editor::parse(method, uri, p)?)
     }
 

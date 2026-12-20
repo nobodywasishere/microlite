@@ -11,21 +11,23 @@ pub(super) struct Memo<K, V> {
     pub at: u64,
 }
 
+pub(super) type TypeMemo = Memo<String, CachedTypes>;
+
 /// Expression types for the most recently analyzed files. Switching between
 /// a few files keeps each one's types until a change invalidates them.
 /// Each entry is already bounded in size before it is cached.
 #[derive(Default)]
-pub(super) struct TypeMemos(VecDeque<Memo<String, CachedTypes>>);
+pub(super) struct TypeMemos(VecDeque<TypeMemo>);
 
 impl TypeMemos {
     pub(super) const FILES: usize = 8;
 
-    pub(super) fn take(&mut self, uri: &str) -> Option<CachedTypes> {
+    pub(super) fn take(&mut self, uri: &str) -> Option<TypeMemo> {
         let i = self.0.iter().position(|m| m.key == uri)?;
-        self.0.remove(i).map(|m| m.value)
+        self.0.remove(i)
     }
 
-    pub(super) fn keep(&mut self, memo: Option<Memo<String, CachedTypes>>) {
+    pub(super) fn keep(&mut self, memo: Option<TypeMemo>) {
         if let Some(memo) = memo {
             self.0.push_front(memo);
             self.0.truncate(Self::FILES);
@@ -33,7 +35,7 @@ impl TypeMemos {
     }
 
     #[cfg(test)]
-    pub(super) fn get(&self, uri: &str) -> Option<&Memo<String, CachedTypes>> {
+    pub(super) fn get(&self, uri: &str) -> Option<&TypeMemo> {
         self.0.iter().find(|m| m.key == uri)
     }
 
@@ -360,7 +362,9 @@ impl Server {
                 .take(uri)
                 .and_then(|saved| {
                     let keep = edit.reusable()?;
-                    saved.carry(*old_root, new_root, |id| keep.contains(&id))
+                    saved
+                        .value
+                        .carry(*old_root, new_root, |id| keep.contains(&id))
                 })
                 .map(|value| self.revisions.memo(uri.to_owned(), value));
         }

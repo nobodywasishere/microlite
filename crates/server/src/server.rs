@@ -11,7 +11,7 @@ mod queries;
 mod references;
 mod requires;
 mod revisions;
-use revisions::{ChangeSet, Memo, Revisions, TypeMemos};
+use revisions::{ChangeSet, Memo, Revisions, TypeMemo, TypeMemos};
 mod symbols;
 mod sync;
 use crate::occurrences::{Source, Spellings};
@@ -61,7 +61,7 @@ pub struct Server {
     revisions: Revisions,
     types: TypeMemos,
     // The edited file's types, carried across an edit and kept after eviction.
-    carried: Option<Memo<String, crate::analysis::inference::CachedTypes>>,
+    carried: Option<TypeMemo>,
     references: VecDeque<references::CachedReferences>,
     parser: Parser,
     compact_unknowns: bool,
@@ -367,14 +367,21 @@ impl Server {
         order
     }
 
+    fn live_files(&self, uri: &str) -> Option<Scope<'_>> {
+        let _check = profile::span("graph");
+        let files = self.reachable(uri);
+        self.live.matches(&files, self.target(uri)).then_some(files)
+    }
+
     fn prepare_live(&mut self, uri: &str) {
+        if self.live_files(uri).is_none() {
+            self.rebuild_live(uri);
+        }
+    }
+
+    fn rebuild_live(&mut self, uri: &str) {
         let target = Project::find(&self.projects, uri)
             .map_or(&self.default_target, |p| &p.program().target);
-        let check = profile::span("graph");
-        if self.live.matches(&self.reachable(uri), target) {
-            return;
-        }
-        drop(check);
         let previous_live = std::mem::take(&mut self.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
@@ -1735,5 +1742,16 @@ end"#
             "dropped after a different rebuild"
         );
         assert_eq!(hover(&mut server), "answer : Bool");
+
+        // The first editor request after an edit may itself trigger the
+        // rebuild. It must participate in the same invalidation check.
+        let released = server.types.get(MAIN).unwrap().value.release_probe();
+        change(&mut server, 4, &lib("true # still true"));
+        assert_eq!(hover(&mut server), "answer : Bool");
+        assert!(!released(), "a matching expansion kept the caller's types");
+        change(&mut server, 5, &lib("1"));
+        assert!(server.types.get(MAIN).is_some(), "rebuild still pending");
+        assert_eq!(hover(&mut server), "answer : Int32");
+        assert!(released(), "a changed expansion evicted the caller's types");
     }
 }

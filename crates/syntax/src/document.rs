@@ -519,13 +519,13 @@ impl Document {
     // the method name of an otherwise valid condition. Only a cursor
     // query may split this call. A real multiline send must stay intact
     // for navigation, diagnostics, and the index.
-    pub fn split_condition(&self, parser: &mut Parser, byte: usize) -> Option<(Self, usize)> {
+    pub fn split_condition(&self, byte: usize) -> Option<(Self, usize)> {
         let dot = self.condition_dot(byte)?;
         let mut text = self.projected(0..self.text.len());
         normalize_cr(&mut text);
         // A separator alone leaves a missing identifier. Supply both,
         // then collapse them to the cursor so user offsets stay exact.
-        let tree = with_suffix(parser, text, dot, dot + 1, "x;")?;
+        let tree = with_suffix(&mut crate::parser(), text, dot, dot + 1, "x;")?;
         let mut projected = self.clone();
         projected.tree = tree;
         projected.recovered_dots.push(dot);
