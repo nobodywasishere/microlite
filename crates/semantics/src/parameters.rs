@@ -636,7 +636,7 @@ impl<'a> Ctx<'a> {
         receiver: &Receiver,
         targets: Vec<(&'b str, &'b Declaration)>,
     ) -> Vec<(&'b str, &'b Declaration)> {
-        let Some(call) = Call::from_expr(self.doc, expr) else {
+        let Some(call) = Call::expanded(self.doc, expr) else {
             return vec![];
         };
         let mut dispatch = Dispatch::default();
@@ -670,7 +670,7 @@ impl<'a> Ctx<'a> {
             .parent()
             .filter(|parent| parent.child_by_field_name("method") == Some(expr))
             .unwrap_or(expr);
-        let Some(call) = Call::from_expr(self.doc, expr) else {
+        let Some(call) = Call::expanded(self.doc, expr) else {
             return targets;
         };
         let mut matches = self.matching(&call, targets.iter().copied(), depth, dispatch, None);

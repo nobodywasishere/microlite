@@ -690,6 +690,48 @@ end"#;
 }
 
 #[test]
+fn positional_and_named_splats_use_only_the_reaching_tuple_at_each_call() {
+    let lib = r#"def unpack(*items, **options)
+  size = options[:size]
+  {items[1], size}
+end
+def take(first, second, *, size)
+  {first, second, size}
+end
+def pass(**options)
+  options
+end"#;
+    let prefix = r#"args = {1, "tea"}
+opts = {size: 4_u8}"#;
+    for (expr, ty) in [
+        ("unpack(*args, **opts)", "{String, UInt8}"),
+        ("unpack(1, :ok, size: true)", "{Symbol, Bool}"),
+        ("unpack(*{1, true}, **{size: :ok})", "{Bool, Symbol}"),
+        ("take(*args, **opts)", "{Int32, String, UInt8}"),
+        ("pass(**opts)", "{size: UInt8}"),
+        ("pass", "NamedTuple()"),
+        (r#"pass(**{"first word": 1})"#, r#"{"first word": Int32}"#),
+    ] {
+        let h = hover(&format!("{prefix}\nv = {expr}\n¦v"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+    let h = hover(
+        &format!("{prefix}\nargs = {{false, 1}}\nv = unpack(*args, **opts)\n¦v"),
+        lib,
+        false,
+    );
+    assert_eq!(h["contents"]["value"], "v : {Int32, UInt8}");
+    for update in ["args = unknown", "args = {2, true} if flag"] {
+        let h = hover(
+            &format!("{prefix}\n{update}\nv = unpack(*args, **opts)\n¦v"),
+            lib,
+            false,
+        );
+        assert_eq!(h["contents"]["value"], "v : {_, _}", "{update}");
+    }
+}
+
+#[test]
 fn named_collection_literals_specialize_only_open_generic_constructors() {
     let lib = "class Group(T); end
 class Mapping(K, V); end

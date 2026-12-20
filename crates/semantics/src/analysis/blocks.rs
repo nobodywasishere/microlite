@@ -443,7 +443,7 @@ impl<'a> Ctx<'a> {
         if Limits::expression(depth) {
             return None;
         }
-        let call = crate::parameters::Call::from_expr(self.doc, call)?;
+        let call = crate::parameters::Call::expanded(self.doc, call)?;
         if Limits::reached("BLOCK_ARGUMENTS", call.args.len() > Limits::BLOCK_ARGUMENTS) {
             return None;
         }
@@ -453,14 +453,14 @@ impl<'a> Ctx<'a> {
             .iter()
             .zip(mapping)
             .filter(|(_, position)| *position == slot)
-            .map(|(arg, _)| self.receiver(arg.node, depth + 1));
+            .map(|(arg, _)| (arg, self.receiver(arg.value(), depth + 1)));
         let mut fields = Vec::new();
         if let Some(main) = zip {
             // The primary enumerable sets the length. Only secondary
             // collections can run short and produce Nil in zip?.
             let owners = unions::members(method.parameters[slot].ty.as_deref()?);
             fields.push(self.specialize(main, method.owner(), "T")?);
-            for actual in values {
+            for (_, actual) in values {
                 let element = actual.and_then(|value| {
                     value.distribute(&self.paths, |arm| {
                         if arm.class {
@@ -480,7 +480,20 @@ impl<'a> Ctx<'a> {
                 });
             }
         } else {
-            fields.extend(values.map(crate::types::display));
+            let named = method.parameters.get(slot)?.kind == ParameterKind::Keywords;
+            for (arg, value) in values {
+                let ty = crate::types::display(value);
+                fields.push(if named {
+                    // Preserve the spelling of quoted labels in the type.
+                    let key = self.doc.source(arg.node.child_by_field_name("name")?);
+                    format!("{key}: {ty}")
+                } else {
+                    ty
+                });
+            }
+            if named && fields.is_empty() {
+                return Some(self.paths.instance("NamedTuple()"));
+            }
         }
         let name = traced_type!(format!("{{{}}}", fields.join(", ")));
         Limits::fits_type(&name).then(|| self.paths.instance(&name))

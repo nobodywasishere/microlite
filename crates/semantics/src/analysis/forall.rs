@@ -485,7 +485,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let mut vars = self.input_variables(recv, method)?;
-        let call = Call::from_expr(self.doc, node)?;
+        let call = Call::expanded(self.doc, node)?;
         let mapping = call.mapping(method, true)?;
         for (arg, i) in call.args.iter().zip(mapping) {
             let Some(ty) = method.parameters[i]

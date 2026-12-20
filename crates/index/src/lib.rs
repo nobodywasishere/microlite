@@ -872,18 +872,34 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
     if flow.incomplete {
         add_alternative(&mut arms, Summary::Unknown)?;
     }
+    let is_local = |expr: Node| {
+        expr.kind() == "identifier"
+            && flow.writes.iter().any(|n| {
+                n.start_byte() < expr.start_byte()
+                    && n.children_by_field_name("lhs", &mut n.walk())
+                        .any(|lhs| doc.source(flow::write_target(lhs)) == doc.source(expr))
+            })
+    };
+    let mut tuple_steps = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
     for exit in flow.values {
         let Some(expr) = exit else {
             add_alternative(&mut arms, Summary::Named(paths.typed("Nil")))?;
             continue;
         };
-        // Resolve assignments to a local before discarding the tree.
-        let local = expr.kind() == "identifier"
-            && flow.writes.iter().any(|n| {
-                n.start_byte() < expr.start_byte()
-                    && n.children_by_field_name("lhs", &mut n.walk())
-                        .any(|lhs| doc.source(flow::write_target(lhs)) == doc.source(expr))
+        // Project one reaching assignment per returned field. Recursively
+        // chasing locals here would multiply work by the width of the tuple.
+        if expr.kind() == "tuple" || flow::exit_tuple(expr) {
+            let tuple = summarize_tuple(expr, |field| {
+                if !is_local(field) {
+                    return summarize_value(paths, doc, method, field, 1);
+                }
+                let value = conditions::assigned_before(doc, body, field, &mut tuple_steps)?;
+                summarize_value(paths, doc, method, value, 1)
             });
+            add_alternative(&mut arms, tuple.unwrap_or(Summary::Unknown))?;
+            continue;
+        }
+        let local = is_local(expr);
         if local && expr.parent() == Some(body) {
             let writes = conditions::reaching_writes(doc, body, doc.source(expr))?;
             if writes.iter().all(Option::is_none) {
@@ -1350,7 +1366,7 @@ pub fn argument_summary(
             .is_some_and(|id| doc.source(id) == name)
         {
             return match param.kind() {
-                "splat_param" => Some(Summary::Pack(index)),
+                "splat_param" | "double_splat_param" => Some(Summary::Pack(index)),
                 "param" => Some(Summary::Argument {
                     index,
                     default: default_value(param).and_then(|n| literal_summary(paths, doc, n)),

@@ -1,6 +1,6 @@
 //! Parse a call and map its arguments to declaration slots. Macro expansion
 //! and semantic dispatch use the same checks before considering any types.
-use super::{Declaration, Document, Node, ParameterKind};
+use super::{Declaration, Document, Limits, Node, ParameterKind, conditions};
 use crate::syntax::ancestors;
 
 pub struct Argument<'a> {
@@ -206,8 +206,16 @@ impl<'a> Call<'a> {
         Some(call)
     }
 
+    // Dispatch and return inference need the same argument layout. Keep
+    // the original call for editor features that operate on written slots.
+    pub fn expanded(doc: &'a Document, expr: Node<'a>) -> Option<Self> {
+        let mut call = Self::from_expr(doc, expr)?;
+        call.expand_splats(doc)?;
+        Some(call)
+    }
+
     // A literal tuple fixes the arity and preserves each argument's
-    // source range. A dynamic splat may still fill any missing slot.
+    // source range. Only one unambiguous reaching write can stand in for it.
     pub fn expand_splats(&mut self, doc: &'a Document) -> Option<()> {
         if !self
             .args
@@ -216,6 +224,7 @@ impl<'a> Call<'a> {
         {
             return Some(());
         }
+        let mut budget = Limits::INDEX_WRITE_STEPS;
         for arg in std::mem::take(&mut self.args) {
             let kind = match arg.node.kind() {
                 "splat" => "tuple",
@@ -225,18 +234,35 @@ impl<'a> Call<'a> {
                     continue;
                 }
             };
-            let tuple = arg.node.named_child(0).filter(|n| n.kind() == kind)?;
+            let mut tuple = arg.node.named_child(0)?;
+            if tuple.kind() == "identifier" {
+                let scope = ancestors(tuple)
+                    .take_while(|n| !crate::syntax::is_scope(n.kind()))
+                    .find(|n| n.kind() == "expressions")?;
+                tuple = conditions::assigned_before(doc, scope, tuple, &mut budget)?;
+            }
+            if tuple.kind() != kind
+                || tuple.has_error()
+                || Limits::reached(
+                    "LITERAL_ITEMS",
+                    self.args.len() + tuple.named_child_count() > Limits::LITERAL_ITEMS,
+                )
+            {
+                return None;
+            }
             for node in tuple
                 .named_children(&mut tuple.walk())
                 .filter(|n| !n.is_extra())
             {
-                if node.kind() == "splat" {
+                if matches!(node.kind(), "splat" | "double_splat") {
                     return None;
                 }
-                self.args.push(Argument {
-                    node,
-                    name: label(doc, node),
-                });
+                let name = if kind == "named_tuple" {
+                    Some(label(doc, node)?)
+                } else {
+                    None
+                };
+                self.args.push(Argument { node, name });
             }
         }
         Some(())
@@ -405,7 +431,7 @@ impl<'a> Call<'a> {
 }
 
 pub fn accepts_call<'a>(doc: &'a Document, expr: Node<'a>, d: &Declaration) -> bool {
-    Call::from_expr(doc, expr)
+    Call::expanded(doc, expr)
         .and_then(|call| call.mapping(d, true))
         .is_some()
 }
@@ -418,7 +444,7 @@ pub fn argument_for<'a>(
     d: &Declaration,
     index: usize,
 ) -> Option<Option<Node<'a>>> {
-    let call = Call::from_expr(doc, expr)?;
+    let call = Call::expanded(doc, expr)?;
     let map = call.mapping(d, true)?;
     let Some(i) = map.iter().position(|&j| j == index) else {
         return Some(None);

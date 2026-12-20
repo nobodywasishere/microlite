@@ -446,6 +446,25 @@ pub fn writes_before<'a>(
     result
 }
 
+// Only one direct write supplies a value node. Branch joins, an incoming
+// parameter or tuple unpacking all require more than a source substitution.
+pub(super) fn assigned_before<'a>(
+    doc: &Document,
+    scope: Node<'a>,
+    read: Node<'a>,
+    budget: &mut usize,
+) -> Option<Node<'a>> {
+    use super::flow::{Assigned, assigned, binding_parent};
+    let writes = writes_before(doc, scope, read, budget)?;
+    let [Some(id)] = writes.as_slice() else {
+        return None;
+    };
+    let Assigned::Direct(value) = assigned(binding_parent(*id)?, *id)? else {
+        return None;
+    };
+    Some(value)
+}
+
 // A send before the first update constrains the incoming value,
 // even if a later iteration may receive a different type. Continue
 // to check every intervening assignment in the current iteration.
