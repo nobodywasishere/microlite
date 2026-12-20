@@ -1085,9 +1085,15 @@ impl<'a> Ctx<'a> {
         let Some((target, name, external)) = self.dispatch(node, depth) else {
             return self.structural_result(node);
         };
+        let arity = if name == "call" {
+            crate::parameters::Call::expanded(self.doc, node).map(|call| call.args.len())
+        } else {
+            None
+        };
         let result = target.distribute_call(
             &self.paths,
             &name,
+            arity,
             node.child_by_field_name("block").is_some(),
             |arm| self.call_on(node, arm, &name, external, depth),
         );

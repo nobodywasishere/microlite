@@ -50,14 +50,15 @@ impl TypeRef {
     }
 
     // Both Proc(A, R) and A -> R lower to the same callable type.
-    pub(crate) fn proc_result(&self) -> Option<String> {
+    pub(crate) fn proc_result(&self) -> Option<(usize, String)> {
         let Ty::Proc {
-            result: Some(id), ..
+            params,
+            result: Some(id),
         } = self.paths.get(self.id?)?
         else {
             return None;
         };
-        self.paths.display(*id, false)
+        Some((params.len(), self.paths.display(*id, false)?))
     }
 
     /// A constant index selects one slot before ordinary method overloads.

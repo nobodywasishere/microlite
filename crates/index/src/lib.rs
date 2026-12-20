@@ -69,10 +69,6 @@ pub enum Summary {
     InlineMacro(Box<str>),
     Receiver,
     BlockResult,
-    LiteralBlock {
-        name: String,
-        result: TypeRef,
-    },
     Operator {
         name: String,
         operand: Box<Summary>,
@@ -91,7 +87,8 @@ pub enum Summary {
     // so the same template can be instantiated with independent inputs.
     Send {
         name: Box<str>,
-        block: bool,
+        // None means no block. A supplied block can have an unknown result.
+        block_result: Option<Box<TypeRef>>,
         args: returns::Arguments,
     },
     Projection {
@@ -143,7 +140,6 @@ impl Summary {
         use Summary::*;
         match self {
             Named(ty)
-            | LiteralBlock { result: ty, .. }
             | Argument {
                 default: Some(ty), ..
             } => ty.rebind(paths),
@@ -172,7 +168,12 @@ impl Summary {
             | Yielded { source, .. }
             | Projection { source, .. }
             | Guarded { source, .. } => source.rebind(paths),
-            Send { args, .. } => {
+            Send {
+                args, block_result, ..
+            } => {
+                if let Some(ty) = block_result {
+                    ty.rebind(paths);
+                }
                 for (_, arg) in &mut args.inputs {
                     arg.rebind(paths);
                 }
@@ -1247,17 +1248,6 @@ fn summarize_value(
             Some(Summary::Receiver)
         }
         "call"
-            if expr.child_by_field_name("receiver").is_none()
-                && expr.child_by_field_name("arguments").is_none()
-                && expr.child(0)?.kind() != "::" =>
-        {
-            let block = single_block_value(expr)?;
-            Some(Summary::LiteralBlock {
-                name: doc.source(expr.child_by_field_name("method")?).into(),
-                result: literal_summary(paths, doc, block)?,
-            })
-        }
-        "call"
             if expr.child_by_field_name("receiver").is_none() && expr.child(0)?.kind() != "::" =>
         {
             returns::check_block(doc, expr)?;
@@ -1269,7 +1259,12 @@ fn summarize_value(
             )?;
             Some(Summary::Send {
                 name: name.into(),
-                block: call.block,
+                block_result: call.block.then(|| {
+                    Box::new(
+                        sent_block_result(paths, doc, method, expr)
+                            .unwrap_or_else(|| paths.typed(UNKNOWN)),
+                    )
+                }),
                 args: call.args?,
             })
         }
@@ -1367,6 +1362,13 @@ pub fn argument_summary(
         {
             return match param.kind() {
                 "splat_param" | "double_splat_param" => Some(Summary::Pack(index)),
+                "block_param" => {
+                    let (mut args, output) = captured_signature(doc, param)?;
+                    args.push(output);
+                    Some(Summary::Named(
+                        paths.typed(&format!("Proc({})", args.join(", "))),
+                    ))
+                }
                 "param" => Some(Summary::Argument {
                     index,
                     default: default_value(param).and_then(|n| literal_summary(paths, doc, n)),
@@ -1446,6 +1448,45 @@ fn initializer_type(paths: &Interner, doc: &Document, expr: Node) -> Option<Type
         }
     }
     literal_at_depth(paths, doc, expr, 0)
+}
+
+// A captured block is a Proc. Omitting its return type discards the
+// caller's value, even though an ordinary yield would preserve that value.
+fn captured_signature<'a>(doc: &'a Document, param: Node<'a>) -> Option<(Vec<&'a str>, &'a str)> {
+    let Some(ty) = declared_spelling(doc, param) else {
+        return Some((Vec::new(), "Nil"));
+    };
+    let (inputs, output) = types::generics::proc_signature(ty)?;
+    Some((inputs, if output.is_empty() { "Nil" } else { output }))
+}
+
+fn sent_block_result(
+    paths: &Interner,
+    doc: &Document,
+    method: Node,
+    expr: Node,
+) -> Option<TypeRef> {
+    if let Some(value) = single_block_value(expr) {
+        return literal_summary(paths, doc, value);
+    }
+    let args = expr.child_by_field_name("arguments")?;
+    let read = args
+        .named_children(&mut args.walk())
+        .find(|n| n.kind() == "block_argument")?
+        .named_child(0)
+        .filter(|n| n.kind() == "identifier")?;
+    let params = method.child_by_field_name("params")?;
+    let param = params.named_children(&mut params.walk()).find(|p| {
+        p.kind() == "block_param"
+            && p.child_by_field_name("name")
+                .is_some_and(|n| doc.source(n) == doc.source(read))
+    })?;
+    let mut steps = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
+    let body = method.child_by_field_name("body")?;
+    if conditions::writes_before(doc, body, read, &mut steps)?.as_slice() != [None] {
+        return None;
+    }
+    Some(paths.typed(captured_signature(doc, param)?.1))
 }
 
 // Keep only a single expression so params, rescue clauses or early exits
@@ -2290,7 +2331,10 @@ end"#;
         };
         let [
             Summary::ClassCall { owner, .. },
-            Summary::LiteralBlock { result, .. },
+            Summary::Send {
+                block_result: Some(result),
+                ..
+            },
             Summary::Named(value),
         ] = &**parts
         else {

@@ -762,6 +762,8 @@ end"#;
     }
     let h = hover("fn = ->format(Int32)\nv = fn.call(1)\n¦v", lib, false);
     assert_eq!(h["contents"]["value"], "v : String");
+    let h = hover("fn = ->format(Int32)\nv = fn.call\n¦v", lib, false);
+    assert_eq!(h["contents"]["value"], "v : _");
 }
 
 #[test]

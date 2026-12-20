@@ -17,6 +17,24 @@ pub fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
     Some(List::declaration_parameters(signature, name)?.texts())
 }
 
+// Crystal accepts both `& : T, U -> V` and `& : Proc(T, U, V)`.
+pub fn proc_signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
+    match Syntax::parse(restriction)?.kind {
+        Kind::Path {
+            name: "Proc",
+            args: Some(args),
+        } => {
+            let mut args = args.texts();
+            let output = args.pop()?;
+            Some((args, output))
+        }
+        Kind::Proc { params, result, .. } => {
+            Some((params.texts(), result.as_deref().map_or("", Syntax::text)))
+        }
+        _ => None,
+    }
+}
+
 pub fn named_field(slot: &str) -> Option<(&str, &str)> {
     if !slot.contains(':') {
         return None;

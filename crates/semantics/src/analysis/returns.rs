@@ -14,6 +14,7 @@ pub(super) struct Inputs<'a, 'd> {
     pub node: Option<Node<'a>>,
     pub dispatch: &'d crate::parameters::Dispatch<'d>,
     pub vars: Option<&'d super::forall::Bindings<'d>>,
+    pub block_result: Option<&'d Receiver>,
 }
 
 impl<'a> Ctx<'a> {
@@ -210,6 +211,7 @@ impl<'a> Ctx<'a> {
                     node: Some(call.0),
                     dispatch: call.1,
                     vars: None,
+                    block_result: None,
                 }),
                 &mut budget,
             );
@@ -348,40 +350,10 @@ impl<'a> Ctx<'a> {
                     self.detached_result(target, &candidates, budget)
                 })
             }
-            Summary::LiteralBlock { name, result } => {
-                // For f { nil } the yield exits of f supply Nil; the other
-                // exits still come from f's own body and receiver.
-                let mut candidates = self.lookup(target, name, false);
-                candidates
-                    .retain(|(_, d)| d.accepts_block() && d.parameters.iter().all(|p| !p.required));
-                let [(_, callee)] = candidates.as_slice() else {
-                    return None;
-                };
-                if callee.macro_scope.is_some()
-                    || std::ptr::eq(*callee, method)
-                    || callee.signature.contains("forall")
-                {
-                    return None;
-                }
-                *budget = Limits::consume_summary(*budget)?;
-                let arms = match self.indexed_summary(callee)? {
-                    Summary::Alternatives(arms) => arms.as_ref(),
-                    arm => std::slice::from_ref(arm),
-                };
-                if !arms.contains(&Summary::BlockResult) {
-                    return None;
-                }
-                let mut types = Results::new(&self.paths);
-                for arm in arms {
-                    if arm == &Summary::BlockResult {
-                        types.add(&self.specialize(target, method.owner(), result)?, false)?;
-                    } else {
-                        types.add_type(self.summary_result(target, callee, arm, None, budget))?;
-                    }
-                }
-                types.finish()
-            }
             Summary::BlockResult => {
+                if let Some(value) = call?.block_result {
+                    return Some(value.clone());
+                }
                 let node = call?.node?;
                 if let Some(block) = node.child_by_field_name("block") {
                     return self.block_result(block);
@@ -466,15 +438,37 @@ impl<'a> Ctx<'a> {
                     )
                 })
             }
-            Summary::Send { name, block, args } => {
+            Summary::Send {
+                name,
+                args,
+                block_result,
+            } => {
                 // A block's body is absent from a detached send. A partial
                 // result there cannot narrow an unrelated structural receiver.
-                if *block && call.is_none() {
+                if call.is_none() && block_result.as_ref().is_some_and(|ty| ty.is_unknown()) {
                     return None;
                 }
                 *budget = Limits::consume_summary(*budget)?;
                 let types = self.input_types(target, method, args, call, budget);
-                self.apply(target, method, (name, *block), args, &types, budget)
+                let output = block_result
+                    .as_deref()
+                    .filter(|ty| !ty.is_unknown())
+                    .and_then(|ty| {
+                        let ty = if let Some(vars) = call.and_then(|c| c.vars) {
+                            vars.resolve(self, target, method, ty, false)?
+                        } else {
+                            self.specialize(target, method.owner(), ty)?
+                        };
+                        Some(self.paths.member(&ty))
+                    });
+                self.apply(
+                    target,
+                    method,
+                    (name, block_result.is_some(), output.as_ref()),
+                    args,
+                    &types,
+                    budget,
+                )
             }
             Summary::Projection {
                 source,
@@ -483,7 +477,7 @@ impl<'a> Ctx<'a> {
                 block,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
-                recv.distribute_call(&self.paths, name, *block, |arm| {
+                recv.distribute_call(&self.paths, name, Some(*arity), *block, |arm| {
                     self.member_type(arm, name, true, *arity, *block, budget)
                 })
             }
@@ -777,7 +771,7 @@ impl<'a> Ctx<'a> {
         &self,
         target: &Receiver,
         caller: &Declaration,
-        (name, block): (&str, bool),
+        (name, block, block_result): (&str, bool, Option<&Receiver>),
         args: &Arguments,
         types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
@@ -852,6 +846,7 @@ impl<'a> Ctx<'a> {
                         node: None,
                         dispatch: &dispatch,
                         vars: None,
+                        block_result,
                     }),
                     budget,
                 ),
@@ -1025,7 +1020,7 @@ impl<'a> Ctx<'a> {
                 if *guarded {
                     recv.name = self.paths.typed(&unions::non_nil(&recv.name)?);
                 }
-                recv.distribute_call(&self.paths, name, *block, |arm| {
+                recv.distribute_call(&self.paths, name, Some(0), *block, |arm| {
                     self.member_type(arm, name, true, 0, *block, budget)
                 })?
                 .name
@@ -1136,7 +1131,13 @@ mod tests {
             panic!("expected three methods")
         };
         assert!(emit.summary_limited && emit.ty.is_none());
-        assert!(matches!(wrapper.ty, Some(Summary::LiteralBlock { .. })));
+        assert!(matches!(
+            wrapper.ty,
+            Some(Summary::Send {
+                block_result: Some(_),
+                ..
+            })
+        ));
         check_call(&index, "wrapper()", None, true);
 
         let doc = Document::new(&mut crate::parser(), "1".into(), 1);

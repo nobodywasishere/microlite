@@ -62,6 +62,52 @@ fn hover(source: &str, expected: &str) {
 }
 
 #[test]
+fn captured_blocks_preserve_their_output_type_across_calls_and_forwarding() {
+    let lib = r#"def apply(value : T, &block : T -> U) forall T, U
+  block.call(value)
+end
+def capture(&block : Int32 -> String)
+  block
+end
+def pair(&)
+  yield 1, "x"
+end
+def forward(&block : Int32, String -> String)
+  pair(&block)
+end
+def ignore(&)
+  yield 1
+  false
+end
+def forward_ignored(&block : Int32 -> String)
+  ignore(&block)
+end
+def discard(&block : Int32 ->)
+  block.call(1)
+end
+def direct(&block : Int32 ->)
+  yield 1
+end
+def wrong(&block : Int32 -> String)
+  block.call
+end"#;
+    for (expr, ty) in [
+        ("apply(42) { |x| :answer }", "Symbol"),
+        ("apply(1) { |x| x }", "Int32"),
+        ("apply(42) { missing }", "_"),
+        ("capture { \"word\" }", "Proc(Int32, String)"),
+        ("forward { |n, word| word }", "String"),
+        ("forward_ignored { \"word\" }", "Bool"),
+        ("discard { :unused }", "Nil"),
+        ("direct { :value }", "Symbol"),
+        ("wrong { \"x\" }", "_"),
+    ] {
+        let value = query_with(lib, "hover", &format!("v = {expr}\n¦v"));
+        assert_eq!(value["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+}
+
+#[test]
 fn declared_yields_resolve_in_the_defining_namespace_and_keep_lexical_bindings() {
     hover(
         "Source.scan do |row, table|\n  ro¦w\nend",

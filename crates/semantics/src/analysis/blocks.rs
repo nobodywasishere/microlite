@@ -1,7 +1,7 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::{ParameterKind, YieldSite};
+pub(super) use crate::types::generics::proc_signature as signature;
 use crate::types::generics::tuple_fields;
-use crate::types::parse::{Kind, Syntax};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
 use microlite_types::traced_type;
@@ -115,24 +115,6 @@ pub(super) fn enumerable_zip(method: &Declaration) -> bool {
             [block] => block.kind == ParameterKind::Block && block.ty.is_none(),
             _ => false,
         }
-}
-
-// Crystal accepts both `& : T, U -> V` and `& : Proc(T, U, V)`.
-pub(super) fn signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
-    match Syntax::parse(restriction)?.kind {
-        Kind::Path {
-            name: "Proc",
-            args: Some(args),
-        } => {
-            let mut args = args.texts();
-            let output = args.pop()?;
-            Some((args, output))
-        }
-        Kind::Proc { params, result, .. } => {
-            Some((params.texts(), result.as_deref().map_or("", Syntax::text)))
-        }
-        _ => None,
-    }
 }
 
 // The grammar flattens |a, (b, c)| into one parameter list. Track the
@@ -530,6 +512,7 @@ impl<'a> Ctx<'a> {
                         node: Some(node),
                         dispatch: &dispatch,
                         vars: None,
+                        block_result: None,
                     }),
                     &mut budget,
                 );

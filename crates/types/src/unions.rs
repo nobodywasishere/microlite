@@ -267,6 +267,7 @@ impl Receiver {
         &self,
         paths: &Interner,
         name: &str,
+        arity: Option<usize>,
         block: bool,
         mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
@@ -279,9 +280,9 @@ impl Receiver {
             if !block
                 && !arm.class
                 && name == "call"
-                && let Some(result) = arm.name.proc_result()
+                && let Some((count, result)) = arm.name.proc_result()
             {
-                return Some(paths.member(&result));
+                return (arity == Some(count)).then(|| paths.member(&result));
             }
             infer(arm)
         })

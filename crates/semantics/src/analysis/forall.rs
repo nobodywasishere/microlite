@@ -587,6 +587,7 @@ impl<'a> Ctx<'a> {
         let Some(
             summary @ (Summary::Named(_)
             | Summary::Send { .. }
+            | Summary::Projection { .. }
             | Summary::InlineMacro(_)
             | Summary::ClassCall { .. }),
         ) = self.indexed_summary(method)
@@ -602,6 +603,7 @@ impl<'a> Ctx<'a> {
                 node: Some(node),
                 dispatch,
                 vars: Some(&vars),
+                block_result: None,
             }),
             &mut Limits::summary_budget(depth)?,
         )

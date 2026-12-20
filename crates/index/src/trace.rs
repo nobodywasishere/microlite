@@ -53,7 +53,6 @@ fn summary(value: &Summary) {
     use Summary::*;
     match value {
         Named(ty)
-        | LiteralBlock { result: ty, .. }
         | Argument {
             default: Some(ty), ..
         } => {
@@ -77,7 +76,14 @@ fn summary(value: &Summary) {
         | Projection {
             source: operand, ..
         } => summary(operand),
-        Send { args, .. } => args.inputs.iter().for_each(|(_, arg)| summary(arg)),
+        Send {
+            args, block_result, ..
+        } => {
+            if let Some(ty) = block_result.as_deref() {
+                record(ty);
+            }
+            args.inputs.iter().for_each(|(_, arg)| summary(arg));
+        }
         Tuple(fields) | Alternatives(fields) => fields.iter().for_each(summary),
         Indexed { operands, .. } | LogicalAssignment { operands, .. } => {
             operands.iter().for_each(summary)
