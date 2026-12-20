@@ -242,7 +242,7 @@ impl<'a> Ctx<'a> {
         let Summary::Forward { member, name } = self.indexed_summary(method)? else {
             return None;
         };
-        if *budget == 0
+        if Limits::reached("SUMMARY_BUDGET", *budget == 0)
             || super::super_calls::is_super(self.doc, node)
             || !crate::parameters::accepts_call(self.doc, node, method)
         {
@@ -1078,6 +1078,49 @@ mod tests {
             "{call}"
         );
         assert_eq!(ctx.into_cached_types().is_none(), limited, "{call}");
+    }
+
+    #[test]
+    fn a_deep_forwarded_call_cannot_hide_the_receiver_of_a_later_query() {
+        let lib = r#"
+class Root
+  def program : Program; end
+end
+class Lookup
+  def initialize(@root : Root); end
+  def program(*args, **options)
+    @root.program(*args, **options)
+  end
+end"#;
+        let mut index = Index::fragment(&mut crate::parser(), lib.into(), "").unwrap();
+        // As with a `delegate` expansion, there is no local body to retry.
+        let delegate = index
+            .declarations
+            .iter_mut()
+            .find(|d| matches!(d.ty, Some(Summary::Forward { .. })))
+            .unwrap();
+        delegate.generated = true;
+        let source = "class Lookup\n  def run\n    program.proc_of(1)\n  end\nend";
+        let doc = Document::new(&mut crate::parser(), source.into(), 1);
+        let context = || Ctx::new("main.cr", &doc, vec![("lib.cr", &index)], &DEFAULT_TARGET);
+        let at = source.find("program").unwrap();
+        let program = doc
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(at, at + 1)
+            .unwrap();
+
+        let expected = context().hint_type(program).unwrap().name;
+        assert_eq!(expected, "Program");
+        let nested = context();
+        assert!(
+            nested
+                .receiver(program, Limits::SUMMARY_BUDGET - 1)
+                .is_none()
+        );
+        let mut warm = context();
+        warm.restore_types(nested.into_cached_types());
+        assert_eq!(warm.hint_type(program).map(|ty| ty.name), Some(expected));
     }
 
     #[test]
