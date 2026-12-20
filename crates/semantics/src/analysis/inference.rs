@@ -25,33 +25,52 @@ pub struct CachedTypes {
     deps: Deps,
 }
 
-/// A lookup that reads only type declarations, which never change alone.
-pub(crate) const TYPES_ONLY: &str = "\0types";
-
-/// What a query looked up: the owners and constant paths whose members it
-/// read, and member names it looked up on any owner. `*` is everything.
+/// Retain the scope of each read. A literal operator such as * is an
+/// ordinary member name, distinct from a scan of all declarations.
 #[derive(Clone, Default)]
 pub struct Deps {
+    all_members: bool,
     owners: HashSet<Box<str>>,
     names: HashSet<Box<str>>,
-    // A member of an owner looked up by name, as `owner#name`.
-    members: HashSet<Box<str>>,
+    members: HashMap<Box<str>, HashSet<Box<str>>>,
+}
+
+impl Deps {
+    fn restore(&mut self, mut saved: Self) {
+        // Usually the new query hasn't read anything yet. Keep the saved
+        // maps intact while merging any reads made during setup.
+        saved.all_members |= self.all_members;
+        saved.owners.extend(self.owners.drain());
+        saved.names.extend(self.names.drain());
+        for (owner, members) in self.members.drain() {
+            saved.members.entry(owner).or_default().extend(members);
+        }
+        *self = saved;
+    }
 }
 
 impl<'a> Ctx<'a> {
     pub(crate) fn depend_on_owner(&self, path: &str) {
         let mut deps = self.queries.deps.borrow_mut();
+        if deps.all_members || deps.owners.contains(path) {
+            return;
+        }
         if let Some(name) = self.queries.lookup_names.borrow().last() {
-            if &**name == TYPES_ONLY {
-                return;
+            if let Some(names) = deps.members.get_mut(path) {
+                if !names.contains(name) {
+                    names.insert(name.clone());
+                }
+            } else {
+                deps.members
+                    .insert(path.into(), HashSet::from([name.clone()]));
             }
-            let member = format!("{path}#{name}");
-            if !deps.members.contains(member.as_str()) {
-                deps.members.insert(member.into());
-            }
-        } else if !deps.owners.contains(path) {
+        } else {
             deps.owners.insert(path.into());
         }
+    }
+
+    pub(super) fn depend_on_all_members(&self) {
+        self.queries.deps.borrow_mut().all_members = true;
     }
 
     /// Run a lookup of one member name, so owners record only that member.
@@ -74,11 +93,14 @@ impl CachedTypes {
     /// Whether these types could depend on a member declaration.
     pub fn depends_on(&self, owner: &str, qualified: &str, name: &str) -> bool {
         let deps = &self.deps;
-        deps.names.contains("*")
+        deps.all_members
             || deps.names.contains(name)
             || deps.owners.contains(owner)
             || deps.owners.contains(qualified)
-            || deps.members.contains(format!("{owner}#{name}").as_str())
+            || deps
+                .members
+                .get(owner)
+                .is_some_and(|names| names.contains(name))
     }
 
     /// Carry the slots of nodes that an incremental reparse reused into
@@ -226,10 +248,7 @@ impl<'a> Ctx<'a> {
             *self.queries.inference.slots.get_mut() = saved.slots;
             self.paths = saved.paths;
             // Reused slots keep the lookups that produced them.
-            let mut deps = self.queries.deps.borrow_mut();
-            deps.owners.extend(saved.deps.owners);
-            deps.names.extend(saved.deps.names);
-            deps.members.extend(saved.deps.members);
+            self.queries.deps.borrow_mut().restore(saved.deps);
         }
     }
 
@@ -786,6 +805,25 @@ mod tests {
 
     fn query(doc: &Document) -> Ctx<'_> {
         Ctx::new("file:///main.cr", doc, vec![], &DEFAULT_TARGET)
+    }
+
+    #[test]
+    fn restoring_member_reads_retains_both_sets_and_treats_operators_literally() {
+        let doc = Document::new(&mut crate::parser(), "1".into(), 1);
+        let expr = doc.tree.root_node().named_child(0).unwrap();
+        let cold = query(&doc);
+        cold.receiver(expr, 0).unwrap();
+        cold.depend_on_name("*");
+        cold.looking_up("first", || cold.depend_on_owner("Row"));
+        let mut warm = query(&doc);
+        warm.looking_up("last", || warm.depend_on_owner("Row"));
+        warm.restore_types(cold.into_cached_types());
+        let saved = warm.into_cached_types().unwrap();
+        assert!(saved.depends_on("Matrix", "Matrix::*", "*"));
+        assert!(saved.depends_on("Row", "Row::first", "first"));
+        assert!(saved.depends_on("Row", "Row::last", "last"));
+        assert!(!saved.depends_on("Row", "Row::size", "size"));
+        assert!(!saved.depends_on("Other", "Other::first", "first"));
     }
 
     #[test]

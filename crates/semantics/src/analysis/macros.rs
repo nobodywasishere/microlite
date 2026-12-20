@@ -327,6 +327,9 @@ impl<'a> Ctx<'a> {
 
     // Nested expansions share a limit, including failed and sibling calls.
     pub(super) fn charge_expansion(&self, depth: u8) -> Option<()> {
+        // Reflection can inspect arbitrary owners and method names outside
+        // semantic lookup. Even a failed expansion may depend on a miss.
+        self.depend_on_all_members();
         if Limits::expression(depth.max(self.queries.inference.depth.get())) {
             return None;
         }

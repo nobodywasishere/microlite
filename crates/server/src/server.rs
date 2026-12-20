@@ -1581,6 +1581,45 @@ end
     }
 
     #[test]
+    fn reflected_method_names_in_another_file_invalidate_cached_expansions() {
+        let mut server = Server::default();
+        let library = |name: &str| {
+            format!(
+                r#"
+class Source
+  def {name}; end
+end
+def projected
+  {{% if Source.has_method?(:label) %}}
+    "found"
+  {{% else %}}
+    nil
+  {{% end %}}
+end"#
+            )
+        };
+        open(&mut server, LIB, &library("other"));
+        open(
+            &mut server,
+            MAIN,
+            "require \"./lib\"\nanswer = projected\nanswer",
+        );
+        assert_eq!(hover(&mut server), "answer : Nil");
+        assert!(server.types.get(MAIN).is_some());
+        for (version, name, ty) in [(2, "label", "String"), (3, "other", "Nil")] {
+            rpc(
+                &mut server,
+                "textDocument/didChange",
+                json!({
+                    "textDocument":{"uri":LIB,"version":version},
+                    "contentChanges":[{"text":library(name)}]
+                }),
+            );
+            assert_eq!(hover(&mut server), format!("answer : {ty}"));
+        }
+    }
+
+    #[test]
     fn a_changed_method_drops_only_the_types_that_can_reach_it() {
         let mut server = Server::default();
         rpc(

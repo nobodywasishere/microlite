@@ -155,9 +155,7 @@ impl Server {
             let source = view.map_or(Some(&f.doc), |v| v.document_at(&f.doc, byte));
             let Some(doc) = source.filter(|doc| doc.in_code(byte)) else {
                 return Ok(match method {
-                    Query::Definition
-                    | Query::TypeDefinition
-                    | Query::Implementation => json!([]),
+                    Query::Definition | Query::TypeDefinition | Query::Implementation => json!([]),
                     Query::Completion => self.completion_list(json!([]), false),
                     _ => Value::Null,
                 });

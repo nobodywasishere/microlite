@@ -18,7 +18,7 @@ impl<'a> Ctx<'a> {
     // Only the active require graph and open overlays participate.
     // Reopened types share the same cached lineage.
     pub(super) fn implementation_types(&self) -> BTreeSet<&str> {
-        self.depend_on_name("*");
+        self.depend_on_all_members();
         let mut names = BTreeSet::new();
         for (_, file) in &self.program.files {
             for (name, ids) in file.constants.iter() {

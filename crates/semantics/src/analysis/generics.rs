@@ -383,12 +383,8 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8, open: bool) 
 
 impl<'a> Ctx<'a> {
     pub(super) fn type_parameters(&self, owner: &str) -> Option<Vec<&'a str>> {
-        self.contributing(owner).find_map(|(_, index)| {
-            index.constants.get(owner)?.iter().find_map(|id| {
-                let decl = &index.declarations[*id];
-                parameters(&decl.signature, &decl.name)
-            })
-        })
+        self.type_declarations(owner)
+            .find_map(|d| parameters(&d.signature, &d.name))
     }
 
     // Whether a result still names a generic type's own parameter, as the T
@@ -527,19 +523,9 @@ impl<'a> Ctx<'a> {
     }
 
     fn dynamic_type(&self, ty: &str, include_modules: bool) -> bool {
-        let name = base(ty);
-        // Only type declarations are read. Changing one changes everything.
-        self.looking_up(super::inference::TYPES_ONLY, || {
-            self.contributing(name).any(|(_, index)| {
-                let Some(ids) = index.constants.get(name) else {
-                    return false;
-                };
-                ids.iter().any(|&id| {
-                    let d = &index.declarations[id];
-                    matches!(d.kind, 5 | 23) && d.is_abstract()
-                        || include_modules && d.kind == 2 && !d.signature.starts_with("lib ")
-                })
-            })
+        self.type_declarations(base(ty)).any(|d| {
+            matches!(d.kind, 5 | 23) && d.is_abstract()
+                || include_modules && d.kind == 2 && !d.signature.starts_with("lib ")
         })
     }
 

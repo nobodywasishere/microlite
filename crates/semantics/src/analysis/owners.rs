@@ -83,6 +83,29 @@ impl<'a> Ctx<'a> {
         name: &str,
     ) -> impl Iterator<Item = &'b (&'a str, &'a Index)> + use<'a, 'b> {
         self.depend_on_owner(name);
+        self.files_for_owner(name)
+    }
+
+    // Changes to type declarations invalidate all queries. This narrower
+    // iterator cannot expose any members that require a separate read.
+    pub(super) fn type_declarations<'b>(
+        &'b self,
+        name: &'b str,
+    ) -> impl Iterator<Item = &'a crate::index::Declaration> + 'b {
+        self.files_for_owner(name).flat_map(move |(_, file)| {
+            file.constants
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|&i| &file.declarations[i])
+                .filter(|d| d.is_type())
+        })
+    }
+
+    fn files_for_owner<'b>(
+        &'b self,
+        name: &str,
+    ) -> impl Iterator<Item = &'b (&'a str, &'a Index)> + use<'a, 'b> {
         let subset: Option<Cow<'_, [usize]>> = if let Some(owners) = self.queries.names.program {
             Some(Cow::Borrowed(owners.files_for(name)))
         } else if let Some(visible) = &self.visible {
