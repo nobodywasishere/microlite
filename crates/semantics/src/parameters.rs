@@ -69,6 +69,43 @@ pub(crate) fn restriction(param: &Parameter) -> Option<&str> {
     (!ty.is_unknown()).then(|| ty.as_str())
 }
 
+// A normal splat repeats one restriction. A splatted tuple restriction
+// instead specifies both the arity and the type at each position.
+fn packed(param: &Parameter) -> Option<&str> {
+    restriction(param).filter(|ty| param.kind == ParameterKind::Splat && ty.starts_with('*'))
+}
+
+fn accepts_pack(
+    d: &Declaration,
+    slots: &[usize],
+    resolve: impl Fn(&str) -> Option<String>,
+) -> bool {
+    d.parameters.iter().enumerate().all(|(slot, param)| {
+        let Some(ty) = packed(param).and_then(&resolve) else {
+            return true;
+        };
+        ty.strip_prefix('*')
+            .and_then(crate::types::generics::tuple_fields)
+            .is_none_or(|fields| fields.len() == slots.iter().filter(|&&i| i == slot).count())
+    })
+}
+
+pub(crate) fn slot_restriction<'t>(
+    d: &Declaration,
+    slot: usize,
+    position: usize,
+    resolved: &'t str,
+) -> Option<&'t str> {
+    if packed(&d.parameters[slot]).is_some()
+        && let Some(fields) = resolved
+            .strip_prefix('*')
+            .and_then(crate::types::generics::tuple_fields)
+    {
+        return fields.get(position.checked_sub(slot)?).copied();
+    }
+    Some(resolved)
+}
+
 // Crystal orders viable non-splat overloads ahead of variadic fallbacks.
 // Among splats, a longer fixed prefix wins. A bare * is represented by
 // the first named-only parameter in the declaration index.
@@ -126,6 +163,11 @@ pub(crate) fn select<'d>(
     resolve: impl Fn(&'d Declaration, &str) -> Option<String>,
     rank: impl Fn(usize, &'d Declaration, usize, &str, bool) -> Rank,
 ) -> Outcome<Vec<Mapped<'d>>> {
+    let had_candidates = !result.is_empty();
+    result.retain(|(_, d, slots)| accepts_pack(d, slots, |ty| resolve(d, ty)));
+    if had_candidates && result.is_empty() {
+        dispatch.incompatible = true;
+    }
     if types.is_empty() {
         return Outcome::complete(zero_argument_matches(result));
     }
@@ -404,11 +446,10 @@ impl<'a> Ctx<'a> {
         types
             .iter()
             .zip(map)
-            .zip(&call.args)
-            .filter_map(|((ty, &slot), arg)| {
+            .enumerate()
+            .filter_map(|(i, (ty, &slot))| {
                 let ty = (*ty)?;
-                let rank =
-                    self.argument_rank(call, (d, slot), arg.value(), (ty, None, true), api, None);
+                let rank = self.argument_rank(call, (d, slot), i, (ty, None, true), api, None);
                 for (var, value) in rank.bindings {
                     if bound.get(&var).is_some_and(|prior| prior != &value) {
                         return Some(0);
@@ -425,11 +466,12 @@ impl<'a> Ctx<'a> {
         &self,
         call: &Call<'a>,
         (d, slot): (&Declaration, usize),
-        arg: Node<'a>,
+        position: usize,
         (ty, whole, open): (&str, Option<&str>, bool),
         api: Option<&MacroApi>,
         receiver: Option<&Receiver>,
     ) -> Rank {
+        let arg = call.args[position].value();
         // Direct matches (including unrestricted arguments) precede
         // Crystal's implicit casts.
         let rank = match (restriction(&d.parameters[slot]), api) {
@@ -477,16 +519,19 @@ impl<'a> Ctx<'a> {
                 } else {
                     self.restriction_type(call.method, d.owner(), restriction)
                 };
+                let Some(wanted) = slot_restriction(d, slot, position, &wanted) else {
+                    return Rank::direct(0);
+                };
                 if wanted == UNKNOWN {
                     return Rank::direct(3);
                 }
-                let rank = self.argument_type_rank(ty, &wanted, open);
+                let rank = self.argument_type_rank(ty, wanted, open);
                 if rank > 0 {
                     rank + 2
                 } else if self.lib_conversion(d, arg, ty, restriction) {
                     1
                 } else if whole.is_none_or(|actual| actual == ty)
-                    && let Some(cast) = self.implicit_cast(arg, ty, &wanted)
+                    && let Some(cast) = self.implicit_cast(arg, ty, wanted)
                 {
                     return Rank {
                         cast: Some(cast),
@@ -507,6 +552,11 @@ impl<'a> Ctx<'a> {
         let Some(map) = call.mapping(d, true) else {
             return false;
         };
+        if !accepts_pack(d, &map, |ty| {
+            Some(self.restriction_type(call.method, d.owner(), ty))
+        }) {
+            return false;
+        }
         if map.iter().all(|&i| restriction(&d.parameters[i]).is_none()) {
             return true;
         }
@@ -535,14 +585,17 @@ impl<'a> Ctx<'a> {
         if has_out && result.is_empty() {
             dispatch.incompatible = true;
         }
-        if !call.args.is_empty()
-            && (result.len() > 1
-                || result.first().is_some_and(|(_, d, map)| {
-                    d.foreign
-                        || map
-                            .iter()
-                            .any(|&slot| restriction(&d.parameters[slot]).is_some())
-                }))
+        if result
+            .iter()
+            .any(|(_, d, _)| d.parameters.iter().any(|p| packed(p).is_some()))
+            || !call.args.is_empty()
+                && (result.len() > 1
+                    || result.first().is_some_and(|(_, d, map)| {
+                        d.foreign
+                            || map
+                                .iter()
+                                .any(|&slot| restriction(&d.parameters[slot]).is_some())
+                    }))
         {
             let api = self.call_macro_api(call);
             let types = self.call_evidence(call, depth, api.is_some());
@@ -560,7 +613,7 @@ impl<'a> Ctx<'a> {
                     self.argument_rank(
                         call,
                         (d, slot),
-                        call.args[i].value(),
+                        i,
                         (ty, types[i].as_deref(), open),
                         api,
                         receiver,

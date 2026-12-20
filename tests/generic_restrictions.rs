@@ -18,6 +18,39 @@ fn ask(source: &str, feature: &str) -> Value {
 }
 
 #[test]
+fn a_variadic_class_binds_the_whole_pack_and_checks_each_initializer_argument() {
+    let source = r#"struct Row(H, *T)
+  getter values : Tuple(*T)
+  def initialize(@head : H, *@values : *T); end
+  def packed : T; @values; end
+  def extended : Tuple(H, *T, Symbol); end
+end
+"#;
+    for (expr, ty) in [
+        (
+            "Row(Bool, Int32, String).new(true, 1, \"x\").values",
+            "Tuple(Int32, String)",
+        ),
+        (
+            "Row(Bool, Int32, String).new(true, 1, \"x\").packed",
+            "Tuple(Int32, String)",
+        ),
+        (
+            "Row(Bool, Int32, String).new(true, 1, \"x\").extended",
+            "Tuple(Bool, Int32, String, Symbol)",
+        ),
+        ("Row(Bool).new(true).values", "Tuple()"),
+        ("Row(Bool).new(true).extended", "Tuple(Bool, Symbol)"),
+        ("Row(Bool, Int32, String).new(true, \"x\", 1)", "_"),
+        ("Row(Bool, Int32, String).new(true, 1)", "_"),
+        ("Row(Bool).new(true, 1)", "_"),
+    ] {
+        let result = ask(&format!("{source}v = {expr}\n¦v"), "hover");
+        assert_eq!(result["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+}
+
+#[test]
 fn a_getter_can_supply_an_included_generic_to_an_inherited_overload() {
     let code = r#"module Stream(T); end
 module Art

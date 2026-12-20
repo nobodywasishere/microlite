@@ -90,13 +90,19 @@ impl Ctx<'_> {
         let sub =
             |node: &Syntax<'_>| self.substitute_syntax(concrete, scope, node, depth + 1, variable);
         let slots = |args: &List<'_>| {
-            Some(
-                args.items
-                    .iter()
-                    .map(sub)
-                    .collect::<Option<Vec<_>>>()?
-                    .join(", "),
-            )
+            let mut fields = Vec::new();
+            for arg in &args.items {
+                let resolved = sub(arg)?;
+                if let Some(pack) = resolved.strip_prefix('*')
+                    && let Some(parts) = crate::types::generics::tuple_fields(pack)
+                {
+                    fields.extend(parts.into_iter().map(str::to_owned));
+                } else {
+                    fields.push(resolved);
+                }
+            }
+            let result = fields.join(", ");
+            Limits::fits_type(&result).then_some(result)
         };
 
         // Method variables shadow same-named class parameters and constants.
@@ -132,6 +138,7 @@ impl Ctx<'_> {
                 ));
             }
             Kind::Field { name, ty } => return Some(format!("{name}: {}", sub(ty)?)),
+            Kind::Splat(inner) => return Some(format!("*{}", sub(inner)?)),
             Kind::Metaclass(inner) => {
                 if let Some(value) = variable(inner.text()) {
                     return Some(traced_type!(format!("{value}.class")));
@@ -183,9 +190,15 @@ impl Ctx<'_> {
             if matches!(syntax.kind, Kind::SelfTy) {
                 return Some(concrete.to_owned());
             }
-            if let Some(i) = self.type_parameter(base(concrete), ty) {
+            if let Some((i, pack)) = self.parameter_slot(base(concrete), ty) {
                 // A bare generic supplies no evidence for its parameters.
                 let (_, args) = applied(concrete)?;
+                if pack {
+                    return Some(traced_type!(format!(
+                        "Tuple({})",
+                        args.get(i..)?.join(", ")
+                    )));
+                }
                 return Some(args.get(i)?.to_string());
             }
         }
@@ -457,9 +470,18 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn type_parameter(&self, owner: &str, name: &str) -> Option<usize> {
+        self.parameter_slot(owner, name).map(|(i, _)| i)
+    }
+
+    // In Box(H, *T), H occupies one slot and T names the tuple of all
+    // remaining arguments. The tuple can be empty.
+    fn parameter_slot(&self, owner: &str, name: &str) -> Option<(usize, bool)> {
         self.type_parameters(owner)?
             .into_iter()
-            .position(|p| p == name)
+            .enumerate()
+            .find_map(|(i, p)| {
+                (p == name || p.strip_prefix('*') == Some(name)).then(|| (i, p.starts_with('*')))
+            })
     }
 
     pub(crate) fn argument_type(&self, node: Node<'a>, depth: u8) -> Option<TypeRef> {

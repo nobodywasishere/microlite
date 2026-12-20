@@ -584,8 +584,12 @@ impl<'a> Ctx<'a> {
         }
         // A block may bind variables used inside a nested call, such as
         // the K and V in a typed hash passed as an accumulator.
-        let Some(summary @ (Summary::Named(_) | Summary::Send { .. } | Summary::InlineMacro(_))) =
-            self.indexed_summary(method)
+        let Some(
+            summary @ (Summary::Named(_)
+            | Summary::Send { .. }
+            | Summary::InlineMacro(_)
+            | Summary::ClassCall { .. }),
+        ) = self.indexed_summary(method)
         else {
             return self.call_summary_result(target, method, (node, dispatch), depth);
         };

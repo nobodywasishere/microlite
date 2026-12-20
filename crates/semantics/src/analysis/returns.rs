@@ -559,6 +559,8 @@ impl<'a> Ctx<'a> {
                         owner,
                         &if method.macro_scope.is_some() {
                             self.resolve_type(call?.node?, owner)
+                        } else if let Some(vars) = call.and_then(|c| c.vars) {
+                            vars.resolve(self, target, method, owner, false)?
                         } else {
                             // `Box(T).new` in a class method of `Box(String)`
                             // names `Box(String)`: bind the owner's type
@@ -696,7 +698,10 @@ impl<'a> Ctx<'a> {
                 }
                 let rank = self
                     .specialize(target, d.owner(), pattern)
-                    .map_or(0, |pat| self.argument_type_rank(ty, &pat, open));
+                    .map_or(0, |pat| {
+                        crate::parameters::slot_restriction(d, slot, i, &pat)
+                            .map_or(0, |pat| self.argument_type_rank(ty, pat, open))
+                    });
                 Rank::direct(if rank == 0 { 0 } else { rank + 2 })
             },
         );
