@@ -839,13 +839,7 @@ impl<'a> Ctx<'a> {
         }
         let mut agreed = None;
         for (_, d, slots) in matches {
-            for (&slot, ty) in slots.iter().zip(types) {
-                if dispatch.argument(&self.paths, d, slot).is_none()
-                    && let Some(ty) = ty
-                {
-                    dispatch.bind(d, slot, ty.clone());
-                }
-            }
+            dispatch.supply_arguments(d, &slots, types);
             let value = match self.indexed_summary(d) {
                 Some(Summary::Named(ty)) if d.signature.contains("forall") => {
                     self.bound_return(target, d, ty, &dispatch)

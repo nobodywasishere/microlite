@@ -45,6 +45,26 @@ impl<'d> Dispatch<'d> {
         self.bindings.push((method, slot, ty));
     }
 
+    // A detached call or a method pointer has no argument expressions to
+    // evaluate later. Preserve any projections and conversions from selection.
+    pub(crate) fn supply_arguments(
+        &mut self,
+        method: &'d Declaration,
+        slots: &[usize],
+        types: &[Option<TypeRef>],
+    ) {
+        for (&slot, ty) in slots.iter().zip(types) {
+            if let Some(ty) = ty
+                && !self
+                    .bindings
+                    .iter()
+                    .any(|(d, s, _)| std::ptr::eq(*d, method) && *s == slot)
+            {
+                self.bind(method, slot, ty.clone());
+            }
+        }
+    }
+
     // A method returning its argument sees only the runtime types that
     // actually selected it, including when it is the fallback overload.
     pub(crate) fn argument(
@@ -420,11 +440,15 @@ impl<'a> Ctx<'a> {
 
     // Keep useful evidence even when the next argument is still being typed.
     fn call_evidence(&self, call: &Call<'a>, depth: u8, syntax: bool) -> Vec<Option<TypeRef>> {
+        let pointer = call.method_pointer();
         call.args
             .iter()
             .map(|arg| {
                 let node = arg.value();
-                if syntax {
+                if pointer {
+                    self.type_expression(node)
+                        .map(|name| self.paths.typed(&name))
+                } else if syntax {
                     self.macro_type(node, depth + 1)
                         .map(|name| self.paths.typed(&name))
                 } else {
@@ -582,12 +606,14 @@ impl<'a> Ctx<'a> {
             .filter(|(_, d)| !has_out || d.foreign || d.macro_scope.is_some())
             .filter_map(|(uri, d)| Some((uri, d, call.mapping(d, true)?)))
             .collect();
-        if has_out && result.is_empty() {
+        let pointer = call.method_pointer();
+        if (has_out || pointer) && result.is_empty() {
             dispatch.incompatible = true;
         }
-        if result
-            .iter()
-            .any(|(_, d, _)| d.parameters.iter().any(|p| packed(p).is_some()))
+        if pointer
+            || result
+                .iter()
+                .any(|(_, d, _)| d.parameters.iter().any(|p| packed(p).is_some()))
             || !call.args.is_empty()
                 && (result.len() > 1
                     || result.first().is_some_and(|(_, d, map)| {
@@ -620,7 +646,13 @@ impl<'a> Ctx<'a> {
                     )
                 },
             );
-            return self.queries.dependencies.read(selected);
+            let selected = self.queries.dependencies.read(selected);
+            if pointer {
+                for (_, d, slots) in &selected {
+                    dispatch.supply_arguments(d, slots, &types);
+                }
+            }
+            return selected;
         }
         if call.args.is_empty() && result.len() > 1 {
             return zero_argument_matches(result);

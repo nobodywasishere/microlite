@@ -468,7 +468,7 @@ impl<'a> Ctx<'a> {
         types.name().filter(|name| name != UNKNOWN)
     }
 
-    pub(super) fn type_expression(&self, node: Node<'a>) -> Option<String> {
+    pub(crate) fn type_expression(&self, node: Node<'a>) -> Option<String> {
         let text = self.doc.source(node);
         if !text.contains("typeof") {
             return Some(self.resolve_type(node, text));
@@ -768,6 +768,17 @@ impl<'a> Ctx<'a> {
                     parts.push(part);
                 }
                 value(&format!("{{{}}}", parts.join(", ")))
+            }
+            "method_proc" => {
+                let call = crate::parameters::Call::from_expr(self.doc, expr)?;
+                let mut types = call
+                    .args
+                    .iter()
+                    .map(|arg| self.type_expression(arg.node))
+                    .collect::<Option<Vec<_>>>()?;
+                types.push(display(Some(self.call_result(expr, depth)?)));
+                let name = format!("Proc({})", types.join(", "));
+                Limits::fits_type(&name).then(|| self.paths.instance(&name))
             }
             "proc" => {
                 let mut types = Vec::new();

@@ -732,6 +732,39 @@ opts = {size: 4_u8}"#;
 }
 
 #[test]
+fn method_pointers_select_overloads_from_parameter_types_and_bound_receivers() {
+    let lib = r#"def format(x : Int32); "number"; end
+def format(x : String); :text; end
+def echo(x); x; end
+def widen(x : Int64); x; end
+def wrap(value : T) : Array(T) forall T; [value]; end
+class Widget
+  def size : Int32; end
+  def size(unit : Symbol) : Float64; end
+  def self.build : Widget; end
+end"#;
+    for (expr, ty) in [
+        ("->format(Int32)", "Proc(Int32, String)"),
+        ("->format(String)", "Proc(String, Symbol)"),
+        ("->echo(Int32)", "Proc(Int32, Int32)"),
+        ("->widen(Int32)", "Proc(Int32, Int64)"),
+        ("->wrap(Bool)", "Proc(Bool, Array(Bool))"),
+        ("->item.size", "Proc(Int32)"),
+        ("->item.size(Symbol)", "Proc(Symbol, Float64)"),
+        ("->Widget.build", "Proc(Widget)"),
+        ("->format(Bool)", "_"),
+        ("->format", "_"),
+        ("->item.size(String)", "_"),
+        ("->missing(Int32)", "_"),
+    ] {
+        let h = hover(&format!("item = Widget.new\nv = {expr}\n¦v"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+    let h = hover("fn = ->format(Int32)\nv = fn.call(1)\n¦v", lib, false);
+    assert_eq!(h["contents"]["value"], "v : String");
+}
+
+#[test]
 fn named_collection_literals_specialize_only_open_generic_constructors() {
     let lib = "class Group(T); end
 class Mapping(K, V); end

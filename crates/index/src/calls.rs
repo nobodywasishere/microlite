@@ -130,6 +130,18 @@ impl<'a> Call<'a> {
         if expr.has_error() {
             return None;
         }
+        if expr.kind() == "method_proc" {
+            let mut call = Self::new(expr.child_by_field_name("method")?)?;
+            if let Some(params) = expr.child_by_field_name("params") {
+                call.args.extend(
+                    params
+                        .named_children(&mut params.walk())
+                        .filter(|n| !n.is_extra())
+                        .map(|node| Argument { node, name: None }),
+                );
+            }
+            return Some(call);
+        }
         if matches!(expr.kind(), "assign_call" | "op_assign") {
             let (method, assignment) = if expr.kind() == "op_assign" {
                 // x += y sends +(y) to the old value. The short-circuit
@@ -390,9 +402,18 @@ impl<'a> Call<'a> {
     }
 
     pub fn block_matches(&self, d: &Declaration) -> bool {
+        if self.method_pointer() {
+            return d.macro_scope.is_none() && !d.accepts_block();
+        }
         // Macro lookup only checks positional and keyword arguments. A
         // missing &block becomes a Nop, and yield can use an unnamed block.
         d.macro_scope.is_some() || self.block.is_some() == d.accepts_block()
+    }
+
+    pub fn method_pointer(&self) -> bool {
+        self.method
+            .parent()
+            .is_some_and(|expr| expr.kind() == "method_proc")
     }
 
     // Match shape, not types. An unknown expansion makes later positions
