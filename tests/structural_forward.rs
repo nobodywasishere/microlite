@@ -86,6 +86,31 @@ fn map_only_the_selected_input_including_named_slots_and_copied_values() {
 }
 
 #[test]
+fn constrain_reader_results_only_through_one_unambiguous_local_helper() {
+    let hint = |argument: &str, helpers: &str| {
+        let source = format!(
+            "class Panel; def child : Button; end; end\n\
+             class House; def child : Door; end; end\n\
+             def draw(it¦em); paint(value: {argument}); end\n{helpers}"
+        );
+        query(&source, "hover")["contents"]["value"].clone()
+    };
+    assert_eq!(
+        hint("item.child", "def paint(*, value); value.width; end"),
+        "item : ~Panel"
+    );
+    for helpers in [
+        "def paint(*, value); value = other; value.width; end",
+        "def paint(*, value); value.width; end\ndef paint(*, value, extra = nil); end",
+        "def paint(*, value); measure(value); end\ndef measure(x); x.width; end",
+    ] {
+        assert_eq!(hint("item.child", helpers), "item : _", "{helpers}");
+    }
+    let indirect = "def paint(*, value); measure(value.child); end\ndef measure(x); x.width; end";
+    assert_eq!(hint("item", indirect), "item : _");
+}
+
+#[test]
 fn reject_ambiguous_or_nonlocal_helpers_changed_bindings_and_indirect_calls() {
     let helper = "def paint(obj); obj.width; end";
     for statement in [

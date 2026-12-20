@@ -31,7 +31,7 @@ impl<'a> Ctx<'a> {
         Some(())
     }
 
-    fn forwarded_parameter(&self, read: Node<'a>) -> Option<Node<'a>> {
+    pub(super) fn forwarded_parameter(&self, read: Node<'a>) -> Option<Node<'a>> {
         let parent = read.parent()?;
         let arg = if parent.kind() == "named_expr" {
             parent

@@ -363,7 +363,7 @@ impl<'a> Ctx<'a> {
             owners
         };
         if self
-            .refine_chains(&requirements, &mut matches, &mut {
+            .refine_chains(id, &requirements, &mut matches, &mut {
                 Limits::STRUCTURAL_FUEL
             })
             .is_none()
@@ -394,7 +394,7 @@ impl<'a> Ctx<'a> {
 
     // Parentheses and a local assignment do not end a chain. Only follow
     // reads that still see the assigned value.
-    fn continuations(&self, mut expr: Node<'a>) -> Vec<Node<'a>> {
+    fn continuations(&self, id: Node<'a>, mut expr: Node<'a>) -> Vec<Node<'a>> {
         while let Some(parent) = expr.parent()
             && parent.kind() == "expressions"
             && parent.named_child_count() == 1
@@ -407,16 +407,27 @@ impl<'a> Ctx<'a> {
         if parent.child_by_field_name("receiver") == Some(expr) {
             return vec![parent];
         }
-        if parent.kind() == "assign"
+        let binding = if parent.kind() == "assign"
             && parent.child_by_field_name("rhs") == Some(expr)
             && parent.named_child_count() == 2
-            && let Some(lhs) = parent
+        {
+            parent
                 .child_by_field_name("lhs")
                 .filter(|n| n.kind() == "identifier")
+        } else if matches!(parent.kind(), "argument_list" | "named_expr")
+            && super::ancestors(expr)
+                .find(|n| n.kind() == "method_def")
+                .is_some_and(|method| method.byte_range().contains(&id.start_byte()))
         {
-            return self.receiver_uses(lhs).unwrap_or_default();
-        }
-        Vec::new()
+            // A helper can use the result just like a local copy. Only
+            // cross this boundary from the original binding's method.
+            self.forwarded_parameter(expr)
+        } else {
+            None
+        };
+        binding
+            .and_then(|id| self.receiver_uses(id))
+            .unwrap_or_default()
     }
 
     // Several overloads can supply the same result. Specialize a shared
@@ -464,6 +475,7 @@ impl<'a> Ctx<'a> {
     // continuations so conflicting uses are insensitive to their order.
     fn refine_chains(
         &self,
+        id: Node<'a>,
         requirements: &[Requirement<'a>],
         matches: &mut BTreeSet<String>,
         fuel: &mut u8,
@@ -478,7 +490,7 @@ impl<'a> Ctx<'a> {
                 if depth == 0 {
                     continue;
                 }
-                let next = self.continuations(expr);
+                let next = self.continuations(id, expr);
                 if next.is_empty() {
                     continue;
                 }
@@ -544,7 +556,7 @@ impl<'a> Ctx<'a> {
         {
             return Some(value);
         }
-        self.refine_chains(&requirements, &mut matches, &mut fuel)?;
+        self.refine_chains(id, &requirements, &mut matches, &mut fuel)?;
 
         if let Goal::Operation(expr) = goal {
             let req = requirements.iter().find(|req| req.expr == expr)?;
@@ -606,7 +618,7 @@ impl<'a> Ctx<'a> {
                     return distinct
                         && requirements.iter().all(|req| {
                             req.owners.contains(parent.as_str())
-                                && (self.continuations(req.expr).is_empty()
+                                && (self.continuations(id, req.expr).is_empty()
                                     || self
                                         .project(parent, req, &mut fuel)
                                         .is_some_and(|r| !r.class && r.name == parent.as_str()))

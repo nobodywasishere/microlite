@@ -52,6 +52,34 @@ end"#;
 }
 
 #[test]
+fn a_local_helper_can_constrain_a_reader_before_yielding_its_elements() {
+    let lib = r#"class List
+  getter elements : Walk(Item)
+end
+class TupleNode
+  getter elements : Walk(Item)
+end
+lib Foreign
+  struct Header
+    elements : UInt8*
+  end
+end"#;
+    let code = r#"def visit(node)
+  visit(node, node.elements, &.co¦de)
+end
+def visit(node, entries, &)
+  entries.each { |entry| yield entry }
+end"#;
+    let hit = lookup(lib, code, "definition");
+    assert_eq!(hit[0]["uri"], "file:///lib.cr", "{hit}");
+    assert_eq!(hit[0]["range"]["start"]["line"], 9);
+
+    // Both Crystal readers fit. Only their result is shared.
+    let reader = code.replace("node.elements, &.co¦de", "node.ele¦ments, &.code");
+    assert_eq!(lookup(lib, &reader, "definition"), json!([]));
+}
+
+#[test]
 fn closed_yields_preserve_a_single_index_argument_and_its_overload() {
     let lib = r#"class Store(T)
   @items : Array(T)
