@@ -853,8 +853,15 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
     if can_defer(method)
         && method.child_by_field_name("rescue").is_none()
         && method.child_by_field_name("ensure").is_none()
-        && inline_body(method).is_some()
+        && let Some(expr) = inline_body(method)
     {
+        // A class factory can delegate to a sibling overload. Preserve an
+        // agreed constructor shape even when no target flags are available.
+        if method.child_by_field_name("class").is_some()
+            && let Some(call) = returns::constructor(doc, expr, returns::Evidence::Shape)
+        {
+            return Some(Summary::Construct(Box::new(call)));
+        }
         return Some(Summary::InlineMacro(doc.fragment(method)));
     }
     let flow = flow::Flow::collect(
