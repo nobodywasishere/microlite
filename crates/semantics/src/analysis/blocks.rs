@@ -386,12 +386,8 @@ impl<'a> Ctx<'a> {
                     return None;
                 }
                 builder
-            } else if let Some(ty) =
-                self.inferred_block_input((uri, method), call, recv, pos, count, depth)
-            {
-                ty
             } else {
-                return None;
+                self.inferred_block_input((uri, method), call, recv, pos, count, depth)?
             };
             if let Some(prior) = result
                 && prior != ty

@@ -1693,7 +1693,10 @@ fn cached_field_references_track_new_reads_in_a_reopening() {
     let source = "require \"./model\"\nclass Item\n  def test\n    1\n  end\nend\n";
     open(&mut server, ENTRY, source);
     let declaration = location(MODEL, 1, 2, 6);
-    assert_eq!(refs(&mut server, MODEL, 1, 4, true), [declaration.clone()]);
+    assert_eq!(
+        refs(&mut server, MODEL, 1, 4, true),
+        std::slice::from_ref(&declaration)
+    );
     for (version, body) in [(8, "@foo; 1"), (9, "1")] {
         server.request(json!({"method":"textDocument/didChange","params":{
             "textDocument":{"uri":ENTRY,"version":version},

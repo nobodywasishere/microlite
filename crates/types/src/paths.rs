@@ -29,10 +29,14 @@ impl Interner {
     // cannot identify a declaration across files or generated fragments.
     pub fn next_scope(&self) -> Option<u32> {
         use std::sync::atomic::Ordering::Relaxed;
-        self.0
-            .next_scope
-            .fetch_update(Relaxed, Relaxed, |scope| scope.checked_add(1))
-            .ok()
+        let counter = &self.0.next_scope;
+        let mut scope = counter.load(Relaxed);
+        while let Err(current) =
+            counter.compare_exchange_weak(scope, scope.checked_add(1)?, Relaxed, Relaxed)
+        {
+            scope = current;
+        }
+        Some(scope)
     }
 
     pub(super) fn nodes(&self) -> &Table<super::arena::Ty> {
@@ -219,6 +223,22 @@ pub(super) mod tests {
             .types
             .get_or_init(|| Box::new(Table::with_limit(limit)));
         paths
+    }
+
+    #[test]
+    fn the_last_scope_is_issued_once_and_exhaustion_never_wraps() {
+        let paths = Interner::default();
+        paths
+            .0
+            .next_scope
+            .store(u32::MAX - 1, std::sync::atomic::Ordering::Relaxed);
+        let mut ids = std::thread::scope(|scope| {
+            let other = scope.spawn(|| paths.next_scope());
+            [paths.next_scope(), other.join().unwrap()]
+        });
+        ids.sort();
+        assert_eq!(ids, [None, Some(u32::MAX - 1)]);
+        assert_eq!(paths.next_scope(), None);
     }
 
     #[test]
