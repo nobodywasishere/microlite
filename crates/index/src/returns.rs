@@ -22,11 +22,33 @@ pub enum Source {
     Index {
         member: String,
         arity: usize,
-        guarded: bool,
-        optional: bool,
+        subscript: Subscript,
     },
     Constant(TypeRef),
     Literal(TypeRef),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subscript {
+    pub guarded: bool,
+    pub optional: bool,
+    // Tuple access depends on the literal key, not just its type.
+    pub key: Option<Box<str>>,
+}
+
+impl Subscript {
+    pub(super) fn new(doc: &Document, index: Node) -> Self {
+        let key = index
+            .child_by_field_name("arguments")
+            .and_then(single)
+            .filter(|n| matches!(n.kind(), "integer" | "symbol" | "string"))
+            .map(|n| doc.source(n).into());
+        Self {
+            guarded: index.child_by_field_name("receiver").is_none(),
+            optional: doc.source(index).ends_with('?'),
+            key,
+        }
+    }
 }
 
 // The limit on evaluating inputs need not discard any of the labels.
@@ -620,23 +642,40 @@ pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<Stri
     Some(name.to_owned())
 }
 
+// Recognize only the single implicit send in receiver.try(&.[key]).
+pub(super) fn index_call<'a>(doc: &Document, expr: Node<'a>) -> Option<Node<'a>> {
+    if expr.has_error() || expr.child_by_field_name("receiver").is_none() {
+        return None;
+    }
+    if expr.kind() == "index_call" {
+        return Some(expr);
+    }
+    if expr.kind() != "call" || doc.source(expr.child_by_field_name("method")?) != "try" {
+        return None;
+    }
+    let block = single(expr.child_by_field_name("arguments")?)?;
+    let call = single(single(block)?)?;
+    (block.kind() == "block_argument"
+        && call.kind() == "index_call"
+        && call.child_by_field_name("receiver").is_none())
+    .then_some(call)
+}
+
 fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<Source> {
     let member = |id| member_name(doc, method, id);
-    let indexed = |index: Node, guarded| {
+    if let Some(index) = index_call(doc, expr) {
         let (arity, false) = projection_shape(doc, index)? else {
             return None;
         };
-        Some(Source::Index {
+        return Some(Source::Index {
             member: member(expr.child_by_field_name("receiver")?)?,
             arity,
-            guarded,
-            optional: doc.source(index).ends_with('?'),
-        })
-    };
+            subscript: Subscript::new(doc, index),
+        });
+    }
     Some(match expr.kind() {
         "constant" => Source::Constant(types.typed(doc.source(expr))),
         "identifier" | "instance_var" | "class_var" => Source::Member(member(expr)?),
-        "index_call" => indexed(expr, false)?,
         "call"
             if expr
                 .child_by_field_name("receiver")
@@ -645,18 +684,6 @@ fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<
                 && projection_shape(doc, expr)? == (0, false) =>
         {
             Source::Member(member(expr.child_by_field_name("method")?)?)
-        }
-        "call" if doc.source(expr.child_by_field_name("method")?) == "try" => {
-            // @items.try &.[key]? guards the receiver and sends []?.
-            let block = single(expr.child_by_field_name("arguments")?)?;
-            let call = single(single(block)?)?;
-            if block.kind() != "block_argument"
-                || call.kind() != "index_call"
-                || call.child_by_field_name("receiver").is_some()
-            {
-                return None;
-            }
-            indexed(call, true)?
         }
         "call" => {
             let (0, block) = projection_shape(doc, expr)? else {

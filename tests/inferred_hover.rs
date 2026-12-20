@@ -629,6 +629,67 @@ v = row[{key}]
 }
 
 #[test]
+fn closed_methods_project_tuple_keys_from_their_arguments() {
+    let lib = r#"def label(row : {name: String, age: Int32})
+  row[:name]
+end
+def last(row)
+  row[-1]
+end
+def first(row : Tuple(_, String))
+  row[0]
+end
+def second(row : {String, Int32}?)
+  row.try(&.[1])
+end
+def optional(row)
+  row[:other]?
+end
+def dynamic(row, key)
+  row[key]
+end
+def untyped(row)
+  row[:name]
+end"#;
+    for (expr, ty) in [
+        (r#"label({name: "Ada", age: 42})"#, "String"),
+        (r#"label({age: 42, name: "Ada"})"#, "String"),
+        (r#"label({age: 42, wrong: "Ada"})"#, "_"),
+        (r#"label({name: 2, age: 42})"#, "_"),
+        (r#"last({1, "x"})"#, "String"),
+        (r#"first({1_u8, "x"})"#, "UInt8"),
+        (r#"second(true ? nil : {"x", 1})"#, "Int32?"),
+        (r#"second({"x", 1})"#, "Int32"),
+        ("second(nil)", "Nil"),
+        ("optional({age: 42})", "Nil"),
+        ("dynamic({1, true}, 0)", "_"),
+        ("untyped({age: 42, name: true})", "Bool"),
+    ] {
+        let h = hover(&format!("v = {expr}\n¦v"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+}
+
+#[test]
+fn closed_field_and_yield_reads_share_tuple_indexing() {
+    let lib = r#"class Record
+  @fields : {name: String, code: Symbol}
+  @pair : {String, Int32}?
+  def name; @fields[:name]; end
+  def age; @pair.try(&.[1]); end
+end
+def visit(row, &)
+  yield row[0]
+end"#;
+    for (expr, ty) in [("name", "String"), ("age", "Int32?")] {
+        let h = hover(&format!("v = Record.new.{expr}\n¦v"), lib, false);
+        assert_eq!(h["contents"]["value"], format!("v : {ty}"), "{expr}");
+    }
+    let h = hover("visit({:ok, 1}) { |v| ¦v }", lib, false);
+    assert_eq!(h["contents"]["value"], "v : Symbol");
+}
+
+#[test]
 fn named_collection_literals_specialize_only_open_generic_constructors() {
     let lib = "class Group(T); end
 class Mapping(K, V); end

@@ -106,7 +106,7 @@ pub enum Summary {
     },
     Indexed {
         operands: Box<[Summary; 2]>,
-        optional: bool,
+        subscript: returns::Subscript,
     },
     Forward {
         member: String,
@@ -812,23 +812,11 @@ fn summarize_input<'a>(
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
         "instance_var" | "class_var" | "constant" => returns::collect(paths, doc, method, expr),
-        "index_call" => {
-            let receiver = expr.child_by_field_name("receiver")?;
-            let args = expr.child_by_field_name("arguments")?;
-            if args.named_child_count() != 1 || expr.has_error() {
-                return None;
-            }
-            let mut input = |n| summarize_input(paths, doc, method, body, n, depth + 1, budget);
-            Some(Summary::Indexed {
-                operands: Box::new([input(receiver)?, input(args.named_child(0)?)?]),
-                optional: doc.source(expr).ends_with('?'),
-            })
-        }
         "call" if is_cast(doc, expr) => summarize_expr(paths, doc, method, expr),
         // Follow the receiver using the same reaching writes, casts and
         // argument bindings as a direct yield. Class factories and self.new
         // still use their normal constructor summaries below.
-        "call"
+        "index_call" | "call"
             if expr.child_by_field_name("receiver").is_some_and(|n| {
                 !matches!(n.kind(), "constant" | "generic_instance_type" | "self")
             }) =>
@@ -1058,9 +1046,19 @@ fn projection<'a>(
     paths: &Interner,
     doc: &Document,
     expr: Node<'a>,
-    source: impl FnOnce(Node<'a>) -> Option<Summary>,
+    mut source: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
     let receiver = expr.child_by_field_name("receiver")?;
+    if let Some(index) = returns::index_call(doc, expr) {
+        let args = index.child_by_field_name("arguments")?;
+        if args.named_child_count() != 1 {
+            return None;
+        }
+        return Some(Summary::Indexed {
+            operands: Box::new([source(receiver)?, source(args.named_child(0)?)?]),
+            subscript: returns::Subscript::new(doc, index),
+        });
+    }
     let method = expr.child_by_field_name("method")?;
     let name = doc.source(method).to_owned();
     let class = matches!(receiver.kind(), "constant" | "generic_instance_type");
@@ -1158,7 +1156,7 @@ fn receiver_projection(
         "call" if is_cast(doc, expr) || expr.child_by_field_name("receiver").is_none() => {
             summarize_value(paths, doc, method, expr, depth + 1)
         }
-        "call" => projection(paths, doc, expr, |obj| {
+        "call" | "index_call" => projection(paths, doc, expr, |obj| {
             receiver_projection(paths, doc, method, obj, depth + 1)
         }),
         _ => literal_summary(paths, doc, expr).map(Summary::Named),
@@ -1203,6 +1201,10 @@ fn summarize_value(
         return Some(Summary::Recursion);
     }
     match expr.kind() {
+        "call" | "index_call" if returns::index_call(doc, expr).is_some() => {
+            returns::collect(paths, doc, method, expr)
+                .or_else(|| receiver_projection(paths, doc, method, expr, depth))
+        }
         "call" if is_cast(doc, expr) => {
             let args = expr.child_by_field_name("arguments")?;
             if args.has_error() || args.named_child_count() != 1 {

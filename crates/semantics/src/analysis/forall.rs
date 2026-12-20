@@ -1,4 +1,4 @@
-use super::generics::{any_part, applied, expanded_arms, named_field};
+use super::generics::{any_part, applied, expanded_arms, match_slots};
 use super::{Ctx, Declaration, Receiver, Summary, TypeRef, unions};
 use crate::types::generics::application;
 use crate::types::parse::{Kind, Syntax};
@@ -227,39 +227,19 @@ impl<'d> Bindings<'d> {
                 };
                 return self.bind_syntax(analysis, inner, instance.text(), depth + 1);
             }
-            Kind::Tuple(fields) => ("Tuple", fields),
-            Kind::NamedTuple(fields) => ("NamedTuple", fields),
             _ => application(pattern)?,
         };
-        let slots = &*fields.items;
         let concrete = analysis.as_ancestor(actual, owner)?;
         // A bare generic proves the outer constructor, leaving its
         // arguments open. It cannot disprove a matching restriction.
         if concrete == owner {
             return self.bind_syntax(analysis, pattern, UNKNOWN, depth + 1);
         }
-        let (_, args) = applied(&concrete)?;
-        if args.len() != slots.len() {
-            return None;
-        }
-        if owner == "NamedTuple" {
-            // The compiler checks the set of labels, independent of order.
-            let mut fields = args
-                .into_iter()
-                .map(named_field)
-                .collect::<Option<BTreeMap<_, _>>>()?;
-            for slot in slots {
-                let Kind::Field { name, ty } = &slot.kind else {
-                    return None;
-                };
-                self.bind_syntax(analysis, ty, fields.remove(*name)?, depth + 1)?;
-            }
-        } else {
-            for (slot, arg) in slots.iter().zip(args) {
-                self.bind_syntax(analysis, slot, arg, depth + 1)?;
-            }
-        }
-        Some(())
+        let syntax = Syntax::parse(&concrete)?;
+        let (_, args) = application(&syntax)?;
+        match_slots(owner, args, fields, |arg, slot| {
+            self.bind_syntax(analysis, slot, arg.text(), depth + 1)
+        })
     }
 
     // Crystal matches fixed restrictions first, then binds the remaining

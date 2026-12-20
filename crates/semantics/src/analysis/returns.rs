@@ -1,5 +1,5 @@
 use super::{Ctx, Declaration, Receiver, Summary, unions};
-use crate::index::returns::{Arguments, CallShape, Exit, Source};
+use crate::index::returns::{Arguments, CallShape, Exit, Source, Subscript};
 use crate::parameters::{Dispatch, Mapped, Rank, map_slots, select};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
@@ -268,6 +268,19 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    fn literal_subscript(&self, arm: &Receiver, index: &Subscript) -> Option<Receiver> {
+        if arm.class {
+            return None;
+        }
+        if index.guarded && arm.name == "Nil" {
+            return Some(arm.clone());
+        }
+        let element = arm
+            .name
+            .tuple_element(index.key.as_deref()?, index.optional)?;
+        Some(self.paths.member(&element))
+    }
+
     pub(super) fn summary_result(
         &self,
         target: &Receiver,
@@ -484,11 +497,17 @@ impl<'a> Ctx<'a> {
                 }
                 Some(self.paths.member(&slot.project(&recv.name)?))
             }
-            Summary::Indexed { operands, optional } => {
+            Summary::Indexed {
+                operands,
+                subscript,
+            } => {
                 let recv = self.summary_result(target, method, &operands[0], call, budget)?;
                 let key = self.summary_result(target, method, &operands[1], call, budget)?;
-                let name = if *optional { "[]?" } else { "[]" };
+                let name = if subscript.optional { "[]?" } else { "[]" };
                 recv.distribute(&self.paths, |arm| {
+                    if let Some(value) = self.literal_subscript(arm, subscript) {
+                        return Some(value);
+                    }
                     key.distribute(&self.paths, |arg| {
                         if arm.class || arg.class {
                             return None;
@@ -507,7 +526,7 @@ impl<'a> Ctx<'a> {
                             return None;
                         };
                         if let Some(element) = self.index_element(arm, indexer) {
-                            return Some(self.paths.member(&if *optional {
+                            return Some(self.paths.member(&if subscript.optional {
                                 unions::optional(&element)?
                             } else {
                                 element
@@ -1015,15 +1034,14 @@ impl<'a> Ctx<'a> {
             Source::Index {
                 member,
                 arity,
-                guarded,
-                optional,
+                subscript,
             } => {
-                let name = if *optional { "[]?" } else { "[]" };
+                let name = if subscript.optional { "[]?" } else { "[]" };
                 let store = self.member_type(target, member, false, 0, false, budget)?;
                 store
                     .distribute(&self.paths, |arm| {
-                        if *guarded && arm.name == "Nil" {
-                            return Some(arm.clone());
+                        if let Some(value) = self.literal_subscript(arm, subscript) {
+                            return Some(value);
                         }
                         // A recursive index operation adds no new values.
                         if arm == target && method.name == name {
@@ -1032,7 +1050,7 @@ impl<'a> Ctx<'a> {
                         if *arity == 1
                             && let Some(value) = self.collection_element(arm)
                         {
-                            let value = if *optional {
+                            let value = if subscript.optional {
                                 unions::optional(&value)?
                             } else {
                                 value

@@ -2,7 +2,7 @@
 //! class can bind its parent's parameters even if it has no parameters itself.
 use super::{Ctx, Receiver, TypeRef, numbers, unions};
 use crate::types::generics::{application, parameters};
-pub(super) use crate::types::generics::{applied, applied_name, base, named_field};
+pub(super) use crate::types::generics::{applied, applied_name, base};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
@@ -320,6 +320,39 @@ pub(super) fn expanded_arms<'s, 'a>(ty: &'s Syntax<'a>) -> Option<Vec<&'s Syntax
     }
 }
 
+// Use the same slots to select an overload and to bind its free variables.
+// NamedTuple preserves insertion order, but restrictions compare labels.
+pub(super) fn match_slots(
+    owner: &str,
+    actual: &List,
+    pattern: &List,
+    mut accept: impl FnMut(&Syntax, &Syntax) -> Option<()>,
+) -> Option<()> {
+    if actual.items.len() != pattern.items.len() {
+        return None;
+    }
+    if owner == "NamedTuple" {
+        let mut fields = std::collections::BTreeMap::new();
+        for arg in &actual.items {
+            let Kind::Field { name, ty } = &arg.kind else {
+                return None;
+            };
+            fields.insert(name.trim_matches('"'), ty);
+        }
+        for slot in &pattern.items {
+            let Kind::Field { name, ty } = &slot.kind else {
+                return None;
+            };
+            accept(fields.remove(name.trim_matches('"'))?, ty)?;
+        }
+    } else {
+        for (arg, param) in actual.items.iter().zip(&pattern.items) {
+            accept(arg, param)?;
+        }
+    }
+    Some(())
+}
+
 // A restriction can be less specific than the argument, e.g. Array(Array)
 // for Array(Array(Int32)). A conflicting type argument is never a match.
 pub(super) fn rank(actual: &str, wanted: &str, depth: u8) -> u8 {
@@ -364,14 +397,22 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8, open: bool) 
         }
         if let Some((other, params)) = application(wanted)
             && base == other.trim_start_matches("::")
-            && args.items.len() == params.items.len()
-            && args.items.iter().zip(&params.items).all(|(arg, param)| {
-                matches!(param.kind, Kind::Unknown)
-                    || (open && matches!(arg.kind, Kind::Unknown))
-                    || rank_syntax(arg, param, depth + 1, open) > 0
-            })
         {
-            return 2;
+            let mut exact = matches!(base, "Tuple" | "NamedTuple");
+            let matched = match_slots(base, args, params, |arg, param| {
+                if matches!(param.kind, Kind::Unknown)
+                    || (open && matches!(arg.kind, Kind::Unknown))
+                {
+                    exact = false;
+                    return Some(());
+                }
+                let score = rank_syntax(arg, param, depth + 1, open);
+                exact &= score == 4;
+                (score > 0).then_some(())
+            });
+            if matched.is_some() {
+                return if exact { 4 } else { 2 };
+            }
         }
     }
     let parent = numbers::parent(actual.text());
@@ -651,6 +692,17 @@ mod tests {
         }
         assert_eq!(rank("String", "Int32 -> Bool | String", 0), 0);
         assert_eq!(rank("String", "(Int32 -> Bool) | String", 0), 3);
+    }
+
+    #[test]
+    fn tuple_restrictions_use_labels_and_preserve_specificity_across_spellings() {
+        assert_eq!(rank("Tuple(Int32, String)", "{Int32, String}", 0), 4);
+        assert_eq!(rank("{Int32, String}", "Tuple(_, String)", 0), 2);
+        let row = "NamedTuple(age: Int32, name: String)";
+        assert_eq!(rank(row, "{name: String, age: Int32}", 0), 4);
+        assert_eq!(rank(row, "{name: String, age: _}", 0), 2);
+        assert_eq!(rank(row, "{name: String, name: String}", 0), 0);
+        assert_eq!(rank(row, "{name: String}", 0), 0);
     }
 
     #[test]

@@ -95,6 +95,8 @@ pub fn destructure(name: &str, pos: usize, count: usize, splat: Option<usize>) -
 
 pub fn application<'s, 'a>(ty: &'s Syntax<'a>) -> Option<(&'a str, &'s List<'a>)> {
     match &ty.kind {
+        Kind::Tuple(fields) => Some(("Tuple", fields)),
+        Kind::NamedTuple(fields) => Some(("NamedTuple", fields)),
         Kind::Path {
             name,
             args: Some(args),
