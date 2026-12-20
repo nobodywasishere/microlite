@@ -189,6 +189,18 @@ end"#;
 }
 
 #[test]
+fn an_unknown_fallback_preserves_the_known_arm_with_or_without_parentheses() {
+    let source = "def run(items : List(String))\n result = items.next?\n r¦esult\nend";
+    for call in ["shift { unknown }", "shift() { unknown }"] {
+        hover(
+            &LIST.replace("shift { nil }", call),
+            source,
+            "result : ~Position(String)",
+        );
+    }
+}
+
+#[test]
 fn ambiguous_or_unsupported_fallback_calls_do_not_produce_a_result() {
     let source = "def run(items : List(String))\n result = items.next?\n r¦esult\nend";
     for lib in [
@@ -198,7 +210,6 @@ fn ambiguous_or_unsupported_fallback_calls_do_not_produce_a_result() {
             "def shift(value = 1, &); 1; end\n  def shift(&)",
         ),
         LIST.replace("shift { nil }", "shift { break 1 }"),
-        LIST.replace("shift { nil }", "shift { unknown }"),
     ] {
         let result = query(&lib, source, "hover");
         assert_eq!(result["contents"]["value"], "result : _", "{lib}: {result}");
