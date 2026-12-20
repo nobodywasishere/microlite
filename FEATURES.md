@@ -1,8 +1,17 @@
 # Microlite features and release notes
 
-**Microlite 0.43.0 · December 19, 2026**
+**Microlite 0.44.0 · December 19, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
+
+## Changes in 0.44.0
+
+- Hover, navigation and completion can answer while the workspace and standard library are still loading. Completion lists stay marked incomplete during indexing. Rename waits for the initial scan so it can find references in other files.
+- Editing a method body can now reuse declarations and query results elsewhere in the project. When Microlite cannot determine which declarations a change affects, it rebuilds the index or discards the affected results. Switching between files that require different parts of the standard library avoids repeated indexing.
+- Incremental parsing follows heredoc continuations and repeated delimiters. Diagnostics for unfinished arrays, hashes and proc literals now use the parsed tokens, so comments and strings no longer trigger those checks.
+- Hover and inlay hints infer more types from generic constructors, splats, tuple destructuring, method pointers and captured blocks. A forwarded block keeps its declared result type. Callable aliases such as `Int32 -> String` match the equivalent `Proc(Int32, String)`.
+- Microlite infers `String` for `__FILE__` and `__DIR__`, and `Int32` for `__LINE__` and the `__END_LINE__` parameter default.
+- Calls to Crystal `lib` functions check argument conversions, including `to_unsafe`, callbacks and `out` pointers. Hover also follows C struct and union fields and external variables.
 
 ## Changes in 0.43.0
 
