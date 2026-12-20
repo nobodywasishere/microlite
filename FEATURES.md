@@ -1,8 +1,14 @@
 # Microlite features and release notes
 
-**Microlite 0.44.0 · December 19, 2026**
+**Microlite 0.44.1 · December 20, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
+
+## Changes in 0.44.1
+
+- Go to Definition retries forwarded calls when an earlier request hit the inference limit. A partial result from that request could previously hide a valid destination.
+- Hover and navigation can infer the element type when a local helper iterates over a property such as `node.elements`. They also follow casts in shorthand blocks. For example, `location.try(&.filename.as?(String))` keeps its `String?` result even when the file defining the method is closed.
+- Editor requests reuse the import graph they checked at the start of the query. Editing a method body skips repeated checks for macros that read unchanged fields.
 
 ## Changes in 0.44.0
 
