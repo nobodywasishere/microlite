@@ -99,7 +99,7 @@ for (const [root, entry, anchor, target, signature] of [
       assert.equal(hover.contents.kind, "markdown");
       assert.ok(hover.contents.value.startsWith("```crystal\n" + signature + " : Ameba::Runner\n```\n\nPerforms the inspection."));
     } else {
-      assert.equal(hover.contents.value, signature);
+      assert.deepEqual(hover.contents, { kind: "plaintext", value: signature + " : ~Nil" });
     }
     assert.equal(selected(lines, hover.range), "run");
     const labels = () => ask("completion").map(i => i.label);
@@ -339,14 +339,17 @@ test("real macro members resolve before and after deleting the method in an unsa
     assert.equal(hits.length, 1, file + " " + anchor);
     assert.equal(hits[0].uri, api.href);
     assert.equal(selected(lines, hits[0].range), method);
-    const header = lines.slice(0, hits[0].range.start.line).findLast(line => /^  (abstract )?class /.test(line));
+    const { start } = hits[0].range;
+    const signature = lines[start.line].slice(start.character);
+    const header = lines.slice(0, start.line).findLast(line => /^  (abstract )?class /.test(line));
     assert.ok(header.includes("class " + owner + " "), header);
     assert.ok(query("hover").contents.value.includes("def " + method));
     send("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [
       { text: text.slice(0, offset) + text.slice(offset + method.length) }
     ] });
     const item = query("completion", 0).find(item => item.label === method);
-    assert.ok(item?.detail.includes("def " + method), file + " " + anchor);
+    assert.equal(item?.detail, `Crystal::Macros::${owner}#${signature}`, file + " " + anchor);
+    assert.equal(item.textEdit.newText, method);
     assert.deepEqual(item.textEdit.range, { start: { line, character }, end: { line, character } });
     send("textDocument/didClose", { textDocument: { uri } });
   }
