@@ -97,8 +97,8 @@
 2 flag macro flag(method)
 4 foo? def foo? : Bool
 1 format def self.format(person label : String, *parts : Int32, **options : NamedTuple) : {String, Tuple(*Int32), NamedTuple}
-1 format def self.format(person label : String, *parts : Int32, **options) : {String, {Int32, Int32}, NamedTuple}
-2 formatted formatted : {String, {Int32, Int32}, NamedTuple}
+1 format def self.format(person label : String, *parts : Int32, **options) : {String, {Int32, Int32}, {short: Bool}}
+2 formatted formatted : {String, {Int32, Int32}, {short: Bool}}
 2 fresh fresh : Bool
 2 groups groups : Array({Catalog::Entry, String})
 1 heading heading : String
@@ -141,7 +141,7 @@
 2 maybe maybe : Catalog::Entry
 2 member member : Catalog::Entry
 2 method method : ASTNode
-2 more def self.more(initial : Entry) : {String, String, {String, {Int32, Int32}, NamedTuple}}
+2 more def self.more(initial : Entry) : {String, String, {String, {Int32, Int32}, {short: Bool}}}
 2 name def name : String
 1 name name : String?
 2 name def name : String
@@ -175,7 +175,7 @@
 1 render def render : {String, Int32}
 2 replacement replacement : Catalog::Entry
 4 result result : String
-2 result result : {String, String, {String, {Int32, Int32}, NamedTuple}}
+2 result result : {String, String, {String, {Int32, Int32}, {short: Bool}}}
 2 row row : {String, Int32}
 2 run def self.run(input : String | Int32, name : MaybeName) : Exception | String
 9 sample sample : Catalog::Entry
