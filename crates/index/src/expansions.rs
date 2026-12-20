@@ -154,60 +154,57 @@ impl Index {
         unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
     ) -> bool {
         self.macro_declaration_pairs(next, unobserved, |_| false)
-            .is_some_and(|pairs| pairs.iter().all(|&(i, j)| i == j))
-            && self.declarations.len() == next.declarations.len()
+            .is_some()
     }
 
     /// Pair the declarations macros can observe, as (old, new) indexes.
-    /// Fields for which `hidden` holds are skipped on both sides, so adding
-    /// or renaming an instance variable no macro reads keeps the rest paired.
+    /// Only search the graph for field reads when the declarations differ.
+    /// An unread field can be added or removed without breaking later pairs.
     pub fn macro_declaration_pairs(
         &self,
         next: &Self,
         unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
         hidden: impl Fn(&Declaration) -> bool,
     ) -> Option<Vec<(usize, usize)>> {
-        fn shown<'a>(
-            index: &'a Index,
-            hidden: &impl Fn(&Declaration) -> bool,
-        ) -> Vec<(usize, &'a Declaration)> {
-            index
-                .declarations
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| !(matches!(d.kind, 8 | 13) && hidden(d)))
-                .collect()
+        let same = |i, a: &Declaration, b: &Declaration| {
+            a.kind == b.kind
+                && a.owner() == b.owner()
+                && a.class_method == b.class_method
+                && ((a.name == b.name
+                    && a.signature == b.signature
+                    && a.accepts_block() == b.accepts_block())
+                    || (a.kind == 6 && !a.generated && unobserved(i, a, b)))
+                && a.documentation == b.documentation
+                && a.nodoc == b.nodoc
+                && a.generated == b.generated
+                && a.private == b.private
+                && a.protected == b.protected
+                && a.superclass() == b.superclass()
+                && a.mixins(false).eq(b.mixins(false))
+                && a.mixins(true).eq(b.mixins(true))
+                && a.annotations() == b.annotations()
+                && a.initializer() == b.initializer()
+                && (a.kind == 6 || a.ty == b.ty)
+                && a.macro_scope.as_ref().map(|s| &s.template)
+                    == b.macro_scope.as_ref().map(|s| &s.template)
+        };
+        let skip = |d: &Declaration| matches!(d.kind, 8 | 13) && hidden(d);
+        let (old, new) = (&self.declarations, &next.declarations);
+        let mut pairs = Vec::with_capacity(old.len().min(new.len()));
+        let (mut i, mut j) = (0, 0);
+        loop {
+            match (old.get(i), new.get(j)) {
+                (Some(a), Some(b)) if same(i, a, b) => {
+                    pairs.push((i, j));
+                    i += 1;
+                    j += 1;
+                }
+                (Some(a), _) if skip(a) => i += 1,
+                (_, Some(b)) if skip(b) => j += 1,
+                (None, None) => return Some(pairs),
+                _ => return None,
+            }
         }
-        let (old, new) = (shown(self, &hidden), shown(next, &hidden));
-        let same = old.len() == new.len()
-            && old.iter().zip(&new).all(|(&(i, a), &(_, b))| {
-                a.kind == b.kind
-                    && a.owner() == b.owner()
-                    && a.class_method == b.class_method
-                    && ((a.name == b.name
-                        && a.signature == b.signature
-                        && a.accepts_block() == b.accepts_block())
-                        || (a.kind == 6 && !a.generated && unobserved(i, a, b)))
-                    && a.documentation == b.documentation
-                    && a.nodoc == b.nodoc
-                    && a.generated == b.generated
-                    && a.private == b.private
-                    && a.protected == b.protected
-                    && a.superclass() == b.superclass()
-                    && a.mixins(false).eq(b.mixins(false))
-                    && a.mixins(true).eq(b.mixins(true))
-                    && a.annotations() == b.annotations()
-                    && a.initializer() == b.initializer()
-                    && (a.kind == 6 || a.ty == b.ty)
-                    && a.macro_scope.as_ref().map(|s| &s.template)
-                        == b.macro_scope.as_ref().map(|s| &s.template)
-            });
-        same.then(|| {
-            old.iter()
-                .zip(&new)
-                .map(|(&(i, _), &(j, _))| (i, j))
-                .collect()
-        })
     }
 
     // Refresh physical summaries and translate the appended declarations
@@ -437,6 +434,44 @@ mod tests {
         assert_eq!(value.owner(), "Box");
         assert!(app.paths.shared_with(&value.paths));
         assert_eq!(app.including("Mix").count(), 1);
+    }
+
+    #[test]
+    fn matching_fields_need_no_search_for_macros_that_read_them() {
+        let parse = |fields: &str, body: &str| {
+            Index::collect(&Document::new(
+                &mut crate::parser(),
+                format!("class Item\n{fields}\n  def value; {body}; end\nend"),
+                0,
+            ))
+        };
+        let old = parse("  @id : Int32", "1");
+        let edited = parse("\n  @id : Int32", "2");
+        assert_eq!(old.declarations.len(), 3);
+        let unchanged = old.macro_declaration_pairs(
+            &edited,
+            |_, _, _| false,
+            |_| panic!("unchanged field triggered a graph scan"),
+        );
+        assert_eq!(unchanged, Some(vec![(0, 0), (1, 1), (2, 2)]));
+
+        // Only an unread field may be skipped to realign a following method.
+        let added = parse("  @id : Int32\n  @cache : String?", "2");
+        let hidden = |d: &Declaration| d.name == "@cache";
+        assert_eq!(
+            old.macro_declaration_pairs(&added, |_, _, _| false, hidden),
+            Some(vec![(0, 0), (1, 1), (2, 3)])
+        );
+        assert_eq!(
+            added.macro_declaration_pairs(&old, |_, _, _| false, hidden),
+            Some(vec![(0, 0), (1, 1), (3, 2)])
+        );
+        assert!(!old.same_macro_declarations(&added));
+        let changed = parse("  @id : String", "2");
+        assert!(
+            old.macro_declaration_pairs(&changed, |_, _, _| false, hidden)
+                .is_none()
+        );
     }
 
     #[test]
