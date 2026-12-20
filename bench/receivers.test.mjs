@@ -24,8 +24,8 @@ function fixture(t, source) {
     writeFileSync(replies, results.map(r => JSON.stringify(r)).join("\n"));
     return [probes, replies];
   }
-  function run(pairs, program = "should-not-start") {
-    return spawnSync(process.execPath, [script, root, ...pairs, "--", program, "--stdio"], { encoding: "utf8" });
+  function run(pairs, program = "should-not-start", args = ["--stdio"]) {
+    return spawnSync(process.execPath, [script, root, ...pairs, "--", program, ...args], { encoding: "utf8" });
   }
   return { call, pair, run };
 }
@@ -55,6 +55,37 @@ test("stale, duplicate, inconsistent and incomplete replies fail before starting
     assert.match(result.stderr, error);
   }
   assert.match(run([...pair("one", [a]), ...pair("two", [a])]).stderr, /duplicate/);
+});
+
+test("server logs cannot corrupt the JSON summary on stderr", t => {
+  const { call, pair, run } = fixture(t, "load().ping");
+  const server = String.raw`
+    console.error("Indexing workspace");
+    function send(message) {
+      const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+      process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body);
+    }
+    let input = Buffer.alloc(0);
+    process.stdin.on("data", chunk => {
+      input = Buffer.concat([input, chunk]);
+      for (;;) {
+        const split = input.indexOf("\r\n\r\n");
+        if (split < 0) return;
+        const end = split + 4 + Number(input.toString("ascii", 0, split).split(":")[1]);
+        if (input.length < end) return;
+        const { id, method } = JSON.parse(input.toString("utf8", split + 4, end));
+        input = input.subarray(end);
+        if (method === "initialize")
+          send({ id, result: { capabilities: { hoverProvider: true, definitionProvider: true } } });
+        else if (method === "initialized")
+          send({ method: "$/progress", params: { value: { kind: "end" } } });
+        else if (id != null) send({ id, result: null });
+      }
+    });`;
+  const result = run(pair("logged", [call(1)]), process.execPath, ["-e", server]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, "unanswered");
+  assert.deepEqual(JSON.parse(result.stderr).current, { unanswered: 1 });
 });
 
 test("fresh replay separates binding origins, unprobeable receivers and fixed calls",

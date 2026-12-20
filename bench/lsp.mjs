@@ -7,11 +7,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 export async function connect(folder, program, args = [], options = {}) {
-  const { waitMs, timeoutMs = 120_000, env, capabilities } = options;
+  const { waitMs, timeoutMs = 120_000, env, capabilities, serverStderr = "inherit" } = options;
   const root = realpathSync(folder);
   const rootUri = pathToFileURL(root).href;
   const server = spawn(/[\\/]/.test(program) ? resolve(program) : program, args, {
-    cwd: root, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env }
+    cwd: root, stdio: ["pipe", "pipe", serverStderr], env: { ...process.env, ...env }
   });
 
   let nextId = 0, pending, failure;

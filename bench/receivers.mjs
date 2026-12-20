@@ -46,7 +46,10 @@ function counts(rows, key, limit = Infinity) {
 
 async function run(program, ...argv) {
   const score = scorer(root, process.env.SDK_COPY && realpathSync(process.env.SDK_COPY));
-  const client = await connect(root, program, argv, { waitMs: process.env.WAIT_MS && +process.env.WAIT_MS });
+  // stdout carries one JSON row per probe. stderr is the single JSON summary.
+  const client = await connect(root, program, argv, {
+    waitMs: process.env.WAIT_MS && +process.env.WAIT_MS, serverStderr: "ignore"
+  });
   const rows = [];
   try {
     const caps = client.info.capabilities;
