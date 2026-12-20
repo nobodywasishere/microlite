@@ -269,7 +269,9 @@ impl<'a> Ctx<'a> {
         if slots.is_empty() || slots.len() > 4096 || !self.paths.fits(4096, 256 * 1024) {
             return None;
         }
-        let deps = self.queries.deps.borrow().clone();
+        // Normally the last query owns the whole read set. A nested analysis
+        // that is still alive must keep an independent copy for later reads.
+        let deps = Rc::unwrap_or_clone(self.queries.deps).into_inner();
         Some(CachedTypes {
             root: self.doc.tree.root_node().id(),
             slots,
@@ -827,7 +829,9 @@ mod tests {
         let mut warm = query(&doc);
         warm.looking_up("last", || warm.depend_on_owner("Row"));
         warm.restore_types(cold.into_cached_types());
+        let operator = warm.queries.deps.borrow().names.get("*").unwrap().as_ptr();
         let saved = warm.into_cached_types().unwrap();
+        assert_eq!(saved.deps.names.get("*").unwrap().as_ptr(), operator);
         assert!(saved.depends_on("Matrix", "Matrix::*", "*"));
         assert!(saved.depends_on("Row", "Row::first", "first"));
         assert!(saved.depends_on("Row", "Row::last", "last"));
@@ -873,10 +877,15 @@ mod tests {
         assert_eq!(ty, "{Int32, Bool}");
         assert_eq!(ty.canonical(false).as_deref(), Some("{Int32, Bool}"));
         let nested = cold.nested("generated", &doc);
+        nested.depend_on_name("existing");
         let generated = nested.receiver(expr, 0).unwrap();
         assert!(std::ptr::eq(ty.as_str(), generated.name.as_str()));
         let mut warm = query(&doc);
         warm.restore_types(cold.into_cached_types());
+        nested.depend_on_name("later");
+        assert!(nested.queries.deps.borrow().names.contains("existing"));
+        assert!(warm.queries.deps.borrow().names.contains("existing"));
+        assert!(!warm.queries.deps.borrow().names.contains("later"));
         let again = warm.paths.member(ty.as_str());
         assert!(std::ptr::eq(ty.as_str(), again.name.as_str()));
         assert!(index.paths.lookup(ty.as_str()).is_none());
