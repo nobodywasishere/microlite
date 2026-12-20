@@ -1340,11 +1340,10 @@ impl<'a> Ctx<'a> {
                     method.summary().0,
                     Some(Summary::Alternatives(_) | Summary::Named(_) | Summary::Tuple(_))
                 ))
-            && self.can_use_local_body(node, method)
             && let Some(local) = self
                 .queries
                 .dependencies
-                .read(self.local_return_hint(method))
+                .read(self.local_return_hint(method, node))
         {
             if let Some(specific) = &indexed
                 && let Some(refined) = specific.fill_tuple(&self.paths, &local)

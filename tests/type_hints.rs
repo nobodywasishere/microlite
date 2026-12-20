@@ -246,6 +246,11 @@ end
 "#;
 
 #[test]
+fn a_generic_constructor_already_shows_the_type_inferred_from_typeof() {
+    check("class Container(T); end\nitem«Int32» = 1\nresult«» = Container(typeof(item)).new");
+}
+
+#[test]
 fn generic_indexing_distinguishes_element_slice_and_ambiguous_calls() {
     check(&format!(
         "{ARRAYS}¦{}¦",

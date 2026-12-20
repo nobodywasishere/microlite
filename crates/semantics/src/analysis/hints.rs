@@ -31,8 +31,11 @@ impl<'a> Ctx<'a> {
         match rhs.kind() {
             "call" => {
                 let receiver = rhs.child_by_field_name("receiver")?;
-                matches!(receiver.kind(), "constant" | "generic_instance_type")
-                    .then(|| self.resolve_type(receiver, self.doc.source(receiver)))
+                if matches!(receiver.kind(), "constant" | "generic_instance_type") {
+                    self.type_expression(receiver)
+                } else {
+                    None
+                }
             }
             "array" if rhs.child(1)?.kind() == "]" => self.collection_literal(rhs),
             "hash" if rhs.child(1)?.kind() == "}" => self.collection_literal(rhs),

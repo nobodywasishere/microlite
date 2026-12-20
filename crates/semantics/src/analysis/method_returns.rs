@@ -10,25 +10,48 @@ pub(super) type LocalBodies<'a> =
     std::cell::RefCell<std::collections::HashMap<usize, Outcome<Option<Node<'a>>>>>;
 
 impl<'a> Ctx<'a> {
-    // A local body is inferred once in declaration scope. Its hints can
-    // assume the literal default of an unrestricted parameter, which is
-    // invalid even for an explicit argument of unknown type.
-    pub(super) fn can_use_local_body(&self, node: Node<'a>, method: &super::Declaration) -> bool {
-        use crate::index::{
-            Parameter,
-            ParameterKind::{Named, Positional},
+    // Declaration hints can assume an unrestricted parameter's default.
+    // Overriding it only matters when it supplied an actual type. A default
+    // we cannot resolve provides no evidence to the method body.
+    fn can_use_local_body(
+        &self,
+        call: Node<'a>,
+        method: &super::Declaration,
+        def: Node<'a>,
+    ) -> bool {
+        use crate::index::ParameterKind::{Named, Positional};
+        if !method
+            .parameters
+            .iter()
+            .any(|p| !p.required && p.ty.is_none() && matches!(p.kind, Named | Positional))
+        {
+            return true;
+        }
+        let Some(slots) = crate::parameters::Call::from_expr(self.doc, call)
+            .and_then(|call| call.mapping(method, true))
+        else {
+            return false;
         };
-        let has_default =
-            |p: &Parameter| !p.required && p.ty.is_none() && matches!(p.kind, Named | Positional);
-        !method.parameters.iter().any(has_default)
-            || crate::parameters::Call::from_expr(self.doc, node)
-                .and_then(|call| call.mapping(method, true))
-                .is_some_and(|slots| slots.iter().all(|&i| !has_default(&method.parameters[i])))
+        let Some(params) = def.child_by_field_name("params") else {
+            return false;
+        };
+        let mut cursor = params.walk();
+        params
+            .named_children(&mut cursor)
+            .filter(crate::index::has_parameter_slot)
+            .enumerate()
+            .all(|(i, p)| {
+                !slots.contains(&i)
+                    || p.child_by_field_name("type").is_some()
+                    || crate::index::default_value(p).is_none()
+                    || self.hint_type(p).is_none()
+            })
     }
 
     pub(super) fn local_return_hint(
         &self,
         method: &super::Declaration,
+        call: Node<'a>,
     ) -> Outcome<Option<Receiver>> {
         let Some(start) = self.doc.byte_offset(method.selection.start) else {
             return Outcome::complete(None);
@@ -56,9 +79,11 @@ impl<'a> Ctx<'a> {
                 }
             });
         // Release the map borrow before recursively inferring this body.
-        body.map(|method| {
-            let def = method?;
-            if def.child_by_field_name("type").is_some() {
+        body.map(|def| {
+            let def = def?;
+            if def.child_by_field_name("type").is_some()
+                || !self.can_use_local_body(call, method, def)
+            {
                 return None;
             }
             self.hint_type(def)
@@ -266,15 +291,15 @@ end"#;
         let query = Ctx::new("file", &partial, vec![("file", &index)], &DEFAULT_TARGET);
         // An explicit return type needs no inferred hint. Only a missing
         // declaration warrants a retry, and only within this snapshot.
-        let annotated = query.local_return_hint(method("marker"));
+        let annotated = query.local_return_hint(method("marker"), partial.tree.root_node());
         assert!(annotated.value.is_none() && annotated.is_complete());
         for _ in 0..2 {
-            let missing = query.local_return_hint(method("factory"));
+            let missing = query.local_return_hint(method("factory"), partial.tree.root_node());
             assert_eq!(missing.reason, Some(Reason::MissingBody));
             assert!(missing.value.is_none());
         }
         let nested = query.nested("file", &full);
-        let resolved = nested.local_return_hint(method("factory"));
+        let resolved = nested.local_return_hint(method("factory"), full.tree.root_node());
         assert!(resolved.is_complete());
         assert_eq!(resolved.value.unwrap().name, "String");
     }

@@ -470,8 +470,14 @@ impl<'a> Ctx<'a> {
             }
         }
         let owner = self.owner(node);
-        self.substitute_in(Some(&owner), &owner, text, 0, &|part| {
-            operands.get(part).cloned()
+        // The lexical owner does not supply concrete generic arguments.
+        // Keep T symbolic in e.g. Pair(T, typeof(item)) inside Box(T).
+        self.substitute_in(None, &owner, text, 0, &|part| {
+            if part == "self" && !owner.is_empty() {
+                Some(owner.clone())
+            } else {
+                operands.get(part).cloned()
+            }
         })
     }
 

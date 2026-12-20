@@ -1317,8 +1317,13 @@ fn summarize_value(
     }
 }
 
-// An inline expansion and the original body refer to the same parameter
-// slots. A bare * separates named arguments without taking a slot.
+// A bare * separates named arguments without taking a parameter slot.
+pub fn has_parameter_slot(param: &Node) -> bool {
+    !param.is_extra()
+        && (param.kind() != "splat_param" || param.child_by_field_name("name").is_some())
+}
+
+// An inline expansion and the original body refer to the same parameter slots.
 pub fn argument_summary(
     paths: &Interner,
     doc: &Document,
@@ -1326,13 +1331,11 @@ pub fn argument_summary(
     name: &str,
 ) -> Option<Summary> {
     let params = method.child_by_field_name("params")?;
-    let mut index = 0;
-    for param in params.named_children(&mut params.walk()) {
-        if param.is_extra()
-            || (param.kind() == "splat_param" && param.child_by_field_name("name").is_none())
-        {
-            continue;
-        }
+    for (index, param) in params
+        .named_children(&mut params.walk())
+        .filter(has_parameter_slot)
+        .enumerate()
+    {
         if param
             .child_by_field_name("name")
             .is_some_and(|id| doc.source(id) == name)
@@ -1346,7 +1349,6 @@ pub fn argument_summary(
                 _ => None,
             };
         }
-        index += 1;
     }
     None
 }

@@ -565,6 +565,12 @@ fn compound_assignment_updates_its_original_local() {
 
 #[test]
 fn typeof_evaluates_expression_types_in_their_lexical_scope() {
+    let h = hover(
+        "class Box(T)\n  def pair\n    entry = uninitialized Tuple(T, typeof(1))\n    ent¦ry\n  end\nend",
+        "",
+        false,
+    );
+    assert_eq!(h["contents"]["value"], "entry : Tuple(T, Int32)");
     for (expr, ty) in [
         ("typeof(a, 2)", "Int32.class"),
         ("typeof(a, label)", "(Int32 | String).class"),
@@ -704,6 +710,25 @@ end"#;
         let h = hover(&format!("result = {expr}\nres¦ult"), lib, false);
         assert_eq!(h["contents"]["value"], format!("result : {ty}"), "{expr}");
     }
+}
+
+#[test]
+fn an_unresolved_default_does_not_hide_independent_local_return_evidence() {
+    let src = r#"class Listener
+  def listen : Nil
+  end
+end
+module App
+  def self.run(args = settings)
+    configure(args)
+    return unless running?
+    server = Listener.new
+    server.listen unless testing?
+  end
+end
+answer = App.run(1)
+ans¦wer"#;
+    assert_eq!(hover(src, "", false)["contents"]["value"], "answer : Nil");
 }
 
 #[test]
