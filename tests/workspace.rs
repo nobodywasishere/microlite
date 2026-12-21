@@ -379,6 +379,11 @@ fn shared_calls_navigate_each_binary_without_merging_their_members() {
         open(&mut s, uri, &src);
     }
     open(&mut s, leaf, text);
+    s.begin_indexing();
+    let provisional = at(&mut s, leaf, "definition", 1, 16);
+    assert_eq!(provisional.as_array().unwrap().len(), 1);
+    assert_eq!(provisional[0]["uri"], paths[0]);
+    s.finish_indexing(true);
     for _ in 0..2 {
         for (uri, yes, no) in [
             (paths[1], "expensive", "cheap"),

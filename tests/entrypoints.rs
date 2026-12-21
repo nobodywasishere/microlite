@@ -561,3 +561,36 @@ fn navigation_snapshots_validate_each_root_and_exclude_unsaved_inputs() {
     assert!(changed.1.is_some());
     assert_eq!(run(&[], "price", true), (cold, None));
 }
+
+#[test]
+fn secondary_sdk_extensions_revalidate_their_own_sources() {
+    fn run(bytes: &[u8], method: &str) -> (Value, Option<Vec<u8>>) {
+        let mut s = start(json!({}));
+        s.load_project_cache(&[]);
+        s.load_sdk_cache(&[]);
+        s.load_graph_cache(bytes);
+        s.index_stdlib(
+            "file:///sdk/prelude.cr",
+            Some("class Item; end"),
+            Some("file:///sdk"),
+        );
+        s.index_stdlib(
+            "file:///sdk/optional.cr",
+            Some(&format!(
+                "class Item; {{% if true %}}def {method}; end{{% end %}}; end"
+            )),
+            Some("file:///sdk"),
+        );
+        file(&mut s, "api", "require \"./view\"");
+        file(&mut s, "worker", "require \"optional\"\nrequire \"./view\"");
+        file(&mut s, "view", "Item.new.price");
+        open(&mut s, "Item.new.price");
+        let result = at(&mut s, "definition", 0, 10);
+        (result, s.take_graph_cache())
+    }
+    let (cold, bytes) = run(&[], "price");
+    assert_eq!(cold[0]["uri"], "file:///sdk/optional.cr");
+    let bytes = bytes.unwrap();
+    assert_eq!(run(&bytes, "price"), (cold, None));
+    assert_eq!(run(&bytes, "cost").0, json!([]));
+}

@@ -418,7 +418,7 @@ impl Server {
         uri: &str,
         root: &str,
         cache: &mut SearchGraphs<'a>,
-        snapshot: Option<&mut IndexCache>,
+        mut snapshot: Option<&mut IndexCache>,
     ) -> Option<std::sync::Arc<Alternate>> {
         use crate::macros::Live;
         use std::hash::{DefaultHasher, Hash, Hasher};
@@ -453,11 +453,14 @@ impl Server {
                     .filter_map(|(path, _)| self.base_index(path))
                     .collect();
                 let order = self.macro_order(uri, &raw, None);
-                sdk =
-                    Some(
-                        Live::default()
-                            .try_recollect_with(&raw, target, None, order, &|| self.cancelled())?,
-                    );
+                sdk = Some(self.cached_expansion(
+                    snapshot.as_deref_mut().zip(sdk_key),
+                    Live::default(),
+                    &raw,
+                    target,
+                    None,
+                    order,
+                )?);
             }
         }
         let current = sdk.as_ref().unwrap_or(&self.sdk);

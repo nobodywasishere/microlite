@@ -155,6 +155,11 @@ impl Server {
         let result = self.query_in(request, files, &mut saved);
         self.types.keep(saved);
         let mut answer = result?;
+        // Membership and the SDK can change with every scan batch. Keep
+        // opening results provisional until the index settles.
+        if self.index_state == IndexState::Scanning {
+            return Ok(answer);
+        }
         if matches!(
             request.method,
             Query::Definition | Query::TypeDefinition | Query::Implementation
