@@ -132,6 +132,30 @@ impl TypeRef {
         }
     }
 
+    /// Compare repeated generic bindings after removing top-level unknown
+    /// arms. Nested unknowns still participate in the type's identity.
+    /// Never compare raw IDs across tables or guess for malformed inputs.
+    pub fn same_known_arms(&self, other: &Self) -> Option<bool> {
+        if !self.paths.shared_with(&other.paths) {
+            return None;
+        }
+        let known = |id| {
+            let (single, arms) = match self.paths.get(id)? {
+                Ty::Union(arms) => (None, arms.as_ref()),
+                Ty::Unknown => (None, &[][..]),
+                _ => (Some(id), &[][..]),
+            };
+            Some(
+                single.into_iter().chain(
+                    arms.iter()
+                        .copied()
+                        .filter(|&i| !matches!(self.paths.get(i), Some(Ty::Unknown))),
+                ),
+            )
+        };
+        Some(known(self.id?)?.eq(known(other.id?)?))
+    }
+
     pub fn has_typeof_argument(&self) -> bool {
         matches!(self.id.and_then(|id| self.paths.get(id)), Some(Ty::Path(_, args))
             if args.iter().any(|&id| matches!(self.paths.get(id), Some(Ty::TypeOf(_)))))
@@ -205,6 +229,24 @@ impl Deref for TypeRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_bindings_compare_structural_arms_within_one_arena() {
+        let types = Interner::default();
+        let left = types.typed("{String, Int32} | Nil | _");
+        assert_eq!(
+            left.same_known_arms(&types.typed("Tuple(String, Int32)?")),
+            Some(true)
+        );
+        assert_eq!(
+            left.same_known_arms(&types.typed("{String, _}?")),
+            Some(false)
+        );
+        assert_eq!(
+            left.same_known_arms(&Interner::default().typed("String")),
+            None
+        );
+    }
 
     #[test]
     fn partiality_only_includes_unknowns_at_the_dispatch_level() {

@@ -147,12 +147,16 @@ impl<'d> Bindings<'d> {
         }
         // Unknown arms leave the known part of a repeated variable intact
         // regardless of which occurrence was seen first.
-        let known =
-            |ty: &str| unions::join(unions::members(ty).into_iter().filter(|&t| t != UNKNOWN));
-        if old.as_str() != UNKNOWN && actual != UNKNOWN && known(old) != known(actual) {
+        let actual = analysis.paths.typed(actual);
+        if !old.is_unknown() && !actual.is_unknown() && !old.same_known_arms(&actual)? {
             return None;
         }
-        *old = analysis.paths.typed(&unions::join([old.as_str(), actual])?);
+        if !old.has_unknown_arm() && !actual.has_unknown_arm() {
+            return Some(());
+        }
+        *old = analysis
+            .paths
+            .typed(&unions::join([old.as_str(), actual.as_str()])?);
         Some(())
     }
 

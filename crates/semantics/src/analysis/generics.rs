@@ -9,6 +9,36 @@ use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
 
+/// A single parsed receiver for the entire substitution, including nested
+/// parameter occurrences and variadic packs. Keep the source spelling for self.
+struct Instantiation<'a> {
+    spelling: &'a str,
+    syntax: std::cell::OnceCell<Option<Syntax<'a>>>,
+}
+
+impl<'a> Instantiation<'a> {
+    fn new(spelling: &'a str) -> Self {
+        Self {
+            spelling,
+            syntax: Default::default(),
+        }
+    }
+    fn slots(&self) -> Option<(&'a str, &List<'a>)> {
+        if !self.spelling.ends_with(')') {
+            return None;
+        }
+        application(
+            self.syntax
+                .get_or_init(|| Syntax::parse(self.spelling))
+                .as_ref()?,
+        )
+    }
+    fn owner(&self) -> &'a str {
+        self.slots()
+            .map_or_else(|| base(self.spelling), |(owner, _)| owner)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Alias {
     expansion: String,
@@ -89,12 +119,19 @@ impl Ctx<'_> {
         if !Limits::fits_type(ty) || Limits::generic(depth) {
             return None;
         }
-        self.substitute_syntax(concrete, scope, &Syntax::parse(ty)?, depth, variable, false)
+        self.substitute_syntax(
+            concrete.map(Instantiation::new).as_ref(),
+            scope,
+            &Syntax::parse(ty)?,
+            depth,
+            variable,
+            false,
+        )
     }
 
     fn substitute_syntax(
         &self,
-        concrete: Option<&str>,
+        concrete: Option<&Instantiation<'_>>,
         scope: &str,
         syntax: &Syntax<'_>,
         depth: u8,
@@ -188,21 +225,23 @@ impl Ctx<'_> {
                 && let [pack] = &*args.items
                 && matches!(pack.kind, Kind::Splat(_))
             {
-                let (owner, values) = applied(concrete?)?;
+                let (owner, values) = concrete?.slots()?;
                 let start = match (owner, pack.text()) {
                     ("Tuple", "*T") => 0,
                     _ => self.type_parameter(owner, pack.text())?,
                 };
-                let arms = values.get(start..)?;
+                let arms = values.items.get(start..)?;
                 if let [pack] = arms
-                    && let Some(element) = pack.strip_prefix('*')
+                    && let Some(element) = pack.text().strip_prefix('*')
                 {
                     return Some(element.to_owned());
                 }
                 if arms.is_empty() {
                     return None;
                 }
-                return Some(unions::join(arms).unwrap_or_else(|| UNKNOWN.into()));
+                return Some(
+                    unions::join(arms.iter().map(Syntax::text)).unwrap_or_else(|| UNKNOWN.into()),
+                );
             }
             return Some(traced_type!(format!(
                 "{}({})",
@@ -212,18 +251,23 @@ impl Ctx<'_> {
         }
         if let Some(concrete) = concrete {
             if matches!(syntax.kind, Kind::SelfTy) {
-                return Some(concrete.to_owned());
+                return Some(concrete.spelling.to_owned());
             }
-            if let Some((i, pack)) = self.parameter_slot(base(concrete), ty) {
+            if let Some((i, pack)) = self.parameter_slot(concrete.owner(), ty) {
                 // A bare generic supplies no evidence for its parameters.
-                let (_, args) = applied(concrete)?;
+                let (_, args) = concrete.slots()?;
                 if pack {
                     return Some(traced_type!(format!(
                         "Tuple({})",
-                        args.get(i..)?.join(", ")
+                        args.items
+                            .get(i..)?
+                            .iter()
+                            .map(Syntax::text)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )));
                 }
-                return Some(args.get(i)?.to_string());
+                return Some(args.items.get(i)?.text().to_string());
             }
         }
         let path = self.resolve_leaf(scope, ty);
@@ -273,9 +317,18 @@ impl Ctx<'_> {
         let Some(syntax) = Syntax::parse(ty) else {
             return Some(self.resolve_leaf(owner, ty));
         };
+        self.specialize_syntax(recv, owner, &syntax)
+    }
+
+    fn specialize_syntax(
+        &self,
+        recv: &Receiver,
+        owner: &str,
+        syntax: &Syntax<'_>,
+    ) -> Option<String> {
         let leaf = match &syntax.kind {
             Kind::Nilable(inner) => &**inner,
-            _ => &syntax,
+            _ => syntax,
         };
         if matches!(leaf.kind, Kind::SelfTy) {
             return if matches!(syntax.kind, Kind::Nilable(_)) {
@@ -286,12 +339,19 @@ impl Ctx<'_> {
         }
         if !self.needs_receiver(owner, leaf) {
             return Some(
-                self.substitute_syntax(None, owner, &syntax, 0, &|_| None, false)
-                    .unwrap_or_else(|| self.resolve_leaf(owner, ty)),
+                self.substitute_syntax(None, owner, syntax, 0, &|_| None, false)
+                    .unwrap_or_else(|| self.resolve_leaf(owner, syntax.text())),
             );
         }
         let concrete = self.ancestor(&recv.name, recv.class, owner)?;
-        self.substitute_syntax(Some(&concrete), owner, &syntax, 0, &|_| None, false)
+        self.substitute_syntax(
+            Some(&Instantiation::new(&concrete)),
+            owner,
+            syntax,
+            0,
+            &|_| None,
+            false,
+        )
     }
 
     fn needs_receiver(&self, owner: &str, syntax: &Syntax<'_>) -> bool {
@@ -685,7 +745,9 @@ impl<'a> Ctx<'a> {
     pub(crate) fn restriction_type(&self, method: Node<'a>, owner: &str, wanted: &str) -> String {
         // Use the cached receiver only when a restriction needs substitution.
         if !owner.is_empty()
-            && Syntax::parse(wanted).is_some_and(|ty| self.needs_receiver(owner, &ty))
+            && Limits::fits_type(wanted)
+            && let Some(syntax) = Syntax::parse(wanted)
+            && self.needs_receiver(owner, &syntax)
             && let Some(node) = method
                 .parent()
                 .and_then(|call| call.child_by_field_name("receiver"))
@@ -697,7 +759,7 @@ impl<'a> Ctx<'a> {
                 [ty, UNKNOWN] => self.paths.member(ty),
                 _ => recv,
             };
-            if let Some(ty) = self.specialize(&concrete, owner, wanted) {
+            if let Some(ty) = self.specialize_syntax(&concrete, owner, &syntax) {
                 return ty;
             }
         }
