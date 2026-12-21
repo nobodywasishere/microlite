@@ -539,12 +539,19 @@ test("inlay hints stay pending through edits until the latest range is ready", a
   let settled = false;
   const pending = hints().finally(() => { settled = true; });
   await tick();
+  const active = host.sent.at(-1);
+  assert.equal(active.method, "textDocument/inlayHint");
   host.edit(main, "value = 2");
+  assert.equal(Atomics.load(active.cancellation, 0), 1);
   host.edit(main, "value = false");
   main.validateRange = () => span(0, 0, 13);
   host.replies.shift()();
   await workerTurn();
   assert.equal(settled, false, "a stale reply must not clear the editor");
+  assert.equal(host.replies.length, 0, "wait until the burst ends");
+  for (let i = 0; i < 100 && !host.replies.length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   assert.equal(host.replies.length, 1);
   host.replies.shift()();
   assert.deepEqual((await pending).map(h => h.label), [": Bool"]);

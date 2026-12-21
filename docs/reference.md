@@ -178,6 +178,8 @@ Hover, completion and navigation can pass queued searches, inlay hints and diagn
 
 Native clients can send `$/cancelRequest` or cancel the request’s work progress token. The stdin reader signals the running query as soon as it reads the cancellation. The input queue holds up to 128 messages, including up to eight larger than 64 KiB. Hitting either limit can delay that signal. Searches, type inference and macro expansion check for cancellation between steps. An interrupted expansion never publishes a partial graph. A new hover alone does not stop a running search.
 
+VS Code cancels superseded inlay hints and semantic diagnostics. It waits for an 80 ms pause after edits before requesting hints for that document. Completion and navigation can still run immediately.
+
 The VS Code worker shares a cancellation flag on desktop and in isolated web hosts. Browsers without shared memory can cancel queued requests and discard stale replies, but a running synchronous WASM call must finish first.
 
 ## Requires and templates

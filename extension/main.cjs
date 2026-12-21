@@ -676,16 +676,21 @@ async function connect(context) {
   // A reply may refer to a different document than the one under the cursor.
   // Background indexing and disk updates hidden by open buffers don't
   // invalidate an in-flight response.
-  function refresh(uri) {
+  function refresh(uri, notification) {
     revision++;
+    // Cancel before sending the edit. A write flushes the worker's read
+    // queue even in browsers that cannot share a cancellation flag.
+    for (const entry of pending.values()) entry.supersede?.();
+    if (notification) worker.postMessage(notification);
     hints.fire();
     changed.fire(uri);
   }
 
   function notify(method, params, background = false) {
     if (failure) return;
-    worker.postMessage({ jsonrpc: "2.0", method, params });
-    if (!background) refresh(params.textDocument?.uri ?? params.uri ?? params.rootUri);
+    const message = { jsonrpc: "2.0", method, params };
+    if (background) worker.postMessage(message);
+    else refresh(params.textDocument?.uri ?? params.uri ?? params.rootUri, message);
   }
 
   function request(method, params, token) {
@@ -693,26 +698,29 @@ async function connect(context) {
     const message = { jsonrpc: "2.0", id: ++id, method, params };
     // A synchronous WASM call cannot receive another worker message. On
     // desktop and isolated web hosts it can still read this request's flag.
-    if (token?.onCancellationRequested && typeof SharedArrayBuffer !== "undefined" &&
+    const background = method === "textDocument/inlayHint" ||
+      (method === "textDocument/diagnostic" && !params.syntaxOnly);
+    if ((background || token?.onCancellationRequested) && typeof SharedArrayBuffer !== "undefined" &&
         globalThis.crossOriginIsolated !== false) {
       message.cancellation = new Int32Array(new SharedArrayBuffer(4));
     }
     const response = new Promise((resolve, reject) => {
-      pending.set(message.id, { resolve, reject });
+      pending.set(message.id, { resolve, reject, supersede: background ? cancel : undefined });
       if (method === "initialize") worker.postMessage({ request: message, bytes, url, macroInputs: true });
       else worker.postMessage(message);
     });
     // Starting reflection removes the previous compiler snapshot, even if
     // the new build is later cancelled or cannot produce any records.
     if (method === "microlite/beginExpansions") refresh(params.rootUri);
-    const cancellation = token?.onCancellationRequested?.(() => {
+    function cancel() {
       const entry = pending.get(message.id);
       if (!entry) return;
       if (message.cancellation) Atomics.store(message.cancellation, 0, 1);
       else worker.postMessage({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id: message.id } });
       entry.resolve(undefined);
       pending.delete(message.id);
-    });
+    }
+    const cancellation = token?.onCancellationRequested?.(cancel);
     const label = activity[method];
     let status;
     const timer = label && setTimeout(() => {
@@ -931,12 +939,12 @@ function liveDiagnostics(context, client) {
       if (pending.get(uri) !== timer || doc.isClosed) return;
       const revision = client.revision, version = doc.version, local = syntaxOnly(uri);
       try {
-        const { items } = await client.request("textDocument/diagnostic", {
+        const report = await client.request("textDocument/diagnostic", {
           textDocument: { uri }, syntaxOnly: local
         });
         if (pending.get(uri) !== timer || doc.isClosed || doc.version !== version) return;
         if (local !== syntaxOnly(uri) || (!local && revision !== client.revision)) return schedule(doc);
-        collection.set(doc.uri, items.map(diagnostic));
+        if (report) collection.set(doc.uri, report.items.map(diagnostic));
       } catch (error) {
         if (!client.stopped) console.warn("Microlite:", error);
       } finally {
@@ -1120,6 +1128,7 @@ exports.activate = async context => {
   });
   if (client.stopped) return;
   const live = liveDiagnostics(context, client);
+  const hintReady = new WeakMap();
   const documentId = doc => ({ uri: doc.uri.toString() });
   const opened = doc => {
     client.inputs.changed(doc.uri);
@@ -1185,6 +1194,7 @@ exports.activate = async context => {
     workspace.onDidChangeTextDocument(({ document: doc, contentChanges }) => {
       if (contentChanges.length) client.inputs.changed(doc.uri);
       if (languageId(doc) && contentChanges.length) {
+        hintReady.set(doc, performance.now() + 80);
         client.notify("textDocument/didChange", {
           textDocument: { ...documentId(doc), version: doc.version },
           contentChanges: [{ text: doc.getText() }]
@@ -1294,6 +1304,13 @@ exports.activate = async context => {
         // Returning a discarded reply would clear them just as the user types.
         let items;
         while (!token.isCancellationRequested && !doc.isClosed && !client.stopped) {
+          // Wait for a pause in typing before expanding a transient program.
+          // Edits, completion and navigation still go straight to the worker.
+          const wait = (hintReady.get(doc) ?? 0) - performance.now();
+          if (wait > 0) {
+            await new Promise(resolve => setTimeout(resolve, wait));
+            continue;
+          }
           const revision = client.revision;
           const range = doc.validateRange(visible);
           items = await typeRequest("inlayHint", doc, token, {
