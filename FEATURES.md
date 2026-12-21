@@ -132,7 +132,7 @@ The [release benchmark](bench/phase-baseline.md#0410-to-0420) matched all 30,636
 
 ## How some features work
 
-- [Workspace search](crates/server/src/server/symbols.rs) ranks exact, prefix, substring and subsequence matches. Unsaved files replace disk results. It returns up to 256 declarations and excludes generated members and the bundled SDK.
+- [Workspace search](crates/analysis/src/engine/search.rs) ranks exact, prefix, substring and subsequence matches. Unsaved files replace disk results. It returns up to 256 declarations and excludes generated members and the bundled SDK.
 - [Occurrence highlights](crates/ide/src/navigation.rs) use the same binding identity as references and inspect only the current buffer. Unresolved names have no highlights.
 - [Folding and selection](crates/syntax/src/ranges.rs) use the open syntax tree even while indexing. Selection expands from the smallest useful node to its parents, with a line fallback in markup.
 - [Go to Type Definition](tests/type_definition.rs) follows inferred and declared types, including known members of partial unions. Ordinary definition still goes to the binding or method.

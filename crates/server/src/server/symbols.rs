@@ -34,7 +34,8 @@ impl IndexExt for Index {
 impl Server {
     pub(crate) fn workspace_symbols(&self, query: &str) -> super::dispatch::Reply {
         Ok(Value::Array(
-            self.search_symbols(query)?
+            self.search_symbols(query)
+                .map_err(super::dispatch::error_code)?
                 .into_iter()
                 .map(|(uri, d)| {
                     json!({

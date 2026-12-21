@@ -39,7 +39,7 @@ impl TypeMemos {
         self.0.iter().find(|m| m.key == uri)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

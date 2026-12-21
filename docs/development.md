@@ -47,13 +47,13 @@ Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `ex
 
 ## Rust workspace
 
-Both hosts use the same [server](../crates/server). Its `Server` handles client preferences and wire messages. An `AnalysisHost` owns the workspace and can also be embedded directly. [Editor features](../crates/ide) work with typed results from [semantic queries](../crates/semantics). Queries borrow a [snapshot](../crates/world) of the selected program. The [macro evaluator](../crates/macros) can inspect [indexed declarations](../crates/index). Syntax, types, target settings and literal macro values sit below the index.
+Both hosts use the same [server](../crates/server). Its `Server` handles client preferences and wire messages. The [analysis crate](../crates/analysis) owns the workspace and can also be embedded directly. [Editor features](../crates/ide) work with typed results from [semantic queries](../crates/semantics). Queries borrow a [snapshot](../crates/world) of the selected program. The [macro evaluator](../crates/macros) can inspect [indexed declarations](../crates/index). Syntax, types, target settings and literal macro values sit below the index.
 
 Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test --locked -p microlite-types` to test one crate. The workspace root includes every member in a default test run. The native binary and integration tests use the root library's re-exports. Only [the WASM host](../crates/wasm) builds a `cdylib`.
 
 ### Following a request
 
-The native scheduler and the WASM worker share [read ordering examples](../tests/read-order.json). Each host applies pending document changes before serving a dependent read. The [analysis host](../crates/server/src/server.rs) groups persistent state into four components. A cancellable request installs a callback for the duration of the read.
+The native scheduler and the WASM worker share [read ordering examples](../tests/read-order.json). Each host applies pending document changes before serving a dependent read. The [analysis host](../crates/analysis/src/engine.rs) groups persistent state into four components. A cancellable request installs a callback for the duration of the read.
 
 | Component | Responsibility |
 |---|---|
@@ -66,7 +66,7 @@ On an edit, incremental indexing and type reuse share the same check for a chang
 
 ### Reading without a protocol session
 
-Use `AnalysisHost::index_source` for saved files and `apply_change` for open, replace and close notifications. `view_at` prepares the preferred program and returns a [borrowed view](../crates/server/src/server/view.rs) for a zero-based UTF-16 position. Inactive code and template markup yield no view. The borrow keeps the program fixed across multiple related queries. Release it before applying another change.
+Use `AnalysisHost::index_source` for saved files and `apply_change` for open, replace and close notifications. `view_at` prepares the preferred program and returns a [borrowed view](../crates/analysis/src/engine/view.rs) for a zero-based UTF-16 position. Inactive code and template markup yield no view. The borrow keeps the program fixed across multiple related queries. Release it before applying another change.
 
 ```rust
 use microlite::{AnalysisHost, DocumentChange, document::Position};
@@ -83,7 +83,7 @@ assert_eq!(view.definitions()[0].range.start.line, 0);
 assert!(view.hover().unwrap().content.contains("Int32"));
 ```
 
-Use the server query path when a client needs navigation across alternate programs, recovery for an unfinished expression or client-specific rendering.
+Use `AnalysisHost::query` for navigation across alternate programs or recovery for an unfinished expression. The server decodes requests, sets client preferences and renders typed answers.
 
 ### Sharing semantic decisions
 
@@ -110,7 +110,7 @@ The [release workflow](../.github/workflows/release.yml) checks that the tag mat
 
 ## Reusing query results
 
-[AnalysisHost::invalidate](../crates/server/src/server/revisions.rs) is the single writer. Each accepted change advances the revision. Replacing a tree expires its node IDs even when the text matches. A save confirming the buffer only changes the disk fallback unless it also retires a compiler snapshot.
+[AnalysisHost::invalidate](../crates/analysis/src/engine/revisions.rs) is the single writer. Each accepted change advances the revision. Replacing a tree expires its node IDs even when the text matches. A save confirming the buffer only changes the disk fallback unless it also retires a compiler snapshot.
 
 * Import graphs record the files they visited. Editing imports invalidates graphs that read those edges. Changes to workspace membership, skipped files, target selection or macro inputs can also change negative lookups and globs, so they invalidate all graphs.
 * References, diagnostics, ECR host captures and expression types depend on the selected program. They can read outside the import graph. A program revision covers those reads. Request-local semantic tables borrow one snapshot and expire with it.

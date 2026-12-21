@@ -216,6 +216,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "microlite-analysis"
+version = "0.45.0"
+dependencies = [
+ "microlite-ide",
+ "microlite-index",
+ "microlite-macro-values",
+ "microlite-macros",
+ "microlite-semantics",
+ "microlite-syntax",
+ "microlite-target",
+ "microlite-types",
+ "microlite-world",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+]
+
+[[package]]
 name = "microlite-ide"
 version = "0.45.0"
 dependencies = [
@@ -286,16 +305,14 @@ dependencies = [
 name = "microlite-server"
 version = "0.45.0"
 dependencies = [
+ "microlite-analysis",
  "microlite-ide",
  "microlite-index",
- "microlite-macro-values",
  "microlite-macros",
  "microlite-semantics",
  "microlite-syntax",
  "microlite-target",
- "microlite-types",
  "microlite-world",
- "percent-encoding",
  "serde",
  "serde_json",
  "tree-sitter",

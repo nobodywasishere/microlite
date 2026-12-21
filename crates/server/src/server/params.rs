@@ -42,21 +42,19 @@ pub(super) struct Cursor<'a> {
     pub byte: usize,
 }
 
-impl<'a> Range<'a> {
-    pub fn parse(p: &'a Value) -> Reply<Self> {
-        Self::for_uri(uri(p)?, p)
-    }
+pub(super) fn range(p: &Value) -> Reply<Range<'_>> {
+    for_uri(uri(p)?, p)
+}
 
-    fn for_uri(uri: &'a str, p: &Value) -> Reply<Self> {
-        let range = &p["range"];
-        Ok(Self {
-            uri,
-            span: Span {
-                start: protocol::position(&range["start"]).ok_or(INVALID)?,
-                end: protocol::position(&range["end"]).ok_or(INVALID)?,
-            },
-        })
-    }
+fn for_uri<'a>(uri: &'a str, p: &Value) -> Reply<Range<'a>> {
+    let range = &p["range"];
+    Ok(Range {
+        uri,
+        span: Span {
+            start: protocol::position(&range["start"]).ok_or(INVALID)?,
+            end: protocol::position(&range["end"]).ok_or(INVALID)?,
+        },
+    })
 }
 
 pub(super) fn quickfixes(p: &Value) -> Reply<bool> {
@@ -70,21 +68,19 @@ pub(super) fn quickfixes(p: &Value) -> Reply<bool> {
         .any(|kind| kind == "quickfix" || kind == ""))
 }
 
-impl<'a> Editor<'a> {
-    pub fn parse(method: Query, uri: &'a str, p: &Value) -> Reply<Self> {
-        let range = if method == Query::InlayHint {
-            Range::for_uri(uri, p)?
-        } else {
-            let start = protocol::position(&p["position"]).ok_or(INVALID)?;
-            Range {
-                uri,
-                span: Span { start, end: start },
-            }
-        };
-        Ok(Self {
-            method,
-            range,
-            compact_unknowns: p["compactUnknowns"].as_bool(),
-        })
-    }
+pub(super) fn editor<'a>(method: Query, uri: &'a str, p: &Value) -> Reply<Editor<'a>> {
+    let range = if method == Query::InlayHint {
+        for_uri(uri, p)?
+    } else {
+        let start = protocol::position(&p["position"]).ok_or(INVALID)?;
+        Range {
+            uri,
+            span: Span { start, end: start },
+        }
+    };
+    Ok(Editor {
+        method,
+        range,
+        compact_unknowns: p["compactUnknowns"].as_bool(),
+    })
 }

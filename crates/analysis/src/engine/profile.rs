@@ -35,7 +35,7 @@ impl Drop for Span {
 }
 
 /// Run one message and log its phases.
-pub(super) fn message<T>(method: &str, run: impl FnOnce() -> T) -> T {
+pub fn message<T>(method: &str, run: impl FnOnce() -> T) -> T {
     if !enabled() {
         return run();
     }

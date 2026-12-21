@@ -8,12 +8,10 @@ pub(super) const INVALID: (i32, &str) = (-32602, "Invalid parameters");
 
 pub(super) const CANCELLED: (i32, &str) = (-32800, "Request cancelled");
 
-impl From<AnalysisError> for (i32, &'static str) {
-    fn from(error: AnalysisError) -> Self {
-        match error {
-            AnalysisError::Cancelled => CANCELLED,
-            AnalysisError::MissingDocument | AnalysisError::InvalidPosition => INVALID,
-        }
+pub(super) fn error_code(error: AnalysisError) -> (i32, &'static str) {
+    match error {
+        AnalysisError::Cancelled => CANCELLED,
+        AnalysisError::MissingDocument | AnalysisError::InvalidPosition => INVALID,
     }
 }
 
@@ -60,11 +58,13 @@ impl Server {
             "textDocument/didClose" => |s, p| s.sync_document(DocumentChange::Close(uri(p)?)),
             "textDocument/diagnostic" => |s, p| {
                 Ok(protocol::report(
-                    &s.host.diagnostics(uri(p)?, p["syntaxOnly"] == true)?,
+                    &s.host
+                        .diagnostics(uri(p)?, p["syntaxOnly"] == true)
+                        .map_err(error_code)?,
                 ))
             },
             "textDocument/codeAction" => {
-                |s, p| s.code_action(Range::parse(p)?, params::quickfixes(p)?)
+                |s, p| s.code_action(params::range(p)?, params::quickfixes(p)?)
             }
             "textDocument/documentSymbol" => |s, p| Ok(s.file(p)?.index.symbols()),
             "textDocument/foldingRange" => |s, p| Ok(protocol::folding(&s.file(p)?.doc)),
@@ -128,13 +128,15 @@ impl Server {
     }
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
-        let result = self.editor_answer(Editor::parse(method, uri, p)?)?;
+        let result = self
+            .editor_answer(params::editor(method, uri, p)?)
+            .map_err(error_code)?;
         Ok(self.render(result))
     }
 
     fn cursor<'p>(&mut self, p: &'p Value) -> Reply<Cursor<'p>> {
         let uri = uri(p)?;
-        let file = self.live_file(uri)?;
+        let file = self.live_file(uri).map_err(error_code)?;
         let byte = file.doc.offset(&p["position"]).ok_or(INVALID)?;
         Ok(Cursor { uri, byte })
     }
@@ -223,7 +225,7 @@ impl Server {
         &mut self,
         uri: &str,
         start: crate::document::Position,
-    ) -> Result<Vec<crate::analysis::Location>, &'static str> {
+    ) -> Result<Vec<Location>, &'static str> {
         match profile::message("textDocument/definition", || {
             self.at_position(uri, start, Query::Definition)
         })? {
@@ -259,7 +261,7 @@ impl Server {
             },
             compact_unknowns: None,
         })
-        .map_err(|e| <(i32, &str)>::from(e).1)
+        .map_err(|e| error_code(e).1)
     }
 
     fn editor_answer(&mut self, mut request: Editor<'_>) -> Result<Answer, AnalysisError> {
@@ -299,7 +301,7 @@ impl Server {
     pub(super) fn code_action(&self, range: Range<'_>, quickfixes: bool) -> Reply {
         let uri = range.uri;
         let f = self.open_file(uri).ok_or(INVALID)?;
-        let (start, end) = range.offsets(&f.doc)?;
+        let (start, end) = range.offsets(&f.doc).map_err(error_code)?;
         if !quickfixes {
             return Ok(json!([]));
         }

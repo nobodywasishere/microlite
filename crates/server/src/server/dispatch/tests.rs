@@ -8,7 +8,7 @@ fn open() -> Server {
         "textDocument":{"uri":URI,"version":2,"text":"foo = 42\n"}
     }});
     assert!(server.request(notification).is_none());
-    assert_eq!(server.workspace.open[URI].doc.version, 2);
+    assert_eq!(server.open_file(URI).unwrap().doc.version, 2);
     server
 }
 
@@ -70,16 +70,16 @@ fn full_sync_requires_a_valid_final_replacement_only_on_newer_versions() {
             server.dispatch("textDocument/didChange", &change(3, malformed)),
             Err(INVALID)
         );
-        assert_eq!(server.workspace.open[URI].doc.version, 2);
-        assert_eq!(server.workspace.open[URI].doc.text, "foo = 42\n");
+        assert_eq!(server.open_file(URI).unwrap().doc.version, 2);
+        assert_eq!(server.open_file(URI).unwrap().doc.text, "foo = 42\n");
     }
     let updates = json!([{"range":null}, {"text":"ignored"}, {"text":"new"}]);
     assert_eq!(
         server.dispatch("textDocument/didChange", &change(3, updates)),
         Ok(Value::Null)
     );
-    assert_eq!(server.workspace.open[URI].doc.version, 3);
-    assert_eq!(server.workspace.open[URI].doc.text, "new");
+    assert_eq!(server.open_file(URI).unwrap().doc.version, 3);
+    assert_eq!(server.open_file(URI).unwrap().doc.text, "new");
 }
 
 #[test]
@@ -92,12 +92,12 @@ fn only_explicit_null_deletes_indexed_text() {
             .unwrap();
         for malformed in [json!({"uri":URI}), json!({"uri":URI,"text":[]})] {
             assert!(parse(malformed).is_err());
-            assert!(server.workspace.disk.contains_key(URI));
+            assert!(server.disk_indexes().contains_key(URI));
         }
         server
             .host(parse(json!({"uri":URI,"text":null})).unwrap())
             .unwrap();
-        assert!(!server.workspace.disk.contains_key(URI));
+        assert!(!server.disk_indexes().contains_key(URI));
     }
 }
 
@@ -157,7 +157,7 @@ fn cancelled_queries_leave_no_partial_results_and_edits_are_never_skipped() {
         "textDocument":{"uri":URI,"version":3},"contentChanges":[{"text":text}]
     }});
     server.request_cancellable(edit, || true);
-    assert_eq!(server.workspace.open[URI].doc.version, 3);
+    assert_eq!(server.open_file(URI).unwrap().doc.version, 3);
     let at = json!({"textDocument":{"uri":URI},"position":{"line":0,"character":1},
         "context":{"includeDeclaration":true},
         "range":{"start":{"line":0,"character":0},"end":{"line":65,"character":0}}});
@@ -173,9 +173,9 @@ fn cancelled_queries_leave_no_partial_results_and_edits_are_never_skipped() {
             .unwrap();
         assert_eq!(response["id"], "active");
         assert_eq!(response["error"]["code"], -32800, "{method}: {response}");
-        assert!(server.memo.references.is_empty());
-        assert!(server.workspace.open[URI].report.get().is_none());
-        assert!(server.memo.types.is_empty());
+        assert!(server.reference_cache_empty());
+        assert!(server.open_file(URI).unwrap().report.get().is_none());
+        assert!(server.type_cache_empty());
     }
 
     let result =
@@ -209,7 +209,7 @@ fn interrupted_macro_expansion_never_publishes_a_partial_graph() {
         })
         .unwrap();
     assert_eq!(interrupted["error"]["code"], -32800);
-    assert_eq!(s.macros.live.file_count(), 0);
+    assert_eq!(s.live_file_count(), 0);
     assert!(s.take_graph_cache().is_none());
     let retry = s.request(query).unwrap();
     assert_eq!(retry["result"][0]["range"]["start"]["line"], 39, "{retry}");
@@ -239,6 +239,6 @@ fn lsp_clients_cannot_supply_host_operations() {
             }))
             .unwrap();
         assert_eq!(reply["error"]["code"], -32601, "{name}");
-        assert!(server.workspace.disk.is_empty());
+        assert!(server.disk_indexes().is_empty());
     }
 }
