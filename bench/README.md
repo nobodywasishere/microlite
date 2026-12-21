@@ -10,6 +10,7 @@ Run every command from the repository root. Use **trusted checkouts and binaries
 | [prepare.sh](prepare.sh) | Export a pinned Crystal compiler checkout and trace its call targets |
 | [definitions.mjs](definitions.mjs), [compare.mjs](compare.mjs) | Score Go to Definition against compiler-traced targets and compare two runs |
 | [phase-gate.mjs](phase-gate.mjs), [phase-baseline.sh](phase-baseline.sh) | Paired timing and accuracy comparison of two builds for a release |
+| [memory-compare.mjs](memory-compare.mjs) | Compare cold and warm server memory on Ameba |
 | [stress.mjs](stress.mjs) | Long edit and save loop that checks for stale answers and tracks memory |
 | [latency.mjs](latency.mjs), [paired.mjs](paired.mjs) | Request latency while an external `crystal build` runs |
 | [diagnostics.mjs](diagnostics.mjs) | Replay Crystal's parser spec examples to count missed errors and false alarms |
@@ -17,6 +18,18 @@ Run every command from the repository root. Use **trusted checkouts and binaries
 | [receivers.mjs](receivers.mjs), [references.mjs](references.mjs), [reflect.mjs](reflect.mjs), [unreached.mjs](unreached.mjs) | Narrower investigations: unanswered receivers, reference coverage, macro-generated methods and uncalled code |
 
 The LSP client in [lsp.mjs](lsp.mjs) speaks plain stdio and works with any language server. Pass the server command and its arguments where the examples below use `target/release/microlite --stdio`.
+
+## Compare server memory
+
+Use the Ameba checkout pinned in [snapshot.py](snapshot.py), the same Crystal standard library and two release binaries. The script needs access to `ps`.
+
+```sh
+node bench/memory-compare.mjs ../ameba "$(crystal env CRYSTAL_PATH | tr ':' '\n' | tail -1)" /path/to/before target/release/microlite
+```
+
+Each build gets three fresh caches and three restarts with those caches. The script alternates build order, waits for indexing, then checks rename preparation, navigation and 20 in-memory edits. It requests rename first so all consumers can populate the initial graph snapshot.
+
+The table reports median server RSS in MiB. Sampling starts after indexing and runs every 25 ms and at each checkpoint. The peak excludes startup and child processes. A median increase above 10% at any checkpoint exits with status 1. Repeat on an idle machine before attributing a regression to the change.
 
 ## Live diagnostics
 
