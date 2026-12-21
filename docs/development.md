@@ -51,6 +51,24 @@ Both hosts use the same [server](../crates/server). It owns the workspace and co
 
 Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test --locked -p microlite-types` to test one crate. The workspace root includes every member in a default test run. The native binary and integration tests use the root library's re-exports. Only [the WASM host](../crates/wasm) builds a `cdylib`.
 
+### Following a request
+
+The native scheduler and the WASM worker share [read ordering examples](../tests/read-order.json). Each host applies pending document changes before serving a dependent read. Inside the [server](../crates/server/src/server.rs), five components own the state used for that read.
+
+| Component | Responsibility |
+|---|---|
+| `Workspace` | Parse open buffers and retain the disk indexes restored on close. |
+| `Programs` | Select entrypoints and targets, cache import graphs and refresh alternate programs. |
+| `ExpansionState` | Track macro inputs, live expansions, compiler records and reusable SDK data. |
+| `AnalysisCache` | Track revisions and reuse expression types and reference results. |
+| `ClientState` | Keep presentation preferences and the cancellation callback. |
+
+On an edit, incremental indexing and type reuse share the same check for a change confined to a method body. When replacing an open index, `ExpansionState::replace_index` compares the old and new indexes once to produce an `EditImpact`. Graph invalidation and analysis eviction use that classification. A safe local reparse alone cannot guarantee that a cached answer is still valid.
+
+Keep dispatch decisions in semantic analysis. For example, an indexed call like `obj.transform(&.[0])` records the outer send. Analysis selects the overload and determines the block input before looking up the subscript. For macros, check each provisional member against the rendered declarations. Several generated members can share one invocation span.
+
+Native inspection uses the server's typed symbol, definition and reference APIs. Keep locations and type evidence intact until rendering a protocol response. For changes to indexed inference, run `cargo test --locked --test compiler_conformance -- --ignored` with Crystal on PATH. The test checks small programs with `crystal build --no-codegen` and compares Microlite's answers for declarations in the same buffer, on disk and in another open buffer.
+
 ## Prepare a release
 
 Keep the version bump and release notes in one commit.

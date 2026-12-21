@@ -100,7 +100,11 @@ Inspection results and compact locations use one-based positions and workspace-r
 
 When a generated declaration has an identifiable origin, definition includes the invocation and the macro. A declaration shared by several generated methods cannot identify their references. Inspect a call site in that case. A tilde marks a partial inferred type.
 
+`inspect_symbol` includes `macro_origin` when available. A `provisional` member comes from the index, `live` means Microlite confirmed it during expansion, and `compiler` means the member came from a compiler expansion record. When inference relies on a unique generic instantiation, `specialization` identifies it. For example, a field may appear as `Array(User)` inside `Pool(User)`. If another specialization is in scope, the result may stay at `Array(T)`. An optional `incomplete_reason` describes why inference stopped.
+
 For fields, inspection and compact references separate backing storage, constructor parameters and resolved named arguments from direct reads. Rename warnings list annotations and mixins to review for external names, including serialization keys and template attributes. They cannot prove how a macro maps the field or whether an explicit key preserves it. These queries never edit code.
+
+MCP checks for saved changes before each request or batch. On macOS and Linux it polls kqueue or inotify and checks changed files. Directory changes, lost events or incomplete watch coverage trigger a workspace scan. Other platforms scan on every refresh. Set `MICROLITE_PROFILE=1` to see refresh and query timings on stderr.
 
 ## Live diagnostics and quick fixes
 
