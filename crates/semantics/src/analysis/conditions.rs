@@ -337,6 +337,18 @@ pub(super) fn joined_at<'a>(id: Node<'a>, use_site: Node<'a>) -> Option<Node<'a>
     {
         return None;
     }
+    // A handler can run before the first assignment, or between writes.
+    for clause in ancestors(use_site).take_while(|n| n.start_byte() > id.start_byte()) {
+        if matches!(clause.kind(), "rescue" | "ensure")
+            && clause
+                .parent()?
+                .child_by_field_name("body")?
+                .byte_range()
+                .contains(&id.start_byte())
+        {
+            return Some(clause);
+        }
+    }
     ancestors(id)
         .skip(2)
         .take_while(|n| !is_scope(n.kind()) && n.end_byte() <= use_site.start_byte())
@@ -377,7 +389,29 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let name = self.doc.source(id);
-        let writes = reaching_writes(self.doc, root, name)?;
+        let (root, writes) = if matches!(root.kind(), "rescue" | "ensure") {
+            let parent = root.parent()?;
+            let mut possible = Vec::new();
+            collect_bindings(parent.child_by_field_name("body")?, &mut possible);
+            if root.kind() == "ensure" {
+                for arm in parent.children_by_field_name("rescue", &mut parent.walk()) {
+                    collect_bindings(arm, &mut possible);
+                }
+                if let Some(arm) = parent.child_by_field_name("else") {
+                    collect_bindings(arm, &mut possible);
+                }
+            }
+            let mut writes = vec![None];
+            writes.extend(
+                possible
+                    .into_iter()
+                    .filter(|n| self.doc.source(*n) == name)
+                    .map(Some),
+            );
+            (parent, writes)
+        } else {
+            (root, reaching_writes(self.doc, root, name)?)
+        };
         let written = |id: Node<'a>| {
             let value = id
                 .parent()

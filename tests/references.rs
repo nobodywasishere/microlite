@@ -1738,3 +1738,24 @@ fn a_destructured_splat_binds_the_name_without_the_star() {
         );
     }
 }
+
+#[test]
+fn rescued_locals_keep_their_identity_within_the_protected_block() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        "def run\n loop do\n  item = yield\n rescue\n  use(item)\n ensure\n  clean(item)\n end\n loop do\n  item = 2\n  use(item)\n end\nend",
+    );
+    let hits = refs(&mut server, ENTRY, 2, 3, true);
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    assert_eq!(refs(&mut server, ENTRY, 4, 7, true), hits);
+    let edit = rename(&mut server, ENTRY, 4, 7, Some("value"));
+    assert_eq!(
+        edit["result"]["documentChanges"][0]["edits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}

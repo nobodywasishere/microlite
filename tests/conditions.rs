@@ -307,3 +307,28 @@ fn case_subject_assignment_is_visible_without_assuming_truth() {
         json!([])
     );
 }
+
+#[test]
+fn interrupted_writes_are_visible_but_not_guaranteed() {
+    for (body, ty) in [
+        ("begin; x = 1; rescue; ¦x; end", "Int32?"),
+        ("begin; x = 1; ensure; ¦x; end", "Int32?"),
+        ("x = false; begin; x = 1; rescue; ¦x; end", "Bool | Int32"),
+        (
+            "begin; x = 1; x = false; rescue; ¦x; end",
+            "Bool | Int32 | Nil",
+        ),
+        ("begin; x = 1; rescue x; ¦x; end", "Exception"),
+        ("begin; x = 1; rescue; x = true; ¦x; end", "Bool"),
+        ("x = 1; rescue; ¦x", "Int32?"),
+    ] {
+        let source = format!("def read\n {body}\nend");
+        assert_eq!(
+            query("hover", &source)["contents"]["value"],
+            format!("x : {ty}"),
+            "{source}"
+        );
+    }
+    let source = "def read\n begin\n  result = yield\n rescue\n  re¦sult\n end\nend";
+    assert_eq!(query("definition", source)[0]["range"]["start"]["line"], 3);
+}

@@ -387,8 +387,15 @@ impl<'a> Ctx<'a> {
                         .filter(|id| id.kind() == "identifier"),
                 );
             }
+            if outer.kind() == "rescue"
+                && let Some(error) = outer.child_by_field_name("variable")
+                && error.end_byte() <= byte
+            {
+                visible.push(error);
+            }
             let body = match outer.kind() {
                 "expressions" | "then" | "ERROR" => Some(outer),
+                "rescue" | "ensure" => outer.parent().and_then(|n| n.child_by_field_name("body")),
                 _ => crate::index::flow::successful_body(outer),
             };
             if let Some(body) = body {
@@ -437,12 +444,6 @@ impl<'a> Ctx<'a> {
                 }
                 // The most recent assignment in this scope shadows earlier ones.
                 visible[start..].reverse();
-            }
-            if outer.kind() == "rescue"
-                && let Some(error) = outer.child_by_field_name("variable")
-                && error.end_byte() <= byte
-            {
-                visible.push(error);
             }
             if outer.is_error() && self.doc.macro_context(node) {
                 // An unfinished block and the enclosing macro can share
