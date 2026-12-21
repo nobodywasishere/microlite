@@ -4,6 +4,13 @@ use super::*;
 use crate::macros::{Inputs, Live};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+// Bound the startup snapshot independently of live graph eviction or a
+// change of primary program. An additional SDK can accompany each consumer.
+pub(super) struct GraphSnapshot {
+    pub(super) cache: IndexCache,
+    pub(super) remaining: usize,
+}
+
 impl Server {
     pub fn load_graph_cache(&mut self, bytes: &[u8]) {
         self.graph_cache = Some(IndexCache::load(bytes));
@@ -11,18 +18,12 @@ impl Server {
 
     pub fn take_graph_cache(&mut self) -> Option<Vec<u8>> {
         let snapshot = self.graph_snapshot.get_mut().unwrap();
-        let cache = snapshot.as_ref()?;
-        // A hover or diagnostic only reads the preferred program. A warm
-        // startup should neither erase the other programs on disk nor force
-        // the first navigation to rebuild them. Retire remaining bytes once
-        // navigation has had a chance to reuse them.
-        if !cache.has_writes() {
-            if !cache.has_unread() || !self.alternates.get_mut().unwrap().is_empty() {
-                snapshot.take();
-            }
-            return None;
+        let pending = snapshot.as_mut()?;
+        let bytes = pending.cache.checkpoint();
+        if pending.remaining == 0 {
+            snapshot.take();
         }
-        snapshot.take()?.finish()
+        bytes
     }
 
     pub(super) fn graph_key(

@@ -27,6 +27,7 @@ pub struct IndexCache {
     previous: BTreeMap<u64, Vec<u8>>,
     current: BTreeMap<u64, Vec<u8>>,
     changed: bool,
+    checkpointed: bool,
     // Only used for graph snapshots. A snapshot must not pin evicted programs.
     overlays: BTreeMap<u64, Weak<Index>>,
 }
@@ -51,12 +52,17 @@ impl IndexCache {
         })
     }
 
-    pub fn has_writes(&self) -> bool {
-        self.changed
-    }
-
-    pub fn has_unread(&self) -> bool {
-        !self.previous.is_empty()
+    // Graph construction spans several requests. Keep validated entries and
+    // weak overlay references available for the next consumer, but publish
+    // only when a newly recorded graph has changed the snapshot.
+    pub fn checkpoint(&mut self) -> Option<Vec<u8>> {
+        if !self.changed {
+            return None;
+        }
+        let bytes = self.encode()?;
+        self.changed = false;
+        self.checkpointed = true;
+        Some(bytes)
     }
 
     // Drop entries for files the current scan didn't encounter. Avoid
@@ -65,6 +71,10 @@ impl IndexCache {
         if !self.changed && self.previous.is_empty() {
             return None;
         }
+        self.encode()
+    }
+
+    fn encode(&self) -> Option<Vec<u8>> {
         // Reserve the header and serialize directly into the final buffer.
         // Postcard uses at most ten bytes per u64 key or length.
         let offset = VERSION.len() + 8;
@@ -94,6 +104,9 @@ impl IndexCache {
 
     pub fn read<T: serde::de::DeserializeOwned>(&mut self, key: u64) -> Option<T> {
         if let Some(data) = self.previous.remove(&key) {
+            // A checkpoint omitted unread entries. If a later request can
+            // still use one, include it again in the next published graph.
+            self.changed |= self.checkpointed;
             self.current.insert(key, data);
         }
         let data = self.current.get(&key)?;
@@ -185,6 +198,23 @@ impl Index {
 mod tests {
     use super::*;
     use crate::observable::Changes;
+
+    #[test]
+    fn a_late_cache_hit_survives_an_earlier_checkpoint() {
+        let mut saved = IndexCache::default();
+        saved.write(2, &42u8);
+        saved.write(4, &43u8);
+        let mut cache = IndexCache::load(&saved.finish().unwrap());
+        assert_eq!(cache.read::<u8>(2), Some(42));
+        assert!(cache.checkpoint().is_none());
+        cache.write(6, &44u8);
+        let partial = cache.checkpoint().unwrap();
+        assert!(!IndexCache::load(&partial).contains(4));
+        assert_eq!(cache.read::<u8>(4), Some(43));
+        let full = IndexCache::load(&cache.checkpoint().unwrap());
+        assert!([2, 4, 6].into_iter().all(|k| full.contains(k)));
+        assert!(cache.checkpoint().is_none());
+    }
 
     #[test]
     fn single_buffer_matches_previous_snapshot_format() {

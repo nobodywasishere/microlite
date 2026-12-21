@@ -670,3 +670,69 @@ fn shared_callers_are_reported_once_beyond_the_live_program_cache() {
     );
     assert_eq!(rename["documentChanges"].as_array().unwrap().len(), 33);
 }
+
+#[test]
+fn later_references_extend_the_navigation_snapshot() {
+    fn load(bytes: &[u8]) -> Server {
+        let mut s = start(json!({}));
+        s.load_project_cache(&[]);
+        s.load_graph_cache(bytes);
+        let view = "class Item; def price; 1; end; end\nItem.new.price";
+        file(&mut s, "view", view);
+        for root in ["api", "worker"] {
+            file(&mut s, root, "require \"./view\"\nItem.new.price");
+        }
+        file(
+            &mut s,
+            "spec/item_spec",
+            "require \"../view\"\nItem.new.price",
+        );
+        open(&mut s, view);
+        s
+    }
+    let references = |s: &mut Server| {
+        rpc(
+            s,
+            "textDocument/references",
+            json!({
+                "textDocument":{"uri":DOC},"position":{"line":0,"character":17},
+                "context":{"includeDeclaration":false}
+            }),
+        )
+    };
+    let mut cold = load(&[]);
+    at(&mut cold, "hover", 1, 10);
+    let primary = cold.take_graph_cache().unwrap();
+    assert_eq!(at(&mut cold, "definition", 1, 10)[0]["uri"], DOC);
+    let production = cold.take_graph_cache().expect("save production programs");
+    assert!(production.len() > primary.len());
+    assert!(cold.take_graph_cache().is_none());
+    let refs = references(&mut cold);
+    assert_eq!(refs.as_array().unwrap().len(), 4);
+    let full = cold.take_graph_cache().expect("save spec consumers");
+    assert!(full.len() > production.len());
+
+    // A partial snapshot can also grow on the next launch.
+    let mut partial = load(&production);
+    at(&mut partial, "definition", 1, 10);
+    assert!(partial.take_graph_cache().is_none());
+    assert_eq!(references(&mut partial), refs);
+    assert!(partial.take_graph_cache().is_some());
+
+    // A saved file change stops publication, even for a still-valid root.
+    let mut changed = load(&production);
+    at(&mut changed, "definition", 1, 10);
+    file(
+        &mut changed,
+        "spec/item_spec",
+        "require \"../view\"\nItem.new.price\nItem.new.price",
+    );
+    assert_eq!(references(&mut changed).as_array().unwrap().len(), 5);
+    assert!(changed.take_graph_cache().is_none());
+
+    let mut warm = load(&full);
+    at(&mut warm, "definition", 1, 10);
+    assert!(warm.take_graph_cache().is_none());
+    assert_eq!(references(&mut warm), refs);
+    assert!(warm.take_graph_cache().is_none(), "all consumers restored");
+}

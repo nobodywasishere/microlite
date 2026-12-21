@@ -375,6 +375,8 @@ impl Server {
     }
 }
 
+pub(super) const ALTERNATE_LIMIT: usize = 4;
+
 // Keep alternate expansions separate. Never install their
 // generated indexes, inferred types or diagnostic reports in the editor.
 pub(super) struct Alternate {
@@ -423,31 +425,30 @@ impl Server {
         if self.cancelled() {
             return None;
         }
-        const LIMIT: usize = 4;
         let mut snapshot = {
             let recent = self.alternates.lock().unwrap();
             if let Some(program) = recent.iter().find(|p| p.root == root) {
                 profile::expansion("hit", root);
                 return Some(program.clone());
             }
-            // The first settled request might be a caller search. Let it
-            // populate the same bounded snapshot as navigation. No worker
-            // holds a server lock while expanding a program.
-            if recent.len() < LIMIT {
-                self.graph_snapshot.lock().unwrap().take()
-            } else {
-                None
-            }
+            // Borrow across expansion without holding a lock. A later
+            // references request may reach more roots than navigation did.
+            self.graph_snapshot
+                .lock()
+                .unwrap()
+                .take_if(|s| s.remaining > 0)
         };
         profile::expansion("miss", root);
-        let program = self.expand_alternate(uri, root, cache, snapshot.as_mut());
-        if snapshot.is_some() {
-            *self.graph_snapshot.lock().unwrap() = snapshot;
+        let program =
+            self.expand_alternate(uri, root, cache, snapshot.as_mut().map(|s| &mut s.cache));
+        if let Some(mut pending) = snapshot {
+            pending.remaining -= 1;
+            *self.graph_snapshot.lock().unwrap() = Some(pending);
         }
         let program = std::sync::Arc::new(program?);
         let mut recent = self.alternates.lock().unwrap();
         recent.push_front(program.clone());
-        recent.truncate(LIMIT);
+        recent.truncate(ALTERNATE_LIMIT);
         Some(program)
     }
 
