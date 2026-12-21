@@ -39,6 +39,9 @@ struct Number
   def -(other : BigFloat) : BigFloat; end
   def /(other : BigFloat) : BigFloat; end
 end
+struct Float64
+  def self.new(value) : self; end
+end
 "#;
 
 fn query(kind: &str, snippet: &str) -> Value {

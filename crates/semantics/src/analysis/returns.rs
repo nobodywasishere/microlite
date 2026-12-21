@@ -76,12 +76,8 @@ impl<'a> Ctx<'a> {
             *budget = Limits::consume_summary(*budget)?;
             return Some(output.clone());
         }
-        if target.class
-            && name == "new"
-            && !matches.is_empty()
-            && matches
-                .iter()
-                .all(|(_, d)| self.constructs_receiver(target, d, budget))
+        if !matches.is_empty()
+            && self.constructs_receiver(target, name, matches.iter().map(|&(_, d)| d), budget)
         {
             return Some(Receiver {
                 name: target.name.clone(),
@@ -662,12 +658,13 @@ impl<'a> Ctx<'a> {
                 let implicit = !shape.block && methods.is_empty();
                 let (candidates, partial) =
                     self.class_candidates(&class, &methods, target, method, shape, budget);
-                let result = if name == "new"
-                    && (implicit || !candidates.is_empty())
-                    && candidates
-                        .iter()
-                        .all(|(_, d)| self.constructs_receiver(&class, d, budget))
-                {
+                let result = if (implicit || !candidates.is_empty())
+                    && self.constructs_receiver(
+                        &class,
+                        name,
+                        candidates.iter().map(|&(_, d)| d),
+                        budget,
+                    ) {
                     Receiver {
                         name: class.name,
                         class: false,
@@ -927,12 +924,7 @@ impl<'a> Ctx<'a> {
         };
         // A module method can run on a metaclass via extend. Only dispatch
         // tells us whether its implicit new is a constructor or an ordinary send.
-        if target.class
-            && name == "new"
-            && matches
-                .iter()
-                .all(|(_, d, _)| self.constructs_receiver(target, d, budget))
-        {
+        if self.constructs_receiver(target, name, matches.iter().map(|(_, d, _)| *d), budget) {
             return self.class_result(
                 Receiver {
                     name: target.name.clone(),
@@ -980,17 +972,25 @@ impl<'a> Ctx<'a> {
         result.finish()
     }
 
-    pub(super) fn constructs_receiver(
+    // Apply the same constructor rule to live dispatch, closed summaries
+    // and calls through generic projections. The caller checks arity and
+    // decides whether an implicit constructor is available.
+    pub(super) fn constructs_receiver<'d>(
         &self,
         target: &Receiver,
-        d: &Declaration,
+        name: &str,
+        mut methods: impl Iterator<Item = &'d Declaration>,
         budget: &mut u8,
     ) -> bool {
-        d.name != "new"
-            || self
-                .indexed_summary(d)
-                .and_then(|summary| self.delegated_type(target, d, summary, budget))
-                .is_some_and(|result| result.name == target.name)
+        target.class
+            && name == "new"
+            && methods.all(|d| {
+                d.name != "new"
+                    || self
+                        .indexed_summary(d)
+                        .and_then(|summary| self.delegated_type(target, d, summary, budget))
+                        .is_some_and(|result| result.name == target.name)
+            })
     }
 
     // Every return path must either produce this exact class or delegate

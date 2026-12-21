@@ -1470,17 +1470,6 @@ fn summarize_value(
                 .or_else(|| receiver_projection(paths, doc, method, expr, depth))
         }
         "call"
-            if method.child_by_field_name("class").is_none()
-                && expr
-                    .child_by_field_name("method")
-                    .is_some_and(|m| doc.source(m) == "new")
-                && expr
-                    .child_by_field_name("receiver")
-                    .is_some_and(|r| doc.source(r) == "self.class") =>
-        {
-            Some(Summary::Receiver)
-        }
-        "call"
             if expr.child_by_field_name("receiver").is_none() && expr.child(0)?.kind() != "::" =>
         {
             returns::check_block(doc, expr)?;
@@ -1517,12 +1506,27 @@ fn summarize_value(
                     operand: Box::new(operand),
                 });
             }
-            if class.kind() != "constant" {
+            let owner = if class.kind() == "constant" {
+                doc.source(class)
+            } else if method.child_by_field_name("class").is_none()
+                && class.kind() == "call"
+                && class
+                    .child_by_field_name("receiver")
+                    .is_some_and(|r| r.kind() == "self")
+                && class
+                    .child_by_field_name("method")
+                    .is_some_and(|m| doc.source(m) == "class")
+                && class.child_by_field_name("arguments").is_none()
+                && class.child_by_field_name("block").is_none()
+            {
+                // Specialize self at dispatch, including inherited factory calls.
+                "self"
+            } else {
                 return receiver_projection(paths, doc, method, expr, 0);
-            }
-            let name = doc.source(expr.child_by_field_name("method")?);
+            };
+            let name = doc.source(operator);
             Some(Summary::ClassCall {
-                owner: paths.typed(doc.source(class)),
+                owner: paths.typed(owner),
                 name: name.to_owned(),
                 call: Box::new(returns::CallShape::new(doc, expr, input())?),
             })

@@ -1170,3 +1170,24 @@ fn shorthand_subscripts_dispatch_the_enclosing_method() {
         }
     }
 }
+
+#[test]
+fn self_class_calls_dispatch_inherited_and_overloaded_factories() {
+    let lib = r#"class Base
+  def make; self.class.new(1); end
+  def label; self.class.label; end
+end
+class Child < Base
+  def self.new(key : Int32) : Bool; true; end
+  def self.new(key : String) : String; key; end
+  def self.label : Symbol; :child; end
+end"#;
+    for (method, expected) in [("make", "Bool"), ("label", "Symbol")] {
+        let h = hover(
+            &format!("def read(x : Child)\n v = x.{method}\n ¦v\nend"),
+            lib,
+            false,
+        );
+        assert_eq!(h["contents"]["value"], format!("v : {expected}"));
+    }
+}

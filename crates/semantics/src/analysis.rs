@@ -1382,12 +1382,7 @@ impl<'a> Ctx<'a> {
             return self.selected_result(node, &target, name, matches, dispatch, depth + 1);
         }
         let mut budget = Limits::summary_budget(depth)?;
-        if target.class
-            && name == "new"
-            && matches
-                .iter()
-                .all(|(_, d)| self.constructs_receiver(target, d, &mut budget))
-        {
+        if self.constructs_receiver(target, name, matches.iter().map(|&(_, d)| d), &mut budget) {
             let inferred = match matches {
                 [(_, ctor)] => self.constructed_type(node, target, ctor, dispatch, depth + 1),
                 _ => None,
