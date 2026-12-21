@@ -468,15 +468,15 @@ impl<'a> Ctx<'a> {
                     let name = vars.resolve(self, target, method, ty, false)?;
                     return (name != UNKNOWN).then(|| self.paths.member(&name));
                 }
-                let mut result = self.specialize(target, method.owner(), ty)?;
+                let mut result = self.specialize_ref(target, method.owner(), ty)?;
                 if method.foreign {
-                    result = self.unalias(&result)?;
+                    result = self.paths.resolved(ty, &self.unalias(&result)?);
                 }
                 if let Some(instance) = super::Syntax::instance(&result) {
                     return Some(self.paths.class(instance));
                 }
                 Some(Receiver {
-                    name: self.paths.resolved(ty, &result),
+                    name: result,
                     class: false,
                 })
             }
@@ -718,9 +718,7 @@ impl<'a> Ctx<'a> {
                     return None;
                 }
                 Some(Receiver {
-                    name: self
-                        .paths
-                        .resolved(ty, &self.specialize(target, method.owner(), ty)?),
+                    name: self.specialize_ref(target, method.owner(), ty)?,
                     class: false,
                 })
             }

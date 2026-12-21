@@ -311,6 +311,21 @@ impl Ctx<'_> {
         Some(Alias::spelling(alias, path, in_slot))
     }
 
+    /// Retain the binder when a restriction is unchanged. The receiver
+    /// already owns the concrete type of self, including its generic slots.
+    pub(super) fn specialize_ref(
+        &self,
+        recv: &Receiver,
+        owner: &str,
+        ty: &TypeRef,
+    ) -> Option<TypeRef> {
+        if !owner.is_empty() && ty.is_bare_self() {
+            return Some(recv.name.clone());
+        }
+        let resolved = self.specialize(recv, owner, ty)?;
+        Some(self.paths.resolved(ty, &resolved))
+    }
+
     pub(crate) fn specialize(&self, recv: &Receiver, owner: &str, ty: &str) -> Option<String> {
         if owner.is_empty() || !Limits::fits_type(ty) {
             return Some(self.resolve_in(owner, ty));

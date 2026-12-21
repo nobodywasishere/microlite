@@ -109,6 +109,16 @@ impl TypeRef {
         }
     }
 
+    /// Only a bare self can reuse the receiver verbatim. A normalized
+    /// union or group still needs source-aware substitution.
+    pub fn is_bare_self(&self) -> bool {
+        self.as_str() == "self"
+            && matches!(
+                self.id.and_then(|id| self.paths.get(id)),
+                Some(Ty::SelfType)
+            )
+    }
+
     pub fn is_parameter(&self) -> bool {
         // A bare variable binds the entire argument. A compound restriction
         // can normalize to a single node but still needs ordinary matching.
