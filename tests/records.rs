@@ -223,3 +223,23 @@ fn record_block_declarations_stay_nested_in_the_outline() {
         .collect::<Vec<_>>();
     assert_eq!(names, ["now", "summary", "Detail"]);
 }
+
+#[test]
+fn record_collection_defaults_agree_with_the_rendered_initializer() {
+    let mut parser = parser();
+    let doc = Document::new(&mut parser, "record Report, issues = [] of Issue".into(), 1);
+    let index = Index::collect(&doc);
+    let field = index
+        .declarations
+        .iter()
+        .find(|d| d.name == "@issues")
+        .unwrap();
+    let rendered = Index::rendered_fragment(
+        &Default::default(),
+        &mut parser,
+        "struct Report\n getter issues\n def initialize(@issues = [] of Issue); end\nend".into(),
+        "",
+    )
+    .unwrap();
+    assert!(rendered.confirms(field));
+}

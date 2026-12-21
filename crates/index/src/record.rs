@@ -79,9 +79,13 @@ impl Index {
             let id = field_name(arg).unwrap(); // validated by record_name
             let key = doc.source(id);
             let restriction = declared_type(&self.paths, doc, arg);
-            let ty = restriction
-                .clone()
-                .or_else(|| literal_type(&self.paths, doc, arg.child_by_field_name("rhs")?));
+            // Match the generated initializer's collection element types so
+            // a typed default does not invalidate the entire expansion pass.
+            let ty = restriction.clone().or_else(|| {
+                let rhs = arg.child_by_field_name("rhs")?;
+                super::literal_summary(&self.paths, doc, rhs)
+                    .or_else(|| literal_type(&self.paths, doc, rhs))
+            });
             let suffix = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
             for (kind, prefix) in [
                 (DeclarationKind::Method, "def "),
