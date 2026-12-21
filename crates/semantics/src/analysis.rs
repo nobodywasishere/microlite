@@ -370,7 +370,7 @@ impl<'a> Ctx<'a> {
         let mut path = name.to_owned();
         let mut scope = owner;
         let mut visited = Vec::new();
-        for _ in 0..Limits::ALIASES {
+        'resolve: for _ in 0..Limits::ALIASES {
             if path.starts_with("::") {
                 scope = "";
                 path = path.trim_start_matches("::").to_owned();
@@ -387,15 +387,19 @@ impl<'a> Ctx<'a> {
                     .rmatch_indices("::")
                     .find(|(end, _)| self.has_constant(&base[..*end]))
             {
-                let (prefix, suffix) = base.split_at(end);
+                // Bind one segment at a time. An earlier include cannot
+                // supply a missing child of a later include's namespace.
+                let prefix = &base[..end];
+                let next = base[end + 2..].split("::").next().unwrap();
                 for parent in self
                     .method_scopes(&self.paths.instance(prefix))
                     .into_iter()
                     .skip(1)
                 {
-                    let candidate = format!("{}{suffix}", parent.name);
-                    if self.has_constant(&candidate) {
-                        return format!("{candidate}{}", &qualified[base.len()..]);
+                    if self.has_constant(&qualify(&parent.name, next)) {
+                        path = qualify(&parent.name, &qualified[end + 2..]);
+                        scope = "";
+                        continue 'resolve;
                     }
                 }
             }

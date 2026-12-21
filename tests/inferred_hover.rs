@@ -1055,3 +1055,31 @@ fn private_parameter_examples_are_local_to_resolved_calls() {
     let two = source.replace("put(1)", "put(1)\n    put(false)");
     assert_eq!(hover(&two, "", true)["contents"]["value"], "item : _");
 }
+
+#[test]
+fn included_namespace_shadows_the_entire_subtree() {
+    let lib = r#"module Old
+  module Frames
+    class Open; end
+  end
+end
+module New
+  module Frames; end
+end
+module Client
+  include Old
+  include New
+end"#;
+    let source = "def read(item : Client::Frames::Open)\n  it¦em\nend";
+    assert_eq!(
+        hover(source, lib, true)["contents"]["value"],
+        "item : New::Frames::Open"
+    );
+    let nested = format!(
+        "{lib}\nmodule More\n  class Open; end\nend\nmodule New::Frames\n  include More\nend"
+    );
+    assert_eq!(
+        hover(source, &nested, true)["contents"]["value"],
+        "item : More::Open"
+    );
+}
