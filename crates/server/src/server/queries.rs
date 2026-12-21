@@ -7,7 +7,7 @@ use std::borrow::Cow;
 impl Server {
     // Additional files can add candidates even for a known receiver.
     fn completion_list(&self, items: Value, incomplete: bool) -> Value {
-        if incomplete || self.index_state != IndexState::Ready {
+        if incomplete || self.workspace.index_state != IndexState::Ready {
             json!({"isIncomplete": true, "items": items})
         } else {
             items
@@ -15,8 +15,8 @@ impl Server {
     }
 
     pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
-        let f = self.open.get(uri).ok_or(INVALID)?;
-        if self.index_state != IndexState::Ready || syntax_only {
+        let f = self.workspace.open.get(uri).ok_or(INVALID)?;
+        if self.workspace.index_state != IndexState::Ready || syntax_only {
             return Ok(protocol::report(
                 &crate::diagnostics::report(&f.doc, None).value,
             ));
@@ -25,7 +25,7 @@ impl Server {
             return Ok(protocol::report(report));
         }
         self.prepare_live(uri)?;
-        let f = &self.open[uri];
+        let f = &self.workspace.open[uri];
         let view = f.view(self.target(uri));
         let doc = view.map_or(&f.doc, |v| &v.doc);
         let saved = self.memo.types.take(uri);
@@ -135,7 +135,7 @@ impl Server {
 
     pub(super) fn code_action(&self, range: Range<'_>, quickfixes: bool) -> Reply {
         let uri = range.uri;
-        let f = self.open.get(uri).ok_or(INVALID)?;
+        let f = self.workspace.open.get(uri).ok_or(INVALID)?;
         let (start, end) = range.offsets(&f.doc)?;
         if !quickfixes {
             return Ok(json!([]));
@@ -147,7 +147,7 @@ impl Server {
     // Watchers and scans can disagree about casing and drive encoding.
     // Fold only local Windows shard keys. Keep source URIs and symbols exact.
     pub(super) fn shard_key<'a>(&self, dir: &'a str) -> Cow<'a, str> {
-        if !self.windows_files || !dir.starts_with("file://") {
+        if !self.workspace.windows_files || !dir.starts_with("file://") {
             return dir.into();
         }
         let key = dir.to_ascii_lowercase();
@@ -179,7 +179,7 @@ impl Server {
             let root = self.shard_key(dir);
             uri.starts_with(root.as_ref()).then(|| &uri[..root.len()])
         };
-        if let Some(root) = self.stdlib_root.as_deref().and_then(prefix) {
+        if let Some(root) = self.workspace.stdlib_root.as_deref().and_then(prefix) {
             return root;
         }
         let workspace = self
@@ -208,13 +208,13 @@ impl Server {
 
     pub(super) fn query(&mut self, request: Editor<'_>) -> Reply {
         let uri = request.range.uri;
-        if !self.open.contains_key(uri) {
+        if !self.workspace.open.contains_key(uri) {
             return Err(INVALID);
         }
         // During indexing a direct source definition need not wait for
         // provisional macro expansion. Keep it out of the type cache and
         // retain the normal expansion path for generated targets.
-        if self.index_state == IndexState::Scanning
+        if self.workspace.index_state == IndexState::Scanning
             && request.method == Query::Definition
             && Project::find(&self.programs.projects, uri).is_some_and(Project::discovers_library)
             && !self.is_template(uri)
@@ -242,7 +242,7 @@ impl Server {
         let mut answer = result?;
         // Membership and the SDK can change with every scan batch. Keep
         // opening results provisional until the index settles.
-        if self.index_state == IndexState::Scanning {
+        if self.workspace.index_state == IndexState::Scanning {
             return Ok(answer);
         }
         if matches!(
@@ -283,7 +283,7 @@ impl Server {
             compact_unknowns,
         } = request;
         let uri = range.uri;
-        let f = &self.open[uri];
+        let f = &self.workspace.open[uri];
         let view = f.view(self.target(uri));
         // Display preferences are per request. They never change
         // the selected program or invalidate live macro expansion.

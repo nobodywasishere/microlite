@@ -124,38 +124,49 @@ impl Default for Programs {
     }
 }
 
-pub struct Server {
+struct Workspace {
     // Only the initial on-disk indexes share a permanent table. A replacement
     // owns its generation so discarded edits and saves can release their IDs.
     paths: crate::types::Interner,
+    parser: Parser,
     sdk_cache: Option<IndexCache>,
     project_cache: Option<IndexCache>,
-    parser: Parser,
     windows_files: bool,
     // Retain workspace text for on-demand reference searches, never SDK trees.
-    pub(crate) sources: BTreeMap<String, Source>,
-    pub(crate) spellings: Spellings,
+    sources: BTreeMap<String, Source>,
+    spellings: Spellings,
     index_state: IndexState,
-    pub(crate) disk: BTreeMap<String, Index>,
-    pub(crate) stdlib_root: Option<String>,
-    pub(crate) open: BTreeMap<String, OpenFile>,
-    memo: AnalysisCache,
-    client: ClientState,
-    macros: ExpansionState,
-    programs: Programs,
+    disk: BTreeMap<String, Index>,
+    stdlib_root: Option<String>,
+    open: BTreeMap<String, OpenFile>,
 }
 
-impl Default for Server {
+impl Workspace {
+    fn matches_disk(&self, uri: &str, doc: &Document) -> bool {
+        self.sources
+            .get(uri)
+            .is_some_and(|s| s.template == doc.template.is_some() && s.text == doc.text)
+    }
+
+    fn index(&self, path: &str) -> Option<(&str, &Index)> {
+        self.open
+            .get_key_value(path)
+            .map(|(uri, file)| (uri.as_str(), &file.index))
+            .or_else(|| {
+                self.disk
+                    .get_key_value(path)
+                    .map(|(uri, index)| (uri.as_str(), index))
+            })
+    }
+}
+
+impl Default for Workspace {
     fn default() -> Self {
         Self {
-            programs: Default::default(),
-            macros: Default::default(),
-            client: Default::default(),
-            memo: Default::default(),
             paths: Default::default(),
+            parser: crate::parser(),
             sdk_cache: None,
             project_cache: None,
-            parser: crate::parser(),
             windows_files: cfg!(windows),
             sources: BTreeMap::new(),
             spellings: Spellings::default(),
@@ -167,41 +178,50 @@ impl Default for Server {
     }
 }
 
+#[derive(Default)]
+pub struct Server {
+    memo: AnalysisCache,
+    client: ClientState,
+    macros: ExpansionState,
+    programs: Programs,
+    workspace: Workspace,
+}
+
 impl Server {
     // Binary snapshots are host-owned. Never deserialize them from LSP requests.
     pub fn load_sdk_cache(&mut self, bytes: &[u8]) {
-        self.sdk_cache = Some(IndexCache::load(bytes));
+        self.workspace.sdk_cache = Some(IndexCache::load(bytes));
     }
 
     pub fn finish_sdk_cache(&mut self) -> Option<Vec<u8>> {
-        self.sdk_cache.take()?.finish()
+        self.workspace.sdk_cache.take()?.finish()
     }
 
     pub fn load_project_cache(&mut self, bytes: &[u8]) {
-        self.project_cache = Some(IndexCache::load(bytes));
+        self.workspace.project_cache = Some(IndexCache::load(bytes));
     }
 
     pub fn finish_project_cache(&mut self) -> Option<Vec<u8>> {
-        self.project_cache.take()?.finish()
+        self.workspace.project_cache.take()?.finish()
     }
 
     pub fn discard_index_caches(&mut self) {
-        self.sdk_cache = None;
-        self.project_cache = None;
+        self.workspace.sdk_cache = None;
+        self.workspace.project_cache = None;
     }
 
     pub fn begin_indexing(&mut self) {
-        if self.index_state != IndexState::Scanning {
+        if self.workspace.index_state != IndexState::Scanning {
             self.invalidate(ChangeSet::Indexing);
         }
-        self.index_state = IndexState::Scanning;
+        self.workspace.index_state = IndexState::Scanning;
     }
 
     pub fn finish_indexing(&mut self, complete: bool) {
-        if self.index_state == IndexState::Scanning {
+        if self.workspace.index_state == IndexState::Scanning {
             self.invalidate(ChangeSet::Indexing);
         }
-        self.index_state = if complete {
+        self.workspace.index_state = if complete {
             IndexState::Ready
         } else {
             IndexState::Incomplete
@@ -255,7 +275,8 @@ impl Server {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_versions(&self) -> impl Iterator<Item = (&str, i64)> {
-        self.open
+        self.workspace
+            .open
             .iter()
             .map(|(uri, file)| (uri.as_str(), file.doc.version))
     }
@@ -270,9 +291,9 @@ impl Server {
         versioned: bool,
     ) -> Option<Value> {
         let uri = params["textDocument"]["uri"].as_str()?;
-        let before = self.open.get(uri).map(|f| f.doc.version);
+        let before = self.workspace.open.get(uri).map(|f| f.doc.version);
         self.dispatch(method, params).ok()?;
-        let after = self.open.get(uri).map(|f| f.doc.version);
+        let after = self.workspace.open.get(uri).map(|f| f.doc.version);
         if before == after && method != "textDocument/didOpen" {
             return None;
         }
@@ -290,12 +311,12 @@ impl Server {
 
     fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
-            open: &self.open,
-            disk: &self.disk,
-            sources: &self.sources,
-            spellings: &self.spellings,
+            open: &self.workspace.open,
+            disk: &self.workspace.disk,
+            sources: &self.workspace.sources,
+            spellings: &self.workspace.spellings,
             projects: &self.programs.projects,
-            stdlib_root: self.stdlib_root.as_deref(),
+            stdlib_root: self.workspace.stdlib_root.as_deref(),
         }
     }
 
@@ -323,12 +344,6 @@ impl Server {
             })
     }
 
-    fn matches_disk(&self, uri: &str, doc: &Document) -> bool {
-        self.sources
-            .get(uri)
-            .is_some_and(|s| s.template == doc.template.is_some() && s.text == doc.text)
-    }
-
     pub(crate) fn index(&self, uri: &str) -> Option<&Index> {
         self.indexed(uri).map(|(_, index)| index)
     }
@@ -336,11 +351,13 @@ impl Server {
     /// First path components to prioritize in the SDK walk. Names are
     /// hints only and must never be opened as paths.
     pub fn sdk_imports(&self) -> HashSet<String> {
-        self.open
+        self.workspace
+            .open
             .keys()
-            .chain(self.disk.keys())
+            .chain(self.workspace.disk.keys())
             .filter(|uri| {
                 !self
+                    .workspace
                     .stdlib_root
                     .as_ref()
                     .is_some_and(|root| uri.starts_with(root))
@@ -497,7 +514,7 @@ impl Server {
         let target = Project::find(&self.programs.projects, uri)
             .map_or(&self.programs.default_target, |p| &p.program().target);
         // A partial scan can answer queries, but cannot attest to a graph.
-        let mut cache = if self.index_state == IndexState::Ready {
+        let mut cache = if self.workspace.index_state == IndexState::Ready {
             self.programs.graph_cache.take()
         } else {
             None
@@ -505,13 +522,13 @@ impl Server {
         let mut previous_live = std::mem::take(&mut self.macros.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
-        let sdk = self.stdlib_root.as_deref();
+        let sdk = self.workspace.stdlib_root.as_deref();
         let sdk_span = profile::span("sdk");
         let mut sdk_key = sdk.is_none().then_some(0);
         // While the SDK is arriving, its require graph can change in
         // every batch. Expand it only once the scan has settled.
         if let Some(root) = sdk
-            && self.index_state != IndexState::Scanning
+            && self.workspace.index_state != IndexState::Scanning
             && !self.macros.sdk.matches(&self.sdk_files(uri, root), target)
         {
             // Some alternates borrow this SDK instead of keeping their own.
@@ -634,14 +651,7 @@ impl Server {
         if let Some(pair) = self.expanded_index(path) {
             return Some(pair);
         }
-        self.open
-            .get_key_value(path)
-            .map(|(uri, file)| (uri.as_str(), &file.index))
-            .or_else(|| {
-                self.disk
-                    .get_key_value(path)
-                    .map(|(uri, index)| (uri.as_str(), index))
-            })
+        self.workspace.index(path)
     }
 
     // Unsupported load paths can reopen any type. Literal alternatives
@@ -705,10 +715,10 @@ impl Server {
             return None;
         }
         let inputs = self.inputs_for(uri)?;
-        let open = self.open.get(uri);
+        let open = self.workspace.open.get(uri);
         let text = open
             .map(|f| &f.doc.text)
-            .or_else(|| self.sources.get(uri).map(|s| &s.text))?;
+            .or_else(|| self.workspace.sources.get(uri).map(|s| &s.text))?;
         if !text.contains("file_exists?") && !text.contains("read_file") {
             return None;
         }
@@ -869,6 +879,7 @@ impl Server {
         // A standalone Crystal file is its own root. SDK fragments can
         // depend on other files loaded only by their importing program.
         cache.incomplete |= self
+            .workspace
             .stdlib_root
             .as_ref()
             .is_some_and(|root| uri.starts_with(root));
@@ -896,7 +907,7 @@ impl Server {
     ) -> (Scope<'a>, Scope<'a>) {
         let template = self.is_template(uri);
         let project = Project::find(&self.programs.projects, uri);
-        let prelude = self.stdlib_root.as_ref().and_then(|root| {
+        let prelude = self.workspace.stdlib_root.as_ref().and_then(|root| {
             let path = format!("{root}prelude.cr");
             self.index(&path)?;
             Some(self.shared_graph(path, project, cache))
@@ -906,7 +917,7 @@ impl Server {
         // at each such leaf would reorder the graph and invalidate macros.
         cache.incomplete |= prelude.is_none();
         let in_prelude = project
-            .zip(self.stdlib_root.as_ref())
+            .zip(self.workspace.stdlib_root.as_ref())
             .is_some_and(|(p, root)| root.starts_with(&p.root) && uri.starts_with(root))
             && prelude
                 .as_ref()
@@ -928,7 +939,7 @@ impl Server {
         // optional library, compiler tool and platform implementation.
         let mut implicit = prelude.unwrap_or_else(|| {
             // Small SDK fixtures and incomplete installations can lack a prelude.
-            let Some(root) = &self.stdlib_root else {
+            let Some(root) = &self.workspace.stdlib_root else {
                 return Vec::new();
             };
             include_str!("../../../stdlib.txt")
@@ -1121,7 +1132,7 @@ end
         for sdk in [false, true] {
             let mut s = Server::default();
             if sdk {
-                s.stdlib_root = Some("file:///app/".into());
+                s.workspace.stdlib_root = Some("file:///app/".into());
             }
             s.index_source(LIB, Some(lib), None);
             open(&mut s, MAIN, &source("compiler.compile"));
@@ -1206,11 +1217,11 @@ end
         let mut s = Server::default();
         let class = "class Shop::Item\n  def price; 1; end\nend";
         s.index_source(LIB, Some(class), None);
-        let id = s.paths.lookup("Shop::Item").unwrap();
+        let id = s.workspace.paths.lookup("Shop::Item").unwrap();
         s.index_source(MAIN, Some(class), None);
         open(&mut s, MAIN, class);
-        let disk = s.disk[LIB].constants.keys().next().unwrap();
-        let opened = s.open[MAIN].index.methods.keys().next().unwrap();
+        let disk = s.workspace.disk[LIB].constants.keys().next().unwrap();
+        let opened = s.workspace.open[MAIN].index.methods.keys().next().unwrap();
         assert!(std::ptr::eq(disk, opened));
         rpc(
             &mut s,
@@ -1220,12 +1231,12 @@ end
                 "contentChanges":[{"text":format!("class Other; end\n{class}")}]
             }),
         );
-        assert_eq!(s.paths.lookup("Shop::Item"), Some(id));
-        assert_eq!(s.paths.lookup("Other"), None);
-        let changed = &s.open[MAIN].index;
+        assert_eq!(s.workspace.paths.lookup("Shop::Item"), Some(id));
+        assert_eq!(s.workspace.paths.lookup("Other"), None);
+        let changed = &s.workspace.open[MAIN].index;
         assert!(changed.constants.contains_key("Other"));
         assert!(changed.methods.contains_key("Shop::Item"));
-        assert_eq!(Server::default().paths.lookup("Shop::Item"), None);
+        assert_eq!(Server::default().workspace.paths.lookup("Shop::Item"), None);
     }
 
     #[test]
@@ -1254,12 +1265,15 @@ end
             json!({"textDocument":{"uri":LIB}}),
         );
         assert_eq!(hover(&mut s), "answer : Symbol");
-        assert_eq!(s.disk[LIB].declarations[0].selection.start.line, 1);
         assert_eq!(
-            s.sources[LIB].candidates("read"),
+            s.workspace.disk[LIB].declarations[0].selection.start.line,
+            1
+        );
+        assert_eq!(
+            s.workspace.sources[LIB].candidates("read"),
             [saved.find("read").unwrap()]
         );
-        assert!(s.sources[LIB].candidates("old").is_empty());
+        assert!(s.workspace.sources[LIB].candidates("old").is_empty());
     }
 
     #[test]
@@ -1267,11 +1281,11 @@ end
         let mut s = Server::default();
         let text = "# header <%= read(1) %>";
         open(&mut s, MAIN, text);
-        assert!(s.open[MAIN].doc.template.is_none());
+        assert!(s.workspace.open[MAIN].doc.template.is_none());
         s.index_source(MAIN, Some(text), Some("ecr"));
-        assert!(s.sources[MAIN].template);
+        assert!(s.workspace.sources[MAIN].template);
         assert_eq!(
-            s.sources[MAIN].candidates("read"),
+            s.workspace.sources[MAIN].candidates("read"),
             [text.find("read").unwrap()]
         );
     }
@@ -1283,7 +1297,7 @@ end
         s.index_source(MAIN, Some(&source(0)), None);
         open(&mut s, MAIN, &source(1));
         for n in 2..32 {
-            let released = s.open[MAIN].index.paths.release_probe();
+            let released = s.workspace.open[MAIN].index.paths.release_probe();
             rpc(
                 &mut s,
                 "textDocument/didChange",
@@ -1293,8 +1307,8 @@ end
                 }),
             );
             let name = format!("Item{n}");
-            assert!(s.open[MAIN].index.constants.contains_key(&name));
-            assert_eq!(s.paths.lookup(&name), None);
+            assert!(s.workspace.open[MAIN].index.constants.contains_key(&name));
+            assert_eq!(s.workspace.paths.lookup(&name), None);
             if n % 2 == 0 {
                 assert!(released());
                 s.index_source(MAIN, Some(&source(n)), None);
@@ -1359,10 +1373,8 @@ end
 
     #[test]
     fn application_reflection_sees_edited_sdk_signatures_and_undo() {
-        let mut s = Server {
-            stdlib_root: Some("file:///sdk/".into()),
-            ..Server::default()
-        };
+        let mut s = Server::default();
+        s.workspace.stdlib_root = Some("file:///sdk/".into());
         let uri = "file:///sdk/prelude.cr";
         let sdk = "class Item; def read : Int32; Int32.zero; end; end\n{% if true %}def retained; end{% end %}";
         open(&mut s, uri, sdk);

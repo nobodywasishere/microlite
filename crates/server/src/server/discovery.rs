@@ -246,13 +246,15 @@ impl Server {
         let mut g = Discovery::default();
         let mut suites: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let paths: BTreeSet<_> = self
+            .workspace
             .disk
             .keys()
-            .chain(self.open.keys())
+            .chain(self.workspace.open.keys())
             .filter(|p| {
                 p.ends_with(".cr")
                     && p.starts_with(&project.root)
                     && !self
+                        .workspace
                         .stdlib_root
                         .as_ref()
                         .is_some_and(|sdk| p.starts_with(sdk))
@@ -473,11 +475,11 @@ impl Server {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let target = self.target(uri);
         let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
-        let sdk_root = self.stdlib_root.as_deref();
+        let sdk_root = self.workspace.stdlib_root.as_deref();
         let mut sdk = None;
         let mut sdk_key = sdk_root.is_none().then_some(0);
         if let Some(prefix) = sdk_root
-            && self.index_state != IndexState::Scanning
+            && self.workspace.index_state != IndexState::Scanning
         {
             let sdk_files = Self::sdk_scope(prefix, files.clone(), prelude.clone());
             if snapshot.is_some() {

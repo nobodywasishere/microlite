@@ -127,7 +127,8 @@ pub(super) enum ChangeSet<'a> {
 
 impl Server {
     fn sdk_file(&self, uri: &str) -> bool {
-        self.stdlib_root
+        self.workspace
+            .stdlib_root
             .as_ref()
             .is_some_and(|root| uri.starts_with(root))
     }
@@ -137,7 +138,7 @@ impl Server {
         // SDK sources aren't nodes of the workspace graph. While scanning,
         // only their availability for require checks can change. Recompute
         // those at finish_indexing, before rename and diagnostics run.
-        let sdk_batch = self.index_state == IndexState::Scanning
+        let sdk_batch = self.workspace.index_state == IndexState::Scanning
             && matches!(&change, Disk { sdk: true, uri, .. }
                 if self.sdk_file(uri) && Project::find(&self.programs.projects, uri).is_none());
         // Only extend a snapshot within the same saved workspace. Opening
@@ -160,7 +161,8 @@ impl Server {
                 if !current {
                     self.memo.revisions.tree(
                         uri,
-                        self.disk.contains_key(uri) || self.open.contains_key(uri),
+                        self.workspace.disk.contains_key(uri)
+                            || self.workspace.open.contains_key(uri),
                     );
                     let inputs = self.macros.inputs.get_mut().unwrap();
                     inputs.changed(uri);
@@ -179,10 +181,10 @@ impl Server {
             }
             Overlay { uri, changed } => {
                 // Even a byte-identical reopen creates a different tree.
-                let opening = self.open.contains_key(uri);
+                let opening = self.workspace.open.contains_key(uri);
                 self.memo
                     .revisions
-                    .tree(uri, opening || self.disk.contains_key(uri));
+                    .tree(uri, opening || self.workspace.disk.contains_key(uri));
                 if changed {
                     let inputs = self.macros.inputs.get_mut().unwrap();
                     if opening {
@@ -202,7 +204,7 @@ impl Server {
             Edit(uri, index, old) => self.replace_index(uri, std::mem::take(index), old),
             Target(root) => {
                 self.macros.inputs.get_mut().unwrap().reset(root);
-                for (uri, file) in &mut self.open {
+                for (uri, file) in &mut self.workspace.open {
                     if root.is_none_or(|root| uri.starts_with(root)) {
                         file.view.take();
                     }
@@ -251,7 +253,7 @@ impl Server {
         self.memo.evict_stale();
         let rev = &self.memo.revisions;
         if rev.program == rev.now {
-            for file in self.open.values_mut() {
+            for file in self.workspace.open.values_mut() {
                 file.hosts.take();
                 file.report.take();
             }
@@ -274,7 +276,11 @@ impl Server {
         old: Option<(&tree_sitter::Tree, usize, &str)>,
     ) {
         let sdk_file = self.sdk_file(uri);
-        let f = self.open.get_mut(uri).expect("editing an open document");
+        let f = self
+            .workspace
+            .open
+            .get_mut(uri)
+            .expect("editing an open document");
         let impact = self.macros.replace_index(uri, f, &next, sdk_file);
         self.memo.revisions.edited(uri, &impact);
         let changes = impact.declarations;
@@ -321,7 +327,7 @@ impl Server {
                 .references
                 .retain(|memo| !memo.affected_by(uri, &edit));
             // Reports and template hosts have no complete read set.
-            for file in self.open.values_mut() {
+            for file in self.workspace.open.values_mut() {
                 file.report.take();
                 file.hosts.take();
             }

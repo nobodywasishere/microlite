@@ -38,7 +38,7 @@ impl Server {
         sdk.hash(&mut hash);
         self.target(uri).hash(&mut hash);
         Project::target_key(&self.programs.projects, &self.programs.default_target).hash(&mut hash);
-        self.stdlib_root.hash(&mut hash);
+        self.workspace.stdlib_root.hash(&mut hash);
         if sdk.is_some() {
             Project::find(&self.programs.projects, uri)
                 .map(|p| &p.root)
@@ -48,14 +48,15 @@ impl Server {
         for &(path, _) in files {
             if self.expanded_index(path).is_some()
                 || self
+                    .workspace
                     .open
                     .get(path)
-                    .is_some_and(|open| !self.matches_disk(path, &open.doc))
+                    .is_some_and(|open| !self.workspace.matches_disk(path, &open.doc))
             {
                 return None;
             }
             path.hash(&mut hash);
-            self.disk.get(path)?.source_key?.hash(&mut hash);
+            self.workspace.disk.get(path)?.source_key?.hash(&mut hash);
         }
         Some(hash.finish())
     }

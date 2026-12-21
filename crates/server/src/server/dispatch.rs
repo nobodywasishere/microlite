@@ -54,7 +54,7 @@ impl Server {
                 |s, p| protocol::selection(&s.file(p)?.doc, &p["positions"]).ok_or(INVALID)
             }
             "textDocument/prepareRename" | "textDocument/rename"
-                if self.index_state != IndexState::Ready =>
+                if self.workspace.index_state != IndexState::Ready =>
             {
                 return Err((-32803, "Rename requires a complete workspace index"));
             }
@@ -110,18 +110,18 @@ impl Server {
     }
 
     fn file(&self, p: &Value) -> Reply<&OpenFile> {
-        self.open.get(uri(p)?).ok_or(INVALID)
+        self.workspace.open.get(uri(p)?).ok_or(INVALID)
     }
 
     fn live_file(&mut self, uri: &str) -> Reply<&OpenFile> {
-        if !self.open.contains_key(uri) {
+        if !self.workspace.open.contains_key(uri) {
             return Err(INVALID);
         }
         self.prepare_live(uri)?;
         if self.cancelled() {
             return Err(CANCELLED);
         }
-        Ok(&self.open[uri])
+        Ok(&self.workspace.open[uri])
     }
 
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
@@ -137,12 +137,12 @@ impl Server {
     }
 
     fn rename_at(&self, Cursor { uri, byte }: Cursor<'_>, new_name: Option<&str>) -> Reply {
-        self.rename(uri, &self.open[uri].doc, byte, new_name)
+        self.rename(uri, &self.workspace.open[uri].doc, byte, new_name)
             .map_err(|reason| (-32803, reason))
     }
 
     fn document_links(&self, uri: &str) -> Reply {
-        let file = self.open.get(uri).ok_or(INVALID)?;
+        let file = self.workspace.open.get(uri).ok_or(INVALID)?;
         let doc = file
             .view(self.target(uri))
             .map_or(&file.doc, |view| &view.doc);
@@ -166,7 +166,7 @@ impl Server {
             ["completionItem"]["labelDetailsSupport"]
             .as_bool()
             .unwrap_or(false);
-        self.windows_files = params["microliteHost"]["platform"]
+        self.workspace.windows_files = params["microliteHost"]["platform"]
             .as_str()
             .map_or(cfg!(windows), |host| host == "win32");
         self.client.compact_unknowns = params["initializationOptions"]["compactUnknowns"]

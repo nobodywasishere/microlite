@@ -15,6 +15,7 @@ impl Server {
     fn editable(&self, uri: &str) -> bool {
         uri != self.macros.macro_api.uri
             && !self
+                .workspace
                 .stdlib_root
                 .as_ref()
                 .is_some_and(|root| uri.starts_with(root))
@@ -64,9 +65,10 @@ impl Server {
             let mut checked: BTreeSet<_> =
                 analysis.program.files.iter().map(|(uri, _)| *uri).collect();
             let others = self
+                .workspace
                 .sources
                 .keys()
-                .chain(self.open.keys())
+                .chain(self.workspace.open.keys())
                 .filter(|uri| checked.insert(uri.as_str()))
                 .filter_map(|uri| Some((uri.as_str(), self.index(uri)?)));
             let is_constant = analysis.check_declarations(declaration, name, others, |uri| {
@@ -144,7 +146,7 @@ impl Server {
         let changes: Vec<_> = edits
             .into_iter()
             .map(|(uri, edits)| {
-                let version = self.open.get(uri).map(|f| f.doc.version);
+                let version = self.workspace.open.get(uri).map(|f| f.doc.version);
                 json!({"textDocument":{"uri":uri, "version":version},"edits":edits})
             })
             .collect();

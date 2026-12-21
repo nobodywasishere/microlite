@@ -49,7 +49,7 @@ impl Server {
     // A checkout can supply its own SDK. Compiler records merged into a
     // cached SDK expansion must disappear when the snapshot is replaced.
     pub(super) fn clear_reflected_sdk(&mut self) {
-        if let Some(root) = &self.stdlib_root
+        if let Some(root) = &self.workspace.stdlib_root
             && self
                 .macros
                 .expansions
@@ -86,10 +86,11 @@ impl Server {
             .edited_providers
             .remove(uri)
             .is_some();
-        if let Some(file) = self.open.get(uri)
+        if let Some(file) = self.workspace.open.get(uri)
             && let Some(project) = Project::find(&self.programs.projects, uri)
-            && !self.matches_disk(uri, &file.doc)
+            && !self.workspace.matches_disk(uri, &file.doc)
             && self
+                .workspace
                 .disk
                 .get(uri)
                 .into_iter()
@@ -109,12 +110,12 @@ impl Server {
         let Some(snapshot) = self.macros.expansions.files.get_mut(uri) else {
             return;
         };
-        let saved = &self.sources[uri].text;
+        let saved = &self.workspace.sources[uri].text;
         let original;
-        let doc = if let Some(file) = self.open.get(uri) {
+        let doc = if let Some(file) = self.workspace.open.get(uri) {
             &file.doc
         } else {
-            original = Document::new(&mut self.parser, saved.clone(), 0);
+            original = Document::new(&mut self.workspace.parser, saved.clone(), 0);
             &original
         };
         let prefix = doc
@@ -136,7 +137,7 @@ impl Server {
             {
                 snapshot.index.add_expansion(
                     doc,
-                    &mut self.parser,
+                    &mut self.workspace.parser,
                     record.position,
                     &record.owner,
                     &record.source,
@@ -179,7 +180,7 @@ impl Server {
         for Expansion(uri, line, column, owner, source) in records {
             let uri = uri.as_str();
             if !uri.ends_with(".cr")
-                || !self.sources.contains_key(uri)
+                || !self.workspace.sources.contains_key(uri)
                 || Project::find(&self.programs.projects, uri).is_none_or(|p| p.root != root)
             {
                 continue;
@@ -195,10 +196,11 @@ impl Server {
         // Reflection reports an owner shell at its first generated method.
         // Keep the physical type declaration, even if a different file opened it.
         let known_types: HashSet<_> = self
+            .workspace
             .disk
             .iter()
             .filter(|(uri, _)| {
-                !self.sources.contains_key(*uri)
+                !self.workspace.sources.contains_key(*uri)
                     || Project::find(&self.programs.projects, uri).is_some_and(|p| p.root == root)
             })
             .flat_map(|(_, idx)| {
@@ -210,7 +212,11 @@ impl Server {
             })
             .collect();
         for (uri, entries) in grouped {
-            let doc = Document::new(&mut self.parser, self.sources[uri].text.clone(), 0);
+            let doc = Document::new(
+                &mut self.workspace.parser,
+                self.workspace.sources[uri].text.clone(),
+                0,
+            );
             let mut index = Project::collect(
                 &Default::default(),
                 &self.programs.projects,
@@ -221,7 +227,7 @@ impl Server {
             for (line, col, owner, text) in entries {
                 if index.add_expansion(
                     &doc,
-                    &mut self.parser,
+                    &mut self.workspace.parser,
                     (line, col),
                     owner,
                     text,
@@ -244,6 +250,7 @@ impl Server {
             }
         }
         for uri in self
+            .workspace
             .open
             .keys()
             .filter(|uri| uri.starts_with(&root))

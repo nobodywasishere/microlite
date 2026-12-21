@@ -167,9 +167,10 @@ impl Server {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn workspace_dirty(&self, root_uri: &str) -> bool {
         let root = format!("{}/", root_uri.trim_end_matches('/'));
-        self.open
+        self.workspace
+            .open
             .iter()
-            .any(|(uri, f)| uri.starts_with(&root) && !self.matches_disk(uri, &f.doc))
+            .any(|(uri, f)| uri.starts_with(&root) && !self.workspace.matches_disk(uri, &f.doc))
     }
 
     pub(crate) fn inputs_for<'a>(&'a self, uri: &'a str) -> Option<Inputs<'a>> {
@@ -251,10 +252,10 @@ impl MacroHost for Server {
             cache.accessed = true;
             cache.indexed.insert(uri.to_owned());
         }
-        if let Some(open) = self.open.get(uri) {
+        if let Some(open) = self.workspace.open.get(uri) {
             return query(&open.doc);
         }
-        let source = self.sources.get(uri)?;
+        let source = self.workspace.sources.get(uri)?;
         query(&crate::document::Document::new(
             &mut crate::parser(),
             source.text.clone(),
@@ -280,7 +281,8 @@ impl MacroHost for Server {
     }
 
     fn ecr(&self, uri: &str) -> bool {
-        self.stdlib_root
+        self.workspace
+            .stdlib_root
             .as_deref()
             .is_some_and(|sdk| uri.strip_prefix(sdk) == Some("ecr/process.cr"))
     }
@@ -296,11 +298,12 @@ impl MacroHost for Server {
             .indexed
             .insert(uri.clone());
         if project.root != root
-            || !self.sources.contains_key(&uri)
+            || !self.workspace.sources.contains_key(&uri)
             || self
+                .workspace
                 .open
                 .get(&uri)
-                .is_some_and(|f| !self.matches_disk(&uri, &f.doc))
+                .is_some_and(|f| !self.workspace.matches_disk(&uri, &f.doc))
             || argv.len() > 128
             || argv.iter().any(|s| s.contains('\0'))
             || argv.iter().map(String::len).sum::<usize>() > crate::macros::GENERATOR_BYTES
@@ -353,10 +356,11 @@ impl MacroHost for Server {
         }
         for key in &candidates {
             if let Some(text) = self
+                .workspace
                 .open
                 .get(key)
                 .map(|f| &f.doc.text)
-                .or_else(|| self.sources.get(key).map(|s| &s.text))
+                .or_else(|| self.workspace.sources.get(key).map(|s| &s.text))
             {
                 self.macros
                     .inputs

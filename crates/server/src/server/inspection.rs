@@ -21,7 +21,7 @@ impl Server {
                 s.anchor == generated.selection && s.name.is_some() && s.hook.is_none()
             })?;
         let parsed;
-        let doc = if let Some(file) = self.open.get(uri) {
+        let doc = if let Some(file) = self.workspace.open.get(uri) {
             &file.doc
         } else {
             parsed = Document::new(&mut crate::parser(), self.source(uri)?.into(), 0);
@@ -139,7 +139,7 @@ impl Server {
     }
 
     pub fn valid_position(&self, uri: &str, pos: &Value) -> bool {
-        self.open.get(uri).is_some_and(|f| {
+        self.workspace.open.get(uri).is_some_and(|f| {
             f.doc
                 .offset(pos)
                 .is_some_and(|b| f.doc.edit_range(b, b)["start"] == *pos)
@@ -147,7 +147,7 @@ impl Server {
     }
 
     pub fn inspect_at(&self, uri: &str, pos: &Value, definitions: &[Value]) -> Value {
-        let Some(doc) = self.open.get(uri).map(|f| &f.doc) else {
+        let Some(doc) = self.workspace.open.get(uri).map(|f| &f.doc) else {
             return json!({"status":"unavailable"});
         };
         let Some(byte) = doc

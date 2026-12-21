@@ -70,17 +70,19 @@ impl Server {
     }
 
     pub fn source(&self, uri: &str) -> Option<&str> {
-        self.open
+        self.workspace
+            .open
             .get(uri)
             .map(|f| f.doc.text.as_str())
-            .or_else(|| self.sources.get(uri).map(|s| s.text.as_str()))
+            .or_else(|| self.workspace.sources.get(uri).map(|s| s.text.as_str()))
     }
 
     pub(super) fn workspace_indices(&self) -> impl Iterator<Item = (&str, &crate::index::Index)> {
-        self.disk
+        self.workspace
+            .disk
             .keys()
-            .filter(|uri| !self.open.contains_key(*uri))
-            .chain(self.open.keys())
+            .filter(|uri| !self.workspace.open.contains_key(*uri))
+            .chain(self.workspace.open.keys())
             .filter_map(|uri| Some((uri.as_str(), self.index(uri)?)))
     }
 
@@ -88,7 +90,7 @@ impl Server {
     // Even a bare macro call can insert a template or a generated file
     // from another entrypoint. Use the same wrapper test as host discovery.
     fn may_render(&self, uri: &str, range: &std::ops::Range<usize>) -> bool {
-        let file = &self.open[uri];
+        let file = &self.workspace.open[uri];
         let scope = &file.doc.text[range.clone()];
         if file.index.templates.iter().any(|s| range.contains(&s.at))
             || (file.index.guarded_templates && Site::possible_text(scope))
@@ -127,13 +129,13 @@ impl Server {
         let mut jobs = Vec::new();
         let local = query.local_method(symbol);
         let query = query.doc;
-        let mut files: BTreeSet<_> = self.open.keys().map(String::as_str).collect();
+        let mut files: BTreeSet<_> = self.workspace.open.keys().map(String::as_str).collect();
         if new_name.is_none()
-            && let Some(paths) = self.spellings.files(&symbol.name)
+            && let Some(paths) = self.workspace.spellings.files(&symbol.name)
         {
             files.extend(paths);
         } else {
-            files.extend(self.sources.keys().map(String::as_str));
+            files.extend(self.workspace.sources.keys().map(String::as_str));
         }
         for uri in files {
             if self.cancelled() {
@@ -154,6 +156,7 @@ impl Server {
             // Open buffers already have a tree and can differ from disk.
             // Raw macro content has no identifier nodes in the disk index.
             let guarded = self
+                .workspace
                 .sources
                 .get(uri)
                 .is_some_and(|s| s.needs_view(self.target(uri), sdk));
@@ -163,8 +166,8 @@ impl Server {
                 offsets(&text[range.clone()], &symbol.name)
                     .map(|at| at + range.start)
                     .collect()
-            } else if new_name.is_none() && !self.open.contains_key(uri) && !guarded {
-                self.sources[uri].candidates(&symbol.name)
+            } else if new_name.is_none() && !self.workspace.open.contains_key(uri) && !guarded {
+                self.workspace.sources[uri].candidates(&symbol.name)
             } else {
                 offsets(text, &symbol.name).collect()
             };
@@ -184,7 +187,7 @@ impl Server {
             if !self.may_render(source, &range) {
                 jobs.retain(|(uri, ..)| *uri == source);
             } else if new_name.is_some() {
-                let sites = &self.open[source].index.templates;
+                let sites = &self.workspace.open[source].index.templates;
                 jobs.sort_by_cached_key(|(uri, ..)| {
                     if *uri == source {
                         return 0;
@@ -309,9 +312,9 @@ impl Server {
                         && !guarded
                         && new_name.is_none()
                         && !symbol.local
-                        && !self.open.contains_key(uri)
+                        && !self.workspace.open.contains_key(uri)
                     {
-                        let source = &self.sources[uri];
+                        let source = &self.workspace.sources[uri];
                         if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                             // No source nodes are read here. Scope and spelling come
                             // from the disk index and targets from current imports.
@@ -363,7 +366,7 @@ impl Server {
                     };
                     let full;
                     let selected;
-                    let (raw, view) = if let Some(file) = self.open.get(uri) {
+                    let (raw, view) = if let Some(file) = self.workspace.open.get(uri) {
                         let view = if new_name.is_none() {
                             file.view(self.target(uri))
                         } else {
@@ -373,7 +376,8 @@ impl Server {
                     } else {
                         if new_name.is_none()
                             && !guarded
-                            && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+                            && let Some(doc) =
+                                self.workspace.sources[uri].project(&mut parser, &candidates)
                         {
                             let start = hits.len();
                             if scan(&doc, &candidates, hits)? {
@@ -382,7 +386,7 @@ impl Server {
                             hits.truncate(start);
                         }
                         full = if new_name.is_none() && !guarded {
-                            self.sources[uri].document(&mut parser)
+                            self.workspace.sources[uri].document(&mut parser)
                         } else if self.is_template(uri) {
                             Document::new_ecr(&mut parser, text.to_owned(), 0)
                         } else {
@@ -476,7 +480,7 @@ impl Server {
     // Cursor movement must not start a workspace search. Resolve only matching
     // tokens in this buffer against the same bindings as find references.
     pub(crate) fn highlights(&self, uri: &str, byte: usize) -> Value {
-        let file = &self.open[uri];
+        let file = &self.workspace.open[uri];
         let view = file.view(self.target(uri));
         let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
             return json!([]);
@@ -500,7 +504,7 @@ impl Server {
         {
             return protocol::locations(&hit.value);
         }
-        let file = &self.open[uri];
+        let file = &self.workspace.open[uri];
         let doc = match file.view(self.target(uri)) {
             Some(view) => match view.document_at(&file.doc, byte) {
                 Some(doc) => doc,

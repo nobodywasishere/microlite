@@ -56,14 +56,21 @@ impl Server {
         // Open buffers replace disk entries. Workspace sources exclude the
         // bundled SDK, which would otherwise dominate short queries.
         let files = self
+            .workspace
             .open
             .iter()
             .map(|(uri, f)| (uri, &f.index, true))
             .chain(
-                self.sources
+                self.workspace
+                    .sources
                     .keys()
-                    .filter(|uri| !self.open.contains_key(*uri))
-                    .filter_map(|uri| self.disk.get(uri).map(|index| (uri, index, false))),
+                    .filter(|uri| !self.workspace.open.contains_key(*uri))
+                    .filter_map(|uri| {
+                        self.workspace
+                            .disk
+                            .get(uri)
+                            .map(|index| (uri, index, false))
+                    }),
             );
         let mut matches = Vec::new();
         let mut name = String::new();
@@ -72,8 +79,9 @@ impl Server {
                 return Value::Null;
             }
             if (open
-                && !self.sources.contains_key(uri)
+                && !self.workspace.sources.contains_key(uri)
                 && self
+                    .workspace
                     .stdlib_root
                     .as_ref()
                     .is_some_and(|root| uri.starts_with(root)))

@@ -9,12 +9,14 @@ impl Files for Server {
     }
 
     fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str> {
-        self.disk
+        self.workspace
+            .disk
             .range(prefix.to_owned()..)
             .map(|(k, _)| k)
             .take_while(move |k| k.starts_with(prefix))
             .chain(
-                self.open
+                self.workspace
+                    .open
                     .range(prefix.to_owned()..)
                     .map(|(k, _)| k)
                     .take_while(move |k| k.starts_with(prefix)),
@@ -30,7 +32,7 @@ impl Server {
             files: self,
             uri,
             workspace: project.map(|p| p.root.as_str()),
-            sdk: self.stdlib_root.as_deref(),
+            sdk: self.workspace.stdlib_root.as_deref(),
             libc_target: target.libc_target.as_deref(),
         }
     }

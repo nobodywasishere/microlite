@@ -76,7 +76,7 @@ impl Server {
         }
         let mut spellings = labels.clone();
         spellings.insert(name);
-        for (uri, source) in &self.sources {
+        for (uri, source) in &self.workspace.sources {
             if source.template
                 || !(source.text.contains(&field)
                     || labels.iter().any(|label| {

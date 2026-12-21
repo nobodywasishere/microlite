@@ -73,7 +73,7 @@ impl Server {
         // Nested manifests mark visibility boundaries only.
         if let Some((_, name)) = uri.rsplit_once('/')
             && (name == "shard.yml"
-                || (self.windows_files
+                || (self.workspace.windows_files
                     && uri.starts_with("file://")
                     && name.eq_ignore_ascii_case("shard.yml")))
         {
@@ -106,13 +106,19 @@ impl Server {
         }
 
         if !sdk
-            && text.is_some_and(|text| self.sources.get(uri).is_some_and(|last| last.text == *text))
+            && text.is_some_and(|text| {
+                self.workspace
+                    .sources
+                    .get(uri)
+                    .is_some_and(|last| last.text == *text)
+            })
         {
             return;
         }
         // A save confirming the current buffer changes the disk
         // fallback, but didChange already updated the active program.
         let current = self
+            .workspace
             .open
             .get(uri)
             .is_some_and(|f| !sdk && text == Some(&f.doc.text));
@@ -121,9 +127,11 @@ impl Server {
             Some(text) => {
                 let template = self.parse_as_template(uri, language, text);
                 let key = if sdk {
-                    (self.sdk_cache.is_some() && !template).then(|| IndexCache::sdk_key(text))
+                    (self.workspace.sdk_cache.is_some() && !template)
+                        .then(|| IndexCache::sdk_key(text))
                 } else {
-                    self.project_cache
+                    self.workspace
+                        .project_cache
                         .as_ref()
                         .map(|_| Source::cache_key(text, template, self.target(uri)))
                 };
@@ -140,24 +148,26 @@ impl Server {
                 let cached = keys.and_then(|(key, scoped_key)| {
                     if macro_sdk {
                         let (index, mut api) = self
+                            .workspace
                             .sdk_cache
                             .as_mut()?
-                            .restore::<MacroApi>(scoped_key, &self.paths)?;
+                            .restore::<MacroApi>(scoped_key, &self.workspace.paths)?;
                         api.uri = uri.into();
                         self.macros.macro_api = api;
                         return Some((index, None));
                     }
                     let cache = if sdk {
-                        self.sdk_cache.as_mut()?
+                        self.workspace.sdk_cache.as_mut()?
                     } else {
-                        self.project_cache.as_mut()?
+                        self.workspace.project_cache.as_mut()?
                     };
                     let key = if cache.contains(key) { key } else { scoped_key };
                     if sdk {
-                        let (index, ()) = cache.restore(key, &self.paths)?;
+                        let (index, ()) = cache.restore(key, &self.workspace.paths)?;
                         Some((index, None))
                     } else {
-                        let (index, mut source) = cache.restore::<Source>(key, &self.paths)?;
+                        let (index, mut source) =
+                            cache.restore::<Source>(key, &self.workspace.paths)?;
                         source.restore(text, self.target(uri));
                         Some((index, Some(source)))
                     }
@@ -166,7 +176,7 @@ impl Server {
                     // A matching save already has an index for these exact bytes.
                     // Reuse its limit flags too. Recovery and language changes
                     // still get a fresh parse before the overlay can close.
-                    let matching = self.open.get(uri).filter(|_| current);
+                    let matching = self.workspace.open.get(uri).filter(|_| current);
                     let (doc, index) = if let Some(file) = matching
                         && file.doc.template.is_some() == template
                         && file.doc.recovered_dots.is_empty()
@@ -175,16 +185,16 @@ impl Server {
                         (file.doc.clone(), file.index.clone())
                     } else {
                         let doc = if template {
-                            Document::new_ecr(&mut self.parser, text.to_owned(), 0)
+                            Document::new_ecr(&mut self.workspace.parser, text.to_owned(), 0)
                         } else {
-                            Document::new(&mut self.parser, text.to_owned(), 0)
+                            Document::new(&mut self.workspace.parser, text.to_owned(), 0)
                         };
                         let paths = if let Some(file) = matching {
                             file.index.paths.clone()
-                        } else if self.disk.contains_key(uri) {
+                        } else if self.workspace.disk.contains_key(uri) {
                             Default::default()
                         } else {
-                            self.paths.clone()
+                            self.workspace.paths.clone()
                         };
                         if macro_sdk {
                             self.macros.macro_api = MacroApi::collect(&doc, uri, &paths);
@@ -207,10 +217,10 @@ impl Server {
                     let source = (!sdk).then(|| Source::collect(doc, self.target(uri)));
                     if let Some(key) = key {
                         if let Some(source) = &source
-                            && let Some(cache) = &mut self.project_cache
+                            && let Some(cache) = &mut self.workspace.project_cache
                         {
                             cache.record(key, &index, source);
-                        } else if sdk && let Some(cache) = &mut self.sdk_cache {
+                        } else if sdk && let Some(cache) = &mut self.workspace.sdk_cache {
                             if macro_sdk {
                                 cache.record(key, &index, &self.macros.macro_api);
                             } else {
@@ -221,18 +231,18 @@ impl Server {
                     (index, source)
                 });
                 index.source_key = key;
-                self.disk.insert(uri.into(), index);
+                self.workspace.disk.insert(uri.into(), index);
                 if let Some(source) = source {
-                    if let Some(old) = self.sources.get(uri) {
-                        self.spellings.remove(uri, old);
+                    if let Some(old) = self.workspace.sources.get(uri) {
+                        self.workspace.spellings.remove(uri, old);
                     }
-                    self.spellings.insert(uri, &source);
-                    self.sources.insert(uri.to_owned(), source);
+                    self.workspace.spellings.insert(uri, &source);
+                    self.workspace.sources.insert(uri.to_owned(), source);
                 }
-                if sdk && self.stdlib_root.is_none() {
+                if sdk && self.workspace.stdlib_root.is_none() {
                     // A nested file can arrive first. Hosts know the root,
                     // older clients only sent the original core files.
-                    self.stdlib_root = root
+                    self.workspace.stdlib_root = root
                         .map(|root| format!("{}/", root.trim_end_matches('/')))
                         .filter(|root| uri.starts_with(root))
                         .or_else(|| {
@@ -250,9 +260,9 @@ impl Server {
                 if macro_sdk {
                     self.macros.macro_api = Default::default();
                 }
-                self.disk.remove(uri);
-                if let Some(old) = self.sources.remove(uri) {
-                    self.spellings.remove(uri, &old);
+                self.workspace.disk.remove(uri);
+                if let Some(old) = self.workspace.sources.remove(uri) {
+                    self.workspace.spellings.remove(uri, &old);
                 }
             }
         }
@@ -282,14 +292,14 @@ impl Server {
             text,
         } = file;
         let doc = if self.parse_as_template(uri, language, text) {
-            Document::new_ecr(&mut self.parser, text.to_owned(), version)
+            Document::new_ecr(&mut self.workspace.parser, text.to_owned(), version)
         } else {
-            Document::new(&mut self.parser, text.to_owned(), version)
+            Document::new(&mut self.workspace.parser, text.to_owned(), version)
         };
-        let saved = self.matches_disk(uri, &doc);
-        let changed = (self.open.contains_key(uri) || !saved) && !self.foreign(uri);
+        let saved = self.workspace.matches_disk(uri, &doc);
+        let changed = (self.workspace.open.contains_key(uri) || !saved) && !self.foreign(uri);
         let paths = if saved {
-            self.disk[uri].paths.clone()
+            self.workspace.disk[uri].paths.clone()
         } else {
             Default::default()
         };
@@ -303,11 +313,17 @@ impl Server {
         // an edit of it, which only invalidates what its declarations affect.
         // Only a file that is new to every program resets them all.
         let saved_index = changed
-            .then(|| self.open.get(uri).map(|f| &f.index).or(self.disk.get(uri)))
+            .then(|| {
+                self.workspace
+                    .open
+                    .get(uri)
+                    .map(|f| &f.index)
+                    .or(self.workspace.disk.get(uri))
+            })
             .flatten()
             .cloned();
         let edit = saved_index.is_some();
-        self.open.insert(
+        self.workspace.open.insert(
             uri.to_owned(),
             OpenFile {
                 hosts: OnceLock::new(),
@@ -327,7 +343,7 @@ impl Server {
 
     pub(super) fn did_change(&mut self, change: Change<'_>) -> Reply {
         let Change { uri, version, text } = change;
-        let f = self.open.get_mut(uri).ok_or(INVALID)?;
+        let f = self.workspace.open.get_mut(uri).ok_or(INVALID)?;
         if version <= f.doc.version {
             return Ok(Value::Null);
         }
@@ -341,8 +357,11 @@ impl Server {
         );
         {
             let _parse = super::profile::span("parse");
-            f.doc
-                .change(&mut self.parser, text.ok_or(INVALID)?.to_owned(), version);
+            f.doc.change(
+                &mut self.workspace.parser,
+                text.ok_or(INVALID)?.to_owned(),
+                version,
+            );
         }
         let mut next = {
             let _index = super::profile::span("index");
@@ -365,23 +384,23 @@ impl Server {
     }
 
     pub(super) fn did_close(&mut self, uri: &str) -> Reply {
-        let Some(file) = self.open.get(uri) else {
+        let Some(file) = self.workspace.open.get(uri) else {
             return Ok(Value::Null);
         };
-        let changed = !self.matches_disk(uri, &file.doc) && !self.foreign(uri);
-        if changed && let Some(saved) = self.disk.get(uri) {
+        let changed = !self.workspace.matches_disk(uri, &file.doc) && !self.foreign(uri);
+        if changed && let Some(saved) = self.workspace.disk.get(uri) {
             // Closing an unsaved buffer edits the file back to its saved
             // declarations. Then the saved document replaces the overlay.
             let mut saved = saved.clone();
             self.invalidate(ChangeSet::Edit(uri, &mut saved, None));
-            self.open.remove(uri);
+            self.workspace.open.remove(uri);
             self.invalidate(ChangeSet::Overlay {
                 uri,
                 changed: false,
             });
             self.refresh_expansions(uri);
         } else {
-            self.open.remove(uri);
+            self.workspace.open.remove(uri);
             self.invalidate(ChangeSet::Overlay { uri, changed });
         }
         Ok(Value::Null)
