@@ -112,11 +112,14 @@ impl Project {
                 );
             }
         }
-        if info["kind"] == "getter" && (method == "inspect" || compact) {
-            let mut related = self.server.related_field(
-                info["owner"].as_str().unwrap(),
-                info["name"].as_str().unwrap(),
-            );
+        if (method == "inspect" || compact)
+            && let Some(field) = info["backing_field"]
+                .as_str()
+                .and_then(|f| f.strip_prefix('@'))
+        {
+            let mut related = self
+                .server
+                .related_field(info["owner"].as_str().unwrap(), field);
             for item in related["locations"].as_array_mut().unwrap() {
                 item["location"] = point(root, &item["location"]);
             }

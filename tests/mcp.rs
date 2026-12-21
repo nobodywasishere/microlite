@@ -504,3 +504,37 @@ Other.new(site_bang: true).site_bang
     );
     assert_eq!(result["references"], 1, "{result}");
 }
+
+#[test]
+fn field_relationships_follow_storage_independent_of_reader_spelling() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Widget
+  property active
+  def initialize(@active : Bool); end
+  def enabled?
+    @active
+  end
+  def unrelated
+    !@active
+  end
+end
+Widget.new(active: true).enabled?
+"#,
+    );
+    for method in ["active", "enabled?", "active="] {
+        let r = c.tool(
+            "inspect_symbol",
+            json!({"symbol":format!("Widget#{method}")}),
+        );
+        assert_eq!(r["related"]["field"], "@active", "{r}");
+        assert_eq!(
+            r["related"]["locations"][0]["role"],
+            "constructor_parameter"
+        );
+    }
+    let other = c.tool("inspect_symbol", json!({"symbol":"Widget#unrelated"}));
+    assert!(other["related"].is_null(), "{other}");
+}

@@ -282,6 +282,9 @@ pub struct Declaration {
     pub protected: bool,
     descendants: usize,
     pub generated: bool,
+    /// This declaration came from an instance accessor, including when
+    /// the storage type is supplied by a separate constructor.
+    pub instance_accessor: bool,
     pub field_restriction: bool,
     pub lazy_field: Option<LazyField>,
     pub implicit_enum_method: bool,
@@ -310,6 +313,35 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// A declaration identifies storage directly, through an accessor, or
+    /// through a body whose only return path reads that storage.
+    pub fn backing_field(&self) -> Option<String> {
+        if self.class_method || self.foreign {
+            return None;
+        }
+        if self.instance_accessor {
+            return Some(format!("@{}", self.name.trim_end_matches(['?', '='])));
+        }
+        let name = match (self.kind, self.ty.as_ref()) {
+            (8, _) => &self.name,
+            (6, Some(Summary::NonNilGetter(field))) => field,
+            (6, Some(Summary::Paths(paths))) => {
+                let [
+                    returns::Exit {
+                        source: returns::Source::Member(field),
+                        ..
+                    },
+                ] = paths.as_ref()
+                else {
+                    return None;
+                };
+                field
+            }
+            _ => return None,
+        };
+        (name.starts_with('@') && !name.starts_with("@@")).then(|| name.clone())
+    }
+
     fn accessor(&mut self, base: &str, suffix: &str, class: bool, ty: Option<&TypeRef>) {
         self.generated = true;
         self.class_method = class;
@@ -1972,6 +2004,8 @@ impl Index {
                         && default_limit.is_some()
                         && matches!(arg.kind(), "identifier" | "symbol"));
                 d.accessor(base, suffix, class, ty.as_ref());
+                d.instance_accessor = !class;
+                d.field_restriction = arg.kind() == "type_declaration";
                 d.ty = match lazy {
                     Some(default) if class && *suffix != "=" => {
                         Some(Summary::Named(default.clone()))
@@ -2245,6 +2279,7 @@ impl Index {
             protected: visibility == Some("protected"),
             descendants: 0,
             generated: false,
+            instance_accessor: false,
             field_restriction: matches!(kind, 8 | 13) && node.kind() == "type_declaration",
             lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
             implicit_enum_method: false,

@@ -77,15 +77,10 @@ fn identity(d: &Declaration) -> String {
     }
 }
 
-fn describe(uri: &str, index: &Index, d: &Declaration) -> Value {
-    let backing = d.generated
-        && d.kind == 6
-        && !d.class_method
-        && index.declarations.iter().any(|f| {
-            f.kind == 8 && f.selection == d.selection && f.name.strip_prefix('@') == Some(&d.name)
-        });
+fn describe(uri: &str, d: &Declaration) -> Value {
     let kind = match d.kind {
-        _ if backing => "getter",
+        _ if d.instance_accessor && d.name.ends_with('=') => "setter",
+        _ if d.instance_accessor => "getter",
         _ if d.macro_scope.is_some() => "macro",
         6 | 12 => "method",
         8 => "field",
@@ -96,12 +91,7 @@ fn describe(uri: &str, index: &Index, d: &Declaration) -> Value {
         10 => "enum",
         _ => "declaration",
     };
-    let declared = if backing {
-        index
-            .declarations
-            .iter()
-            .any(|f| f.selection == d.selection && f.field_restriction)
-    } else if d.kind == 8 {
+    let declared = if d.instance_accessor || d.kind == 8 {
         d.field_restriction
     } else {
         d.callable() && d.return_slot.is_none()
@@ -110,7 +100,7 @@ fn describe(uri: &str, index: &Index, d: &Declaration) -> Value {
         Some(crate::index::Summary::Named(ty)) => Some(ty.as_str()),
         _ => None,
     };
-    json!({"symbol":identity(d),"name":d.name,"owner":d.owner(),"kind":kind,"declared":declared,
+    json!({"symbol":identity(d),"backing_field":d.backing_field(),"name":d.name,"owner":d.owner(),"kind":kind,"declared":declared,
         "signature":d.signature,"documentation":d.documentation,"type":ty,"generated":d.generated,"location":location(uri,d)})
 }
 
@@ -128,7 +118,7 @@ impl Server {
             }
             for d in &index.declarations {
                 if d.name == short && (name == short || identity(d) == name) {
-                    found.push(describe(uri, index, d));
+                    found.push(describe(uri, d));
                 }
             }
         }
@@ -166,7 +156,7 @@ impl Server {
             .declaration_at(target, name)
             .unwrap_or_else(|| json!({"symbol":name}));
         if let Some((ty, _)) = ctx.type_at(byte)
-            && info["kind"] != "getter"
+            && (ty != "_" || info["type"].is_null())
         {
             info["type"] = json!(crate::types::unions::compact(ty));
         }
@@ -180,7 +170,7 @@ impl Server {
             (d.name == name || (name == "new" && d.name == "initialize"))
                 && d.selection.json() == target["range"]
         })?;
-        Some(describe(uri, index, d))
+        Some(describe(uri, d))
     }
 }
 
