@@ -503,6 +503,7 @@ fn library_discovery_follows_the_root_manifest_only_as_a_fallback() {
             "name: db\nname: other",
             "name: db\ntargets:\n  a:\n    main: a.cr\n  b:\n    main: b.cr",
             "name: [db]",
+            "name: db\n: missing key",
             "name: absent",
         ] {
             s.index_source(manifest, Some(text), None);

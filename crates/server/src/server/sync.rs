@@ -32,8 +32,11 @@ fn library_name(manifest: &str) -> Option<&str> {
                 }
                 name = Some(value);
             }
-            key if key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && key != "name" => {
-                ()
+            key if !key.is_empty()
+                && key != "name"
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+            {
+                continue;
             }
             _ => return None,
         }
