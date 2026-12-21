@@ -491,11 +491,14 @@ fn inspect(location: &str) -> io::Result<()> {
     }
     cache::save_project(&mut server, cache.as_deref(), complete);
     server.finish_indexing(complete);
-    server.request(
-        json!({"method":"textDocument/didOpen","params":{"textDocument":{
-            "uri":uri.as_str(), "text":text, "version":1, "languageId":"crystal"
-        }}}),
-    );
+    server
+        .apply_change(microlite::DocumentChange::Open {
+            uri: uri.as_str(),
+            language: Some("crystal"),
+            version: 1,
+            text: &text,
+        })
+        .map_err(io::Error::other)?;
     let position = microlite::document::Position { line, character };
     let definition = inputs
         .retry(&mut server, None, |server| {

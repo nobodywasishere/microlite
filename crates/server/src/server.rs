@@ -36,7 +36,7 @@ use std::sync::{Mutex, OnceLock};
 pub use symbols::IndexExt;
 pub use sync::DocumentChange;
 use tree_sitter::Parser;
-pub use view::AnalysisView;
+pub use view::{AnalysisError, AnalysisView};
 
 type GraphMemo = Memo<(String, String), CachedGraph>;
 
@@ -510,14 +510,14 @@ impl AnalysisHost {
             .then_some(files)
     }
 
-    fn prepare_live(&mut self, uri: &str) -> dispatch::Reply<()> {
+    fn prepare_live(&mut self, uri: &str) -> Result<(), AnalysisError> {
         if self.live_files(uri).is_none() {
             self.rebuild_live(uri)?;
         }
         Ok(())
     }
 
-    fn interrupted(&mut self, cache: Option<IndexCache>) -> dispatch::Reply<()> {
+    fn interrupted(&mut self, cache: Option<IndexCache>) -> Result<(), AnalysisError> {
         profile::expansion("cancelled", "rebuild");
         // Retry from complete entries only. In particular a startup retry
         // must validate the SDK key again before loading the project graph.
@@ -526,10 +526,10 @@ impl AnalysisHost {
             self.programs.graph_cache = cache;
         }
         self.invalidate(ChangeSet::Scope);
-        Err(dispatch::CANCELLED)
+        Err(AnalysisError::Cancelled)
     }
 
-    fn rebuild_live(&mut self, uri: &str) -> dispatch::Reply<()> {
+    fn rebuild_live(&mut self, uri: &str) -> Result<(), AnalysisError> {
         let target = Project::find(&self.programs.projects, uri)
             .map_or(&self.programs.default_target, |p| &p.program().target);
         // A partial scan can answer queries, but cannot attest to a graph.
@@ -1171,7 +1171,7 @@ end
                     }),
                 );
                 s.host.cancellation = Some(Box::new(|| true));
-                assert_eq!(s.prepare_live(MAIN), Err(dispatch::CANCELLED));
+                assert_eq!(s.prepare_live(MAIN), Err(AnalysisError::Cancelled));
                 s.host.cancellation = None;
                 s.prepare_live(MAIN).unwrap();
                 assert!(

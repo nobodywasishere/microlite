@@ -12,35 +12,29 @@ pub(super) fn root(p: &Value) -> Reply<String> {
     Ok(format!("{}/", root.trim_end_matches('/')))
 }
 
-pub(super) struct Open;
-impl Open {
-    pub fn parse(p: &Value) -> Reply<DocumentChange<'_>> {
-        let file = &p["textDocument"];
-        Ok(DocumentChange::Open {
-            uri: uri(p)?,
-            language: file["languageId"].as_str(),
-            version: file["version"].as_i64().ok_or(INVALID)?,
-            text: file["text"].as_str().ok_or(INVALID)?,
-        })
-    }
+pub(super) fn open(p: &Value) -> Reply<DocumentChange<'_>> {
+    let file = &p["textDocument"];
+    Ok(DocumentChange::Open {
+        uri: uri(p)?,
+        language: file["languageId"].as_str(),
+        version: file["version"].as_i64().ok_or(INVALID)?,
+        text: file["text"].as_str().ok_or(INVALID)?,
+    })
 }
 
-pub(super) struct Change;
-impl Change {
-    pub fn parse(p: &Value) -> Reply<DocumentChange<'_>> {
-        // A stale notification is ignored, even with a malformed change.
-        // For full sync only the last replacement matters.
-        let text = p["contentChanges"]
-            .as_array()
-            .and_then(|changes| changes.last())
-            .filter(|last| last.get("range").is_none())
-            .and_then(|last| last["text"].as_str());
-        Ok(DocumentChange::Replace {
-            uri: uri(p)?,
-            version: p["textDocument"]["version"].as_i64().ok_or(INVALID)?,
-            text,
-        })
-    }
+pub(super) fn change(p: &Value) -> Reply<DocumentChange<'_>> {
+    // A stale notification is ignored, even with a malformed change.
+    // For full sync only the last replacement matters.
+    let text = p["contentChanges"]
+        .as_array()
+        .and_then(|changes| changes.last())
+        .filter(|last| last.get("range").is_none())
+        .and_then(|last| last["text"].as_str());
+    Ok(DocumentChange::Replace {
+        uri: uri(p)?,
+        version: p["textDocument"]["version"].as_i64().ok_or(INVALID)?,
+        text,
+    })
 }
 
 pub(super) struct Cursor<'a> {

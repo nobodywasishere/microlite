@@ -1,12 +1,21 @@
 //! The dispatch table owns the wire names. Document sync and queries share
 //! decoding rules, but only the handlers that need the program prepare it.
-use super::params::{self, Change, Cursor, Editor, Open, Query, Range, root, uri};
+use super::params::{self, Cursor, Editor, Query, Range, root, uri};
 use super::*;
 
 pub(super) type Reply<T = Value> = Result<T, (i32, &'static str)>;
 pub(super) const INVALID: (i32, &str) = (-32602, "Invalid parameters");
 
 pub(super) const CANCELLED: (i32, &str) = (-32800, "Request cancelled");
+
+impl From<AnalysisError> for (i32, &'static str) {
+    fn from(error: AnalysisError) -> Self {
+        match error {
+            AnalysisError::Cancelled => CANCELLED,
+            AnalysisError::MissingDocument | AnalysisError::InvalidPosition => INVALID,
+        }
+    }
+}
 
 type Handler = fn(&mut Server, &Value) -> Reply;
 
@@ -46,8 +55,8 @@ impl Server {
                 |s, p| s.select_entrypoint(root(p)?, p["name"].as_str().ok_or(INVALID)?)
             }
             "textDocument/onTypeFormatting" => Self::on_type_formatting,
-            "textDocument/didOpen" => |s, p| s.sync_document(Open::parse(p)?),
-            "textDocument/didChange" => |s, p| s.sync_document(Change::parse(p)?),
+            "textDocument/didOpen" => |s, p| s.sync_document(params::open(p)?),
+            "textDocument/didChange" => |s, p| s.sync_document(params::change(p)?),
             "textDocument/didClose" => |s, p| s.sync_document(DocumentChange::Close(uri(p)?)),
             "textDocument/diagnostic" => |s, p| s.diagnostic(uri(p)?, p["syntaxOnly"] == true),
             "textDocument/codeAction" => {
@@ -117,20 +126,6 @@ impl Server {
     fn file(&self, p: &Value) -> Reply<&OpenFile> {
         self.workspace.open.get(uri(p)?).ok_or(INVALID)
     }
-}
-impl AnalysisHost {
-    pub(super) fn live_file(&mut self, uri: &str) -> Reply<&OpenFile> {
-        if !self.workspace.open.contains_key(uri) {
-            return Err(INVALID);
-        }
-        self.prepare_live(uri)?;
-        if self.cancelled() {
-            return Err(CANCELLED);
-        }
-        Ok(&self.workspace.open[uri])
-    }
-}
-impl Server {
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
         self.query(Editor::parse(method, uri, p)?)

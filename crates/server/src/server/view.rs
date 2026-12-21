@@ -4,6 +4,24 @@ use super::*;
 use crate::document::Position;
 use microlite_ide::{Hover, Location, SignatureHelp};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisError {
+    MissingDocument,
+    InvalidPosition,
+    Cancelled,
+}
+
+impl std::fmt::Display for AnalysisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingDocument => "Document is not open",
+            Self::InvalidPosition => "Invalid parameters",
+            Self::Cancelled => "Request cancelled",
+        })
+    }
+}
+impl std::error::Error for AnalysisError {}
+
 pub struct AnalysisView<'a> {
     host: &'a AnalysisHost,
     ctx: Ctx<'a>,
@@ -11,6 +29,17 @@ pub struct AnalysisView<'a> {
 }
 
 impl AnalysisHost {
+    pub(super) fn live_file(&mut self, uri: &str) -> Result<&OpenFile, AnalysisError> {
+        if !self.workspace.open.contains_key(uri) {
+            return Err(AnalysisError::MissingDocument);
+        }
+        self.prepare_live(uri)?;
+        if self.cancelled() {
+            return Err(AnalysisError::Cancelled);
+        }
+        Ok(&self.workspace.open[uri])
+    }
+
     /// Prepare one position in the selected program. Inactive branches and
     /// template markup have no view. LSP navigation can additionally aggregate
     /// alternate programs, and completion can recover an unfinished edit.
@@ -18,14 +47,14 @@ impl AnalysisHost {
         &'a mut self,
         uri: &'a str,
         position: Position,
-    ) -> Result<Option<AnalysisView<'a>>, &'static str> {
-        self.live_file(uri).map_err(|(_, reason)| reason)?;
+    ) -> Result<Option<AnalysisView<'a>>, AnalysisError> {
+        self.live_file(uri)?;
         let file = &self.workspace.open[uri];
         let byte = file
             .doc
             .byte_offset(position)
             .filter(|&b| file.doc.byte_span(b, b).start == position)
-            .ok_or("Invalid position")?;
+            .ok_or(AnalysisError::InvalidPosition)?;
         let Some(doc) = file
             .view(self.target(uri))
             .map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte))

@@ -505,10 +505,12 @@ impl AnalysisHost {
         uri: &str,
         position: crate::document::Position,
         include: bool,
-    ) -> Result<Vec<Location>, &'static str> {
+    ) -> Result<Vec<Location>, super::AnalysisError> {
         super::profile::message("textDocument/references", || {
-            let doc = &self.live_file(uri).map_err(|(_, reason)| reason)?.doc;
-            let byte = doc.byte_offset(position).ok_or("Invalid parameters")?;
+            let doc = &self.live_file(uri)?.doc;
+            let byte = doc
+                .byte_offset(position)
+                .ok_or(super::AnalysisError::InvalidPosition)?;
             Ok(self.with_references(uri, byte, include, <[Location]>::to_vec))
         })
     }
