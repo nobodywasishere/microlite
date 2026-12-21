@@ -122,7 +122,8 @@ pub(super) enum ChangeSet<'a> {
     BeginExpansions(&'a str),
     InstalledExpansions,
     Indexing,
-    Scope,
+    // Another program became active. Nothing that it reads changed.
+    Switched,
 }
 
 impl AnalysisHost {
@@ -239,7 +240,7 @@ impl AnalysisHost {
                 self.macros.sdk = Default::default();
                 self.reset_program();
             }
-            Scope => {
+            Switched => {
                 self.memo.revisions.program = self.memo.revisions.now;
                 self.memo.revisions.types = self.memo.revisions.now;
             }
@@ -270,6 +271,7 @@ impl AnalysisHost {
         self.macros.displaced_live = None;
         self.macros.previous_sdk = None;
         self.macros.live = Default::default();
+        self.programs.pool.get_mut().unwrap().clear();
     }
 
     fn replace_index(
@@ -307,17 +309,13 @@ impl AnalysisHost {
             });
         if let Some((edit, old_root)) = &body {
             let new_root = f.doc.tree.root_node().id();
-            let carried = self
-                .memo
-                .types
-                .take(uri)
-                .and_then(|saved| {
-                    let keep = edit.reusable()?;
-                    saved
-                        .value
-                        .carry(*old_root, new_root, |id| keep.contains(&id))
-                })
-                .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
+            let carried = self.memo.types.take(uri).and_then(|saved| {
+                let keep = edit.reusable()?;
+                let value = saved
+                    .value
+                    .carry(*old_root, new_root, |id| keep.contains(&id))?;
+                Some(self.memo.revisions.memo(saved.key, value))
+            });
             // The retained slots now belong to this tree revision and pass
             // the same eviction check as any other current memo.
             self.memo.types.keep(carried);
@@ -462,13 +460,12 @@ impl Programs {
         use ChangeSet::*;
         match change {
             // Rebuilding the preferred program preserves independent consumers.
-            Scope | Rebuilt(_) => {}
-            // An edit validates each program against both indexes below.
+            Switched | Rebuilt(_) => {}
             Edit(..) => {
                 self.graph_snapshot.get_mut().unwrap().take();
             }
             // A new tree with identical bytes can still use the disk snapshot.
-            Overlay { changed: false, .. } => self.pool.get_mut().unwrap().clear(),
+            Overlay { changed: false, .. } => {}
             Disk { .. }
             | Overlay { changed: true, .. }
             | Target(_)
@@ -477,7 +474,6 @@ impl Programs {
             | InstalledExpansions
             | Indexing => {
                 self.graph_snapshot.get_mut().unwrap().take();
-                self.pool.get_mut().unwrap().clear();
             }
         }
     }

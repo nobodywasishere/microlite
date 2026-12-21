@@ -1,6 +1,6 @@
 //! Reverse reachability is separate from the ordered, load-once traversal
 //! used for analysis. Node numbers are local to one immutable topology.
-use super::pool::{Expanded, Root};
+use super::pool::{Expanded, Root, Withheld};
 use super::*;
 use std::collections::BTreeSet;
 
@@ -467,7 +467,7 @@ impl AnalysisHost {
         cache: &mut SearchGraphs<'a>,
         mut snapshot: Option<&mut IndexCache>,
     ) -> Option<Expanded> {
-        use crate::macros::Live;
+        use crate::macros::{Inputs, Live};
         use std::hash::{DefaultHasher, Hash, Hasher};
         let target = self.target(uri);
         let (files, prelude) = self.program_and_prelude(uri, cache, Some(&root.1));
@@ -517,25 +517,56 @@ impl AnalysisHost {
             .filter_map(|(path, _)| sdk.get(path).or_else(|| self.base_index(path)))
             .collect();
         let order = self.macro_order(uri, &expanded, sdk_root);
-        // Keep generator-free expansions distinct from primary programs.
-        let key = snapshot.as_ref().and_then(|_| {
-            let graph = self.graph_key(uri, &expanded, &order, Some(sdk_key?))?;
+        // An expansion that needed no inputs is the one the active program
+        // would produce. Keep any other under a key of its own.
+        let key = snapshot
+            .as_ref()
+            .and_then(|_| self.graph_key(uri, &expanded, &order, Some(sdk_key?)));
+        let partial = |graph: u64| {
             let mut hash = DefaultHasher::new();
-            ("alternate-1", &root.1, graph).hash(&mut hash);
-            Some(hash.finish())
-        });
-        let mut live = self.cached_expansion(
-            snapshot.zip(key),
-            &mut Live::default(),
+            ("partial", &root.1, graph).hash(&mut hash);
+            hash.finish()
+        };
+        let mut entry = snapshot.zip(key);
+        if let Some((cache, key)) = &mut entry {
+            for (key, complete) in [(*key, true), (partial(*key), false)] {
+                if let Some(live) = Live::restore(cache, key, &expanded, target, &order) {
+                    profile::expansion("restored", &root.1);
+                    return Some(Expanded {
+                        root: Some(root),
+                        live,
+                        sdk,
+                        complete,
+                    });
+                }
+            }
+        }
+        let withheld = Withheld::default();
+        let inputs = Inputs {
+            host: &withheld,
+            root: &root.0,
+            origin: uri,
+        };
+        let mut live = Live::default().try_recollect_cached(
             &expanded,
             target,
-            None,
+            Some(inputs),
             order,
+            &|| self.cancelled(),
+            entry.as_mut().map(|(cache, _)| &mut cache.fragments),
         )?;
-        if key.is_none() {
+        let complete = !withheld.asked();
+        if let Some((cache, key)) = entry {
+            live.record(cache, if complete { key } else { partial(key) });
+        } else {
             live.share_with(&self.macros.live);
         }
-        Some(Expanded { root, live, sdk })
+        Some(Expanded {
+            root: Some(root),
+            live,
+            sdk,
+            complete,
+        })
     }
 }
 

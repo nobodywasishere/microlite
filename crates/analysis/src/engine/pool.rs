@@ -1,16 +1,22 @@
-//! Expanded programs other than the active one, which navigation visits.
+//! Expanded programs other than the active one. Switching files parks the
+//! active program here, and navigation adds the other programs it visits.
 //! Entries stay separate and are never merged into the editor's own graph.
 use super::*;
-use crate::macros::Live;
+use crate::macro_values::Value;
+use crate::macros::{Live, MacroHost};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Workspace folder and discovered root.
 pub(super) type Root = (String, String);
 
 pub(super) struct Expanded {
-    pub root: Root,
+    // None for a detached file or a template, which only match by their files.
+    pub root: Option<Root>,
     pub live: Live,
     pub sdk: Arc<Live>,
+    // False if a macro asked for a host input that was withheld.
+    pub complete: bool,
 }
 
 impl Expanded {
@@ -48,10 +54,17 @@ impl Pool {
     pub const PROGRAMS: usize = 32;
 
     pub fn find(&mut self, root: &Root) -> Option<Arc<Expanded>> {
-        let i = self.0.iter().position(|p| p.root == *root)?;
+        let i = self.0.iter().position(|p| p.root.as_ref() == Some(root))?;
         let program = self.0.remove(i)?;
         self.0.push_front(program.clone());
         Some(program)
+    }
+
+    /// Take a program out to make it active. Only an expansion that never
+    /// missed a host input can replace a fresh one.
+    pub fn activate(&mut self, matches: impl Fn(&Expanded) -> bool) -> Option<Expanded> {
+        let i = self.0.iter().position(|p| p.complete && matches(p))?;
+        Arc::into_inner(self.0.remove(i)?)
     }
 
     pub fn sdk(&self, matches: impl Fn(&Live) -> bool) -> Option<Arc<Live>> {
@@ -62,7 +75,10 @@ impl Pool {
     }
 
     pub fn insert(&mut self, program: Arc<Expanded>, live: &Live, sdk: &Live) {
-        self.0.retain(|p| p.root != program.root);
+        // A complete expansion replaces a partial one of the same root.
+        if program.root.is_some() {
+            self.0.retain(|p| p.root != program.root);
+        }
         self.0.push_front(program);
         self.trim(live, sdk, Self::BYTES);
     }
@@ -81,7 +97,7 @@ impl Pool {
                 used <= bytes
             })
             .count();
-        // One program always fits, so repeating a search can reuse it.
+        // One program always fits, so two files can alternate at any size.
         self.0.truncate(keep.max(1));
     }
 
@@ -102,6 +118,41 @@ impl Pool {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+}
+
+/// Secondary programs never start generators or watch files. Record whether
+/// a macro wanted to, since the active program could then expand differently.
+#[derive(Default)]
+pub(super) struct Withheld(AtomicBool);
+
+impl Withheld {
+    pub fn asked(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn refuse<T>(&self) -> Option<T> {
+        self.0.store(true, Ordering::Relaxed);
+        None
+    }
+}
+
+impl MacroHost for Withheld {
+    fn inspect(&self, _: &str, _: &dyn Fn(&Document) -> Option<Value>) -> Option<Value> {
+        self.refuse()
+    }
+    fn generator(&self, _: &str, _: &str, _: &str) -> Option<String> {
+        self.refuse()
+    }
+    fn ecr(&self, _: &str) -> bool {
+        self.0.store(true, Ordering::Relaxed);
+        false
+    }
+    fn run(&self, _: &str, _: String, _: Vec<String>) -> Option<String> {
+        self.refuse()
+    }
+    fn read(&self, _: &str, _: &str, _: &str, _: &str) -> Option<Value> {
+        self.refuse()
     }
 }
 
@@ -137,6 +188,63 @@ mod tests {
         item.unwrap().content
     }
 
+    fn active(s: &AnalysisHost, name: &str) -> *const Index {
+        std::ptr::from_ref(s.macros.live.get(&root(name)).unwrap().1)
+    }
+
+    #[test]
+    fn switching_back_restores_the_expansion() {
+        let mut s = workspace(&["1", "true"], "class Shared; end");
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+        let first = active(&s, "1");
+        assert_eq!(hover(&mut s, "true"), "answer : Bool");
+        let second = active(&s, "true");
+        for _ in 0..2 {
+            assert_eq!(hover(&mut s, "1"), "answer : Int32");
+            assert_eq!(active(&s, "1"), first);
+            assert_eq!(hover(&mut s, "true"), "answer : Bool");
+            assert_eq!(active(&s, "true"), second);
+        }
+        // Opening another saved file changes no program.
+        s.test_open(SHARED, 1, "class Shared; end");
+        assert_eq!(s.programs.pool.get_mut().unwrap().len(), 1);
+        // A new declaration in a shared file can change every program.
+        s.change_text(SHARED, 2, "class Shared; end\ndef made(n); n; end");
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+    }
+
+    #[test]
+    fn navigation_and_editing_share_one_expansion_of_each_program() {
+        let mut s = workspace(&["1", "true", "1.5", "nil"], "class Shared; end");
+        s.test_open(SHARED, 1, "class Shared; end");
+        s.test_query(SHARED, 0, 7, Query::Definition);
+        assert_eq!(s.programs.pool.get_mut().unwrap().len(), 3);
+        let of = |live: &Live, uri: &str| std::ptr::from_ref(live.get(uri).unwrap().1);
+        let other = s.programs.pool.get_mut().unwrap().iter().next().unwrap();
+        let uri = other.root.clone().unwrap().1;
+        let expanded = of(&other.live, &uri);
+        // Editing a file uses the expansion that navigation already made.
+        s.test_query(&uri, 3, 2, Query::Hover);
+        assert_eq!(of(&s.macros.live, &uri), expanded);
+        assert_eq!(s.programs.pool.get_mut().unwrap().len(), 3);
+        s.test_query(SHARED, 0, 7, Query::Definition);
+        assert_eq!(s.programs.pool.get_mut().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_program_missing_host_inputs_never_becomes_active() {
+        let read = "{% if read_file?(\"x\") %}class Extra; end{% end %}";
+        for (shared, reusable) in [("class Shared; end", true), (read, false)] {
+            let mut s = workspace(&["1", "true"], shared);
+            hover(&mut s, "1");
+            s.alternate(SHARED, &root("true"), &mut SearchGraphs::default())
+                .unwrap();
+            let pool = s.programs.pool.get_mut().unwrap();
+            assert_eq!(pool.iter().next().unwrap().complete, reusable);
+            assert_eq!(pool.activate(|_| true).is_some(), reusable);
+        }
+    }
+
     #[test]
     fn eviction_counts_shared_files_once_and_keeps_the_latest_program() {
         let mut s = workspace(
@@ -144,10 +252,8 @@ mod tests {
             "{% if true %}class Shared; end{% end %}",
         );
         hover(&mut s, "1");
-        for name in ["true", "1.5"] {
-            s.alternate(SHARED, &root(name), &mut SearchGraphs::default())
-                .unwrap();
-        }
+        hover(&mut s, "true");
+        hover(&mut s, "1.5");
         let empty = Live::default();
         let pool = s.programs.pool.get_mut().unwrap();
         assert_eq!(pool.len(), 2);
@@ -166,5 +272,17 @@ mod tests {
         assert_eq!(pool.len(), 1);
         assert_eq!(pool.iter().next().unwrap().root, latest);
         assert_eq!(hover(&mut s, "1"), "answer : Int32");
+    }
+
+    #[test]
+    fn cancelling_a_switch_keeps_the_program_being_left() {
+        let mut s = workspace(&["1", "true"], "class Shared; end");
+        hover(&mut s, "1");
+        let first = active(&s, "1");
+        s.set_cancellation(Some(Box::new(|| true)));
+        assert!(s.prepare_live(&root("true")).is_err());
+        s.set_cancellation(None);
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+        assert_eq!(active(&s, "1"), first);
     }
 }

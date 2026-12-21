@@ -71,10 +71,11 @@ struct ExpansionState {
     inputs: Mutex<inputs::Cache>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
+    root: Option<pool::Root>,
     live_uri: Option<String>,
     // A graph an edit displaced, kept to compare with its rebuild.
     displaced_live: Option<Box<crate::macros::Live>>,
-    // Shared with every pooled program that uses the same SDK files.
+    // Shared with every parked program that uses the same SDK files.
     sdk: std::sync::Arc<crate::macros::Live>,
     previous_sdk: Option<Box<PreviousSdk>>,
     macro_api: crate::analysis::macro_api::MacroApi,
@@ -504,11 +505,76 @@ impl AnalysisHost {
             self.macros.sdk = Default::default();
             self.programs.graph_cache = cache;
         }
-        self.invalidate(ChangeSet::Scope);
+        self.invalidate(ChangeSet::Switched);
         Err(AnalysisError::Cancelled)
     }
 
+    // The discovered root whose program is exactly these files. Templates
+    // and prelude members add or reorder files, so they have none.
+    fn root_of(&self, uri: &str, files: &Scope<'_>) -> Option<pool::Root> {
+        let project = Project::find(&self.programs.projects, uri)?;
+        let root = self.program_roots(uri).into_iter().next()?;
+        let mut graphs = SearchGraphs::default();
+        let (own, prelude) = self.program_and_prelude(uri, &mut graphs, Some(&root));
+        Self::with_prelude(own, prelude)
+            .iter()
+            .map(|f| f.0)
+            .eq(files.iter().map(|f| f.0))
+            .then(|| (project.root.clone(), root))
+    }
+
+    // Keep the active program for the next switch back to it. An edited
+    // graph awaiting its rebuild has no files and stays where it is.
+    fn park(&mut self) {
+        if self.workspace.index_state == IndexState::Scanning || self.macros.live.file_count() == 0
+        {
+            return;
+        }
+        let program = pool::Expanded {
+            root: self.macros.root.take(),
+            live: std::mem::take(&mut self.macros.live),
+            sdk: self.macros.sdk.clone(),
+            complete: true,
+        };
+        self.macros.live_uri = None;
+        self.programs.pool.get_mut().unwrap().insert(
+            std::sync::Arc::new(program),
+            &self.macros.live,
+            &self.macros.sdk,
+        );
+    }
+
+    fn unpark(&mut self, uri: &str) -> bool {
+        if self.workspace.index_state == IndexState::Scanning {
+            return false;
+        }
+        let target = self.target(uri);
+        let files = self.reachable(uri);
+        let sdk = self
+            .workspace
+            .stdlib_root
+            .as_deref()
+            .map(|root| self.sdk_files(uri, root));
+        let found = self.programs.pool.lock().unwrap().activate(|p| {
+            p.live.matches(&files, target)
+                && sdk.as_ref().is_none_or(|sdk| p.sdk.matches(sdk, target))
+        });
+        let Some(program) = found else { return false };
+        profile::expansion("activated", files.first().map_or("", |f| f.0));
+        self.macros.root = program.root;
+        self.macros.live = program.live;
+        self.macros.sdk = program.sdk;
+        self.macros.displaced_live = None;
+        self.invalidate(ChangeSet::Switched);
+        self.macros.live_uri = Some(uri.to_owned());
+        true
+    }
+
     fn rebuild_live(&mut self, uri: &str) -> Result<(), AnalysisError> {
+        self.park();
+        if self.unpark(uri) {
+            return Ok(());
+        }
         let target = Project::find(&self.programs.projects, uri)
             .map_or(&self.programs.default_target, |p| &p.program().target);
         // A partial scan can answer queries, but cannot attest to a graph.
@@ -550,7 +616,7 @@ impl AnalysisHost {
                 sdk_key = cache
                     .as_ref()
                     .and_then(|_| self.graph_key(uri, &files, &order, None));
-                // Only an edited SDK can be replayed, and no pooled program
+                // Only an edited SDK can be replayed, and no parked program
                 // survives such an edit. A shared one has nothing to offer.
                 let mut unused = Default::default();
                 let Some(mut graph) = self.cached_expansion(
@@ -614,7 +680,9 @@ impl AnalysisHost {
             let pool = self.programs.pool.lock().unwrap();
             graph.share_among(&pool.iter().map(|p| &p.live).collect::<Vec<_>>());
         }
+        let root = self.root_of(uri, &files);
         self.macros.live = graph;
+        self.macros.root = root;
         if let Some(cache) = cache {
             *self.programs.graph_snapshot.get_mut().unwrap() = Some(graph_cache::GraphSnapshot {
                 cache,
@@ -643,7 +711,7 @@ impl AnalysisHost {
         });
         match changes {
             Some(changes) => self.invalidate(ChangeSet::Rebuilt(changes)),
-            None => self.invalidate(ChangeSet::Scope),
+            None => self.invalidate(ChangeSet::Switched),
         }
         self.macros.live_uri = Some(uri.to_owned());
         Ok(())

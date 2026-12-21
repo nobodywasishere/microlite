@@ -137,6 +137,7 @@ The edit replay defaults to 80 steps from the fixed seed 53ec741b. Linux release
 | [Cursor queries](../tests/features.rs) | Wrong declaration, hover content or span, leaked names, missing or duplicate completions, or an edit that leaves punctuation behind. Fixtures use `¦` for the cursor and `«…»` for the destination. |
 | [Workspace](../tests/workspace.rs) and [navigation](../tests/navigation.rs) | Stale answers after imports change, wrong URI encoding, duplicate targets through cycles or globs, and mixing different callers' types. |
 | [Workspace edits](../crates/server/tests/edit_sequence.rs) | A warm server diverges from a fresh one across overlays, disk changes, input watches or target switches. |
+| [Program switches](../crates/server/tests/program_switches.rs) | A warm server diverges from a fresh one after moving between files of different programs, with edits, saves and macro input changes in between. |
 | [Edit replay](../tests/replay.rs) | Any difference between incremental and fresh answers at each character boundary during typing, incomplete expressions, newline changes and undo. |
 | [Requires](../tests/requires.rs) | A suggested path fails to resolve, a link targets the wrong shard or branch, or its range includes the quotes. |
 | [ECR](../tests/ecr.rs) | Coordinate drift, treating markup as code, stale renderer bindings and ambiguous template callers. |
