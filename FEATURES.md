@@ -1,8 +1,18 @@
 # Microlite features and release notes
 
-**Microlite 0.44.1 · December 20, 2026**
+**Microlite 0.45.0 · December 21, 2026**
 
 This page lists recent changes, newest first, followed by an [overview of features and limits](#feature-overview). See the [reference](docs/reference.md) for how to use each feature.
+
+## Changes in 0.45.0
+
+- Go to Definition follows backtick references in Crystal comments, including `Array#sort_by`, `Comparable#<=>` and `#unstable_sort_by(&block : T -> _)`. Place the cursor anywhere inside the reference to see matching overloads.
+- Without configured entrypoints, Microlite follows `require` statements to find the programs that load each file. Navigation can find definitions in several programs. Find References checks callers across programs, and Rename checks that shared uses agree. Each shard’s specs form one suite for live analysis.
+- Reopening a workspace reuses saved declarations, reference locations and macro expansions. Microlite checks the files on disk and updates changed entries. VS Code ships a prebuilt standard library index and saves project snapshots in trusted workspaces. [Cache locations and contents](https://github.com/nobodywasishere/microlite/blob/v0.45.0/docs/reference.md#workspace-index-cache)
+- A new `unresolved-type` warning flags a named parameter, return or variable type when no known entrypoint can resolve it. Microlite skips the warning when imports, macro effects or different target flags leave the answer uncertain.
+- Hover and navigation resolve types inherited from superclasses and included modules. Inference follows array element types through block results, lazy field initialization and assignments interrupted by exceptions. Arrow types such as `Int32 -> String` offer `Proc` methods.
+- Automatic block closing on Enter now uses the standard LSP `textDocument/onTypeFormatting` request. Clients using `microlite/autoEnd` should switch to it. The VS Code setting remains `microlite.autoEnd`.
+- The updated Crystal parser handles more incomplete method signatures and calls while typing. Superseded requests can stop macro expansion, and VS Code waits for a pause in typing before requesting inlay hints.
 
 ## Changes in 0.44.1
 
@@ -115,7 +125,7 @@ The [release benchmark](bench/phase-baseline.md#0410-to-0420) matched all 30,636
 | Live analysis | The native server and WASM worker infer from declarations and bodies, including uncalled methods. They handle unsaved source, macro expressions and Crystal inside ECR. | The live interpreter handles file reads and the SDK ECR generator. Other generators require an authorized local host and Crystal. Shell commands stay unresolved. Computed template paths and multiple insertion contexts can remain ambiguous. [ECR limits](docs/reference.md#requires-and-templates) |
 | Highlighting | VS Code uses the bundled TextMate grammars for Crystal, ECR, Slang and Crystal fences in Markdown. | Semantic tokens were deliberately removed in 0.26.0. Only Crystal and ECR receive language providers. Automatic block closing is opt-in for Crystal. The extension ships no snippets. |
 | Local desktop | In a trusted folder with Crystal installed, VS Code can format a whole `.cr` buffer, format on save and run cancellable `crystal build --no-codegen` checks for saved Crystal and ECR files. | These are [extension features](docs/vscode.md#build-checks-on-save). Compiler checks can execute project macros. Native `--macros` enables compiler reflection and on-demand generators for unpinned programs. |
-| Project selection | [Multiple entrypoints](docs/reference.md#project-settings), flags and Crystal version guards per folder. VS Code can switch entrypoints without saving. | A version pin controls analysis only. One active entrypoint per folder, one SDK per server. Reload after project configuration changes. |
+| Project selection | [Multiple entrypoints](docs/reference.md#project-settings), flags and Crystal version guards per folder. VS Code can switch entrypoints without saving. | A version pin controls analysis only. Explicit configuration selects one active entrypoint per folder. Each server uses one SDK. Reload after project configuration changes. |
 | Sync and indexing | Full-text synchronization uses UTF-16 positions and incremental Tree-sitter edits. VS Code watches project files. Native stdio consumes client file events. Both support multiple initial roots. | No ranged document sync or live root reconfiguration in the engine. Workspace discovery caps at 10,000 files. An incomplete index blocks rename. |
 | Responsiveness | Indexing progress, native reference progress and a VS Code status indicator on slow operations. A newer save supersedes the previous build in that folder. | Build cancellation stops the compiler process tree. The native server and hosts with shared memory support [cooperative cancellation](docs/reference.md#cancellation). Other browsers can drop queued work and discard replies. |
 | Agents | [Eight read-only MCP tools](docs/reference.md#coding-agents) and a native `inspect` command. | Separate from the LSP provider count. |

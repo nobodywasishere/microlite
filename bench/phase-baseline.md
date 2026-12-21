@@ -104,3 +104,48 @@ All 20 timing comparisons stayed within the 15% limit in the separate replay. Al
 
 - 0.44.0 used native SHA-256 `e8316e7b85aeb6a8c26e1e53189d33c4dcad8f952522dd916ef0c508140e67e5` and WASM SHA-256 `96749b7aad30485dae0f1e4238283998e63eba6a2158f1417e1a6017326b92c1`.
 - 0.44.1 used native SHA-256 `24ba7f2a2ddbdb1b570a29441cb48d37a8b75681b6265bee79b6f6d543f220d8` and WASM SHA-256 `07643fa9edb25f1447e52202c7ed83a6de2543bdf62c33eb935ca4223159399a`.
+
+## 0.44.1 to 0.45.0
+
+On December 21, 2026, we compared the published 0.44.1 Apple Silicon executable and VSIX worker with local 0.45.0 builds from `2f377a0` plus the release version changes. The pinned Crystal 1.22.3 export passed both sample hash checks. The WASM clients used the indexing bridge from their respective versions because 0.45.0 moved private host operations out of JSON-RPC.
+
+**Definition gate failed.** The strict comparison stopped at `clone` in the additional native sample. A separate replay kept both replies at every site with the same probes, alternating order, three rounds and timing thresholds. The 30,636 paired requests reproduced the same answers for each build across rounds. Native and WASM agreed on all 5,092 shared calls. We checked all seven changed answers against the compiler trace.
+
+| Host | Sites | Exact in 0.44.1 | Exact in 0.45.0 | Incorrect or extra in 0.45.0 | Empty in 0.45.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native | 5,092 | 4,773 | 4,779 | 88 | 225 |
+| WASM | 5,120 | 4,801 | 4,807 | 88 | 225 |
+
+Six calls became exact. No previously exact jump was lost. The first candidate lost `func.params` and `char.downcase`. Restoring the original arguments for unresolved forwarded yields recovered both targets on both hosts.
+
+At `remove_subclass_observer(observer)`, 0.45.0 finds the traced `same?(Reference)` and also offers `same?(Nil)`. The parameter is untyped. [Caller-independent inference](../docs/reference.md#type-inference) cannot rule out `Nil` from the method body. The trace only includes the reference case, so we still count this as an extra result. Removing the extra overload for `type_merge` leaves the total unchanged at 88 per host.
+
+| Call in the pinned Crystal sources | Compiler target | Change from 0.44.1 |
+| --- | --- | --- |
+| `src/compiler/crystal/codegen/fun.cr:147:48` · `clone` | `src/compiler/crystal/codegen/context.cr:40` | Empty → exact |
+| `src/compiler/crystal/codegen/phi.cr:101:46` · `first` | `src/enumerable.cr:599` | Empty → exact |
+| `src/compiler/crystal/semantic/restrictions.cr:1421:17` · `type_merge` | `src/compiler/crystal/semantic/type_merge.cr:5` | Dropped the extra overload at line 20 |
+| `src/compiler/crystal/tools/unreachable.cr:104:19` · `row` | `src/csv/builder.cr:56` | Empty → exact |
+| `src/compiler/crystal/types.cr:1070:43` · `same?` | `src/reference.cr:71` | Empty → correct target plus the `Nil` overload at line 76 |
+| `src/compiler/crystal/types.cr:1074:44` · `on_new_subclass` | `src/compiler/crystal/semantic/call.cr:747` | Empty → exact |
+| `src/wait_group.cr:99:20` · `enqueue` | `src/fiber/pointer_linked_list_node.cr:11` | Empty → exact |
+
+Times are median p50 / p95 in milliseconds across three definition rounds and five edit rounds. Each build completed five sessions of 240 edit cycles with 24/24 exact initial jumps per session. The edit checks found no stale definitions or references.
+
+| Workload | Per build per round | 0.44.1 | 0.45.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.415 / 6.667 | 0.416 / 6.394 |
+| WASM definitions, initial | 1,024 | 0.916 / 5.557 | 0.901 / 5.205 |
+| Native definitions, additional | 4,072 | 0.352 / 4.274 | 0.345 / 4.238 |
+| WASM definitions, additional | 4,096 | 0.861 / 4.531 | 0.833 / 4.366 |
+| Open to definition | 240 | 3.093 / 8.931 | 3.058 / 9.155 |
+| References | 20 | 19.309 / 56.123 | 18.540 / 60.829 |
+| Incomplete line completion | 240 | 3.061 / 28.689 | 2.990 / 28.147 |
+| Save to definition | 240 | 2.602 / 33.961 | 2.627 / 34.928 |
+| Reopen to hover | 240 | 2.487 / 13.837 | 2.530 / 13.845 |
+| Revert to definition | 240 | 1.910 / 10.260 | 1.923 / 9.671 |
+
+**Timing gate passed.** All 20 comparisons stayed within the 15% limit.
+
+- 0.44.1 used native SHA-256 `ef37a812e15ba37920684b551f6ed31b7908df615c389353c1387eacbaa76e05` and WASM SHA-256 `e6e41b70266120ce0e40ff5523f99255b659ec1cbb71d1cac6050899f81cb183`.
+- 0.45.0 used native SHA-256 `95a49129da6239d48ae7b8984530104ccfbc91f8caa38a0b6bba7d24bbe5dd12` and WASM SHA-256 `f04269af1b30e6ac19f78cfa0f745e9f691533d3e265b1ef7107eeeac74b0489`.
