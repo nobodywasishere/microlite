@@ -78,8 +78,14 @@ impl AnalysisHost {
             return Some(graph);
         }
         self.macros.inputs.lock().unwrap().accessed = false;
-        let mut graph =
-            previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled())?;
+        let mut graph = previous.try_recollect_cached(
+            files,
+            target,
+            inputs,
+            order,
+            &|| self.cancelled(),
+            Some(&mut cache.fragments),
+        )?;
         if !self.macros.inputs.lock().unwrap().accessed {
             graph.record(cache, key);
         }

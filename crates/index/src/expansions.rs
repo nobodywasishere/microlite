@@ -16,6 +16,9 @@ impl RenderedFragment {
     pub fn confirms(&self, declaration: &Declaration) -> bool {
         self.index.confirms_fallback(declaration, &self.document)
     }
+    pub fn into_parts(self) -> (Index, String) {
+        (self.index, self.document.text)
+    }
     pub fn into_index(self) -> Index {
         self.index
     }

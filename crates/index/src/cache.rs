@@ -24,6 +24,7 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 
 #[derive(Default)]
 pub struct IndexCache {
+    pub fragments: Fragments,
     previous: BTreeMap<u64, Vec<u8>>,
     current: BTreeMap<u64, Vec<u8>>,
     // Reuse postcard's growing buffer across files. Only the exact
@@ -33,6 +34,42 @@ pub struct IndexCache {
     checkpointed: bool,
     // Only used for graph snapshots. A snapshot must not pin evicted programs.
     overlays: BTreeMap<u64, Weak<Index>>,
+}
+
+// Keep only syntax from large generated fragments during startup. Alternate
+// programs still render independently and apply their own source maps.
+#[derive(Default)]
+pub struct Fragments {
+    bytes: usize,
+    entries: BTreeMap<Box<str>, (String, Box<[u8]>)>,
+}
+
+impl Fragments {
+    pub fn get(&self, paths: &Interner, source: &str, owner: &str) -> Option<Index> {
+        let (saved, data) = self.entries.get(source)?;
+        if saved != owner {
+            return None;
+        }
+        let mut index: Index = paths.with_cache_paths(|| postcard::from_bytes(data).ok())?;
+        index.restore_lookups();
+        Some(index)
+    }
+
+    pub fn save(&mut self, source: String, owner: &str, index: &Index) {
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let size = self.bytes + source.len() + owner.len();
+        if size <= LIMIT
+            && !self.entries.contains_key(source.as_str())
+            && let Some(data) = index.cache_bytes()
+            && size + data.len() <= LIMIT
+        {
+            self.bytes = size + data.len();
+            self.entries.insert(
+                source.into_boxed_str(),
+                (owner.into(), data.into_boxed_slice()),
+            );
+        }
+    }
 }
 
 impl IndexCache {
@@ -59,6 +96,7 @@ impl IndexCache {
     // weak overlay references available for the next consumer, but publish
     // only when a newly recorded graph has changed the snapshot.
     pub fn checkpoint(&mut self) -> Option<Vec<u8>> {
+        self.fragments = Fragments::default();
         if !self.changed {
             return None;
         }

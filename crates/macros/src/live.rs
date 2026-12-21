@@ -3,6 +3,7 @@
 //! replaces source text or changes imports. Only verbatim guard arms
 //! preserve their own declaration positions.
 use super::{CompilerTarget, Context, Document, Index, Node, Value, WORK_BYTES};
+use crate::index::cache::Fragments;
 use crate::{
     document::Span,
     index::{
@@ -954,9 +955,27 @@ impl Live {
         order: Vec<usize>,
         cancelled: &dyn Fn() -> bool,
     ) -> Option<Self> {
+        self.try_recollect_cached(files, target, inputs, order, cancelled, None)
+    }
+
+    pub fn try_recollect_cached(
+        &mut self,
+        files: &[(&str, &Index)],
+        target: &crate::target::Target,
+        inputs: Option<super::Inputs<'_>>,
+        order: Vec<usize>,
+        cancelled: &dyn Fn() -> bool,
+        mut fragments: Option<&mut Fragments>,
+    ) -> Option<Self> {
         let mut conflicts = BTreeMap::new();
-        let mut live =
-            self.collect_pass(files, target, inputs, order, cancelled, &mut conflicts)?;
+        let mut live = self.collect_pass(
+            files,
+            target,
+            inputs,
+            order,
+            cancelled,
+            (&mut conflicts, fragments.as_deref_mut()),
+        )?;
         if conflicts.is_empty() {
             return Some(live);
         }
@@ -981,7 +1000,7 @@ impl Live {
             inputs,
             order,
             cancelled,
-            &mut BTreeMap::new(),
+            (&mut BTreeMap::new(), fragments),
         )?;
         for (i, index) in corrected {
             rebuilt.effects[i].filtered = true;
@@ -1000,7 +1019,7 @@ impl Live {
         inputs: Option<super::Inputs<'_>>,
         order: Vec<usize>,
         cancelled: &dyn Fn() -> bool,
-        conflicts: &mut BTreeMap<usize, HashSet<usize>>,
+        (conflicts, mut fragments): (&mut BTreeMap<usize, HashSet<usize>>, Option<&mut Fragments>),
     ) -> Option<Self> {
         let mut replay = self
             .replay
@@ -1244,28 +1263,45 @@ impl Live {
                 .as_ref()
                 .map(|index| index.paths.clone())
                 .unwrap_or_default();
-            let Some(rendered) = Index::rendered_fragment(&generated, &mut parser, source, owner)
-            else {
-                if local {
-                    file.open_owners.insert(owner.to_owned());
-                } else {
-                    file.incomplete = true;
-                }
-                continue;
-            };
             let owner = owner.to_owned();
-            if let Some(ids) = fallback {
-                for id in ids {
-                    let d = &original.declarations[id];
-                    if !rendered.confirms(d) {
-                        conflicts.entry(i).or_default().insert(id);
-                    } else if d.macro_origin == Some(crate::index::MacroOrigin::Provisional) {
-                        let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
-                        index.declarations[id].macro_origin = Some(crate::index::MacroOrigin::Live);
+            let cache = fragments
+                .as_deref_mut()
+                .filter(|_| fallback.is_none() && source.len() >= 4096);
+            let mut fragment = if let Some(index) = cache
+                .as_ref()
+                .and_then(|c| c.get(&generated, &source, &owner))
+            {
+                index
+            } else {
+                let Some(rendered) =
+                    Index::rendered_fragment(&generated, &mut parser, source, &owner)
+                else {
+                    if local {
+                        file.open_owners.insert(owner);
+                    } else {
+                        file.incomplete = true;
+                    }
+                    continue;
+                };
+                if let Some(ids) = fallback {
+                    for id in ids {
+                        let d = &original.declarations[id];
+                        if !rendered.confirms(d) {
+                            conflicts.entry(i).or_default().insert(id);
+                        } else if d.macro_origin == Some(crate::index::MacroOrigin::Provisional) {
+                            let index =
+                                overlays[i].get_or_insert_with(|| original.overlay(&generated));
+                            index.declarations[id].macro_origin =
+                                Some(crate::index::MacroOrigin::Live);
+                        }
                     }
                 }
-            }
-            let mut fragment = rendered.into_index();
+                let (index, source) = rendered.into_parts();
+                if let Some(cache) = cache {
+                    cache.save(source, &owner, &index);
+                }
+                index
+            };
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
             }
