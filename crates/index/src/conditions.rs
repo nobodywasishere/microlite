@@ -414,14 +414,7 @@ pub fn reaching_writes<'a>(doc: &Document, root: Node<'a>, name: &str) -> Option
         crate::deferred::budget(Limits::INDEX_REACHING_STEPS),
         "INDEX_REACHING_STEPS",
     );
-    follow(
-        doc,
-        root,
-        name,
-        &mut writes,
-        &mut LoopExits::default(),
-        &mut budget,
-    )?;
+    follow_fallthrough(doc, root, name, &mut writes, &mut budget)?;
     Some(writes)
 }
 
@@ -504,14 +497,7 @@ pub fn ordered_writes<'a>(
         while cursor.node() != target {
             let stmt = cursor.node();
             if stmt.is_named() && !stmt.is_extra() {
-                follow(
-                    doc,
-                    stmt,
-                    name,
-                    &mut live,
-                    &mut LoopExits::default(),
-                    &mut steps,
-                )?;
+                follow_fallthrough(doc, stmt, name, &mut live, &mut steps)?;
             }
             if !cursor.goto_next_sibling() {
                 return None;
@@ -536,24 +522,10 @@ fn writes_from<'a>(
         // Tree-sitter returns None for an immediate child.
         let next = scope.child_containing_descendant(read).unwrap_or(read);
         if let Some(cond) = scope.child_by_field_name("cond").filter(|n| *n != next) {
-            follow(
-                doc,
-                cond,
-                name,
-                &mut live,
-                &mut LoopExits::default(),
-                budget,
-            )?;
+            follow_fallthrough(doc, cond, name, &mut live, budget)?;
         }
         if let Some(body) = super::flow::successful_body(scope) {
-            follow(
-                doc,
-                body,
-                name,
-                &mut live,
-                &mut LoopExits::default(),
-                budget,
-            )?;
+            follow_fallthrough(doc, body, name, &mut live, budget)?;
         }
         match scope.kind() {
             "expressions" | "then" | "else" | "argument_list" | "call" => {
@@ -564,14 +536,7 @@ fn writes_from<'a>(
                         !n.is_extra() && (scope.kind() != "call" || may_write(doc, *n, name))
                     })
                 {
-                    follow(
-                        doc,
-                        stmt,
-                        name,
-                        &mut live,
-                        &mut LoopExits::default(),
-                        budget,
-                    )?;
+                    follow_fallthrough(doc, stmt, name, &mut live, budget)?;
                 }
             }
             "block" | "while" | "until" => {
@@ -609,6 +574,17 @@ fn shadows(doc: &Document, block: Node, name: &str) -> bool {
                 .is_some_and(|id| doc.source(id) == name)
         })
     })
+}
+
+// Outside a loop only writes on paths reaching the next statement matter.
+fn follow_fallthrough<'a>(
+    doc: &Document,
+    node: Node<'a>,
+    name: &str,
+    live: &mut Writes<'a>,
+    budget: &mut Steps,
+) -> Option<()> {
+    follow(doc, node, name, live, &mut LoopExits::default(), budget)
 }
 
 // Follow only the requested local through a bounded statement tree.

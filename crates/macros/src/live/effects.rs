@@ -53,32 +53,28 @@ fn literal(doc: &Document, node: Node, vars: &HashMap<&str, bool>) -> bool {
                     // MacroId#split returns an array of StringLiteral values.
                     Some("first" | "last")
                         if recv.is_some_and(|r| method(doc, r) == Some("split")) => {}
-                    Some("map")
-                        if n.child_by_field_name("arguments")
+                    Some("map") => {
+                        let Some(block) = n
+                            .child_by_field_name("arguments")
                             .and_then(|a| a.named_child(0))
                             .filter(|b| b.kind() == "block_argument")
                             .and_then(|b| b.named_child(0))
-                            .is_some_and(|b| {
-                                b.child_by_field_name("receiver").is_none()
-                                    && matches!(
-                                        method(doc, b),
-                                        Some("chomp" | "strip" | "downcase" | "upcase")
-                                    )
-                            }) =>
-                    {
-                        let Some(r) = recv else {
+                        else {
                             return false;
                         };
-                        pending.push(r);
+                        match method(doc, block) {
+                            Some("stringify" | "symbolize") => {}
+                            Some("chomp" | "strip" | "downcase" | "upcase")
+                                if block.child_by_field_name("receiver").is_none() =>
+                            {
+                                let Some(r) = recv else {
+                                    return false;
+                                };
+                                pending.push(r);
+                            }
+                            _ => return false,
+                        }
                     }
-                    Some("map")
-                        if n.child_by_field_name("arguments")
-                            .and_then(|a| a.named_child(0))
-                            .filter(|b| b.kind() == "block_argument")
-                            .and_then(|b| b.named_child(0))
-                            .is_some_and(|b| {
-                                matches!(method(doc, b), Some("stringify" | "symbolize"))
-                            }) => {}
                     _ => return false,
                 }
             }
