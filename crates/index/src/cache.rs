@@ -119,7 +119,7 @@ impl IndexCache {
     // Graph records use even keys. Their separately stored file indexes use
     // odd keys and can be referenced by several independently validated graphs.
     pub fn record_overlay(&mut self, uri: &str, index: &mut Arc<Index>) -> Option<u64> {
-        let bytes = index.cache_bytes()?;
+        let mut bytes = index.cache_bytes()?;
         let mut hash = DefaultHasher::new();
         uri.hash(&mut hash);
         hash.write(&bytes);
@@ -135,6 +135,12 @@ impl IndexCache {
             }
             self.previous.remove(&key);
         }
+        // Expansion is complete. Long-lived shared overlays and their
+        // serialized snapshots no longer need spare growth capacity.
+        if let Some(index) = Arc::get_mut(index) {
+            index.declarations.shrink_to_fit();
+        }
+        bytes.shrink_to_fit();
         self.current.insert(key, bytes);
         self.overlays.insert(key, Arc::downgrade(index));
         Some(key)
