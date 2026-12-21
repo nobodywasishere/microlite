@@ -10,7 +10,7 @@ impl Server {
     }
 
     pub fn take_graph_cache(&mut self) -> Option<Vec<u8>> {
-        self.graph_snapshot.take()
+        self.graph_snapshot.take().and_then(IndexCache::finish)
     }
 
     pub(super) fn graph_key(

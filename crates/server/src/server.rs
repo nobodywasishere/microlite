@@ -64,7 +64,7 @@ pub struct Server {
     sdk_cache: Option<IndexCache>,
     project_cache: Option<IndexCache>,
     graph_cache: Option<IndexCache>,
-    graph_snapshot: Option<Vec<u8>>,
+    graph_snapshot: Option<IndexCache>,
     inputs: Mutex<inputs::Cache>,
     revisions: Revisions,
     types: TypeMemos,
@@ -535,7 +535,7 @@ impl Server {
         };
         self.live = graph;
         if let Some(cache) = cache {
-            self.graph_snapshot = cache.finish();
+            self.graph_snapshot = Some(cache);
         }
         let changes = compare.map(|old| {
             use microlite_index::observable::Changes;

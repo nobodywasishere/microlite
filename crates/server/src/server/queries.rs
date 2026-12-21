@@ -160,11 +160,18 @@ impl Server {
             Query::Definition | Query::TypeDefinition | Query::Implementation
         ) && let Some(out) = answer.as_array_mut()
         {
+            let mut snapshot = self.graph_snapshot.take();
             let mut graphs = SearchGraphs::default();
-            for root in self.alternative_roots(uri) {
-                let program = self
-                    .alternate(uri, &root, &mut graphs)
-                    .ok_or(dispatch::CANCELLED)?;
+            // The host publishes the startup snapshot after this request.
+            // Bound the number of additional entries, never the answers.
+            for (i, root) in self.alternative_roots(uri).into_iter().enumerate() {
+                let program = self.navigation_program(
+                    uri,
+                    &root,
+                    &mut graphs,
+                    snapshot.as_mut().filter(|_| i < 4),
+                );
+                let program = program.ok_or(dispatch::CANCELLED)?;
                 let extra = self.query_in(request, program.scope(self), &mut None)?;
                 if let Value::Array(locations) = extra {
                     for location in locations {
@@ -174,6 +181,7 @@ impl Server {
                     }
                 }
             }
+            self.graph_snapshot = snapshot;
         }
         Ok(answer)
     }

@@ -410,7 +410,18 @@ impl Server {
         root: &str,
         cache: &mut SearchGraphs<'a>,
     ) -> Option<std::sync::Arc<Alternate>> {
+        self.navigation_program(uri, root, cache, None)
+    }
+
+    pub(super) fn navigation_program<'a>(
+        &'a self,
+        uri: &str,
+        root: &str,
+        cache: &mut SearchGraphs<'a>,
+        snapshot: Option<&mut IndexCache>,
+    ) -> Option<std::sync::Arc<Alternate>> {
         use crate::macros::Live;
+        use std::hash::{DefaultHasher, Hash, Hasher};
         if self.cancelled() {
             return None;
         }
@@ -427,10 +438,15 @@ impl Server {
         let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
         let sdk_root = self.stdlib_root.as_deref();
         let mut sdk = None;
+        let mut sdk_key = sdk_root.is_none().then_some(0);
         if let Some(prefix) = sdk_root
             && self.index_state != IndexState::Scanning
         {
             let sdk_files = Self::sdk_scope(prefix, files.clone(), prelude.clone());
+            if snapshot.is_some() {
+                let order = self.macro_order(uri, &sdk_files, None);
+                sdk_key = self.graph_key(uri, &sdk_files, &order, None);
+            }
             if !self.sdk.matches(&sdk_files, target) {
                 let raw: Scope = sdk_files
                     .iter()
@@ -450,9 +466,21 @@ impl Server {
             .filter_map(|(path, _)| current.get(path).or_else(|| self.base_index(path)))
             .collect();
         let order = self.macro_order(uri, &expanded, sdk_root);
-        // Discovery must never schedule extra host generators.
-        let live = Live::default()
-            .try_recollect_with(&expanded, target, None, order, &|| self.cancelled())?;
+        // Keep generator-free expansions distinct from primary programs.
+        let key = snapshot.as_ref().and_then(|_| {
+            let graph = self.graph_key(uri, &expanded, &order, Some(sdk_key?))?;
+            let mut hash = DefaultHasher::new();
+            ("alternate-1", root, graph).hash(&mut hash);
+            Some(hash.finish())
+        });
+        let live = self.cached_expansion(
+            snapshot.zip(key),
+            Live::default(),
+            &expanded,
+            target,
+            None,
+            order,
+        )?;
         let paths = expanded.iter().map(|f| f.0.to_owned()).collect();
         let program = std::sync::Arc::new(Alternate {
             root: root.to_owned(),

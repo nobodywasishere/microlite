@@ -523,3 +523,41 @@ fn library_discovery_follows_the_root_manifest_only_as_a_fallback() {
         assert!(!found(&mut s));
     }
 }
+
+#[test]
+fn navigation_snapshots_validate_each_root_and_exclude_unsaved_inputs() {
+    let run = |snapshot: &[u8], second: &str, dirty: bool| {
+        let mut s = start(json!({}));
+        s.load_project_cache(&[]);
+        s.load_graph_cache(snapshot);
+        let source = "class Item; end\nItem.new.price";
+        file(&mut s, "view", source);
+        for (root, method) in [("api", "price"), ("worker", second)] {
+            file(
+                &mut s,
+                root,
+                &format!(
+                    "require \"./view\"\nclass Item; {{% if true %}}def {method}; end{{% end %}}; end"
+                ),
+            );
+        }
+        open(
+            &mut s,
+            if dirty {
+                "class Item; end\nItem.new.price # edit"
+            } else {
+                source
+            },
+        );
+        let result = at(&mut s, "definition", 1, 10);
+        (result, s.take_graph_cache())
+    };
+    let (cold, bytes) = run(&[], "price", false);
+    assert_eq!(cold.as_array().unwrap().len(), 2);
+    let bytes = bytes.unwrap();
+    assert_eq!(run(&bytes, "price", false), (cold.clone(), None));
+    let changed = run(&bytes, "cost", false);
+    assert_eq!(changed.0.as_array().unwrap().len(), 1);
+    assert!(changed.1.is_some());
+    assert_eq!(run(&[], "price", true), (cold, None));
+}
