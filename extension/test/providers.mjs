@@ -2234,3 +2234,22 @@ test("a root shard name discovers a library in a differently named workspace", a
   assert.equal(await hover(), undefined);
   assert.equal((await definition())[0].uri.toString(), userUri);
 });
+
+test("source watchers honor scan exclusions relative to the workspace", async t => {
+  const folder = workspaceUri + "/.cache/project";
+  const host = await activate(t, { folders: [folder] });
+  const search = host.providers.get("workspace");
+  for (const dir of [".cache", "src/.git", "node_modules"]) {
+    const key = folder + "/" + dir + "/saved.cr";
+    host.files.set(key, "class WatcherItem; end");
+    for (const event of ["create", "disk"]) {
+      await host.events.get(event)(key);
+      assert.deepEqual(await search("WatcherItem", {}), []);
+      assert.ok(!host.reads.includes(key));
+    }
+  }
+  const visible = folder + "/src/.cacheable/saved.cr";
+  host.files.set(visible, "class WatcherItem; end");
+  await host.events.get("create")(visible);
+  assert.equal((await search("WatcherItem", {}))[0].name, "WatcherItem");
+});

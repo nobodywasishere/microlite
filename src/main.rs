@@ -343,6 +343,10 @@ fn indexed_file(path: &Path, sdk: bool) -> bool {
     source(path, sdk) || (!sdk && shard_manifest(path))
 }
 
+fn excluded_directory(name: &std::ffi::OsStr) -> bool {
+    matches!(name.to_str(), Some(".git" | ".cache" | "node_modules"))
+}
+
 // Surface workspace read failures so an incomplete scan cannot enable rename.
 // Preserve the lazy walk and skip symlinks without treating them as errors.
 fn walk(
@@ -392,12 +396,7 @@ fn walk(
                     }
                 };
                 if kind.is_dir() {
-                    if sdk
-                        || !matches!(
-                            entry.file_name().to_str(),
-                            Some(".git" | ".cache" | "node_modules")
-                        )
-                    {
+                    if sdk || !excluded_directory(&entry.file_name()) {
                         pending.push(Ok(entry.path()));
                     }
                 } else if kind.is_file() {

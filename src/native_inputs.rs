@@ -135,7 +135,7 @@ impl Inputs {
     // the original workspace before putting its contents in the disk index.
     // Standalone documents outside all workspaces remain editable as usual.
     pub fn index_target(&self, path: &Path) -> Option<PathBuf> {
-        let Some((_, root)) = self
+        let Some((folder, root)) = self
             .roots
             .iter()
             .filter(|(folder, _)| path.starts_with(folder))
@@ -143,8 +143,18 @@ impl Inputs {
         else {
             return Some(path.to_owned());
         };
+        // Apply the scan exclusions relative to the most specific root,
+        // including when a symlink points into an excluded directory.
+        let excluded = |relative: &Path| {
+            relative
+                .components()
+                .any(|c| super::excluded_directory(c.as_os_str()))
+        };
+        if excluded(path.strip_prefix(folder).ok()?) {
+            return None;
+        }
         let real = path.canonicalize().ok()?;
-        real.starts_with(root).then_some(real)
+        (!excluded(real.strip_prefix(root).ok()?)).then_some(real)
     }
 
     // Retry only read-only queries. A small bound lets a macro compute its

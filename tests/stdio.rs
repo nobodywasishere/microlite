@@ -2143,3 +2143,27 @@ fn arbitrary_script_supplies_siblings_in_a_manifestless_workspace() {
     assert_eq!(c.at(&leaf, "definition", 1, 5)[0]["uri"], user);
     c.finish();
 }
+
+#[test]
+fn watched_changes_respect_workspace_scan_exclusions() {
+    let project = Project::new();
+    let hidden = [
+        ".cache/saved.cr",
+        "src/.git/saved.cr",
+        "node_modules/saved.cr",
+    ]
+    .map(|path| project.write(path, "class HiddenWatcher; end"));
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    let symbols = |c: &mut Client| c.call("workspace/symbol", json!({"query":"HiddenWatcher"}));
+    assert_eq!(symbols(&mut c), json!([]));
+    for uri in hidden {
+        for kind in [1, 2] {
+            c.watched(&uri, kind);
+            assert_eq!(symbols(&mut c), json!([]), "{uri}");
+        }
+    }
+    let visible = project.write("src/.cacheable/saved.cr", "class HiddenWatcher; end");
+    c.watched(&visible, 1);
+    assert_eq!(symbols(&mut c)[0]["location"]["uri"], visible);
+    c.finish();
+}

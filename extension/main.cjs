@@ -794,6 +794,12 @@ function languageId(doc) {
 }
 
 function syncFiles(context, client, library) {
+  const excluded = new Set([".git", ".cache", "node_modules"]);
+  const roots = client.workspaceFolders.map(f => f.uri.replace(/\/?$/, "/")).sort((a, b) => b.length - a.length);
+  function skipped(key) {
+    const root = roots.find(folder => key.startsWith(folder));
+    return root && key.slice(root.length).split("/").some(part => excluded.has(part));
+  }
   const pattern = "**/{*.cr,*.ecr,shard.yml}";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
@@ -807,6 +813,7 @@ function syncFiles(context, client, library) {
   function refresh(uri, deleted = false, indexing = false) {
     const key = uri.toString();
     if (!indexing) client.inputs.changed(uri, true);
+    if (skipped(key)) return;
     // A watcher can supersede an initial read. Make the scan wait for
     // the replacement, even if the original read finishes first or stalls.
     const previous = reading.get(key);
@@ -848,7 +855,7 @@ function syncFiles(context, client, library) {
     { dispose: () => { stopped = true; } },
     workspace.onDidSaveTextDocument(doc => {
       client.inputs.changed(doc.uri, true);
-      if (!languageId(doc)) return;
+      if (!languageId(doc) || skipped(doc.uri.toString())) return;
       if (doc.isDirty) return refresh(doc.uri);
       const uri = doc.uri.toString();
       // A close can arrive before the disk watcher's change event.
@@ -874,7 +881,7 @@ function syncFiles(context, client, library) {
       await client.requestHost("loadGraphCache", graph);
     }
     const limit = 10000;
-    const exclude = "**/{.git,.cache,node_modules}/**";
+    const exclude = `**/{${[...excluded].join(",")}}/**`;
     // Keep the existing source budget independent of the dependency count.
     const [found, manifests] = await Promise.all([
       workspace.findFiles("**/*.{cr,ecr}", exclude, limit + 1),
