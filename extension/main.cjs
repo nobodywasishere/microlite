@@ -280,12 +280,11 @@ async function loadLibrary(context, client) {
 
   const rootUri = root.toString();
   let loaded = 0;
-  async function send(name) {
+  async function load(name) {
     const uri = Uri.joinPath(root, name);
     try {
       const text = await read(uri);
-      client.notify("microlite/stdlib", { rootUri, uri: uri.toString(), text }, true);
-      loaded++;
+      return { rootUri, uri: uri.toString(), text };
     } catch (error) {
       // An installed version need not contain every priority file from
       // the bundle. A file discovered by the scan should always load.
@@ -294,8 +293,15 @@ async function loadLibrary(context, client) {
       if (!client.stopped) console.warn("Microlite:", uri.toString(), error);
     }
   }
+  function send(batch) {
+    for (const file of batch) {
+      if (!file || client.stopped) continue;
+      client.notify("microlite/stdlib", file, true);
+      loaded++;
+    }
+  }
   for (let i = 0; i < priority.length && !client.stopped; i += 8) {
-    await Promise.all(priority.slice(i, i + 8).map(send));
+    send(await Promise.all(priority.slice(i, i + 8).map(load)));
   }
 
   // Yield between batches so edits and syntax queries can pass through.
@@ -304,25 +310,33 @@ async function loadLibrary(context, client) {
     const files = bundledFiles ?? installedFiles(root, client);
     const total = bundledFiles && new Set([...priority, ...bundledFiles]).size;
     client.indexing.library(0, total);
-    const seen = new Set(priority);
-    const batch = [];
-    async function flush() {
-      await Promise.all(batch.map(send));
-      batch.length = 0;
+    async function* batches() {
+      const seen = new Set(priority);
+      let batch = [];
+      for await (const name of files) {
+        if (client.stopped) return;
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        batch.push(load(name));
+        if (batch.length === 8) {
+          yield Promise.all(batch);
+          batch = [];
+        }
+      }
+      if (batch.length) yield Promise.all(batch);
+    }
+    // Read one batch ahead while the worker indexes the current one.
+    // Keep only one batch in its queue so interactive requests can pass.
+    const queue = batches();
+    let next = await queue.next();
+    if (next.done && loaded && !client.stopped) await client.request("microlite/barrier");
+    while (!next.done && !client.stopped) {
+      send(next.value);
+      const [, following] = await Promise.all([client.request("microlite/barrier"), queue.next()]);
       if (client.stopped) return;
-      await client.request("microlite/barrier");
       client.indexing.library(loaded, total);
+      next = following;
     }
-    for await (const name of files) {
-      if (client.stopped) return;
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      batch.push(name);
-      if (batch.length === 8) await flush();
-    }
-    if (client.stopped) return;
-    // Even a priority-only SDK needs an acknowledgement from the worker.
-    if (batch.length || (seen.size === priority.length && loaded)) await flush();
     if (caching && !client.stopped) {
       const bytes = await client.request("microlite/finishSdkCache");
       if (bytes && local && !client.scanFailed) {

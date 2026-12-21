@@ -1274,7 +1274,7 @@ test("installed SDK indexes persist across activations and refresh changed sourc
   assert.notDeepEqual(files.get(path), snapshot);
 });
 
-test("the bundle prioritizes core sources and waits for the worker between background batches", async t => {
+test("the bundle reads one batch ahead while the worker indexes the current batch", async t => {
   const sdk = new URL("stdlib", root).href;
   const slow = Promise.withResolvers();
   const rest = Array.from({ length: 17 }, (_, i) => "lib/" + i + ".cr");
@@ -1293,7 +1293,7 @@ test("the bundle prioritizes core sources and waits for the worker between backg
   slow.resolve("class Lib\nend\n");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indexed().length, 9);
-  assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 8);
+  assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 16);
   assert.equal(host.sent.at(-1).method, "microlite/barrier");
   host.delay = false;
   host.replies.shift()();
