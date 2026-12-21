@@ -255,7 +255,7 @@ impl AnalysisHost {
                 return Err("Request cancelled");
             }
             let program;
-            let mut alternate = false;
+            let mut live = &self.macros.live;
             let shared = if let Some(root) = root {
                 let uri = jobs[group[0]].0;
                 let (files, prelude) = self.program_and_prelude(uri, &mut graphs, Some(&root));
@@ -272,7 +272,7 @@ impl AnalysisHost {
                     program = self
                         .alternate(uri, &root, &mut graphs)
                         .ok_or("Request cancelled")?;
-                    alternate = true;
+                    live = &program.live;
                     Some(program.scope(self))
                 }
             } else {
@@ -321,8 +321,9 @@ impl AnalysisHost {
                         if candidates.iter().any(|&b| source.class_call(b).is_some()) {
                             // No source nodes are read here. Scope and spelling come
                             // from the disk index and targets from current imports.
-                            let mut env = self.analysis_in(uri, query, context.clone(), false);
-                            if !alternate {
+                            let mut env =
+                                self.analysis_in(uri, query, context.clone(), live, false);
+                            if shared.is_none() {
                                 env.use_owners(owners);
                             }
                             let mut possible = std::collections::HashMap::new();
@@ -356,8 +357,8 @@ impl AnalysisHost {
                             return Ok(true);
                         }
                         let mut analysis =
-                            self.analysis_in(uri, doc, context.clone(), new_name.is_some());
-                        if !alternate && !symbol.local && analysis.program.files.len() > 32 {
+                            self.analysis_in(uri, doc, context.clone(), live, new_name.is_some());
+                        if shared.is_none() && !symbol.local && analysis.program.files.len() > 32 {
                             analysis.use_owners(owners);
                         }
                         if let Some(new) = predicate {

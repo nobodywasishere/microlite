@@ -896,21 +896,22 @@ impl Live {
         Some(std::mem::take(self))
     }
 
+    /// Files in the require order used by the owner table, including files
+    /// that have no generated declarations of their own.
+    pub fn paths(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.paths.iter().map(String::as_str)
+    }
+
     pub fn file_count(&self) -> usize {
         self.paths.len()
     }
 
     pub fn contains_file(&self, uri: &str) -> bool {
-        self.paths.iter().any(|path| path == uri)
+        self.paths().any(|path| path == uri)
     }
 
     pub fn matches(&self, files: &[(&str, &Index)], target: &crate::target::Target) -> bool {
-        self.target == *target
-            && self
-                .paths
-                .iter()
-                .map(String::as_str)
-                .eq(files.iter().map(|f| f.0))
+        self.target == *target && self.paths().eq(files.iter().map(|f| f.0))
     }
 
     pub fn get(&self, uri: &str) -> Option<(&str, &Index)> {

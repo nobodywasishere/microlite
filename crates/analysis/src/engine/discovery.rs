@@ -421,7 +421,6 @@ pub(super) const ALTERNATE_LIMIT: usize = 4;
 // generated indexes, inferred types or diagnostic reports in the editor.
 pub(super) struct Alternate {
     root: String,
-    paths: Vec<String>,
     pub(super) live: crate::macros::Live,
     pub(super) sdk: Option<crate::macros::Live>,
 }
@@ -443,8 +442,8 @@ impl Alternate {
 
     pub(super) fn scope<'a>(&'a self, server: &'a AnalysisHost) -> Scope<'a> {
         let sdk = self.sdk.as_ref().unwrap_or(&server.macros.sdk);
-        self.paths
-            .iter()
+        self.live
+            .paths()
             .filter_map(|uri| {
                 self.live
                     .get(uri)
@@ -559,10 +558,8 @@ impl AnalysisHost {
         if key.is_none() {
             live.share_with(&self.macros.live);
         }
-        let paths = expanded.iter().map(|f| f.0.to_owned()).collect();
         Some(Alternate {
             root: root.to_owned(),
-            paths,
             live,
             sdk,
         })

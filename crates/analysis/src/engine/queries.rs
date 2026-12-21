@@ -93,7 +93,7 @@ impl AnalysisHost {
             let _graph = super::profile::span("graph");
             self.reachable_in(uri, &mut graph)
         };
-        let mut analysis = self.analysis_in(uri, doc, files, false);
+        let mut analysis = self.analysis_in(uri, doc, files, &self.macros.live, false);
         if !graph.incomplete && doc.template.is_none() {
             let _evidence = super::profile::span("evidence");
             analysis.program.method_evidence = self.method_evidence(
@@ -178,7 +178,7 @@ impl AnalysisHost {
                 continue;
             }
             let program = self.alternate(uri, &root, &mut graph)?;
-            let mut ctx = self.analysis_in(uri, doc, program.scope(self), false);
+            let mut ctx = self.analysis_in(uri, doc, program.scope(self), &program.live, false);
             ctx.program.method_evidence = self.method_evidence(
                 uri,
                 &ctx.program.files,
@@ -270,7 +270,8 @@ impl AnalysisHost {
             && Project::find(&self.programs.projects, uri).is_some_and(Project::discovers_library)
             && !self.is_template(uri)
         {
-            let result = self.query_in(request, self.reachable(uri), &mut None)?;
+            let result =
+                self.query_in(request, self.reachable(uri), &self.macros.live, &mut None)?;
             if matches!(&result, Answer::Locations(items) if !items.is_empty()) {
                 return Ok(result);
             }
@@ -288,7 +289,7 @@ impl AnalysisHost {
             let _graph = super::profile::span("graph");
             self.reachable(uri)
         };
-        let result = self.query_in(request, files, &mut saved);
+        let result = self.query_in(request, files, &self.macros.live, &mut saved);
         self.memo.types.keep(saved);
         let mut answer = result?;
         // Membership and the SDK can change with every scan batch. Keep
@@ -302,7 +303,8 @@ impl AnalysisHost {
                 let program = self
                     .alternate(uri, &root, &mut graphs)
                     .ok_or(AnalysisError::Cancelled)?;
-                let extra = self.query_in(request, program.scope(self), &mut None)?;
+                let extra =
+                    self.query_in(request, program.scope(self), &program.live, &mut None)?;
                 if let Answer::Locations(locations) = extra {
                     for location in locations {
                         if !out.contains(&location) {
@@ -319,6 +321,7 @@ impl AnalysisHost {
         &self,
         request: Editor<'_>,
         files: Scope<'_>,
+        live: &crate::macros::Live,
         saved: &mut Option<TypeMemo>,
     ) -> Result<Answer, AnalysisError> {
         if self.cancelled() {
@@ -376,12 +379,13 @@ impl AnalysisHost {
                 .tree
                 .root_node()
                 .named_descendant_for_byte_range(*dot, *dot + 1)?;
-            let ctx = self.analysis_in(uri, alternate, files.clone(), false);
+            let ctx = self.analysis_in(uri, alternate, files.clone(), live, false);
             ctx.receiver(call.child_by_field_name("receiver")?, 0)?;
             Some(ctx)
         });
         let cacheable = recovered.is_none() && view.is_none();
-        let mut analysis = recovered.unwrap_or_else(|| self.analysis_in(uri, doc, files, false));
+        let mut analysis =
+            recovered.unwrap_or_else(|| self.analysis_in(uri, doc, files, live, false));
         analysis.options.compact_unknowns = compact;
         if cacheable && doc.template.is_none() {
             analysis.restore_types(previous.map(|m| m.value));

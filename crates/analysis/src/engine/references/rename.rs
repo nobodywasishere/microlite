@@ -42,7 +42,7 @@ impl AnalysisHost {
         }
         // A plausible provider is useful for navigation but cannot prove
         // which occurrences are safe to edit. Search with the same rule.
-        let analysis = self.analysis_in(uri, doc, self.reachable(uri), true);
+        let analysis = self.analysis_in(uri, doc, self.reachable(uri), &self.macros.live, true);
         let symbol = self.selected_symbol(&analysis, byte).ok_or(AMBIGUOUS)?;
         let [target] = symbol.targets.as_slice() else {
             return Err(AMBIGUOUS);
@@ -102,7 +102,7 @@ impl AnalysisHost {
                 let program = self
                     .alternate(uri, root, &mut graphs)
                     .ok_or("Request cancelled")?;
-                let context = self.analysis_in(uri, doc, program.scope(self), true);
+                let context = self.analysis_in(uri, doc, program.scope(self), &program.live, true);
                 if roots.contains(root)
                     && self
                         .selected_symbol(&context, byte)

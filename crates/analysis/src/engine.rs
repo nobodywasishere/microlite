@@ -369,7 +369,7 @@ impl AnalysisHost {
             let _graph = profile::span("graph");
             self.reachable(uri)
         };
-        self.analysis_in(uri, doc, files, false)
+        self.analysis_in(uri, doc, files, &self.macros.live, false)
     }
 
     pub(crate) fn analysis_in<'a>(
@@ -377,6 +377,7 @@ impl AnalysisHost {
         uri: &'a str,
         doc: &'a Document,
         files: Scope<'a>,
+        live: &'a crate::macros::Live,
         renaming: bool,
     ) -> Ctx<'a> {
         let _setup = profile::span("setup");
@@ -384,7 +385,9 @@ impl AnalysisHost {
         if let Some(check) = &self.cancellation {
             analysis.cancelled = &**check;
         }
-        analysis.use_program(&self.macros.live);
+        // Owner positions are relative to this program's require order.
+        // Alternate programs already built their own table during expansion.
+        analysis.use_program(live);
         analysis.prepare_request(
             &self.snapshot(),
             self.inputs_for(uri),
