@@ -1,5 +1,5 @@
 //! Validate a rename against workspace sources and emit versioned edits.
-use super::{AnalysisHost, Checked, Document};
+use super::{AnalysisHost, Checked};
 use crate::document::{Span, TextEdit};
 use crate::{
     analysis::{
@@ -32,13 +32,14 @@ impl AnalysisHost {
             && self.source(uri).is_some()
     }
 
-    pub fn rename(
-        &self,
-        uri: &str,
-        doc: &Document,
-        byte: usize,
-        name: Option<&str>,
-    ) -> Checked<Rename> {
+    pub fn rename(&self, uri: &str, byte: usize, name: Option<&str>) -> Checked<Rename> {
+        if !self.ready() {
+            return Err("Rename requires a complete workspace index");
+        }
+        let doc = &self.open_file(uri).ok_or("Document is not open")?.doc;
+        if !doc.text.is_char_boundary(byte) {
+            return Err("Invalid position");
+        }
         // A plausible provider is useful for navigation but cannot prove
         // which occurrences are safe to edit. Search with the same rule.
         let analysis = self.analysis_in(uri, doc, self.reachable(uri), true);

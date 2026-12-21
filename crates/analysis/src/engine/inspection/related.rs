@@ -1,6 +1,6 @@
 use super::*;
 use crate::index::{calls::Call, lexical_owner};
-use crate::syntax::ancestors;
+use microlite_syntax::ancestors;
 use tree_sitter::Node;
 
 #[derive(Serialize)]

@@ -482,7 +482,12 @@ impl AnalysisHost {
     // Cursor movement must not start a workspace search. Resolve only matching
     // tokens in this buffer against the same bindings as find references.
     pub fn highlights(&self, uri: &str, byte: usize) -> Vec<microlite_ide::Highlight> {
-        let file = &self.workspace.open[uri];
+        let Some(file) = self
+            .open_file(uri)
+            .filter(|f| f.doc.text.is_char_boundary(byte))
+        else {
+            return vec![];
+        };
         let view = file.view(self.target(uri));
         let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
             return vec![];
@@ -561,7 +566,14 @@ impl AnalysisHost {
         {
             return render(&hit.value);
         }
-        let file = &self.workspace.open[uri];
+        let Some(file) = self
+            .workspace
+            .open
+            .get(uri)
+            .filter(|f| f.doc.text.is_char_boundary(byte))
+        else {
+            return render(&[]);
+        };
         let doc = match file.view(self.target(uri)) {
             Some(view) => match view.document_at(&file.doc, byte) {
                 Some(doc) => doc,

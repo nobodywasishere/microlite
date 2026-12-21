@@ -71,3 +71,23 @@ fn generated_queries_follow_overlays_without_poisoning_disk_snapshots() {
         verify(&mut host, "Int32");
     }
 }
+
+#[test]
+fn reference_operations_reject_missing_and_invalid_inputs() {
+    let mut host = AnalysisHost::default();
+    assert!(host.highlights(MAIN, 0).is_empty());
+    assert!(host.with_references(MAIN, 0, true, <[microlite_analysis::Location]>::is_empty));
+    assert!(host.rename(MAIN, 0, None).is_err());
+    host.index_source(MAIN, Some("é = 1"), None);
+    host.open_indexed(MAIN).unwrap();
+    for byte in [1, usize::MAX] {
+        assert!(host.highlights(MAIN, byte).is_empty());
+        assert!(host.with_references(MAIN, byte, true, <[microlite_analysis::Location]>::is_empty));
+        assert!(host.rename(MAIN, byte, None).is_err());
+    }
+    host.begin_indexing();
+    assert!(matches!(
+        host.rename(MAIN, 0, None),
+        Err("Rename requires a complete workspace index")
+    ));
+}

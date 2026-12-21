@@ -1,6 +1,9 @@
 //! Share document views, analysis and type caches across editor queries.
 
+use super::*;
 use crate::document::Span;
+use std::borrow::Cow;
+
 #[derive(Clone, Copy)]
 pub struct Range<'a> {
     pub uri: &'a str,
@@ -39,9 +42,6 @@ pub struct Editor<'a> {
     pub range: Range<'a>,
     pub compact_unknowns: Option<bool>,
 }
-
-use super::*;
-use std::borrow::Cow;
 
 pub enum Answer {
     Locations(Vec<crate::analysis::Location>),

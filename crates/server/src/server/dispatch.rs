@@ -143,12 +143,7 @@ impl Server {
 
     fn rename_at(&self, Cursor { uri, byte }: Cursor<'_>, new_name: Option<&str>) -> Reply {
         let rename = self
-            .rename(
-                uri,
-                &self.open_file(uri).ok_or(INVALID)?.doc,
-                byte,
-                new_name,
-            )
+            .rename(uri, byte, new_name)
             .map_err(|reason| (-32803, reason))?;
         Ok(protocol::rename(rename))
     }
