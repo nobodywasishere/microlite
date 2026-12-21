@@ -377,6 +377,28 @@ impl<'a> Ctx<'a> {
             }
             let qualified = self.qualify_path(scope, &path, search_parents);
             let base = Syntax::path_head(&qualified);
+            // A qualified path can cross an included namespace. Search
+            // the nearest declared prefix only, respecting local shadows.
+            // Lineage construction itself must stay purely lexical.
+            if search_parents
+                && base.contains("::")
+                && !self.has_constant(base)
+                && let Some((end, _)) = base
+                    .rmatch_indices("::")
+                    .find(|(end, _)| self.has_constant(&base[..*end]))
+            {
+                let (prefix, suffix) = base.split_at(end);
+                for parent in self
+                    .method_scopes(&self.paths.instance(prefix))
+                    .into_iter()
+                    .skip(1)
+                {
+                    let candidate = format!("{}{suffix}", parent.name);
+                    if self.has_constant(&candidate) {
+                        return format!("{candidate}{}", &qualified[base.len()..]);
+                    }
+                }
+            }
             let mut ends = base
                 .match_indices("::")
                 .map(|(i, _)| i)

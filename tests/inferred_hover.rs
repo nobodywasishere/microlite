@@ -968,3 +968,18 @@ end
         }
     }
 }
+
+#[test]
+fn qualified_type_paths_follow_included_constants() {
+    let lib = "module Protocol\n  module Frames\n    class Open; end\n  end\nend\nmodule Client\n  include Protocol\nend";
+    let source = "def read(item : Client::Frames::Open)\n  it¦em\nend";
+    assert_eq!(
+        hover(source, lib, true)["contents"]["value"],
+        "item : Protocol::Frames::Open"
+    );
+    let shadow = format!("{lib}\nclass Client::Frames::Open; end");
+    assert_eq!(
+        hover(source, &shadow, true)["contents"]["value"],
+        "item : Client::Frames::Open"
+    );
+}
