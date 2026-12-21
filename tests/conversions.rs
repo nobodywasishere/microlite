@@ -102,6 +102,19 @@ const ARITHMETIC: &str = r#"{% begin %}
 {% end %}"#;
 
 #[test]
+fn primitive_methods_preserve_source_spans_across_header_spacing() {
+    let text = ARITHMETIC.replace("def ", "def\t  ");
+    let doc = Document::new(&mut parser(), text, 1);
+    let index = Index::collect(&doc);
+    assert_eq!(index.declarations.len(), 14);
+    for method in &index.declarations {
+        let start = doc.byte_offset(method.selection.start).unwrap();
+        let end = doc.byte_offset(method.selection.end).unwrap();
+        assert_eq!(&doc.text[start..end], method.name);
+    }
+}
+
+#[test]
 fn numeric_operators_have_typed_overloads_and_point_at_their_source() {
     let doc = Document::new(&mut parser(), ARITHMETIC.into(), 1);
     let index = Index::collect(&doc);

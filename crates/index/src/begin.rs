@@ -172,10 +172,10 @@ impl<'a> Primitives<'a, '_> {
                         return;
                     }
                     if let Some((at, header)) = lines.find(|(_, line)| !line.starts_with("@["))
-                        && header.starts_with("def ")
+                        && let Some(("def", rest)) = header.split_once(char::is_whitespace)
                         && matches!(lines.next(), Some((_, "end")))
                     {
-                        stubs.push((header, at));
+                        stubs.push((header, at + header.len() - rest.trim_start().len()));
                     }
                 }
             }
@@ -239,7 +239,7 @@ impl<'a> Primitives<'a, '_> {
         index: &mut Index,
         bindings: &[Binding<'a>],
         header: &str,
-        start: usize,
+        name_start: usize,
     ) -> Option<()> {
         let owner = self.doc.source(bindings.first()?.token);
         if !owner.starts_with(char::is_uppercase)
@@ -298,11 +298,10 @@ impl<'a> Primitives<'a, '_> {
         let (start, end) = if let Some(token) = key {
             (token.start_byte(), token.end_byte())
         } else {
-            let at = start + header.len() - header.strip_prefix("def ")?.trim_start().len();
-            if !self.doc.text[at..].starts_with(&method.name) {
+            if !self.doc.text[name_start..].starts_with(&method.name) {
                 return None;
             }
-            (at, at + method.name.len())
+            (name_start, name_start + method.name.len())
         };
         method.set_owner(owner);
         method.start = start;
