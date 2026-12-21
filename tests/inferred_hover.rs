@@ -1134,3 +1134,22 @@ include Inner"#;
         "value : Outer::Inner::Item"
     );
 }
+
+#[test]
+fn cyclic_mixins_do_not_reenter_pending_scope_queries() {
+    let lib = r#"module First
+  include Second
+  include Other
+end
+module Second
+  class Item; end
+  include First
+  include Other
+end
+module Other; end"#;
+    let source = "def read(value : First::Item)\n  val¦ue\nend";
+    assert_eq!(
+        hover(source, lib, true)["contents"]["value"],
+        "value : Second::Item"
+    );
+}

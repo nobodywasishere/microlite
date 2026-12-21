@@ -591,11 +591,23 @@ impl<'a> Ctx<'a> {
             name: self.paths.resolved(&recv.name, generics::base(&recv.name)),
             class: recv.class,
         };
-        self.queries
-            .dependencies
-            .memo(&self.queries.names.lineages, key, |key| {
-                self.uncached_scopes(key)
-            })
+        let names = &self.queries.names;
+        // A previous include can itself depend on earlier includes. Guard
+        // the memo before descending, even for a cyclic, unfinished program.
+        if names.resolving.borrow().contains(&key)
+            || Limits::reached(
+                "ANCESTORS",
+                names.resolving.borrow().len() >= Limits::ANCESTORS,
+            )
+        {
+            return vec![key];
+        }
+        self.queries.dependencies.memo(&names.lineages, key, |key| {
+            names.resolving.borrow_mut().push(key.clone());
+            let scopes = self.uncached_scopes(key);
+            names.resolving.borrow_mut().pop();
+            scopes
+        })
     }
 
     // While building a lineage, searching the owner's full method scopes
@@ -615,11 +627,12 @@ impl<'a> Ctx<'a> {
                 && let Some(scope) = previous
                     .iter()
                     .rev()
-                    .map(|m| m.name.as_str())
-                    .chain(superclass)
-                    .find(|scope| declares(scope))
+                    .cloned()
+                    .chain(superclass.map(|parent| self.paths.instance(parent)))
+                    .flat_map(|ancestor| self.method_scopes(&ancestor))
+                    .find(|scope| declares(&scope.name))
             {
-                return self.uncached_path("", &qualify(scope, path), false, false);
+                return self.uncached_path("", &qualify(&scope.name, path), false, false);
             }
         }
         self.uncached_path(owner, path, false, false)

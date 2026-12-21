@@ -1094,6 +1094,11 @@ class Consumer
 end"#;
     let issues = annotation_warnings(source);
     assert!(issues.is_empty(), "{issues:?}");
+    let indirect = source.replace(
+        "class Consumer\n  include Outer",
+        "module Wrapper\n  include Outer\nend\nclass Consumer\n  include Wrapper",
+    );
+    assert!(annotation_warnings(&indirect).is_empty());
     let reversed = source.replace(
         "include Outer\n  include Inner",
         "include Inner\n  include Outer",

@@ -5,7 +5,7 @@ use super::{Ctx, Receiver, outcome::Memo};
 use crate::index::Index;
 use std::{
     borrow::Cow,
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
 };
 
@@ -18,6 +18,7 @@ pub(super) struct Names<'a> {
     files: OnceCell<HashMap<&'a str, Vec<usize>>>,
     pub paths: Memo<(String, String, bool), String>,
     pub lineages: Memo<Receiver, Vec<Receiver>>,
+    pub resolving: RefCell<Vec<Receiver>>,
 }
 
 // A file that both declares and reopens a type contributes only once.
