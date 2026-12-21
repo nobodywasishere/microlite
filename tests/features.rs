@@ -80,6 +80,11 @@ impl Answer {
 
 fn resolves(source: &str, hover: &str) {
     let answer = query(source);
+    assert_definition(source, &answer);
+    assert_eq!(answer.hover["contents"]["value"], hover, "{source}");
+}
+
+fn assert_definition(source: &str, answer: &Answer) {
     let clean = source.replace('¦', "");
     let (before, marked) = clean.split_once('«').unwrap();
     let (name, _) = marked.split_once('»').unwrap();
@@ -89,7 +94,93 @@ fn resolves(source: &str, hover: &str) {
         json!([{"uri":URI,"range":range}]),
         "{source}"
     );
-    assert_eq!(answer.hover["contents"]["value"], hover, "{source}");
+}
+
+#[test]
+fn definition_follows_backticked_crystal_doc_references() {
+    for (reference, target) in [
+        ("Ar¦ray", "Array"),
+        ("Array#so¦rt_by", "sort_by"),
+        ("¦Array#sort_by", "sort_by"),
+        ("Comparable#<¦=>", "<=>"),
+        ("Indexable::Mutable#sort_by¦!(&block : T -> _)", "sort_by!"),
+        ("#unstable_sort_by(&blo¦ck : T -> _)", "unstable_sort_by"),
+        (
+            "#unstable_sort_by(&block : Tuple(T, U) -> _¦)",
+            "unstable_sort_by",
+        ),
+        ("Array.n¦ew", "initialize"),
+        ("JSON::An¦y", "Any"),
+        ("#emp¦ty?", "empty?"),
+        (".bu¦ild", "build"),
+    ] {
+        let source = "class Array(T)
+  def initialize; end
+  def sort_by(&); end
+  def self.sort_by; end
+end
+module JSON
+  class Any; end
+end
+class ArrayLiteral
+  # 💎 See `String`. Similar to `{reference}`
+  def empty?; end
+  def self.build; end
+  def unstable_sort_by(&block : T -> _); end
+end
+module Comparable(T)
+  abstract def <=>(other : T)
+end
+module Indexable::Mutable(T)
+  def sort_by!(&block : T -> _); end
+end"
+        .replacen(target, &format!("«{target}»"), 1)
+        .replace("{reference}", reference);
+        let answer = query(&source);
+        assert_definition(&source, &answer);
+        assert_eq!(answer.hover, Value::Null);
+    }
+}
+
+#[test]
+fn doc_reference_keeps_inherited_overloads() {
+    let answer = query(
+        "class Parent
+  def fetch(key); end
+  def fetch(key, fallback); end
+end
+class Child < Parent
+  # See `#fe¦tch`
+end",
+    );
+    let mut lines: Vec<_> = answer
+        .definition
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [1, 2]);
+}
+
+#[test]
+fn definition_ignores_prose_and_incomplete_doc_references() {
+    for fragment in [
+        "# Array#so¦rt_by",
+        "# `Array#so¦rt_by",
+        "# `Array` so¦rt_by `Array`",
+        "# `Array#so¦rt_by { |x| x }`",
+        "# `Array#so¦rt_by(&block`",
+        "# `Array#so¦rt_by().other()`",
+        "# `Missing#so¦rt_by`",
+        "\"`Array#so¦rt_by`\"",
+    ] {
+        query(&format!(
+            "class Array; def sort_by(&); end; end\n{fragment}"
+        ))
+        .unresolved();
+    }
 }
 
 #[test]

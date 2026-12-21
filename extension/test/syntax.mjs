@@ -61,6 +61,8 @@ test("Crystal words retain sigils and method suffixes without swallowing operato
   for (const [source, expected] of [
     ["@name @@pool _private :symbol", ["@name", "@@pool", "_private", ":symbol"]],
     ["Foo::Bar::Baz.new.empty?", ["Foo", "Bar", "Baz", "new", "empty?"]],
+    ["# See `Comparable#<=>` and `#[]?`", ["See", "Comparable", "<=>", "and", "[]?"]],
+    ["a <=> b", ["a", "b"]],
     ["π.保存! :café?", ["π", "保存!", ":café?"]],
     ["x!=y ? save! : nil", ["x", "y", "save!", "nil"]],
     ["3.14_f64 0xAB_u32 1..2", ["3.14_f64", "0xAB_u32", "1", "2"]]

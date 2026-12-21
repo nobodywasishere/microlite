@@ -1597,6 +1597,61 @@ impl<'a> Ctx<'a> {
         result
     }
 
+    fn comment_targets(&self, node: Node, byte: usize) -> Vec<(&str, &Declaration)> {
+        // Pair delimiters from the left so prose between two spans stays inert.
+        let comment = self.doc.source(node);
+        let offset = byte - node.start_byte();
+        let mut ticks = comment.match_indices('`');
+        while let (Some((start, _)), Some((end, _))) = (ticks.next(), ticks.next()) {
+            if !(start + 1..end).contains(&offset) {
+                continue;
+            }
+            let reference = &comment[start + 1..end];
+            let owner = self.owner(node);
+            let Some(separator) = reference.find(['#', '.']) else {
+                return self.constant_targets(&self.resolve_leaf(&owner, reference));
+            };
+            let path = &reference[..separator];
+            let method = &reference[separator + 1..];
+            // A doc signature describes a declaration, not a call. Keep all
+            // overloads, but only strip a single balanced parameter list.
+            let name = if let Some((name, params)) = method.split_once('(') {
+                let Some(params) = params.strip_suffix(')') else {
+                    return vec![];
+                };
+                let mut depth = 0;
+                for ch in params.chars() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' if depth == 0 => return vec![],
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                if depth != 0 {
+                    return vec![];
+                }
+                name
+            } else {
+                method
+            };
+            let ty = if path.is_empty() {
+                owner
+            } else {
+                self.resolve_path(&owner, path, true)
+            };
+            if ty.is_empty() || !self.has_constant(&ty) {
+                return vec![];
+            }
+            let receiver = Receiver {
+                name: self.paths.typed(&ty),
+                class: reference.as_bytes()[separator] == b'.',
+            };
+            return self.lookup(&receiver, name, false);
+        }
+        vec![]
+    }
+
     pub fn definition(
         &self,
         byte: usize,
@@ -1645,7 +1700,12 @@ impl<'a> Ctx<'a> {
         if self.captured(node) {
             return self.capture_locations(self.doc.source(node), false);
         }
-        self.navigation_targets(node, byte)
+        let targets = if node.kind() == "comment" {
+            self.comment_targets(node, byte)
+        } else {
+            self.navigation_targets(node, byte)
+        };
+        targets
             .into_iter()
             .map(|(uri, d)| Location::new(uri, d.selection))
             .collect()

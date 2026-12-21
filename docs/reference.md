@@ -18,6 +18,8 @@ microlite inspect src/main.cr:12:5
 
 ## Navigation and editing
 
+Use **Go to Definition** anywhere inside a backtick-delimited reference in a Crystal comment, such as `Array`, `JSON::Any`, `Array#sort_by` or `Array.new`. Within a type, `#empty?` and `.build` refer to its instance and class methods. Operators such as `Comparable#<=>` and signatures such as `Indexable::Mutable#sort_by!(&block : T -> _)` work too. Navigation uses the method name and returns all matching overloads.
+
 Run **Go to Implementation** on a class or module to find concrete descendants and includers in the active program. On a method declaration it finds overrides. On a call it finds applicable bodies, including an inherited body when several types share it. The native server and the VS Code worker both handle `textDocument/implementation`.
 
 Search project symbols by name or by owner, such as `HTTP::Client#get`. Use **Go to Type Definition** to jump from a value to its inferred type. The server also highlights reads and writes in the current buffer, links resolved imports and supplies folding and selection ranges for Crystal and ECR.
