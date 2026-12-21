@@ -54,6 +54,19 @@ impl<'a> Ctx<'a> {
                         "method_def" | "type_declaration" | "const_assign" => {
                             dependencies.capture(|| self.check_declared(n))
                         }
+                        "constant" if self.program.method_evidence.is_some() => dependencies
+                            .capture(|| {
+                                self.unresolved_annotation(n).then(|| {
+                                    Problem::new(
+                                        n.byte_range(),
+                                        "unresolved-type",
+                                        format!(
+                                            "Cannot resolve type '{}' in any entrypoint",
+                                            self.doc.source(n)
+                                        ),
+                                    )
+                                })
+                            }),
                         "call" if !issues[..syntax].iter().any(|p| p.within(n)) => dependencies
                             .capture(|| {
                                 if remaining == 0 {
@@ -88,6 +101,68 @@ impl<'a> Ctx<'a> {
             }
         }
         dependencies.status()
+    }
+
+    // Recheck only the candidate span in another program. A partial lookup
+    // cannot establish that a name is missing.
+    pub fn missing_annotation(&self, span: crate::document::Span) -> bool {
+        let Some(start) = self.doc.byte_offset(span.start) else {
+            return false;
+        };
+        let Some(end) = self.doc.byte_offset(span.end) else {
+            return false;
+        };
+        let Some(n) = self
+            .doc
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(start, end)
+        else {
+            return false;
+        };
+        let checked = self
+            .queries
+            .dependencies
+            .capture(|| n.kind() == "constant" && self.unresolved_annotation(n));
+        checked.is_complete() && checked.value
+    }
+
+    fn unresolved_annotation(&self, n: Node<'a>) -> bool {
+        let Some(evidence) = &self.program.method_evidence else {
+            return false;
+        };
+        let Some(parent) = n.parent() else {
+            return false;
+        };
+        if !matches!(
+            parent.kind(),
+            "param"
+                | "splat_param"
+                | "double_splat_param"
+                | "block_param"
+                | "method_def"
+                | "abstract_method_def"
+                | "type_declaration"
+        ) || parent.has_error()
+            || !parent
+                .children_by_field_name("type", &mut parent.walk())
+                .any(|child| child == n)
+        {
+            return false;
+        }
+        let name = self.doc.source(n).trim_start_matches("::");
+        if crate::macros::builtin(name).is_some()
+            || crate::target::predefined(name)
+            || self.type_variable(n)
+        {
+            return false;
+        }
+        let owner = self.owner(n);
+        let path = self.resolve_leaf(&owner, self.doc.source(n));
+        !self.has_constant(&path)
+            && evidence.complete_for(&path)
+            && evidence.complete_for(&owner)
+            && !self.skipped_expression(n)
     }
 
     fn check_call(&self, expr: Node<'a>, remaining: &mut usize) -> Verdict<Problem> {

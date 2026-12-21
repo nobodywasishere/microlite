@@ -965,3 +965,86 @@ fn parameter_absence_requires_a_closed_type_and_an_unchanged_binding() {
         assert!(errors.is_empty(), "{source}: {errors:?}");
     }
 }
+
+fn type_warnings(s: &mut Server, uri: &str) -> Vec<Value> {
+    request(
+        s,
+        "textDocument/diagnostic",
+        json!({"textDocument":{"uri":uri}}),
+    )["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "unresolved-type")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn missing_types_across_programs() {
+    const VIEW: &str = "file:///app/src/view.cr";
+    const OTHER: &str = "file:///app/src/z.cr";
+    for settings in [
+        json!({}),
+        json!({"entrypoints":[{"path":"src/main.cr"},{"path":"src/z.cr"}]}),
+    ] {
+        let mut s = Server::default();
+        request(
+            &mut s,
+            "initialize",
+            json!({"microliteHost":{"platform":"darwin","arch":"arm64"},"workspaceFolders":[{"uri":ROOT,"microlite":settings}]}),
+        );
+        sdk(&mut s, "prelude", SDK);
+        s.index_source(MAIN, Some("require \"./view\"\nclass Primary; end"), None);
+        s.index_source(
+            OTHER,
+            Some("require \"./view\"\nclass Secondary; end"),
+            None,
+        );
+        open(
+            &mut s,
+            VIEW,
+            "def visit(node : Lost, a : Primary, b : Secondary) : String\nend\nclass Box(T)\n def run(x : T, y : V) forall V\n end\nend\nUnknown.new",
+        );
+        if settings.get("entrypoints").is_some() {
+            let orphan = "file:///app/src/orphan.cr";
+            open(&mut s, orphan, "def write(builder : JSON::Builder); end");
+            assert!(type_warnings(&mut s, orphan).is_empty());
+        }
+        let issues = type_warnings(&mut s, VIEW);
+        assert_eq!(issues.len(), 1, "{settings}: {issues:?}");
+        assert_eq!(issues[0]["severity"], 2);
+        assert_eq!(
+            issues[0]["range"],
+            json!({"start":{"line":0,"character":17},"end":{"line":0,"character":21}})
+        );
+        s.index_source(
+            OTHER,
+            Some("require \"./view\"\nclass Secondary; end\nclass Lost; end"),
+            None,
+        );
+        assert!(type_warnings(&mut s, VIEW).is_empty());
+        s.index_source(
+            OTHER,
+            Some("require \"./view\"\nrequire \"./missing\""),
+            None,
+        );
+        assert!(type_warnings(&mut s, VIEW).is_empty());
+    }
+}
+
+#[test]
+fn missing_type_requires_complete_evidence() {
+    let mut s = ready("def foo(a : Lost); end");
+    assert!(type_warnings(&mut s, MAIN).is_empty());
+    let mut s = Server::default();
+    request(
+        &mut s,
+        "initialize",
+        json!({"microliteHost":{"platform":"darwin","arch":"arm64"},"workspaceFolders":[{"uri":ROOT}]}),
+    );
+    sdk(&mut s, "prelude", SDK);
+    open(&mut s, MAIN, "def foo : Lost\n x : Other = 1\nend");
+    let warnings = type_warnings(&mut s, MAIN);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+}

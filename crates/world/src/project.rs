@@ -189,6 +189,10 @@ impl Project {
         &self.programs[self.active]
     }
 
+    pub fn other_programs(&self) -> impl Iterator<Item = &Program> {
+        self.programs.iter().filter(|p| p.id != self.program().id)
+    }
+
     pub fn select(&mut self, name: &str) -> Option<()> {
         self.active = self
             .programs

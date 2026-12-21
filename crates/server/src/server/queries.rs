@@ -37,15 +37,23 @@ impl Server {
         let mut analysis = self.analysis_in(uri, doc, files, false);
         if !graph.incomplete && doc.template.is_none() {
             let _evidence = super::profile::span("evidence");
-            analysis.program.method_evidence = self.method_evidence(uri, &analysis.program.files);
+            analysis.program.method_evidence =
+                self.method_evidence(uri, &analysis.program.files, &self.live, &self.sdk);
         }
         if view.is_none() && doc.template.is_none() {
             analysis.restore_types(saved.map(|m| m.value));
         }
-        let report = {
+        let mut report = {
             let _answer = super::profile::span("answer");
             crate::diagnostics::report(&f.doc, Some(&analysis))
         };
+        if report.value.iter().any(|d| d.code == "unresolved-type")
+            && self
+                .check_other_programs(uri, doc, &graph, &mut report.value)
+                .is_none()
+        {
+            report.value.retain(|d| d.code != "unresolved-type");
+        }
         if self.cancelled() {
             return Err(dispatch::CANCELLED);
         }
@@ -60,6 +68,65 @@ impl Server {
             self.types.keep(memo);
         }
         Ok(response)
+    }
+
+    // Only pay for additional expansions when the preferred program has
+    // unresolved annotations. Never combine declarations from separate roots.
+    fn check_other_programs(
+        &self,
+        uri: &str,
+        doc: &Document,
+        primary: &SearchGraphs,
+        issues: &mut Vec<crate::world::Diagnostic>,
+    ) -> Option<()> {
+        let mut roots: Vec<_> = self.program_roots(uri).into_iter().skip(1).collect();
+        if let Some(project) = Project::find(&self.projects, uri) {
+            // Outside an explicit entrypoint, program_files falls back to
+            // the file alone. That cannot prove a type is unavailable.
+            if !project.discovers_library()
+                && !primary
+                    .roots
+                    .values()
+                    .any(|files| files.iter().any(|(path, _)| *path == uri))
+            {
+                return None;
+            }
+            for other in project.other_programs() {
+                // The current file view and conditional imports depend on flags.
+                if other.target != project.program().target {
+                    return None;
+                }
+                for entry in &other.entries {
+                    roots.push(self.imports(&project.root, entry).into_iter().next()?);
+                }
+            }
+        }
+        if !self.certain_program(uri) {
+            return None;
+        }
+        let mut graph = SearchGraphs::default();
+        for root in roots {
+            let (files, _) = self.program_and_prelude(uri, &mut graph, Some(&root));
+            if graph.incomplete {
+                return None;
+            }
+            if !files.iter().any(|(path, _)| *path == uri) {
+                continue;
+            }
+            let program = self.alternate(uri, &root, &mut graph)?;
+            let mut ctx = self.analysis_in(uri, doc, program.scope(self), false);
+            ctx.program.method_evidence = self.method_evidence(
+                uri,
+                &ctx.program.files,
+                &program.live,
+                program.sdk.as_ref().unwrap_or(&self.sdk),
+            );
+            issues.retain(|d| d.code != "unresolved-type" || ctx.missing_annotation(d.range));
+            if !issues.iter().any(|d| d.code == "unresolved-type") {
+                break;
+            }
+        }
+        Some(())
     }
 
     pub(super) fn code_action(&self, range: Range<'_>, quickfixes: bool) -> Reply {

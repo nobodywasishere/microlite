@@ -226,7 +226,7 @@ pub(super) fn highlights(items: Vec<Highlight>) -> Value {
 
 fn diagnostic(issue: &Diagnostic) -> Value {
     json!({
-        "range": issue.range.json(), "source": "Microlite", "severity": 1,
+        "range": issue.range.json(), "source": "Microlite", "severity": if issue.code=="unresolved-type" {2} else {1},
         "code": issue.code, "message": issue.message
     })
 }

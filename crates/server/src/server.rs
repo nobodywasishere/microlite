@@ -598,8 +598,14 @@ impl Server {
 
     // Unsupported load paths can reopen any type. Literal alternatives
     // behind an unknown guard only veto the owners they could change.
-    fn method_evidence<'a>(&'a self, uri: &str, files: &Scope<'a>) -> Option<MethodEvidence<'a>> {
-        if !self.live.complete_for("") || !self.sdk.complete_for("") {
+    fn method_evidence<'a>(
+        &'a self,
+        uri: &str,
+        files: &Scope<'a>,
+        live: &'a crate::macros::Live,
+        sdk: &'a crate::macros::Live,
+    ) -> Option<MethodEvidence<'a>> {
+        if !live.complete_for("") || !sdk.complete_for("") {
             return None;
         }
         let project = Project::find(&self.projects, uri);
@@ -640,9 +646,9 @@ impl Server {
             }
         }
         Some(MethodEvidence {
-            live: &self.live,
-            sdk: &self.sdk,
-            possible: self.live.possible(&self.sdk, files, &alternatives)?,
+            live,
+            sdk,
+            possible: live.possible(sdk, files, &alternatives)?,
         })
     }
 

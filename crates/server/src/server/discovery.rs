@@ -380,8 +380,8 @@ impl Server {
 pub(super) struct Alternate {
     root: String,
     paths: Vec<String>,
-    live: crate::macros::Live,
-    sdk: Option<crate::macros::Live>,
+    pub(super) live: crate::macros::Live,
+    pub(super) sdk: Option<crate::macros::Live>,
 }
 
 impl Alternate {
