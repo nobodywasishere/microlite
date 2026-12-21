@@ -54,3 +54,10 @@ pub(super) fn message<T>(method: &str, run: impl FnOnce() -> T) -> T {
     eprintln!("{line}");
     result
 }
+
+/// Log individual expansion decisions, including those on reference workers.
+pub(super) fn expansion(event: &str, root: &str) {
+    if enabled() {
+        eprintln!("EXPANSION {event} {root}");
+    }
+}

@@ -442,6 +442,7 @@ impl Server {
     }
 
     fn interrupted(&mut self, cache: Option<IndexCache>) -> dispatch::Reply<()> {
+        profile::expansion("cancelled", "rebuild");
         // Retry from complete entries only. In particular a startup retry
         // must validate the SDK key again before loading the project graph.
         if cache.is_some() {

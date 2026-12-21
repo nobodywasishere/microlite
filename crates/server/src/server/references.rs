@@ -215,65 +215,92 @@ impl Server {
                 std::cmp::Reverse(text.len() + offsets.len() * 1024)
             });
         }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let run = || -> Checked<Vec<Location>> {
-            let mut parser = crate::parser();
-            let mut graphs = crate::world::SearchGraphs::default();
-            let mut hits = Vec::new();
-            while let Some(&(uri, text, predicate, ref offsets, guarded)) =
-                jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-            {
-                if self.cancelled() {
-                    return Err("Request cancelled");
-                }
-                // One job owns all occurrences in a file. Resolve the spelling
-                // independently in each program that can see the declaration.
-                let roots = if sdk || symbol.local || self.is_template(uri) {
-                    vec![]
-                } else {
-                    self.program_roots(uri)
-                };
-                let start = hits.len();
-                let mut checked = 0;
-                for root in roots
+        // Expand each root once before its file jobs fan out to workers.
+        // Keep only locations across groups, so a large number of consumers
+        // does not require keeping their expanded programs alive together.
+        let mut groups = std::collections::BTreeMap::new();
+        let mut expected = vec![0; jobs.len()];
+        for (i, &(uri, ..)) in jobs.iter().enumerate() {
+            if self.cancelled() {
+                return Err("Request cancelled");
+            }
+            let roots = if sdk || symbol.local || self.is_template(uri) {
+                vec![]
+            } else {
+                self.program_roots(uri)
+            };
+            expected[i] = roots.len();
+            if roots.is_empty() {
+                groups.entry(None).or_insert_with(Vec::new).push(i);
+            }
+            for root in roots {
+                groups.entry(Some(root)).or_default().push(i);
+            }
+        }
+        let mut results = vec![Vec::new(); jobs.len()];
+        let mut checked = vec![0; jobs.len()];
+        let mut graphs = crate::world::SearchGraphs::default();
+        for (root, group) in groups {
+            if self.cancelled() {
+                return Err("Request cancelled");
+            }
+            let program;
+            let mut alternate = false;
+            let shared = if let Some(root) = root {
+                let uri = jobs[group[0]].0;
+                let (files, prelude) = self.program_and_prelude(uri, &mut graphs, Some(&root));
+                let context = Self::with_prelude(files, prelude);
+                if !context
                     .iter()
-                    .map(Some)
-                    .chain(roots.is_empty().then_some(None))
+                    .any(|(path, _)| symbol.targets.iter().any(|t| t.uri == *path))
+                {
+                    continue;
+                }
+                if self.live.matches(&context, self.target(uri)) {
+                    Some(context)
+                } else {
+                    program = self
+                        .alternate(uri, &root, &mut graphs)
+                        .ok_or("Request cancelled")?;
+                    alternate = true;
+                    Some(program.scope(self))
+                }
+            } else {
+                None
+            };
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let run = || -> Checked<Vec<(usize, Vec<Location>)>> {
+                let mut parser = crate::parser();
+                let mut local_graphs = crate::world::SearchGraphs::default();
+                let mut answers = Vec::new();
+                while let Some(&i) =
+                    group.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
                     if self.cancelled() {
                         return Err("Request cancelled");
                     }
+                    let (uri, text, predicate, ref offsets, guarded) = jobs[i];
+                    let standalone;
+                    let context = if let Some(context) = &shared {
+                        context
+                    } else {
+                        let context = self.reachable_in(uri, &mut local_graphs);
+                        let nested = self.is_template(uri)
+                            && symbol.targets.iter().any(|t| self.is_template(&t.uri));
+                        if !sdk
+                            && !nested
+                            && !context
+                                .iter()
+                                .any(|(path, _)| symbol.targets.iter().any(|t| t.uri == *path))
+                        {
+                            continue;
+                        }
+                        standalone = context;
+                        &standalone
+                    };
                     let mut candidates = offsets.clone();
-                    let mut context = if let Some(root) = root {
-                        let (files, prelude) =
-                            self.program_and_prelude(uri, &mut graphs, Some(root));
-                        Self::with_prelude(files, prelude)
-                    } else {
-                        self.reachable_in(uri, &mut graphs)
-                    };
-                    let nested = self.is_template(uri)
-                        && symbol.targets.iter().any(|t| self.is_template(&t.uri));
-                    if !sdk
-                        && !nested
-                        && !context
-                            .iter()
-                            .any(|(path, _)| symbol.targets.iter().any(|t| t.uri == *path))
-                    {
-                        continue;
-                    }
-                    let before = hits.len();
-                    let program;
-                    let alternate = if let Some(root) = root
-                        && !self.live.matches(&context, self.target(uri))
-                    {
-                        program = self
-                            .alternate(uri, root, &mut graphs)
-                            .ok_or("Request cancelled")?;
-                        context = program.scope(self);
-                        true
-                    } else {
-                        false
-                    };
+                    answers.push((i, Vec::new()));
+                    let hits = &mut answers.last_mut().unwrap().1;
                     if !sdk
                         && !guarded
                         && new_name.is_none()
@@ -345,7 +372,7 @@ impl Server {
                             && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
                         {
                             let start = hits.len();
-                            if scan(&doc, &candidates, &mut hits)? {
+                            if scan(&doc, &candidates, hits)? {
                                 continue;
                             }
                             hits.truncate(start);
@@ -368,65 +395,70 @@ impl Server {
                         // A live guard expression is only present in the raw tree.
                         for byte in &candidates {
                             if let Some(doc) = view.document_at(raw, *byte) {
-                                scan(doc, std::slice::from_ref(byte), &mut hits)?;
+                                scan(doc, std::slice::from_ref(byte), hits)?;
                             }
                         }
                     } else {
-                        scan(view.map_or(raw, |v| &v.doc), &candidates, &mut hits)?;
+                        scan(view.map_or(raw, |v| &v.doc), &candidates, hits)?;
                     }
-                    if new_name.is_some() && roots.len() > 1 {
-                        if checked > 0 {
-                            if hits[start..before] != hits[before..] {
-                                return Err("The reference binds differently across programs");
-                            }
-                            hits.truncate(before);
+                }
+                Ok(answers)
+            };
+            let answers = if threads == 1 || group.len() < 24 {
+                run()?
+            } else {
+                std::thread::scope(|scope| -> Checked<_> {
+                    let mut work = Vec::new();
+                    for _ in 1..threads {
+                        if let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, run) {
+                            work.push(worker);
                         }
-                        checked += 1;
                     }
+                    let mut answers = run()?;
+                    for worker in work {
+                        answers.extend(worker.join().unwrap()?);
+                    }
+                    Ok(answers)
+                })?
+            };
+            for (i, hits) in answers {
+                if new_name.is_some() && checked[i] > 0 {
+                    if results[i] != hits {
+                        return Err("The reference binds differently across programs");
+                    }
+                } else {
+                    results[i].extend(hits);
                 }
-                if new_name.is_some()
-                    && hits.len() > start
-                    && checked > 0
-                    && (checked != roots.len() || !self.certain_program(uri))
-                {
-                    return Err("Cannot verify a shared reference in every program");
-                }
-                if new_name.is_none() && roots.len() > 1 {
-                    hits[start..].sort_by_key(|hit| {
-                        (
-                            hit.range.start.line,
-                            hit.range.start.character,
-                            hit.range.end.line,
-                            hit.range.end.character,
-                        )
-                    });
-                    let mut distinct = hits.split_off(start);
-                    distinct.dedup();
-                    hits.extend(distinct);
-                }
+                checked[i] += 1;
             }
-            Ok(hits)
-        };
-        let mut hits = if threads == 1 {
-            run()?
-        } else {
-            std::thread::scope(|scope| -> Checked<Vec<Location>> {
-                let mut work = Vec::new();
-                for _ in 1..threads {
-                    if let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, run) {
-                        work.push(worker);
-                    }
-                }
-                let mut hits = run()?;
-                for worker in work {
-                    hits.extend(worker.join().unwrap()?);
-                }
-                // Every file belongs to only one worker, so a stable sort
-                // restores the original URI and source order.
-                hits.sort_by(|a, b| a.uri.cmp(&b.uri));
-                Ok(hits)
-            })?
-        };
+        }
+        let mut hits = Vec::new();
+        for (i, mut found) in results.into_iter().enumerate() {
+            if found.is_empty() {
+                continue;
+            }
+            if new_name.is_some()
+                && expected[i] > 0
+                && (checked[i] != expected[i] || !self.certain_program(jobs[i].0))
+            {
+                return Err("Cannot verify a shared reference in every program");
+            }
+            if new_name.is_none() && expected[i] > 1 {
+                found.sort_by_key(|hit| {
+                    (
+                        hit.range.start.line,
+                        hit.range.start.character,
+                        hit.range.end.line,
+                        hit.range.end.character,
+                    )
+                });
+                found.dedup();
+            }
+            hits.extend(found);
+        }
+        if threads > 1 {
+            hits.sort_by(|a, b| a.uri.cmp(&b.uri));
+        }
         if include_declaration {
             for target in &symbol.targets {
                 if !hits.contains(target) {

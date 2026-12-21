@@ -623,3 +623,43 @@ fn caller_search_can_populate_the_first_navigation_snapshot() {
     assert_eq!(at(&mut warm, "definition", 1, 10)[0]["uri"], DOC);
     assert!(warm.take_graph_cache().is_none());
 }
+
+#[test]
+fn shared_callers_are_reported_once_beyond_the_live_program_cache() {
+    let mut s = start(json!({}));
+    let source = "class Shared; end";
+    file(&mut s, "view", source);
+    for i in 0..32 {
+        file(
+            &mut s,
+            &format!("calls/site{i}"),
+            "require \"../view\"\nShared.new",
+        );
+    }
+    for i in 0..8 {
+        file(&mut s, &format!("root{i}"), "require \"./calls/*\"");
+    }
+    open(&mut s, source);
+    let refs = rpc(
+        &mut s,
+        "textDocument/references",
+        json!({
+            "textDocument":{"uri":DOC},"position":{"line":0,"character":7},
+            "context":{"includeDeclaration":false}
+        }),
+    );
+    let refs = refs.as_array().unwrap();
+    assert_eq!(refs.len(), 32);
+    assert!(
+        refs.windows(2)
+            .all(|pair| pair[0]["uri"].as_str() < pair[1]["uri"].as_str())
+    );
+    let rename = rpc(
+        &mut s,
+        "textDocument/rename",
+        json!({
+            "textDocument":{"uri":DOC},"position":{"line":0,"character":7},"newName":"Renamed"
+        }),
+    );
+    assert_eq!(rename["documentChanges"].as_array().unwrap().len(), 33);
+}

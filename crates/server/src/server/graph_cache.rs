@@ -64,6 +64,7 @@ impl Server {
             return previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled());
         };
         if let Some(graph) = Live::restore(cache, key, files, target, &order) {
+            profile::expansion("restored", files.first().map_or("", |f| f.0));
             return Some(graph);
         }
         self.inputs.lock().unwrap().accessed = false;

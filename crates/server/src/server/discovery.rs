@@ -417,6 +417,7 @@ impl Server {
         let mut snapshot = {
             let recent = self.alternates.lock().unwrap();
             if let Some(program) = recent.iter().find(|p| p.root == root) {
+                profile::expansion("hit", root);
                 return Some(program.clone());
             }
             // The first settled request might be a caller search. Let it
@@ -428,6 +429,7 @@ impl Server {
                 None
             }
         };
+        profile::expansion("miss", root);
         let program = self.expand_alternate(uri, root, cache, snapshot.as_mut());
         if snapshot.is_some() {
             *self.graph_snapshot.lock().unwrap() = snapshot;
