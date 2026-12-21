@@ -79,7 +79,7 @@ impl Project {
                 json!("Check the one-based UTF-16 cursor or supply a symbol name.");
             return Ok(info);
         }
-        if method == "hierarchy" {
+        if matches!(method, "hierarchy" | "impact") {
             if info["location"].is_null() {
                 return Ok(json!({"status":"unresolved"}));
             }
@@ -88,7 +88,16 @@ impl Project {
                     json!({"status":"unsupported","reason":"Expected a callable declaration"}),
                 );
             }
-            return self.hierarchy(root, &info, args);
+            if method == "hierarchy" {
+                return self.hierarchy(root, &info, args);
+            }
+            info["impact"] = self.impact(
+                root,
+                path,
+                pos.clone(),
+                defs,
+                args["proposed_type"].as_str(),
+            )?;
         }
         let locations: Vec<_> = defs.iter().map(|d| point(root, d)).collect();
         if method == "inspect" || method == "hover" {
@@ -121,7 +130,7 @@ impl Project {
                 );
             }
         }
-        if (method == "inspect" || compact)
+        if (matches!(method, "inspect" | "impact") || compact)
             && let Some(field) = info["backing_field"]
                 .as_str()
                 .and_then(|f| f.strip_prefix('@'))
@@ -133,6 +142,11 @@ impl Project {
                 item["location"] = point(root, &item["location"]);
             }
             info["related"] = related;
+        }
+        if method == "impact" {
+            info.as_object_mut().unwrap().remove("location");
+            info["definitions"] = json!(locations);
+            return Ok(info);
         }
         let refs = self.query(path, "references", pos)?;
         if method == "references" && !compact {

@@ -20,6 +20,12 @@ const VERSION: &str = "2025-11-25";
 // Tool name, LSP request, whether it takes a cursor position, help.
 const TOOLS: &[(&str, &str, bool, &str)] = &[
     (
+        "type_impact",
+        "impact",
+        true,
+        "Inspect direct consumers and compare their restrictions with an optional proposed result type.",
+    ),
+    (
         "call_hierarchy",
         "hierarchy",
         true,
@@ -90,7 +96,7 @@ const TOOLS: &[(&str, &str, bool, &str)] = &[
 fn named(method: &str) -> bool {
     matches!(
         method,
-        "hierarchy" | "inspect" | "hover" | "definition" | "references"
+        "impact" | "hierarchy" | "inspect" | "hover" | "definition" | "references"
     )
 }
 
@@ -110,6 +116,9 @@ fn tools() -> Value {
             schema["required"]=json!([]);
             schema["oneOf"]=json!([{"required":["path","line","column"],"not":{"required":["symbol"]}},{"required":["symbol"],"not":{"anyOf":[{"required":["line"]},{"required":["column"]}]}}]);
             schema["properties"]["symbol"]=json!({"type":"string","minLength":1,"description":"Crystal name e.g. A::B#read or A::B.build. Optionally restrict to path."});
+        }
+        if *method=="impact" {
+            schema["properties"]["proposed_type"]=json!({"type":"string","minLength":1,"maxLength":512});
         }
         if *method=="hierarchy" {
             schema["properties"]["depth"]=json!({"type":"integer","minimum":1,"maximum":3});

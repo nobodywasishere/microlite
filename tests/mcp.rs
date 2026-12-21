@@ -138,7 +138,7 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
     assert_eq!(result["capabilities"], json!({"tools":{}}));
     let response = c.request("tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -631,4 +631,32 @@ end"#,
     );
     assert_eq!(inc["edges"][0]["caller"], "Runner#run", "{inc}");
     assert_eq!(inc["edges"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn impact_reports_direct_restrictions_and_operations() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Sample
+  def value : Int32; 1; end
+  def consume(n : Int32); end
+  def run
+    consume(value)
+    local : Int32 | String = value
+    value + 1
+    value.render
+  end
+end"#,
+    );
+    let result = c.tool(
+        "type_impact",
+        json!({"symbol":"Sample#value","proposed_type":"String"}),
+    );
+    let uses = &result["impact"]["consumers"];
+    assert_eq!(uses[0]["matches_restriction"], false, "{result}");
+    assert_eq!(uses[1]["matches_restriction"], true, "{uses}");
+    assert_eq!(uses[2]["operation"], "+", "{uses}");
+    assert_eq!(uses[3]["operation"], "render", "{uses}");
 }

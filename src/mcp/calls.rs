@@ -17,6 +17,29 @@ impl Project {
             .collect())
     }
 
+    pub(super) fn impact(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        pos: Value,
+        defs: &[Value],
+        proposed: Option<&str>,
+    ) -> io::Result<Value> {
+        let mut uses = self.usages(path, pos, defs)?;
+        let truncated = uses.len() > EDGES;
+        uses.truncate(EDGES);
+        let mut consumers = self.server.consumers(&uses, true, proposed);
+        for item in &mut consumers {
+            item["site"] = point(root, &item["site"]);
+            if !item["location"].is_null() {
+                item["location"] = point(root, &item["location"]);
+            }
+        }
+        Ok(
+            json!({"proposed_type":proposed,"consumers":consumers,"truncated":truncated,"scope":"Direct uses only. A restriction mismatch needs review against other overloads and conversions."}),
+        )
+    }
+
     pub(super) fn hierarchy(
         &mut self,
         root: &Path,
@@ -55,7 +78,7 @@ impl Project {
                     std::slice::from_ref(loc),
                 )?;
                 truncated |= sites.len() > EDGES;
-                self.server.consumers(&sites)
+                self.server.consumers(&sites, false, None)
             } else if let Some(children) = self.server.outgoing(loc, EDGES - edges.len()) {
                 children
             } else {

@@ -330,6 +330,22 @@ impl<'a> Ctx<'a> {
         None
     }
 
+    /// Compare a proposed result with the restriction on its immediate consumer.
+    /// A zero rank warrants review because another overload may still accept it.
+    pub fn result_requirement(
+        &self,
+        expr: Node<'a>,
+        proposed: Option<&str>,
+    ) -> Option<(String, Option<bool>)> {
+        let scope = crate::syntax::ancestors(expr)
+            .find(|n| n.kind() == "method_def")
+            .unwrap_or(self.doc.tree.root_node());
+        let bound = self.input_requirement(scope, expr)?;
+        let matches =
+            proposed.map(|ty| self.resolved_rank(&self.resolve_type(expr, ty), &bound) > 0);
+        Some((bound, matches))
+    }
+
     // Follow the value into its slot, without projecting a member restriction
     // back onto its receiver (e.g. consume(x.value) says nothing about x).
     fn input_requirement(&self, method: Node<'a>, read: Node<'a>) -> Option<String> {
@@ -374,10 +390,14 @@ impl<'a> Ctx<'a> {
         if owner.has_error() {
             return None;
         }
-        let ty = owner
-            .children_by_field_name(field, &mut owner.walk())
-            .find(Node::is_named)?;
-        let name = self.doc.source(ty);
+        let name = if field == "type" {
+            crate::index::declared_spelling(self.doc, owner)?
+        } else {
+            let ty = owner
+                .children_by_field_name(field, &mut owner.walk())
+                .find(Node::is_named)?;
+            self.doc.source(ty)
+        };
         let scope = self.owner(owner);
         let vars = method.child_by_field_name("forall");
         if super::forall::any_name(name, |word| {

@@ -66,7 +66,7 @@ impl Server {
     }
 
     // Process all sites in a file with a single tree and semantic context.
-    pub fn consumers(&self, sites: &[Value]) -> Vec<Value> {
+    pub fn consumers(&self, sites: &[Value], impact: bool, proposed: Option<&str>) -> Vec<Value> {
         let mut files: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for site in sites {
             if let Some(uri) = site["uri"].as_str() {
@@ -88,7 +88,7 @@ impl Server {
                 else {
                     continue;
                 };
-                let Some(_expr) = call_expr(&ctx, id) else {
+                let Some(expr) = call_expr(&ctx, id) else {
                     continue;
                 };
                 let caller = ancestors(id)
@@ -98,6 +98,30 @@ impl Server {
                 let mut item =
                     caller.map_or_else(|| json!({"symbol":"<top-level>"}), |d| symbol(uri, d));
                 item["site"] = site.clone();
+                if impact {
+                    if let Some((bound, matches)) = ctx.result_requirement(expr, proposed) {
+                        item["restriction"] = json!(bound);
+                        if let Some(matched) = matches {
+                            item["matches_restriction"] = json!(matched);
+                        }
+                    }
+                    if let Some(parent) = expr.parent() {
+                        item["context"] = json!(parent.kind());
+                        if let Some(method) = ancestors(parent)
+                            .take_while(|n| {
+                                matches!(
+                                    n.kind(),
+                                    "argument_list" | "named_expr" | "call" | "expressions"
+                                )
+                            })
+                            .find_map(|n| n.child_by_field_name("method"))
+                        {
+                            item["operation"] = json!(doc.source(method));
+                        }
+                    }
+                    item["snippet"] =
+                        json!(doc.text.lines().nth(id.start_position().row).map(str::trim));
+                }
                 results.push(item);
             }
         }
