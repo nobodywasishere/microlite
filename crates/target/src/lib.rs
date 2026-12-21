@@ -117,6 +117,11 @@ impl Target {
         Some(target)
     }
 
+    /// Defaults used before a client supplies explicit target metadata.
+    pub fn host_defaults() -> Self {
+        Self::detect(&Json::Null, vec![], None)
+    }
+
     pub fn detect(params: &Json, flags: Vec<String>, version: Option<Box<str>>) -> Self {
         Self::configured(params, flags, version, &Json::Null).expect("no metadata")
     }

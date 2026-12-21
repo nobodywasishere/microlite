@@ -46,6 +46,11 @@ impl std::ops::DerefMut for Server {
 }
 
 impl Server {
+    #[doc(hidden)]
+    pub fn inspect_programs(&self) -> Value {
+        json!(self.host.program_report())
+    }
+
     // Only read requests can be interrupted. Even an already-cancelled
     // caller must apply document and project changes in their original order.
     pub fn request_cancellable(

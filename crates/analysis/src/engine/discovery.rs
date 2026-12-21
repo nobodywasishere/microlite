@@ -11,6 +11,28 @@ enum Purpose {
     Dependency,
 }
 
+#[derive(serde::Serialize)]
+struct ProgramFile {
+    edges: Vec<String>,
+    incoming: Vec<String>,
+    missing: Vec<String>,
+    conditional: bool,
+    current: Option<String>,
+    size: usize,
+    root: Option<&'static str>,
+    purpose: String,
+    closure: Option<usize>,
+    memberships: Vec<String>,
+    preferred: Option<String>,
+    reason: Option<&'static str>,
+}
+#[derive(Default, serde::Serialize)]
+struct ProgramReport {
+    raw: usize,
+    cycles: Vec<Vec<String>>,
+    files: BTreeMap<String, ProgramFile>,
+}
+
 struct Node {
     path: String,
     owner: String,
@@ -353,8 +375,10 @@ impl AnalysisHost {
     }
 
     #[doc(hidden)]
-    pub fn inspect_programs(&self) -> Value {
-        let project = &self.programs.projects[0];
+    pub fn program_report(&self) -> impl serde::Serialize {
+        let Some(project) = self.programs.projects.first() else {
+            return ProgramReport::default();
+        };
         let g = self.discover(project);
         let relative = |s: &str| s.trim_start_matches(&project.root).to_owned();
         let names = |ids: &[usize]| {
@@ -375,14 +399,31 @@ impl AnalysisHost {
                 self.program_files(&n.path, false, &mut cache)
             };
             let roots = names(&g.memberships(&n.path));
-            rows.insert(relative(&n.path),json!({
-                "edges":names(&n.out),"incoming":names(&n.incoming),"missing":n.missing,"conditional":n.conditional,
-                "current":files.first().map(|f|relative(f.0)), "size":files.len(),
-                "root":n.root,"purpose":format!("{:?}",n.purpose),"closure":n.root.map(|_|g.walk(i,false).len()-usize::from(suite)),
-                "memberships":roots,"preferred":roots.first(),"reason":roots.first().map(|_|"own shard, purpose, production, anchor, path")
-            }));
+            rows.insert(
+                relative(&n.path),
+                ProgramFile {
+                    edges: names(&n.out),
+                    incoming: names(&n.incoming),
+                    missing: n.missing.clone(),
+                    conditional: n.conditional,
+                    current: files.first().map(|f| relative(f.0)),
+                    size: files.len(),
+                    root: n.root,
+                    purpose: format!("{:?}", n.purpose),
+                    closure: n.root.map(|_| g.walk(i, false).len() - usize::from(suite)),
+                    preferred: roots.first().cloned(),
+                    reason: roots
+                        .first()
+                        .map(|_| "own shard, purpose, production, anchor, path"),
+                    memberships: roots,
+                },
+            );
         }
-        json!({"raw":raw,"cycles":g.cycles.iter().map(|c|names(c)).collect::<Vec<_>>(),"files":rows})
+        ProgramReport {
+            raw,
+            cycles: g.cycles.iter().map(|c| names(c)).collect(),
+            files: rows,
+        }
     }
 }
 
@@ -673,7 +714,7 @@ class User; end",
             for (name, text) in files {
                 s.index_source(&format!("file:///p/{name}"), Some(text), None);
             }
-            let report = s.inspect_programs();
+            let report = json!(s.program_report());
             let rows = &report["files"];
             assert_eq!(report["cycles"].as_array().unwrap().len(), 3);
             assert_eq!(rows["z.cr"]["memberships"], json!(["a.cr"]));

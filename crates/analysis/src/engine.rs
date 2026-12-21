@@ -26,6 +26,7 @@ use crate::{
     index::{Index, cache::IndexCache},
     project::{Project, ProjectImports},
 };
+#[cfg(test)]
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
@@ -101,7 +102,7 @@ impl Default for Programs {
             discovery: OnceLock::new(),
             projects: vec![],
             shard_roots: HashSet::new(),
-            default_target: crate::target::Target::detect(&Value::Null, vec![], None),
+            default_target: crate::target::Target::host_defaults(),
         }
     }
 }
