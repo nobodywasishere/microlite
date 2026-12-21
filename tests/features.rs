@@ -1354,3 +1354,12 @@ fn completion_details_follow_the_api_docs_format() {
         "shout(text : String)"
     );
 }
+
+#[test]
+fn method_completion_handles_tab_separated_headers() {
+    let response = complete(
+        json!({}),
+        "class Job\n  def\texecute(id : Int32); end\nend\nJob.new.ex",
+    );
+    assert_eq!(response["result"][0]["detail"], "Job#execute(id : Int32)");
+}

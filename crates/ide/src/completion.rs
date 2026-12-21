@@ -211,14 +211,16 @@ pub(crate) fn doc_signature(d: &Declaration, label: &str) -> String {
 }
 
 fn api_signature(d: &Declaration, label: &str) -> Option<String> {
-    let (modifiers, rest) = d.signature.split_once("def ")?;
-    if !modifiers
-        .split_whitespace()
-        .all(|word| matches!(word, "abstract" | "private" | "protected"))
-    {
-        return None;
+    let mut rest = d.signature.as_str();
+    loop {
+        let (word, tail) = rest.split_once(char::is_whitespace)?;
+        rest = tail.trim_start();
+        match word {
+            "def" => break,
+            "abstract" | "private" | "protected" => continue,
+            _ => return None,
+        }
     }
-    let rest = rest.trim_start();
     // Drop the `self.` or `Owner.` receiver of a class method header.
     let rest = match rest.split_once('.') {
         Some((receiver, tail))
