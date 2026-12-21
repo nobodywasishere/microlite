@@ -29,7 +29,7 @@ pub struct AnalysisView<'a> {
 }
 
 impl AnalysisHost {
-    pub(super) fn live_file(&mut self, uri: &str) -> Result<&OpenFile, AnalysisError> {
+    pub fn live_file(&mut self, uri: &str) -> Result<&OpenFile, AnalysisError> {
         if !self.workspace.open.contains_key(uri) {
             return Err(AnalysisError::MissingDocument);
         }

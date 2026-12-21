@@ -71,9 +71,7 @@ impl Server {
             "textDocument/selectionRange" => {
                 |s, p| protocol::selection(&s.file(p)?.doc, &p["positions"]).ok_or(INVALID)
             }
-            "textDocument/prepareRename" | "textDocument/rename"
-                if self.workspace.index_state != IndexState::Ready =>
-            {
+            "textDocument/prepareRename" | "textDocument/rename" if !self.ready() => {
                 return Err((-32803, "Rename requires a complete workspace index"));
             }
             "textDocument/prepareRename" => |s, p| {
@@ -126,7 +124,7 @@ impl Server {
     }
 
     fn file(&self, p: &Value) -> Reply<&OpenFile> {
-        self.workspace.open.get(uri(p)?).ok_or(INVALID)
+        self.open_file(uri(p)?).ok_or(INVALID)
     }
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
@@ -143,13 +141,18 @@ impl Server {
 
     fn rename_at(&self, Cursor { uri, byte }: Cursor<'_>, new_name: Option<&str>) -> Reply {
         let rename = self
-            .rename(uri, &self.workspace.open[uri].doc, byte, new_name)
+            .rename(
+                uri,
+                &self.open_file(uri).ok_or(INVALID)?.doc,
+                byte,
+                new_name,
+            )
             .map_err(|reason| (-32803, reason))?;
         Ok(protocol::rename(rename))
     }
 
     fn document_links(&self, uri: &str) -> Reply {
-        let file = self.workspace.open.get(uri).ok_or(INVALID)?;
+        let file = self.open_file(uri).ok_or(INVALID)?;
         let doc = file
             .view(self.target(uri))
             .map_or(&file.doc, |view| &view.doc);
@@ -172,19 +175,21 @@ impl Server {
     }
 
     fn initialize(&mut self, params: &Value) -> Reply {
-        self.invalidate(ChangeSet::Target(None));
-        self.programs.projects = Project::folders(params);
         self.client.completion_label_details = params["capabilities"]["textDocument"]["completion"]
             ["completionItem"]["labelDetailsSupport"]
             .as_bool()
             .unwrap_or(false);
-        self.workspace.windows_files = params["microliteHost"]["platform"]
+        let windows_files = params["microliteHost"]["platform"]
             .as_str()
             .map_or(cfg!(windows), |host| host == "win32");
         self.client.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
             .as_bool()
             .unwrap_or(true);
-        self.programs.default_target = crate::target::Target::detect(params, vec![], None);
+        self.host.configure(
+            Project::folders(params),
+            crate::target::Target::detect(params, vec![], None),
+            windows_files,
+        );
         Ok(json!({
             "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
                 "documentOnTypeFormattingProvider":{"firstTriggerCharacter":"\n"},
@@ -200,14 +205,12 @@ impl Server {
     }
 
     fn select_entrypoint(&mut self, root: String, name: &str) -> Reply {
-        let project = self
-            .programs
-            .projects
-            .iter_mut()
-            .find(|p| p.root == root)
-            .ok_or(INVALID)?;
-        project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
-        self.invalidate(ChangeSet::Target(Some(&root)));
+        self.host
+            .select_program(&root, name)
+            .map_err(|err| match err {
+                SelectionError::UnknownRoot => INVALID,
+                SelectionError::UnknownEntry => (-32602, "Unknown entrypoint"),
+            })?;
         Ok(Value::Bool(true))
     }
 }
@@ -285,7 +288,7 @@ json!({"label":label,"kind":17,"textEdit":{"newText":edit.text,"range":edit.span
     }
     // Additional files can add candidates even for a known receiver.
     fn completion_list(&self, items: Value, incomplete: bool) -> Value {
-        if incomplete || self.workspace.index_state != IndexState::Ready {
+        if incomplete || !self.ready() {
             json!({"isIncomplete": true, "items": items})
         } else {
             items
@@ -295,7 +298,7 @@ json!({"label":label,"kind":17,"textEdit":{"newText":edit.text,"range":edit.span
 impl Server {
     pub(super) fn code_action(&self, range: Range<'_>, quickfixes: bool) -> Reply {
         let uri = range.uri;
-        let f = self.workspace.open.get(uri).ok_or(INVALID)?;
+        let f = self.open_file(uri).ok_or(INVALID)?;
         let (start, end) = range.offsets(&f.doc)?;
         if !quickfixes {
             return Ok(json!([]));

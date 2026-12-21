@@ -213,9 +213,9 @@ impl Server {
         if message.get("id").is_none() || !Self::is_query(message["method"].as_str()?) {
             return self.request(message);
         }
-        self.host.cancellation = Some(Box::new(cancelled));
+        self.host.set_cancellation(Some(Box::new(cancelled)));
         let reply = self.request(message);
-        self.host.cancellation = None;
+        self.host.set_cancellation(None);
         reply
     }
 
@@ -241,14 +241,6 @@ impl Server {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn open_versions(&self) -> impl Iterator<Item = (&str, i64)> {
-        self.workspace
-            .open
-            .iter()
-            .map(|(uri, file)| (uri.as_str(), file.doc.version))
-    }
-
     // Apply a native document notification exactly once. The stored version
     // tells us whether a change took effect. An editor can reopen at version 1.
     #[cfg(not(target_arch = "wasm32"))]
@@ -259,9 +251,9 @@ impl Server {
         versioned: bool,
     ) -> Option<Value> {
         let uri = params["textDocument"]["uri"].as_str()?;
-        let before = self.workspace.open.get(uri).map(|f| f.doc.version);
+        let before = self.open_file(uri).map(|f| f.doc.version);
         self.dispatch(method, params).ok()?;
-        let after = self.workspace.open.get(uri).map(|f| f.doc.version);
+        let after = self.open_file(uri).map(|f| f.doc.version);
         if before == after && method != "textDocument/didOpen" {
             return None;
         }
@@ -286,7 +278,52 @@ pub struct AnalysisHost {
     workspace: Workspace,
 }
 
+#[derive(Debug)]
+pub enum SelectionError {
+    UnknownRoot,
+    UnknownEntry,
+}
+
 impl AnalysisHost {
+    pub fn set_cancellation(&mut self, check: Option<Box<dyn Fn() -> bool + Send + Sync>>) {
+        self.cancellation = check
+    }
+    pub fn open_file(&self, uri: &str) -> Option<&OpenFile> {
+        self.workspace.open.get(uri)
+    }
+    pub fn ready(&self) -> bool {
+        self.workspace.index_state == IndexState::Ready
+    }
+    pub fn configure(
+        &mut self,
+        projects: Vec<Project>,
+        target: crate::target::Target,
+        windows_files: bool,
+    ) {
+        self.invalidate(ChangeSet::Target(None));
+        self.programs.projects = projects;
+        self.programs.default_target = target;
+        self.workspace.windows_files = windows_files;
+    }
+    pub fn select_program(&mut self, root: &str, name: &str) -> Result<(), SelectionError> {
+        let project = self
+            .programs
+            .projects
+            .iter_mut()
+            .find(|p| p.root == root)
+            .ok_or(SelectionError::UnknownRoot)?;
+        project.select(name).ok_or(SelectionError::UnknownEntry)?;
+        self.invalidate(ChangeSet::Target(Some(root)));
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_versions(&self) -> impl Iterator<Item = (&str, i64)> {
+        self.workspace
+            .open
+            .iter()
+            .map(|(uri, file)| (uri.as_str(), file.doc.version))
+    }
+
     // Binary snapshots are host-owned. Never deserialize them from LSP requests.
     pub fn load_sdk_cache(&mut self, bytes: &[u8]) {
         self.workspace.sdk_cache = Some(IndexCache::load(bytes));
@@ -327,7 +364,7 @@ impl AnalysisHost {
         };
     }
 
-    fn cancelled(&self) -> bool {
+    pub fn cancelled(&self) -> bool {
         self.cancellation.as_ref().is_some_and(|check| check())
     }
 
@@ -412,7 +449,7 @@ impl AnalysisHost {
         files
     }
 
-    pub(crate) fn target(&self, uri: &str) -> &crate::target::Target {
+    pub fn target(&self, uri: &str) -> &crate::target::Target {
         Project::find(&self.programs.projects, uri)
             .map_or(&self.programs.default_target, |p| &p.program().target)
     }

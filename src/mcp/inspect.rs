@@ -50,12 +50,12 @@ impl Project {
             return self.query(path, method, pos);
         }
         self.open(path)?;
-        if method != "definition" && !self.server.valid_position(&file, &pos) {
+        let position = serde_json::from_value(pos.clone())?;
+        if method != "definition" && !self.server.valid_position(&file, position) {
             return Ok(
                 json!({"status":"invalid_position","suggestion":"Use one-based UTF-16 coordinates or supply a symbol."}),
             );
         }
-        let position = serde_json::from_value(pos.clone())?;
         let mut targets = self
             .server
             .definitions(&file, position)

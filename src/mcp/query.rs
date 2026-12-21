@@ -87,9 +87,10 @@ impl<'a> Query<'a> {
 
 impl Project {
     pub(super) fn status(&self, root: &Path, file: Option<&str>) -> io::Result<Value> {
-        let mut status = self
-            .server
-            .program_status(file.unwrap_or(&format!("{}/", uri(root)?)), file.is_some());
+        let mut status = json!(
+            self.server
+                .program_status(file.unwrap_or(&format!("{}/", uri(root)?)), file.is_some())
+        );
         if let Some(url) = status["program_root"].as_str() {
             status["program_root"] = json!(relative(root, url));
         }

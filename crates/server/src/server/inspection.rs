@@ -66,14 +66,6 @@ pub enum SymbolKind {
 }
 
 impl AnalysisHost {
-    pub fn macro_origin(&self, target: &Value) -> Option<Value> {
-        let at = Location::new(
-            target["uri"].as_str()?,
-            serde_json::from_value(target["range"].clone()).ok()?,
-        );
-        self.origin_at(&at).map(|loc| json!(loc))
-    }
-
     pub fn origin_at(&self, target: &Location) -> Option<Location> {
         let uri = target.uri.as_str();
         let index = self.index(uri)?;
@@ -104,13 +96,28 @@ impl AnalysisHost {
     }
 }
 
+#[derive(Serialize)]
+pub struct ProgramStatus<'a> {
+    pub entrypoints: &'a [String],
+    pub discovery: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_incomplete: Option<bool>,
+}
+
 impl AnalysisHost {
-    pub fn program_status(&self, uri: &str, check_membership: bool) -> Value {
-        let Some(project) = Project::find(&self.programs.projects, uri) else {
-            return Value::Null;
+    pub fn program_status(&self, uri: &str, check_membership: bool) -> Option<ProgramStatus<'_>> {
+        let project = Project::find(&self.programs.projects, uri)?;
+        let mut result = ProgramStatus {
+            entrypoints: &project.program().entries,
+            discovery: project.discovers_library(),
+            program_root: None,
+            connected: None,
+            graph_incomplete: None,
         };
-        let mut result = json!({"entrypoints":project.program().entries,
-            "discovery":project.discovers_library()});
         if check_membership {
             let mut graphs = SearchGraphs::default();
             self.program_files(uri, false, &mut graphs);
@@ -119,14 +126,14 @@ impl AnalysisHost {
                 .iter()
                 .find(|(_, files)| files.iter().any(|(path, _)| *path == uri));
             if let Some(((_, path), _)) = root {
-                result["program_root"] = json!(path);
-                result["connected"] = json!(true);
+                result.program_root = Some(path.clone());
+                result.connected = Some(true);
             } else if !graphs.roots.is_empty() && !graphs.incomplete {
-                result["connected"] = json!(false);
+                result.connected = Some(false);
             }
-            result["graph_incomplete"] = json!(graphs.incomplete);
+            result.graph_incomplete = Some(graphs.incomplete);
         }
-        result
+        Some(result)
     }
 }
 
@@ -179,13 +186,6 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
 }
 
 impl AnalysisHost {
-    pub fn symbol_candidates(&mut self, file: Option<&str>, name: &str) -> Vec<Value> {
-        self.find_symbols(file, name)
-            .into_iter()
-            .map(|s| json!(s))
-            .collect()
-    }
-
     pub fn find_symbols(&mut self, file: Option<&str>, name: &str) -> Vec<SymbolInfo> {
         let name = name.trim_start_matches("::");
         // A qualified lookup can be the first request in a session. Prepare
@@ -216,28 +216,12 @@ impl AnalysisHost {
         found
     }
 
-    pub fn valid_position(&self, uri: &str, pos: &Value) -> bool {
+    pub fn valid_position(&self, uri: &str, pos: Position) -> bool {
         self.workspace.open.get(uri).is_some_and(|f| {
             f.doc
-                .offset(pos)
-                .is_some_and(|b| f.doc.edit_range(b, b)["start"] == *pos)
+                .byte_offset(pos)
+                .is_some_and(|b| f.doc.byte_span(b, b).start == pos)
         })
-    }
-
-    pub fn inspect_at(&self, uri: &str, pos: &Value, definitions: &[Value]) -> Value {
-        let Some(pos) = protocol::position(pos) else {
-            return json!({"status":"invalid_position"});
-        };
-        let target = definitions.first().and_then(|loc| {
-            Some(Location::new(
-                loc["uri"].as_str()?,
-                serde_json::from_value(loc["range"].clone()).ok()?,
-            ))
-        });
-        match self.inspect_symbol(uri, pos, target.as_ref()) {
-            Ok(info) => json!(info),
-            Err(status) => json!({"status":status}),
-        }
     }
 
     pub fn inspect_symbol(

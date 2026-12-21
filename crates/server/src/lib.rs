@@ -13,12 +13,13 @@ mod server;
 pub use server::{
     AnalysisError, AnalysisHost, AnalysisView, Answer, DocumentChange, DocumentExt, Editor,
     Expansion, FileEdits, HostOperation, IndexExt, InputState, MacroAction, MacroRequest, Query,
-    Range, Rename, Server, SpanExt,
+    Range, Rename, SelectionError, Server, SpanExt,
 };
 
 pub use microlite_ide::calls;
 pub use microlite_semantics::analysis::Location;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::inspection::{
-    FieldRelations, FieldRole, FieldUse, InspectionError, SymbolDeclaration, SymbolInfo, SymbolKind,
+    FieldRelations, FieldRole, FieldUse, InspectionError, ProgramStatus, SymbolDeclaration,
+    SymbolInfo, SymbolKind,
 };
