@@ -1,5 +1,6 @@
 //! Read-only MCP adapter. The client can ask typed questions about project
 //! files, never supply JSON-RPC methods, change the root or execute a build.
+mod inspect;
 mod query;
 use super::{config, disk_file, files, index, rpc_error, source, stdlib_files};
 use microlite::Server;
@@ -17,6 +18,12 @@ const VERSION: &str = "2025-11-25";
 
 // Tool name, LSP request, whether it takes a cursor position, help.
 const TOOLS: &[(&str, &str, bool, &str)] = &[
+    (
+        "inspect_symbol",
+        "inspect",
+        true,
+        "Return the signature, type, docs, definition, reference count and program membership.",
+    ),
     (
         "workspace_status",
         "status",
@@ -73,8 +80,12 @@ const TOOLS: &[(&str, &str, bool, &str)] = &[
     ),
 ];
 
+fn named(method: &str) -> bool {
+    matches!(method, "inspect" | "hover" | "definition" | "references")
+}
+
 fn tools() -> Value {
-    let mut tools: Vec<_> = TOOLS.iter().map(|(name, _, cursor, description)| {
+    let mut tools: Vec<_> = TOOLS.iter().map(|(name, method, cursor, description)| {
         let mut schema = json!({
             "type":"object", "additionalProperties":false, "required":["path"],
             "properties":{"path":{"type":"string","description":"Workspace-relative .cr or .ecr source path"}}
@@ -84,6 +95,15 @@ fn tools() -> Value {
             schema["required"] = json!(["path","line","column"]);
             schema["properties"]["line"] = json!({"type":"integer","minimum":1,"description":"1-based line"});
             schema["properties"]["column"] = json!({"type":"integer","minimum":1,"description":"1-based UTF-16 column"});
+        }
+        if named(method) {
+            schema["required"]=json!([]);
+            schema["oneOf"]=json!([{"required":["path","line","column"],"not":{"required":["symbol"]}},{"required":["symbol"],"not":{"anyOf":[{"required":["line"]},{"required":["column"]}]}}]);
+            schema["properties"]["symbol"]=json!({"type":"string","minLength":1,"description":"Crystal name e.g. A::B#read or A::B.build. Optionally restrict to path."});
+        }
+        if *method=="references" {
+            schema["properties"]["compact"]=json!({"type":"boolean","description":"Group uses by file with one-based positions and separate definitions"});
+            schema["properties"]["snippets"]=json!({"type":"boolean","description":"Include source lines in compact results"});
         }
         json!({"name":name,"description":description,"inputSchema":schema,
             "annotations":{"readOnlyHint":true,"openWorldHint":false}})
@@ -176,7 +196,7 @@ impl Project {
         }
     }
 
-    fn query(&mut self, path: &Path, method: &str, position: Value) -> io::Result<Value> {
+    fn open(&mut self, path: &Path) -> io::Result<String> {
         let uri = uri(path)?;
         if !self.opened.contains(&uri) {
             let text = self
@@ -187,6 +207,11 @@ impl Project {
                 "params":{"textDocument":{"uri":uri, "text":text, "version":1}}}));
             self.opened.push(uri.clone());
         }
+        Ok(uri)
+    }
+
+    fn query(&mut self, path: &Path, method: &str, position: Value) -> io::Result<Value> {
+        let uri = self.open(path)?;
         let text = self.server.source(&uri).unwrap();
         let mut params = json!({"textDocument":{"uri":uri}});
         match method {
@@ -294,7 +319,7 @@ impl Session {
                 Ok(
                     json!({"protocolVersion":version, "capabilities":{"tools":{}},
                     "serverInfo":{"name":"microlite","version":env!("CARGO_PKG_VERSION")},
-                    "instructions":"Use workspace-relative Crystal and ECR paths. Inputs use 1-based lines and UTF-16 columns. Results are LSP JSON with 0-based UTF-16 positions."}),
+                    "instructions":"Use workspace-relative Crystal and ECR paths. Inputs use 1-based lines and UTF-16 columns. Raw LSP results use 0-based UTF-16 positions. Inspection and compact results use 1-based positions."}),
                 )
             }
             "initialize" => Err((-32600, "Already initialized")),

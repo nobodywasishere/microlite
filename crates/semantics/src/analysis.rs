@@ -1632,7 +1632,7 @@ impl<'a> Ctx<'a> {
 
     // Use the same expression as inference. Looking up a bare method name
     // here would discard its receiver, arguments and selected overload.
-    fn type_at(&self, byte: usize) -> Option<(String, bool)> {
+    pub fn type_at(&self, byte: usize) -> Option<(String, bool)> {
         // At the start of a literal, prefer it over the preceding token.
         // At a closing delimiter, keep the name on the left, as in [item|].
         let node = self

@@ -138,7 +138,7 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
     assert_eq!(result["capabilities"], json!({"tools":{}}));
     let response = c.request("tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -412,4 +412,57 @@ fn batches_share_a_workspace_and_isolate_errors() {
     assert_eq!(answers[4]["id"], "target");
     assert_eq!(answers[4]["result"][0]["range"]["start"]["line"], 0);
     assert_eq!(c.tool("workspace_status", json!({}))["root"], json!(c.root));
+}
+
+#[test]
+fn inspects_names_and_counts_only_uses() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class K::A
+  # Conversion factor
+  getter rate : Float64
+  def self.match
+    42
+  end
+end
+class Other
+  getter rate : Bool
+end
+K::A.new.rate
+K::A.new.rate
+Other.new.rate
+"#,
+    );
+    let result = c.tool("inspect_symbol", json!({"symbol":"K::A#rate"}));
+    assert_eq!(result["kind"], "getter", "{result}");
+    assert_eq!(result["type"], "Float64", "{result}");
+    assert_eq!(result["declared"], true);
+    assert_eq!(result["references"], 2, "{result}");
+    assert_eq!(result["definitions"][0]["line"], 3);
+    let at = c.tool(
+        "inspect_symbol",
+        json!({"path":"main.cr","line":11,"column":11}),
+    );
+    assert_eq!(at["symbol"], "K::A#rate", "{at}");
+    assert_eq!(at["documentation"], "Conversion factor", "{at}");
+    let refs = c.tool(
+        "references",
+        json!({"symbol":"K::A#rate","compact":true,"snippets":true}),
+    );
+    assert_eq!(
+        refs["by_file"]["main.cr"][1],
+        json!({"line":12,"column":10,"snippet":"K::A.new.rate"}),
+        "{refs}"
+    );
+    let ambiguous = c.tool("hover", json!({"path":"main.cr","symbol":"rate"}));
+    assert_eq!(ambiguous["count"], 2, "{ambiguous}");
+    let decl = c.tool("definition", json!({"symbol":"K::A.match"}));
+    assert_eq!(decl[0]["range"]["start"]["line"], 3);
+    let invalid = c.tool(
+        "inspect_symbol",
+        json!({"path":"main.cr","line":99,"column":1}),
+    );
+    assert_eq!(invalid["status"], "invalid_position", "{invalid}");
 }

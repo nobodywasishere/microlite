@@ -22,12 +22,20 @@ impl<'a> Query<'a> {
             match key.as_str() {
                 "id" if batch && (val.is_number() || val.is_string()) => (),
                 "operation" if batch => (),
+                "symbol" if named(method) && val.as_str().is_some_and(|s| !s.trim().is_empty()) => {
+                    ()
+                }
+                "compact" | "snippets" if *method == "references" && val.is_boolean() => (),
                 "path" if val.is_string() => (),
                 "line" | "column" if *cursor => (),
                 _ => return Err(INVALID),
             }
         }
-        if *method != "status" && !args["path"].is_string() {
+        let symbol = args["symbol"].is_string();
+        if symbol && (args.get("line").is_some() || args.get("column").is_some()) {
+            return Err(INVALID);
+        }
+        if !symbol && *method != "status" && !args["path"].is_string() {
             return Err(INVALID);
         }
         let coordinate = |key: &str| {
@@ -36,7 +44,7 @@ impl<'a> Query<'a> {
                 .and_then(|v| v.checked_sub(1))
                 .ok_or(INVALID)
         };
-        let position = if *cursor {
+        let position = if *cursor && !symbol {
             json!({"line":coordinate("line")?,"character":coordinate("column")?})
         } else {
             Value::Null
@@ -61,12 +69,15 @@ impl<'a> Query<'a> {
                     "files":project.stamps.len(),"program":program}),
             );
         }
+        if named(self.method) {
+            return project.lookup(root, path, self.method, self.position.clone(), self.args);
+        }
         project.query(path.as_deref().unwrap(), self.method, self.position.clone())
     }
 }
 
 impl Project {
-    fn status(&self, root: &Path, file: Option<&str>) -> io::Result<Value> {
+    pub(super) fn status(&self, root: &Path, file: Option<&str>) -> io::Result<Value> {
         let mut status = self
             .server
             .program_status(file.unwrap_or(&format!("{}/", uri(root)?)), file.is_some());
@@ -77,7 +88,7 @@ impl Project {
     }
 }
 
-fn relative(root: &Path, url: &str) -> String {
+pub(super) fn relative(root: &Path, url: &str) -> String {
     Url::parse(url)
         .ok()
         .and_then(|u| u.to_file_path().ok())
