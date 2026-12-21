@@ -26,18 +26,14 @@ impl<'a> Ctx<'a> {
         summary
     }
 
-    pub(super) fn member_type(
+    fn member_candidates(
         &self,
         target: &Receiver,
         name: &str,
         external: bool,
         arity: usize,
-        block: Option<&Receiver>,
-        budget: &mut u8,
-    ) -> Option<Receiver> {
-        if name.starts_with('@') {
-            return self.field_result(target, name, budget);
-        }
+        block: bool,
+    ) -> Candidates<'_> {
         let mut matches = self.lookup(target, name, external);
         matches.retain(|(_, d)| {
             use crate::index::ParameterKind::{Positional, Splat};
@@ -50,8 +46,24 @@ impl<'a> Ctx<'a> {
                     _ => {}
                 }
             }
-            remaining == 0 && d.accepts_block() == block.is_some()
+            remaining == 0 && d.accepts_block() == block
         });
+        matches
+    }
+
+    pub(super) fn member_type(
+        &self,
+        target: &Receiver,
+        name: &str,
+        external: bool,
+        arity: usize,
+        block: Option<&Receiver>,
+        budget: &mut u8,
+    ) -> Option<Receiver> {
+        if name.starts_with('@') {
+            return self.field_result(target, name, budget);
+        }
+        let matches = self.member_candidates(target, name, external, arity, block.is_some());
         // A block argument alone does not imply that its value is returned.
         // In particular, Nil#try skips the block and returns the receiver.
         if let Some(output) = block
@@ -282,17 +294,49 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    fn literal_subscript(&self, arm: &Receiver, index: &Subscript) -> Option<Receiver> {
-        if arm.class {
-            return None;
-        }
-        if index.guarded && arm.name == "Nil" {
-            return Some(arm.clone());
-        }
-        let element = arm
-            .name
-            .tuple_element(index.key.as_deref()?, index.optional)?;
-        Some(self.paths.member(&element))
+    // Preserve the outer send until dispatch. Only a method that returns
+    // its block result projects the subscript through the yielded value.
+    fn subscript_result(
+        &self,
+        recv: &Receiver,
+        index: &Subscript,
+        budget: &mut u8,
+        mut resolve: impl FnMut(&Receiver, &mut u8) -> Option<Receiver>,
+    ) -> Option<Receiver> {
+        recv.distribute(&self.paths, |arm| {
+            let mut input = None;
+            if let Some(name) = index.wrapper.as_deref() {
+                let methods = self.member_candidates(arm, name, true, 0, true);
+                if methods.is_empty() {
+                    // With no prelude indexed, model Object#try and Nil#try.
+                    if name != "try" {
+                        return None;
+                    }
+                    if arm.name == "Nil" {
+                        return Some(arm.clone());
+                    }
+                } else if methods
+                    .iter()
+                    .all(|(_, d)| matches!(self.indexed_summary(d), Some(Summary::BlockResult)))
+                {
+                    input = Some(self.block_input_with_budget(None, arm, methods, 1, 0, budget)?);
+                } else {
+                    return self.detached_result(arm, &methods, budget);
+                }
+            }
+            input
+                .as_ref()
+                .unwrap_or(arm)
+                .distribute(&self.paths, |value| {
+                    if !value.class
+                        && let Some(key) = index.key.as_deref()
+                        && let Some(element) = value.name.tuple_element(key, index.optional)
+                    {
+                        return Some(self.paths.member(&element));
+                    }
+                    resolve(value, budget)
+                })
+        })
     }
 
     pub(super) fn summary_result(
@@ -547,10 +591,7 @@ impl<'a> Ctx<'a> {
                 let recv = self.summary_result(target, method, &operands[0], call, budget)?;
                 let key = self.summary_result(target, method, &operands[1], call, budget)?;
                 let name = if subscript.optional { "[]?" } else { "[]" };
-                recv.distribute(&self.paths, |arm| {
-                    if let Some(value) = self.literal_subscript(arm, subscript) {
-                        return Some(value);
-                    }
+                self.subscript_result(&recv, subscript, budget, |arm, budget| {
                     key.distribute(&self.paths, |arg| {
                         if arm.class || arg.class {
                             return None;
@@ -1160,30 +1201,26 @@ impl<'a> Ctx<'a> {
             } => {
                 let name = if subscript.optional { "[]?" } else { "[]" };
                 let store = self.member_type(target, member, false, 0, None, budget)?;
-                store
-                    .distribute(&self.paths, |arm| {
-                        if let Some(value) = self.literal_subscript(arm, subscript) {
-                            return Some(value);
-                        }
-                        // A recursive index operation adds no new values.
-                        if arm == target && method.name == name {
-                            return Some(self.paths.member("NoReturn"));
-                        }
-                        let result = self.member_type(arm, name, true, *arity, None, budget);
-                        if *arity == 1
-                            && result.as_ref().is_none_or(|ty| ty.name.has_unknown_arm())
-                            && let Some(value) = self.collection_element(arm)
-                        {
-                            let value = if subscript.optional {
-                                unions::optional(&value)?
-                            } else {
-                                value
-                            };
-                            return Some(self.paths.instance(&value));
-                        }
-                        result
-                    })?
-                    .name
+                self.subscript_result(&store, subscript, budget, |arm, budget| {
+                    // A recursive index operation adds no new values.
+                    if arm == target && method.name == name {
+                        return Some(self.paths.member("NoReturn"));
+                    }
+                    let result = self.member_type(arm, name, true, *arity, None, budget);
+                    if *arity == 1
+                        && result.as_ref().is_none_or(|ty| ty.name.has_unknown_arm())
+                        && let Some(value) = self.collection_element(arm)
+                    {
+                        let value = if subscript.optional {
+                            unions::optional(&value)?
+                        } else {
+                            value
+                        };
+                        return Some(self.paths.instance(&value));
+                    }
+                    result
+                })?
+                .name
             }
             Source::Literal(name) => name.clone(),
         })

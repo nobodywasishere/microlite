@@ -1153,3 +1153,20 @@ module Other; end"#;
         "value : Second::Item"
     );
 }
+
+#[test]
+fn shorthand_subscripts_dispatch_the_enclosing_method() {
+    for method in ["try", "transform"] {
+        for (body, expected) in [
+            (": Bool; true", "Bool"),
+            ("; yield self", "String"),
+            ("; yield {1}", "Int32"),
+        ] {
+            let lib = format!(
+                "class Basket\n def [](key : Int32) : String; \"x\"; end\n def {method}(&) {body}; end\nend\nclass Client\n def basket : Basket; Basket.new; end\n def run; basket.{method}(&.[0]); end\nend"
+            );
+            let h = hover("v = Client.new.run\n¦v", &lib, false);
+            assert_eq!(h["contents"]["value"], format!("v : {expected}"), "{lib}");
+        }
+    }
+}

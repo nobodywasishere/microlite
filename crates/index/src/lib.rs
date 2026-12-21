@@ -1250,14 +1250,14 @@ fn projection<'a>(
     mut source: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
     let receiver = expr.child_by_field_name("receiver")?;
-    if let Some(index) = returns::index_call(doc, expr) {
+    if let Some(index) = returns::index_call(expr) {
         let args = index.child_by_field_name("arguments")?;
         if args.named_child_count() != 1 {
             return None;
         }
         return Some(Summary::Indexed {
             operands: Box::new([source(receiver)?, source(args.named_child(0)?)?]),
-            subscript: returns::Subscript::new(doc, index),
+            subscript: returns::Subscript::new(doc, expr, index),
         });
     }
     let method = expr.child_by_field_name("method")?;
@@ -1465,7 +1465,7 @@ fn summarize_value(
         )));
     }
     match expr.kind() {
-        "call" | "index_call" if returns::index_call(doc, expr).is_some() => {
+        "call" | "index_call" if returns::index_call(expr).is_some() => {
             returns::collect(paths, doc, method, expr)
                 .or_else(|| receiver_projection(paths, doc, method, expr, depth))
         }

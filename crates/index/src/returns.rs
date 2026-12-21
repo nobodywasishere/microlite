@@ -30,21 +30,24 @@ pub enum Source {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Subscript {
-    pub guarded: bool,
+    pub wrapper: Option<Box<str>>,
     pub optional: bool,
     // Tuple access depends on the literal key, not just its type.
     pub key: Option<Box<str>>,
 }
 
 impl Subscript {
-    pub(super) fn new(doc: &Document, index: Node) -> Self {
+    pub(super) fn new(doc: &Document, expr: Node, index: Node) -> Self {
         let key = index
             .child_by_field_name("arguments")
             .and_then(single)
             .filter(|n| matches!(n.kind(), "integer" | "symbol" | "string"))
             .map(|n| doc.source(n).into());
         Self {
-            guarded: index.child_by_field_name("receiver").is_none(),
+            wrapper: (expr != index).then(|| {
+                doc.source(expr.child_by_field_name("method").unwrap())
+                    .into()
+            }),
             optional: doc.source(index).ends_with('?'),
             key,
         }
@@ -665,15 +668,18 @@ pub(super) fn member_name(doc: &Document, method: Node, id: Node) -> Option<Stri
     Some(name.to_owned())
 }
 
-// Recognize only the single implicit send in receiver.try(&.[key]).
-pub(super) fn index_call<'a>(doc: &Document, expr: Node<'a>) -> Option<Node<'a>> {
+// Recognize only the single implicit send in receiver.method(&.[key]).
+pub(super) fn index_call<'a>(expr: Node<'a>) -> Option<Node<'a>> {
     if expr.has_error() || expr.child_by_field_name("receiver").is_none() {
         return None;
     }
     if expr.kind() == "index_call" {
         return Some(expr);
     }
-    if expr.kind() != "call" || doc.source(expr.child_by_field_name("method")?) != "try" {
+    if expr.kind() != "call"
+        || expr.child_by_field_name("method").is_none()
+        || expr.child_by_field_name("block").is_some()
+    {
         return None;
     }
     let block = single(expr.child_by_field_name("arguments")?)?;
@@ -686,14 +692,14 @@ pub(super) fn index_call<'a>(doc: &Document, expr: Node<'a>) -> Option<Node<'a>>
 
 fn source(types: &Interner, doc: &Document, method: Node, expr: Node) -> Option<Source> {
     let member = |id| member_name(doc, method, id);
-    if let Some(index) = index_call(doc, expr) {
+    if let Some(index) = index_call(expr) {
         let (arity, false) = projection_shape(doc, index)? else {
             return None;
         };
         return Some(Source::Index {
             member: member(expr.child_by_field_name("receiver")?)?,
             arity,
-            subscript: Subscript::new(doc, index),
+            subscript: Subscript::new(doc, expr, index),
         });
     }
     Some(match expr.kind() {
