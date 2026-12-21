@@ -112,6 +112,16 @@ impl Project {
                 );
             }
         }
+        if info["kind"] == "getter" && (method == "inspect" || compact) {
+            let mut related = self.server.related_field(
+                info["owner"].as_str().unwrap(),
+                info["name"].as_str().unwrap(),
+            );
+            for item in related["locations"].as_array_mut().unwrap() {
+                item["location"] = point(root, &item["location"]);
+            }
+            info["related"] = related;
+        }
         let refs = self.query(path, "references", pos)?;
         if method == "references" && !compact {
             return Ok(refs);

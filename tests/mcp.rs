@@ -466,3 +466,41 @@ Other.new.rate
     );
     assert_eq!(invalid["status"], "invalid_position", "{invalid}");
 }
+
+#[test]
+fn connects_backing_fields_and_constructor_labels_without_merging_references() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"@[Jinja::Attributes]
+struct Invoke
+  include JSON::Serializable
+  include Jinja::Object::Auto
+  getter site_bang : Bool
+  def initialize(@site_bang = false); end
+  def test; @site_bang; end
+end
+struct Other
+  getter site_bang : Bool
+  def initialize(@site_bang = false); end
+end
+Invoke.new(site_bang: true).site_bang
+Other.new(site_bang: true).site_bang
+"#,
+    );
+    let result = c.tool("inspect_symbol", json!({"symbol":"Invoke#site_bang"}));
+    let related = &result["related"];
+    let items = related["locations"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{result}");
+    assert_eq!(items[0]["role"], "constructor_parameter");
+    assert_eq!(items[1]["role"], "instance_variable");
+    assert_eq!(items[2]["role"], "named_argument");
+    assert_eq!(items[2]["location"]["line"], 13);
+    assert_eq!(
+        related["rename_warnings"].as_array().unwrap().len(),
+        3,
+        "{related}"
+    );
+    assert_eq!(result["references"], 1, "{result}");
+}

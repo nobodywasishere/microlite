@@ -1,4 +1,5 @@
 //! Read-only native queries against the prepared program.
+mod related;
 use super::*;
 use crate::index::Declaration;
 
