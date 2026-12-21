@@ -153,7 +153,7 @@ pub fn base(name: &str) -> &str {
     while let Kind::Nilable(value) | Kind::Metaclass(value) = &inner.kind {
         inner = value;
     }
-    if matches!(inner.kind, Kind::Proc { .. }) {
+    if proc_parts(inner).is_some() {
         return "Proc";
     }
     application(inner).map_or(name, |(base, _)| base)

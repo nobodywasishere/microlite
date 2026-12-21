@@ -201,3 +201,14 @@ fn nilable_module_values_yield_only_the_reachable_try_receiver() {
         2
     );
 }
+
+#[test]
+fn nilable_proc_shorthand_keeps_the_grouped_signature() {
+    let lib = "class Object\n def try(&); yield self; end\nend\nstruct Nil\n def try(&b); self; end\nend\nstruct Proc\n def call(*args : *T) : R; end\nend";
+    let target = query(
+        lib,
+        "def run(f : (Int32, String -> Bool)?); f.try &.ca¦ll(1, \"ok\"); end",
+        "definition",
+    );
+    assert_eq!(target[0]["range"]["start"]["line"], 7, "{target}");
+}
