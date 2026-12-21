@@ -537,6 +537,15 @@ impl Context<'_> {
                 pending.push(parent);
             }
             for d in self.definitions(ty) {
+                // A superclass can be an alias. Follow nominal targets in
+                // their declaring scope using the same cycle guard as includes.
+                if d.signature.starts_with("alias ")
+                    && let Some(Summary::Named(target)) = &d.ty
+                    && Syntax::parse(target).is_some_and(|t| matches!(t.kind, Kind::Path { .. }))
+                    && let Some(path) = self.lookup(d.owner(), target)
+                {
+                    pending.push(path);
+                }
                 for included in d.mixins(false) {
                     if let Some(module) = self.lookup(ty, included) {
                         pending.push(module);

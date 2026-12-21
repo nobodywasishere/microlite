@@ -300,3 +300,46 @@ fn reports_a_partial_index_and_drops_unreadable_declarations() {
             .contains("Partial workspace index")
     );
 }
+
+#[test]
+fn generated_methods_inherited_through_an_alias() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    let template = c.write(
+        "base.cr",
+        r#"alias K::Component = K::RT::Component
+module K::RT
+  abstract class Component
+    macro def_input(expr)
+      def read_{{expr.var}}(msg : String)
+        {{expr.type}}.new
+      end
+    end
+  end
+end"#,
+    );
+    let file = c.write(
+        "main.cr",
+        r#"require "./base"
+class K::Query; end
+class K::Widget < K::Component
+  def_input input : Query
+  def run(msg : String)
+    query = read_input(msg)
+  end
+end"#,
+    );
+    let args = json!({"path":"main.cr","line":6,"column":15});
+    let def = c.tool("definition", args.clone());
+    assert_eq!(def[0]["uri"], file, "{def}");
+    assert_eq!(def[0]["range"]["start"]["line"], 3);
+    let hover = c.tool("hover", args);
+    assert_eq!(
+        hover["contents"]["value"],
+        "def read_input(msg : String) : K::Query"
+    );
+    assert_eq!(
+        c.tool("definition", json!({"path":"main.cr","line":4,"column":5}))[0]["uri"],
+        template
+    );
+}
