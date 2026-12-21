@@ -3,6 +3,7 @@ mod calls;
 mod related;
 use super::*;
 use crate::{analysis::Location, document::Position, index::Declaration};
+pub use related::{FieldRelations, FieldRole, FieldUse};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -22,6 +23,8 @@ pub struct SymbolInfo {
 
 #[derive(Serialize)]
 pub struct SymbolDeclaration {
+    #[serde(skip)]
+    pub id: microlite_ide::calls::SymbolId,
     pub name: String,
     pub owner: String,
     pub kind: SymbolKind,
@@ -155,6 +158,7 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
     SymbolInfo {
         symbol: d.symbol_name(),
         declaration: Some(SymbolDeclaration {
+            id: microlite_ide::calls::SymbolId::new(uri, d),
             callable: d.callable() && d.macro_scope.is_none(),
             backing_field: d.backing_field(),
             name: d.name.clone(),
@@ -292,8 +296,4 @@ impl Server {
         })?;
         Some(describe(uri, d))
     }
-}
-
-fn location_at(uri: &str, range: Value) -> Value {
-    json!({"uri":uri,"range":range})
 }

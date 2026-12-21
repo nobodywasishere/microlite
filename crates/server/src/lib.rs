@@ -18,4 +18,6 @@ pub use server::{
 pub use microlite_ide::calls;
 pub use microlite_semantics::analysis::Location;
 #[cfg(not(target_arch = "wasm32"))]
-pub use server::inspection::{InspectionError, SymbolDeclaration, SymbolInfo, SymbolKind};
+pub use server::inspection::{
+    FieldRelations, FieldRole, FieldUse, InspectionError, SymbolDeclaration, SymbolInfo, SymbolKind,
+};

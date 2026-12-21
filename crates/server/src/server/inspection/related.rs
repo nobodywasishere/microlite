@@ -3,7 +3,32 @@ use crate::index::{calls::Call, lexical_owner};
 use crate::syntax::ancestors;
 use tree_sitter::Node;
 
-fn constructor<'a>(ctx: &Ctx<'a>, key: Node<'a>, owner: &str, field: &str) -> Option<&'static str> {
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldRole {
+    ConstructorParameter,
+    InstanceVariable,
+    NamedArgument,
+}
+pub struct FieldUse {
+    pub role: FieldRole,
+    pub location: Location,
+}
+impl FieldRole {
+    pub fn evidence(&self) -> &'static str {
+        match self {
+            Self::NamedArgument => "resolved",
+            Self::InstanceVariable | Self::ConstructorParameter => "lexical_owner",
+        }
+    }
+}
+pub struct FieldRelations {
+    pub field: String,
+    pub locations: Vec<FieldUse>,
+    pub rename_warnings: std::collections::BTreeSet<String>,
+}
+
+fn constructor<'a>(ctx: &Ctx<'a>, key: Node<'a>, owner: &str, field: &str) -> Option<FieldRole> {
     let pair = key.parent()?;
     if pair.kind() != "named_expr" || pair.named_child(0)? != key {
         return None;
@@ -27,11 +52,11 @@ fn constructor<'a>(ctx: &Ctx<'a>, key: Node<'a>, owner: &str, field: &str) -> Op
                     d.parameters[slots[slot]].instance_field.as_deref() == Some(field)
                 })
         })
-        .then_some("resolved")
+        .then_some(FieldRole::NamedArgument)
 }
 
 impl Server {
-    pub fn related_field(&self, owner: &str, name: &str) -> Value {
+    pub fn related_field(&self, owner: &str, name: &str) -> FieldRelations {
         let field = format!("@{name}");
         let mut parser = crate::parser();
         let mut warnings = std::collections::BTreeSet::new();
@@ -97,7 +122,7 @@ impl Server {
                 else {
                     continue;
                 };
-                let (role, evidence) = if spelling == name
+                let role = if spelling == name
                     && node.kind() == "instance_var"
                     && doc.source(node) == field
                     && lexical_owner(&doc, node) == owner
@@ -113,29 +138,33 @@ impl Server {
                     {
                         continue;
                     }
-                    (
-                        if parameter {
-                            "constructor_parameter"
-                        } else {
-                            "instance_variable"
-                        },
-                        "lexical_owner",
-                    )
+                    if parameter {
+                        FieldRole::ConstructorParameter
+                    } else {
+                        FieldRole::InstanceVariable
+                    }
                 } else if labels.contains(spelling)
                     && doc.source(node) == spelling
                     && node.parent().is_some_and(|p| p.kind() == "named_expr")
                 {
                     let ctx = context.get_or_init(|| self.analysis(uri, &doc));
-                    let Some(evidence) = constructor(ctx, node, owner, &field) else {
+                    let Some(role) = constructor(ctx, node, owner, &field) else {
                         continue;
                     };
-                    ("named_argument", evidence)
+                    role
                 } else {
                     continue;
                 };
-                items.push(json!({"role":role,"evidence":evidence,"location":location_at(uri,doc.range(node))}));
+                items.push(FieldUse {
+                    role,
+                    location: Location::new(uri, doc.span(node)),
+                });
             }
         }
-        json!({"field":field,"locations":items,"rename_warnings":warnings})
+        FieldRelations {
+            field,
+            locations: items,
+            rename_warnings: warnings,
+        }
     }
 }

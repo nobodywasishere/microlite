@@ -6,11 +6,6 @@ pub(super) fn point(root: &Path, loc: &microlite_server::Location) -> Value {
     let pos = loc.range.start;
     json!({"path":relative(root,&loc.uri),"line":pos.line+1,"column":pos.character+1})
 }
-fn json_point(root: &Path, loc: &Value) -> Value {
-    let pos = &loc["range"]["start"];
-    json!({"path":relative(root,loc["uri"].as_str().unwrap()),"line":pos["line"].as_u64().unwrap()+1,"column":pos["character"].as_u64().unwrap()+1})
-}
-
 impl Project {
     pub(super) fn lookup(
         &mut self,
@@ -27,10 +22,16 @@ impl Project {
             if hits.len() != 1 {
                 let count = hits.len();
                 hits.truncate(100);
-                let mut hits: Vec<_> = hits.into_iter().map(|item| json!(item)).collect();
-                for hit in &mut hits {
-                    hit["location"] = json_point(root, &hit["location"]);
-                }
+                let hits: Vec<_> = hits
+                    .into_iter()
+                    .map(|hit| {
+                        let mut result = json!(hit);
+                        if let Some(d) = hit.declaration {
+                            result["location"] = point(root, &d.location);
+                        }
+                        result
+                    })
+                    .collect();
                 return Ok(
                     json!({"status":if count==0 {"unresolved"} else {"ambiguous"},"count":count,"candidates":hits,
                     "suggestion":"Use a file and exact position to select a declaration or call site."}),
@@ -109,6 +110,7 @@ impl Project {
                 return self.hierarchy(
                     root,
                     microlite_server::calls::CallTarget {
+                        id: decl.id.clone(),
                         symbol: symbol.symbol.clone(),
                         location: decl.location.clone(),
                         generated: decl.generated,
@@ -155,11 +157,9 @@ impl Project {
                 .as_deref()
                 .and_then(|f| f.strip_prefix('@'))
         {
-            let mut related = self.server.related_field(&decl.owner, field);
-            for item in related["locations"].as_array_mut().unwrap() {
-                item["location"] = json_point(root, &item["location"]);
-            }
-            info["related"] = related;
+            let related = self.server.related_field(&decl.owner, field);
+            let uses:Vec<_>=related.locations.iter().map(|item|json!({"role":item.role,"evidence":item.role.evidence(),"location":point(root,&item.location)})).collect();
+            info["related"] = json!({"locations":uses,"field":related.field,"rename_warnings":related.rename_warnings});
         }
         if method == "impact" {
             info.as_object_mut().unwrap().remove("location");

@@ -4,7 +4,31 @@ use microlite_index::Declaration;
 use microlite_syntax::{ancestors, document::Position, in_text};
 use tree_sitter::Node;
 
+/// Scoped to one program revision. An invocation may yield several names
+/// and even overloads of the same name at exactly the same source span.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct SymbolId {
+    uri: String,
+    start: Position,
+    end: Position,
+    name: String,
+    signature: String,
+}
+
+impl SymbolId {
+    pub fn new(uri: &str, d: &Declaration) -> Self {
+        Self {
+            uri: uri.into(),
+            start: d.selection.start,
+            end: d.selection.end,
+            name: d.symbol_name(),
+            signature: d.signature.clone(),
+        }
+    }
+}
+
 pub struct CallTarget {
+    pub id: SymbolId,
     pub symbol: String,
     pub location: Location,
     pub generated: bool,
@@ -13,6 +37,7 @@ pub struct CallTarget {
 impl CallTarget {
     pub fn new(uri: &str, d: &Declaration) -> Self {
         Self {
+            id: SymbolId::new(uri, d),
             symbol: d.symbol_name(),
             location: Location::new(uri, d.selection),
             generated: d.generated,
@@ -166,15 +191,7 @@ pub fn hierarchy<E>(
     let mut queue = VecDeque::from([(start, 0)]);
     let mut seen = HashSet::new();
     while let Some((node, level)) = queue.pop_front() {
-        let pos = node.location.range.start;
-        if level == depth
-            || !seen.insert((
-                node.location.uri.clone(),
-                pos.line,
-                pos.character,
-                node.symbol.clone(),
-            ))
-        {
+        if level == depth || !seen.insert(node.id.clone()) {
             continue;
         }
         if seen.len() > 32 || result.edges.len() >= EDGE_LIMIT {
@@ -208,4 +225,22 @@ pub fn hierarchy<E>(
         }
     }
     Ok(result)
+}
+
+#[test]
+fn generated_overloads_and_siblings_have_distinct_identities() {
+    let doc = microlite_syntax::document::Document::new(
+        &mut microlite_syntax::parser(),
+        "class A\n def run(n : Int32); end\n def run(s : String); end\n def other; end\nend".into(),
+        0,
+    );
+    let mut index = microlite_index::Index::collect(&doc);
+    let span = index.declarations[0].selection;
+    let mut ids = std::collections::HashSet::new();
+    for d in index.declarations.iter_mut().filter(|d| d.callable()) {
+        d.selection = span;
+        d.generated = true;
+        ids.insert(SymbolId::new("file:///test.cr", d));
+    }
+    assert_eq!(ids.len(), 3);
 }
