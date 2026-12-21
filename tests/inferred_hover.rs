@@ -1026,6 +1026,13 @@ fn generic_hover_separates_field_specializations_from_the_declaration() {
             "{other}"
         );
     }
+    let alias = format!(
+        "{lib}\nalias OtherPool = Pool(String)\nclass Other\n  def initialize(@other : OtherPool); end\nend"
+    );
+    assert_eq!(
+        hover(source, &alias, true)["contents"]["value"],
+        "copy : Array(T)"
+    );
     let two = format!("{lib}\nclass Other\n  @pool : Pool(String)\nend");
     assert_eq!(
         hover(&inferred, &two, true)["contents"]["value"],

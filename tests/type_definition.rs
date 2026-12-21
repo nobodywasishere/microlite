@@ -392,3 +392,19 @@ class Client
         &["User"],
     );
 }
+
+#[test]
+fn aliased_constructor_fields_contribute_to_specialization() {
+    let source = r#"class Pool(T)
+  @item : T
+  def read
+    @it¦em
+  end
+end
+alias OtherPool = Pool(Guest)
+class Client
+  def initialize(@pool : Pool(User), @other : OtherPool); end
+end"#;
+    check(source, &[]);
+    check(&source.replace("Pool(Guest)", "Pool(User)"), &["User"]);
+}

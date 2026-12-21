@@ -527,7 +527,6 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
-        let local = owner.rsplit("::").next()?;
         let mut found = None;
         for (_, field) in self.declarations() {
             if !field.name.starts_with('@') {
@@ -536,14 +535,10 @@ impl<'a> Ctx<'a> {
             let Some(super::Summary::Named(raw)) = &field.ty else {
                 continue;
             };
-            let union = raw.contains('|') || raw.starts_with("Union(");
-            if !union && (!raw.contains('(') || !raw.contains(local)) {
-                continue;
-            }
             if (self.cancelled)() {
                 return None;
             }
-            // Resolve in the field's namespace before comparing alternatives.
+            // Even a bare alias can expand to a specialization or union.
             // A union inside a type argument belongs to that specialization.
             let resolved = self.resolve_in(field.owner(), raw);
             for arm in unions::members(&resolved) {
