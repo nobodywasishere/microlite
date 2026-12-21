@@ -276,6 +276,7 @@ struct Eval<'a> {
     // while expressions in the body observe the definition.
     origin: (usize, usize),
     definition_line: usize,
+    scopes: BTreeMap<String, Vec<String>>,
     vars: BTreeMap<String, Value>,
     temps: BTreeMap<String, usize>,
     output: String,
@@ -296,6 +297,7 @@ impl<'a> Eval<'a> {
             call,
             origin: (0, 0),
             definition_line: 0,
+            scopes: BTreeMap::new(),
             vars: BTreeMap::new(),
             temps: BTreeMap::new(),
             output: String::new(),

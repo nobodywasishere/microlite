@@ -139,30 +139,31 @@ impl Eval<'_> {
                     .map_or_else(|_| Value::Type(ty.clone()), Value::Int),
             );
         }
-        self.ctx.resolve_with(path, optional, |uri, d| {
-            let text = d.initializer()?;
-            let doc = syntax(text);
-            let node = expression(&doc)?;
-            if !node.kind().starts_with("macro_") {
-                return Value::syntax(&doc, node);
-            }
+        self.ctx
+            .resolve_with(path, optional, &mut self.scopes, |uri, d| {
+                let text = d.initializer()?;
+                let doc = syntax(text);
+                let node = expression(&doc)?;
+                if !node.kind().starts_with("macro_") {
+                    return Value::syntax(&doc, node);
+                }
 
-            // A macro constant holds the syntax it emits. Evaluate it where it
-            // was defined, with fresh bindings but the caller's remaining budget.
-            let ctx = Context {
-                inputs: self.ctx.inputs.map(|view| view.at(uri)),
-                owner: d.owner(),
-                uri,
-                before: d.start,
-                ..*self.ctx
-            };
-            let mut inner = Eval::new(&ctx, &doc, node);
-            inner.remaining = self.remaining.checked_sub(text.len())?;
-            let result = inner.emit(&doc, node, depth);
-            self.remaining = inner.remaining;
-            result?;
-            literal(&inner.output)
-        })
+                // A macro constant holds the syntax it emits. Evaluate it where it
+                // was defined, with fresh bindings but the caller's remaining budget.
+                let ctx = Context {
+                    inputs: self.ctx.inputs.map(|view| view.at(uri)),
+                    owner: d.owner(),
+                    uri,
+                    before: d.start,
+                    ..*self.ctx
+                };
+                let mut inner = Eval::new(&ctx, &doc, node);
+                inner.remaining = self.remaining.checked_sub(text.len())?;
+                let result = inner.emit(&doc, node, depth);
+                self.remaining = inner.remaining;
+                result?;
+                literal(&inner.output)
+            })
     }
 }
 
@@ -354,12 +355,23 @@ impl Context<'_> {
     // For an unqualified constant, Crystal searches included modules and
     // superclasses before the enclosing namespace. Resolve the hierarchy
     // edges themselves with lexical lookup to avoid recursive searches.
-    fn lookup_member(&self, mut scope: &str, path: &str) -> Option<String> {
+    fn lookup_member(
+        &self,
+        mut scope: &str,
+        path: &str,
+        scopes: &mut BTreeMap<String, Vec<String>>,
+    ) -> Option<String> {
         let head = base(path);
         if !path.starts_with("::") && !head.contains("::") {
             while !scope.is_empty() {
-                for ancestor in self.hierarchy(scope)? {
-                    let owner = base(&ancestor);
+                // Unqualified names in the same expansion search the same
+                // ancestors. Keep this local to the expansion so new declarations
+                // and dependency tracking are observed on the next invocation.
+                if !scopes.contains_key(scope) {
+                    scopes.insert(scope.to_owned(), self.hierarchy(scope)?);
+                }
+                for ancestor in &scopes[scope] {
+                    let owner = base(ancestor);
                     let member = qualify(owner, head);
                     if self.target.predefined(&member) || self.definitions(&member).next().is_some()
                     {
@@ -373,20 +385,23 @@ impl Context<'_> {
     }
 
     pub(super) fn resolve(&self, path: &str) -> Option<Value> {
-        self.resolve_with(path, false, |_, d| literal(d.initializer()?))
+        self.resolve_with(path, false, &mut BTreeMap::new(), |_, d| {
+            literal(d.initializer()?)
+        })
     }
 
     fn resolve_with(
         &self,
         path: &str,
         optional: bool,
+        scopes: &mut BTreeMap<String, Vec<String>>,
         read: impl FnOnce(&str, &Declaration) -> Option<Value>,
     ) -> Option<Value> {
         // A depth-first traversal with explicit leave events distinguishes
         // a cycle from a diamond and evaluates each shared alias only once.
         let mut pending = Vec::new();
         for ty in unions::arms(&Syntax::parse(path)?) {
-            let Some(member) = self.lookup_member(self.owner, &nominal(ty)) else {
+            let Some(member) = self.lookup_member(self.owner, &nominal(ty), scopes) else {
                 return optional.then_some(Value::Nil);
             };
             pending.push((member, false));
@@ -420,7 +435,7 @@ impl Context<'_> {
                     let class = Syntax::instance(&member).is_some();
                     pending.push((member.clone(), true));
                     for arm in unions::arms(&Syntax::parse(target)?) {
-                        let mut resolved = self.lookup_member(d.owner(), &nominal(arm))?;
+                        let mut resolved = self.lookup_member(d.owner(), &nominal(arm), scopes)?;
                         if class && Syntax::instance(&resolved).is_none() {
                             resolved.push_str(".class");
                         }
