@@ -1268,3 +1268,37 @@ end"#;
         );
     }
 }
+
+#[test]
+fn loop_updates_and_yields_are_independent_of_method_names() {
+    let lib = r#"module Enumerable(T)
+  def each_with_index(&)
+    yield "label", true
+  end
+end
+class Meter
+  include Enumerable(Int32)
+  def visit(start = 0, &)
+    cursor = start
+    5.times do
+      yield cursor
+      cursor -= 2
+    end
+  end
+end"#;
+    let widening = query_with(
+        &lib.replace("cursor -= 2", "cursor += 0.5"),
+        "hover",
+        "Meter.new.visit { |n| ¦n }",
+    );
+    assert_eq!(widening["contents"]["value"], "n : Float64 | Int32");
+    for (call, expected) in [
+        ("each_with_index { |a, b| ¦a }", "a : String"),
+        ("each_with_index { |a, b| ¦b }", "b : Bool"),
+        ("visit { |n| ¦n }", "n : Int32"),
+        ("visit(start: 2_i64) { |n| ¦n }", "n : Int64"),
+    ] {
+        let result = query_with(lib, "hover", &format!("Meter.new.{call}"));
+        assert_eq!(result["contents"]["value"], expected, "{call}");
+    }
+}

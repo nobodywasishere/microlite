@@ -130,6 +130,10 @@ pub enum Summary {
         source: Box<Summary>,
         guards: Box<[flow::Guard]>,
     },
+    LoopUpdate {
+        operator: Box<str>,
+        operands: Box<[Summary; 2]>,
+    },
     LogicalAssignment {
         and: bool,
         operands: Box<[Summary; 2]>,
@@ -217,7 +221,9 @@ impl Summary {
                     field.rebind(paths);
                 }
             }
-            Indexed { operands, .. } | LogicalAssignment { operands, .. } => {
+            Indexed { operands, .. }
+            | LoopUpdate { operands, .. }
+            | LogicalAssignment { operands, .. } => {
                 for operand in operands.iter_mut() {
                     operand.rebind(paths);
                 }
@@ -884,11 +890,22 @@ fn summarize_input<'a>(
             if writes.as_slice() == [None] {
                 return summarize_expr(paths, doc, method, expr);
             }
+            // A loop-carried write can reach its own left operand. Retain the
+            // initial value and the update without recursively chasing the cycle.
+            let mut writes = writes;
+            let update = loop_update(paths, doc, body, &mut writes, budget);
             let mut arms = Vec::new();
             summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
                 summarize_input(paths, doc, method, body, rhs, depth + 1, budget)
             })?;
-            alternatives(arms)
+            let initial = alternatives(arms)?;
+            Some(match update {
+                Some((operator, rhs)) => Summary::LoopUpdate {
+                    operator,
+                    operands: Box::new([initial, rhs]),
+                },
+                None => initial,
+            })
         }
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
@@ -912,6 +929,33 @@ fn summarize_input<'a>(
         "op_assign" => summarize_value(paths, doc, method, expr, depth),
         _ => summarize_expr(paths, doc, method, expr),
     }
+}
+
+fn loop_update<'a>(
+    paths: &Interner,
+    doc: &Document,
+    body: Node<'a>,
+    writes: &mut Vec<Option<Node<'a>>>,
+    budget: &mut Steps,
+) -> Option<(Box<str>, Summary)> {
+    let [_, Some(id)] = writes.as_slice() else {
+        return None;
+    };
+    let update = id
+        .parent()
+        .filter(|n| n.kind() == "op_assign" && n.child_by_field_name("lhs") == Some(*id))?;
+    let op = update
+        .named_children(&mut update.walk())
+        .find(|n| n.kind() == "operator")?;
+    let operator = doc.source(op).strip_suffix('=')?;
+    let rhs = literal_type(paths, doc, update.child_by_field_name("rhs")?)?;
+    if crate::types::numbers::parent(&rhs).is_none()
+        || conditions::writes(doc, body, *id, budget, false)? != *writes
+    {
+        return None;
+    }
+    writes.pop();
+    Some((operator.into(), Summary::Named(rhs)))
 }
 
 fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> {

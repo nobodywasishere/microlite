@@ -324,6 +324,24 @@ impl<'a> Ctx<'a> {
                     self.specialize(target, method.owner(), name)
                 })
             }
+            Summary::LoopUpdate { operator, operands } => {
+                let initial = self.summary_result(target, method, &operands[0], call, budget)?;
+                let rhs = self.summary_result(target, method, &operands[1], call, budget)?;
+                let mut result = Results::new(&self.paths);
+                if initial.class || rhs.class {
+                    return None;
+                }
+                for arm in unions::members(&initial.name) {
+                    result.add(arm, false)?;
+                    let next = crate::types::numbers::arithmetic(arm, operator, &rhs.name);
+                    // Only a stable result accounts for every later iteration.
+                    let stable = next.filter(|ty| {
+                        crate::types::numbers::arithmetic(ty, operator, &rhs.name) == Some(*ty)
+                    });
+                    result.add(stable.unwrap_or(UNKNOWN), false)?;
+                }
+                result.finish()
+            }
             Summary::LogicalAssignment { and, operands } => {
                 let lhs = self.summary_result(target, method, &operands[0], call, budget);
                 unions::logical(&self.paths, lhs, *and, || {

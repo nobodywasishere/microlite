@@ -223,8 +223,13 @@ end
 const ARRAYS: &str = r#"module Enumerable(T)
   def minmax : {T, T}; end
   def minmax? : {T?, T?}; end
+  abstract def each(& : T ->)
   def each_with_index(offset = 0, &)
-    each { |e| yield e, offset }
+    i = offset
+    each do |e|
+      yield e, i
+      i += 1
+    end
   end
 end
 module Indexable(T)

@@ -378,29 +378,6 @@ impl<'a> Ctx<'a> {
                 } else {
                     ty
                 }
-            } else if method.owner() == "Enumerable" && method.name == "each_with_index" {
-                // The SDK yields T and a counter starting at offset = 0
-                // through an unrestricted block.
-                match pos {
-                    0 => {
-                        let element = self.specialize(recv, "Enumerable", "T")?;
-                        if element == "T" {
-                            return None;
-                        }
-                        element
-                    }
-                    1 => match call
-                        .and_then(|node| node.child_by_field_name("arguments"))
-                        .and_then(|a| a.named_child(0))
-                    {
-                        None => "Int32".into(),
-                        Some(offset) if self.range_or_integer(offset, depth + 1) == Some(false) => {
-                            self.receiver(offset, depth + 1)?.name.to_string()
-                        }
-                        _ => return None,
-                    },
-                    _ => return None,
-                }
             } else {
                 self.inferred_block_input((uri, method), call, recv, pos, count, budget)?
             };
