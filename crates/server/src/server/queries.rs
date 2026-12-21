@@ -93,7 +93,7 @@ impl Server {
 
     // Use the nearest manifest, even in a monorepo. The SDK and installed
     // shards can also arrive as source-only trees without a manifest.
-    fn shard<'a>(&self, uri: &'a str) -> Cow<'a, str> {
+    pub(super) fn shard<'a>(&self, uri: &'a str) -> Cow<'a, str> {
         match self.shard_key(uri) {
             Cow::Borrowed(uri) => self.shard_prefix(uri).into(),
             Cow::Owned(mut uri) => {

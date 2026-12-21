@@ -1,36 +1,321 @@
-//! Offline inspection of the same import decisions used by editor queries.
+//! Reverse reachability is separate from the ordered, load-once traversal
+//! used for analysis. Node numbers are local to one immutable topology.
 use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Purpose {
+    Production,
+    Tool,
+    Spec,
+    Dependency,
+}
+
+struct Node {
+    path: String,
+    owner: String,
+    purpose: Purpose,
+    out: Vec<usize>,
+    incoming: Vec<usize>,
+    missing: Vec<String>,
+    conditional: bool,
+    root: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub(super) struct Discovery {
+    ids: HashMap<String, usize>,
+    nodes: Vec<Node>,
+    cycles: Vec<Vec<usize>>,
+}
+
+impl Discovery {
+    fn insert(&mut self, path: String, owner: String, purpose: Purpose) -> usize {
+        let id = self.nodes.len();
+        self.ids.insert(path.clone(), id);
+        self.nodes.push(Node {
+            path,
+            owner,
+            purpose,
+            out: vec![],
+            incoming: vec![],
+            missing: vec![],
+            conditional: false,
+            root: None,
+        });
+        id
+    }
+
+    fn link(&mut self, a: usize, b: usize) {
+        self.nodes[a].out.push(b);
+        self.nodes[b].incoming.push(a);
+    }
+
+    fn walk(&self, start: usize, reverse: bool) -> HashSet<usize> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            if seen.insert(i) {
+                let n = &self.nodes[i];
+                stack.extend(if reverse { &n.incoming } else { &n.out });
+            }
+        }
+        seen
+    }
+
+    // Iterative Kosaraju. Restrict only the SCC computation, never the
+    // actual imports. A consumer in another shard cannot suppress a root.
+    fn roots(&mut self) {
+        let eligible = |a: usize, b: usize| {
+            let (a, b) = (&self.nodes[a], &self.nodes[b]);
+            a.owner == b.owner && a.purpose == b.purpose
+        };
+        let mut seen = vec![false; self.nodes.len()];
+        let mut order = vec![];
+        for start in 0..self.nodes.len() {
+            let mut stack = vec![(start, false)];
+            while let Some((i, exit)) = stack.pop() {
+                if exit {
+                    order.push(i);
+                } else if !std::mem::replace(&mut seen[i], true) {
+                    stack.push((i, true));
+                    stack.extend(
+                        self.nodes[i]
+                            .out
+                            .iter()
+                            .filter(|&&j| eligible(i, j))
+                            .map(|&j| (j, false)),
+                    );
+                }
+            }
+        }
+        let mut component = vec![usize::MAX; seen.len()];
+        let mut roots = vec![];
+        for start in order.into_iter().rev() {
+            if component[start] != usize::MAX {
+                continue;
+            }
+            let mut stack = vec![start];
+            let mut members = vec![];
+            let mut incoming = false;
+            while let Some(i) = stack.pop() {
+                if component[i] != usize::MAX {
+                    incoming |= component[i] != start;
+                    continue;
+                }
+                component[i] = start;
+                members.push(i);
+                stack.extend(self.nodes[i].incoming.iter().filter(|&&j| eligible(i, j)));
+            }
+            let first = *members.iter().min().unwrap();
+            let cycle = members.len() > 1 || self.nodes[first].out.contains(&first);
+            if cycle {
+                self.cycles.push(members);
+            }
+            if !incoming
+                && matches!(
+                    self.nodes[first].purpose,
+                    Purpose::Production | Purpose::Tool
+                )
+            {
+                roots.push((first, if cycle { "cycle" } else { "source" }));
+            }
+        }
+        for (i, reason) in roots {
+            self.nodes[i].root = Some(reason);
+        }
+    }
+
+    fn memberships(&self, uri: &str) -> Vec<usize> {
+        let Some(&file) = self.ids.get(uri) else {
+            return vec![];
+        };
+        let leaf = &self.nodes[file];
+        let mut roots: Vec<_> = self
+            .walk(file, true)
+            .into_iter()
+            .filter(|&i| self.nodes[i].root.is_some())
+            .collect();
+        roots.sort_by_key(|&i| {
+            let n = &self.nodes[i];
+            (
+                n.owner != leaf.owner,
+                n.purpose != leaf.purpose,
+                n.purpose != Purpose::Production,
+                n.root != Some("anchor"),
+                i,
+            )
+        });
+        roots
+    }
+}
 
 impl Server {
+    fn discover(&self, project: &Project) -> Discovery {
+        let mut g = Discovery::default();
+        let mut suites: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let paths: BTreeSet<_> = self
+            .disk
+            .keys()
+            .chain(self.open.keys())
+            .filter(|p| {
+                p.ends_with(".cr")
+                    && p.starts_with(&project.root)
+                    && !self
+                        .stdlib_root
+                        .as_ref()
+                        .is_some_and(|sdk| p.starts_with(sdk))
+            })
+            .collect();
+        for path in paths {
+            let Some(index) = self.index(path) else {
+                continue;
+            };
+            if index.skipped(Some(project)) {
+                continue;
+            }
+            let owner = self.shard(path).into_owned();
+            let key = self.shard_key(path);
+            let rel = key.strip_prefix(&owner).unwrap_or(&key);
+            let purpose = if path[project.root.len()..].starts_with("lib/")
+                || Project::find(&self.projects, path).is_none_or(|p| p.root != project.root)
+            {
+                Purpose::Dependency
+            } else if rel.starts_with("spec/") || rel.starts_with("src/") && rel.contains("/spec/")
+            {
+                Purpose::Spec
+            } else if matches!(
+                rel.split('/').next(),
+                Some(
+                    "bench"
+                        | "benchmarks"
+                        | "examples"
+                        | "samples"
+                        | "tools"
+                        | "scripts"
+                        | "extras"
+                        | "bin"
+                )
+            ) {
+                Purpose::Tool
+            } else {
+                Purpose::Production
+            };
+            let i = g.insert(path.clone(), owner.clone(), purpose);
+            if purpose == Purpose::Spec
+                && rel.starts_with("spec/")
+                && rel.ends_with("_spec.cr")
+                && !rel.split('/').any(|s| s.starts_with('.'))
+            {
+                suites.entry(owner).or_default().push(i);
+            }
+        }
+        for i in 0..g.nodes.len() {
+            let path = g.nodes[i].path.clone();
+            let idx = self.index(&path).unwrap();
+            let selected = self.input_imports(&path, idx);
+            g.nodes[i].conditional =
+                selected.is_none() && idx.possible_imports(Some(project)) != Some(&[]);
+            for name in selected
+                .as_deref()
+                .unwrap_or_else(|| idx.imports_for(Some(project)))
+            {
+                let paths = self.project_imports(&path, name, Some(project));
+                if paths.is_empty() {
+                    g.nodes[i].missing.push(name.clone());
+                }
+                for dest in paths {
+                    if let Some(&j) = g.ids.get(&dest) {
+                        g.link(i, j);
+                    }
+                }
+            }
+        }
+        for (owner, specs) in suites {
+            let suite = g.insert(format!("{owner}spec/"), owner, Purpose::Spec);
+            g.nodes[suite].root = Some("suite");
+            for spec in specs {
+                g.link(suite, spec);
+            }
+        }
+        g.roots();
+        for path in project.program().entries.iter().chain(&project.library) {
+            if let Some(&i) = g.ids.get(path) {
+                g.nodes[i].root = Some("anchor");
+            }
+        }
+        g
+    }
+
     #[doc(hidden)]
     pub fn inspect_programs(&self) -> Value {
         let project = &self.projects[0];
+        let g = self.discover(project);
         let relative = |s: &str| s.trim_start_matches(&project.root).to_owned();
+        let names = |ids: &[usize]| {
+            ids.iter()
+                .map(|&i| relative(&g.nodes[i].path))
+                .collect::<Vec<_>>()
+        };
         let mut rows = BTreeMap::new();
         let mut cache = SearchGraphs::default();
-        for uri in self.disk.keys().filter(|s| s.ends_with(".cr")) {
-            let index = self.index(uri).unwrap();
-            let selected = self.input_imports(uri, index);
-            let mut missing = vec![];
-            let mut edges = vec![];
-            for name in selected
-                .as_deref()
-                .unwrap_or_else(|| index.imports_for(Some(project)))
-            {
-                let paths = self.project_imports(uri, name, Some(project));
-                if paths.is_empty() {
-                    missing.push(name);
-                }
-                edges.extend(
-                    paths
-                        .iter()
-                        .filter(|p| self.index(p).is_some_and(|i| !i.skipped(Some(project))))
-                        .map(|p| relative(p)),
-                );
-            }
-            let files = self.program_files(uri, false, &mut cache);
-            rows.insert(relative(uri),json!({"edges":edges,"missing":missing,"current":files.first().map(|f|relative(f.0)), "size":files.len()}));
+        let mut raw = 0;
+        for (i, n) in g.nodes.iter().enumerate() {
+            let suite = n.root == Some("suite");
+            raw +=
+                usize::from(!suite && n.incoming.iter().all(|&j| g.nodes[j].root == Some("suite")));
+            let files = if suite {
+                vec![]
+            } else {
+                self.program_files(&n.path, false, &mut cache)
+            };
+            let roots = names(&g.memberships(&n.path));
+            rows.insert(relative(&n.path),json!({
+                "edges":names(&n.out),"incoming":names(&n.incoming),"missing":n.missing,"conditional":n.conditional,
+                "current":files.first().map(|f|relative(f.0)), "size":files.len(),
+                "root":n.root,"purpose":format!("{:?}",n.purpose),"closure":n.root.map(|_|g.walk(i,false).len()-usize::from(suite)),
+                "memberships":roots,"preferred":roots.first(),"reason":roots.first().map(|_|"own shard, purpose, production, anchor, path")
+            }));
         }
-        json!(rows)
+        json!({"raw":raw,"cycles":g.cycles.iter().map(|c|names(c)).collect::<Vec<_>>(),"files":rows})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycles_and_anchors_are_independent_of_index_order() {
+        let inputs = [
+            ("z.cr", "require \"./a\""),
+            ("a.cr", "require \"./z\""),
+            ("self.cr", "require \"./self\""),
+            ("main.cr", "require \"./b\""),
+            ("b.cr", "require \"./c\""),
+            ("c.cr", "require \"./b\""),
+            ("other.cr", "require \"./main\""),
+            ("lib/pkg/src/pkg.cr", ""),
+        ];
+        for reverse in [false, true] {
+            let mut s = Server::default();
+            s.request(
+                json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
+            );
+            let mut files = inputs;
+            if reverse {
+                files.reverse();
+            }
+            for (name, text) in files {
+                s.index_source(&format!("file:///p/{name}"), Some(text), None);
+            }
+            let report = s.inspect_programs();
+            let rows = &report["files"];
+            assert_eq!(report["cycles"].as_array().unwrap().len(), 3);
+            assert_eq!(rows["z.cr"]["memberships"], json!(["a.cr"]));
+            assert_eq!(rows["self.cr"]["root"], "cycle");
+            assert_eq!(rows["b.cr"]["memberships"], json!(["main.cr", "other.cr"]));
+            assert_eq!(rows["lib/pkg/src/pkg.cr"]["memberships"], json!([]));
+        }
     }
 }
