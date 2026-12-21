@@ -673,14 +673,24 @@ impl Live {
     /// signatures, source locations and summaries, independently of arena IDs.
     pub fn share_with(&mut self, base: &Self) {
         for (path, index) in &mut self.indexes {
-            if let Some(other) = base.indexes.get(path)
-                && !Arc::ptr_eq(index, other)
-                && index.declarations.len() == other.declarations.len()
-                && let Some(bytes) = index.cache_bytes()
-                && other.cache_bytes().is_some_and(|old| bytes == old)
-            {
-                *index = other.clone();
-            }
+            Self::share_index(index, path, base);
+        }
+    }
+
+    pub fn share_file(&mut self, path: &str, base: &Self) {
+        if let Some(index) = self.indexes.get_mut(path) {
+            Self::share_index(index, path, base);
+        }
+    }
+
+    fn share_index(index: &mut Arc<Index>, path: &str, base: &Self) {
+        if let Some(other) = base.indexes.get(path)
+            && !Arc::ptr_eq(index, other)
+            && index.declarations.len() == other.declarations.len()
+            && let Some(bytes) = index.cache_bytes()
+            && other.cache_bytes().is_some_and(|old| bytes == old)
+        {
+            *index = other.clone();
         }
     }
 

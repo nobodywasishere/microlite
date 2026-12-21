@@ -145,9 +145,9 @@ impl Server {
         if matches!(change, Edit(..) | Target(..) | Indexing) {
             self.graph_snapshot.get_mut().unwrap().take();
         }
-        // Only replace_index can validate an expansion against both
-        // versions of the source. A new SDK or input needs a fresh graph.
-        if !matches!(change, Edit(..)) {
+        // A primary rebuild does not change an independently validated
+        // consumer. SDK switches invalidate its borrowed prelude separately.
+        if !matches!(change, Edit(..) | Scope | Rebuilt(_)) {
             self.alternates.get_mut().unwrap().clear();
         }
         self.revisions.now += 1;
@@ -314,11 +314,11 @@ impl Server {
         // still has to be rebuilt and compared.
         let mut kept = false;
         let mut pending = false;
-        if imports_changed
+        let mut shared_inputs_changed = imports_changed
             || input_changed
             || self.expansions.affects(uri, &f.index)
-            || self.expansions.affects(uri, &next)
-        {
+            || self.expansions.affects(uri, &next);
+        if shared_inputs_changed {
             self.live = Default::default();
             if sdk_file {
                 self.sdk = Default::default();
@@ -351,7 +351,7 @@ impl Server {
             }
         }
         if self.live.file_count() == 0 && self.inputs.get_mut().unwrap().forget(uri) {
-            kept = false;
+            shared_inputs_changed = true;
             // A constant reads inputs under its own URI, even when another
             // file expands it. Re-evaluate those callers to renew the watches.
             self.live = Default::default();
@@ -359,15 +359,14 @@ impl Server {
         drop(macros);
         // Other files' types read only what this file declares. Keep them
         // when nothing they can observe changed.
-        let forced =
-            !kept || imports_changed || input_changed || sdk_file || self.expansions.involves(uri);
+        let forced = !kept || shared_inputs_changed || sdk_file;
         let programs = self.alternates.get_mut().unwrap();
-        if forced || pending {
+        if shared_inputs_changed || sdk_file {
             programs.clear();
         } else {
             programs.retain_mut(|program| {
                 std::sync::Arc::get_mut(program)
-                    .is_some_and(|program| program.refresh(uri, &f.index, &next))
+                    .is_some_and(|program| program.refresh(uri, &f.index, &next, &self.live))
             });
         }
         let changes = if forced {

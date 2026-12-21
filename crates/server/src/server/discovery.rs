@@ -385,8 +385,18 @@ pub(super) struct Alternate {
 }
 
 impl Alternate {
-    pub(super) fn refresh(&mut self, uri: &str, old: &Index, next: &Index) -> bool {
-        self.live.refresh(uri, old, next)
+    pub(super) fn refresh(
+        &mut self,
+        uri: &str,
+        old: &Index,
+        next: &Index,
+        base: &crate::macros::Live,
+    ) -> bool {
+        if !self.live.refresh(uri, old, next) {
+            return false;
+        }
+        self.live.share_file(uri, base);
+        true
     }
 
     pub(super) fn scope<'a>(&'a self, server: &'a Server) -> Scope<'a> {
@@ -557,6 +567,47 @@ mod tests {
             s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
             assert_eq!(s.discovery.get().is_some(), kept);
         }
+    }
+
+    #[test]
+    fn rebuilding_a_primary_macro_does_not_drop_an_independent_consumer() {
+        let mut s = Server::default();
+        s.request(
+            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
+        );
+        let shared = "file:///p/shared.cr";
+        let primary = "file:///p/a.cr";
+        let body = |name: &str| {
+            format!("require \"./shared\"\n{{% if true %}}class {name}; end{{% end %}}")
+        };
+        s.index_source(shared, Some("User.new"), None);
+        s.index_source("file:///p/b.cr", Some(&body("User")), None);
+        s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":primary,"version":1,"text":body("User")}}}));
+        s.prepare_live(shared).unwrap();
+        let root = "file:///p/b.cr";
+        s.alternate(shared, root, &mut SearchGraphs::default())
+            .unwrap();
+        s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":primary,"version":2},"contentChanges":[{"text":body("Account")}]}}));
+        s.prepare_live(shared).unwrap();
+        assert!(
+            s.live
+                .get(primary)
+                .unwrap()
+                .1
+                .constants
+                .contains_key("Account")
+        );
+        let programs = s.alternates.get_mut().unwrap();
+        assert_eq!(programs.len(), 1);
+        assert!(
+            programs[0]
+                .live
+                .get(root)
+                .unwrap()
+                .1
+                .constants
+                .contains_key("User")
+        );
     }
 
     #[test]

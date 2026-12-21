@@ -474,6 +474,8 @@ impl Server {
             && self.index_state != IndexState::Scanning
             && !self.sdk.matches(&self.sdk_files(uri, root), target)
         {
+            // Some alternates borrow this SDK instead of keeping their own.
+            self.alternates.get_mut().unwrap().clear();
             let mut outgoing = std::mem::take(&mut self.sdk);
             let mut previous = self.previous_sdk.take();
             let files = self.sdk_files(uri, root);
