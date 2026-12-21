@@ -32,9 +32,7 @@ fn query(method: &str, marked: &str) -> Value {
 
 fn query_with(lib: &str, method: &str, marked: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///lib.cr", "text": lib
-    }}));
+    server.index_source("file:///lib.cr", Some(lib), None);
     let uri = "file:///client.cr";
     let text = format!("require \"./lib\"\n{marked}\n");
     let (before, after) = text.split_once('¦').unwrap();

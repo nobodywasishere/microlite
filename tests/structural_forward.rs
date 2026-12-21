@@ -17,7 +17,7 @@ def external_helper(x); x.width; end"#;
 
 fn query(marked: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":LIB, "text":TYPES}}));
+    server.index_source(LIB, Some(TYPES), None);
     let uri = "file:///app/main.cr";
     let (before, after) = marked.split_once('¦').unwrap();
     let position = json!({"line":1 + before.matches('\n').count(),

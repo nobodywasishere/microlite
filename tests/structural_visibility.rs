@@ -13,7 +13,7 @@ end"#;
 
 fn query(marked: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":LIB}}));
+    server.index_source("file:///lib.cr", Some(LIB), None);
     let (before, after) = marked.split_once('¦').unwrap();
     let uri = "file:///main.cr";
     server.request(

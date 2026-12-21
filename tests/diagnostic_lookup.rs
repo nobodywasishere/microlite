@@ -4,9 +4,7 @@ use serde_json::{Value, json};
 
 fn query(lib: &str, source: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///lib.cr","text":lib
-    }}));
+    server.index_source("file:///lib.cr", Some(lib), None);
     let (before, after) = source.split_once('¦').unwrap();
     let uri = "file:///main.cr";
     server.request(

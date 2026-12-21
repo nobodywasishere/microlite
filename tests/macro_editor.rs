@@ -58,16 +58,11 @@ fn server() -> Server {
         "initialize",
         json!({"workspaceFolders":[{"uri":"file:///app"}]}),
     );
-    send(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":API,"text":DOCS}),
-    );
-    send(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":"file:///sdk/prelude.cr",
-        "text":"class String\n def runtime_only; end\nend\nclass ASTNode\n def unrelated; end\nend"}),
+    s.index_stdlib(API, Some(DOCS), Some("file:///sdk"));
+    s.index_stdlib(
+        "file:///sdk/prelude.cr",
+        Some("class String\n def runtime_only; end\nend\nclass ASTNode\n def unrelated; end\nend"),
+        Some("file:///sdk"),
     );
     s
 }
@@ -220,11 +215,7 @@ end
     assert!(!labels(&runtime).contains(&"stringify"));
     assert_eq!(query(&mut s, "# {{ foo.¦ }}", "completion"), json!([]));
     let gone = DOCS.replace("stringify", "transformed");
-    send(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":API,"text":gone}),
-    );
+    s.index_stdlib(API, Some(&gone), Some("file:///sdk"));
     let current = body(&mut s, "{{ foo.¦ }}", "completion");
     assert!(labels(&current).contains(&"transformed"));
     assert!(!labels(&current).contains(&"stringify"));
@@ -351,11 +342,7 @@ fn macro_blocks_and_shorthand_keep_the_yielded_element_through_chains() {
 fn macro_collections_preserve_syntax_kinds_and_common_methods() {
     let mut s = server();
     let sdk = DOCS.replace("    def upcase : StringLiteral; end", "    def upcase : StringLiteral; end\n    def size : NumberLiteral; end\n  end\n  class SymbolLiteral < ASTNode\n    def upcase : SymbolLiteral; end\n  end\n  class HashLiteral < ASTNode\n    def map(&) : ArrayLiteral; end");
-    send(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":API,"text":sdk}),
-    );
+    s.index_stdlib(API, Some(&sdk), Some("file:///sdk"));
     for (expr, kind) in [
         (r#"{{ ["one", "two"].map { |v| v¦.id } }}"#, "StringLiteral"),
         (
@@ -427,11 +414,7 @@ fn unclosed_macro_blocks_retain_the_inner_and_outer_bindings() {
 fn combining_macro_collections_preserves_both_sides_after_reassignment() {
     let mut s = server();
     let sdk = DOCS.replace("    def map(&)", "    def +(other : ArrayLiteral) : ArrayLiteral; end\n    def reject(&) : ArrayLiteral; end\n    def map(&)");
-    send(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":API,"text":sdk}),
-    );
+    s.index_stdlib(API, Some(&sdk), Some("file:///sdk"));
     let expr = "{% list = @type.methods.select(&.name)\n list = list.reject(&.name) + list.select(&.name) %}\n{% for item in list %}{{ item.¦ }}{% end %}";
     let items = body(&mut s, expr, "completion");
     assert!(labels(&items).contains(&"args"), "{items}");
@@ -459,11 +442,7 @@ fn cached_macro_api_follows_the_installed_sdk() {
         );
         s.load_sdk_cache(cache);
         let uri = format!("{root}/compiler/crystal/macros.cr");
-        send(
-            &mut s,
-            "microlite/stdlib",
-            json!({"rootUri":root,"uri":uri,"text":DOCS}),
-        );
+        s.index_stdlib(&uri, Some(DOCS), Some(root));
         let bytes = s.finish_sdk_cache();
         let hit = body(&mut s, "{{ foo.id.cam¦elcase }}", "definition");
         assert_eq!(hit[0]["uri"], uri);

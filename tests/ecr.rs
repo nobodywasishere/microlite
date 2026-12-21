@@ -8,7 +8,7 @@ const MODEL: &str = "file:///app/src/user.cr";
 const HOST: &str = "file:///app/src/pages.cr";
 
 fn disk(s: &mut Server, uri: &str, text: &str) {
-    s.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
+    s.index_source(uri, Some(text), None);
 }
 
 fn project() -> Server {
@@ -527,9 +527,7 @@ fn language_associations_keep_captures_and_searchable_code_after_close() {
     disk(&mut s, HOST, host);
     assert_eq!(at(&mut s, uri, "definition", 1, 10)[0]["uri"], MODEL);
     assert!(at(&mut s, uri, "hover", 0, 3).is_null());
-    s.request(
-        json!({"method":"microlite/file","params":{"uri":uri,"text":text,"languageId":"html.ecr"}}),
-    );
+    s.index_source(uri, Some(text), Some("html.ecr"));
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
     open(&mut s, HOST, "crystal", host);
     let refs = query(
@@ -833,7 +831,7 @@ end"##;
         json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":GENERATED}}}),
     );
     assert_eq!(at(&mut s, VIEW, "definition", 2, 12)[0]["uri"], MODEL);
-    s.request(json!({"method":"microlite/file","params":{"uri":GENERATED,"text":null}}));
+    s.index_source(GENERATED, None, None);
     assert_eq!(at(&mut s, VIEW, "definition", 2, 12), json!([]));
 }
 
@@ -1218,10 +1216,11 @@ end"#;
 }
 
 fn ecr_processor(s: &mut Server) {
-    s.request(json!({"method":"microlite/stdlib","params":{
-        "rootUri":"file:///sdk","uri":"file:///sdk/ecr/process.cr",
-        "text":"require \"ecr/processor\"\nputs ECR.process_file(ARGV[0], ARGV[1])"
-    }}));
+    s.index_stdlib(
+        "file:///sdk/ecr/process.cr",
+        Some("require \"ecr/processor\"\nputs ECR.process_file(ARGV[0], ARGV[1])"),
+        Some("file:///sdk"),
+    );
 }
 
 #[test]
@@ -1314,11 +1313,8 @@ end"#;
     let shadow = "file:///app/lib/ecr/process.cr";
     disk(&mut s, shadow, "puts ARGV[0]");
     assert_eq!(at(&mut s, VIEW, "definition", 0, 5), json!([]));
-    let requests = s
-        .request(json!({"id":1,"method":"microlite/macroRequests","params":{}}))
-        .unwrap();
-    assert_eq!(requests["result"], json!([]));
-    s.request(json!({"method":"microlite/file","params":{"uri":shadow,"text":null}}));
+    assert!(s.macro_requests().is_empty());
+    s.index_source(shadow, None, None);
     assert_eq!(at(&mut s, VIEW, "definition", 0, 5)[0]["uri"], HOST);
 }
 

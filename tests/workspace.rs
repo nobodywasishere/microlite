@@ -2,7 +2,7 @@ use microlite::Server;
 use serde_json::{Value, json};
 
 fn disk(server: &mut Server, uri: &str, text: Option<&str>) {
-    server.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
+    server.index_source(uri, text, None);
 }
 
 fn open(server: &mut Server, uri: &str, text: &str) {
@@ -206,9 +206,7 @@ end"#,
         ),
         ("object", "class Object\n def not_nil!; self; end\nend"),
     ] {
-        server.request(json!({"method":"microlite/stdlib","params":{
-            "uri":format!("file:///sdk/{name}.cr"),"text":text
-        }}));
+        server.index_stdlib(&format!("file:///sdk/{name}.cr"), Some(text), None);
     }
     let source = r#"struct App::Page
   def check(ctx)

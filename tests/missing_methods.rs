@@ -1,7 +1,7 @@
 //! Each fixture is a separate Crystal 1.22.3 --no-codegen program.
 //! This suite tests name existence only. Other compiler errors do not
 //! establish absence, and uncalled bodies are checked independently.
-use microlite::Server;
+use microlite::{InputState, MacroAction, Server};
 use serde_json::{Value, json};
 
 const ROOT: &str = "file:///app";
@@ -52,10 +52,10 @@ fn project() -> Server {
 }
 
 fn sdk(s: &mut Server, name: &str, text: &str) {
-    request(
-        s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":format!("file:///sdk/{name}.cr"),"text":text}),
+    s.index_stdlib(
+        &format!("file:///sdk/{name}.cr"),
+        Some(text),
+        Some("file:///sdk"),
     );
 }
 fn open(s: &mut Server, uri: &str, text: &str) {
@@ -99,10 +99,10 @@ fn compiler_cases() {
         sdk(&mut s, "prelude", SDK);
         for (path, source) in c["files"].as_object().unwrap() {
             if path != "src/main.cr" && path.ends_with(".cr") {
-                request(
-                    &mut s,
-                    "microlite/file",
-                    json!({"uri":format!("{ROOT}/{path}"),"text":source}),
+                s.index_source(
+                    &format!("{ROOT}/{path}"),
+                    Some(source.as_str().unwrap()),
+                    None,
                 );
             }
         }
@@ -166,9 +166,9 @@ fn dependencies_indexing_and_switches_invalidate_absence() {
     expect(&mut s, &[]);
     open(&mut s, dep, "");
     expect(&mut s, &missing);
-    request(&mut s, "microlite/indexing", json!({"active":true}));
+    s.begin_indexing();
     expect(&mut s, &[]);
-    request(&mut s, "microlite/indexing", json!({"active":false}));
+    s.finish_indexing(true);
     expect(&mut s, &missing);
     edit(&mut s, dep, 2, "class String; def drink; end; end");
     expect(&mut s, &[]);
@@ -569,11 +569,7 @@ class Other; end
 Box.new.generated
 Other.new.mispeled"#,
     );
-    request(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/src/emit.cr","text":"puts 1"}),
-    );
+    s.index_source("file:///app/src/emit.cr", Some("puts 1"), None);
     let lines = |s: &mut Server| {
         report(s)
             .iter()
@@ -582,19 +578,11 @@ Other.new.mispeled"#,
     };
     // Raw generated source can reopen Other, too.
     assert_eq!(lines(&mut s), Vec::<u64>::new());
-    let job = request(&mut s, "microlite/macroRequests", json!({}))[0].clone();
-    assert_eq!(job["kind"], "run");
-    request(
-        &mut s,
-        "microlite/macroInput",
-        json!({"ticket":job["ticket"],"state":"file","text":"def other; end"}),
-    );
+    let job = s.macro_requests().remove(0);
+    assert!(matches!(job.action, MacroAction::Run { .. }));
+    s.macro_input(job.ticket, InputState::File, Some("def other; end"));
     assert_eq!(lines(&mut s), [4, 5]);
-    request(
-        &mut s,
-        "microlite/invalidateRuns",
-        json!({"rootUri":"file:///app"}),
-    );
+    s.invalidate_runs("file:///app");
     // Raw generated source can reopen Other, too.
     assert_eq!(lines(&mut s), Vec::<u64>::new());
 }
@@ -612,14 +600,15 @@ Tea.new.drink
     );
     let unrelated = "Undefined method 'spill' for String";
     expect(&mut s, &[unrelated]);
-    let ticket = request(&mut s, "microlite/macroRequests", json!({}))[0]["ticket"].clone();
-    for state in ["missing", "file", "unavailable"] {
-        request(
-            &mut s,
-            "microlite/macroInput",
-            json!({"ticket":ticket,"state":state,"text":""}),
-        );
-        if state == "missing" {
+    let ticket = s.macro_requests()[0].ticket;
+    for state in [
+        InputState::Missing,
+        InputState::File,
+        InputState::Unavailable,
+    ] {
+        let missing = state == InputState::Missing;
+        s.macro_input(ticket, state, Some(""));
+        if missing {
             expect(&mut s, &["Undefined method 'drink' for Tea", unrelated]);
         } else {
             expect(&mut s, &[unrelated]);
@@ -713,10 +702,7 @@ Tea.new.drink
         "require \"./optional\"\nclass String; def drink; end; end",
     );
     expect(&mut s, &["Undefined method 'wrong' for Int32"]);
-    assert_eq!(
-        request(&mut s, "microlite/macroRequests", json!({})),
-        json!([])
-    );
+    assert!(s.macro_requests().is_empty());
     edit(&mut s, child, 2, "require \"./optional\"");
     expect(
         &mut s,
@@ -740,10 +726,7 @@ fn untrusted_source_splices_and_macro_calls_still_have_unbounded_effects() {
             "macro install; {{{{ run(\"./make\") }}}}; end\n{{% if env(\"OPTION\") %}}\nclass Packet\n{splice}\nend\n{{% end %}}\n1.wrong"
         ));
         expect(&mut s, &[]);
-        assert_eq!(
-            request(&mut s, "microlite/macroRequests", json!({})),
-            json!([])
-        );
+        assert!(s.macro_requests().is_empty());
     }
 }
 

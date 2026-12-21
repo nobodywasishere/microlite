@@ -192,11 +192,7 @@ fn hooks_installed_by_dependencies_observe_reopened_types_only_in_the_reachable_
     end
   {% end %}
 end"#;
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/queue.cr","text":dependency}),
-    );
+    s.index_source("file:///app/queue.cr", Some(dependency), None);
     let source = "require \"./queue\"\nclass Queue\n  def push; end\nend\nQueue.on_push";
     open(&mut s, source);
     points_to(&mut s, source, "Queue.on_push", "push");
@@ -212,10 +208,10 @@ end"#;
 #[test]
 fn hooks_do_not_replay_methods_from_already_loaded_files() {
     let mut s = Server::default();
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/base.cr","text":"class Root\n  def initial; end\nend"}),
+    s.index_source(
+        "file:///app/base.cr",
+        Some("class Root\n  def initial; end\nend"),
+        None,
     );
     let source = r#"require "./base"
 class Root
@@ -272,11 +268,7 @@ class Actions
   {% end %}
 end"#;
         for (name, text) in [("table", table), ("consumer", consumer)] {
-            rpc(
-                &mut s,
-                "microlite/file",
-                json!({"uri":format!("file:///app/{name}.cr"), "text":text}),
-            );
+            s.index_source(&format!("file:///app/{name}.cr"), Some(text), None);
         }
         let source = format!("require \"./{first}\"\nrequire \"./{second}\"\nActions.run");
         open(&mut s, &source);

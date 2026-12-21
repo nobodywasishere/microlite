@@ -29,7 +29,7 @@ end"#;
 fn setup(lib: &str, marked: &str) -> (Server, Value) {
     let mut s = Server::default();
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB, "text":lib}}));
+    s.index_source(LIB, Some(lib), None);
     let (l, r) = marked.split_once('¦').unwrap();
     let pos = json!({"line":1+l.matches('\n').count(), "character":l.rsplit('\n').next().unwrap().encode_utf16().count()});
     s.request(

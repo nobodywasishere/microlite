@@ -71,8 +71,7 @@ def unrelated(x : T) : Text forall T; end
 
 fn check(expression: &str, expected: Option<&str>) {
     let mut server = Server::default();
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":LIB}}));
+    server.index_source("file:///model.cr", Some(LIB), None);
     let uri = "file:///use.cr";
     let text = format!(
         "require \"./model\"\ndef show(samples : Array(Station::Sample))\n  data = {expression}\n  data\nend\n"
@@ -227,8 +226,7 @@ class Group < Item
   def self.new(name, member : Item); new(name, [member]); end
 end"#
     );
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":lib}}));
+    server.index_source("file:///model.cr", Some(&lib), None);
     let uri = "file:///use.cr";
     let src = r#"require "./model"
 class Builder < Item

@@ -13,7 +13,7 @@ fn open(s: &mut Server, uri: &str, text: &str) {
 }
 
 fn file(s: &mut Server, uri: &str, text: &str) {
-    s.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
+    s.index_source(uri, Some(text), None);
 }
 
 #[test]
@@ -28,7 +28,11 @@ fn handles_multiple_roots_overlays_updates_and_removed_files_without_an_active_d
     );
     file(&mut s, a, "class Model; end");
     file(&mut s, b, "class Model; end");
-    s.request(json!({"method":"microlite/stdlib","params":{"uri":"file:///sdk/model.cr","rootUri":"file:///sdk","text":"class Model; end"}}));
+    s.index_stdlib(
+        "file:///sdk/model.cr",
+        Some("class Model; end"),
+        Some("file:///sdk"),
+    );
     assert_eq!(search(&mut s, "model").len(), 2);
     open(&mut s, b, "class Model; end");
     assert_eq!(search(&mut s, "model")[0]["location"]["uri"], b);
@@ -39,7 +43,7 @@ fn handles_multiple_roots_overlays_updates_and_removed_files_without_an_active_d
     assert!(search(&mut s, "saved").is_empty());
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":b}}}));
     assert_eq!(search(&mut s, "saved").len(), 1);
-    s.request(json!({"method":"microlite/file","params":{"uri":b,"text":null}}));
+    s.index_source(b, None, None);
     assert!(search(&mut s, "saved").is_empty());
     assert!(search(&mut s, "draft").is_empty());
     assert_eq!(

@@ -8,7 +8,13 @@ fn main() -> io::Result<()> {
     let mut server = Server::default();
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
-        let request = serde_json::from_str(&line?)?;
+        let request: serde_json::Value = serde_json::from_str(&line?)?;
+        if request.get("op").is_some() {
+            server
+                .host(serde_json::from_value(request)?)
+                .expect("valid host operation");
+            continue;
+        }
         if let Some(reply) = server.request(request) {
             serde_json::to_writer(&mut out, &reply)?;
             writeln!(out)?;

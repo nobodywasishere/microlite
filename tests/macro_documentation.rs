@@ -5,7 +5,7 @@ const URI: &str = "file:///app.cr";
 
 fn query(macros: &str, input: &str, call: &str, feature: &str) -> Value {
     let mut s = Server::default();
-    s.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":macros}}));
+    s.index_source("file:///lib.cr", Some(macros), None);
     let text = format!("require \"./lib\"\n{input}\n{call}");
     let line = text.lines().count() - 1;
     let character = call.rfind('.').unwrap() + 2;

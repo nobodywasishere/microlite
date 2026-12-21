@@ -1,6 +1,6 @@
 //! A warm language server must agree with one built only from the current
 //! workspace. The second server never sees the edit history or old inputs.
-use microlite_server::Server;
+use microlite_server::{InputState, MacroAction, Server};
 use serde_json::{Value, json};
 
 const ROOT: &str = "file:///app";
@@ -90,11 +90,7 @@ struct File {
 
 impl File {
     fn publish(&self, s: &mut Server) {
-        rpc(
-            s,
-            "microlite/file",
-            json!({"uri":self.uri,"text":self.disk}),
-        );
+        s.index_source(self.uri, self.disk, None);
     }
 
     fn edit(&mut self, s: &mut Server, op: u32, text: &'static str, version: u32) {
@@ -186,24 +182,22 @@ fn request(s: &mut Server, text: &str, method: &str, anchor: &str) -> Value {
 // the replacement subscription after changing the active entrypoint.
 fn settle(s: &mut Server, text: &str, watch: &mut Option<u64>, input: Option<&str>) {
     request(s, text, "definition", "Token.a");
-    let jobs = rpc(s, "microlite/macroRequests", Value::Null);
-    for job in jobs.as_array().unwrap() {
-        assert_eq!(job["uri"], "file:///app/member.txt");
-        let ticket = job["ticket"].as_u64().unwrap();
-        match job["kind"].as_str().unwrap() {
-            "read" => *watch = Some(ticket),
-            "drop" if *watch == Some(ticket) => *watch = None,
-            "drop" => (),
-            _ => panic!("unexpected input {job}"),
+    for job in s.macro_requests() {
+        assert_eq!(job.uri, "file:///app/member.txt");
+        match job.action {
+            MacroAction::Read => *watch = Some(job.ticket),
+            MacroAction::Drop if *watch == Some(job.ticket) => *watch = None,
+            MacroAction::Drop => (),
+            MacroAction::Run { .. } => panic!("unexpected generator"),
         }
     }
     let ticket = watch.expect("active macro read");
-    let state = if input.is_none() { "missing" } else { "file" };
-    rpc(
-        s,
-        "microlite/macroInput",
-        json!({"ticket":ticket,"state":state,"text":input}),
-    );
+    let state = if input.is_none() {
+        InputState::Missing
+    } else {
+        InputState::File
+    };
+    s.macro_input(ticket, state, input);
 }
 
 #[derive(Clone, Copy, Debug)]

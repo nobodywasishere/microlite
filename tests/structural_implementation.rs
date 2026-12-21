@@ -8,7 +8,7 @@ const LIB: &str = "file:///app/types.cr";
 
 fn workspace(lib: &str, source: &str) -> (Server, Value) {
     let mut s = Server::default();
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+    s.index_source(LIB, Some(lib), None);
     let (before, after) = source.split_once('¦').unwrap();
     let pos = json!({
         "line":1 + before.matches('\n').count(),
@@ -232,9 +232,7 @@ end"#;
 fn edits_replace_structural_candidates_and_unreachable_files_stay_out() {
     let (mut s, pos) = workspace(SPEAKERS, "def f(pet); pet.wag; pet.spe¦ak; end");
     let extra = "class Wolf; def wag; end; def speak; end; end";
-    s.request(
-        json!({"method":"microlite/file","params":{"uri":"file:///app/unrelated.cr","text":extra}}),
-    );
+    s.index_source("file:///app/unrelated.cr", Some(extra), None);
     assert_eq!(lines(&mut s, &pos), [4]);
     s.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{

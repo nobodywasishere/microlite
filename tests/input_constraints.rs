@@ -19,7 +19,7 @@ end"#;
 
 fn query(source: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":LIB, "text":API}}));
+    server.index_source(LIB, Some(API), None);
     let uri = "file:///app/main.cr";
     let (before, after) = source.split_once('¦').unwrap();
     let position = json!({"line":1 + before.matches('\n').count(),

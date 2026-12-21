@@ -40,7 +40,7 @@ BUILT = Crate.sized(2) { |i| Text.new }"#;
 
 fn hover(expression: &str) -> String {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":LIB}}));
+    server.index_source("file:///lib.cr", Some(LIB), None);
     let uri = "file:///main.cr";
     let text = format!("require \"./lib\"\nresult = {expression}\nresult");
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));

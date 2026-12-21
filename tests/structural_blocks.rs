@@ -24,9 +24,7 @@ fn query_param(lib: &str, param: &str, body: &str, feature: &str) -> Value {
     let mut server = Server::default();
     let (before, after) = body.split_once('¦').unwrap();
     let uri = "file:///app.cr";
-    server.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///providers.cr","text":lib
-    }}));
+    server.index_source("file:///providers.cr", Some(lib), None);
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
         "uri":uri,"version":1,"text":format!("require \"./providers\"\ndef render({param})\n{before}{after}\nend")
     }}}));

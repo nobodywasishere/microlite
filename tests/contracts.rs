@@ -24,7 +24,7 @@ fn query(server: &mut Server, feature: &str, line: usize, character: usize) -> V
 
 fn workspace(lib: &str, source: &str) -> Server {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+    server.index_source(LIB, Some(lib), None);
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":MAIN,"version":1,"text":format!("require \"./lib\"\n{source}\n")

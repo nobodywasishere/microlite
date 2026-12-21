@@ -10,7 +10,7 @@ fn query(model: &str, source: &str, method: &str) -> Value {
     let text = format!("require \"./model\"\n{left}{right}");
     let position = json!({"line":1 + left.matches('\n').count(),
         "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
-    server.request(json!({"method":"microlite/file","params":{"uri":URI,"text":model}}));
+    server.index_source(URI, Some(model), None);
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"version":1,"text":text}
     }}));

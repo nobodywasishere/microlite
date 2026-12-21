@@ -855,11 +855,7 @@ mod expression_cache {
             ("set", "class Set; end"),
             ("extra", ""),
         ] {
-            rpc(
-                &mut server,
-                "microlite/stdlib",
-                json!({"rootUri":root, "uri":format!("{root}{name}.cr"), "text":text}),
-            );
+            server.index_stdlib(&format!("{root}{name}.cr"), Some(text), Some(root));
         }
         open(&mut server, MAIN, "1");
         open(&mut server, LIB, "require \"set\"");
@@ -881,11 +877,10 @@ mod expression_cache {
     fn finishing_a_scan_expands_sdk_macros_and_retypes_partial_answers() {
         let mut server = Server::default();
         server.begin_indexing();
-        rpc(
-            &mut server,
-            "microlite/stdlib",
-            json!({"rootUri":"file:///sdk", "uri":"file:///sdk/prelude.cr",
-                "text":"def plain; 1; end\n{% if true %}def generated; true; end{% end %}"}),
+        server.index_stdlib(
+            "file:///sdk/prelude.cr",
+            Some("def plain; 1; end\n{% if true %}def generated; true; end{% end %}"),
+            Some("file:///sdk"),
         );
         open(
             &mut server,
@@ -917,11 +912,10 @@ mod expression_cache {
     fn sdk_additions_only_rebuild_expansions_when_the_import_graph_changes() {
         let mut server = Server::default();
         let add = |s: &mut Server, name: &str, text: &str| {
-            rpc(
-                s,
-                "microlite/stdlib",
-                json!({"rootUri":"file:///sdk",
-                "uri":format!("file:///sdk/{name}.cr"), "text":text}),
+            s.index_stdlib(
+                &format!("file:///sdk/{name}.cr"),
+                Some(text),
+                Some("file:///sdk"),
             );
         };
         add(&mut server, "prelude", "require \"./needed\"");
@@ -1001,7 +995,7 @@ end
             if sdk {
                 s.stdlib_root = Some("file:///app/".into());
             }
-            rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":lib}));
+            s.index_source(LIB, Some(lib), None);
             open(&mut s, MAIN, &source("compiler.compile"));
             s.prepare_live(MAIN).unwrap();
             let retained = s.indexed(LIB).unwrap().1.paths.clone();
@@ -1036,7 +1030,7 @@ end
     fn member_completion_reuses_inherited_methods_across_edits() {
         let mut s = Server::default();
         let lib = "abstract struct Base\n  macro inherited\n    def title; end\n  end\nend";
-        rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":lib}));
+        s.index_source(LIB, Some(lib), None);
         let source = |expr: &str| {
             format!(
                 "require \"./lib\"\nstruct Card < Base\n  def show(item : Card)\n    {expr}\n\n    if item\n      1\n    end\n  end\nend"
@@ -1080,9 +1074,9 @@ end
     fn indexed_paths_survive_edits_and_are_local_to_one_server() {
         let mut s = Server::default();
         let class = "class Shop::Item\n  def price; 1; end\nend";
-        rpc(&mut s, "microlite/file", json!({"uri": LIB,"text": class}));
+        s.index_source(LIB, Some(class), None);
         let id = s.paths.lookup("Shop::Item").unwrap();
-        rpc(&mut s, "microlite/file", json!({"uri": MAIN,"text": class}));
+        s.index_source(MAIN, Some(class), None);
         open(&mut s, MAIN, class);
         let disk = s.disk[LIB].constants.keys().next().unwrap();
         let opened = s.open[MAIN].index.methods.keys().next().unwrap();
@@ -1108,7 +1102,7 @@ end
         let mut s = Server::default();
         open(&mut s, MAIN, "require \"./lib\"\nanswer = read(1)\nanswer");
         let old = "def old(value); false; end";
-        rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":old}));
+        s.index_source(LIB, Some(old), None);
         open(&mut s, LIB, old);
         let saved = "# 🔎\r\ndef read(value); :saved; end";
         for (version, text) in [(2, saved), (3, "def read(value); 42; end")] {
@@ -1118,7 +1112,7 @@ end
                 json!({"textDocument":{"uri":LIB,"version":version},"contentChanges":[{"text":text}]}),
             );
             if version == 2 {
-                rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":text}));
+                s.index_source(LIB, Some(text), None);
                 assert_eq!(hover(&mut s), "answer : Symbol");
             }
         }
@@ -1143,11 +1137,7 @@ end
         let text = "# header <%= read(1) %>";
         open(&mut s, MAIN, text);
         assert!(s.open[MAIN].doc.template.is_none());
-        rpc(
-            &mut s,
-            "microlite/file",
-            json!({"uri":MAIN,"text":text,"languageId":"ecr"}),
-        );
+        s.index_source(MAIN, Some(text), Some("ecr"));
         assert!(s.sources[MAIN].template);
         assert_eq!(
             s.sources[MAIN].candidates("read"),
@@ -1159,11 +1149,7 @@ end
     fn only_the_current_edit_and_last_save_retain_their_type_tables() {
         let mut s = Server::default();
         let source = |n| format!("struct Item{n}\nend\ndef id(x : Array(Item{n})); x; end");
-        rpc(
-            &mut s,
-            "microlite/file",
-            json!({"uri": MAIN,"text":source(0)}),
-        );
+        s.index_source(MAIN, Some(&source(0)), None);
         open(&mut s, MAIN, &source(1));
         for n in 2..32 {
             let released = s.open[MAIN].index.paths.release_probe();
@@ -1180,18 +1166,10 @@ end
             assert_eq!(s.paths.lookup(&name), None);
             if n % 2 == 0 {
                 assert!(released());
-                rpc(
-                    &mut s,
-                    "microlite/file",
-                    json!({"uri": MAIN,"text":source(n)}),
-                );
+                s.index_source(MAIN, Some(&source(n)), None);
             } else {
                 assert!(!released(), "a save still references the previous edit");
-                rpc(
-                    &mut s,
-                    "microlite/file",
-                    json!({"uri": MAIN,"text":source(0)}),
-                );
+                s.index_source(MAIN, Some(&source(0)), None);
                 assert!(released(), "a replaced save kept the old edit alive");
             }
         }
@@ -1292,7 +1270,7 @@ end
         open(&mut server, MAIN, source);
         assert_eq!(hover(&mut server), "answer : _");
         assert!(server.types.get(MAIN).is_some());
-        rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":lib}));
+        server.index_source(LIB, Some(lib), None);
         assert!(server.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Bool");
         assert_eq!(hover(&mut server), "answer : Bool");
@@ -1320,11 +1298,7 @@ end
             json!({"textDocument":{"uri":LIB}}),
         );
         assert_eq!(hover(&mut server), "answer : Bool");
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":LIB,"text":null}),
-        );
+        server.index_source(LIB, None, None);
         assert!(server.types.is_empty());
         assert_eq!(hover(&mut server), "answer : _");
     }
@@ -1333,11 +1307,7 @@ end
     fn editing_or_reopening_the_same_document_drops_old_node_identities() {
         let mut server = Server::default();
         let disk = "\nanswer = 1\nanswer";
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":MAIN,"text":disk}),
-        );
+        server.index_source(MAIN, Some(disk), None);
         open(&mut server, MAIN, disk);
         assert_eq!(hover(&mut server), "answer : Int32");
         assert!(server.types.get(MAIN).is_some());
@@ -1398,10 +1368,10 @@ end
             }}]}),
         );
         for (name, value) in [("a", "1"), ("b", "true")] {
-            rpc(
-                &mut server,
-                "microlite/file",
-                json!({"uri":format!("file:///app/{name}.cr"),"text":format!("require \"./main\"\ndef source; {value}; end")}),
+            server.index_source(
+                &format!("file:///app/{name}.cr"),
+                Some(&format!("require \"./main\"\ndef source; {value}; end")),
+                None,
             );
         }
         open(&mut server, MAIN, "\nanswer = source\nanswer");
@@ -1455,18 +1425,10 @@ end
         assert_eq!(roots(&server), [other]);
         assert_eq!(files(&server, MAIN), [MAIN, LIB]);
         let path = "file:///app/new.cr";
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":path,"text":"class New; end"}),
-        );
+        server.index_source(path, Some("class New; end"), None);
         assert!(roots(&server).is_empty());
         assert_eq!(files(&server, MAIN), [MAIN, LIB, path]);
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":path,"text":null}),
-        );
+        server.index_source(path, None, None);
         assert_eq!(files(&server, MAIN), [MAIN, LIB]);
     }
 
@@ -1474,7 +1436,7 @@ end
     fn unrelated_identical_overlays_keep_the_active_type_memo() {
         let mut server = Server::default();
         let source = "\nanswer = 1\nanswer";
-        rpc(&mut server, "microlite/file", json!({"uri":LIB,"text":""}));
+        server.index_source(LIB, Some(""), None);
         open(&mut server, MAIN, source);
         assert_eq!(hover(&mut server), "answer : Int32");
         let at = server.types.get(MAIN).unwrap().at;
@@ -1484,11 +1446,7 @@ end
             "textDocument/didClose",
             json!({"textDocument":{"uri":LIB}}),
         );
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":MAIN,"text":source}),
-        );
+        server.index_source(MAIN, Some(source), None);
         assert_eq!(server.types.get(MAIN).unwrap().at, at);
         assert_eq!(hover(&mut server), "answer : Int32");
         open(&mut server, MAIN, source);
@@ -1573,16 +1531,8 @@ end
     #[test]
     fn unsaved_buffers_open_and_close_as_edits_of_the_saved_file() {
         let mut server = Server::default();
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":MAIN,"text":"require \"./lib\"\nanswer = read\nanswer"}),
-        );
-        rpc(
-            &mut server,
-            "microlite/file",
-            json!({"uri":LIB,"text":"def read; 1; end"}),
-        );
+        server.index_source(MAIN, Some("require \"./lib\"\nanswer = read\nanswer"), None);
+        server.index_source(LIB, Some("def read; 1; end"), None);
         open(
             &mut server,
             MAIN,

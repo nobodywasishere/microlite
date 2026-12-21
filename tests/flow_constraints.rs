@@ -5,9 +5,7 @@ fn query(method: &str, text: &str, lib: &str) -> Value {
     let uri = "file:///main.cr";
     let mut server = Server::default();
     if !lib.is_empty() {
-        server.request(json!({"method":"microlite/file","params":{
-            "uri":"file:///lib.cr","text":lib
-        }}));
+        server.index_source("file:///lib.cr", Some(lib), None);
     }
     let (left, right) = text.split_once('¦').unwrap();
     server.request(json!({"method":"textDocument/didOpen","params":{

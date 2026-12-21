@@ -56,11 +56,11 @@ def requests(name, sdk, files, probes, *, compiler=False):
                                              "microliteHost": {"platform": "linux", "arch": "x64"}}}
     yield {"method": "initialized", "params": {}}
     for file, text in sorted(sdk.items()):
-        yield {"method": "microlite/stdlib", "params": {"rootUri": "file:///crystal/src",
+        yield {"op": "stdlib", "params": {"rootUri": "file:///crystal/src",
                                                         "uri": f"file:///crystal/{file}", "text": text}}
     if folders:
         for file, text in sorted(files.items()):
-            yield {"method": "microlite/file", "params": {"uri": f"{root}/{file}", "text": text}}
+            yield {"op": "file", "params": {"uri": f"{root}/{file}", "text": text}}
     active = None
     for probe in probes:
         file, line, col = probe["file"], probe["line"], probe["character"]

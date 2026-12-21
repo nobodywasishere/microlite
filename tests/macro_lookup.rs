@@ -19,11 +19,7 @@ fn lookup(sdk: &str, source: &str, query: &str) -> Value {
         "initialize",
         json!({"workspaceFolders":[{"uri":"file:///app"}]}),
     );
-    rpc(
-        &mut server,
-        "microlite/stdlib",
-        json!({"uri":SDK, "rootUri":"file:///sdk", "text":sdk}),
-    );
+    server.index_stdlib(SDK, Some(sdk), Some("file:///sdk"));
     let (before, after) = source.split_once('¦').unwrap();
     rpc(
         &mut server,

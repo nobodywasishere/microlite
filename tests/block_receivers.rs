@@ -4,9 +4,7 @@ use serde_json::{Value, json};
 
 fn query(lib: &str, marked: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///lib.cr", "text":lib
-    }}));
+    server.index_source("file:///lib.cr", Some(lib), None);
     let uri = "file:///client.cr";
     let (before, after) = marked.split_once('¦').unwrap();
     server.request(json!({"method":"textDocument/didOpen","params":{

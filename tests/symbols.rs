@@ -344,9 +344,7 @@ fn a_dangling_dot_cannot_swallow_the_next_method() {
 #[test]
 fn edits_replace_the_outline_without_leaking_imports_or_stale_symbols() {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///src/user.cr","text":"class User; end"
-    }}));
+    server.index_source("file:///src/user.cr", Some("class User; end"), None);
     let saved = "require \"./user\"\nmodule App\n  def run; end\nend";
     let edited = "require \"./user\"\nmodule App\n  def start; end\nend";
     open(&mut server, saved);

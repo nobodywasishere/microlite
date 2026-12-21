@@ -27,7 +27,7 @@ def consume(value : String*) : String; end
 
 fn query(source: &str, method: &str) -> Value {
     let mut s = Server::default();
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":TYPES}}));
+    s.index_source(LIB, Some(TYPES), None);
     let code = format!("require \"./types\"\n{source}");
     let (left, _) = code.split_once('¦').unwrap();
     let pos = json!({"line":left.matches('\n').count(), "character":left.rsplit('\n').next().unwrap().encode_utf16().count()});

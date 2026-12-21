@@ -39,7 +39,7 @@ fn request(method: &str, marked: &str) -> Value {
     let (before, after) = marked.split_once('¦').unwrap();
     let source =
         format!("require \"./model\"\nh = Feed::Hour.new(Feed::Stamp.new)\n{before}{after}");
-    server.request(json!({"method":"microlite/file","params":{"uri":URI,"text":MODEL}}));
+    server.index_source(URI, Some(MODEL), None);
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":uri,"version":1,"text":source}
     }}));

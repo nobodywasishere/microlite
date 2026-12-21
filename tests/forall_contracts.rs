@@ -82,9 +82,7 @@ fn check(expr: &str, expected: Option<&str>) {
 
 fn check_label(expr: &str, expected: Option<&str>, label: &str) {
     let mut server = Server::default();
-    server.request(
-        json!({"method":"microlite/file","params":{"uri":"file:///library.cr","text":LIB}}),
-    );
+    server.index_source("file:///library.cr", Some(LIB), None);
     let uri = "file:///main.cr";
     let text = format!(
         r#"require "./library"

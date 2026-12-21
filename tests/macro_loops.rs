@@ -27,7 +27,7 @@ end"#;
 
 fn request(source: &str, marked: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":source}}));
+    server.index_source(LIB, Some(source), None);
     let (left, right) = marked.split_once('¦').unwrap();
     let text = format!("require \"./client\"\n{left}{right}");
     server.request(json!({"method":"textDocument/didOpen","params":{

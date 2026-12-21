@@ -51,9 +51,7 @@ fn query(lib: &str, text: &str, method: &str) -> Value {
     let mut server = Server::default();
     let root = "file:///app";
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":root}]}}));
-    server.request(
-        json!({"method":"microlite/file","params":{"uri":"file:///app/src/entrypoint.cr","text":lib}}),
-    );
+    server.index_source("file:///app/src/entrypoint.cr", Some(lib), None);
     let uri = "file:///app/src/view.html";
     let (left, right) = text.split_once('¦').unwrap();
     server.request(

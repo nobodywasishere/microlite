@@ -22,8 +22,7 @@ end"#;
 
 fn lookup(lib: &str, source: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr", "text":lib}}));
+    server.index_source("file:///lib.cr", Some(lib), None);
     let uri = "file:///main.cr";
     let (before, after) = source.split_once('¦').unwrap();
     server.request(

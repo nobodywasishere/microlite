@@ -47,9 +47,11 @@ end
         ("prelude.cr", prelude),
         ("compiler/crystal/macros.cr", macros),
     ] {
-        server.request(json!({"method":"microlite/stdlib","params":{
-            "rootUri":"file:///sdk", "uri":format!("file:///sdk/{path}"), "text":text
-        }}));
+        server.index_stdlib(
+            &format!("file:///sdk/{path}"),
+            Some(text),
+            Some("file:///sdk"),
+        );
     }
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{

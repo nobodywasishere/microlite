@@ -50,18 +50,15 @@ fn query(s: &mut Server, method: &str, line: usize, character: usize) -> Value {
 }
 
 fn requests(s: &mut Server) -> Vec<Value> {
-    rpc(s, "microlite/macroRequests", json!({}))
-        .as_array()
-        .unwrap()
-        .clone()
+    json!(s.macro_requests()).as_array().unwrap().clone()
 }
 
 fn reply(s: &mut Server, ticket: &Value, state: &str, text: Option<&str>) -> bool {
-    rpc(
-        s,
-        "microlite/macroInput",
-        json!({"ticket":ticket,"state":state,"text":text}),
-    ) == true
+    s.macro_input(
+        ticket.as_u64().unwrap(),
+        serde_json::from_value(json!(state)).unwrap(),
+        text,
+    )
 }
 
 fn defined(s: &mut Server, line: usize) -> bool {
@@ -187,7 +184,7 @@ fn raw_source_edits_invalidate_reads_even_with_identical_declarations() {
         "class Box\n  {% begin %}def self.{{read_file(\"data.cr\").strip.id}}; end{% end %}\nend\nBox.first\nBox.second",
     );
     let data = "file:///app/data.cr";
-    rpc(&mut s, "microlite/file", json!({"uri":data,"text":"first"}));
+    s.index_source(data, Some("first"), None);
     assert!(defined(&mut s, 3));
     open(&mut s, data, "first");
     change(&mut s, data, 2, "second");
@@ -257,14 +254,16 @@ end"#,
 fn definition_and_call_directories_are_distinct_and_unused_paths_are_released() {
     let src = "require \"./lib/macros\"\nclass Box\n  install\nend\nBox.size";
     let mut s = workspace(src);
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/lib/macros.cr","text":r##"macro install(dir = __DIR__)
+    s.index_source(
+        "file:///app/lib/macros.cr",
+        Some(
+            r##"macro install(dir = __DIR__)
   {% if file_exists?("#{__DIR__}/enabled") %}
     def self.{{ read_file("#{dir.id}/key").strip.id }}; end
   {% end %}
-end"##}),
+end"##,
+        ),
+        None,
     );
     assert!(!defined(&mut s, 4));
     let jobs = requests(&mut s);
@@ -305,17 +304,15 @@ fn generator_fixture() -> Server {
     let mut s = workspace(
         "require \"./lib/emit\"\nclass Box\n  emit \"size\"\n  emit \"count\"\nend\nBox.size\nBox.count\nBox.bad",
     );
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":GENERATOR,"text":"puts ARGV.first"}),
-    );
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/lib/emit.cr","text":r#"macro emit(key)
+    s.index_source(GENERATOR, Some("puts ARGV.first"), None);
+    s.index_source(
+        "file:///app/lib/emit.cr",
+        Some(
+            r#"macro emit(key)
   def self.{{run("./tool", key, "a b", :tag, 42, "").chomp}} : Int32; 1; end
-end"#}),
+end"#,
+        ),
+        None,
     );
     s
 }
@@ -340,17 +337,9 @@ fn generator_results_are_exact_per_invocation_and_only_live_tickets_can_change_t
     reply(&mut s, &jobs[1]["ticket"], "error", Some("bad"));
     assert!(!defined(&mut s, 7));
     assert!(requests(&mut s).is_empty());
-    rpc(
-        &mut s,
-        "microlite/invalidateRuns",
-        json!({"rootUri":"file:///unrelated"}),
-    );
+    s.invalidate_runs("file:///unrelated");
     assert!(defined(&mut s, 5));
-    rpc(
-        &mut s,
-        "microlite/invalidateRuns",
-        json!({"rootUri":"file:///app"}),
-    );
+    s.invalidate_runs("file:///app");
     assert!(!reply(&mut s, &jobs[0]["ticket"], "file", Some("bad")));
     assert!(!defined(&mut s, 5));
     let next = requests(&mut s);
@@ -388,17 +377,15 @@ class Box
 end
 Box.size"#,
     );
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":GENERATOR,"text":"puts 1"}),
-    );
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/lib/emit.cr","text":r#"macro emit(key)
+    s.index_source(GENERATOR, Some("puts 1"), None);
+    s.index_source(
+        "file:///app/lib/emit.cr",
+        Some(
+            r#"macro emit(key)
   {{run("./tool",key).chomp.stringify}}
-end"#}),
+end"#,
+        ),
+        None,
     );
     query(&mut s, "hover", 3, 3);
     let jobs = requests(&mut s);
@@ -447,10 +434,10 @@ fn only_the_resolved_sdk_processor_can_generate_live_ecr_without_the_host() {
     let mut s = workspace(
         "class Box\n  {{run(\"ecr/process\", \"view.ecr\", \"io\")}}\nend\nBox.count\nBox.size",
     );
-    rpc(
-        &mut s,
-        "microlite/stdlib",
-        json!({"uri":"file:///sdk/ecr/process.cr","text":"# sdk","rootUri":"file:///sdk/"}),
+    s.index_stdlib(
+        "file:///sdk/ecr/process.cr",
+        Some("# sdk"),
+        Some("file:///sdk/"),
     );
     let uri = "file:///app/view.ecr";
     open(&mut s, uri, "<% def self.count; end %>");
@@ -461,11 +448,7 @@ fn only_the_resolved_sdk_processor_can_generate_live_ecr_without_the_host() {
     assert!(defined(&mut s, 4));
     assert!(requests(&mut s).is_empty());
     let shadow = "file:///app/lib/ecr/process.cr";
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":shadow,"text":"# local generator"}),
-    );
+    s.index_source(shadow, Some("# local generator"), None);
     assert!(!defined(&mut s, 4));
     let jobs = requests(&mut s);
     assert_eq!(jobs.len(), 1);
@@ -492,11 +475,7 @@ fn dirty_generator_and_replacement_reject_old_results_even_without_host_events()
     assert!(!defined(&mut s, 5));
     let next = requests(&mut s);
     assert_eq!(next.len(), 2);
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":GENERATOR,"text":"puts :new"}),
-    );
+    s.index_source(GENERATOR, Some("puts :new"), None);
     assert!(!reply(&mut s, &next[0]["ticket"], "file", Some("bad")));
     assert!(!defined(&mut s, 7));
 }
@@ -525,10 +504,10 @@ Box.first
 Box.second"#,
     );
     for (key, name) in [("a", "first"), ("b", "second")] {
-        rpc(
-            &mut s,
-            "microlite/file",
-            json!({"uri":format!("file:///app/{key}.cr"),"text":format!("class Box; def self.{name}; end; end")}),
+        s.index_source(
+            &format!("file:///app/{key}.cr"),
+            Some(&format!("class Box; def self.{name}; end; end")),
+            None,
         );
     }
     assert!(!defined(&mut s, 5));

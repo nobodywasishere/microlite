@@ -44,7 +44,7 @@ fn project() -> Server {
         json!({"workspaceFolders":[{"uri":"file:///app"}]}),
     );
     assert_eq!(init["capabilities"]["typeDefinitionProvider"], true);
-    send(&mut s, "microlite/file", json!({"uri":LIB, "text":MODEL}));
+    s.index_source(LIB, Some(MODEL), None);
     s
 }
 
@@ -204,14 +204,16 @@ fn unsaved_imports_replace_cached_types_and_ranges_in_utf16() {
 fn template_captures_use_each_renderer_and_ignore_markup() {
     let mut s = project();
     let view = "file:///app/page.ecr";
-    send(
-        &mut s,
-        "microlite/file",
-        json!({"uri": MAIN, "text":r#"require "./model"
+    s.index_source(
+        MAIN,
+        Some(
+            r#"require "./model"
 def page(who : User); ECR.render("page.ecr"); end
 def page(who : Guest); ECR.render("page.ecr"); end
 def copy(who : User); ECR.render("page.ecr"); end
-"#}),
+"#,
+        ),
+        None,
     );
     let params = open(&mut s, view, "😀 <%= wh¦o %>");
     let hits = query(&mut s, &params);
@@ -228,15 +230,17 @@ def copy(who : User); ECR.render("page.ecr"); end
 fn macro_types_use_the_sdk_api_without_colliding_with_runtime_names() {
     const API: &str = "file:///sdk/compiler/crystal/macros.cr";
     let mut s = project();
-    send(
-        &mut s,
-        "microlite/stdlib",
-        json!({"uri":API,"rootUri":"file:///sdk","text":r#"module Crystal::Macros
+    s.index_stdlib(
+        API,
+        Some(
+            r#"module Crystal::Macros
   class ASTNode
     def id : MacroId; end
   end
   class MacroId; end
-end"#}),
+end"#,
+        ),
+        Some("file:///sdk"),
     );
     for (body, line, width) in [
         ("{{ ar¦g }}", 1, 7),
@@ -259,11 +263,7 @@ end"#}),
 #[test]
 fn reopened_types_include_distinct_visible_declarations_only() {
     let mut s = project();
-    send(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/other.cr", "text":"class User; end"}),
-    );
+    s.index_source("file:///app/other.cr", Some("class User; end"), None);
     let params = open(
         &mut s,
         MAIN,

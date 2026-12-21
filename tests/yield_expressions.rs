@@ -19,7 +19,7 @@ end
 
 fn lookup(lib: &str, src: &str, feature: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":format!("{SDK}{lib}")}}));
+    server.index_source("file:///lib.cr", Some(&format!("{SDK}{lib}")), None);
     let uri = "file:///main.cr";
     let (left, right) = src.split_once('¦').unwrap();
     let pos = json!({"line":1+left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()});

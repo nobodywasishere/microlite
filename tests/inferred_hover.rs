@@ -5,7 +5,7 @@ fn hover(source: &str, lib: &str, compact: bool) -> Value {
     let mut server = Server::default();
     let (left, right) = source.split_once('¦').unwrap();
     let uri = "file:///main.cr";
-    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":lib}}));
+    server.index_source("file:///lib.cr", Some(lib), None);
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":uri,"version":1,"text":format!("require \"./lib\"\n{left}{right}\n")

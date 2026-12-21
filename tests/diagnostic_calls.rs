@@ -273,9 +273,10 @@ fn recent_edits_get_first_use_of_the_budget_and_invalid_edits_never_stick() {
 fn syntax_precedes_semantics_and_changed_imports_supersede_cached_answers() {
     let mut s = open("require \"./lib\"\ntake(x: 1, x: 2)\ntake(1)");
     for (expected, ty) in [(0, "Int32"), (1, "String"), (0, "Int32")] {
-        s.request(
-            json!({"method":"microlite/file","params":{"uri":"file:///app/lib.cr","text":
-            format!("def take(x : {ty}); end")}}),
+        s.index_source(
+            "file:///app/lib.cr",
+            Some(&format!("def take(x : {ty}); end")),
+            None,
         );
         let items = report(&mut s);
         assert_eq!(items.len(), 1 + expected, "{ty}: {items:?}");
@@ -283,9 +284,9 @@ fn syntax_precedes_semantics_and_changed_imports_supersede_cached_answers() {
         if expected > 0 {
             assert_eq!(items[1]["code"], "argument-type");
         }
-        s.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+        s.begin_indexing();
         assert_eq!(report(&mut s), items[..1]);
-        s.request(json!({"method":"microlite/indexing","params":{"active":false}}));
+        s.finish_indexing(true);
         assert_eq!(report(&mut s), items);
     }
 }
@@ -337,9 +338,12 @@ fn potential_overloads_affect_only_the_lookup_that_depends_on_them() {
             "microliteHost":{"platform":"darwin","arch":"arm64"},
             "workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr"}]}}]
         }}));
-        s.request(json!({"method":"microlite/stdlib","params":{"rootUri":"file:///sdk",
-            "uri":"file:///sdk/prelude.cr","text":"class Object; end\nclass Class; end\nclass Reference; end\nstruct Int32; end\n"}}));
-        s.request(json!({"method":"microlite/file","params":{"uri":"file:///app/extra.cr","text":optional}}));
+        s.index_stdlib(
+            "file:///sdk/prelude.cr",
+            Some("class Object; end\nclass Class; end\nclass Reference; end\nstruct Int32; end\n"),
+            Some("file:///sdk"),
+        );
+        s.index_source("file:///app/extra.cr", Some(optional), None);
         let branch = if inline {
             optional
         } else {

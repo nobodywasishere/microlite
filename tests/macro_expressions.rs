@@ -59,7 +59,7 @@ fn run(method: &str, source: &str) -> Value {
     server.request(json!({"method":"initialize","params":{"workspaceFolders":[
         {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["active"]}]}}
     ]}}));
-    server.request(json!({"method":"microlite/file","params":{"uri":LIBRARY,"text":LIB}}));
+    server.index_source(LIBRARY, Some(LIB), None);
     let marked = format!("require \"./tools\"\n{source}\n");
     open(&mut server, CLIENT, &marked.replace('¦', ""));
     query(&mut server, method, &marked)

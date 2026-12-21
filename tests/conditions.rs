@@ -15,7 +15,7 @@ fn query(method: &str, marked: &str) -> Value {
     let mut s = Server::default();
     let uri = "file:///app.cr";
     let (before, after) = marked.split_once('¦').unwrap();
-    s.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr", "text":LIB}}));
+    s.index_source("file:///lib.cr", Some(LIB), None);
     s.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":uri,"version":1,"text":format!("require \"./lib\"\n{before}{after}\n")

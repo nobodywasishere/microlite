@@ -26,7 +26,7 @@ end"#;
 
 fn query(lib: &str, method: &str, body: &str) -> Value {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{"uri":"file:///lib.cr","text":lib}}));
+    server.index_source("file:///lib.cr", Some(lib), None);
     let source = format!("require \"./lib\"\ntable = Store::Table.new\n{body}");
     let (left, right) = source.split_once('¦').unwrap();
     let uri = "file:///view.cr";

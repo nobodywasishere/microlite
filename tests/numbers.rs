@@ -46,9 +46,7 @@ fn query(kind: &str, snippet: &str) -> Value {
     let uri = "file:///check.cr";
     let (before, after) = snippet.split_once('¦').unwrap();
     let text = format!("require \"./numbers\"\n{before}{after}\n");
-    server.request(
-        json!({"method":"microlite/file","params":{"uri":"file:///numbers.cr","text":LIB}}),
-    );
+    server.index_source("file:///numbers.cr", Some(LIB), None);
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":text,"version":1}}}));
     let position = json!({"line":before.matches('\n').count()+1, "character":before.rsplit('\n').next().unwrap().encode_utf16().count()});
     let reply = server.request(json!({"id":1,"method":format!("textDocument/{kind}"),"params":{

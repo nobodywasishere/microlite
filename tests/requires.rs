@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 const MAIN: &str = "file:///app/src/main.cr";
 
 fn add(s: &mut Server, uri: &str) {
-    s.request(json!({"method":"microlite/file","params":{"uri":uri,"text":"class User; end"}}));
+    s.index_source(uri, Some("class User; end"), None);
 }
 
 fn open(s: &mut Server, uri: &str, text: &str) {
@@ -96,9 +96,7 @@ fn package_paths_are_resolved_in_the_current_workspaces_lib_and_indexed_sdk() {
     ] {
         add(&mut s, key);
     }
-    s.request(
-        json!({"method":"microlite/stdlib","params":{"uri":builder,"text":"class Builder; end"}}),
-    );
+    s.index_stdlib(builder, Some("class Builder; end"), None);
     assert_eq!(
         labels(&complete(&mut s, "require \"we¦\"")),
         ["web", "web/pages", "web/route"]
@@ -244,7 +242,7 @@ fn shard_layout_collisions_follow_crystal_search_order_and_update_on_delete() {
                 .count(),
             1
         );
-        s.request(json!({"method":"microlite/file","params":{"uri":key,"text":null}}));
+        s.index_source(key, None, None);
     }
     assert_eq!(complete(&mut s, "require \"pkg/mo¦\""), json!([]));
 }
@@ -300,9 +298,7 @@ fn unsaved_siblings_can_be_required_until_closed() {
 fn sdk(s: &mut Server, name: &str, source: &str) {
     let root = "file:///SDK%20root/src";
     let name = name.replace('λ', "%CE%BB");
-    s.request(json!({"method":"microlite/stdlib","params":{
-        "rootUri":root, "uri":format!("{root}/{name}.cr"),"text":source
-    }}));
+    s.index_stdlib(&format!("{root}/{name}.cr"), Some(source), Some(root));
 }
 
 #[test]
@@ -334,7 +330,7 @@ fn a_nonrecursive_glob_stops_at_the_first_indexed_directory_even_without_direct_
     open(&mut s, direct, "class Local; end");
     resolves(&mut s, "json/*", direct);
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":direct}}}));
-    s.request(json!({"method":"microlite/file","params":{"uri":nested,"text":null}}));
+    s.index_source(nested, None, None);
     resolves(&mut s, "json/*", sdk_file);
 }
 
@@ -368,7 +364,7 @@ fn nested_sdk_files_are_available_before_the_prelude_and_respect_shard_precedenc
             .unwrap()
             .is_empty()
     );
-    s.request(json!({"method":"microlite/file","params":{"uri":shard,"text":null}}));
+    s.index_source(shard, None, None);
     let defs = query(&mut s, MAIN, "require \"alpha\"\nCli¦ent", "definition");
     assert_eq!(
         defs[0]["uri"],
@@ -516,10 +512,8 @@ fn workspace_prelude_members_keep_the_active_programs_order_across_file_switches
         ("optional", ""),
     ] {
         let text = format!("{body}\n{source}");
-        s.request(
-            json!({"method":"microlite/stdlib","params":{"uri":uri(name),"rootUri":sdk,"text":text}}),
-        );
-        s.request(json!({"method":"microlite/file","params":{"uri":uri(name),"text":text}}));
+        s.index_stdlib(&uri(name), Some(&text), Some(sdk));
+        s.index_source(&uri(name), Some(&text), None);
     }
     let locations = |s: &mut Server, path: &str| {
         let result = query(s, path, "class Marker; end\nMa¦rker.new\n", "definition");
@@ -578,7 +572,7 @@ fn document_links_follow_actual_load_paths_quote_bounds_and_unsaved_overlays() {
     let sdk = "file:///sdk/string.cr";
     add(&mut s, web);
     open(&mut s, local, "class Draft; end");
-    s.request(json!({"method":"microlite/stdlib","params":{"uri":sdk,"text":"class String; end"}}));
+    s.index_stdlib(sdk, Some("class String; end"), None);
     open(
         &mut s,
         MAIN,

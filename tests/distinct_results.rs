@@ -21,7 +21,7 @@ class Menu
   end
 end"#
     );
-    server.request(json!({"method":"microlite/file","params":{"uri":MENU,"text":source}}));
+    server.index_source(MENU, Some(&source), None);
     let (before, after) = client.split_once('¦').unwrap();
     let text = format!("require \"./menu\"\ndef inspect_menu\n{before}{after}\nend");
     server.request(json!({"method":"textDocument/didOpen","params":{

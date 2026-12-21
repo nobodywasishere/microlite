@@ -26,12 +26,8 @@ fn setup() -> Server {
     let main = "require \"./lib\"\nrequire \"./model\"\nRow.first\nRow.second";
     let leaf = "require \"./model\"\nRow.first\nRow.second";
     for (uri, text) in [(MAIN, main), (LIB, EXPOSE), (MODEL, ROW), (DETACHED, leaf)] {
-        request(
-            &mut s,
-            "microlite/stdlib",
-            json!({"uri":uri,"text":text,"rootUri":"file:///app/src"}),
-        );
-        request(&mut s, "microlite/file", json!({"uri":uri,"text":text}));
+        s.index_stdlib(uri, Some(text), Some("file:///app/src"));
+        s.index_source(uri, Some(text), None);
         if uri != LIB {
             request(
                 &mut s,
@@ -68,7 +64,7 @@ fn detached_sdk_file_and_main_see_only_their_own_macro_providers() {
     }
     // The entrypoint is inactive when a watcher replaces its macro provider.
     let changed = EXPOSE.replace("{{n.id}}", "second");
-    request(&mut s, "microlite/file", json!({"uri":LIB,"text":changed}));
+    s.index_source(LIB, Some(&changed), None);
     assert_eq!(jump(&mut s, MAIN, 2), json!([]));
     assert_eq!(jump(&mut s, MAIN, 3)[0]["uri"], MODEL);
     assert_eq!(jump(&mut s, DETACHED, 2), json!([]));

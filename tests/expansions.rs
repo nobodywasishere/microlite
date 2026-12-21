@@ -1,4 +1,4 @@
-use microlite::Server;
+use microlite::{Expansion, Server};
 use serde_json::{Value, json};
 
 const ROOT: &str = "file:///app";
@@ -29,7 +29,7 @@ fn setup() -> Server {
         "initialize",
         json!({"workspaceFolders":[{"uri":ROOT},{"uri":"file:///app/other"}]}),
     );
-    rpc(&mut s, "microlite/file", json!({"uri":SOURCE,"text":CODE}));
+    s.index_source(SOURCE, Some(CODE), None);
     open(
         &mut s,
         MAIN,
@@ -38,23 +38,51 @@ fn setup() -> Server {
     s
 }
 
-fn begin(s: &mut Server) -> Value {
-    rpc(s, "microlite/beginExpansions", json!({"rootUri":ROOT}))
+fn begin(s: &mut Server) -> u64 {
+    s.begin_expansions(ROOT).unwrap()
 }
-fn apply(s: &mut Server, ticket: Value) -> Value {
-    rpc(
-        s,
-        "microlite/expansions",
-        json!({"rootUri":"file:///app/", "ticket":ticket,"records":[
-            [SOURCE,2,3,"Widget","def price(count : Int32) : Float64; 1.0; end"],
-            [SOURCE,2,3,"Widget","def price(currency : String) : String; currency; end"],
-            [SOURCE,2,3,"Widget","def broken("],
-            [SOURCE,99,3,"Widget","def invalid; end"],
-            ["file:///app/other/types.cr",1,1,"Widget","def foreign; end"],
-            ["file:///missing.cr",1,1,"Widget","def absent; end"]
-        ]}),
+
+fn field(uri: &str, source: &str) -> Expansion {
+    Expansion(uri.into(), 2, 3, "Widget".into(), source.into())
+}
+
+fn apply(s: &mut Server, ticket: u64) -> bool {
+    s.install_expansions(
+        "file:///app/",
+        ticket,
+        &[
+            field(SOURCE, "def price(count : Int32) : Float64; 1.0; end"),
+            field(
+                SOURCE,
+                "def price(currency : String) : String; currency; end",
+            ),
+            field(SOURCE, "def broken("),
+            Expansion(
+                SOURCE.into(),
+                99,
+                3,
+                "Widget".into(),
+                "def invalid; end".into(),
+            ),
+            Expansion(
+                "file:///app/other/types.cr".into(),
+                1,
+                1,
+                "Widget".into(),
+                "def foreign; end".into(),
+            ),
+            Expansion(
+                "file:///missing.cr".into(),
+                1,
+                1,
+                "Widget".into(),
+                "def absent; end".into(),
+            ),
+        ],
     )
+    .unwrap()
 }
+
 fn query(s: &mut Server, method: &str, col: u32) -> Value {
     rpc(
         s,
@@ -67,8 +95,8 @@ fn compiled_methods_use_real_source_and_never_offer_a_rename() {
     let mut s = setup();
     assert_eq!(query(&mut s, "definition", 9), json!([]));
     let ticket = begin(&mut s);
-    assert_eq!(apply(&mut s, ticket.clone()), true);
-    assert_eq!(apply(&mut s, ticket), false);
+    assert!(apply(&mut s, ticket));
+    assert!(!apply(&mut s, ticket));
     let hits = query(&mut s, "definition", 9);
     assert_eq!(
         hits,
@@ -105,8 +133,8 @@ fn disk_changes_supersede_compilation_and_open_edits_hide_generated_bindings() {
     let mut s = setup();
     let stale = begin(&mut s);
     let current = begin(&mut s);
-    assert_eq!(apply(&mut s, stale), false);
-    assert_eq!(apply(&mut s, current), true);
+    assert!(!apply(&mut s, stale));
+    assert!(apply(&mut s, current));
     let hits = query(&mut s, "definition", 9);
     assert_eq!(hits[0]["uri"], SOURCE);
     open(&mut s, SOURCE, CODE);
@@ -123,25 +151,13 @@ fn disk_changes_supersede_compilation_and_open_edits_hide_generated_bindings() {
         json!({"textDocument":{"uri":SOURCE}}),
     );
     assert_eq!(query(&mut s, "definition", 9), hits);
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/other/types.cr","text":"class Box; end"}),
-    );
+    s.index_source("file:///app/other/types.cr", Some("class Box; end"), None);
     assert_eq!(query(&mut s, "definition", 9), hits);
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":"file:///app/macros.cr","text":"# new"}),
-    );
+    s.index_source("file:///app/macros.cr", Some("# new"), None);
     assert_eq!(query(&mut s, "definition", 9), json!([]));
     let ticket = begin(&mut s);
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":SOURCE,"text":"class Widget; end"}),
-    );
-    assert_eq!(apply(&mut s, ticket), false);
+    s.index_source(SOURCE, Some("class Widget; end"), None);
+    assert!(!apply(&mut s, ticket));
     assert_eq!(query(&mut s, "definition", 9), json!([]));
 }
 
@@ -149,25 +165,30 @@ fn disk_changes_supersede_compilation_and_open_edits_hide_generated_bindings() {
 fn a_reflected_owner_does_not_shadow_its_real_type_declaration_in_another_file() {
     let mut s = setup();
     let origin = "file:///app/emit.cr";
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":origin,"text":"generate\n"}),
-    );
+    s.index_source(origin, Some("generate\n"), None);
     open(
         &mut s,
         MAIN,
         "require \"./widget\"\nrequire \"./emit\"\nWidget.new.total",
     );
     let ticket = begin(&mut s);
-    rpc(
-        &mut s,
-        "microlite/expansions",
-        json!({"rootUri":ROOT,"ticket":ticket,"records":[
-            [origin,1,1,"","class Widget; end"],
-            [origin,1,1,"Widget","def total; 10; end"]
-        ]}),
-    );
+    let records = [
+        Expansion(
+            origin.into(),
+            1,
+            1,
+            String::new(),
+            "class Widget; end".into(),
+        ),
+        Expansion(
+            origin.into(),
+            1,
+            1,
+            "Widget".into(),
+            "def total; 10; end".into(),
+        ),
+    ];
+    assert_eq!(s.install_expansions(ROOT, ticket, &records), Some(true));
     let ty = query(&mut s, "definition", 2);
     assert_eq!(ty.as_array().unwrap().len(), 1, "{ty}");
     assert_eq!(ty[0]["uri"], SOURCE);
@@ -178,7 +199,7 @@ fn a_reflected_owner_does_not_shadow_its_real_type_declaration_in_another_file()
 fn a_partial_call_after_a_multiline_invocation_keeps_its_generated_members() {
     let mut s = setup();
     let code = "class Widget\n  add_fields(\n    :price\n  )\nend\nWidget.new.price(1)\n";
-    rpc(&mut s, "microlite/file", json!({"uri":SOURCE,"text":code}));
+    s.index_source(SOURCE, Some(code), None);
     open(&mut s, SOURCE, code);
     let ticket = begin(&mut s);
     let partial = code.replace("price(1)", "");
@@ -203,7 +224,7 @@ fn a_partial_call_after_a_multiline_invocation_keeps_its_generated_members() {
     };
     edit(&mut s, 2, &partial);
     // An edit can also arrive after the compiler has started.
-    assert_eq!(apply(&mut s, ticket), true);
+    assert!(apply(&mut s, ticket));
     assert!(completes(&mut s));
     edit(&mut s, 3, &partial.replace(":price", ":total"));
     assert!(!completes(&mut s));
@@ -235,11 +256,7 @@ fn saved_and_live_declarations_share_the_literal_location_and_keep_distinct_over
     def size; end
   {% end %}
 end"#;
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":SOURCE,"text":source}),
-    );
+    s.index_source(SOURCE, Some(source), None);
     open(
         &mut s,
         MAIN,
@@ -264,15 +281,8 @@ end"#;
         "def convert(input : ::Pointer(UInt8), callback : ::Pointer(Void) -> ::Pointer(Void)); end",
         "def size; end",
     ]
-    .map(|method| json!([SOURCE, 2, 3, "Widget", method]));
-    assert_eq!(
-        rpc(
-            &mut s,
-            "microlite/expansions",
-            json!({"rootUri":ROOT,"ticket":ticket,"records":records})
-        ),
-        true
-    );
+    .map(|method| field(SOURCE, method));
+    assert_eq!(s.install_expansions(ROOT, ticket, &records), Some(true));
     assert_eq!(targets(&mut s, 2), overloads);
     assert_eq!(targets(&mut s, 3), size);
 }
@@ -289,27 +299,19 @@ fn a_workspace_sdk_drops_compiled_declarations_on_refresh_and_save() {
     // includes both ordinary declarations and any compiler snapshot.
     let source =
         format!("{CODE}\nmacro stamp\n  def self.stamped; end\nend\nclass Widget\n  stamp\nend");
-    rpc(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":ROOT,"uri":SOURCE,"text":source}),
-    );
-    rpc(
-        &mut s,
-        "microlite/file",
-        json!({"uri":SOURCE,"text":source}),
-    );
+    s.index_stdlib(SOURCE, Some(&source), Some(ROOT));
+    s.index_source(SOURCE, Some(&source), None);
     let text = "require \"./widget\"\nwidget = Widget.new\nwidget.price(2)\n";
     open(&mut s, MAIN, text);
     let has_price = |s: &mut Server| !query(s, "definition", 9).as_array().unwrap().is_empty();
     assert!(!has_price(&mut s));
     let ticket = begin(&mut s);
-    assert_eq!(apply(&mut s, ticket), true);
+    assert!(apply(&mut s, ticket));
     assert!(has_price(&mut s));
     let ticket = begin(&mut s);
     assert!(!has_price(&mut s));
-    assert_eq!(apply(&mut s, ticket), true);
+    assert!(apply(&mut s, ticket));
     assert!(has_price(&mut s));
-    rpc(&mut s, "microlite/file", json!({"uri":MAIN,"text":text}));
+    s.index_source(MAIN, Some(text), None);
     assert!(!has_price(&mut s));
 }

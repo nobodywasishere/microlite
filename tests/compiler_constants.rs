@@ -133,9 +133,13 @@ fn imports_use_the_same_target_as_macro_definitions() {
         json!({"path":"main.cr","flags":["mode=fast"],"compilerConstants":{"LLVM_VERSION":"19.0.0"}}),
     );
     for (file, method) in [("one", "one"), ("two", "two")] {
-        s.request(json!({"method":"microlite/file","params":{
-            "uri":format!("file:///app/{file}.cr"),"text":format!("class Example; def self.generated_{method}; end; end")
-        }}));
+        s.index_source(
+            &format!("file:///app/{file}.cr"),
+            Some(&format!(
+                "class Example; def self.generated_{method}; end; end"
+            )),
+            None,
+        );
     }
     let body = r#"{% if flag?(:mode) == "fast" && host_flag?(:apple) && compare_versions(Crystal::LLVM_VERSION, "18.0.0") >= 0 %}
   require "./one"
@@ -246,9 +250,11 @@ end"#;
 fn env_uses_only_configured_analysis_inputs_for_imports_and_guards() {
     let mut s =
         setup(json!({"path":"main.cr", "macroEnv":{"MODE":"fast","ABSENT":null,"EMPTY":""}}));
-    s.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///app/fast.cr","text":"class Example; def self.generated_fast; end; end"
-    }}));
+    s.index_source(
+        "file:///app/fast.cr",
+        Some("class Example; def self.generated_fast; end; end"),
+        None,
+    );
     let body = r#"{% if env("MODE") == "fast" %}
   require "./fast"
 {% end %}

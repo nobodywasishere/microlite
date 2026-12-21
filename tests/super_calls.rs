@@ -11,9 +11,7 @@ fn ask(source: &str, method: &str, parents: &str) -> Value {
         json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}),
     );
     if !parents.is_empty() {
-        server.request(
-            json!({"method":"microlite/file","params":{"uri":"file:///app/parent.cr","text":parents}}),
-        );
+        server.index_source("file:///app/parent.cr", Some(parents), None);
     }
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{

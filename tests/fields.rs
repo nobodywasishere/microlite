@@ -7,7 +7,7 @@ const MAIN: &str = "file:///main.cr";
 
 fn query(lib: &str, usage: &str, method: &str) -> Value {
     let mut s = Server::default();
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+    s.index_source(LIB, Some(lib), None);
     let source = format!("require \"./models\"\n{usage}");
     let (prefix, _) = source.split_once('¦').unwrap();
     let line = prefix.matches('\n').count();

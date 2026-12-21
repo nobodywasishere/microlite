@@ -15,7 +15,7 @@ const PIPE: &str = "class Pipe\n include Input\n include Output\nend\n";
 
 fn workspace(lib: &str) -> Server {
     let mut s = Server::default();
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+    s.index_source(LIB, Some(lib), None);
     s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
         "uri":MAIN,"version":1,"text":"require \"./ports\"\ndef copy(port)\n  port.read\n  port.write(1)\nend"
     }}}));
@@ -141,9 +141,11 @@ fn a_truncated_search_cannot_claim_a_unique_implementation() {
 #[test]
 fn include_changes_recompute_cached_positive_and_negative_answers() {
     let mut s = workspace(&format!("{MEMBERS}{PIPE}"));
-    s.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///app/hidden.cr","text":"class Other; include Input; include Output; end"
-    }}));
+    s.index_source(
+        "file:///app/hidden.cr",
+        Some("class Other; include Input; include Output; end"),
+        None,
+    );
     check(&mut s, Some("Pipe"));
     s.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
@@ -160,8 +162,8 @@ fn top_level_includes_expose_required_helpers_until_removed() {
     let mut s = Server::default();
     let imports = "file:///app/imports.cr";
     let helpers = "module Helpers\n  def matches(value) : Bool; true; end\nend\nmodule DSL\n  include Helpers\nend";
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":helpers}}));
-    s.request(json!({"method":"microlite/file","params":{"uri":imports,"text":"require \"./ports\"\ninclude DSL"}}));
+    s.index_source(LIB, Some(helpers), None);
+    s.index_source(imports, Some("require \"./ports\"\ninclude DSL"), None);
     s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
         "uri":MAIN,"version":1,"text":"require \"./imports\"\ntrue.should matches(1)\nclass Example\n  def run\n    matches(2)\n  end\nend"
     }}}));
@@ -185,8 +187,6 @@ fn top_level_includes_expose_required_helpers_until_removed() {
             "{items}"
         );
     }
-    s.request(
-        json!({"method":"microlite/file","params":{"uri":imports,"text":"require \"./ports\""}}),
-    );
+    s.index_source(imports, Some("require \"./ports\""), None);
     assert_eq!(query(&mut s, "definition", 1, 14), json!([]));
 }

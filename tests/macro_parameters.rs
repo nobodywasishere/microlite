@@ -57,10 +57,10 @@ fn query(source: &str, method: &str) -> Value {
         "initialize",
         json!({"workspaceFolders":[{"uri":"file:///app"}]}),
     );
-    send(
-        &mut server,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk", "uri":"file:///sdk/compiler/crystal/macros.cr","text":API}),
+    server.index_stdlib(
+        "file:///sdk/compiler/crystal/macros.cr",
+        Some(API),
+        Some("file:///sdk"),
     );
     let text = format!("{RUNTIME}{}", source.replace('¦', ""));
     send(

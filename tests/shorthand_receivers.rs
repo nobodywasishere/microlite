@@ -31,8 +31,7 @@ end"#;
 
 fn query(method: &str, body: &str) -> Value {
     let mut server = Server::default();
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":LIB}}));
+    server.index_source("file:///model.cr", Some(LIB), None);
     let source = format!(
         "require \"./model\"\nclass Child\n def read(items : Array(Model::Item)?, shelf : Shelf?)\n {body}\n end\nend"
     );

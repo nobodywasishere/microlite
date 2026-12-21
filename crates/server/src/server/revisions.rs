@@ -414,9 +414,7 @@ mod tests {
     fn deleted_paths_retire_only_when_the_last_overlay_closes() {
         let mut server = Server::default();
         let uri = "file:///app/buffer.cr";
-        server
-            .dispatch("microlite/file", &json!({"uri":uri, "text":"old"}))
-            .unwrap();
+        server.index_source(uri, Some("old"), None);
         server
             .dispatch(
                 "textDocument/didOpen",
@@ -426,9 +424,7 @@ mod tests {
         let revision = server.revisions.now;
         server.dispatch("textDocument/didChange",&json!({"textDocument":{"uri":uri,"version":1},"contentChanges":[{"text":"stale"}]})).unwrap();
         assert_eq!(server.revisions.now, revision);
-        server
-            .dispatch("microlite/file", &json!({"uri":uri,"text":null}))
-            .unwrap();
+        server.index_source(uri, None, None);
         assert!(server.revisions.files.contains_key(uri));
         server
             .dispatch(
@@ -443,9 +439,7 @@ mod tests {
     fn foreign_documents_do_not_invalidate_built_programs() {
         let mut server = Server::default();
         let uri = "file:///app/main.cr";
-        server
-            .dispatch("microlite/file", &json!({"uri":uri, "text":"def run; end"}))
-            .unwrap();
+        server.index_source(uri, Some("def run; end"), None);
         let program = server.revisions.program;
         // An editor's git: copy of the file differs from every disk entry.
         let copy = "git:/app/main.cr?%7B%22ref%22%3A%22HEAD%22%7D";

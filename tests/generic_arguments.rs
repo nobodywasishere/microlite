@@ -38,8 +38,7 @@ fn check(expression: &str, expected: Option<&str>) {
 fn hover(expression: &str) -> Option<String> {
     let (left, right) = expression.split_once('¦').unwrap();
     let mut server = Server::default();
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///model.cr","text":LIB}}));
+    server.index_source("file:///model.cr", Some(LIB), None);
     let uri = "file:///main.cr";
     let text = format!(
         "require \"./model\"\ndef read(items : Array(Item), grid : Array(Array(Item)), table : Dict(String, Item), mixed : Pair(Item, String), buffer : Buffer(UInt8, 2))\n {left}{right}\nend"

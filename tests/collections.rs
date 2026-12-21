@@ -53,8 +53,7 @@ def take(item : Entry, label); end
 
 fn query(method: &str, expression: &str, probe: &str) -> Value {
     let mut server = Server::default();
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///hash.cr","text":LIB}}));
+    server.index_source("file:///hash.cr", Some(LIB), None);
     let uri = "file:///loader.cr";
     let source = format!(
         r#"require "./hash"

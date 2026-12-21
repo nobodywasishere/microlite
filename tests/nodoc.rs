@@ -6,7 +6,7 @@ const APP: &str = "file:///app/main.cr";
 const SHARD: &str = "file:///app/lib/client/src/client.cr";
 
 fn file(server: &mut Server, uri: &str, text: &str) {
-    server.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
+    server.index_source(uri, Some(text), None);
 }
 
 fn query(server: &mut Server, uri: &str, source: &str, method: &str) -> Value {
@@ -205,7 +205,7 @@ fn sdk_internals_stay_local_and_unsaved_edits_recheck_the_marker() {
     let lib = format!("{sdk}prelude.cr");
     let text = "class String\n # :nodoc:\n def test_internal; end\n def test_public; end\nend";
     s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
-    s.request(json!({"method":"microlite/stdlib","params":{"rootUri":sdk,"uri":lib,"text":text}}));
+    s.index_stdlib(&lib, Some(text), Some(sdk));
     let code = "\"\".test_¦";
     assert_eq!(labels(&mut s, APP, code), ["test_public"]);
     assert_eq!(
@@ -257,9 +257,7 @@ fn windows_manifest_aliases_share_boundaries_without_folding_crystal_names() {
             ["info", "internal"]
         );
         assert!(labels(&mut s, &uri, &caller.replace(".i", ".I")).is_empty());
-        s.request(json!({"method":"microlite/file","params":{
-            "uri":"file:///C:/MY%20APP/Packages/Auth/shard.yml","text":null
-        }}));
+        s.index_source("file:///C:/MY%20APP/Packages/Auth/shard.yml", None, None);
         assert_eq!(labels(&mut s, &uri, caller), ["info", "internal"]);
     }
 }
@@ -284,10 +282,11 @@ fn sdk_aliases_fold_case_only_for_windows_file_uris() {
     ] {
         let mut s = Server::default();
         s.request(json!({"method":"initialize","params":{"microliteHost":{"platform":host}}}));
-        s.request(json!({"method":"microlite/stdlib","params":{
-            "rootUri":sdk, "uri":format!("{sdk}prelude.cr"),
-            "text":"class String\n # :nodoc:\n def test_internal; end\n def test_public; end\nend"
-        }}));
+        s.index_stdlib(
+            &format!("{sdk}prelude.cr"),
+            Some("class String\n # :nodoc:\n def test_internal; end\n def test_public; end\nend"),
+            Some(sdk),
+        );
         let expected = if same_shard {
             vec!["test_internal", "test_public"]
         } else {

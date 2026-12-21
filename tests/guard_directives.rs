@@ -36,15 +36,17 @@ fn setup() -> Server {
             {"name":"next", "path":"main.cr","crystalVersion":"1.23.0-dev", "flags":["preview", "nested"]}
         ]}}]}),
     );
-    rpc(
-        &mut server,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":API,"text":r#"module Crystal::Macros
+    server.index_stdlib(
+        API,
+        Some(
+            r#"module Crystal::Macros
   # Tests a flag.
   def flag?(name) : BoolLiteral; end
   # Compares versions.
   def compare_versions(v1 : StringLiteral, v2 : StringLiteral) : NumberLiteral; end
-end"#}),
+end"#,
+        ),
+        Some("file:///sdk"),
     );
     rpc(
         &mut server,

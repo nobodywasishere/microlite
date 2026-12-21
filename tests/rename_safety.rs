@@ -11,10 +11,10 @@ fn rename(source: &str, importer: &str, name: &str) -> Value {
         json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}),
     );
     if !importer.is_empty() {
-        server.request(
-            json!({"method":"microlite/file","params":{"uri":"file:///app/consumer.cr",
-                "text":format!("require \"./main\"\n{importer}")
-            }}),
+        server.index_source(
+            "file:///app/consumer.cr",
+            Some(&format!("require \"./main\"\n{importer}")),
+            None,
         );
     }
     server.request(

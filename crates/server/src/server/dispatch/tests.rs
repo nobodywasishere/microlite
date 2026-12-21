@@ -84,17 +84,18 @@ fn full_sync_requires_a_valid_final_replacement_only_on_newer_versions() {
 
 #[test]
 fn only_explicit_null_deletes_indexed_text() {
-    for method in ["microlite/file", "microlite/stdlib"] {
+    for op in ["file", "stdlib"] {
         let mut server = Server::default();
+        let parse = |params: Value| serde_json::from_value(json!({"op":op,"params":params}));
         server
-            .dispatch(method, &json!({"uri":URI,"text":"class Box; end"}))
+            .host(parse(json!({"uri":URI,"text":"class Box; end"})).unwrap())
             .unwrap();
         for malformed in [json!({"uri":URI}), json!({"uri":URI,"text":[]})] {
-            assert_eq!(server.dispatch(method, &malformed), Err(INVALID));
+            assert!(parse(malformed).is_err());
             assert!(server.disk.contains_key(URI));
         }
         server
-            .dispatch(method, &json!({"uri":URI,"text":null}))
+            .host(parse(json!({"uri":URI,"text":null})).unwrap())
             .unwrap();
         assert!(!server.disk.contains_key(URI));
     }
@@ -198,7 +199,7 @@ fn interrupted_macro_expansion_never_publishes_a_partial_graph() {
         + "call_39";
     s.load_project_cache(&[]);
     s.load_graph_cache(&[]);
-    s.request(json!({"method":"microlite/file","params":{"uri":URI,"text":text}}));
+    s.index_source(URI, Some(&text), None);
     s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":URI,"text":text,"version":1}}}));
     let query = json!({"id":1,"method":"textDocument/definition","params":{"textDocument":{"uri":URI},"position":{"line":40,"character":2}}});
     let checks = AtomicUsize::new(0);

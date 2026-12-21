@@ -16,7 +16,7 @@ fn rpc(s: &mut Server, method: &str, params: Value) -> Value {
 }
 
 fn disk(s: &mut Server, uri: &str, text: &str) {
-    rpc(s, "microlite/file", json!({"uri":uri,"text":text}));
+    s.index_source(uri, Some(text), None);
 }
 
 fn open(s: &mut Server, uri: &str, language: &str, text: &str) {

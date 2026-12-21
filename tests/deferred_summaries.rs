@@ -54,9 +54,7 @@ class String
   end
 end"#
     );
-    s.request(json!({"method":"microlite/stdlib","params":{
-        "rootUri":"file:///sdk","uri":"file:///sdk/prelude.cr","text":sdk
-    }}));
+    s.index_stdlib("file:///sdk/prelude.cr", Some(&sdk), Some("file:///sdk"));
     open(
         &mut s,
         MAIN,
@@ -81,7 +79,7 @@ fn recovered_returns_follow_changes_to_closed_and_unsaved_sources() {
         )
     };
     let disk = source("1");
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":disk}}));
+    s.index_source(LIB, Some(&disk), None);
     open(
         &mut s,
         MAIN,
@@ -96,7 +94,7 @@ fn recovered_returns_follow_changes_to_closed_and_unsaved_sources() {
         expect(&mut s, 2, "value", ty);
     }
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":LIB}}}));
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":source("false")}}));
+    s.index_source(LIB, Some(&source("false")), None);
     expect(&mut s, 2, "value", "~Bool");
 }
 
@@ -120,7 +118,7 @@ end"#,
         padding(),
         padding()
     );
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":source}}));
+    s.index_source(LIB, Some(&source), None);
     open(
         &mut s,
         MAIN,
@@ -151,7 +149,7 @@ end
 {{% end %}}"#,
         padding()
     );
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":source}}));
+    s.index_source(LIB, Some(&source), None);
     open(
         &mut s,
         MAIN,
@@ -168,7 +166,7 @@ end
 fn fallbacks_join_repeated_yields_with_their_distinct_siblings() {
     let mut s = Server::default();
     let lib = format!("def walk(&)\n{}  yield :done\nend", "  yield 1\n".repeat(9));
-    s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+    s.index_source(LIB, Some(&lib), None);
     open(
         &mut s,
         MAIN,
@@ -196,7 +194,7 @@ fn loop_carried_returns_require_a_stable_type_across_all_writes() {
             "def scan(found : Bool)\n{}  count = {initial}\n  while found\n    return count if ready\n    {update}\n  end\n  nil\nend",
             padding()
         );
-        s.request(json!({"method":"microlite/file","params":{"uri":LIB,"text":lib}}));
+        s.index_source(LIB, Some(&lib), None);
         open(
             &mut s,
             MAIN,

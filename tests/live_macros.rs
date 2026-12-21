@@ -37,7 +37,7 @@ fn workspace(lib: &str, model: &str, body: &str) -> Server {
         json!({"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":["preview"]}]}}]}),
     );
     for (uri, text) in [(LIB, lib), (MODEL, model)] {
-        request(&mut s, "microlite/file", json!({"uri":uri,"text":text}));
+        s.index_source(uri, Some(text), None);
     }
     open(&mut s, MAIN, &format!("require \"./model\"\n{body}\n"));
     s
@@ -279,18 +279,16 @@ fn recursion_unknown_host_operations_and_bad_output_are_isolated() {
 fn pending_saved_build_cannot_shadow_an_edit_in_a_different_file() {
     let mut s = workspace(EMIT, USE, "Scores.first_score(1)\nScores.first_rank(1)");
     let root = "file:///app";
-    let ticket = request(&mut s, "microlite/beginExpansions", json!({"rootUri":root}));
+    let ticket = s.begin_expansions(root).unwrap();
     open(&mut s, LIB, &EMIT.replace("_score", "_rank"));
-    assert_eq!(
-        request(
-            &mut s,
-            "microlite/expansions",
-            json!({"rootUri":root,"ticket":ticket,"records":[
-                [MODEL,3,8,"Scores","def self.first_score(count : Int32) : Int32; end"]
-            ]})
-        ),
-        true
+    let record = microlite::Expansion(
+        MODEL.into(),
+        3,
+        8,
+        "Scores".into(),
+        "def self.first_score(count : Int32) : Int32; end".into(),
     );
+    assert_eq!(s.install_expansions(root, ticket, &[record]), Some(true));
     assert_eq!(def(&mut s, 1, 10), json!([]));
     assert_eq!(def(&mut s, 2, 10)[0]["uri"], MODEL);
     change(&mut s, LIB, 2, "# removed");
@@ -374,11 +372,7 @@ end
 macro describe(name)
   def self.{{ name.id }}; end
 end"#;
-    request(
-        &mut s,
-        "microlite/stdlib",
-        json!({"rootUri":"file:///sdk","uri":sdk,"text":source}),
-    );
+    s.index_stdlib(sdk, Some(source), Some("file:///sdk"));
     let other = "file:///other/main.cr";
     for uri in [MAIN, other] {
         open(

@@ -8,7 +8,7 @@ fn open(s: &mut Server, uri: &str, src: &str) {
     s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":src,"version":1}}}));
 }
 fn add(s: &mut Server, uri: &str, src: &str) {
-    s.request(json!({"method":"microlite/file","params":{"uri":uri,"text":src}}));
+    s.index_source(uri, Some(src), None);
 }
 fn query(s: &mut Server, uri: &str, line: usize, character: usize) -> Vec<Value> {
     let res=s.request(json!({"id":2,"method":"textDocument/implementation","params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character}}})).unwrap();

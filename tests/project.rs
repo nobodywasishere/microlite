@@ -13,9 +13,11 @@ fn selected_files(source: &str, flags: &[&str], files: &[&str]) -> Vec<String> {
         {"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr","flags":flags}]}}
     ]}}));
     for file in files {
-        server.request(json!({"method":"microlite/file","params":{
-            "uri":format!("file:///app/{file}.cr"), "text":"class Marker\nend\n"
-        }}));
+        server.index_source(
+            &format!("file:///app/{file}.cr"),
+            Some("class Marker\nend\n"),
+            None,
+        );
     }
     let uri = "file:///app/main.cr";
     server.request(
@@ -259,9 +261,7 @@ fn skip_file_keeps_inactive_providers_and_their_imports_out_of_dispatch() {
         ("hidden", "class Extra; def emit; end; end"),
         ("model", "class Model; def emit; end; end"),
     ] {
-        server.request(json!({"method":"microlite/file","params":{
-            "uri":format!("file:///app/{file}.cr"), "text":text
-        }}));
+        server.index_source(&format!("file:///app/{file}.cr"), Some(text), None);
     }
     let source = "require \"./library\"\nrequire \"./model\"\ndef f(x); x.emit; end";
     server.request(

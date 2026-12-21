@@ -15,7 +15,7 @@ fn literal_method_in_an_unconditional_template_has_real_parameters_and_source_lo
     let mut server = Server::default();
     let file = "file:///sdk/file.cr";
     let uri = "file:///app/main.cr";
-    server.request(json!({"method":"microlite/stdlib","params":{"uri":file,"rootUri":"file:///sdk","text":SOURCE}}));
+    server.index_stdlib(file, Some(SOURCE), Some("file:///sdk"));
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":uri,"text":"File.read(\"hello\")","version":1
@@ -190,7 +190,7 @@ fn primitive_lookup_uses_the_concrete_owner_and_declared_return_type() {
     let mut server = Server::default();
     let sdk = "file:///sdk/primitives.cr";
     let uri = "file:///app/main.cr";
-    server.request(json!({"method":"microlite/stdlib","params":{"uri":sdk,"rootUri":"file:///sdk","text":PRIMITIVES}}));
+    server.index_stdlib(sdk, Some(PRIMITIVES), Some("file:///sdk"));
     server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{
           "uri":uri,"text":"require \"primitives\"\na = 1.codepoint\na\n1.0.codepoint\n1.as_byte!.codepoint","version":1
     }}}));

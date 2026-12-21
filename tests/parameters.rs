@@ -352,9 +352,7 @@ fn cross_file_docs_and_hints_refresh_with_the_declaration_index() {
         (SERVICE.to_owned(), "q"),
         (SERVICE.replace("q : String", "query : String"), "query"),
     ] {
-        server.request(
-            json!({"method":"microlite/file","params":{"uri":"file:///src/api.cr","text":text}}),
-        );
+        server.index_source("file:///src/api.cr", Some(&text), None);
         let result = run(&mut server, "signatureHelp", &caller.replace("\"x\"", "¦"));
         assert_eq!(
             result["signatures"][0]["documentation"]["value"],
@@ -380,9 +378,11 @@ fn docs_do_not_cross_blank_lines_or_pick_up_trailing_comments() {
 #[test]
 fn partial_receiver_call_immediately_before_end_survives_a_deleted_argument() {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/file","params":{
-        "uri":"file:///src/user.cr","text":"class User\n  def search(q : String, limit : Int32); end\nend"
-    }}));
+    server.index_source(
+        "file:///src/user.cr",
+        Some("class User\n  def search(q : String, limit : Int32); end\nend"),
+        None,
+    );
     let prefix = "require \"./user\"\r\ndef greet(user : User)\r\n  user.search(\"🔍\", ";
     let source = format!("{prefix}7)\r\nend\r\n");
     let original = run(&mut server, "signatureHelp", &source.replace("7)", "¦7)"));

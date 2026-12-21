@@ -35,11 +35,7 @@ fn select(s: &mut Server, name: &str) {
 }
 
 fn file(s: &mut Server, name: &str, text: &str) {
-    rpc(
-        s,
-        "microlite/file",
-        json!({"uri":format!("{ROOT}/{name}.cr"),"text":text}),
-    );
+    s.index_source(&format!("{ROOT}/{name}.cr"), Some(text), None);
 }
 
 fn open(s: &mut Server, source: &str) {
@@ -174,10 +170,10 @@ end"#,
         ("recent", "class Feature; end"),
         ("old", "class Feature; end"),
     ] {
-        rpc(
-            &mut s,
-            "microlite/stdlib",
-            json!({"rootUri":"file:///sdk","uri":format!("file:///sdk/{name}.cr"),"text":text}),
+        s.index_stdlib(
+            &format!("file:///sdk/{name}.cr"),
+            Some(text),
+            Some("file:///sdk"),
         );
     }
     open(&mut s, "Feature.new\nSDK.latest");
@@ -233,7 +229,7 @@ fn failed_selection_preserves_the_active_program_and_switching_rejects_old_ticke
         {"path":"first.cr","flags":["preview"]},
         {"path":"second.cr","crystalVersion":"1.23.0-dev"}
     ]}));
-    let ticket = rpc(&mut s, "microlite/beginExpansions", json!({"rootUri":ROOT}));
+    let ticket = s.begin_expansions(ROOT).unwrap();
     for (root, name) in [(ROOT, "missing"), ("file:///other", "second.cr")] {
         let err = s.request(json!({"id":2,"method":"microlite/selectEntrypoint","params":{"rootUri":root,"name":name}})).unwrap();
         assert_eq!(err["error"]["code"], -32602);
@@ -243,18 +239,8 @@ fn failed_selection_preserves_the_active_program_and_switching_rejects_old_ticke
     }
     select(&mut s, "second.cr");
     assert!(s.reflection_inputs(ROOT).is_none());
-    let denied = s
-        .request(json!({"id":3,"method":"microlite/beginExpansions","params":{"rootUri":ROOT}}))
-        .unwrap();
-    assert_eq!(denied["error"]["code"], -32602);
-    assert_eq!(
-        rpc(
-            &mut s,
-            "microlite/expansions",
-            json!({"rootUri":ROOT,"ticket":ticket,"records":[]})
-        ),
-        false
-    );
+    assert!(s.begin_expansions(ROOT).is_none());
+    assert_eq!(s.install_expansions(ROOT, ticket, &[]), Some(false));
     select(&mut s, "first.cr");
     assert_eq!(s.reflection_inputs(ROOT).unwrap().0, Some("first.cr"));
 }
@@ -448,11 +434,7 @@ fn macro_snapshots_require_the_same_sources_target_and_saved_buffers() {
         s.load_sdk_cache(&[]);
         s.load_project_cache(&[]);
         s.load_graph_cache(snapshot);
-        rpc(
-            &mut s,
-            "microlite/stdlib",
-            json!({"rootUri":"file:///sdk", "uri":"file:///sdk/prelude.cr", "text":sdk}),
-        );
+        s.index_stdlib("file:///sdk/prelude.cr", Some(sdk), Some("file:///sdk"));
         file(&mut s, "view", disk);
         open(&mut s, buffer);
         let hit = at(&mut s, "definition", 1, 6);
@@ -498,11 +480,6 @@ fn macro_snapshots_exclude_host_file_requests() {
     file(&mut s, "view", text);
     open(&mut s, text);
     at(&mut s, "definition", 3, 5);
-    assert!(
-        !rpc(&mut s, "microlite/macroRequests", json!({}))
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!s.macro_requests().is_empty());
     assert!(s.take_graph_cache().is_none());
 }

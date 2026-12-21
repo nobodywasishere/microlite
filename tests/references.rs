@@ -20,7 +20,7 @@ fn workspace() -> Server {
 }
 
 fn disk(server: &mut Server, uri: &str, text: &str) {
-    server.request(json!({"method":"microlite/file","params":{"uri":uri,"text":text}}));
+    server.index_source(uri, Some(text), None);
 }
 
 fn open(server: &mut Server, uri: &str, text: &str) {
@@ -77,7 +77,7 @@ fn unsaved_edits_supersede_disk_and_closing_or_deleting_restores_the_right_hits(
         refs(&mut server, MODEL, 1, 6, false),
         [location(ENTRY, 2, 4, 9)]
     );
-    server.request(json!({"method":"microlite/file","params":{"uri":ENTRY,"text":null}}));
+    server.index_source(ENTRY, None, None);
     assert!(refs(&mut server, MODEL, 1, 6, false).is_empty());
 }
 
@@ -133,7 +133,11 @@ fn namespace_segments_and_overloads_keep_distinct_identities() {
 #[test]
 fn unopened_dependencies_are_resolved_per_program_and_stdlib_is_searchable_from_workspace() {
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
+    server.index_stdlib(
+        "file:///sdk/string.cr",
+        Some("class String\n  def ready?\n  end\nend"),
+        Some("file:///sdk"),
+    );
     open(&mut server, ENTRY, "\"abc\".ready?");
     disk(
         &mut server,
@@ -197,7 +201,7 @@ fn an_active_scan_answers_project_queries_but_blocks_rename() {
     let at = json!({"textDocument":{"uri":ENTRY},"position":{"line":2,"character":6},
         "range":{"start":{"line":2,"character":0},"end":{"line":2,"character":9}},
         "context":{"includeDeclaration":true},"query":"Post","newName":"caption"});
-    server.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+    server.begin_indexing();
     for method in [
         "textDocument/hover",
         "textDocument/definition",
@@ -230,7 +234,7 @@ fn an_active_scan_answers_project_queries_but_blocks_rename() {
             .unwrap();
         assert_eq!(response["error"]["code"], -32803, "{method}: {response}");
     }
-    server.request(json!({"method":"microlite/indexing","params":{"active":false}}));
+    server.finish_indexing(true);
     let completed = server
         .request(json!({"id":3,"method":"textDocument/completion","params":at}))
         .unwrap();
@@ -251,10 +255,9 @@ fn incomplete_scans_do_not_finalize_require_candidates_or_allow_rename() {
     };
     let expected = completion(&mut server);
     assert!(!expected.as_array().unwrap().is_empty());
-    server.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+    server.begin_indexing();
     assert_eq!(completion(&mut server)["items"], expected);
-    server
-        .request(json!({"method":"microlite/indexing","params":{"active":false,"complete":false}}));
+    server.finish_indexing(false);
     assert_eq!(completion(&mut server)["isIncomplete"], true);
     assert_eq!(
         rename(&mut server, ENTRY, 2, 6, None)["error"]["code"],
@@ -267,12 +270,12 @@ fn rename_rechecks_a_changed_workspace_and_never_returns_a_partial_edit() {
     let mut server = workspace();
     open(&mut server, MODEL, TYPES);
     assert!(rename(&mut server, MODEL, 1, 7, None)["result"].is_object());
-    server.request(json!({"method":"microlite/indexing","params":{"active":true}}));
+    server.begin_indexing();
     assert_eq!(
         rename(&mut server, MODEL, 1, 7, Some("caption"))["error"]["code"],
         -32803
     );
-    server.request(json!({"method":"microlite/indexing","params":{"active":false}}));
+    server.finish_indexing(true);
     for bad in [
         "def render(p)\n  p.title\nend",
         "def render(p : Post | Other)\n  p.title\nend",
@@ -393,7 +396,11 @@ fn reject_generated_ambiguous_conflicting_and_stdlib_targets() {
         assert_eq!(reply["error"]["code"], -32803, "{source}: {reply}");
     }
     let mut server = Server::default();
-    server.request(json!({"method":"microlite/stdlib","params":{"rootUri":"file:///sdk","uri":"file:///sdk/string.cr","text":"class String\n  def ready?\n  end\nend"}}));
+    server.index_stdlib(
+        "file:///sdk/string.cr",
+        Some("class String\n  def ready?\n  end\nend"),
+        Some("file:///sdk"),
+    );
     open(&mut server, ENTRY, "\"abc\".ready?");
     assert_eq!(
         rename(&mut server, ENTRY, 0, 7, None)["error"]["code"],
@@ -905,7 +912,7 @@ end"#;
 
 fn macro_server() -> Server {
     let mut s = Server::default();
-    s.request(json!({"method":"microlite/stdlib","params":{"uri":MACROS, "rootUri":"file:///sdk", "text":CATALOG}}));
+    s.index_stdlib(MACROS, Some(CATALOG), Some("file:///sdk"));
     s
 }
 
@@ -952,7 +959,7 @@ end"#;
             );
         }
     }
-    s.request(json!({"method":"microlite/stdlib","params":{"uri":MACROS,"text":null}}));
+    s.index_stdlib(MACROS, None, None);
     assert!(refs(&mut s, ENTRY, 5, 10, true).is_empty());
 }
 
@@ -992,7 +999,7 @@ module Crystal::Macros
     string_methods MacroId
   end
 end"#;
-    s.request(json!({"method":"microlite/stdlib","params":{"uri":MACROS,"text":catalog}}));
+    s.index_stdlib(MACROS, Some(catalog), None);
     let library = "class Record\n  def self.loud; end\nend\nRecord.loud\nmacro show\n  {{ Record.loud }}\nend";
     disk(&mut s, MODEL, library);
     open(&mut s, MACROS, catalog);
@@ -1072,7 +1079,7 @@ fn word_index_follows_guarded_disk_changes_and_open_buffers_without_disk_hits() 
         refs(&mut s, MODEL, 1, 8, false),
         [location(ENTRY, 1, 9, 14)]
     );
-    s.request(json!({"method":"microlite/file","params":{"uri":ENTRY,"text":null}}));
+    s.index_source(ENTRY, None, None);
     assert!(refs(&mut s, MODEL, 1, 8, false).is_empty());
 }
 

@@ -34,8 +34,7 @@ end
 
 fn query(lib: &str, main: &str, method: &str) -> Value {
     let mut server = Server::default();
-    server
-        .request(json!({"method":"microlite/file","params":{"uri":"file:///shop.cr","text":lib}}));
+    server.index_source("file:///shop.cr", Some(lib), None);
     let uri = "file:///app.cr";
     let (left, right) = main.split_once('¦').unwrap();
     let pos = json!({"line":1+left.matches('\n').count(),"character":left.rsplit('\n').next().unwrap().encode_utf16().count()});
