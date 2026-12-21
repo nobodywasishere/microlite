@@ -17,9 +17,16 @@ impl AnalysisHost {
     }
 
     pub fn take_graph_cache(&mut self) -> Option<Vec<u8>> {
+        self.save_graph_cache(IndexCache::encode)
+    }
+
+    pub fn save_graph_cache<T>(
+        &mut self,
+        save: impl FnOnce(&IndexCache) -> Option<T>,
+    ) -> Option<T> {
         let snapshot = self.programs.graph_snapshot.get_mut().unwrap();
         let pending = snapshot.as_mut()?;
-        let bytes = pending.cache.checkpoint();
+        let bytes = pending.cache.checkpoint_with(save);
         if pending.remaining == 0 {
             snapshot.take();
         }

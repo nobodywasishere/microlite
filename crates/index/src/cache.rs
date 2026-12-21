@@ -4,6 +4,7 @@ use super::{Document, Index, Interner};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
+    io::{self, Seek, SeekFrom, Write},
     sync::{Arc, Weak},
 };
 
@@ -96,11 +97,15 @@ impl IndexCache {
     // weak overlay references available for the next consumer, but publish
     // only when a newly recorded graph has changed the snapshot.
     pub fn checkpoint(&mut self) -> Option<Vec<u8>> {
+        self.checkpoint_with(Self::encode)
+    }
+
+    pub fn checkpoint_with<T>(&mut self, save: impl FnOnce(&Self) -> Option<T>) -> Option<T> {
         self.fragments = Fragments::default();
         if !self.changed {
             return None;
         }
-        let bytes = self.encode()?;
+        let bytes = save(self)?;
         self.changed = false;
         self.checkpointed = true;
         Some(bytes)
@@ -109,24 +114,40 @@ impl IndexCache {
     // Drop entries for files the current scan didn't encounter. Avoid
     // rewriting the cache when the scan found the same sources.
     pub fn finish(self) -> Option<Vec<u8>> {
-        if !self.changed && self.previous.is_empty() {
-            return None;
-        }
-        self.encode()
+        self.into_changed()?.encode()
     }
 
-    fn encode(&self) -> Option<Vec<u8>> {
-        // Reserve the header and serialize directly into the final buffer.
-        // Postcard uses at most ten bytes per u64 key or length.
-        let offset = VERSION.len() + 8;
-        let capacity = offset + 10 + self.current.values().map(|v| v.len() + 20).sum::<usize>();
-        let mut bytes = Vec::with_capacity(capacity);
-        bytes.extend_from_slice(VERSION);
-        bytes.resize(offset, 0);
-        let mut bytes = postcard::to_extend(&self.current, bytes).ok()?;
-        let hash = fingerprint(&bytes[offset..]);
-        bytes[VERSION.len()..offset].copy_from_slice(&hash.to_le_bytes());
-        Some(bytes)
+    pub fn into_changed(self) -> Option<Self> {
+        (self.changed || !self.previous.is_empty()).then_some(self)
+    }
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let capacity =
+            VERSION.len() + 18 + self.current.values().map(|v| v.len() + 20).sum::<usize>();
+        let mut cursor = io::Cursor::new(Vec::with_capacity(capacity));
+        self.write_to(&mut cursor).ok()?;
+        Some(cursor.into_inner())
+    }
+
+    // Postcard encodes a map as a count and successive key/value pairs.
+    // Stream each byte string directly, then fill in the payload checksum.
+    pub fn write_to(&self, out: &mut (impl Write + Seek)) -> io::Result<()> {
+        out.write_all(VERSION)?;
+        out.write_all(&[0; 8])?;
+        let mut hash = DefaultHasher::new();
+        let mut emit = |bytes: &[u8]| {
+            hash.write(bytes);
+            out.write_all(bytes)
+        };
+        // Two u64 varints occupy at most twenty bytes.
+        let mut buf = [0; 20];
+        emit(postcard::to_slice(&self.current.len(), &mut buf).map_err(io::Error::other)?)?;
+        for (key, data) in &self.current {
+            emit(postcard::to_slice(&(key, data.len()), &mut buf).map_err(io::Error::other)?)?;
+            emit(data)?;
+        }
+        out.seek(SeekFrom::Start(VERSION.len() as u64))?;
+        out.write_all(&hash.finish().to_le_bytes())
     }
 
     pub fn contains(&self, key: u64) -> bool {

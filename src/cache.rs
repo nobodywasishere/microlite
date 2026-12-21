@@ -36,11 +36,11 @@ pub fn load_sdk(server: &mut Server) {
 }
 
 pub fn save_sdk(server: &mut Server, complete: bool) {
-    if let Some(data) = server.finish_sdk_cache()
+    if let Some(data) = server.take_sdk_cache()
         && complete
         && let Some(dir) = directory()
     {
-        let _ = publish(&dir, "stdlib.bin", &data);
+        let _ = publish(&dir, "stdlib.bin", |file| data.write_to(file));
     }
 }
 
@@ -94,26 +94,26 @@ pub fn save_project(server: &mut Server, dir: Option<&Path>, complete: bool) {
         && let Some(data) = server.finish_project_cache()
         && complete
     {
-        let _ = publish(dir, "index.bin", &data);
+        let _ = publish(dir, "index.bin", |file| file.write_all(&data));
     }
 }
 
 pub fn save_graph(server: &mut Server, dir: Option<&Path>) {
-    if let Some(data) = server.take_graph_cache()
-        && let Some(dir) = dir
-    {
-        let _ = publish(dir, "graph.bin", &data);
-    }
+    server.save_graph_cache(|cache| publish(dir?, "graph.bin", |file| cache.write_to(file)).ok());
 }
 
-fn publish(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+fn publish(
+    dir: &Path,
+    name: &str,
+    write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}-{}.tmp", std::process::id()));
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.write(true).create_new(true).open(&tmp)?;
-    let written = file.write_all(data);
+    let mut file = io::BufWriter::new(options.write(true).create_new(true).open(&tmp)?);
+    let written = write(&mut file).and_then(|_| file.flush());
     drop(file);
     let result = written.and_then(|_| fs::rename(&tmp, dir.join(name)));
     if result.is_err() {

@@ -240,6 +240,10 @@ impl AnalysisHost {
     }
 
     pub fn finish_sdk_cache(&mut self) -> Option<Vec<u8>> {
+        self.take_sdk_cache()?.encode()
+    }
+
+    pub fn take_sdk_cache(&mut self) -> Option<IndexCache> {
         let mut cache = self.workspace.sdk_cache.take()?;
         for entry in self.workspace.disk.values() {
             if let DiskIndex::Deferred(lazy) = entry
@@ -248,7 +252,7 @@ impl AnalysisHost {
                 cache.record(*key, index, &());
             }
         }
-        cache.finish()
+        cache.into_changed()
     }
 
     pub fn load_project_cache(&mut self, bytes: &[u8]) {
