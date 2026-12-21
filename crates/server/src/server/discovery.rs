@@ -471,7 +471,7 @@ impl Server {
                 let order = self.macro_order(uri, &raw, None);
                 sdk = Some(self.cached_expansion(
                     snapshot.as_deref_mut().zip(sdk_key),
-                    Live::default(),
+                    &mut Live::default(),
                     &raw,
                     target,
                     None,
@@ -494,7 +494,7 @@ impl Server {
         });
         let live = self.cached_expansion(
             snapshot.zip(key),
-            Live::default(),
+            &mut Live::default(),
             &expanded,
             target,
             None,

@@ -892,7 +892,7 @@ impl Live {
     }
 
     pub fn recollect_with(
-        self,
+        mut self,
         files: &[(&str, &Index)],
         target: &crate::target::Target,
         inputs: Option<super::Inputs<'_>>,
@@ -904,7 +904,7 @@ impl Live {
 
     // A partially populated owner table must never escape to later queries.
     pub fn try_recollect_with(
-        mut self,
+        &mut self,
         files: &[(&str, &Index)],
         target: &crate::target::Target,
         inputs: Option<super::Inputs<'_>>,
@@ -913,9 +913,8 @@ impl Live {
     ) -> Option<Self> {
         let mut replay = self
             .replay
-            .take()
+            .as_deref()
             .filter(|old| old.graph.matches(files, target) && old.graph.order == order);
-        drop(self);
         let mut live = Self {
             effects: (0..files.len()).map(|_| FileEffects::default()).collect(),
             target: target.clone(),
@@ -952,10 +951,10 @@ impl Live {
         for cached in added {
             install(&mut hooks, cached);
         }
-        if let Some(old) = &mut replay {
-            live.location_macros = std::mem::take(&mut old.graph.location_macros);
-            live.method_tables = std::mem::take(&mut old.graph.method_tables);
-        }
+        // Reused files are read-only until the last cancellation point.
+        // Leave their indexes and effects in the replay graph for a retry.
+        let mut visible = std::borrow::Cow::Borrowed(files);
+        let mut reused_files = Vec::new();
         let mut edited: Option<usize> = None;
         live.order = order;
         let mut parser = crate::parser();
@@ -988,23 +987,23 @@ impl Live {
                 }
                 // Finished hooks can observe every file. Replay them and the
                 // files that generate them, even if their source did not change.
-                if let Some(old) = &mut replay
+                if let Some(old) = replay
                     && old.changed.contains(&i)
                 {
                     edited = Some(i);
-                } else if let Some(old) = &mut replay
+                } else if let Some(old) = replay
                     && !old.graph.effects[i].finished
                 {
-                    let old = &mut old.graph;
-                    live.effects[i] = std::mem::take(&mut old.effects[i]);
+                    let old = &old.graph;
+                    reused_files.push(i);
                     if old.position_sensitive.contains(uri) {
                         live.position_sensitive.insert(uri.to_owned());
                     }
-                    if let Some(saved) = old.indexes.remove(uri) {
+                    if let Some(saved) = old.indexes.get(uri) {
+                        visible.to_mut()[i].1 = saved;
                         let from = index.declarations.len();
-                        install(&mut hooks, register(&mut macros, i, &saved, from));
-                        owners.register(i, &saved, from);
-                        overlays[i] = Some(saved);
+                        install(&mut hooks, register(&mut macros, i, saved, from));
+                        owners.register(i, saved, from);
                     }
                     continue;
                 }
@@ -1049,7 +1048,7 @@ impl Live {
                 continue;
             }
             let (uri, original) = files[i];
-            let view: Vec<_> = files
+            let view: Vec<_> = visible
                 .iter()
                 .zip(&overlays)
                 .map(|(&(uri, index), overlay)| (uri, overlay.as_ref().unwrap_or(index)))
@@ -1228,6 +1227,17 @@ impl Live {
                 if !in_hook {
                     schedule(&mut pending, &hooks, i, index, from, &mut file.incomplete);
                 }
+            }
+        }
+        if let Some(mut old) = self.replay.take()
+            && old.graph.matches(files, target)
+            && old.graph.order == live.order
+        {
+            live.location_macros = old.graph.location_macros;
+            live.method_tables.extend(old.graph.method_tables);
+            for i in reused_files {
+                live.effects[i] = std::mem::take(&mut old.graph.effects[i]);
+                overlays[i] = old.graph.indexes.remove(files[i].0);
             }
         }
         for ((uri, _), overlay) in files.iter().zip(overlays) {
@@ -1915,6 +1925,15 @@ end"#;
             let files = [("main", &consumer), ("record", &next), ("lib", &lib)];
             let retired = live.get("record").map(|(_, i)| i.paths.release_probe());
             assert!(!live.refresh("record", &old, &next));
+            assert!(live.get("lib").is_none());
+            let checks = std::cell::Cell::new(0);
+            assert!(
+                live.try_recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0], &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() == 5
+                })
+                .is_none()
+            );
             assert!(live.get("lib").is_none());
             live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
             assert!(

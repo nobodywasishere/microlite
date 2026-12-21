@@ -462,7 +462,7 @@ impl Server {
         } else {
             None
         };
-        let previous_live = std::mem::take(&mut self.live);
+        let mut previous_live = std::mem::take(&mut self.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
@@ -482,8 +482,25 @@ impl Server {
             {
                 self.sdk = saved.graph;
             } else {
+                let order = self.macro_order(uri, &files, None);
+                sdk_key = cache
+                    .as_ref()
+                    .and_then(|_| self.graph_key(uri, &files, &order, None));
+                let Some(graph) = self.cached_expansion(
+                    cache.as_mut().zip(sdk_key),
+                    &mut outgoing,
+                    &files,
+                    target,
+                    None,
+                    order,
+                ) else {
+                    self.previous_sdk = previous;
+                    self.sdk = outgoing;
+                    self.live = previous_live;
+                    return self.interrupted(cache);
+                };
                 // Prefer the larger entrypoint graph through a sequence of
-                // detached files. Drop the other before building a new one.
+                // detached files. Retire it only after a successful rebuild.
                 if outgoing.file_count() > files.len()
                     && previous
                         .as_ref()
@@ -494,23 +511,12 @@ impl Server {
                         edit: None,
                     }));
                 }
-                let order = self.macro_order(uri, &files, None);
-                sdk_key = cache
-                    .as_ref()
-                    .and_then(|_| self.graph_key(uri, &files, &order, None));
-                let Some(graph) = self.cached_expansion(
-                    cache.as_mut().zip(sdk_key),
-                    outgoing,
-                    &files,
-                    target,
-                    None,
-                    order,
-                ) else {
-                    return self.interrupted(cache);
-                };
                 self.sdk = graph;
                 self.previous_sdk = previous;
             }
+            // A previous project must never be paired with a different SDK
+            // if its replacement is cancelled.
+            previous_live = Default::default();
         }
         drop(sdk_span);
         let _macros = profile::span("macros");
@@ -526,12 +532,14 @@ impl Server {
             .and_then(|_| self.graph_key(uri, &files, &order, Some(sdk_key?)));
         let Some(graph) = self.cached_expansion(
             cache.as_mut().zip(key),
-            previous_live,
+            &mut previous_live,
             &files,
             target,
             self.inputs_for(uri),
             order,
         ) else {
+            self.displaced_live = compare;
+            self.live = previous_live;
             return self.interrupted(cache);
         };
         self.live = graph;
@@ -1074,6 +1082,9 @@ end
                         "contentChanges":[{"text":source(expr)}]
                     }),
                 );
+                s.cancellation = Some(Box::new(|| true));
+                assert_eq!(s.prepare_live(MAIN), Err(dispatch::CANCELLED));
+                s.cancellation = None;
                 s.prepare_live(MAIN).unwrap();
                 assert!(
                     retained.shared_with(&s.indexed(LIB).unwrap().1.paths),

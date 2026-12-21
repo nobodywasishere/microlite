@@ -54,7 +54,7 @@ impl Server {
     pub(super) fn cached_expansion(
         &self,
         entry: Option<(&mut IndexCache, u64)>,
-        previous: Live,
+        previous: &mut Live,
         files: &Scope<'_>,
         target: &crate::target::Target,
         inputs: Option<Inputs<'_>>,
