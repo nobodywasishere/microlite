@@ -51,8 +51,9 @@ impl MacroApi {
                 // The SDK prefixes names that are reserved Crystal syntax.
                 // Retain the spelling's physical selection for navigation.
                 if let Some(name) = d.name.strip_prefix("__crystal_pseudo_") {
-                    d.signature = d.signature.replacen(&d.name, name, 1);
+                    let signature = d.signature.replacen(&d.name, name, 1);
                     d.name = name.into();
+                    d.signature = signature;
                 }
                 api.methods
                     .entry(short(d.owner()).into())

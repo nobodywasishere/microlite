@@ -344,8 +344,40 @@ struct Ancestors {
     extends: Vec<PathId>,
 }
 
+// Overlays retain physical declarations unchanged until an expansion
+// modifies one. Preserve a stable handle per file for pointer lookups.
+#[derive(Clone)]
+pub struct Declaration(std::sync::Arc<DeclarationData>);
+
+impl std::ops::Deref for Declaration {
+    type Target = DeclarationData;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Declaration {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl serde::Serialize for Declaration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Shared source declarations use their original arena.
+        self.paths
+            .with_cache_paths(|| self.0.as_ref().serialize(serializer))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Declaration {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        DeclarationData::deserialize(de).map(|data| Self(data.into()))
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct Declaration {
+pub struct DeclarationData {
     form: Form,
     pub start: usize,
     saved: Option<Box<SavedSource>>,
@@ -500,6 +532,7 @@ impl Declaration {
             for ty in self.parameters.iter_mut().filter_map(|p| p.ty.as_mut()) {
                 ty.rebind(paths);
             }
+            let original = self.paths.clone();
             if let Some(a) = &mut self.ancestors {
                 for id in a
                     .superclass
@@ -507,7 +540,7 @@ impl Declaration {
                     .chain(&mut a.includes)
                     .chain(&mut a.extends)
                 {
-                    *id = paths.intern(self.paths.resolve(*id));
+                    *id = paths.intern(original.resolve(*id));
                 }
             }
             if let Some(summary) = &mut self.ty {
@@ -537,13 +570,14 @@ impl Declaration {
     }
 
     pub fn add_mixin(&mut self, name: &str, class: bool) {
+        let id = self.paths.intern(name);
         let a = self.ancestors.get_or_insert_default();
         let modules = if class {
             &mut a.extends
         } else {
             &mut a.includes
         };
-        modules.push(self.paths.intern(name));
+        modules.push(id);
     }
 
     pub fn is_abstract(&self) -> bool {
@@ -2122,32 +2156,37 @@ impl Index {
         declaration.rebind(&self.paths);
         // Assign one binder to the whole method, including when an expansion
         // imports this declaration into a different generation.
-        if declaration.kind == DeclarationKind::Method
-            && let Some(vars) = declaration
-                .saved
-                .as_deref()
-                .and_then(SavedSource::variables)
+        let data = &mut *declaration;
+        if data.kind == DeclarationKind::Method
+            && let Some(vars) = data.saved.as_deref().and_then(SavedSource::variables)
             && let Some(scope) = self.paths.next_scope()
         {
-            for ty in declaration
-                .parameters
-                .iter_mut()
-                .filter_map(|p| p.ty.as_mut())
-            {
+            for ty in data.parameters.iter_mut().filter_map(|p| p.ty.as_mut()) {
                 ty.bind(scope, &vars);
             }
-            if let Some(Summary::Named(ty)) = &mut declaration.ty {
+            if let Some(Summary::Named(ty)) = &mut data.ty {
                 ty.bind(scope, &vars);
             }
             if let Some(fragment) = declaration.deferred_mut() {
                 fragment.reset(Some(scope));
             }
         }
+        self.register(declaration);
+    }
+
+    fn register(&mut self, declaration: Declaration) {
         self.by_member.take();
         self.by_mixin.take();
         self.has_method_missing |=
             declaration.name == "method_missing" && declaration.macro_scope.is_some();
         let pos = self.declarations.len();
+        let owner = || {
+            if declaration.paths.shared_with(&self.paths) {
+                declaration.owner
+            } else {
+                self.paths.intern(declaration.owner())
+            }
+        };
         if declaration.is_type()
             || matches!(
                 declaration.kind,
@@ -2160,9 +2199,9 @@ impl Index {
             declaration.kind,
             DeclarationKind::Field | DeclarationKind::Variable
         ) {
-            self.fields.push_id(&self.paths, declaration.owner, pos);
+            self.fields.push_id(&self.paths, owner(), pos);
         } else if declaration.callable() {
-            self.methods.push_id(&self.paths, declaration.owner, pos);
+            self.methods.push_id(&self.paths, owner(), pos);
         }
         self.declarations.push(declaration);
     }
@@ -2362,7 +2401,7 @@ impl Index {
                 deferred,
             })
         });
-        let declaration = Declaration {
+        let declaration = Declaration(std::sync::Arc::new(DeclarationData {
             form: match node.kind() {
                 "alias" => Form::Alias,
                 "lib_def" => Form::Library,
@@ -2435,7 +2474,7 @@ impl Index {
             ty,
             range: doc.span(full),
             selection,
-        };
+        }));
         let nested = declaration.is_type().then(|| declaration.qualified());
         let pos = self.declarations.len();
         self.push(declaration);

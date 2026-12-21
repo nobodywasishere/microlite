@@ -219,7 +219,12 @@ impl Index {
             ..self.clone()
         };
         for d in std::mem::take(&mut index.declarations) {
-            index.push(d);
+            // Keep mutable type edges and forall scopes local to this expansion.
+            if d.is_type() || d.has_forall() {
+                index.push(d);
+            } else {
+                index.register(d);
+            }
         }
         index
     }
@@ -401,11 +406,13 @@ impl Index {
             ) else {
                 continue;
             };
-            old.rebind(&refreshed.paths);
+            if d.is_type() {
+                old.rebind(&refreshed.paths);
+                d.ancestors = old.ancestors.take();
+            }
             if d.macro_origin == Some(super::MacroOrigin::Provisional) {
                 d.macro_origin = old.macro_origin;
             }
-            d.ancestors = old.ancestors.take();
         }
         *self = refreshed;
         Some(())
@@ -550,6 +557,7 @@ impl Index {
                     && site.contains(&old.start)
                     && let Some(value) = d.saved.as_mut().and_then(|s| s.value.take())
                 {
+                    old.rebind(&self.paths);
                     old.saved.get_or_insert_default().value = Some(value);
                     old.ty = d.ty.take();
                     old.summary_limited = d.summary_limited;
@@ -557,7 +565,7 @@ impl Index {
                 // A reopening or a more complete expansion of an indexed
                 // type can add ancestors without adding a second symbol.
                 if d.is_type()
-                    && let Some(extra) = d.ancestors
+                    && let Some(extra) = d.ancestors.take()
                 {
                     let ancestors = old.ancestors.get_or_insert_default();
                     ancestors.superclass = ancestors.superclass.or(extra.superclass);
