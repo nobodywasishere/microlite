@@ -100,7 +100,7 @@ fn typed_and_defaulted_fields_are_read_only_and_keep_their_documentation() {
     );
     assert_eq!(
         request("hover", "h.ti¦me")["contents"]["value"],
-        "def time : Stamp"
+        "def time : Stamp\ntime : Feed::Stamp"
     );
 }
 

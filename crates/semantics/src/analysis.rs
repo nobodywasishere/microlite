@@ -1643,7 +1643,11 @@ impl<'a> Ctx<'a> {
         if in_macro && node.kind() != "constant" {
             return Some((self.macro_type(expr, 0)?, true));
         }
-        Some((self.hint_type(expr)?.name.to_string(), false))
+        let ty = self.hint_type(expr)?;
+        let name = self
+            .field_specialization(node, &ty)
+            .map_or_else(|| ty.name.to_string(), |(_, specialized)| specialized);
+        Some((name, false))
     }
 
     pub fn type_targets(&self, byte: usize) -> Vec<(&str, &Declaration)> {

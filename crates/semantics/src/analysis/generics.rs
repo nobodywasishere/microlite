@@ -483,6 +483,73 @@ fn rank_syntax(actual: &Syntax<'_>, wanted: &Syntax<'_>, depth: u8, open: bool) 
 }
 
 impl<'a> Ctx<'a> {
+    /// A field declaration provides an example of a concrete receiver, never
+    /// a constraint on every call to the generic method. Keep this out of
+    /// dispatch, rename and the cached type of the method body.
+    pub fn field_specialization(&self, node: Node, ty: &Receiver) -> Option<(String, String)> {
+        if ty.class || ty.name.has_unknown_arm() {
+            return None;
+        }
+        self.specialization_example(node, &ty.name)
+    }
+
+    pub fn return_specialization(
+        &self,
+        node: Node,
+        method: &super::Declaration,
+    ) -> Option<(String, String)> {
+        let super::Summary::Named(ty) = method.ty.as_ref()? else {
+            return None;
+        };
+        if method.owner() != self.owner(node)
+            || method.signature.contains("forall")
+            || method.return_slot.is_some()
+        {
+            return None;
+        }
+        self.specialization_example(node, ty)
+    }
+
+    fn specialization_example(&self, node: Node, ty: &str) -> Option<(String, String)> {
+        let owner = self.owner(node);
+        let params = self.type_parameters(&owner)?;
+        if !super::forall::any_name(ty, |part| params.contains(&part))
+            || super::ancestors(node)
+                .any(|n| n.kind() == "method_def" && self.doc.source(n).contains("forall"))
+        {
+            return None;
+        }
+        let mut found = None;
+        for (_, field) in self.declarations() {
+            if !field.name.starts_with('@') {
+                continue;
+            }
+            let Some(super::Summary::Named(raw)) = &field.ty else {
+                continue;
+            };
+            if !raw.contains('(') || base(raw).rsplit("::").next() != owner.rsplit("::").next() {
+                continue;
+            }
+            if (self.cancelled)() {
+                return None;
+            }
+            let concrete = self.resolve_in(field.owner(), raw);
+            if base(&concrete) != owner {
+                continue;
+            }
+            if found.as_ref().is_some_and(|prior| prior != &concrete)
+                || self.type_parameters(field.owner()).is_some()
+                || self.leaks_parameters(&concrete)
+            {
+                return None;
+            }
+            found = Some(concrete);
+        }
+        let concrete = found?;
+        let result = self.specialize(&self.paths.instance(&concrete), &owner, ty)?;
+        (result != ty).then_some((concrete, result))
+    }
+
     pub(super) fn type_parameters(&self, owner: &str) -> Option<Vec<&'a str>> {
         self.type_declarations(owner)
             .find_map(|d| parameters(&d.signature, &d.name))

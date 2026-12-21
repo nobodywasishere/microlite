@@ -970,6 +970,51 @@ end
 }
 
 #[test]
+fn call_hover_disambiguates_declared_return_types_and_constructors() {
+    let lib = "module Web\n  class Response; end\n  class Context\n    def response : Response; Response.new; end\n  end\nend";
+    for (expr, expected) in [
+        ("Web::Context.new.res¦ponse", "response : Web::Response"),
+        ("Web::Context.n¦ew", "new : Web::Context"),
+    ] {
+        let h = hover(&format!("class Response; end\n{expr}"), lib, true);
+        assert!(
+            h["contents"]["value"].as_str().unwrap().contains(expected),
+            "{h}"
+        );
+    }
+}
+
+#[test]
+fn generic_hover_separates_field_specializations_from_the_declaration() {
+    let source =
+        "class Pool(T)\n  @idle = [] of T\n  def run\n    copy = @idle\n    co¦py\n  end\nend";
+    let lib =
+        "module Store\n  class Record; end\n  class Client\n    @pool : Pool(Record)\n  end\nend";
+    let h = hover(source, lib, true);
+    let text = h["contents"]["value"].as_str().unwrap();
+    assert!(
+        text.contains("copy : Array(T)") && text.contains("copy : Array(Store::Record)"),
+        "{h}"
+    );
+    let call = source
+        .replace("copy = @idle\n    co¦py", "pi¦ck")
+        .replace("  def run", "  def pick : T?; nil; end\n  def run");
+    let h = hover(&call, lib, true);
+    assert!(
+        h["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("pick : Store::Record?"),
+        "{h}"
+    );
+    let two = format!("{lib}\nclass Other\n  @pool : Pool(String)\nend");
+    assert_eq!(
+        hover(source, &two, true)["contents"]["value"],
+        "copy : Array(T)"
+    );
+}
+
+#[test]
 fn qualified_type_paths_follow_included_constants() {
     let lib = "module Protocol\n  module Frames\n    class Open; end\n  end\nend\nmodule Client\n  include Protocol\nend";
     let source = "def read(item : Client::Frames::Open)\n  it¦em\nend";

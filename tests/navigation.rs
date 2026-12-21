@@ -546,3 +546,40 @@ fn abstract_calls_keep_the_contract_and_applicable_implementations() {
         .collect();
     assert_eq!(lines, vec![json!(1), json!(5)]);
 }
+
+#[test]
+fn generic_type_navigation_tracks_field_edits_without_binding_all_callers() {
+    let mut s = Server::default();
+    let lib = "class Record; end\nclass Note; end\nclass Owner\n  @pool : Pool(Record)\nend";
+    disk(&mut s, USER, lib);
+    open(
+        &mut s,
+        MAIN,
+        "require \"../user\"\nclass Pool(T)\n  def delete(item : T)\n    item\n  end\nend",
+    );
+    for (version, text, expected) in [
+        (1, lib.to_owned(), Some(0)),
+        (2, lib.replace("Pool(Record)", "Pool(Note)"), Some(1)),
+        (
+            3,
+            format!("{lib}\nclass Other\n  @pool : Pool(Note)\nend"),
+            None,
+        ),
+        (4, lib.to_owned(), Some(0)),
+    ] {
+        if version == 1 {
+            open(&mut s, USER, &text);
+        } else {
+            s.request(json!({"method":"textDocument/didChange","params":{
+                "textDocument":{"uri":USER,"version":version},"contentChanges":[{"text":text}]
+            }}));
+        }
+        let result = at(&mut s, "typeDefinition", 3, 5);
+        if let Some(line) = expected {
+            assert_eq!(result[0]["range"]["start"]["line"], line, "{result}");
+            assert_eq!(result[0]["uri"], USER);
+        } else {
+            assert_eq!(result, json!([]));
+        }
+    }
+}

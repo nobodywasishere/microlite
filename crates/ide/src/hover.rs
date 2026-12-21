@@ -47,7 +47,13 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
         "instance_var" | "class_var" | "pseudo_constant" | "yield" | "self"
     ) || ctx.local_value(node)
     {
-        value(node)
+        let ty = ctx.receiver(node, 0);
+        let example = ty.as_ref().and_then(|t| ctx.field_specialization(node, t));
+        let mut label = format!("{name} : {}", ctx.type_label(ty));
+        if let Some((owner, result)) = example {
+            label.push_str(&format!("\n\n# In {owner}\n{name} : {result}"));
+        }
+        label
     } else if let Some(def) = node.parent().filter(|n| {
         matches!(n.kind(), "method_def" | "abstract_method_def")
             && n.child_by_field_name("name") == Some(node)
@@ -78,8 +84,35 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
                 name
             };
             format!("{name} : {}", ctx.type_label(Some(ty)))
-        } else if let [(_, method)] = targets.as_slice() {
-            signature(ctx, method, node, None)
+        } else if let [(uri, method)] = targets.as_slice() {
+            let mut text = signature(ctx, method, node, None);
+            // A signature from another file can refer to names outside
+            // the caller's namespace. Keep it and show the resolved type.
+            let call = node
+                .parent()
+                .filter(|p| p.child_by_field_name("method") == Some(node))
+                .unwrap_or(node);
+            if node.kind() == "identifier"
+                && (name == "new" || method.return_slot.is_none() && method.callable())
+            {
+                if call.child_by_field_name("receiver").is_none()
+                    && let Some((owner, result)) = ctx.return_specialization(node, method)
+                {
+                    text.push_str(&format!("\n\n# In {owner}\n{name} : {result}"));
+                } else if (*uri != ctx.uri || method.is_abstract())
+                    && let Some(ty) = ctx.receiver(call, 0)
+                    && !ty.name.has_unknown_arm()
+                    && ty.name.contains("::")
+                {
+                    let label = ctx.type_label(Some(ty));
+                    if !text.ends_with(&format!(" : {label}"))
+                        && !text.ends_with(&format!(" : ::{label}"))
+                    {
+                        text.push_str(&format!("\n{name} : {label}"));
+                    }
+                }
+            }
+            text
         } else {
             // Reopenings and union members can share a signature but have distinct locations.
             let mut seen = std::collections::BTreeSet::new();
