@@ -57,7 +57,9 @@ pub enum Value {
     // declarations on each edit.
     Shuffled(Box<Value>),
     Tuple(Vec<Value>),
-    Pairs(Vec<(Value, Value)>, bool),
+    // Reading a key through a binding should only copy the selected value.
+    // An assignment detaches the entries if another binding still uses them.
+    Pairs(std::sync::Arc<Vec<(Value, Value)>>, bool),
     // A literal's "of" clause belongs to the container, not its elements.
     Typed(Box<Value>, Vec<Value>),
     NamedCollection(Box<Value>, Box<Value>),
@@ -215,7 +217,7 @@ impl Value {
                     };
                     entries.push((key, read(n.named_child(1)?)?));
                 }
-                let pairs = Pairs(entries, named);
+                let pairs = Pairs(entries.into(), named);
                 if let Some(key) = field("of_key") {
                     Some(Typed(
                         Box::new(pairs),
@@ -576,7 +578,7 @@ impl Value {
                 0
             }
             Pairs(xs, _) => {
-                for (k, v) in xs {
+                for (k, v) in xs.iter() {
                     k.charge(remaining, depth - 1)?;
                     v.charge(remaining, depth - 1)?;
                 }
@@ -995,7 +997,7 @@ fn regex_transform(s: &str, name: &str, raw: &str) -> Option<Value> {
                     let value = group.map_or(Nil, |m| Str(m.as_str().into()));
                     entries.push((key, value));
                 }
-                let captures = Pairs(entries, false);
+                let captures = Pairs(entries.into(), false);
                 if name == "match" {
                     return Some(captures);
                 }
@@ -1316,7 +1318,7 @@ fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Opti
         ("size", []) => Int(xs.len() as i64),
         ("empty?", []) => Bool(xs.is_empty()),
         ("of_key" | "of_value" | "type", []) if !named => Nop,
-        ("clear", []) if !named => Pairs(vec![], false),
+        ("clear", []) if !named => Pairs(Default::default(), false),
         ("keys", []) => Array(xs.iter().map(|(k, _)| k.clone()).collect()),
         ("values", []) => Array(xs.iter().map(|(_, v)| v.clone()).collect()),
         ("to_a", []) => Array(
@@ -1334,7 +1336,8 @@ fn pairs(xs: &[(Value, Value)], named: bool, name: &str, args: &[Value]) -> Opti
             xs.iter()
                 .filter(|(k, _)| matches_key(k) == (name == "select"))
                 .cloned()
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             named,
         ),
         _ => return None,

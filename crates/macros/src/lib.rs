@@ -438,7 +438,8 @@ impl<'a> Eval<'a> {
                     named
                         .into_iter()
                         .map(|(k, v)| (Value::Id(k.into()), v))
-                        .collect(),
+                        .collect::<Vec<_>>()
+                        .into(),
                     true,
                 ),
             );
@@ -613,7 +614,11 @@ fn rows(value: Value) -> Option<Box<dyn Iterator<Item = Vec<Value>>>> {
         Ast(ref class, _) if class == "RangeLiteral" => rows(value.intrinsic("to_a", &[])?),
         Interval(a, b) => Some(Box::new((a..=b).map(|n| vec![Int(n)]))),
         Tuple(items) | Array(items) => Some(Box::new(items.into_iter().map(|v| vec![v]))),
-        Pairs(items, _) => Some(Box::new(items.into_iter().map(|(k, v)| vec![k, v]))),
+        Pairs(items, _) => Some(Box::new(
+            std::sync::Arc::unwrap_or_clone(items)
+                .into_iter()
+                .map(|(k, v)| vec![k, v]),
+        )),
         _ => None,
     }
 }

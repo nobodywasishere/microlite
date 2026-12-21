@@ -1373,7 +1373,7 @@ fn annotation(text: &str, name: &str, args: &[Value]) -> Option<Value> {
     }
     Some(match (name, args) {
         ("args", []) => Tuple(positional),
-        ("named_args", []) => Pairs(named, true),
+        ("named_args", []) => Pairs(named.into(), true),
         ("[]", [Int(i)]) => {
             let i = if *i < 0 {
                 *i + positional.len() as i64

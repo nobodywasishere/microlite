@@ -164,6 +164,7 @@ impl Eval<'_> {
                     }
                     match target {
                         Pairs(entries, named) => {
+                            let entries = std::sync::Arc::make_mut(entries);
                             let key = if *named {
                                 match key {
                                     Symbol(s) | Id(s) | Str(s) => Id(s),
@@ -720,7 +721,7 @@ impl Eval<'_> {
             "all?" => Bool(true),
             "find" | "index" | "each" | "each_with_index" => Nil,
             "reduce" => memo?,
-            "select" | "reject" if pairs => Pairs(entries, named),
+            "select" | "reject" if pairs => Pairs(entries.into(), named),
             _ if tuple => Tuple(result),
             _ => Array(result),
         })

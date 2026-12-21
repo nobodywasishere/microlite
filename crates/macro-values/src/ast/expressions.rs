@@ -109,7 +109,7 @@ pub(super) fn type_arguments(p: &Projection) -> Option<Value> {
         Some(if named.is_empty() {
             Nil
         } else {
-            Pairs(named, true)
+            Pairs(named.into(), true)
         })
     }
 }
