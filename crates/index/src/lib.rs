@@ -1690,6 +1690,7 @@ impl Index {
             ..Self::default()
         };
         index.visit(doc, doc.tree.root_node(), "");
+        index.declarations.shrink_to_fit();
         #[cfg(feature = "trace-types")]
         index.trace_types();
         index.templates = templates::Site::collect(doc);
@@ -2021,6 +2022,7 @@ impl Index {
     }
 
     fn push(&mut self, mut declaration: Declaration) {
+        declaration.parameters.shrink_to_fit();
         declaration.rebind(&self.paths);
         // Assign one binder to the whole method, including when an expansion
         // imports this declaration into a different generation.

@@ -26,6 +26,9 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 pub struct IndexCache {
     previous: BTreeMap<u64, Vec<u8>>,
     current: BTreeMap<u64, Vec<u8>>,
+    // Reuse postcard's growing buffer across files. Only the exact
+    // serialized lengths need to stay live until the scan is published.
+    scratch: Vec<u8>,
     changed: bool,
     checkpointed: bool,
     // Only used for graph snapshots. A snapshot must not pin evicted programs.
@@ -173,8 +176,10 @@ impl IndexCache {
     }
 
     pub fn write(&mut self, key: u64, value: &impl serde::Serialize) {
-        if let Ok(data) = postcard::to_allocvec(value) {
-            self.current.insert(key, data);
+        self.scratch.clear();
+        if let Ok(data) = postcard::to_extend(value, std::mem::take(&mut self.scratch)) {
+            self.current.insert(key, data.clone());
+            self.scratch = data;
             self.changed = true;
         }
     }
@@ -188,7 +193,9 @@ impl Index {
 
     pub fn restore_lookups(&mut self) {
         // Rebuild lookup maps and give each forall a fresh lexical scope.
-        for declaration in std::mem::take(&mut self.declarations) {
+        let declarations = std::mem::take(&mut self.declarations);
+        self.declarations.reserve_exact(declarations.len());
+        for declaration in declarations {
             self.push(declaration);
         }
     }
