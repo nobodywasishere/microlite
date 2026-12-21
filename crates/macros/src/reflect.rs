@@ -22,6 +22,7 @@ pub(super) struct Reads {
     pub fields: HashSet<String>,
     pub methods: HashSet<(usize, usize)>,
     pub method_names: HashSet<String>,
+    pub method_tables: HashSet<String>,
 }
 
 // Narrow lookups to files that can contribute a declaration. Macros may
@@ -575,6 +576,11 @@ impl Context<'_> {
                 owners.observe(owner);
                 if fields {
                     owners.observe_fields(owner);
+                } else if name != "has_method?"
+                    && let Some(reads) = owners.reads.lock().unwrap().as_mut()
+                {
+                    // Even enumerating an empty collection observes its length.
+                    reads.method_tables.insert(owner.to_owned());
                 }
                 if name == "has_method?"
                     && let Some(method) = args.first().and_then(key)

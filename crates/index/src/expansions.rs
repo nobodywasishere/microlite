@@ -157,8 +157,8 @@ impl Index {
             .is_some()
     }
 
-    /// Pair the declarations macros can observe, as (old, new) indexes.
-    /// Only search the graph for field reads when the declarations differ.
+    /// Pair declarations macros can observe, as (old, new) indexes.
+    /// Only check for unobserved members when the declarations differ.
     /// An unread field can be added or removed without breaking later pairs.
     pub fn macro_declaration_pairs(
         &self,
@@ -188,7 +188,10 @@ impl Index {
                 && a.macro_scope.as_ref().map(|s| &s.template)
                     == b.macro_scope.as_ref().map(|s| &s.template)
         };
-        let skip = |d: &Declaration| matches!(d.kind, 8 | 13) && hidden(d);
+        let skip = |d: &Declaration| {
+            (matches!(d.kind, 8 | 13) || (d.kind == 6 && !d.generated && d.macro_scope.is_none()))
+                && hidden(d)
+        };
         let (old, new) = (&self.declarations, &next.declarations);
         let mut pairs = Vec::with_capacity(old.len().min(new.len()));
         let (mut i, mut j) = (0, 0);

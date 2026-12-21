@@ -458,6 +458,7 @@ fn anchors(
     next: &Index,
     names: &HashSet<String>,
     locations: &HashSet<String>,
+    pairs: &[(usize, usize)],
 ) -> Option<BTreeMap<usize, (usize, Span, Span)>> {
     let mut anchors = BTreeMap::new();
     let mut order = Vec::new();
@@ -490,7 +491,8 @@ fn anchors(
     if newer.next().is_some() {
         return None;
     }
-    for (a, b) in old.declarations.iter().zip(&next.declarations) {
+    for &(i, j) in pairs {
+        let (a, b) = (&old.declarations[i], &next.declarations[j]);
         if a.range.start_line() != b.range.start_line()
             && a.macro_scope
                 .as_ref()
@@ -647,6 +649,8 @@ pub struct Live {
     pub owners: super::Owners,
     position_sensitive: HashSet<String>,
     macro_names: HashSet<String>,
+    // Enumerated method tables and owners with method_added hooks.
+    method_tables: HashSet<String>,
     location_macros: HashSet<String>,
     paths: Vec<String>,
     #[serde(skip)]
@@ -741,6 +745,21 @@ impl Live {
         let file = graph.paths.iter().position(|path| path == uri)?;
         // A field matters only if some expansion read its owner's members.
         let hidden = |d: &Declaration| {
+            if d.kind == 6 {
+                // Parser recovery can temporarily drop ordinary methods. A
+                // local type keeps this file registered for its owner even
+                // when its last method disappears.
+                let owner = d.owner();
+                let name = d.qualified();
+                return old.constants.contains_key(owner)
+                    && next.constants.contains_key(owner)
+                    && !graph.method_tables.contains(owner)
+                    && !graph.effects[file].emitted_methods.contains(&name)
+                    && graph
+                        .effects
+                        .iter()
+                        .all(|e| !e.method_names.contains(&name));
+            }
             graph.effects.iter().all(|e| {
                 !e.incomplete
                     && !e.open_owners.contains(d.owner())
@@ -772,12 +791,12 @@ impl Live {
         );
         let same = pairs.is_some();
         let pairs = pairs.unwrap_or_default();
-        // Fields can be added or removed, which shifts later declarations.
+        // Adding or removing members shifts later declarations.
         let exact = same
             && old.declarations.len() == next.declarations.len()
             && pairs.iter().all(|&(i, j)| i == j);
         if self.replay.is_none() && same
-            && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros)
+            && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros, &pairs)
             // Hygienic names embed invocation offsets. Body edits can
             // reuse them when every expansion starts at the same byte.
             && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
@@ -919,6 +938,7 @@ impl Live {
         }
         if let Some(old) = &mut replay {
             live.location_macros = std::mem::take(&mut old.graph.location_macros);
+            live.method_tables = std::mem::take(&mut old.graph.method_tables);
         }
         let mut edited: Option<usize> = None;
         live.order = order;
@@ -1052,6 +1072,7 @@ impl Live {
             // An edit can turn a failed or empty expansion into a successful one.
             file.methods.extend(reads.methods);
             file.method_names.extend(reads.method_names);
+            live.method_tables.extend(reads.method_tables);
             let Some((source, origin)) = output else {
                 continue;
             };
@@ -1192,6 +1213,7 @@ impl Live {
                 live.indexes.insert((*uri).into(), index);
             }
         }
+        live.method_tables.extend(hooks.into_keys());
         for effects in &live.effects {
             live.incomplete |= effects.incomplete;
             live.open_owners.extend(effects.open_owners.iter().cloned());
@@ -1609,6 +1631,53 @@ end"#;
                 snapshot(&Live::collect(&files, &DEFAULT_TARGET))
             );
             old = next;
+        }
+    }
+
+    #[test]
+    fn unobserved_method_changes_rebase_generated_members_and_keep_other_files() {
+        let dep = index("{% if true %}def retained; end{% end %}");
+        let source = |method: &str| {
+            index(&format!(
+                "class Item\n{method}\n  {{% if true %}}def generated; end{{% end %}}\nend"
+            ))
+        };
+        let mut old = source("");
+        let mut live = Live::collect(&[("main", &old), ("dep", &dep)], &DEFAULT_TARGET);
+        let retained = live.get("dep").unwrap().1.paths.clone();
+        let members = |graph: &Live| {
+            graph
+                .get("main")
+                .unwrap()
+                .1
+                .declarations
+                .iter()
+                .map(|d| (d.qualified(), d.start, d.selection))
+                .collect::<Vec<_>>()
+        };
+        for method in ["  def one; end", "  def one; end\n  def two; end", ""] {
+            let next = source(method);
+            assert!(live.refresh("main", &old, &next));
+            assert!(retained.shared_with(&live.get("dep").unwrap().1.paths));
+            let fresh = Live::collect(&[("main", &next), ("dep", &dep)], &DEFAULT_TARGET);
+            assert_eq!(members(&live), members(&fresh));
+            old = next;
+        }
+    }
+
+    #[test]
+    fn additions_and_removals_respect_method_lists_misses_hooks_and_collisions() {
+        for observer in [
+            "{% if @type.methods.empty? %}def empty; end{% end %}",
+            "{% if @type.has_method?(:added) %}def seen; end{% end %}",
+            "macro method_added(m)\n def installed; end\n end",
+            "{% if true %}def added; end{% end %}",
+        ] {
+            let source = |method: &str| index(&format!("class Item\n{method}\n{observer}\nend"));
+            let old = source("");
+            let next = source("def added; end");
+            assert!(!collect(&old).refresh("source", &old, &next), "{observer}");
+            assert!(!collect(&next).refresh("source", &next, &old), "{observer}");
         }
     }
 
