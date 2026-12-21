@@ -2,6 +2,8 @@ mod carry;
 mod dispatch;
 mod expansions;
 mod graph_cache;
+mod host;
+pub use host::*;
 mod inputs;
 mod params;
 mod profile;

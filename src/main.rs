@@ -301,13 +301,10 @@ fn disk_file(
         fs::read_to_string(path).ok()
     };
     let loaded = deleted || text.is_some();
-    let message = match sdk {
-        Some(root) => {
-            json!({"method":"microlite/stdlib", "params":{"rootUri":root.as_str(), "uri":uri, "text":text}})
-        }
-        None => json!({"method":"microlite/file", "params":{"uri":uri, "text":text}}),
-    };
-    server.request(message);
+    match sdk {
+        Some(root) => server.index_stdlib(uri, text.as_deref(), Some(root.as_str())),
+        None => server.index_source(uri, text.as_deref(), None),
+    }
     loaded
 }
 

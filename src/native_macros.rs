@@ -2,6 +2,7 @@
 //! Keep one child active and one pending save per folder. Pipe I/O happens
 //! off the request thread, which also owns cancellation on shutdown or EOF.
 use super::{Server, Url, Value, compiler_command, file_path, json, source};
+use microlite::Expansion;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::{
@@ -165,10 +166,7 @@ impl Builds {
             ],
         )?;
         let uri = folder.uri.clone();
-        let ticket = server.request(
-            json!({"method":"microlite/beginExpansions","id":0,"params":{"rootUri":uri}}),
-        )?["result"]
-            .as_u64()?;
+        let ticket = server.begin_expansions(&uri)?;
         let marker = format!("MICROLITE_{:016x}_", RandomState::new().hash_one(ticket));
         let prefix = format!(
             "{}/",
@@ -199,11 +197,13 @@ impl Builds {
         let (tx, result) = mpsc::channel();
         thread::spawn(move || {
             if let Some(records) = records(stdout, &marker, &root) {
-                let _ = tx.send(json!({"method":"microlite/expansions","params":{"rootUri":uri,"ticket":ticket,"records":records}}));
+                let _ = tx.send(records);
             }
         });
         Some(Job {
             folder: i,
+            uri,
+            ticket,
             child,
             result,
             started: Instant::now(),
@@ -214,7 +214,9 @@ impl Builds {
 struct Job {
     folder: usize,
     child: Child,
-    result: mpsc::Receiver<Value>,
+    uri: String,
+    ticket: u64,
+    result: mpsc::Receiver<Vec<Expansion>>,
     started: Instant,
 }
 
@@ -229,8 +231,8 @@ impl Job {
             // semantic error. Keep those records, but never accept a crash.
             Ok(Some(status)) if matches!(status.code(), Some(0 | 1)) => {
                 match self.result.try_recv() {
-                    Ok(message) => {
-                        server.request(message);
+                    Ok(records) => {
+                        server.install_expansions(&self.uri, self.ticket, &records);
                     }
                     Err(mpsc::TryRecvError::Empty) => return false,
                     Err(mpsc::TryRecvError::Disconnected) => {}
@@ -285,7 +287,7 @@ pub(super) fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn records(output: impl Read, marker: &str, root: &Path) -> Option<Vec<Value>> {
+fn records(output: impl Read, marker: &str, root: &Path) -> Option<Vec<Expansion>> {
     const LIMIT: u64 = 4 * 1024 * 1024;
     let mut bytes = vec![];
     output.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
@@ -298,7 +300,7 @@ fn records(output: impl Read, marker: &str, root: &Path) -> Option<Vec<Value>> {
             continue;
         };
         let Ok((path, line, col, owner, text)) =
-            serde_json::from_slice::<(PathBuf, u64, u64, String, String)>(row)
+            serde_json::from_slice::<(PathBuf, usize, usize, String, String)>(row)
         else {
             continue;
         };
@@ -316,7 +318,7 @@ fn records(output: impl Read, marker: &str, root: &Path) -> Option<Vec<Value>> {
             return None;
         }
         let uri = Url::from_file_path(path).ok()?;
-        rows.push(json!([uri.as_str(), line, col, owner, text]));
+        rows.push(Expansion(uri.into(), line, col, owner, text));
     }
     Some(rows)
 }
@@ -427,13 +429,13 @@ mod tests {
         }
         assert_eq!(
             records(data.as_bytes(), "marker", &root).unwrap(),
-            vec![json!([
-                Url::from_file_path(&source).unwrap().as_str(),
+            vec![Expansion(
+                Url::from_file_path(&source).unwrap().into(),
                 2,
                 3,
-                "Owner",
-                "def item; end"
-            ])]
+                "Owner".into(),
+                "def item; end".into()
+            )]
         );
         assert!(records(io::repeat(b'x'), "marker", &root).is_none());
     }

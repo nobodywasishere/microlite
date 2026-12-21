@@ -1,7 +1,8 @@
 //! Resolve only files requested by the live macro interpreter. The native
 //! editor may forward watcher events, or none at all. In either case poll
 //! just the active paths, including the ones that don't exist yet.
-use super::{Server, Value, file_path, json, source};
+use super::{Server, Value, file_path, source};
+use microlite::{InputState, MacroAction};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -87,11 +88,6 @@ fn read(path: &Path, len: u64) -> io::Result<Option<String>> {
     })
 }
 
-pub(super) fn reply(server: &mut Server, ticket: u64, state: &str, text: Option<&str>) {
-    server.request(json!({"method":"microlite/macroInput",
-        "params":{"ticket":ticket,"state":state,"text":text}}));
-}
-
 impl Watch {
     fn refresh(
         &mut self,
@@ -106,19 +102,19 @@ impl Watch {
         }
         let disk;
         let (state, text) = match (&current, overlay) {
-            (Stamp::Unavailable, _) => ("unavailable", None),
-            (_, Some((_, text))) => ("file", text.as_deref()),
+            (Stamp::Unavailable, _) => (InputState::Unavailable, None),
+            (_, Some((_, text))) => (InputState::File, text.as_deref()),
             (Stamp::File(real, len, _), _) => match read(real, *len) {
                 Ok(contents) => {
                     disk = contents;
-                    ("file", disk.as_deref())
+                    (InputState::File, disk.as_deref())
                 }
-                Err(_) => ("unavailable", None),
+                Err(_) => (InputState::Unavailable, None),
             },
-            (Stamp::Directory, None) => ("directory", None),
-            (Stamp::Missing, None) => ("missing", None),
+            (Stamp::Directory, None) => (InputState::Directory, None),
+            (Stamp::Missing, None) => (InputState::Missing, None),
         };
-        reply(server, ticket, state, text);
+        server.macro_input(ticket, state, text);
         self.last = Some(current);
         true
     }
@@ -198,48 +194,43 @@ impl Inputs {
     }
 
     pub fn drain(&mut self, server: &mut Server) -> bool {
-        let Some(mut response) =
-            server.request(json!({"id":0,"method":"microlite/macroRequests","params":{}}))
-        else {
-            return false;
-        };
         let mut changed = false;
-        for req in response["result"].as_array_mut().into_iter().flatten() {
-            let Some(ticket) = req["ticket"].as_u64() else {
-                continue;
-            };
-            if req["kind"] == "drop" {
+        for req in server.macro_requests() {
+            let ticket = req.ticket;
+            if matches!(req.action, MacroAction::Drop) {
                 self.watched.remove(&ticket);
                 self.generators.cancel(ticket);
                 continue;
             }
-            let (Some(path), Some(root)) = (
-                req["uri"].as_str().and_then(file_path),
-                req["rootUri"].as_str().and_then(file_path),
-            ) else {
+            let (Some(path), Some(root)) = (file_path(&req.uri), file_path(&req.root_uri)) else {
                 continue;
             };
-            if req["kind"] == "run" {
-                if !self
-                    .roots
-                    .get(&root)
-                    .is_some_and(|real| matches!(stamp(real, &path), Stamp::File(..)))
+            if let MacroAction::Run {
+                argv,
+                crystal_version,
+                ..
+            } = req.action
+            {
+                if crystal_version.is_some()
+                    || !self
+                        .roots
+                        .get(&root)
+                        .is_some_and(|real| matches!(stamp(real, &path), Stamp::File(..)))
                     || self.dirty.iter().any(|p| p.starts_with(&root))
                     || self
                         .generators
-                        .queue(server, ticket, req, path, &root)
+                        .queue(server, ticket, argv, path, &root)
                         .is_none()
                 {
-                    reply(server, ticket, "unavailable", None);
+                    server.macro_input(ticket, InputState::Unavailable, None);
                 }
                 continue;
             }
-            if req["kind"] != "read"
-                || !path.starts_with(&root)
+            if !path.starts_with(&root)
                 || !self.roots.contains_key(&root)
                 || self.watched.len() >= 512
             {
-                reply(server, ticket, "unavailable", None);
+                server.macro_input(ticket, InputState::Unavailable, None);
                 continue;
             }
             let mut watch = Watch {

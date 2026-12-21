@@ -54,33 +54,6 @@ impl<'a> Change<'a> {
     }
 }
 
-pub(super) struct DiskFile<'a> {
-    pub uri: &'a str,
-    pub language: Option<&'a str>,
-    pub root: Option<&'a str>,
-    pub sdk: bool,
-    // Even a malformed disk notification invalidates dependent program caches.
-    pub text: Reply<Option<&'a str>>,
-}
-
-impl<'a> DiskFile<'a> {
-    pub fn parse(p: &'a Value, sdk: bool) -> Reply<Self> {
-        // A missing text field is invalid. Explicit null removes a source.
-        let text = match p.get("text") {
-            Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.as_str())),
-            _ => Err(INVALID),
-        };
-        Ok(Self {
-            uri: p["uri"].as_str().ok_or(INVALID)?,
-            language: p["languageId"].as_str(),
-            root: p["rootUri"].as_str(),
-            sdk,
-            text,
-        })
-    }
-}
-
 pub(super) struct Cursor<'a> {
     pub uri: &'a str,
     pub byte: usize,

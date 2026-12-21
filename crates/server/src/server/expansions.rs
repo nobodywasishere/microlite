@@ -145,46 +145,48 @@ impl Server {
         }
     }
 
-    pub(super) fn begin_expansions(&mut self, root: String) -> Option<Value> {
+    pub fn begin_expansions(&mut self, root: &str) -> Option<u64> {
+        let root = format!("{}/", root.trim_end_matches('/'));
         self.projects.iter().find(|p| p.root == root)?;
         // The installed compiler may have taken a different version arm.
         self.reflection_inputs(&root)?;
         self.invalidate(ChangeSet::BeginExpansions(&root));
         self.expansions.next += 1;
         self.expansions.pending.insert(root, self.expansions.next);
-        Some(json!(self.expansions.next))
+        Some(self.expansions.next)
     }
 
-    pub(super) fn install_expansions(&mut self, root: String, params: &Value) -> Option<Value> {
+    pub fn install_expansions(
+        &mut self,
+        root: &str,
+        ticket: u64,
+        records: &[Expansion],
+    ) -> Option<bool> {
+        let root = format!("{}/", root.trim_end_matches('/'));
         self.projects.iter().find(|p| p.root == root)?;
-        let ticket = params["ticket"].as_u64()?;
         if self.expansions.pending.get(&root) != Some(&ticket) {
-            return Some(json!(false));
+            return Some(false);
         }
         self.expansions.pending.remove(&root);
-        let records = params["records"].as_array()?;
         if records.len() > 32768 {
             return None;
         }
         let mut grouped = BTreeMap::<_, Vec<_>>::new();
-        for record in records {
-            let [uri, line, column, owner, source] = record.as_array()?.as_slice() else {
-                return None;
-            };
-            let uri = uri.as_str()?;
+        for Expansion(uri, line, column, owner, source) in records {
+            let uri = uri.as_str();
             if !uri.ends_with(".cr")
                 || !self.sources.contains_key(uri)
                 || Project::find(&self.projects, uri).is_none_or(|p| p.root != root)
             {
                 continue;
             }
-            let position = |v: &Value| usize::try_from(v.as_u64()?).ok().filter(|&n| n > 0);
-            grouped.entry(uri).or_default().push((
-                position(line)?,
-                position(column)?,
-                owner.as_str()?,
-                source.as_str()?,
-            ));
+            if *line == 0 || *column == 0 {
+                return None;
+            }
+            grouped
+                .entry(uri)
+                .or_default()
+                .push((*line, *column, owner.as_str(), source.as_str()));
         }
         // Reflection reports an owner shell at its first generated method.
         // Keep the physical type declaration, even if a different file opened it.
@@ -246,6 +248,6 @@ impl Server {
             self.refresh_expansions(&uri);
         }
         self.invalidate(ChangeSet::InstalledExpansions);
-        Some(json!(true))
+        Some(true)
     }
 }

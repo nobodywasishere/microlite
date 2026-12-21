@@ -1,18 +1,26 @@
 //! Synchronize workspace sources and unsaved documents.
 use super::dispatch::{INVALID, Reply};
-use super::params::{Change, DiskFile, Open};
+use super::params::{Change, Open};
 use super::*;
 use crate::analysis::macro_api::MacroApi;
 
 impl Server {
-    pub(super) fn index_file(&mut self, file: DiskFile<'_>) -> Reply {
-        let DiskFile {
-            uri,
-            root,
-            sdk,
-            language,
-            text,
-        } = file;
+    pub fn index_source(&mut self, uri: &str, text: Option<&str>, language: Option<&str>) {
+        self.index_file(uri, text, language, false, None);
+    }
+
+    pub fn index_stdlib(&mut self, uri: &str, text: Option<&str>, root: Option<&str>) {
+        self.index_file(uri, text, None, true, root);
+    }
+
+    fn index_file(
+        &mut self,
+        uri: &str,
+        text: Option<&str>,
+        language: Option<&str>,
+        sdk: bool,
+        root: Option<&str>,
+    ) {
         // Only the presence of a manifest matters. It is never a Crystal
         // source and changing the boundary does not invalidate type inference.
         if let Some((_, name)) = uri.rsplit_once('/')
@@ -22,28 +30,27 @@ impl Server {
                     && name.eq_ignore_ascii_case("shard.yml")))
         {
             let root = self.shard_key(&uri[..uri.len() - name.len()]);
-            if text?.is_some() {
+            if text.is_some() {
                 self.shard_roots.insert(root.into_owned());
             } else {
                 self.shard_roots.remove(root.as_ref());
             }
-            return Ok(Value::Null);
+            return;
         }
-        let source = text.ok().flatten();
+
         if !sdk
-            && source
-                .is_some_and(|text| self.sources.get(uri).is_some_and(|last| last.text == *text))
+            && text.is_some_and(|text| self.sources.get(uri).is_some_and(|last| last.text == *text))
         {
-            return Ok(Value::Null);
+            return;
         }
         // A save confirming the current buffer changes the disk
         // fallback, but didChange already updated the active program.
         let current = self
             .open
             .get(uri)
-            .is_some_and(|f| !sdk && source == Some(&f.doc.text));
+            .is_some_and(|f| !sdk && text == Some(&f.doc.text));
         let macro_sdk = sdk && uri.ends_with("/compiler/crystal/macros.cr");
-        match text? {
+        match text {
             Some(text) => {
                 let template = self.parse_as_template(uri, language, text);
                 let key = if sdk {
@@ -178,7 +185,6 @@ impl Server {
             }
         }
         self.invalidate(ChangeSet::Disk { uri, sdk, current });
-        Ok(Value::Null)
     }
 
     /// No program can import a document outside the workspace schemes, such

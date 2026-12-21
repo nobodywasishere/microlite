@@ -1,9 +1,9 @@
 //! External macro inputs. Queries only inspect the current snapshot. Hosts
 //! drain requests afterwards and keep sending changes on the same ticket.
 use super::{ChangeSet, Project, Server};
+use super::{InputState, MacroAction, MacroRequest};
 use crate::macros::{Inputs, MacroHost};
 use crate::{macro_values::Value as MacroValue, requires};
-use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 const MAX_WATCHES: usize = 512;
@@ -59,7 +59,7 @@ pub(super) struct Cache {
     // External reads must be replayed so the host reinstalls its watches.
     pub(super) accessed: bool,
     next: u64,
-    requests: Vec<Value>,
+    requests: Vec<MacroRequest>,
     watches: HashMap<String, Watch>,
     runs: HashMap<(String, Vec<String>), Invocation>,
     // Edits to an indexed file can change its raw contents without changing
@@ -68,16 +68,20 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn drain(&mut self) -> Value {
+    pub(super) fn drain(&mut self) -> Vec<MacroRequest> {
         self.watches.retain(|uri, watch| {
             if !watch.consumers.is_empty() {
                 return true;
             }
-            self.requests
-                .push(json!({"kind":"drop","uri":uri,"ticket":watch.ticket,"rootUri":watch.root}));
+            self.requests.push(MacroRequest {
+                action: MacroAction::Drop,
+                uri: uri.to_owned(),
+                ticket: watch.ticket,
+                root_uri: watch.root.to_owned(),
+            });
             false
         });
-        Value::Array(std::mem::take(&mut self.requests))
+        std::mem::take(&mut self.requests)
     }
 
     // Delay unsubscribe until after re-evaluation so unchanged paths keep
@@ -95,7 +99,7 @@ impl Cache {
         self.runs.retain(|(path, _), _| path != uri);
         if before != self.runs.len() {
             self.requests
-                .retain(|r| r["kind"] != "run" || r["uri"] != uri);
+                .retain(|r| !matches!(r.action, MacroAction::Run { .. }) || r.uri != uri);
             return true;
         }
         self.indexed.contains(uri) || self.watches.contains_key(uri)
@@ -107,8 +111,10 @@ impl Cache {
         let before = self.runs.len();
         self.runs
             .retain(|_, run| root.is_some_and(|r| run.root != r));
-        self.requests
-            .retain(|r| r["kind"] != "run" || root.is_some_and(|uri| r["rootUri"] != uri));
+        self.requests.retain(|r| {
+            !matches!(r.action, MacroAction::Run { .. })
+                || root.is_some_and(|uri| r.root_uri != uri)
+        });
         self.runs.len() != before
     }
 
@@ -120,8 +126,12 @@ impl Cache {
             if root.is_some_and(|r| r != w.root) {
                 return true;
             }
-            self.requests
-                .push(json!({"kind":"drop","ticket":w.ticket,"uri":uri,"rootUri":w.root}));
+            self.requests.push(MacroRequest {
+                action: MacroAction::Drop,
+                uri: uri.to_owned(),
+                ticket: w.ticket,
+                root_uri: w.root.to_owned(),
+            });
             false
         });
     }
@@ -133,8 +143,12 @@ impl Cache {
         }
         if self.watches.len() < MAX_WATCHES {
             self.next += 1;
-            self.requests
-                .push(json!({"kind":"read","ticket":self.next,"uri":uri,"rootUri":root}));
+            self.requests.push(MacroRequest {
+                action: MacroAction::Read,
+                uri: uri.to_owned(),
+                ticket: self.next,
+                root_uri: root.to_owned(),
+            });
             self.watches.insert(
                 uri,
                 Watch {
@@ -166,46 +180,56 @@ impl Server {
         })
     }
 
-    pub(super) fn macro_input(&mut self, params: &Value) -> Option<Value> {
-        let ticket = params["ticket"].as_u64()?;
+    pub fn macro_requests(&mut self) -> Vec<MacroRequest> {
+        self.inputs.get_mut().unwrap().drain()
+    }
+
+    pub fn invalidate_runs(&mut self, root: &str) -> bool {
+        let root = format!("{}/", root.trim_end_matches('/'));
+        let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
+        if changed {
+            self.invalidate(ChangeSet::Input(Some(&root)));
+        }
+        changed
+    }
+
+    pub fn macro_input(&mut self, ticket: u64, state: InputState, text: Option<&str>) -> bool {
         let cache = self.inputs.get_mut().unwrap();
         if let Some(run) = cache.runs.values_mut().find(|run| run.ticket == ticket) {
-            let output = params["text"]
-                .as_str()
-                .filter(|s| params["state"] == "file" && s.len() <= crate::macros::GENERATOR_BYTES);
+            let output = text
+                .filter(|s| state == InputState::File && s.len() <= crate::macros::GENERATOR_BYTES);
             if output == run.output.as_deref() {
-                return Some(Value::Bool(false));
+                return false;
             }
             run.output = output.map(str::to_owned);
             self.invalidate(ChangeSet::Input(None));
-            return Some(Value::Bool(true));
+            return true;
         }
         let used: usize = cache.watches.values().map(|w| w.state.bytes()).sum();
         let Some(watch) = cache.watches.values_mut().find(|w| w.ticket == ticket) else {
-            return Some(Value::Bool(false));
+            return false;
         };
-        let state = match params["state"].as_str()? {
-            "file" if params["text"].is_null() => State::Present,
-            "file" => {
-                let text = params["text"].as_str()?;
+        let state = match state {
+            InputState::File if text.is_none() => State::Present,
+            InputState::File => {
+                let text = text.unwrap();
                 if text.len() > MAX_FILE || used - watch.state.bytes() + text.len() > MAX_TOTAL {
                     State::Unknown
                 } else {
                     State::File(text.to_owned())
                 }
             }
-            "missing" => State::Missing,
-            "directory" => State::Directory,
-            "unavailable" | "error" | "pending" => State::Unknown,
-            _ => return None,
+            InputState::Missing => State::Missing,
+            InputState::Directory => State::Directory,
+            InputState::Unavailable => State::Unknown,
         };
         if state == watch.state {
-            return Some(Value::Bool(false));
+            return false;
         }
         watch.state = state;
         let root = watch.root.clone();
         self.invalidate(ChangeSet::Input(Some(&root)));
-        Some(Value::Bool(true))
+        true
     }
 }
 
@@ -282,10 +306,16 @@ impl MacroHost for Server {
             let target = &project.program().target;
             cache.next += 1;
             let ticket = cache.next;
-            cache.requests.push(
-                json!({"kind":"run","rootUri":root,"uri":key.0,"ticket":ticket,"argv":key.1,
-                "flags":target.flags,"crystalVersion":target.crystal_version}),
-            );
+            cache.requests.push(MacroRequest {
+                root_uri: root.to_owned(),
+                uri: key.0.clone(),
+                ticket,
+                action: MacroAction::Run {
+                    argv: key.1.clone(),
+                    flags: target.flags.clone(),
+                    crystal_version: target.crystal_version.clone(),
+                },
+            });
             cache.runs.insert(
                 key,
                 Invocation {

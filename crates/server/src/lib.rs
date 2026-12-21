@@ -10,4 +10,7 @@ use microlite_types as types;
 use microlite_world::{self as world, occurrences, project};
 
 mod server;
-pub use server::{DocumentExt, IndexExt, Server, SpanExt};
+pub use server::{
+    DocumentExt, Expansion, HostOperation, IndexExt, InputState, MacroAction, MacroRequest, Server,
+    SpanExt,
+};

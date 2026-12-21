@@ -1,6 +1,6 @@
 //! The dispatch table owns the wire names. Document sync and queries share
 //! decoding rules, but only the handlers that need the program prepare it.
-use super::params::{self, Change, Cursor, DiskFile, Editor, Open, Query, Range, root, uri};
+use super::params::{self, Change, Cursor, Editor, Open, Query, Range, root, uri};
 use super::*;
 
 pub(super) type Reply<T = Value> = Result<T, (i32, &'static str)>;
@@ -40,25 +40,21 @@ impl Server {
             "microlite/selectEntrypoint" => {
                 |s, p| s.select_entrypoint(root(p)?, p["name"].as_str().ok_or(INVALID)?)
             }
-            "microlite/invalidateRuns" => |s, p| s.invalidate_runs(root(p)?),
-            "microlite/macroRequests" => |s, _| Ok(s.inputs.get_mut().unwrap().drain()),
-            "microlite/macroInput" => |s, p| s.macro_input(p).ok_or(INVALID),
-            "microlite/beginExpansions" => |s, p| s.begin_expansions(root(p)?).ok_or(INVALID),
-            "microlite/expansions" => |s, p| s.install_expansions(root(p)?, p).ok_or(INVALID),
-            "microlite/indexing" => |s, p| {
-                if p["active"].as_bool().ok_or(INVALID)? {
-                    s.begin_indexing();
-                } else {
-                    let complete = match p.get("complete") {
-                        Some(value) => value.as_bool().ok_or(INVALID)?,
-                        None => true,
-                    };
-                    s.finish_indexing(complete);
-                }
-                Ok(Value::Null)
-            },
-            "microlite/file" => |s, p| s.index_file(DiskFile::parse(p, false)?),
-            "microlite/stdlib" => |s, p| s.index_file(DiskFile::parse(p, true)?),
+            // Keep the existing host messages working while clients migrate.
+            "microlite/macroRequests" => |s, _| Ok(json!(s.macro_requests())),
+            "microlite/file"
+            | "microlite/stdlib"
+            | "microlite/indexing"
+            | "microlite/invalidateRuns"
+            | "microlite/macroInput"
+            | "microlite/beginExpansions"
+            | "microlite/expansions" => {
+                let op = method.trim_start_matches("microlite/");
+                let message = json!({"op":op,"params":params});
+                return self
+                    .host(serde_json::from_value(message).map_err(|_| INVALID)?)
+                    .ok_or(INVALID);
+            }
             "textDocument/onTypeFormatting" => Self::on_type_formatting,
             "textDocument/didOpen" => |s, p| s.did_open(Open::parse(p)?),
             "textDocument/didChange" => |s, p| s.did_change(Change::parse(p)?),
@@ -176,14 +172,6 @@ impl Server {
         let byte = doc.offset(&p["position"]).ok_or(INVALID)?;
         Ok(protocol::auto_end(doc, byte, &p["options"])
             .map_or(Value::Null, |edit| Value::Array(vec![edit])))
-    }
-
-    fn invalidate_runs(&mut self, root: String) -> Reply {
-        let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
-        if changed {
-            self.invalidate(ChangeSet::Input(Some(&root)));
-        }
-        Ok(Value::Bool(changed))
     }
 
     fn initialize(&mut self, params: &Value) -> Reply {

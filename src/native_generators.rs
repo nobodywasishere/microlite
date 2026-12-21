@@ -1,7 +1,8 @@
 //! Native host for trusted run macros. The engine owns invocation results.
 //! One child at a time either builds a private executable or captures its
 //! output. A save cancels work for that folder before retiring its tickets.
-use super::{Server, Value, json, native_inputs::reply, native_macros::Folder, source};
+use super::{Server, native_macros::Folder, source};
+use microlite::InputState;
 use std::{
     collections::{BTreeMap, VecDeque, hash_map::RandomState},
     env, fs,
@@ -131,7 +132,7 @@ impl Generators {
         &mut self,
         server: &Server,
         ticket: u64,
-        req: &Value,
+        argv: Vec<String>,
         path: PathBuf,
         root: &Path,
     ) -> Option<()> {
@@ -140,18 +141,12 @@ impl Generators {
         if !self.ready
             || self.pending.len() >= 128
             || project.path != root
-            || !req["crystalVersion"].is_null()
             || server.workspace_dirty(&project.uri)
         {
             return None;
         }
         // Require a valid, unpinned program, just like saved reflection.
         let (_, flags) = server.reflection_inputs(&project.uri)?;
-        let argv = req["argv"]
-            .as_array()?
-            .iter()
-            .map(|s| s.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()?;
         self.pending.push_back(Call {
             ticket,
             program: Program {
@@ -188,9 +183,7 @@ impl Generators {
         if rebuild {
             self.binaries.retain(|p, _| p.folder != i);
         }
-        server.request(
-            json!({"method":"microlite/invalidateRuns","params":{"rootUri":self.folders[i].uri}}),
-        );
+        server.invalidate_runs(&self.folders[i].uri);
     }
 
     pub fn wait(&self) -> Option<Duration> {
@@ -269,7 +262,7 @@ impl Generators {
             let ticket = call.ticket;
             self.active = self.start(server, call);
             if self.active.is_none() {
-                reply(server, ticket, "unavailable", None);
+                server.macro_input(ticket, InputState::Unavailable, None);
                 changed = true;
             }
         }
@@ -301,7 +294,7 @@ impl Generators {
                     }
                     Phase::Run(ref rx) => match rx.try_recv() {
                         Ok(out) => {
-                            reply(server, job.call.ticket, "file", Some(&out));
+                            server.macro_input(job.call.ticket, InputState::File, Some(&out));
                             return true;
                         }
                         Err(mpsc::TryRecvError::Empty) => {
@@ -314,7 +307,7 @@ impl Generators {
                 _ => {}
             }
         }
-        reply(server, job.call.ticket, "error", None);
+        server.macro_input(job.call.ticket, InputState::Unavailable, None);
         true
     }
 }
