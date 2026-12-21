@@ -329,6 +329,12 @@ class K::Widget < K::Component
   end
 end"#,
     );
+    let by_name = c.tool("inspect_symbol", json!({"symbol":"K::Widget#read_input"}));
+    assert_eq!(
+        by_name["generated_by"]["macro"]["path"], "base.cr",
+        "{by_name}"
+    );
+    assert!(by_name["references"].is_null());
     let args = json!({"path":"main.cr","line":6,"column":15});
     let def = c.tool("definition", args.clone());
     assert_eq!(def[0]["uri"], file, "{def}");

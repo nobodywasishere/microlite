@@ -70,6 +70,8 @@ impl Project {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let origin = defs.first().and_then(|d| self.server.macro_origin(d));
+        let at_invocation = candidate.is_some() && origin.is_some();
         let mut info = match candidate {
             Some(hit) if hit["generated"] == true => hit,
             _ => self.server.inspect_at(&file, &pos, defs),
@@ -78,6 +80,11 @@ impl Project {
             info["suggestion"] =
                 json!("Check the one-based UTF-16 cursor or supply a symbol name.");
             return Ok(info);
+        }
+        if at_invocation && matches!(method, "references" | "impact") {
+            return Ok(
+                json!({"status":"unsupported","reason":"The declaration is a macro invocation. Use a method call site to distinguish generated symbols."}),
+            );
         }
         if matches!(method, "hierarchy" | "impact") {
             if info["location"].is_null() {
@@ -102,9 +109,7 @@ impl Project {
         let locations: Vec<_> = defs.iter().map(|d| point(root, d)).collect();
         if method == "inspect" || method == "hover" {
             let mut hover = self.query(path, "hover", pos.clone())?;
-            if info["generated"] == true
-                && (hover.is_null() || defs.len() > 1 && args["symbol"].is_string())
-            {
+            if info["generated"] == true && (hover.is_null() || at_invocation) {
                 hover = json!({"contents":{"kind":"plaintext","value":info["signature"]},"range":info["location"]["range"]});
             }
             if method == "hover" {
@@ -118,11 +123,9 @@ impl Project {
                     json!("Try a qualified symbol or check the file's entrypoint.");
                 return Ok(info);
             }
-            if info["generated"] == true
-                && defs.len() == 2
-                && self.server.macro_origin(&defs[0]).as_ref() == Some(&defs[1])
-            {
-                info["generated_by"] = json!({"invocation":locations[0],"macro":locations[1]});
+            if let Some(origin) = origin {
+                info["generated_by"] =
+                    json!({"invocation":locations[0],"macro":point(root,&origin)});
             }
             if info["approximate"] == true {
                 info["approximation"] = json!(
@@ -146,6 +149,14 @@ impl Project {
         if method == "impact" {
             info.as_object_mut().unwrap().remove("location");
             info["definitions"] = json!(locations);
+            return Ok(info);
+        }
+        if at_invocation {
+            info.as_object_mut().unwrap().remove("location");
+            info["status"] = json!("partial");
+            info["definitions"] = json!(locations);
+            info["suggestion"] =
+                json!("Inspect a call site for references to this generated method.");
             return Ok(info);
         }
         let refs = self.query(path, "references", pos)?;

@@ -107,10 +107,18 @@ fn describe(uri: &str, d: &Declaration) -> Value {
 
 impl Server {
     pub fn symbol_candidates(&mut self, file: Option<&str>, name: &str) -> Vec<Value> {
-        if let Some(uri) = file {
-            let _ = self.prepare_live(uri);
-        }
         let name = name.trim_start_matches("::");
+        // A qualified lookup can be the first request in a session. Prepare
+        // the owner's program before looking for expanded declarations.
+        let focus = file.map(str::to_owned).or_else(|| {
+            let (owner, _) = name.rsplit_once(['#', '.'])?;
+            self.workspace_indices()
+                .find(|(_, index)| index.constants.contains_key(owner))
+                .map(|(uri, _)| uri.to_owned())
+        });
+        if let Some(uri) = focus {
+            let _ = self.prepare_live(&uri);
+        }
         let short = name.rsplit(['#', '.', ':']).next().unwrap_or(name);
         let mut found = vec![];
         for (uri, index) in self.workspace_indices() {
@@ -118,7 +126,9 @@ impl Server {
                 continue;
             }
             for d in &index.declarations {
-                if d.name == short && (name == short || identity(d) == name) {
+                if d.name.rsplit("::").next() == Some(short)
+                    && (name == short || identity(d) == name)
+                {
                     found.push(describe(uri, d));
                 }
             }

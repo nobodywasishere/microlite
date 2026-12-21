@@ -29,10 +29,7 @@ impl<'a> Query<'a> {
                     if *method == "impact"
                         && val
                             .as_str()
-                            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 512) =>
-                {
-                    ()
-                }
+                            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 512) => {}
                 "depth"
                     if *method == "hierarchy"
                         && val.as_u64().is_some_and(|n| (1..=3).contains(&n)) => {}
