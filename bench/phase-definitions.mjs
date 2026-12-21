@@ -15,7 +15,7 @@ export async function definitions(root, path, builds, size, openClient) {
       clients.push({ client, queries, open, name: build.name });
     }
     for (let i = 0; i < size; i++) {
-      const { file, position, source, name, expected } = clients[0].queries[i];
+      const { file, position, source, name, expected, kind, origin } = clients[0].queries[i];
       const ms = {};
       let first;
       for (const { client, open, name: build } of clients) {
@@ -26,11 +26,28 @@ export async function definitions(root, path, builds, size, openClient) {
         if (first === undefined) first = reply;
         else assert.deepEqual(reply, first, "definition disagreement at " + source);
       }
-      rows.push({ source, name, expected, ...score(expected, first), ms });
+      rows.push({ source, name, expected, kind, origin, ...score(expected, first), ms });
       clients.reverse();
     }
   } finally {
     for (const { client } of clients) await client.close();
   }
   return rows;
+}
+
+// Group by observable differences, without attributing a cause to a miss.
+// Keep each call site so a group can be replayed against the compiler trace.
+export function definitionMisses(rows) {
+  const groups = new Map();
+  for (const { source, name, expected, kind, origin, actual, status } of rows) {
+    if (status === "correct") continue;
+    const difference = !actual.length ? "unanswered"
+      : actual.includes(expected) ? "extra targets"
+      : actual.length > 1 ? "multiple wrong targets" : "wrong target";
+    const invocation = origin ? "macro" : "declaration";
+    const key = [difference, kind ?? "unclassified", invocation].join(" / ");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ source, name, expected, actual, origin });
+  }
+  return Object.fromEntries([...groups].sort(([a], [b]) => a.localeCompare(b)));
 }

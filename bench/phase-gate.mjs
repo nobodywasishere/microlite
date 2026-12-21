@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "./lsp.mjs";
 import { connectWasm } from "./wasm-client.mjs";
-import { definitions } from "./phase-definitions.mjs";
+import { definitions, definitionMisses } from "./phase-definitions.mjs";
 import { compareTimings, measureEdits } from "./phase-stats.mjs";
 
 const [, , stage, before, after, out, count = "3"] = process.argv;
@@ -86,6 +86,8 @@ for (const [sample, , wasm, native] of samples) {
       const answers = rows.map(({ ms, ...answer }) => answer);
       if (round === 1) {
         reference = answers;
+        const misses = definitionMisses(answers);
+        writeFileSync(join(out, label + "-misses.json"), JSON.stringify(misses, null, 2));
         for (const row of rows) counts[row.status]++;
       } else assert.deepEqual(answers, reference, label + " changed between rounds");
       return { before: rows.map(row => row.ms.before), after: rows.map(row => row.ms.after) };

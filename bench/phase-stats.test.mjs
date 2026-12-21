@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { definitions } from "./phase-definitions.mjs";
+import { definitions, definitionMisses } from "./phase-definitions.mjs";
 import { test } from "node:test";
 import { compareTimings, measureEdits } from "./phase-stats.mjs";
 
@@ -88,4 +88,20 @@ test("both clients see the same anchors in alternating order and disagreements f
   await assert.rejects(definitions(root, path, builds, 1, client), /wrong compiler sample/);
   offset++;
   await assert.rejects(definitions(root, path, builds, 2, client), /disagreement at main.cr:2:1/);
+});
+
+test("definition reports distinguish ambiguity from missing targets and preserve sites", () => {
+  const row = { source: "app.cr:3:1", name: "run", kind: "receiver", expected: "a.cr:2" };
+  const groups = definitionMisses([
+    { ...row, status: "correct", actual: ["a.cr:2"] },
+    { ...row, status: "incorrect", actual: ["a.cr:2", "b.cr:3"] },
+    { ...row, status: "incorrect", actual: ["b.cr:3"] },
+    { ...row, status: "incorrect", actual: ["b.cr:3", "c.cr:7"] },
+    { ...row, status: "unanswered", actual: [], kind: "implicit", origin: "4" }
+  ]);
+  assert.equal(Object.values(groups).flat().length, 4);
+  assert.equal(groups["extra targets / receiver / declaration"][0].source, row.source);
+  assert.equal(groups["unanswered / implicit / macro"][0].origin, "4");
+  assert.deepEqual(groups["wrong target / receiver / declaration"][0].actual, ["b.cr:3"]);
+  assert.equal(groups["multiple wrong targets / receiver / declaration"][0].name, "run");
 });

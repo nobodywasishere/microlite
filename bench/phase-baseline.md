@@ -10,6 +10,8 @@ Use [the same compiler export](README.md#prepare-the-compiler-corpus) on Apple S
 node bench/phase-gate.mjs "$stage" "$before" "$after" "$stage/comparison"
 ```
 
+Each `HOST-SAMPLE-misses.json` groups the first round’s compiler disagreements by observed result, receiver kind and macro origin. Each entry keeps the call site, name, expected declaration and actual targets. An extra target means the expected declaration was present alongside other candidates. These categories describe the result without inferring a cause. The per-round JSONL files also retain the compiler’s call kind for [receiver analysis](receivers.mjs).
+
 The gate runs at least three paired rounds. An optional final argument increases the round count. Each round measures both definition samples (the 1,024-call sample and the additional 4,096-call sample) in fresh native and WASM servers. The two builds answer the same query back to back. They alternate which goes first at every position and start in reverse order the next round. A different response, including a different target range, fails the run.
 
 The edit comparison runs one server at a time and reverses build order after each round. Comparisons use at least five edit rounds. The `sessions` list in `summary.json` records wall time in milliseconds and the 1, 5 and 15 minute system load averages at the start of each session. Each run uses [240 cycles](stress.mjs), ten passes over the 24 checked edits. This gives 240 timings each for open, incomplete completion, save, reopen and revert, plus 20 reference timings. The [2,000-cycle check](phase-baseline.sh) remains the longer memory and invalidation test.
