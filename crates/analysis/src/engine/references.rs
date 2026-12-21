@@ -548,7 +548,12 @@ impl AnalysisHost {
             let byte = doc
                 .byte_offset(position)
                 .ok_or(super::AnalysisError::InvalidPosition)?;
-            Ok(self.with_references(uri, byte, include, <[Location]>::to_vec))
+            let locations = self.with_references(uri, byte, include, <[Location]>::to_vec);
+            // Match the LSP request boundary even when a worker was interrupted.
+            if self.cancelled() {
+                return Err(super::AnalysisError::Cancelled);
+            }
+            Ok(locations)
         })
     }
 

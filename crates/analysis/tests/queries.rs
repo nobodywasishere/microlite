@@ -84,3 +84,32 @@ fn reference_operations_reject_missing_and_invalid_inputs() {
         Err("Rename requires a complete workspace index")
     ));
 }
+
+#[test]
+fn interrupted_reference_search_is_distinct_from_no_matches() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut host = AnalysisHost::default();
+    host.apply_change(DocumentChange::Open {
+        uri: MAIN,
+        language: None,
+        version: 1,
+        text: "def answer : Int32; 42; end\nanswer",
+    })
+    .unwrap();
+    host.live_file(MAIN).unwrap();
+    let at = Position {
+        line: 1,
+        character: 2,
+    };
+    // Allow the initial document check, then interrupt the search.
+    let started = AtomicBool::new(false);
+    host.set_cancellation(Some(Box::new(move || {
+        started.swap(true, Ordering::Relaxed)
+    })));
+    assert!(matches!(
+        host.reference_locations(MAIN, at, true),
+        Err(microlite_analysis::AnalysisError::Cancelled)
+    ));
+    host.set_cancellation(None);
+    assert_eq!(host.reference_locations(MAIN, at, true).unwrap().len(), 2);
+}
