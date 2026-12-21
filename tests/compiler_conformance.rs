@@ -80,6 +80,18 @@ fn check(lib: &str, setup: &str, expression: &str, expected: Option<&str>) {
 #[test]
 #[ignore = "requires the Crystal compiler"]
 fn dispatch_and_expansion_agree_with_crystal_across_file_boundaries() {
+    check(
+        "class ConformanceBox\n macro expose(name)\n def {{name.id}} : Int32; 1; end\n end\n expose count\nend",
+        "",
+        "ConformanceBox.new.count",
+        Some("Int32"),
+    );
+    check(
+        "class ConformanceBox(T)\n def identity : self; self; end\nend",
+        "",
+        "ConformanceBox(Int32).new.identity",
+        Some("ConformanceBox(Int32)"),
+    );
     for name in ["try", "transform"] {
         for (body, ty) in [
             (": Bool; true", "Bool"),
