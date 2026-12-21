@@ -10,7 +10,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Workspace folder and discovered root.
 pub(super) type Root = (String, String);
 
+/// Names one expansion of a program. Inferred types carry it so they can
+/// outlive a switch, but never the expansion they were read from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ProgramId(u64);
+
+impl ProgramId {
+    pub fn next(&mut self) -> Self {
+        self.0 += 1;
+        *self
+    }
+}
+
 pub(super) struct Expanded {
+    // None until a program has been active. Navigation from another file
+    // doesn't cache any types for it.
+    pub id: Option<ProgramId>,
     // None for a detached file or a template, which only match by their files.
     pub root: Option<Root>,
     pub live: Live,
@@ -188,22 +203,22 @@ mod tests {
         item.unwrap().content
     }
 
-    fn active(s: &AnalysisHost, name: &str) -> *const Index {
-        std::ptr::from_ref(s.macros.live.get(&root(name)).unwrap().1)
-    }
-
     #[test]
-    fn switching_back_restores_the_expansion() {
+    fn switching_back_restores_the_expansion_and_its_types() {
         let mut s = workspace(&["1", "true"], "class Shared; end");
         assert_eq!(hover(&mut s, "1"), "answer : Int32");
-        let first = active(&s, "1");
+        let first = s.macros.program;
+        let typed = s.memo.types.get(&root("1")).unwrap().at;
         assert_eq!(hover(&mut s, "true"), "answer : Bool");
-        let second = active(&s, "true");
+        let second = s.macros.program;
+        assert_ne!(first, second);
+        // Types wait untouched while another program is active.
+        assert_eq!(s.memo.types.get(&root("1")).unwrap().at, typed);
         for _ in 0..2 {
             assert_eq!(hover(&mut s, "1"), "answer : Int32");
-            assert_eq!(active(&s, "1"), first);
+            assert_eq!(s.macros.program, first);
             assert_eq!(hover(&mut s, "true"), "answer : Bool");
-            assert_eq!(active(&s, "true"), second);
+            assert_eq!(s.macros.program, second);
         }
         // Opening another saved file changes no program.
         s.test_open(SHARED, 1, "class Shared; end");
@@ -211,6 +226,7 @@ mod tests {
         // A new declaration in a shared file can change every program.
         s.change_text(SHARED, 2, "class Shared; end\ndef made(n); n; end");
         assert_eq!(hover(&mut s, "1"), "answer : Int32");
+        assert!(s.memo.types.get(&root("true")).is_none());
     }
 
     #[test]
@@ -265,12 +281,12 @@ mod tests {
         let mut seen = HashSet::new();
         let together: usize = programs.iter().map(|p| p.live.weight(&mut seen)).sum();
         assert!(together < alone, "{together} < {alone}");
-        let latest = programs[0].root.clone();
+        let latest = programs[0].id;
         pool.trim(&empty, &empty, together);
         assert_eq!(pool.len(), 2);
         pool.trim(&empty, &empty, 0);
         assert_eq!(pool.len(), 1);
-        assert_eq!(pool.iter().next().unwrap().root, latest);
+        assert_eq!(pool.iter().next().unwrap().id, latest);
         assert_eq!(hover(&mut s, "1"), "answer : Int32");
     }
 
@@ -278,11 +294,11 @@ mod tests {
     fn cancelling_a_switch_keeps_the_program_being_left() {
         let mut s = workspace(&["1", "true"], "class Shared; end");
         hover(&mut s, "1");
-        let first = active(&s, "1");
+        let first = s.macros.program;
         s.set_cancellation(Some(Box::new(|| true)));
         assert!(s.prepare_live(&root("true")).is_err());
         s.set_cancellation(None);
         assert_eq!(hover(&mut s, "1"), "answer : Int32");
-        assert_eq!(active(&s, "1"), first);
+        assert_eq!(s.macros.program, first);
     }
 }

@@ -84,10 +84,10 @@ impl AnalysisHost {
             ));
         }
         self.prepare_live(uri)?;
+        let saved = self.take_types(uri);
         let f = &self.workspace.open[uri];
         let view = f.view(self.target(uri));
         let doc = view.map_or(&f.doc, |v| &v.doc);
-        let saved = self.memo.types.take(uri);
         let mut graph = SearchGraphs::default();
         let files = {
             let _graph = super::profile::span("graph");
@@ -128,7 +128,7 @@ impl AnalysisHost {
         if view.is_none() {
             let memo = analysis
                 .into_cached_types()
-                .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
+                .map(|value| self.type_memo(uri, value));
             self.memo.types.keep(memo);
         }
         Ok(response)
@@ -275,13 +275,13 @@ impl AnalysisHost {
         // Reuse the scope checked against live expansions. A rebuild replaces
         // indexes and can invalidate this file's memo, so let it see the memo
         // and take a fresh view of both afterwards.
-        let mut saved = self.memo.types.take(uri);
+        let mut saved = self.take_types(uri);
         let files = if let Some(files) = self.live_files(uri) {
             files
         } else {
             self.memo.types.keep(saved);
             self.rebuild_live(uri)?;
-            saved = self.memo.types.take(uri);
+            saved = self.take_types(uri);
             let _graph = super::profile::span("graph");
             self.reachable(uri)
         };
@@ -420,7 +420,7 @@ impl AnalysisHost {
         if cacheable {
             *saved = analysis
                 .into_cached_types()
-                .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
+                .map(|value| self.type_memo(uri, value));
         }
         Ok(result)
     }

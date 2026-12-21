@@ -71,6 +71,7 @@ struct ExpansionState {
     inputs: Mutex<inputs::Cache>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
+    program: pool::ProgramId,
     root: Option<pool::Root>,
     live_uri: Option<String>,
     // A graph an edit displaced, kept to compare with its rebuild.
@@ -88,6 +89,7 @@ struct Programs {
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
     pool: Mutex<pool::Pool>,
+    next_id: pool::ProgramId,
     discovery: HashMap<String, OnceLock<Box<discovery::Discovery>>>,
     projects: Vec<Project>,
     shard_roots: HashSet<String>,
@@ -101,6 +103,7 @@ impl Default for Programs {
             graph_snapshot: Mutex::default(),
             graphs: Mutex::default(),
             pool: Mutex::default(),
+            next_id: Default::default(),
             discovery: HashMap::new(),
             projects: vec![],
             shard_roots: HashSet::new(),
@@ -531,11 +534,13 @@ impl AnalysisHost {
             return;
         }
         let program = pool::Expanded {
+            id: Some(self.macros.program),
             root: self.macros.root.take(),
             live: std::mem::take(&mut self.macros.live),
             sdk: self.macros.sdk.clone(),
             complete: true,
         };
+        self.macros.program = self.programs.next_id.next();
         self.macros.live_uri = None;
         self.programs.pool.get_mut().unwrap().insert(
             std::sync::Arc::new(program),
@@ -561,6 +566,10 @@ impl AnalysisHost {
         });
         let Some(program) = found else { return false };
         profile::expansion("activated", files.first().map_or("", |f| f.0));
+        self.macros.program = match program.id {
+            Some(id) => id,
+            None => self.programs.next_id.next(),
+        };
         self.macros.root = program.root;
         self.macros.live = program.live;
         self.macros.sdk = program.sdk;
@@ -711,7 +720,11 @@ impl AnalysisHost {
         });
         match changes {
             Some(changes) => self.invalidate(ChangeSet::Rebuilt(changes)),
-            None => self.invalidate(ChangeSet::Switched),
+            // A different expansion. Types from the last one can't answer it.
+            None => {
+                self.macros.program = self.programs.next_id.next();
+                self.invalidate(ChangeSet::Switched);
+            }
         }
         self.macros.live_uri = Some(uri.to_owned());
         Ok(())

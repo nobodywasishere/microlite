@@ -11,7 +11,12 @@ pub(super) struct Memo<K, V> {
     pub at: u64,
 }
 
-pub(super) type TypeMemo = Memo<String, CachedTypes>;
+pub(super) type TypeMemo = Memo<TypeKey, CachedTypes>;
+
+pub(super) struct TypeKey {
+    pub uri: String,
+    pub program: super::pool::ProgramId,
+}
 
 /// Expression types for the most recently analyzed files. Switching between
 /// a few files keeps each one's types until a change invalidates them.
@@ -23,20 +28,20 @@ impl TypeMemos {
     pub(super) const FILES: usize = 8;
 
     pub(super) fn take(&mut self, uri: &str) -> Option<TypeMemo> {
-        let i = self.0.iter().position(|m| m.key == uri)?;
+        let i = self.0.iter().position(|m| m.key.uri == uri)?;
         self.0.remove(i)
     }
 
     pub(super) fn keep(&mut self, memo: Option<TypeMemo>) {
         if let Some(memo) = memo {
+            self.0.retain(|m| m.key.uri != memo.key.uri);
             self.0.push_front(memo);
             self.0.truncate(Self::FILES);
         }
     }
 
-    #[cfg(test)]
     pub(super) fn get(&self, uri: &str) -> Option<&TypeMemo> {
-        self.0.iter().find(|m| m.key == uri)
+        self.0.iter().find(|m| m.key.uri == uri)
     }
 
     #[cfg(any(test, feature = "test-probes"))]
@@ -240,10 +245,7 @@ impl AnalysisHost {
                 self.macros.sdk = Default::default();
                 self.reset_program();
             }
-            Switched => {
-                self.memo.revisions.program = self.memo.revisions.now;
-                self.memo.revisions.types = self.memo.revisions.now;
-            }
+            Switched => self.memo.revisions.program = self.memo.revisions.now,
             Rebuilt(changes) => {
                 self.memo.revisions.program = self.memo.revisions.now;
                 self.memo.invalidate_types(changes);
@@ -251,6 +253,10 @@ impl AnalysisHost {
         }
 
         self.memo.evict_stale();
+        let (active, pool) = (self.macros.program, self.programs.pool.get_mut().unwrap());
+        self.memo.types.0.retain(|m| {
+            m.key.program == active || pool.iter().any(|p| p.id == Some(m.key.program))
+        });
         let rev = &self.memo.revisions;
         // Reports and template hosts have no complete read set, even when
         // a local body edit lets us keep unrelated reference searches.
@@ -272,6 +278,28 @@ impl AnalysisHost {
         self.macros.previous_sdk = None;
         self.macros.live = Default::default();
         self.programs.pool.get_mut().unwrap().clear();
+    }
+
+    /// Tag types with the active program, the only one they can answer for.
+    pub(super) fn type_memo(&self, uri: &str, value: CachedTypes) -> TypeMemo {
+        self.memo.revisions.memo(
+            TypeKey {
+                uri: uri.to_owned(),
+                program: self.macros.program,
+            },
+            value,
+        )
+    }
+
+    /// Leave another program's types in place. They apply again once a
+    /// query has made that program active.
+    pub(super) fn take_types(&mut self, uri: &str) -> Option<TypeMemo> {
+        let active = self.macros.program;
+        self.memo
+            .types
+            .get(uri)
+            .is_some_and(|m| m.key.program == active)
+            .then(|| self.memo.types.take(uri))?
     }
 
     fn replace_index(
@@ -521,7 +549,11 @@ impl AnalysisCache {
         // program's interner until the editor asks another question.
         let rev = &self.revisions;
         self.types.0.retain(|m| {
-            m.at >= rev.types && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
+            m.at >= rev.types
+                && rev
+                    .files
+                    .get(&m.key.uri)
+                    .is_some_and(|file| m.at >= file.tree)
         });
         if rev.program == rev.now {
             self.references.retain(|m| m.at >= rev.program);
@@ -538,7 +570,7 @@ impl AnalysisCache {
                         .dependency(owner, qualified, name)
                         .map(|why| (qualified.as_str(), why))
                 });
-                profile::dependency(&m.key, hit);
+                profile::dependency(&m.key.uri, hit);
                 hit.is_none()
             }),
             Changes::All => self.revisions.types = self.revisions.now,

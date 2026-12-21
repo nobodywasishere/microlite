@@ -533,6 +533,7 @@ impl AnalysisHost {
                 if let Some(live) = Live::restore(cache, key, &expanded, target, &order) {
                     profile::expansion("restored", &root.1);
                     return Some(Expanded {
+                        id: None,
                         root: Some(root),
                         live,
                         sdk,
@@ -562,6 +563,7 @@ impl AnalysisHost {
             live.share_with(&self.macros.live);
         }
         Some(Expanded {
+            id: None,
             root: Some(root),
             live,
             sdk,
