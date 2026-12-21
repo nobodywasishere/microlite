@@ -219,7 +219,7 @@ impl<'a> Ctx<'a> {
                         .map(|(uri, d)| Location::new(uri, selection(d)))
                         .collect()
                 } else {
-                    a.definition(byte, file.imports)
+                    a.definition_locations(byte, file.imports, false)
                 }
             };
             if self.hosts.len() > 1 {

@@ -1817,3 +1817,16 @@ fn shared_rename_checks_all_consumers_and_deduplicates_edits() {
         );
     }
 }
+
+#[test]
+fn abstract_call_navigation_does_not_merge_unrelated_override_references() {
+    let mut server = Server::default();
+    open(
+        &mut server,
+        ENTRY,
+        "module Job\n  abstract def run\nend\nclass Work\n  include Job\n  def run; end\nend\ndef use(job : Job)\n  job.run\n  Work.new.run\nend",
+    );
+    let result = refs(&mut server, ENTRY, 8, 7, true);
+    assert!(result.contains(&location(ENTRY, 1, 15, 18)), "{result:?}");
+    assert!(!result.contains(&location(ENTRY, 9, 11, 14)), "{result:?}");
+}

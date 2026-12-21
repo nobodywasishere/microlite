@@ -205,7 +205,8 @@ end
         definitions(&format!(
             "{source}def send(w : Writer(String))\n  w.p¦ut(0, \"s\")\nend"
         )),
-        [1]
+        // The abstract contract remains first, then its String implementation.
+        [1, 7]
     );
 }
 

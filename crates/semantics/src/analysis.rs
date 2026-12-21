@@ -1730,6 +1730,15 @@ impl<'a> Ctx<'a> {
         byte: usize,
         imports: impl FnOnce(&str) -> Vec<String>,
     ) -> Vec<Location> {
+        self.definition_locations(byte, imports, true)
+    }
+
+    fn definition_locations(
+        &self,
+        byte: usize,
+        imports: impl FnOnce(&str) -> Vec<String>,
+        include_bodies: bool,
+    ) -> Vec<Location> {
         let Some(node) = self.token(byte) else {
             return vec![];
         };
@@ -1773,11 +1782,26 @@ impl<'a> Ctx<'a> {
         if self.captured(node) {
             return self.capture_locations(self.doc.source(node), false);
         }
-        let targets = if node.kind() == "comment" {
+        let mut targets = if node.kind() == "comment" {
             self.comment_targets(node, byte)
         } else {
             self.navigation_targets(node, byte)
         };
+        // An abstract signature has no executable body. Keep it first,
+        // followed by the concrete dispatch alternatives for this call.
+        // Reference identity and rename still use the original targets.
+        if include_bodies
+            && !targets.is_empty()
+            && targets.iter().all(|(_, d)| d.kind == 6 && d.is_abstract())
+            && !node
+                .parent()
+                .is_some_and(|p| p.child_by_field_name("name") == Some(node))
+        {
+            let mut bodies = self.implementations_at(byte);
+            bodies.sort_by_key(|(uri, d)| (*uri, d.start));
+            bodies.dedup_by(|a, b| a.0 == b.0 && a.1.selection == b.1.selection);
+            targets.extend(bodies);
+        }
         targets
             .into_iter()
             .map(|(uri, d)| Location::new(uri, d.selection))

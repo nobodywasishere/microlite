@@ -528,3 +528,21 @@ fn compound_writes_keep_the_definition_and_pointerof_finds_the_storage() {
         );
     }
 }
+
+#[test]
+fn abstract_calls_keep_the_contract_and_applicable_implementations() {
+    let mut s = Server::default();
+    open(
+        &mut s,
+        MAIN,
+        "module Job\n  abstract def run(x : String)\nend\nclass Work\n  include Job\n  def run(x : String); end\n  def run(x : Int32); end\nend\ndef use(j : Job)\n  j.run(\"ok\")\nend",
+    );
+    let result = at(&mut s, "definition", 9, 5);
+    let lines: Vec<_> = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["range"]["start"]["line"].clone())
+        .collect();
+    assert_eq!(lines, vec![json!(1), json!(5)]);
+}
