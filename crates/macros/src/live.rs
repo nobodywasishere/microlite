@@ -954,13 +954,18 @@ impl Live {
         cancelled: &dyn Fn() -> bool,
     ) -> Option<Self> {
         let mut conflicts = BTreeMap::new();
-        let live = self.collect_pass(files, target, inputs, order, cancelled, &mut conflicts)?;
+        let mut live =
+            self.collect_pass(files, target, inputs, order, cancelled, &mut conflicts)?;
         if conflicts.is_empty() {
             return Some(live);
         }
         // An earlier reflection or method_added hook may have observed a
         // provisional member. Rebuild once from corrected physical indexes
         // so those reads, handles and generated declarations agree.
+        // Only the traversal order survives the correction. Release provisional
+        // indexes and reflection tables before building their replacements.
+        let order = std::mem::take(&mut live.order);
+        drop(live);
         let corrected: BTreeMap<_, _> = conflicts
             .into_iter()
             .map(|(i, rejected)| (i, files[i].1.without_fallbacks(&rejected)))
@@ -973,7 +978,7 @@ impl Live {
             &sources,
             target,
             inputs,
-            live.order,
+            order,
             cancelled,
             &mut BTreeMap::new(),
         )?;
