@@ -291,10 +291,33 @@ impl Server {
             version,
             text,
         } = file;
-        let doc = if self.parse_as_template(uri, language, text) {
-            Document::new_ecr(&mut self.workspace.parser, text.to_owned(), version)
+        self.open_document(uri, language, version, text.to_owned());
+        Ok(Value::Null)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_indexed(&mut self, uri: &str) -> Result<(), &'static str> {
+        let text = self
+            .workspace
+            .sources
+            .get(uri)
+            .ok_or("File missing from workspace index")?
+            .text
+            .to_string();
+        self.open_document(uri, None, 1, text);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn close_document(&mut self, uri: &str) {
+        let _ = self.did_close(uri);
+    }
+
+    fn open_document(&mut self, uri: &str, language: Option<&str>, version: i64, text: String) {
+        let doc = if self.parse_as_template(uri, language, &text) {
+            Document::new_ecr(&mut self.workspace.parser, text, version)
         } else {
-            Document::new(&mut self.workspace.parser, text.to_owned(), version)
+            Document::new(&mut self.workspace.parser, text, version)
         };
         let saved = self.workspace.matches_disk(uri, &doc);
         let changed = (self.workspace.open.contains_key(uri) || !saved) && !self.foreign(uri);
@@ -338,7 +361,6 @@ impl Server {
         } else {
             self.invalidate(ChangeSet::Overlay { uri, changed });
         }
-        Ok(Value::Null)
     }
 
     pub(super) fn did_change(&mut self, change: Change<'_>) -> Reply {

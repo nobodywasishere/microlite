@@ -29,18 +29,42 @@ impl Server {
         uri: &str,
         start: crate::document::Position,
     ) -> Result<Vec<crate::analysis::Location>, &'static str> {
-        let request = Editor {
-            method: Query::Definition,
+        match profile::message("textDocument/definition", || {
+            self.at_position(uri, start, Query::Definition)
+        })? {
+            Answer::Locations(items) => Ok(items),
+            Answer::Rendered(_) => unreachable!("definition always returns locations"),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hover_at(
+        &mut self,
+        uri: &str,
+        start: crate::document::Position,
+    ) -> Result<Value, &'static str> {
+        profile::message("textDocument/hover", || {
+            self.at_position(uri, start, Query::Hover)
+        })
+        .map(Answer::render)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn at_position(
+        &mut self,
+        uri: &str,
+        start: crate::document::Position,
+        method: Query,
+    ) -> Result<Answer, &'static str> {
+        self.query(Editor {
+            method,
             range: Range {
                 uri,
                 span: crate::document::Span { start, end: start },
             },
             compact_unknowns: None,
-        };
-        match self.query(request).map_err(|(_, reason)| reason)? {
-            Answer::Locations(items) => Ok(items),
-            Answer::Rendered(_) => unreachable!("definition always returns locations"),
-        }
+        })
+        .map_err(|(_, reason)| reason)
     }
 
     // Additional files can add candidates even for a known receiver.

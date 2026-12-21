@@ -277,21 +277,14 @@ impl Project {
 
     fn close(&mut self) {
         for uri in self.opened.drain(..) {
-            self.server.request(
-                json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}),
-            );
+            self.server.close_document(&uri);
         }
     }
 
     fn open(&mut self, path: &Path) -> io::Result<String> {
         let uri = uri(path)?;
         if !self.opened.contains(&uri) {
-            let text = self
-                .server
-                .source(&uri)
-                .ok_or_else(|| io::Error::other("File missing from workspace index"))?;
-            self.server.request(json!({"method":"textDocument/didOpen",
-                "params":{"textDocument":{"uri":uri, "text":text, "version":1}}}));
+            self.server.open_indexed(&uri).map_err(io::Error::other)?;
             self.opened.push(uri.clone());
         }
         Ok(uri)
@@ -313,7 +306,19 @@ impl Project {
                     .count();
                 params["range"] = json!({"start":{"line":0,"character":0},"end":{"line":line,"character":character}});
             }
-            "references" => params["context"] = json!({"includeDeclaration":true}),
+            "hover" => {
+                return self
+                    .server
+                    .hover_at(&uri, serde_json::from_value(position)?)
+                    .map_err(io::Error::other);
+            }
+            "references" => {
+                return self
+                    .server
+                    .reference_locations(&uri, serde_json::from_value(position)?, true)
+                    .map(|items| json!(items))
+                    .map_err(io::Error::other);
+            }
             _ => {}
         }
         if !position.is_null() {

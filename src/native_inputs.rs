@@ -189,13 +189,18 @@ impl Inputs {
             }
             None => server.request(message.clone()),
         };
+        self.retry(server, cancel.as_deref(), query)
+    }
+
+    pub fn retry<T>(
+        &mut self,
+        server: &mut Server,
+        cancel: Option<&AtomicBool>,
+        query: impl Fn(&mut Server) -> T,
+    ) -> T {
         let mut response = query(server);
         for _ in 0..4 {
-            if cancel
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-                || !self.drain(server)
-            {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) || !self.drain(server) {
                 break;
             }
             response = query(server);

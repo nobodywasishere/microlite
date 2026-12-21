@@ -506,9 +506,11 @@ impl Server {
         position: crate::document::Position,
         include: bool,
     ) -> Result<Vec<Location>, &'static str> {
-        let doc = &self.live_file(uri).map_err(|(_, reason)| reason)?.doc;
-        let byte = doc.byte_offset(position).ok_or("Invalid parameters")?;
-        Ok(self.with_references(uri, byte, include, <[Location]>::to_vec))
+        super::profile::message("textDocument/references", || {
+            let doc = &self.live_file(uri).map_err(|(_, reason)| reason)?.doc;
+            let byte = doc.byte_offset(position).ok_or("Invalid parameters")?;
+            Ok(self.with_references(uri, byte, include, <[Location]>::to_vec))
+        })
     }
 
     fn with_references<T>(

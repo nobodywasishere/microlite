@@ -496,16 +496,18 @@ fn inspect(location: &str) -> io::Result<()> {
             "uri":uri.as_str(), "text":text, "version":1, "languageId":"crystal"
         }}}),
     );
-    let mut result = json!({});
-    for (id, method) in [(1, "definition"), (2, "hover")] {
-        let response = inputs.request(&mut server,json!({"id":id,"method":format!("textDocument/{method}"),
-            "params":{"textDocument":{"uri":uri.as_str()},"position":{"line":line,"character":character}}}))
-            .ok_or_else(|| io::Error::other("missing response"))?;
-        if let Some(error) = response.get("error") {
-            return Err(io::Error::other(error.to_string()));
-        }
-        result[method] = response["result"].clone();
-    }
+    let position = microlite::document::Position { line, character };
+    let definition = inputs
+        .retry(&mut server, None, |server| {
+            server.definitions(uri.as_str(), position)
+        })
+        .map_err(io::Error::other)?;
+    let hover = inputs
+        .retry(&mut server, None, |server| {
+            server.hover_at(uri.as_str(), position)
+        })
+        .map_err(io::Error::other)?;
+    let result = json!({"definition":definition,"hover":hover});
     if complete {
         cache::save_graph(&mut server, cache.as_deref());
     }
