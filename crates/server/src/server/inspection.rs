@@ -2,7 +2,59 @@
 mod calls;
 mod related;
 use super::*;
-use crate::index::Declaration;
+use crate::{analysis::Location, document::Position, index::Declaration};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct SymbolInfo {
+    pub symbol: String,
+    #[serde(flatten)]
+    pub declaration: Option<SymbolDeclaration>,
+    #[serde(rename = "type")]
+    pub ty: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+}
+
+#[derive(Serialize)]
+pub struct SymbolDeclaration {
+    pub name: String,
+    pub owner: String,
+    pub kind: SymbolKind,
+    pub callable: bool,
+    pub backing_field: Option<String>,
+    pub declared: bool,
+    pub generated: bool,
+    pub signature: String,
+    pub documentation: Option<String>,
+    pub location: Location,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectionError {
+    Unavailable,
+    InvalidPosition,
+    ImprecisePosition,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SymbolKind {
+    Getter,
+    Setter,
+    Macro,
+    Method,
+    Field,
+    Constant,
+    Alias,
+    Lib,
+    Module,
+    Class,
+    Struct,
+    Enum,
+    Declaration,
+}
 
 fn location(uri: &str, d: &Declaration) -> Value {
     json!({"uri":uri,"range":d.selection.json()})
@@ -10,12 +62,20 @@ fn location(uri: &str, d: &Declaration) -> Value {
 
 impl Server {
     pub fn macro_origin(&self, target: &Value) -> Option<Value> {
-        let uri = target["uri"].as_str()?;
+        let at = Location::new(
+            target["uri"].as_str()?,
+            serde_json::from_value(target["range"].clone()).ok()?,
+        );
+        self.origin_at(&at).map(|loc| json!(loc))
+    }
+
+    pub fn origin_at(&self, target: &Location) -> Option<Location> {
+        let uri = target.uri.as_str();
         let index = self.index(uri)?;
         let generated = index
             .declarations
             .iter()
-            .find(|d| d.generated && d.kind == 6 && d.selection.json() == target["range"])?;
+            .find(|d| d.generated && d.kind == 6 && d.selection == target.range)?;
         let site =
             self.base_index(uri)?.1.sites.iter().find(|s| {
                 s.anchor == generated.selection && s.name.is_some() && s.hook.is_none()
@@ -35,7 +95,7 @@ impl Server {
             return None;
         };
         d.macro_scope.as_ref()?;
-        Some(location(path, d))
+        Some(Location::new(*path, d.selection))
     }
 }
 
@@ -78,21 +138,21 @@ fn identity(d: &Declaration) -> String {
     }
 }
 
-fn describe(uri: &str, d: &Declaration) -> Value {
+fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
     let kind = match d.kind {
-        _ if d.instance_accessor && d.name.ends_with('=') => "setter",
-        _ if d.instance_accessor => "getter",
-        _ if d.macro_scope.is_some() => "macro",
-        6 | 12 => "method",
-        8 => "field",
-        14 => "constant",
-        _ if d.is_alias() => "alias",
-        _ if d.is_lib() => "lib",
-        2 => "module",
-        5 => "class",
-        23 => "struct",
-        10 => "enum",
-        _ => "declaration",
+        _ if d.instance_accessor && d.name.ends_with('=') => SymbolKind::Setter,
+        _ if d.instance_accessor => SymbolKind::Getter,
+        _ if d.macro_scope.is_some() => SymbolKind::Macro,
+        6 | 12 => SymbolKind::Method,
+        8 => SymbolKind::Field,
+        14 => SymbolKind::Constant,
+        _ if d.is_alias() => SymbolKind::Alias,
+        _ if d.is_lib() => SymbolKind::Lib,
+        2 => SymbolKind::Module,
+        5 => SymbolKind::Class,
+        23 => SymbolKind::Struct,
+        10 => SymbolKind::Enum,
+        _ => SymbolKind::Declaration,
     };
     let declared = if d.instance_accessor || d.kind == 8 {
         d.field_restriction
@@ -103,12 +163,34 @@ fn describe(uri: &str, d: &Declaration) -> Value {
         Some(crate::index::Summary::Named(ty)) => Some(ty.as_str()),
         _ => None,
     };
-    json!({"symbol":identity(d),"callable":d.callable() && d.macro_scope.is_none(),"backing_field":d.backing_field(),"name":d.name,"owner":d.owner(),"kind":kind,"declared":declared,
-        "signature":d.signature,"documentation":d.documentation,"type":ty,"generated":d.generated,"location":location(uri,d)})
+    SymbolInfo {
+        symbol: identity(d),
+        declaration: Some(SymbolDeclaration {
+            callable: d.callable() && d.macro_scope.is_none(),
+            backing_field: d.backing_field(),
+            name: d.name.clone(),
+            owner: d.owner().into(),
+            kind,
+            declared,
+            signature: d.signature.clone(),
+            documentation: d.documentation.clone(),
+            generated: d.generated,
+            location: Location::new(uri, d.selection),
+        }),
+        ty: ty.map(str::to_owned),
+        approximate: false,
+    }
 }
 
 impl Server {
     pub fn symbol_candidates(&mut self, file: Option<&str>, name: &str) -> Vec<Value> {
+        self.find_symbols(file, name)
+            .into_iter()
+            .map(|s| json!(s))
+            .collect()
+    }
+
+    pub fn find_symbols(&mut self, file: Option<&str>, name: &str) -> Vec<SymbolInfo> {
         let name = name.trim_start_matches("::");
         // A qualified lookup can be the first request in a session. Prepare
         // the owner's program before looking for expanded declarations.
@@ -147,44 +229,70 @@ impl Server {
     }
 
     pub fn inspect_at(&self, uri: &str, pos: &Value, definitions: &[Value]) -> Value {
-        let Some(doc) = self.workspace.open.get(uri).map(|f| &f.doc) else {
-            return json!({"status":"unavailable"});
-        };
-        let Some(byte) = doc
-            .offset(pos)
-            .filter(|&b| doc.edit_range(b, b)["start"] == *pos)
-        else {
+        let Some(pos) = protocol::position(pos) else {
             return json!({"status":"invalid_position"});
         };
-        let ctx = self.analysis(uri, doc);
-        let Some(node) = ctx.token(byte).filter(|n| {
-            n.start_byte() <= byte && byte <= n.end_byte() && n.named_child_count() == 0
-        }) else {
-            return json!({"status":"imprecise_position"});
-        };
-        let name = doc.source(node);
-        let local = location_at(uri, doc.range(node));
-        let target = definitions.first().unwrap_or(&local);
-        let mut info = self
-            .declaration_at(target, name)
-            .unwrap_or_else(|| json!({"symbol":name}));
-        if let Some((ty, _)) = ctx.type_at(byte)
-            && (ty != "_" || info["type"].is_null())
-        {
-            if crate::types::unions::members(&ty).contains(&crate::types::unions::UNKNOWN) {
-                info["approximate"] = json!(true);
-            }
-            info["type"] = json!(crate::types::unions::compact(ty));
+        let target = definitions.first().and_then(|loc| {
+            Some(Location::new(
+                loc["uri"].as_str()?,
+                serde_json::from_value(loc["range"].clone()).ok()?,
+            ))
+        });
+        match self.inspect_symbol(uri, pos, target.as_ref()) {
+            Ok(info) => json!(info),
+            Err(status) => json!({"status":status}),
         }
-        info
     }
 
-    fn declaration_at(&self, target: &Value, name: &str) -> Option<Value> {
-        let uri = target["uri"].as_str()?;
+    pub fn inspect_symbol(
+        &self,
+        uri: &str,
+        pos: Position,
+        definition: Option<&Location>,
+    ) -> Result<SymbolInfo, InspectionError> {
+        let doc = &self
+            .workspace
+            .open
+            .get(uri)
+            .ok_or(InspectionError::Unavailable)?
+            .doc;
+        let byte = doc
+            .byte_offset(pos)
+            .filter(|&b| doc.byte_span(b, b).start == pos)
+            .ok_or(InspectionError::InvalidPosition)?;
+        let ctx = self.analysis(uri, doc);
+        let node = ctx
+            .token(byte)
+            .filter(|n| {
+                n.start_byte() <= byte && byte <= n.end_byte() && n.named_child_count() == 0
+            })
+            .ok_or(InspectionError::ImprecisePosition)?;
+        let name = doc.source(node);
+        let local = Location::new(uri, doc.span(node));
+        let mut info = self
+            .declaration_at(definition.unwrap_or(&local), name)
+            .unwrap_or_else(|| SymbolInfo {
+                symbol: name.into(),
+                declaration: None,
+                ty: None,
+                approximate: false,
+            });
+        if let Some((ty, _)) = ctx.type_at(byte)
+            && (ty != "_" || info.ty.is_none())
+        {
+            info.approximate =
+                crate::types::unions::members(&ty).contains(&crate::types::unions::UNKNOWN);
+            info.ty = Some(crate::types::unions::compact(ty));
+        }
+        Ok(info)
+    }
+
+    fn declaration_at(&self, target: &Location, name: &str) -> Option<SymbolInfo> {
+        let uri = &target.uri;
         let index = self.index(uri)?;
         let d = index.declarations.iter().find(|d| {
             (d.name == name || (name == "new" && d.name == "initialize"))
-                && d.selection.json() == target["range"]
+                && d.selection == target.range
         })?;
         Some(describe(uri, d))
     }

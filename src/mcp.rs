@@ -261,17 +261,6 @@ impl Project {
             .server
             .request(json!({"id":1,"method":format!("textDocument/{method}"), "params":params}));
         let mut reply = reply.ok_or_else(|| io::Error::other("Missing analysis result"))?;
-        if method == "definition"
-            && let Some(locations) = reply["result"].as_array_mut()
-        {
-            for i in 0..locations.len() {
-                if let Some(origin) = self.server.macro_origin(&locations[i])
-                    && !locations.contains(&origin)
-                {
-                    locations.push(origin);
-                }
-            }
-        }
         if let Some(error) = reply["error"]["message"].as_str() {
             return Err(io::Error::other(error.to_owned()));
         }

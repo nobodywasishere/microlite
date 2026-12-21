@@ -19,10 +19,11 @@ impl Project {
         let mut candidate = None;
         if let Some(name) = args["symbol"].as_str() {
             let file = path.as_deref().map(uri).transpose()?;
-            let mut hits = self.server.symbol_candidates(file.as_deref(), name);
+            let mut hits = self.server.find_symbols(file.as_deref(), name);
             if hits.len() != 1 {
                 let count = hits.len();
                 hits.truncate(100);
+                let mut hits: Vec<_> = hits.into_iter().map(|item| json!(item)).collect();
                 for hit in &mut hits {
                     hit["location"] = point(root, &hit["location"]);
                 }
@@ -32,65 +33,71 @@ impl Project {
                 );
             }
             let hit = hits.pop().unwrap();
-            let loc = &hit["location"];
-            path = Some(resolve(
-                root,
-                &relative(root, loc["uri"].as_str().unwrap()),
-            )?);
-            pos = loc["range"]["start"].clone();
+            let loc = &hit.declaration.as_ref().unwrap().location;
+            path = Some(resolve(root, &relative(root, &loc.uri))?);
+            pos = json!(loc.range.start);
             candidate = Some(hit);
         }
         let path = path.as_deref().unwrap();
         let file = uri(path)?;
         let compact = args["compact"] == true || args["snippets"] == true;
-        if matches!(method, "hover" | "definition" | "references")
-            && !compact
-            && candidate.is_none()
-        {
+        if matches!(method, "hover" | "references") && !compact && candidate.is_none() {
             return self.query(path, method, pos);
         }
         self.open(path)?;
-        if !self.server.valid_position(&file, &pos) {
+        if method != "definition" && !self.server.valid_position(&file, &pos) {
             return Ok(
                 json!({"status":"invalid_position","suggestion":"Use one-based UTF-16 coordinates or supply a symbol."}),
             );
         }
-        let mut definitions = self.query(path, "definition", pos.clone())?;
+        let position = serde_json::from_value(pos.clone())?;
+        let mut targets = self
+            .server
+            .definitions(&file, position)
+            .map_err(io::Error::other)?;
         if let Some(hit) = &candidate {
-            let mut targets = vec![hit["location"].clone()];
-            if let Some(origin) = self.server.macro_origin(&targets[0]) {
-                targets.push(origin);
+            targets = vec![hit.declaration.as_ref().unwrap().location.clone()];
+        }
+        let mut origin = None;
+        for i in 0..targets.len() {
+            if let Some(loc) = self.server.origin_at(&targets[i]) {
+                if i == 0 {
+                    origin = Some(json!(loc));
+                }
+                if !targets.contains(&loc) {
+                    targets.push(loc);
+                }
             }
-            definitions = json!(targets);
         }
         if method == "definition" {
-            return Ok(definitions);
+            return Ok(json!(targets));
         }
-        let defs = definitions
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let origin = defs.first().and_then(|d| self.server.macro_origin(d));
         let at_invocation = candidate.is_some() && origin.is_some();
-        let mut info = match candidate {
-            Some(hit) if hit["generated"] == true => hit,
-            _ => self.server.inspect_at(&file, &pos, defs),
+        let symbol = match candidate {
+            Some(hit) if hit.declaration.as_ref().is_some_and(|d| d.generated) => hit,
+            _ => match self.server.inspect_symbol(&file, position, targets.first()) {
+                Ok(symbol) => symbol,
+                Err(status) => {
+                    return Ok(
+                        json!({"status":status, "suggestion":"Check the one-based UTF-16 cursor or supply a symbol name."}),
+                    );
+                }
+            },
         };
-        if info["status"].is_string() {
-            info["suggestion"] =
-                json!("Check the one-based UTF-16 cursor or supply a symbol name.");
-            return Ok(info);
-        }
+        let declaration = symbol.declaration.as_ref();
+        let mut info = json!(symbol);
+        let definitions: Vec<_> = targets.iter().map(|loc| json!(loc)).collect();
+        let defs = definitions.as_slice();
         if at_invocation && matches!(method, "references" | "impact") {
             return Ok(
                 json!({"status":"unsupported","reason":"The declaration is a macro invocation. Use a method call site to distinguish generated symbols."}),
             );
         }
         if matches!(method, "hierarchy" | "impact") {
-            if info["location"].is_null() {
+            let Some(decl) = declaration else {
                 return Ok(json!({"status":"unresolved"}));
-            }
-            if info["callable"] != true {
+            };
+            if !decl.callable {
                 return Ok(
                     json!({"status":"unsupported","reason":"Expected a callable declaration"}),
                 );
@@ -109,15 +116,17 @@ impl Project {
         let locations: Vec<_> = defs.iter().map(|d| point(root, d)).collect();
         if method == "inspect" || method == "hover" {
             let mut hover = self.query(path, "hover", pos.clone())?;
-            if info["generated"] == true && (hover.is_null() || at_invocation) {
-                hover = json!({"contents":{"kind":"plaintext","value":info["signature"]},"range":info["location"]["range"]});
+            if let Some(decl) = declaration.filter(|d| d.generated)
+                && (hover.is_null() || at_invocation)
+            {
+                hover = json!({"contents":{"kind":"plaintext","value":decl.signature},"range":decl.location.range});
             }
             if method == "hover" {
                 return Ok(hover);
             }
             info["hover"] = hover["contents"]["value"].clone();
             info["program"] = self.status(root, Some(&file))?;
-            if defs.is_empty() && hover.is_null() && info["location"].is_null() {
+            if defs.is_empty() && hover.is_null() && declaration.is_none() {
                 info["status"] = json!("unresolved");
                 info["suggestion"] =
                     json!("Try a qualified symbol or check the file's entrypoint.");
@@ -127,20 +136,20 @@ impl Project {
                 info["generated_by"] =
                     json!({"invocation":locations[0],"macro":point(root,&origin)});
             }
-            if info["approximate"] == true {
+            if symbol.approximate {
                 info["approximation"] = json!(
                     "The inferred type has unknown alternatives. The displayed type may be incomplete."
                 );
             }
         }
         if (matches!(method, "inspect" | "impact") || compact)
-            && let Some(field) = info["backing_field"]
-                .as_str()
+            && let Some(decl) = declaration
+            && let Some(field) = decl
+                .backing_field
+                .as_deref()
                 .and_then(|f| f.strip_prefix('@'))
         {
-            let mut related = self
-                .server
-                .related_field(info["owner"].as_str().unwrap(), field);
+            let mut related = self.server.related_field(&decl.owner, field);
             for item in related["locations"].as_array_mut().unwrap() {
                 item["location"] = point(root, &item["location"]);
             }
