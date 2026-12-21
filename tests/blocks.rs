@@ -183,18 +183,39 @@ fn overloads_must_agree_after_argument_and_block_matching() {
 }
 
 #[test]
-fn untyped_library_builders_require_the_receiver_and_nested_builder() {
-    for owner in ["String", "JSON"] {
-        let def = format!("module {owner}\n def self.build(&); end\nend\n");
-        let call = format!("{owner}.build do |writer|\n wr¦iter\nend");
-        hover(&format!("{def}{call}"), "writer : _");
-        hover(
-            &format!("{def}class {owner}::Builder; end\n{call}"),
-            &format!("writer : {owner}::Builder"),
+fn untyped_builders_follow_the_yield_instead_of_a_nested_constant() {
+    for owner in ["String", "JSON", "Other"] {
+        let lib = format!(
+            r#"class {owner}
+  class Builder
+    def self.open(&)
+      writer = new
+      yield writer
+    end
+  end
+  def self.build(&)
+    Builder.open {{ |writer| yield writer }}
+  end
+  def self.build(flag : Bool, &)
+    yield 42
+  end
+end"#
         );
+        for (args, ty) in [
+            ("", format!("{owner}::Builder")),
+            ("(true)", "Int32".into()),
+        ] {
+            let call = format!("{owner}.build{args} {{ |writer| wr¦iter }}");
+            let hover = query_with(&lib, "hover", &call);
+            assert_eq!(
+                hover["contents"]["value"],
+                format!("writer : {ty}"),
+                "{call}"
+            );
+        }
     }
     hover(
-        "class Other\n class Builder; end\n def self.build(&); end\nend\nOther.build { |u| ¦u }",
+        "class String; class Builder; end; def self.build(&); end; end\nString.build { |u| ¦u }",
         "u : _",
     );
 }

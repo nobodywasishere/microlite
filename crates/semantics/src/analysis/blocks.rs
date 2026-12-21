@@ -401,22 +401,6 @@ impl<'a> Ctx<'a> {
                     },
                     _ => return None,
                 }
-            } else if recv.class
-                && method.name == "build"
-                && pos == 0
-                && matches!(method.owner(), "String" | "JSON")
-            {
-                // These stdlib overloads all forward an untyped & block to a builder.
-                let builder = format!("{}::Builder", method.owner());
-                if !self
-                    .program
-                    .files
-                    .iter()
-                    .any(|(_, idx)| idx.constants.contains_key(&builder))
-                {
-                    return None;
-                }
-                builder
             } else {
                 self.inferred_block_input((uri, method), call, recv, pos, count, budget)?
             };
