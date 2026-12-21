@@ -125,7 +125,7 @@ pub(super) enum ChangeSet<'a> {
     Scope,
 }
 
-impl Server {
+impl AnalysisHost {
     fn sdk_file(&self, uri: &str) -> bool {
         self.workspace
             .stdlib_root

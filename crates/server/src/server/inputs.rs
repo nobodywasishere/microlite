@@ -1,6 +1,6 @@
 //! External macro inputs. Queries only inspect the current snapshot. Hosts
 //! drain requests afterwards and keep sending changes on the same ticket.
-use super::{ChangeSet, Project, Server};
+use super::{AnalysisHost, ChangeSet, Project};
 use super::{InputState, MacroAction, MacroRequest};
 use crate::macros::{Inputs, MacroHost};
 use crate::{macro_values::Value as MacroValue, requires};
@@ -163,7 +163,7 @@ impl Cache {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn workspace_dirty(&self, root_uri: &str) -> bool {
         let root = format!("{}/", root_uri.trim_end_matches('/'));
@@ -239,7 +239,7 @@ impl Server {
     }
 }
 
-impl MacroHost for Server {
+impl MacroHost for AnalysisHost {
     // Only on a reflected body/location read does an edit to a method with
     // an unchanged signature invalidate the live macro graph.
     fn inspect(

@@ -33,7 +33,7 @@ struct Record {
     source: String,
 }
 
-impl Server {
+impl AnalysisHost {
     pub(super) fn discard_expansions(&mut self, root: &str) -> bool {
         self.macros.expansions.pending.remove(root);
         if self.macros.expansions.files.is_empty() {

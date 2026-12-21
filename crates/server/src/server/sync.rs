@@ -44,7 +44,7 @@ fn library_name(manifest: &str) -> Option<&str> {
     name
 }
 
-impl Server {
+impl AnalysisHost {
     pub fn root_manifest(&self, uri: &str) -> bool {
         self.programs.projects.iter().any(|p| {
             p.discovers_library()

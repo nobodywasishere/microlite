@@ -65,7 +65,7 @@ pub enum SymbolKind {
     Declaration,
 }
 
-impl Server {
+impl AnalysisHost {
     pub fn macro_origin(&self, target: &Value) -> Option<Value> {
         let at = Location::new(
             target["uri"].as_str()?,
@@ -104,7 +104,7 @@ impl Server {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     pub fn program_status(&self, uri: &str, check_membership: bool) -> Value {
         let Some(project) = Project::find(&self.programs.projects, uri) else {
             return Value::Null;
@@ -178,7 +178,7 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     pub fn symbol_candidates(&mut self, file: Option<&str>, name: &str) -> Vec<Value> {
         self.find_symbols(file, name)
             .into_iter()

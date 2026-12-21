@@ -1,9 +1,9 @@
 //! Select require roots for the active program and serialize editor responses.
-use super::{Document, DocumentExt, Project, Server};
+use super::{AnalysisHost, Document, DocumentExt, Project};
 use crate::requires::{Completion, Files, Resolver};
 use serde_json::{Value, json};
 
-impl Files for Server {
+impl Files for AnalysisHost {
     fn contains(&self, uri: &str) -> bool {
         self.index(uri).is_some()
     }
@@ -25,7 +25,7 @@ impl Files for Server {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     fn resolver<'a>(&'a self, uri: &'a str, project: Option<&'a Project>) -> Resolver<'a, Self> {
         let target = project.map_or(&self.programs.default_target, |p| &p.program().target);
         Resolver {

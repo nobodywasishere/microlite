@@ -1,6 +1,6 @@
 //! Search only workspace sources containing the spelling, one tree at a time.
 mod rename;
-use super::{Ctx, Document, Memo, Server, protocol};
+use super::{AnalysisHost, Ctx, Document, Memo, protocol};
 use crate::analysis::{
     Location, Owners,
     references::{Checked, ReferenceFile, Symbol, offsets},
@@ -56,7 +56,7 @@ impl CachedReferences {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     fn selected_symbol(&self, analysis: &Ctx<'_>, byte: usize) -> Option<Symbol> {
         let uri = analysis.uri;
         analysis.symbol(
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn reuse_large_reference_lists_only_for_the_same_binding_and_mode() {
-        let mut server = Server::default();
+        let mut server = super::super::Server::default();
         let text = format!(
             "def act(n : Int32); end\ndef act(n : String); end\nact(1)\nact(2)\nact(\"s\")\n{}",
             "act(3)\n".repeat(16)

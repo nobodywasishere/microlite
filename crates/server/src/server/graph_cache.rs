@@ -11,7 +11,7 @@ pub(super) struct GraphSnapshot {
     pub(super) remaining: usize,
 }
 
-impl Server {
+impl AnalysisHost {
     pub fn load_graph_cache(&mut self, bytes: &[u8]) {
         self.programs.graph_cache = Some(IndexCache::load(bytes));
     }

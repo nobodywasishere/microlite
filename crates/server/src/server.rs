@@ -71,7 +71,6 @@ struct AnalysisCache {
 struct ClientState {
     compact_unknowns: bool,
     completion_label_details: bool,
-    cancellation: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Default for ClientState {
@@ -79,7 +78,6 @@ impl Default for ClientState {
         Self {
             compact_unknowns: true,
             completion_label_details: false,
-            cancellation: None,
         }
     }
 }
@@ -178,56 +176,27 @@ impl Default for Workspace {
     }
 }
 
+/// Session preferences and wire dispatch. Existing embedders can continue
+/// calling host operations through Server.
 #[derive(Default)]
 pub struct Server {
-    memo: AnalysisCache,
     client: ClientState,
-    macros: ExpansionState,
-    programs: Programs,
-    workspace: Workspace,
+    host: AnalysisHost,
+}
+
+impl std::ops::Deref for Server {
+    type Target = AnalysisHost;
+    fn deref(&self) -> &AnalysisHost {
+        &self.host
+    }
+}
+impl std::ops::DerefMut for Server {
+    fn deref_mut(&mut self) -> &mut AnalysisHost {
+        &mut self.host
+    }
 }
 
 impl Server {
-    // Binary snapshots are host-owned. Never deserialize them from LSP requests.
-    pub fn load_sdk_cache(&mut self, bytes: &[u8]) {
-        self.workspace.sdk_cache = Some(IndexCache::load(bytes));
-    }
-
-    pub fn finish_sdk_cache(&mut self) -> Option<Vec<u8>> {
-        self.workspace.sdk_cache.take()?.finish()
-    }
-
-    pub fn load_project_cache(&mut self, bytes: &[u8]) {
-        self.workspace.project_cache = Some(IndexCache::load(bytes));
-    }
-
-    pub fn finish_project_cache(&mut self) -> Option<Vec<u8>> {
-        self.workspace.project_cache.take()?.finish()
-    }
-
-    pub fn discard_index_caches(&mut self) {
-        self.workspace.sdk_cache = None;
-        self.workspace.project_cache = None;
-    }
-
-    pub fn begin_indexing(&mut self) {
-        if self.workspace.index_state != IndexState::Scanning {
-            self.invalidate(ChangeSet::Indexing);
-        }
-        self.workspace.index_state = IndexState::Scanning;
-    }
-
-    pub fn finish_indexing(&mut self, complete: bool) {
-        if self.workspace.index_state == IndexState::Scanning {
-            self.invalidate(ChangeSet::Indexing);
-        }
-        self.workspace.index_state = if complete {
-            IndexState::Ready
-        } else {
-            IndexState::Incomplete
-        };
-    }
-
     // Only read requests can be interrupted. Even an already-cancelled
     // caller must apply document and project changes in their original order.
     pub fn request_cancellable(
@@ -238,17 +207,10 @@ impl Server {
         if message.get("id").is_none() || !Self::is_query(message["method"].as_str()?) {
             return self.request(message);
         }
-        self.client.cancellation = Some(Box::new(cancelled));
+        self.host.cancellation = Some(Box::new(cancelled));
         let reply = self.request(message);
-        self.client.cancellation = None;
+        self.host.cancellation = None;
         reply
-    }
-
-    fn cancelled(&self) -> bool {
-        self.client
-            .cancellation
-            .as_ref()
-            .is_some_and(|check| check())
     }
 
     pub fn request(&mut self, message: Value) -> Option<Value> {
@@ -307,6 +269,60 @@ impl Server {
             params["version"] = after.or(before)?.into();
         }
         Some(json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":params}))
+    }
+}
+#[derive(Default)]
+pub struct AnalysisHost {
+    memo: AnalysisCache,
+    cancellation: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    macros: ExpansionState,
+    programs: Programs,
+    workspace: Workspace,
+}
+
+impl AnalysisHost {
+    // Binary snapshots are host-owned. Never deserialize them from LSP requests.
+    pub fn load_sdk_cache(&mut self, bytes: &[u8]) {
+        self.workspace.sdk_cache = Some(IndexCache::load(bytes));
+    }
+
+    pub fn finish_sdk_cache(&mut self) -> Option<Vec<u8>> {
+        self.workspace.sdk_cache.take()?.finish()
+    }
+
+    pub fn load_project_cache(&mut self, bytes: &[u8]) {
+        self.workspace.project_cache = Some(IndexCache::load(bytes));
+    }
+
+    pub fn finish_project_cache(&mut self) -> Option<Vec<u8>> {
+        self.workspace.project_cache.take()?.finish()
+    }
+
+    pub fn discard_index_caches(&mut self) {
+        self.workspace.sdk_cache = None;
+        self.workspace.project_cache = None;
+    }
+
+    pub fn begin_indexing(&mut self) {
+        if self.workspace.index_state != IndexState::Scanning {
+            self.invalidate(ChangeSet::Indexing);
+        }
+        self.workspace.index_state = IndexState::Scanning;
+    }
+
+    pub fn finish_indexing(&mut self, complete: bool) {
+        if self.workspace.index_state == IndexState::Scanning {
+            self.invalidate(ChangeSet::Indexing);
+        }
+        self.workspace.index_state = if complete {
+            IndexState::Ready
+        } else {
+            IndexState::Incomplete
+        };
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancellation.as_ref().is_some_and(|check| check())
     }
 
     fn snapshot(&self) -> Snapshot<'_> {
@@ -428,7 +444,7 @@ impl Server {
     ) -> Ctx<'a> {
         let _setup = profile::span("setup");
         let mut analysis = Ctx::new(uri, doc, files, self.target(uri));
-        if let Some(check) = &self.client.cancellation {
+        if let Some(check) = &self.cancellation {
             analysis.cancelled = &**check;
         }
         analysis.use_program(&self.macros.live);
@@ -1151,9 +1167,9 @@ end
                         "contentChanges":[{"text":source(expr)}]
                     }),
                 );
-                s.client.cancellation = Some(Box::new(|| true));
+                s.host.cancellation = Some(Box::new(|| true));
                 assert_eq!(s.prepare_live(MAIN), Err(dispatch::CANCELLED));
-                s.client.cancellation = None;
+                s.host.cancellation = None;
                 s.prepare_live(MAIN).unwrap();
                 assert!(
                     retained.shared_with(&s.indexed(LIB).unwrap().1.paths),

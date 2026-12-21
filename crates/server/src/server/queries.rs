@@ -75,7 +75,8 @@ impl Server {
             items
         }
     }
-
+}
+impl AnalysisHost {
     pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
         let f = self.workspace.open.get(uri).ok_or(INVALID)?;
         if self.workspace.index_state != IndexState::Ready || syntax_only {
@@ -205,7 +206,8 @@ impl Server {
         let fixes = crate::diagnostics::actions(&f.doc, start, end);
         Ok(protocol::actions(uri, f.doc.version, fixes))
     }
-
+}
+impl AnalysisHost {
     // Watchers and scans can disagree about casing and drive encoding.
     // Fold only local Windows shard keys. Keep source URIs and symbols exact.
     pub(super) fn shard_key<'a>(&self, dir: &'a str) -> Cow<'a, str> {
@@ -267,7 +269,8 @@ impl Server {
         }
         &uri[..uri.len() - rest.len()]
     }
-
+}
+impl Server {
     pub(super) fn query(&mut self, request: Editor<'_>) -> Reply<Answer> {
         let uri = request.range.uri;
         if !self.workspace.open.contains_key(uri) {

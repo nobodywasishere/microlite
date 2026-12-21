@@ -1,7 +1,7 @@
 use super::*;
 use microlite_ide::calls::{self, CallSite};
 
-impl Server {
+impl AnalysisHost {
     pub fn outgoing(&self, target: &Location, limit: usize) -> Option<Vec<CallSite>> {
         let uri = &target.uri;
         let doc = Document::new(&mut crate::parser(), self.source(uri)?.into(), 0);

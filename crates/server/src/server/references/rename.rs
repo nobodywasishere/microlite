@@ -1,6 +1,6 @@
 //! Validate a rename against workspace sources and emit versioned edits.
 use super::super::SpanExt;
-use super::{Checked, Document, Server};
+use super::{AnalysisHost, Checked, Document};
 use crate::{
     analysis::{
         Ctx,
@@ -11,7 +11,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-impl Server {
+impl AnalysisHost {
     fn editable(&self, uri: &str) -> bool {
         uri != self.macros.macro_api.uri
             && !self

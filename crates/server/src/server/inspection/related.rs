@@ -55,7 +55,7 @@ fn constructor<'a>(ctx: &Ctx<'a>, key: Node<'a>, owner: &str, field: &str) -> Op
         .then_some(FieldRole::NamedArgument)
 }
 
-impl Server {
+impl AnalysisHost {
     pub fn related_field(&self, owner: &str, name: &str) -> FieldRelations {
         let field = format!("@{name}");
         let mut parser = crate::parser();

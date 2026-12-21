@@ -167,7 +167,7 @@ impl Discovery {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     pub(super) fn discovery_for(&self, project: &Project) -> Option<&Discovery> {
         if !project.discovers_library() {
             return None;
@@ -412,7 +412,7 @@ impl Alternate {
         true
     }
 
-    pub(super) fn scope<'a>(&'a self, server: &'a Server) -> Scope<'a> {
+    pub(super) fn scope<'a>(&'a self, server: &'a AnalysisHost) -> Scope<'a> {
         let sdk = self.sdk.as_ref().unwrap_or(&server.macros.sdk);
         self.paths
             .iter()
@@ -426,7 +426,7 @@ impl Alternate {
     }
 }
 
-impl Server {
+impl AnalysisHost {
     pub(super) fn alternate<'a>(
         &'a self,
         uri: &str,
