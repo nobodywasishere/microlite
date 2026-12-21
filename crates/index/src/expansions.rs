@@ -478,6 +478,7 @@ impl Index {
     ) -> bool {
         let start = site.start;
         let before = self.declarations.len();
+        let mut confirmed = false;
         for mut d in generated.declarations {
             if d.is_type() && known_types.contains(d.qualified().as_str()) {
                 continue;
@@ -487,6 +488,15 @@ impl Index {
                 // A snapshot knows the macro invocation. Live expansion can
                 // additionally locate the actual name inside a literal arm.
                 let old = &mut self.declarations[i];
+                // Confirmation is itself an observable change. Preserve the
+                // original per-argument selection of a provisional member.
+                if origin == super::MacroOrigin::Compiler
+                    && old.start == start
+                    && old.macro_origin == Some(super::MacroOrigin::Provisional)
+                {
+                    old.macro_origin = Some(origin);
+                    confirmed = true;
+                }
                 // A verbatim name can already be indexed inside a macro
                 // begin. Its RHS still needs the bindings of the whole site.
                 if d.kind == 14
@@ -529,7 +539,7 @@ impl Index {
             }
             self.push(d);
         }
-        self.declarations.len() != before
+        confirmed || self.declarations.len() != before
     }
 }
 
@@ -749,6 +759,35 @@ end"#
         let original = &index.declarations[index.methods["Shop::Item"][2]];
         assert!(!original.generated);
         assert_eq!(original.selection.start.line, 2);
+    }
+
+    #[test]
+    fn compiler_confirms_only_the_matching_invocation() {
+        let mut parser = crate::parser();
+        let doc = Document::new(
+            &mut parser,
+            "class A\n  getter value : Int32\n  getter other : Int32\nend".into(),
+            0,
+        );
+        let mut index = Index::collect(&doc);
+        assert!(index.add_expansion(
+            &doc,
+            &mut parser,
+            (2, 3),
+            "A",
+            "def value : Int32; @value; end",
+            &Default::default()
+        ));
+        let origin = |name: &str| {
+            index
+                .declarations
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap()
+                .macro_origin
+        };
+        assert_eq!(origin("value"), Some(crate::MacroOrigin::Compiler));
+        assert_eq!(origin("other"), Some(crate::MacroOrigin::Provisional));
     }
 
     #[test]
