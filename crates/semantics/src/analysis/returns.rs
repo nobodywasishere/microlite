@@ -1169,7 +1169,9 @@ impl<'a> Ctx<'a> {
                         if arm == target && method.name == name {
                             return Some(self.paths.member("NoReturn"));
                         }
+                        let result = self.member_type(arm, name, true, *arity, None, budget);
                         if *arity == 1
+                            && result.as_ref().is_none_or(|ty| ty.name.has_unknown_arm())
                             && let Some(value) = self.collection_element(arm)
                         {
                             let value = if subscript.optional {
@@ -1179,7 +1181,7 @@ impl<'a> Ctx<'a> {
                             };
                             return Some(self.paths.instance(&value));
                         }
-                        self.member_type(arm, name, true, *arity, None, budget)
+                        result
                     })?
                     .name
             }

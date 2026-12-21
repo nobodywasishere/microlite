@@ -1056,3 +1056,19 @@ end"#;
     let result = query(lib, "value = Batch.new.zip\nval¦ue", "hover");
     assert_eq!(result["contents"]["value"], "value : Batch");
 }
+
+#[test]
+fn field_subscripts_respect_indexer_results() {
+    let lib = r#"class Hash(K, V)
+  def [](key : Int32) : Bool; true; end
+end
+class Repo
+  @store : Hash(Int32, String)
+  def initialize(@store); end
+  def get
+    @store[1]
+  end
+end"#;
+    let result = query(lib, "value = Repo.new({1 => \"a\"}).get\nval¦ue", "hover");
+    assert_eq!(result["contents"]["value"], "value : Bool");
+}
