@@ -334,7 +334,17 @@ end"#,
         by_name["generated_by"]["macro"]["path"], "base.cr",
         "{by_name}"
     );
-    assert!(by_name["references"].is_null());
+    assert_eq!(by_name["references"], 1, "{by_name}");
+    let refs = c.tool(
+        "references",
+        json!({"symbol":"K::Widget#read_input","compact":true}),
+    );
+    assert_eq!(refs["by_file"]["main.cr"][0]["line"], 6, "{refs}");
+    let callers = c.tool(
+        "call_hierarchy",
+        json!({"symbol":"K::Widget#read_input","direction":"incoming"}),
+    );
+    assert_eq!(callers["edges"][0]["caller"], "K::Widget#run", "{callers}");
     assert_eq!(by_name["macro_origin"], "live");
     let args = json!({"path":"main.cr","line":6,"column":15});
     let def = c.tool("definition", args.clone());

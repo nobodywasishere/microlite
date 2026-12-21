@@ -263,6 +263,7 @@ end"#;
         let method = |name: &str| index.declarations.iter().find(|d| d.name == name).unwrap();
         let marker = method("marker").selection;
         let symbol = Symbol {
+            declaration: None,
             name: "marker".into(),
             range: marker,
             targets: vec![Location::new("file", marker)],

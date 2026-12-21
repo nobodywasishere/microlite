@@ -10,11 +10,18 @@ impl Project {
         uri: &str,
         pos: microlite::document::Position,
         defs: &[Location],
+        generated: Option<&calls::SymbolId>,
     ) -> io::Result<Vec<Location>> {
-        Ok(self
-            .server
-            .reference_locations(uri, pos, true)
-            .map_err(io::Error::other)?
+        let hits = if let Some(id) = generated {
+            self.server
+                .declaration_references(id, true)
+                .map_err(io::Error::other)?
+        } else {
+            self.server
+                .reference_locations(uri, pos, true)
+                .map_err(io::Error::other)?
+        };
+        Ok(hits
             .into_iter()
             .filter(|site| !defs.contains(site))
             .take(EDGE_LIMIT + 1)
@@ -27,9 +34,10 @@ impl Project {
         uri: &str,
         pos: microlite::document::Position,
         defs: &[Location],
+        generated: Option<&calls::SymbolId>,
         proposed: Option<&str>,
     ) -> io::Result<Value> {
-        let mut uses = self.usages(uri, pos, defs)?;
+        let mut uses = self.usages(uri, pos, defs, generated)?;
         let truncated = uses.len() > EDGE_LIMIT;
         uses.truncate(EDGE_LIMIT);
         let mut consumers = vec![];
@@ -79,11 +87,13 @@ impl Project {
                     return Ok(None);
                 };
                 if incoming {
-                    if self.server.origin_at(loc).is_some() {
-                        return Ok(None);
-                    }
                     let uri = self.open(&path)?;
-                    let sites = self.usages(&uri, loc.range.start, std::slice::from_ref(loc))?;
+                    let sites = self.usages(
+                        &uri,
+                        loc.range.start,
+                        std::slice::from_ref(loc),
+                        node.generated.then_some(&node.id),
+                    )?;
                     truncated |= sites.len() > EDGE_LIMIT;
                     Ok(Some(self.server.consumers(&sites, false, None)))
                 } else {

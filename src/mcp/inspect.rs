@@ -77,7 +77,10 @@ impl Project {
         if method == "definition" {
             return Ok(json!(targets));
         }
-        let at_invocation = candidate.is_some() && origin.is_some();
+        let at_invocation = candidate
+            .as_ref()
+            .and_then(|s| s.declaration.as_ref())
+            .is_some_and(|d| d.generated);
         let symbol = match candidate {
             Some(hit) if hit.declaration.as_ref().is_some_and(|d| d.generated) => hit,
             _ => match self.server.inspect_symbol(&file, position, targets.first()) {
@@ -92,11 +95,9 @@ impl Project {
         let declaration = symbol.declaration.as_ref();
         let mut info = json!(symbol);
         let defs = targets.as_slice();
-        if at_invocation && matches!(method, "references" | "impact") {
-            return Ok(
-                json!({"status":"unsupported","reason":"The declaration is a macro invocation. Use a method call site to distinguish generated symbols."}),
-            );
-        }
+        let generated = declaration
+            .filter(|d| at_invocation && d.callable)
+            .map(|d| &d.id);
         if matches!(method, "hierarchy" | "impact") {
             let Some(decl) = declaration else {
                 return Ok(json!({"status":"unresolved"}));
@@ -118,8 +119,14 @@ impl Project {
                     args,
                 );
             }
-            info["impact"] =
-                self.impact(root, &file, position, defs, args["proposed_type"].as_str())?;
+            info["impact"] = self.impact(
+                root,
+                &file,
+                position,
+                defs,
+                generated,
+                args["proposed_type"].as_str(),
+            )?;
         }
         let locations: Vec<_> = defs.iter().map(|d| point(root, d)).collect();
         if method == "inspect" || method == "hover" {
@@ -166,18 +173,15 @@ impl Project {
             info["definitions"] = json!(locations);
             return Ok(info);
         }
-        if at_invocation {
-            info.as_object_mut().unwrap().remove("location");
-            info["status"] = json!("partial");
-            info["definitions"] = json!(locations);
-            info["suggestion"] =
-                json!("Inspect a call site for references to this generated method.");
-            return Ok(info);
-        }
-        let refs = self
-            .server
-            .reference_locations(&file, position, true)
-            .map_err(io::Error::other)?;
+        let refs = if let Some(id) = generated {
+            self.server
+                .declaration_references(id, true)
+                .map_err(io::Error::other)?
+        } else {
+            self.server
+                .reference_locations(&file, position, true)
+                .map_err(io::Error::other)?
+        };
         if method == "references" && !compact {
             return Ok(json!(refs));
         }

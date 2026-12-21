@@ -503,6 +503,34 @@ impl AnalysisHost {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn declaration_references(
+        &mut self,
+        id: &crate::index::SymbolId,
+        include: bool,
+    ) -> Checked<Vec<Location>> {
+        let uri = id.uri();
+        self.prepare_live(uri).map_err(|_| "Request cancelled")?;
+        let doc = &self
+            .workspace
+            .open
+            .get(uri)
+            .ok_or("Document is not open")?
+            .doc;
+        let d = self
+            .index(uri)
+            .and_then(|index| index.declarations.iter().find(|d| id.matches(uri, d)))
+            .ok_or("Declaration is no longer available")?;
+        let symbol = Symbol {
+            declaration: Some(id.clone()),
+            name: d.name.clone(),
+            range: d.selection,
+            targets: vec![Location::new(uri, d.selection)],
+            local: false,
+        };
+        self.search(&symbol, &self.analysis(uri, doc), include, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reference_locations(
         &mut self,
         uri: &str,

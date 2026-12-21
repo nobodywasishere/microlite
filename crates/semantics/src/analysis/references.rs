@@ -25,6 +25,9 @@ pub fn selection(d: &super::Declaration) -> Span {
 }
 
 pub struct Symbol {
+    /// When the caller selected an exact declaration, a location alone
+    /// cannot distinguish methods emitted by the same macro invocation.
+    pub declaration: Option<crate::index::SymbolId>,
     pub name: String,
     pub range: Span,
     pub targets: Vec<Location>,
@@ -111,6 +114,9 @@ impl<'a> Ctx<'a> {
             return None;
         }
         Some(self.navigation_targets(id, byte).iter().any(|(uri, d)| {
+            if let Some(key) = &symbol.declaration {
+                return key.matches(uri, d);
+            }
             symbol
                 .targets
                 .iter()
@@ -154,6 +160,7 @@ impl<'a> Ctx<'a> {
         {
             let range = d.selection;
             return Some(Symbol {
+                declaration: None,
                 name: d.name.clone(),
                 targets: vec![Location::new(self.uri, range)],
                 range,
@@ -232,6 +239,7 @@ impl<'a> Ctx<'a> {
             }
         };
         Some(Symbol {
+            declaration: None,
             name: name.to_owned(),
             range,
             targets,
@@ -289,6 +297,15 @@ impl<'a> Ctx<'a> {
                 self.check_use(symbol, &found, byte, new, &mut checked_scope)?;
             }
             if !found.targets.iter().any(|t| symbol.targets.contains(t)) {
+                continue;
+            }
+            if let Some(key) = &symbol.declaration
+                && !self.token(byte).is_some_and(|node| {
+                    self.navigation_targets(node, byte)
+                        .into_iter()
+                        .any(|(uri, d)| key.matches(uri, d))
+                })
+            {
                 continue;
             }
             let hit = Location::new(self.uri, found.range);
