@@ -1220,3 +1220,30 @@ end
         );
     }
 }
+
+#[test]
+fn completion_at_empty_shorthand_method() {
+    let lib = r#"struct Int32
+  def even? : Bool; true; end
+end
+struct Range(B, E)
+  def map(& : B -> U) forall U; end
+end"#;
+    for src in ["(1..4).map(&.¦)", "(1..4).map(&.ev¦)", "(1..4).map(&.¦"] {
+        let items = query_with(lib, "completion", src);
+        let item = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["label"] == "even?")
+            .unwrap_or_else(|| panic!("{src}: {items}"));
+        assert_eq!(
+            item["textEdit"]["range"]["start"],
+            json!({"line":1,"character":13})
+        );
+        assert_eq!(
+            item["textEdit"]["range"]["end"]["character"],
+            src.find('¦').unwrap()
+        );
+    }
+}

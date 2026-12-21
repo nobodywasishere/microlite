@@ -65,6 +65,12 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         }
         return;
     }
+    if left.ends_with('&') && leaf.is_error() {
+        if let Some(recv) = ctx.shorthand_receiver(leaf, 0) {
+            runtime_members(ctx, leaf, recv, out);
+        }
+        return;
+    }
     // In a shorthand call the method token includes its leading dot.
     // The token on the left may be a keyword, a comma or an ampersand.
     let dot = left.len();

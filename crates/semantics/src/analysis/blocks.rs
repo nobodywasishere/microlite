@@ -194,13 +194,22 @@ impl<'a> Ctx<'a> {
                 depth + 1,
             );
         }
-        let arg = outer.parent().filter(|n| n.kind() == "block_argument")?;
+        // Until a method name is typed, the parser can put &. directly
+        // in the argument list without a block_argument wrapper.
+        let arg = if outer.is_error() && self.doc.source(outer) == "&." {
+            outer
+        } else {
+            outer.parent().filter(|n| n.kind() == "block_argument")?
+        };
         let call = arg
-            .parent()?
+            .parent()
+            .filter(|n| n.kind() == "argument_list")?
             .parent()
             .filter(|n| matches!(n.kind(), "call" | "implicit_object_call"))?;
         let source = if let Some(name) = self.block_input(call, 1, 0, depth + 1) {
             Receiver { name, class: false }
+        } else if arg.is_error() {
+            return None;
         } else {
             // A forwarded send can have one declaration even though the
             // untyped parameter has several possible implementations.
