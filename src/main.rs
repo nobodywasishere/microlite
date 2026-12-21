@@ -374,7 +374,12 @@ fn walk(
                     }
                 };
                 if kind.is_dir() {
-                    if sdk || !matches!(entry.file_name().to_str(), Some(".git" | "node_modules")) {
+                    if sdk
+                        || !matches!(
+                            entry.file_name().to_str(),
+                            Some(".git" | ".cache" | "node_modules")
+                        )
+                    {
                         pending.push(Ok(entry.path()));
                     }
                 } else if kind.is_file() {
@@ -522,8 +527,10 @@ mod tests {
         for name in ["view.html.ecr", "main.cr", "ignored.txt"] {
             fs::write(root.join(name), "").unwrap();
         }
-        fs::create_dir(root.join("node_modules")).unwrap();
-        fs::write(root.join("node_modules/hidden.cr"), "").unwrap();
+        for dir in ["node_modules", ".cache", ".git"] {
+            fs::create_dir(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("hidden.cr"), "").unwrap();
+        }
         let mut paths = files(vec![root.clone()])
             .collect::<io::Result<Vec<_>>>()
             .unwrap();

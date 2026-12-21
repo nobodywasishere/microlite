@@ -871,7 +871,7 @@ function syncFiles(context, client, library) {
       await client.requestHost("loadGraphCache", graph);
     }
     const limit = 10000;
-    const exclude = "**/{.git,node_modules}/**";
+    const exclude = "**/{.git,.cache,node_modules}/**";
     // Keep the existing source budget independent of the dependency count.
     const [found, manifests] = await Promise.all([
       workspace.findFiles("**/*.{cr,ecr}", exclude, limit + 1),
