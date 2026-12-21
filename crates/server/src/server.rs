@@ -1923,6 +1923,57 @@ end"#
     }
 
     #[test]
+    fn structural_lookups_track_absent_and_previously_rejected_methods() {
+        let read = |s: &mut Server| {
+            rpc(
+                s,
+                "textDocument/hover",
+                json!({"textDocument":{"uri":MAIN},"position":{"line":2,"character":3}}),
+            )["contents"]["value"]
+                .clone()
+        };
+        for (body, first, old, next) in [
+            (
+                "sink.read\n  sink.write",
+                "def read; end",
+                "def old; end",
+                "def write; end",
+            ),
+            (
+                "sink.write(1)",
+                "def write(x : Int32); end",
+                "def write(x : String); end",
+                "def write(x : String); end; def write(x : Int32); end",
+            ),
+        ] {
+            let lib = |methods: &str| format!("class A; {first}; end\nclass B; {methods}; end");
+            let start = |text: &str| {
+                let mut s = Server::default();
+                open(&mut s, LIB, text);
+                open(
+                    &mut s,
+                    MAIN,
+                    &format!("require \"./lib\"\ndef render(sink)\n  {body}\nend"),
+                );
+                s
+            };
+            let mut s = start(&lib(old));
+            let before = read(&mut s);
+            assert_eq!(before, "sink : ~A");
+            let next = lib(next);
+            let expected = read(&mut start(&next));
+            assert_ne!(before, expected);
+            s.apply_change(DocumentChange::Replace {
+                uri: LIB,
+                version: 2,
+                text: Some(&next),
+            })
+            .unwrap();
+            assert_eq!(read(&mut s), expected);
+        }
+    }
+
+    #[test]
     fn a_rebuilt_macro_graph_keeps_types_unless_what_it_generates_changes() {
         let mut server = Server::default();
         rpc(
