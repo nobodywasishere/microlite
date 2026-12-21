@@ -15,12 +15,18 @@ fn suggest(uri: &str, marked: &str, options: Value) -> Value {
         "textDocument":{"uri":uri,"version":1,"text":format!("{before}{after}")}
     }}));
     let mut reply = server
-        .request(json!({"id":1,"method":"microlite/autoEnd", "params":{
-            "textDocument":{"uri":uri},"position":position,"options":options
-        }}))
+        .request(
+            json!({"id":1,"method":"textDocument/onTypeFormatting", "params":{
+                "textDocument":{"uri":uri},"position":position,"ch":"\n","options":options
+            }}),
+        )
         .unwrap();
     assert!(reply.get("error").is_none(), "{reply}");
-    reply["result"].take()
+    if reply["result"].is_null() {
+        return Value::Null;
+    }
+    assert_eq!(reply["result"].as_array().unwrap().len(), 1);
+    reply["result"][0].take()
 }
 
 fn edit(marked: &str) -> Value {
@@ -200,13 +206,13 @@ fn a_preview_never_changes_the_open_document_and_rechecks_current_text() {
     server.request(json!({"method":"textDocument/didOpen","params":{
         "textDocument":{"uri":URI,"version":1,"text":"def foo\n"}
     }}));
-    let request = json!({"id":1,"method":"microlite/autoEnd","params":{
+    let request = json!({"id":1,"method":"textDocument/onTypeFormatting","params":{
         "textDocument":{"uri":URI},"position":{"line":1,"character":0},
-        "options":{"insertSpaces":true,"tabSize":2}
+        "ch":"\n","options":{"insertSpaces":true,"tabSize":2}
     }});
     for _ in 0..2 {
         assert_eq!(
-            server.request(request.clone()).unwrap()["result"]["newText"],
+            server.request(request.clone()).unwrap()["result"][0]["newText"],
             "  \nend"
         );
     }
@@ -218,7 +224,31 @@ fn a_preview_never_changes_the_open_document_and_rechecks_current_text() {
         if version == 2 {
             assert_eq!(reply["result"], Value::Null);
         } else {
-            assert_eq!(reply["result"]["newText"], "  \nend");
+            assert_eq!(reply["result"][0]["newText"], "  \nend");
         }
     }
+}
+
+#[test]
+fn advertises_only_newline_and_ignores_other_triggers() {
+    let mut server = Server::default();
+    let init = server
+        .request(json!({"id":0,"method":"initialize","params":{}}))
+        .unwrap();
+    assert_eq!(
+        init["result"]["capabilities"]["documentOnTypeFormattingProvider"],
+        json!({"firstTriggerCharacter":"\n"})
+    );
+    server.request(json!({"method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":URI,"version":1,"text":"def foo\n"}
+    }}));
+    let reply = server
+        .request(
+            json!({"id":1,"method":"textDocument/onTypeFormatting","params":{
+                "textDocument":{"uri":URI},"position":{"line":1,"character":0},"ch":";",
+                "options":{"insertSpaces":true,"tabSize":2}
+            }}),
+        )
+        .unwrap();
+    assert_eq!(reply.get("result"), Some(&Value::Null));
 }

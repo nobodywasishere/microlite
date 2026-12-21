@@ -239,7 +239,7 @@ async function activate(t, {
     CompletionList: args("items", "isIncomplete"),
     Hover: args("contents", "range"), CompletionItem: args("label", "kind"),
     FoldingRange: args("start", "end", "kind"), FoldingRangeKind: { Comment: "comment", Imports: "imports" },
-    SelectionRange: args("range", "parent"),
+    Selection: args("anchor", "active"), SelectionRange: args("range", "parent"),
     SymbolInformation: args("name", "kind", "containerName", "location"),
     DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
   };
@@ -2119,7 +2119,7 @@ test("automatic end ignores stale worker replies and never intercepts other docu
     host.edit(file, "def run\n");
     editor.selection.active = caret;
   };
-  const requests = () => host.sent.filter(m => m.method === "microlite/autoEnd");
+  const requests = () => host.sent.filter(m => m.method === "textDocument/onTypeFormatting");
   await enter();
   host.configure("autoEnd", true);
   host.edit(file, "def run\n");
@@ -2145,6 +2145,25 @@ test("automatic end ignores stale worker replies and never intercepts other docu
     await pending;
   }
   assert.equal(requests().length, 4);
+
+  host.configure("autoEnd", true);
+  editor.selection.active = pos(0, 7);
+  file.lineAt = line => {
+    const text = file.getText().split("\n")[line];
+    return { isEmptyOrWhitespace: !text.trim(), range: { end: pos(line, text.length) } };
+  };
+  editor.edit = (build, options) => {
+    assert.deepEqual(options, { undoStopBefore: false, undoStopAfter: true });
+    build({ replace(range, text) {
+      assert.deepEqual(JSON.parse(JSON.stringify(range)), span(1, 0, 0));
+      host.edit(file, file.getText() + text);
+    } });
+    return true;
+  };
+  await enter();
+  assert.equal(requests().at(-1).params.ch, "\n");
+  assert.equal(file.getText(), "def run\n  \nend");
+  assert.deepEqual(editor.selection.active, pos(1, 2));
 });
 
 test("a missing file discovered while walking the SDK keeps diagnostics syntax-only", async t => {

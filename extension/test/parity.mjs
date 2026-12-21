@@ -79,7 +79,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   send("textDocument/selectionRange", { textDocument, positions: [{ line: 2, character: 4 }] }, 12);
   send("textDocument/documentLink", { textDocument }, 13);
   change(main, "class Test\n  def foo\n  \nend", 4);
-  send("microlite/autoEnd", {
+  send("textDocument/onTypeFormatting", { ch: "\n",
     textDocument, position: { line: 2, character: 2 }, options: { tabSize: 2, insertSpaces: true }
   }, 14);
   send("shutdown", null, 15);
@@ -104,7 +104,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   assert.deepEqual(results[11], [{ startLine: 1, endLine: 3 }]);
   assert.equal(results[12][0].range.start.character, 2);
   assert.equal(results[13][0].target, user);
-  assert.equal(results[14].newText, "    \n  end");
+  assert.equal(results[14][0].newText, "    \n  end");
 
   // A fresh parse of the incomplete source should agree with the edit sequence.
   messages.length = 0;

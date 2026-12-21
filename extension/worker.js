@@ -28,8 +28,8 @@ function listen(port) {
       }
       return;
     }
-    if (id != null && (method === "workspace/symbol" || method === "microlite/autoEnd" ||
-        (method.startsWith("textDocument/") && !method.startsWith("textDocument/did")))) {
+    if (id != null && (method === "workspace/symbol" ||
+        (method?.startsWith("textDocument/") && !method.startsWith("textDocument/did")))) {
       const priority = background.includes(method) ? 2 : searches.includes(method) ? 1 : 0;
       if (priority) {
         waiting.push({ priority, data });

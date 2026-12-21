@@ -1093,9 +1093,11 @@ async function enter(client) {
   const version = doc.version;
   if (caret.line !== before.line + 1 || !doc.lineAt(caret.line).isEmptyOrWhitespace) return;
   const { tabSize, insertSpaces } = editor.options;
-  const edit = await client.request("microlite/autoEnd", {
+  const edits = await client.request("textDocument/onTypeFormatting", {
+    ch: "\n",
     textDocument: { uri: doc.uri.toString() }, position: point(caret), options: { tabSize, insertSpaces }
   });
+  const edit = edits?.[0];
   if (!edit || editor !== vscode.window.activeTextEditor || doc.isClosed || version !== doc.version ||
       !single() || !caret.isEqual(editor.selection.active) || !enabled()) return;
   const applied = await editor.edit(builder => builder.replace(range(edit.range), edit.newText),

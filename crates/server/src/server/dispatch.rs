@@ -22,7 +22,7 @@ impl Server {
         Self::project_query(method).is_some()
             || matches!(
                 method,
-                "microlite/autoEnd"
+                "textDocument/onTypeFormatting"
                     | "textDocument/diagnostic"
                     | "textDocument/codeAction"
                     | "textDocument/documentSymbol"
@@ -59,7 +59,7 @@ impl Server {
             },
             "microlite/file" => |s, p| s.index_file(DiskFile::parse(p, false)?),
             "microlite/stdlib" => |s, p| s.index_file(DiskFile::parse(p, true)?),
-            "microlite/autoEnd" => Self::auto_end,
+            "textDocument/onTypeFormatting" => Self::on_type_formatting,
             "textDocument/didOpen" => |s, p| s.did_open(Open::parse(p)?),
             "textDocument/didChange" => |s, p| s.did_change(Change::parse(p)?),
             "textDocument/didClose" => |s, p| s.did_close(uri(p)?),
@@ -168,10 +168,14 @@ impl Server {
         Ok(self.require_links(uri, doc))
     }
 
-    fn auto_end(&mut self, p: &Value) -> Reply {
+    fn on_type_formatting(&mut self, p: &Value) -> Reply {
+        if p["ch"].as_str().ok_or(INVALID)? != "\n" {
+            return Ok(Value::Null);
+        }
         let doc = &self.file(p)?.doc;
         let byte = doc.offset(&p["position"]).ok_or(INVALID)?;
-        Ok(protocol::auto_end(doc, byte, &p["options"]).unwrap_or(Value::Null))
+        Ok(protocol::auto_end(doc, byte, &p["options"])
+            .map_or(Value::Null, |edit| Value::Array(vec![edit])))
     }
 
     fn invalidate_runs(&mut self, root: String) -> Reply {
@@ -198,6 +202,7 @@ impl Server {
         self.default_target = crate::target::Target::detect(params, vec![], None);
         Ok(json!({
             "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
+                "documentOnTypeFormattingProvider":{"firstTriggerCharacter":"\n"},
                 "documentHighlightProvider":true,"documentLinkProvider":{},
                 "renameProvider":{"prepareProvider":true},"hoverProvider":true,
                 "foldingRangeProvider":true,"selectionRangeProvider":true,

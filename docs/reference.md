@@ -24,7 +24,7 @@ Run **Go to Implementation** on a class or module to find concrete descendants a
 
 Search project symbols by name or by owner, such as `HTTP::Client#get`. Use **Go to Type Definition** to jump from a value to its inferred type. The server also highlights reads and writes in the current buffer, links resolved imports and supplies folding and selection ranges for Crystal and ECR.
 
-Set `"microlite.autoEnd": true` in VS Code to close unfinished Crystal blocks on Enter. This is off by default. See the [editor guide](vscode.md#navigation-and-editing) for behavior and limits.
+Set `"microlite.autoEnd": true` in VS Code to close unfinished Crystal blocks on Enter. This is off by default. Other clients can use the advertised `textDocument/onTypeFormatting` provider with a newline trigger. It replaces the former `microlite/autoEnd` request and returns an array of edits or `null`. See the [editor guide](vscode.md#navigation-and-editing) for behavior and limits.
 
 ## Live macro expansion
 Inside `{{ ... }}` and `{% ... %}`, Microlite uses the active SDK's `compiler/crystal/macros.cr` for completion, hover, F12, references, signature help and argument hints. VS Code includes this file in its bundled SDK. SDK declarations are read-only for rename.

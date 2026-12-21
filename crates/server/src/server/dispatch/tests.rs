@@ -138,8 +138,8 @@ fn cursor_range_and_reference_options_are_not_interchangeable() {
         assert_eq!(server.dispatch(method, &reversed), Err(INVALID));
     }
     assert_eq!(
-        server.dispatch("microlite/autoEnd", &point),
-        Ok(Value::Null)
+        server.dispatch("textDocument/onTypeFormatting", &point),
+        Err(INVALID)
     );
 }
 
