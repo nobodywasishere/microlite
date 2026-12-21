@@ -42,12 +42,6 @@ pub(super) struct Cursor<'a> {
     pub byte: usize,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Range<'a> {
-    pub uri: &'a str,
-    pub span: Span,
-}
-
 impl<'a> Range<'a> {
     pub fn parse(p: &'a Value) -> Reply<Self> {
         Self::for_uri(uri(p)?, p)
@@ -63,15 +57,6 @@ impl<'a> Range<'a> {
             },
         })
     }
-
-    pub fn offsets(&self, doc: &Document) -> Reply<(usize, usize)> {
-        let start = doc.byte_offset(self.span.start).ok_or(INVALID)?;
-        let end = doc.byte_offset(self.span.end).ok_or(INVALID)?;
-        if start > end {
-            return Err(INVALID);
-        }
-        Ok((start, end))
-    }
 }
 
 pub(super) fn quickfixes(p: &Value) -> Reply<bool> {
@@ -83,24 +68,6 @@ pub(super) fn quickfixes(p: &Value) -> Reply<bool> {
         .ok_or(INVALID)?
         .iter()
         .any(|kind| kind == "quickfix" || kind == ""))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Query {
-    Hover,
-    Definition,
-    TypeDefinition,
-    Implementation,
-    Completion,
-    SignatureHelp,
-    InlayHint,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Editor<'a> {
-    pub method: Query,
-    pub range: Range<'a>,
-    pub compact_unknowns: Option<bool>,
 }
 
 impl<'a> Editor<'a> {

@@ -1,91 +1,74 @@
 //! Share document views, analysis and type caches across editor queries.
-use super::dispatch::{INVALID, Reply};
-use super::params::{Editor, Query, Range};
+
+use crate::document::Span;
+#[derive(Clone, Copy)]
+pub struct Range<'a> {
+    pub uri: &'a str,
+    pub span: Span,
+}
+
+impl Range<'_> {
+    pub fn offsets(&self, doc: &Document) -> Result<(usize, usize), AnalysisError> {
+        let start = doc
+            .byte_offset(self.span.start)
+            .ok_or(AnalysisError::InvalidPosition)?;
+        let end = doc
+            .byte_offset(self.span.end)
+            .ok_or(AnalysisError::InvalidPosition)?;
+        if start > end {
+            return Err(AnalysisError::InvalidPosition);
+        }
+        Ok((start, end))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Query {
+    Hover,
+    Definition,
+    TypeDefinition,
+    Implementation,
+    Completion,
+    SignatureHelp,
+    InlayHint,
+}
+
+#[derive(Clone, Copy)]
+pub struct Editor<'a> {
+    pub method: Query,
+    pub range: Range<'a>,
+    pub compact_unknowns: Option<bool>,
+}
+
 use super::*;
 use std::borrow::Cow;
 
-// Keep navigation targets typed through program aggregation. Only the
-// protocol boundary needs to allocate a JSON object for each location.
-pub(super) enum Answer {
+pub enum Answer {
     Locations(Vec<crate::analysis::Location>),
-    Rendered(Value),
+    Hover(Option<microlite_ide::Hover>),
+    Completion(Vec<microlite_ide::Completion>, bool),
+    Imports(Vec<(String, crate::document::TextEdit)>),
+    SignatureHelp(Option<microlite_ide::SignatureHelp>),
+    Hints(Vec<microlite_ide::InlayHint>),
 }
 
-impl Answer {
-    pub(super) fn render(self) -> Value {
-        match self {
-            Self::Locations(items) => protocol::locations(&items),
-            Self::Rendered(value) => value,
-        }
-    }
-}
-
-impl Server {
-    /// Resolve navigation in the same program and alternates as LSP, without
-    /// passing symbol identity through the wire format.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn definitions(
-        &mut self,
-        uri: &str,
-        start: crate::document::Position,
-    ) -> Result<Vec<crate::analysis::Location>, &'static str> {
-        match profile::message("textDocument/definition", || {
-            self.at_position(uri, start, Query::Definition)
-        })? {
-            Answer::Locations(items) => Ok(items),
-            Answer::Rendered(_) => unreachable!("definition always returns locations"),
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn hover_at(
-        &mut self,
-        uri: &str,
-        start: crate::document::Position,
-    ) -> Result<Value, &'static str> {
-        profile::message("textDocument/hover", || {
-            self.at_position(uri, start, Query::Hover)
-        })
-        .map(Answer::render)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn at_position(
-        &mut self,
-        uri: &str,
-        start: crate::document::Position,
-        method: Query,
-    ) -> Result<Answer, &'static str> {
-        self.query(Editor {
-            method,
-            range: Range {
-                uri,
-                span: crate::document::Span { start, end: start },
-            },
-            compact_unknowns: None,
-        })
-        .map_err(|(_, reason)| reason)
-    }
-
-    // Additional files can add candidates even for a known receiver.
-    fn completion_list(&self, items: Value, incomplete: bool) -> Value {
-        if incomplete || self.workspace.index_state != IndexState::Ready {
-            json!({"isIncomplete": true, "items": items})
-        } else {
-            items
-        }
-    }
-}
 impl AnalysisHost {
-    pub(super) fn diagnostic(&mut self, uri: &str, syntax_only: bool) -> Reply {
-        let f = self.workspace.open.get(uri).ok_or(INVALID)?;
-        if self.workspace.index_state != IndexState::Ready || syntax_only {
-            return Ok(protocol::report(
-                &crate::diagnostics::report(&f.doc, None).value,
-            ));
+    pub fn diagnostics(
+        &mut self,
+        uri: &str,
+        syntax_only: bool,
+    ) -> Result<Cow<'_, [crate::world::Diagnostic]>, AnalysisError> {
+        if !self.workspace.open.contains_key(uri) {
+            return Err(AnalysisError::MissingDocument);
         }
-        if let Some(report) = f.report.get() {
-            return Ok(protocol::report(report));
+        let f = &self.workspace.open[uri];
+        if self.workspace.index_state != IndexState::Ready || syntax_only {
+            return Ok(Cow::Owned(crate::diagnostics::report(&f.doc, None).value));
+        }
+        if f.report.get().is_some() {
+            return Ok(Cow::Borrowed(
+                self.workspace.open[uri].report.get().unwrap(),
+            ));
         }
         self.prepare_live(uri)?;
         let f = &self.workspace.open[uri];
@@ -122,12 +105,13 @@ impl AnalysisHost {
             report.value.retain(|d| d.code != "unresolved-type");
         }
         if self.cancelled() {
-            return Err(dispatch::CANCELLED);
+            return Err(AnalysisError::Cancelled);
         }
-        let response = protocol::report(&report.value);
-        if report.is_complete() {
-            let _ = f.report.set(report.value);
-        }
+        let response = if report.is_complete() {
+            Cow::Borrowed(f.report.get_or_init(|| report.value).as_slice())
+        } else {
+            Cow::Owned(report.value)
+        };
         if view.is_none() {
             let memo = analysis
                 .into_cached_types()
@@ -195,17 +179,6 @@ impl AnalysisHost {
         }
         Some(())
     }
-
-    pub(super) fn code_action(&self, range: Range<'_>, quickfixes: bool) -> Reply {
-        let uri = range.uri;
-        let f = self.workspace.open.get(uri).ok_or(INVALID)?;
-        let (start, end) = range.offsets(&f.doc)?;
-        if !quickfixes {
-            return Ok(json!([]));
-        }
-        let fixes = crate::diagnostics::actions(&f.doc, start, end);
-        Ok(protocol::actions(uri, f.doc.version, fixes))
-    }
 }
 impl AnalysisHost {
     // Watchers and scans can disagree about casing and drive encoding.
@@ -270,11 +243,11 @@ impl AnalysisHost {
         &uri[..uri.len() - rest.len()]
     }
 }
-impl Server {
-    pub(super) fn query(&mut self, request: Editor<'_>) -> Reply<Answer> {
+impl AnalysisHost {
+    pub fn query(&mut self, request: Editor<'_>) -> Result<Answer, AnalysisError> {
         let uri = request.range.uri;
         if !self.workspace.open.contains_key(uri) {
-            return Err(INVALID);
+            return Err(AnalysisError::MissingDocument);
         }
         // During indexing a direct source definition need not wait for
         // provisional macro expansion. Keep it out of the type cache and
@@ -315,7 +288,7 @@ impl Server {
             for root in self.alternative_roots(uri) {
                 let program = self
                     .alternate(uri, &root, &mut graphs)
-                    .ok_or(dispatch::CANCELLED)?;
+                    .ok_or(AnalysisError::Cancelled)?;
                 let extra = self.query_in(request, program.scope(self), &mut None)?;
                 if let Answer::Locations(locations) = extra {
                     for location in locations {
@@ -334,9 +307,9 @@ impl Server {
         request: Editor<'_>,
         files: Scope<'_>,
         saved: &mut Option<TypeMemo>,
-    ) -> Reply<Answer> {
+    ) -> Result<Answer, AnalysisError> {
         if self.cancelled() {
-            return Err(dispatch::CANCELLED);
+            return Err(AnalysisError::Cancelled);
         }
         let Editor {
             method,
@@ -348,27 +321,31 @@ impl Server {
         let view = f.view(self.target(uri));
         // Display preferences are per request. They never change
         // the selected program or invalidate live macro expansion.
-        let compact = compact_unknowns.unwrap_or(self.client.compact_unknowns);
+        let compact = compact_unknowns.unwrap_or(true);
         let (doc, start, end) = if method == Query::InlayHint {
             let doc = view.map_or(&f.doc, |v| &v.doc);
             let (start, end) = range.offsets(doc)?;
             (doc, start, end)
         } else {
-            let byte = f.doc.byte_offset(range.span.start).ok_or(INVALID)?;
+            let byte = f
+                .doc
+                .byte_offset(range.span.start)
+                .ok_or(AnalysisError::InvalidPosition)?;
             let source = view.map_or(Some(&f.doc), |v| v.document_at(&f.doc, byte));
             let Some(doc) = source.filter(|doc| doc.in_code(byte)) else {
                 return Ok(match method {
                     Query::Definition | Query::TypeDefinition | Query::Implementation => {
                         Answer::Locations(vec![])
                     }
-                    Query::Completion => Answer::Rendered(self.completion_list(json!([]), false)),
-                    _ => Answer::Rendered(Value::Null),
+                    Query::Completion => Answer::Completion(vec![], false),
+                    Query::SignatureHelp => Answer::SignatureHelp(None),
+                    _ => Answer::Hover(None),
                 });
             };
             if method == Query::Completion
                 && let Some(items) = self.require_completion(uri, doc, byte)
             {
-                return Ok(Answer::Rendered(self.completion_list(items, false)));
+                return Ok(Answer::Imports(items));
             }
             (doc, byte, byte)
         };
@@ -398,15 +375,11 @@ impl Server {
         }
         let answer = super::profile::span("answer");
         let result = match method {
-            Query::InlayHint => Answer::Rendered(protocol::inlay_hints(
-                microlite_ide::inlay_hints(&analysis, start, end),
-            )),
-            Query::SignatureHelp => Answer::Rendered(protocol::signature_help(
-                microlite_ide::signature_help(&analysis, start),
-            )),
-            Query::Hover => {
-                Answer::Rendered(protocol::hover(microlite_ide::hover(&analysis, start)))
+            Query::InlayHint => Answer::Hints(microlite_ide::inlay_hints(&analysis, start, end)),
+            Query::SignatureHelp => {
+                Answer::SignatureHelp(microlite_ide::signature_help(&analysis, start))
             }
+            Query::Hover => Answer::Hover(microlite_ide::hover(&analysis, start)),
             Query::Implementation => {
                 Answer::Locations(microlite_ide::implementation(&mut analysis, start))
             }
@@ -424,13 +397,12 @@ impl Server {
                     microlite_ide::completion(&mut analysis, start, |source| {
                         self.shard(source) == shard
                     });
-                let items = protocol::completion(items, self.client.completion_label_details);
-                Answer::Rendered(self.completion_list(items, incomplete))
+                Answer::Completion(items, incomplete)
             }
         };
         drop(answer);
         if self.cancelled() {
-            return Err(dispatch::CANCELLED);
+            return Err(AnalysisError::Cancelled);
         }
         if cacheable {
             *saved = analysis

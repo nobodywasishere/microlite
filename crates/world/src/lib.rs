@@ -22,6 +22,7 @@ use std::{
     sync::OnceLock,
 };
 
+#[derive(Clone)]
 pub struct Diagnostic {
     pub range: Span,
     pub code: &'static str,

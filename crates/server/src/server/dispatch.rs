@@ -1,6 +1,6 @@
 //! The dispatch table owns the wire names. Document sync and queries share
 //! decoding rules, but only the handlers that need the program prepare it.
-use super::params::{self, Cursor, Editor, Query, Range, root, uri};
+use super::params::{self, Cursor, root, uri};
 use super::*;
 
 pub(super) type Reply<T = Value> = Result<T, (i32, &'static str)>;
@@ -58,7 +58,11 @@ impl Server {
             "textDocument/didOpen" => |s, p| s.sync_document(params::open(p)?),
             "textDocument/didChange" => |s, p| s.sync_document(params::change(p)?),
             "textDocument/didClose" => |s, p| s.sync_document(DocumentChange::Close(uri(p)?)),
-            "textDocument/diagnostic" => |s, p| s.diagnostic(uri(p)?, p["syntaxOnly"] == true),
+            "textDocument/diagnostic" => |s, p| {
+                Ok(protocol::report(
+                    &s.host.diagnostics(uri(p)?, p["syntaxOnly"] == true)?,
+                ))
+            },
             "textDocument/codeAction" => {
                 |s, p| s.code_action(Range::parse(p)?, params::quickfixes(p)?)
             }
@@ -128,8 +132,8 @@ impl Server {
     }
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
-        self.query(Editor::parse(method, uri, p)?)
-            .map(queries::Answer::render)
+        let result = self.editor_answer(Editor::parse(method, uri, p)?)?;
+        Ok(self.render(result))
     }
 
     fn cursor<'p>(&mut self, p: &'p Value) -> Reply<Cursor<'p>> {
@@ -200,6 +204,99 @@ impl Server {
         project.select(name).ok_or((-32602, "Unknown entrypoint"))?;
         self.invalidate(ChangeSet::Target(Some(&root)));
         Ok(Value::Bool(true))
+    }
+}
+
+impl Server {
+    /// Resolve navigation in the same program and alternates as LSP, without
+    /// passing symbol identity through the wire format.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn definitions(
+        &mut self,
+        uri: &str,
+        start: crate::document::Position,
+    ) -> Result<Vec<crate::analysis::Location>, &'static str> {
+        match profile::message("textDocument/definition", || {
+            self.at_position(uri, start, Query::Definition)
+        })? {
+            Answer::Locations(items) => Ok(items),
+            _ => unreachable!("definition always returns locations"),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hover_at(
+        &mut self,
+        uri: &str,
+        start: crate::document::Position,
+    ) -> Result<Value, &'static str> {
+        profile::message("textDocument/hover", || {
+            self.at_position(uri, start, Query::Hover)
+        })
+        .map(|answer| self.render(answer))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn at_position(
+        &mut self,
+        uri: &str,
+        start: crate::document::Position,
+        method: Query,
+    ) -> Result<Answer, &'static str> {
+        self.editor_answer(Editor {
+            method,
+            range: Range {
+                uri,
+                span: crate::document::Span { start, end: start },
+            },
+            compact_unknowns: None,
+        })
+        .map_err(|e| <(i32, &str)>::from(e).1)
+    }
+
+    fn editor_answer(&mut self, mut request: Editor<'_>) -> Result<Answer, AnalysisError> {
+        request
+            .compact_unknowns
+            .get_or_insert(self.client.compact_unknowns);
+        self.host.query(request)
+    }
+    fn render(&self, answer: Answer) -> Value {
+        match answer {
+            Answer::Locations(items) => protocol::locations(&items),
+            Answer::Hover(item) => protocol::hover(item),
+            Answer::SignatureHelp(help) => protocol::signature_help(help),
+            Answer::Hints(hints) => protocol::inlay_hints(hints),
+            Answer::Completion(items, incomplete) => self.completion_list(
+                protocol::completion(items, self.client.completion_label_details),
+                incomplete,
+            ),
+            Answer::Imports(items) => {
+                let items=items.into_iter().map(|(label,edit)| {
+json!({"label":label,"kind":17,"textEdit":{"newText":edit.text,"range":edit.span}})
+}).collect();
+                self.completion_list(Value::Array(items), false)
+            }
+        }
+    }
+    // Additional files can add candidates even for a known receiver.
+    fn completion_list(&self, items: Value, incomplete: bool) -> Value {
+        if incomplete || self.workspace.index_state != IndexState::Ready {
+            json!({"isIncomplete": true, "items": items})
+        } else {
+            items
+        }
+    }
+}
+impl Server {
+    pub(super) fn code_action(&self, range: Range<'_>, quickfixes: bool) -> Reply {
+        let uri = range.uri;
+        let f = self.workspace.open.get(uri).ok_or(INVALID)?;
+        let (start, end) = range.offsets(&f.doc)?;
+        if !quickfixes {
+            return Ok(json!([]));
+        }
+        let fixes = crate::diagnostics::actions(&f.doc, start, end);
+        Ok(protocol::actions(uri, f.doc.version, fixes))
     }
 }
 

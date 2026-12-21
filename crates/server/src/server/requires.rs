@@ -72,26 +72,26 @@ impl AnalysisHost {
         uri: &str,
         doc: &Document,
         byte: usize,
-    ) -> Option<Value> {
+    ) -> Option<Vec<(String, crate::document::TextEdit)>> {
         let resolver = self.resolver(uri, Project::find(&self.programs.projects, uri));
         let Completion {
             range,
             closed,
             labels,
         } = resolver.completion(doc, byte)?;
-        let range = doc.edit_range(range.start, range.end);
-        Some(Value::Array(
+        let span = doc.byte_span(range.start, range.end);
+        Some(
             labels
                 .into_iter()
                 .map(|label| {
-                    let insert = if closed {
+                    let text = if closed {
                         label.clone()
                     } else {
                         format!("{label}\"")
                     };
-                    json!({"label":label,"kind":17,"textEdit":{"newText":insert,"range":range}})
+                    (label, crate::document::TextEdit { span, text })
                 })
                 .collect(),
-        ))
+        )
     }
 }

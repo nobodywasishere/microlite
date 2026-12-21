@@ -11,8 +11,9 @@ use microlite_world::{self as world, occurrences, project};
 
 mod server;
 pub use server::{
-    AnalysisError, AnalysisHost, AnalysisView, DocumentChange, DocumentExt, Expansion,
-    HostOperation, IndexExt, InputState, MacroAction, MacroRequest, Server, SpanExt,
+    AnalysisError, AnalysisHost, AnalysisView, Answer, DocumentChange, DocumentExt, Editor,
+    Expansion, HostOperation, IndexExt, InputState, MacroAction, MacroRequest, Query, Range,
+    Server, SpanExt,
 };
 
 pub use microlite_ide::calls;

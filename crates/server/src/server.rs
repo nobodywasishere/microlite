@@ -14,6 +14,7 @@ mod profile;
 mod project;
 mod protocol;
 mod queries;
+pub use queries::{Answer, Editor, Query, Range};
 mod references;
 mod requires;
 mod revisions;
