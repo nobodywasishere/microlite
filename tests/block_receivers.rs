@@ -163,3 +163,41 @@ fn arrow_types_dispatch_to_real_proc_members() {
         json!([])
     );
 }
+
+#[test]
+fn nilable_module_values_yield_only_the_reachable_try_receiver() {
+    let lib = "class Object\n def try(&); yield self; end\nend\nstruct Nil\n def try(&block); self; end\nend\nmodule Store\n abstract def save(x : String)\n abstract def save(x : Int32)\nend\nclass Custom\n def try(&); yield 1; end\nend";
+    for call in [
+        "s.try &.sa¦ve \"x\"",
+        "s.try { |r| r.sa¦ve(\"x\") }",
+        "s.try(&.try(&.sa¦ve(\"x\")))",
+    ] {
+        let source = format!("def run(s : Store?); {call}; end");
+        let targets = query(lib, &source, "definition");
+        assert_eq!(
+            targets[0]["range"]["start"]["line"], 7,
+            "{source}: {targets}"
+        );
+        assert_eq!(targets.as_array().unwrap().len(), 1);
+    }
+    hover(
+        lib,
+        "def run(s : Custom?); s.try { |r| ¦r }; end",
+        "r : Int32",
+    );
+    assert_eq!(
+        query(lib, "nil.try &.sa¦ve(\"x\")", "definition"),
+        json!([])
+    );
+    assert_eq!(
+        query(
+            lib,
+            "def run(s : Store?); s.tr¦y &.save(\"x\"); end",
+            "definition"
+        )
+        .as_array()
+        .unwrap()
+        .len(),
+        2
+    );
+}

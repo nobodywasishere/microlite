@@ -596,6 +596,14 @@ impl<'a> Ctx<'a> {
                     fallback = match (name.as_str(), d.kind) {
                         ("Object", _) => None,
                         ("Value" | "Reference" | "Class", _) => fallback,
+                        // A module restriction represents an implementing
+                        // object. Never insert Object ahead of a concrete
+                        // class's superclass when walking its mixins.
+                        (_, 2)
+                            if owners.is_empty() && !class && !d.signature.starts_with("lib ") =>
+                        {
+                            Some("Object")
+                        }
                         (_, 23) => Some("Value"),
                         (_, 5) if d.signature.contains("class ") => Some("Reference"),
                         _ => fallback,
