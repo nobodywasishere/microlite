@@ -334,6 +334,7 @@ dependencies = [
  "microlite-syntax",
  "microlite-target",
  "microlite-types",
+ "serde",
  "serde_json",
  "tree-sitter",
 ]

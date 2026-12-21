@@ -282,6 +282,7 @@ struct Scheduler<W> {
     // Set only while scanning. A failed read must still release waiting
     // queries once both iterators finish.
     scan_ok: Option<bool>,
+    project_cache: Option<PathBuf>,
     queued: VecDeque<Frame>,
     // Renames held until indexing ends, answered in arrival order.
     deferred: VecDeque<Request>,
@@ -302,6 +303,7 @@ pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -
         indicator: Progress::Off,
         indexed: 0,
         scan_ok: None,
+        project_cache: None,
         queued: VecDeque::new(),
         deferred: VecDeque::new(),
         hint_refresh: false,
@@ -360,13 +362,15 @@ impl<W: Write> Scheduler<W> {
                         self.builds = native_macros::Builds::new(&message["params"]);
                     }
                     stdlib = stdlib_files(setting, roots.clone()).peekable();
-                    pending = files(roots).peekable();
+
                     self.server.begin_indexing();
                     self.scan_ok = Some(true);
                     state = State::Running;
                     self.respond(request)?;
+                    self.project_cache = super::cache::load_project(&mut self.server, &roots);
+                    pending = files(roots).peekable();
                     if stdlib.peek().is_some() {
-                        super::sdk_cache::load(&mut self.server);
+                        super::cache::load_sdk(&mut self.server);
                     }
                     continue;
                 }
@@ -533,7 +537,8 @@ impl<W: Write> Scheduler<W> {
         self.indicator
             .update(&mut self.output, self.indexed, indexing)?;
         if !indexing && let Some(complete) = self.scan_ok.take() {
-            super::sdk_cache::save(&mut self.server, complete);
+            super::cache::save_sdk(&mut self.server, complete);
+            super::cache::save_project(&mut self.server, self.project_cache.take(), complete);
             self.server.finish_indexing(complete);
             let _ = writeln!(
                 io::stderr(),

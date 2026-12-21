@@ -7,12 +7,12 @@ use std::{
 };
 use url::Url;
 
+mod cache;
 mod mcp;
 mod native_generators;
 mod native_inputs;
 mod native_macros;
 mod scheduler;
-mod sdk_cache;
 mod transport;
 
 fn main() -> io::Result<()> {
@@ -424,18 +424,19 @@ fn inspect(location: &str) -> io::Result<()> {
     server.request(json!({"id":0,"method":"initialize","params":params}));
     let mut sdk = stdlib_files(setting, roots.clone()).peekable();
     if sdk.peek().is_some() {
-        sdk_cache::load(&mut server);
+        cache::load_sdk(&mut server);
         let mut complete = true;
         for entry in sdk {
             complete &= entry.is_ok_and(|(root, file)| index(&mut server, &file, Some(&root)));
         }
-        sdk_cache::save(&mut server, complete);
+        cache::save_sdk(&mut server, complete);
     }
-    for file in files(roots).flatten() {
-        if file != path {
-            index(&mut server, &file, None);
-        }
+    let cache = cache::load_project(&mut server, &roots);
+    let mut complete = true;
+    for file in files(roots) {
+        complete &= file.is_ok_and(|file| index(&mut server, &file, None));
     }
+    cache::save_project(&mut server, cache, complete);
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":uri.as_str(), "text":text, "version":1, "languageId":"crystal"

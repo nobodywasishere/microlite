@@ -154,13 +154,21 @@ Microlite indexes every `.cr` source in the selected Crystal installation, inclu
 
 VS Code ships a prebuilt declaration index for the bundled SDK. For installed SDKs, VS Code keeps one snapshot in extension global storage. The native language server and `microlite inspect` share `microlite/stdlib.bin` under `XDG_CACHE_HOME` or the platform cache directory. You can delete the snapshot at any time.
 
-Each scan still reads the SDK sources. Unchanged files reuse declarations by content, even if the installation moved. Microlite reparses files with target-dependent imports or `skip_file`, along with the compiler macro API. It rebuilds missing or incompatible snapshots automatically. Workspace indexes and unsaved changes stay in memory.
+Each scan still reads the SDK sources. Unchanged files reuse declarations by content, even if the installation moved. Microlite reparses files with target-dependent imports or `skip_file`, along with the compiler macro API. It rebuilds missing or incompatible snapshots automatically.
 
 Hover, completion, navigation, references and searches work during the scan. They use the files indexed so far, so answers can be incomplete until the workspace and standard library scans finish. Afterwards, VS Code and native clients that support `workspace/inlayHint/refresh` request type hints again, and diagnostics are checked again. Rename waits for a complete index, and semantic diagnostics start after the scan.
 
 The prelude supplies types such as `String` and `Deque`. Add `require "http/client"` or `require "json"` to bring optional APIs into scope. Completion inside a require string searches the whole index. F12 opens the matching source in that same installation. Local shards take precedence.
 
 For paths such as `c/string`, Microlite uses the project's architecture and platform flags, falling back to the desktop host. Specify `musl` for a musl target on a GNU/Linux host. This lookup leaves the configured analysis flags and compiler arguments unchanged.
+
+## Workspace index cache
+
+On startup Microlite reads saved Crystal and ECR files and reuses declarations and reference offsets when their contents match the previous scan. The snapshot also covers dependencies inside the workspace. Files containing compile-time guards are checked against the active target. Conditional imports and `skip_file` are evaluated again. A complete scan replaces the snapshot when files change. Files saved later in the session are checked on the next startup.
+
+The native language server and `microlite inspect` share `microlite/projects/<workspace-hash>/index.bin` under the same cache directory as the SDK. VS Code uses its per-workspace storage for trusted workspaces. The read-only MCP adapter keeps its workspace index in memory.
+
+Snapshots can contain documentation, signatures, macro bodies and other fragments of saved code. Unsaved edits, inferred types and resolved import graphs stay in memory. You can remove the snapshot to force a fresh scan. Missing, damaged and incompatible snapshots fall back to normal indexing.
 
 ## Cancellation
 

@@ -4,25 +4,62 @@
 use crate::{View, document::Document, syntax::word, target::Target};
 use std::{
     collections::HashMap,
-    hash::{DefaultHasher, Hasher},
+    hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
 use tree_sitter::{Point, Range};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Selection {
+    #[serde(skip)]
     target: Target,
     hidden: Vec<std::ops::Range<usize>>,
 }
 
+// Restore text and target from the host. Neither belongs in the snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Source {
+    #[serde(skip)]
     pub text: String,
     selection: Option<Box<Selection>>,
     pub template: bool,
+    #[serde(with = "method_ranges")]
     methods: Box<[Range]>,
     words: Box<[(u32, u32)]>,
     // Offsets of the method, receiver start/end and lexical namespace.
     calls: Box<[[u32; 4]]>,
     scopes: Vec<String>,
+}
+
+// Tree-sitter ranges use byte columns, unlike the UTF-16 declaration spans.
+mod method_ranges {
+    use super::{Point, Range};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(ranges: &[Range], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(ranges.iter().map(|r| {
+            [
+                r.start_byte,
+                r.end_byte,
+                r.start_point.row,
+                r.start_point.column,
+                r.end_point.row,
+                r.end_point.column,
+            ]
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Box<[Range]>, D::Error> {
+        Ok(Vec::<[usize; 6]>::deserialize(d)?
+            .into_iter()
+            .map(|[start_byte, end_byte, a, b, c, d]| Range {
+                start_byte,
+                end_byte,
+                start_point: Point::new(a, b),
+                end_point: Point::new(c, d),
+            })
+            .collect())
+    }
 }
 
 fn hash(name: &str) -> u32 {
@@ -71,6 +108,24 @@ impl Spellings {
 }
 
 impl Source {
+    pub fn cache_key(text: &str, template: bool, target: &Target) -> u64 {
+        let mut key = DefaultHasher::new();
+        text.hash(&mut key);
+        template.hash(&mut key);
+        // Selection offsets are only valid under the same compiler settings.
+        if text.contains("{%") {
+            target.hash(&mut key);
+        }
+        key.finish()
+    }
+
+    pub fn restore(&mut self, text: &str, target: &Target) {
+        text.clone_into(&mut self.text);
+        if let Some(selection) = &mut self.selection {
+            selection.target.clone_from(target);
+        }
+    }
+
     fn keys(&self) -> Vec<u32> {
         let mut keys = if self.selection.is_some() {
             // Guard bodies can be raw template text. Include both "ready"

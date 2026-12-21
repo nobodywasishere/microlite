@@ -1,8 +1,9 @@
-//! The native host owns one replaceable SDK snapshot outside the workspace.
+//! The native host owns one SDK snapshot and one per workspace.
 //! Cache I/O is optional. In particular, a read-only home still works.
 use microlite::Server;
 use std::{
     env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -27,32 +28,55 @@ fn directory() -> Option<PathBuf> {
     base.is_absolute().then(|| base.join("microlite"))
 }
 
-pub fn load(server: &mut Server) {
+pub fn load_sdk(server: &mut Server) {
     if let Some(dir) = directory() {
         let data = fs::read(dir.join("stdlib.bin")).unwrap_or_default();
         server.load_sdk_cache(&data);
     }
 }
 
-pub fn save(server: &mut Server, complete: bool) {
+pub fn save_sdk(server: &mut Server, complete: bool) {
     if let Some(data) = server.finish_sdk_cache()
         && complete
         && let Some(dir) = directory()
     {
-        let _ = publish(&dir, &data);
+        let _ = publish(&dir, "stdlib.bin", &data);
     }
 }
 
-fn publish(dir: &Path, data: &[u8]) -> io::Result<()> {
+pub fn load_project(server: &mut Server, roots: &[PathBuf]) -> Option<PathBuf> {
+    if roots.is_empty() {
+        return None;
+    }
+    let mut hash = DefaultHasher::new();
+    roots.hash(&mut hash);
+    let dir = directory()?
+        .join("projects")
+        .join(format!("{:016x}", hash.finish()));
+    let data = fs::read(dir.join("index.bin")).unwrap_or_default();
+    server.load_project_cache(&data);
+    Some(dir)
+}
+
+pub fn save_project(server: &mut Server, dir: Option<PathBuf>, complete: bool) {
+    if let Some(dir) = dir
+        && let Some(data) = server.finish_project_cache()
+        && complete
+    {
+        let _ = publish(&dir, "index.bin", &data);
+    }
+}
+
+fn publish(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("stdlib-{}.tmp", std::process::id()));
+    let tmp = dir.join(format!("{name}-{}.tmp", std::process::id()));
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.write(true).create_new(true).open(&tmp)?;
     let written = file.write_all(data);
     drop(file);
-    let result = written.and_then(|_| fs::rename(&tmp, dir.join("stdlib.bin")));
+    let result = written.and_then(|_| fs::rename(&tmp, dir.join(name)));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }

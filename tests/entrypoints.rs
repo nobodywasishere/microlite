@@ -403,3 +403,39 @@ fn parameters_are_stable_across_entrypoint_and_unsaved_caller_edits() {
     );
     assert_eq!(hover(&mut s), "value : _");
 }
+
+#[test]
+fn workspace_snapshot_respects_new_compiler_flags_and_imports() {
+    fn run(cache: &[u8], preview: bool) -> Option<Vec<u8>> {
+        let flags = if preview { vec!["preview"] } else { vec![] };
+        let mut s = start(json!({"entrypoints":[{"path":"view.cr","flags":flags}]}));
+        s.load_project_cache(cache);
+        file(&mut s, "legacy", "def edition; 1; end");
+        file(&mut s, "next", "def edition; 2; end");
+        file(
+            &mut s,
+            "select",
+            "{% if flag?(:preview) %}\nrequire \"./next\"\n{% else %}\nrequire \"./legacy\"\n{% end %}",
+        );
+        file(
+            &mut s,
+            "model",
+            "class Model\n{% if flag?(:preview) %}\ndef preview; end\n{% end %}\nend",
+        );
+        let bytes = s.finish_project_cache();
+        open(
+            &mut s,
+            "require \"./select\"\nrequire \"./model\"\nedition\n",
+        );
+        let name = if preview { "next" } else { "legacy" };
+        assert_eq!(
+            at(&mut s, "definition", 2, 2)[0]["uri"],
+            format!("{ROOT}/{name}.cr")
+        );
+        bytes
+    }
+    let old = run(&[], false).unwrap();
+    assert!(run(&old, false).is_none());
+    let updated = run(&old, true).unwrap();
+    assert!(run(&updated, true).is_none());
+}

@@ -811,6 +811,15 @@ function syncFiles(context, client, library) {
   );
 
   async function index() {
+    // VS Code scopes storageUri to this workspace, including multi-root
+    // workspaces. Untrusted folders and untitled windows stay in memory.
+    const storage = workspace.isTrusted && context.storageUri;
+    const cache = storage && Uri.joinPath(storage, "index.bin");
+    if (cache) {
+      const bytes = await workspace.fs.readFile(cache).catch(() => new Uint8Array());
+      if (stopped || client.stopped) return;
+      await client.request("microlite/loadProjectCache", bytes);
+    }
     const limit = 10000;
     const exclude = "**/{.git,node_modules}/**";
     // Keep the existing source budget independent of the dependency count.
@@ -831,6 +840,17 @@ function syncFiles(context, client, library) {
       await Promise.all(files.slice(i, end).map(uri => refresh(uri, false, true)));
       await client.request("microlite/barrier");
       client.indexing.workspace(end, total);
+    }
+    if (cache && !stopped && !client.stopped) {
+      const bytes = await client.request("microlite/finishProjectCache");
+      if (bytes && !client.scanFailed) {
+        try {
+          await workspace.fs.createDirectory(storage);
+          await workspace.fs.writeFile(cache, bytes);
+        } catch (error) {
+          console.warn("Microlite: could not save the workspace index", error);
+        }
+      }
     }
   }
   return index();

@@ -1997,3 +1997,67 @@ fn rejected_watcher_registration_does_not_break_requests() {
     );
     c.finish();
 }
+
+#[test]
+fn project_snapshot_restores_references_and_refreshes_disk_changes() {
+    let project = Project::new();
+    let cache = Project::new();
+    let caller = SOURCE.replace("  x.name", "  x.name\r\n  ECR.render(\"profile.ecr\")");
+    let main = project.write("main.cr", &caller);
+    let user = project.write("user.cr", USER);
+    let view = project.write("profile.ecr", "💎 <%= x.name %>");
+    let run = || {
+        let mut client =
+            Client::start_with(Command::new(MICROLITE).env("XDG_CACHE_HOME", &cache.0));
+        client.call(
+            "initialize",
+            json!({"rootUri":project.uri(""), "initializationOptions":{"stdlibPath":false}}),
+        );
+        client.notify("initialized", json!({}));
+        client.open(&main, &caller);
+        let mut params = json!({"textDocument":{"uri":main},"position":{"line":2,"character":5},"newName":"display_name"});
+        let edits = client.call("textDocument/rename", params.clone());
+        params["context"] = json!({"includeDeclaration":true});
+        let refs = client.call("textDocument/references", params);
+        client.finish();
+        (edits, refs)
+    };
+    let fresh = run();
+    assert_eq!(fresh.0["documentChanges"].as_array().unwrap().len(), 3);
+    assert!(
+        fresh
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loc| loc["uri"] == view)
+    );
+    let dir = fs::read_dir(cache.0.join("microlite/projects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let path = dir.join("index.bin");
+    let original = fs::read(&path).unwrap();
+    let written = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(run(), fresh);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+    project.write("profile.ecr", "💎 <%= x.size %>");
+    let changed = run();
+    assert_eq!(changed.0["documentChanges"].as_array().unwrap().len(), 2);
+    assert!(
+        changed
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loc| loc["uri"] == user)
+    );
+    assert_ne!(fs::read(&path).unwrap(), original);
+    fs::remove_file(project.0.join("profile.ecr")).unwrap();
+    assert_eq!(run(), changed);
+    fs::write(&path, b"partial cache").unwrap();
+    assert_eq!(run(), changed);
+    assert!(fs::metadata(&path).unwrap().len() > 13);
+}

@@ -11,5 +11,6 @@ microlite-types.workspace = true
 microlite-target.workspace = true
 microlite-index.workspace = true
 microlite-macros.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tree-sitter.workspace = true

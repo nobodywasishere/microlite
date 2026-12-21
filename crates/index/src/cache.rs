@@ -1,5 +1,5 @@
-//! Source-keyed SDK declaration indexes. The host still discovers and reads
-//! files, so removed files disappear and modified files miss independently.
+//! Source-keyed declarations and optional reference offsets. The host still
+//! reads every file, so edits and deletions affect only their own entries.
 use super::{Document, Index, Interner};
 use std::{
     collections::BTreeMap,
@@ -16,13 +16,13 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 #[derive(Default)]
-pub struct SdkCache {
+pub struct IndexCache {
     previous: BTreeMap<u64, Vec<u8>>,
     current: BTreeMap<u64, Vec<u8>>,
     changed: bool,
 }
 
-impl SdkCache {
+impl IndexCache {
     pub fn load(bytes: &[u8]) -> Self {
         Self::decode(bytes).unwrap_or_default()
     }
@@ -43,9 +43,9 @@ impl SdkCache {
     }
 
     // Drop entries for files the current scan didn't encounter. Avoid
-    // rewriting the cache when the SDK has not changed.
+    // rewriting the cache when the scan found the same sources.
     pub fn finish(self) -> Option<Vec<u8>> {
-        if self.current.is_empty() || (!self.changed && self.previous.is_empty()) {
+        if !self.changed && self.previous.is_empty() {
             return None;
         }
         let entries: BTreeMap<_, _> = self
@@ -57,37 +57,45 @@ impl SdkCache {
         Some([VERSION, &fingerprint(&data).to_le_bytes(), &data].concat())
     }
 
-    pub fn restore(&mut self, text: &str, paths: &Interner) -> Option<Index> {
-        let key = fingerprint(text.as_bytes());
+    pub fn restore<T: serde::de::DeserializeOwned>(
+        &mut self,
+        key: u64,
+        paths: &Interner,
+    ) -> Option<(Index, T)> {
         if let Some(data) = self.previous.remove(&key) {
             self.current.insert(key, data);
         }
         let data = self.current.get(&key)?;
-        let mut index: Index = paths.with_cache_paths(|| postcard::from_bytes(data)).ok()?;
+        let (mut index, extra): (Index, T) =
+            paths.with_cache_paths(|| postcard::from_bytes(data)).ok()?;
         // Rebuild lookup maps and give each forall a fresh lexical scope.
         for declaration in std::mem::take(&mut index.declarations) {
             index.push(declaration);
         }
-        Some(index)
+        Some((index, extra))
     }
 
-    pub fn record(&mut self, doc: &Document, index: &Index) {
+    pub fn sdk_key(text: &str) -> u64 {
+        fingerprint(text.as_bytes())
+    }
+
+    pub fn cacheable(doc: &Document) -> bool {
         // Project::collect evaluates top-level conditional imports and
         // skip_file against the active targets. Never freeze those choices.
         let root = doc.tree.root_node();
-        if doc.text.contains("skip_file")
+        !(doc.text.contains("skip_file")
             || (doc.text.contains("require")
                 && root
                     .named_children(&mut root.walk())
-                    .any(|n| matches!(n.kind(), "macro_if" | "macro_unless")))
-        {
-            return;
-        }
+                    .any(|n| matches!(n.kind(), "macro_if" | "macro_unless"))))
+    }
+
+    pub fn record(&mut self, key: u64, index: &Index, extra: &impl serde::Serialize) {
         if let Ok(data) = index
             .paths
-            .with_cache_paths(|| postcard::to_allocvec(index))
+            .with_cache_paths(|| postcard::to_allocvec(&(index, extra)))
         {
-            self.current.insert(fingerprint(doc.text.as_bytes()), data);
+            self.current.insert(key, data);
             self.changed = true;
         }
     }
@@ -99,11 +107,13 @@ mod tests {
     use crate::observable::Changes;
 
     fn snapshot(sources: &[&str]) -> Vec<u8> {
-        let mut cache = SdkCache::default();
+        let mut cache = IndexCache::default();
         let mut parser = crate::parser();
         for text in sources {
             let doc = Document::new(&mut parser, text.to_string(), 0);
-            cache.record(&doc, &Index::collect(&doc));
+            if IndexCache::cacheable(&doc) {
+                cache.record(IndexCache::sdk_key(text), &Index::collect(&doc), &());
+            }
         }
         cache.finish().unwrap()
     }
@@ -117,10 +127,12 @@ class Box < Parent
   def copy(x : T) : T forall T; x; end
   def map(&); yield copy(1); end
 end"#;
-        let mut cache = SdkCache::load(&snapshot(&[text]));
+        let mut cache = IndexCache::load(&snapshot(&[text]));
         let paths = Interner::default();
         paths.typed("Unrelated");
-        let restored = cache.restore(text, &paths).unwrap();
+        let (restored, ()) = cache
+            .restore::<()>(IndexCache::sdk_key(text), &paths)
+            .unwrap();
         let fresh = Index::collect(&Document::new(&mut crate::parser(), text.into(), 0));
         assert_eq!(fresh.observable_changes(&restored), Changes::None);
         assert!(restored.constants.contains_key("Box"));
@@ -137,15 +149,38 @@ end"#;
         let removed = "class B; end";
         let guarded = "{% if flag?(:win32) %}require \"./windows\"{% end %}";
         let skipped = "{% skip_file if flag?(:win32) %}";
-        let mut cache = SdkCache::load(&snapshot(&[keep, removed, guarded, skipped]));
+        let mut cache = IndexCache::load(&snapshot(&[keep, removed, guarded, skipped]));
         let paths = Interner::default();
         for source in ["class C; end", guarded, skipped] {
-            assert!(cache.restore(source, &paths).is_none());
+            assert!(
+                cache
+                    .restore::<()>(IndexCache::sdk_key(source), &paths)
+                    .is_none()
+            );
         }
-        assert!(cache.restore(keep, &paths).is_some());
-        let mut next = SdkCache::load(&cache.finish().unwrap());
-        assert!(next.restore(removed, &paths).is_none());
-        assert!(next.restore(keep, &paths).is_some());
+        assert!(
+            cache
+                .restore::<()>(IndexCache::sdk_key(keep), &paths)
+                .is_some()
+        );
+        let mut next = IndexCache::load(&cache.finish().unwrap());
+        assert!(
+            next.restore::<()>(IndexCache::sdk_key(removed), &paths)
+                .is_none()
+        );
+        assert!(
+            next.restore::<()>(IndexCache::sdk_key(keep), &paths)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn removing_the_last_file_drops_its_saved_declarations() {
+        let old = snapshot(&["class Removed; end"]);
+        let empty = IndexCache::load(&old).finish().unwrap();
+        let cache = IndexCache::load(&empty);
+        assert!(cache.previous.is_empty());
+        assert!(cache.finish().is_none());
     }
 
     #[test]
@@ -157,8 +192,8 @@ end"#;
             damaged[i] ^= 1;
             for bytes in [&damaged[..], &data[..i]] {
                 assert!(
-                    SdkCache::load(bytes)
-                        .restore(text, &Interner::default())
+                    IndexCache::load(bytes)
+                        .restore::<()>(IndexCache::sdk_key(text), &Interner::default())
                         .is_none()
                 );
             }

@@ -47,7 +47,7 @@ const Uri = {
 // Exercise the actual activation module, worker and WebAssembly. Substitute
 // VS Code's event/registration surface so we can control read and reply order.
 async function activate(t, {
-  browser = true, documents = [], files = new Map(), globalStorageUri, wasm, folders = [workspaceUri],
+  browser = true, documents = [], files = new Map(), globalStorageUri, storageUri, wasm, folders = [workspaceUri],
   trusted = false, manifest = [], tree = new Map(), env = {}, remoteName,
   links = new Map(), compilerOutput = "", compilerError, onFormat
 } = {}) {
@@ -81,7 +81,7 @@ async function activate(t, {
     workspaceFolders: folders.map((folder, i) => ({ uri: Uri.parse(folder), name: "files" + i })),
     textDocuments: documents,
     fs: {
-      async createDirectory(resource) { assert.equal(resource, globalStorageUri); },
+      async createDirectory(resource) { assert.ok(resource === globalStorageUri || resource === storageUri); },
       async writeFile(resource, data) { files.set(resource.toString(), data); },
       async stat(resource) {
         probes.push(resource.toString());
@@ -243,7 +243,7 @@ async function activate(t, {
     SymbolInformation: args("name", "kind", "containerName", "location"),
     DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
   };
-  const context = { globalStorageUri, extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
+  const context = { globalStorageUri, storageUri, extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
     window: vscode.window, files, events, providers, sent, replies, probes, reads, directories, executions,
     activity: [], shown: 0, errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
@@ -1210,6 +1210,32 @@ test("a trusted workspace walks one configured SDK including compiler and platfo
   assert.ok(!host.sent.some(m => m.method === "microlite/file"), "duplicate workspace scan of SDK");
   const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
   assert.equal(definition.uri.toString(), sdk + "/string.cr");
+});
+
+test("workspace snapshots reuse saved declarations and respect unsaved buffers", async t => {
+  const storageUri = uri("memfs://editor/workspaceStorage");
+  const path = Uri.joinPath(storageUri, "index.bin").toString();
+  const files = new Map([[sourceUri, caller], [userUri, user]]);
+  const main = doc(sourceUri, caller);
+  async function open(trusted, ...documents) {
+    const host = await activate(t, { trusted, files, storageUri, documents: [main, ...documents] });
+    await host.indexing.closed.promise;
+    const hits = await host.providers.get("definition")(main, pos(2, 8), {});
+    host.dispose();
+    return hits.map(hit => hit.uri.toString());
+  }
+  assert.deepEqual(await open(false), [userUri]);
+  assert.ok(!files.has(path));
+  assert.deepEqual(await open(true, doc(userUri, other)), []);
+  const snapshot = files.get(path);
+  assert.ok(snapshot instanceof Uint8Array && snapshot.length);
+  assert.deepEqual(await open(true), [userUri]);
+  assert.equal(files.get(path), snapshot);
+  files.set(userUri, other);
+  assert.deepEqual(await open(true), []);
+  assert.notDeepEqual(files.get(path), snapshot);
+  files.delete(userUri);
+  assert.deepEqual(await open(true), []);
 });
 
 test("installed SDK indexes persist across activations and refresh changed sources", async t => {

@@ -49,18 +49,30 @@ pub extern "C" fn response_buffer() -> *const u8 {
     BUFFER.with_borrow(|buf| buf.as_ptr())
 }
 
-// SDK bytes go directly between the host and the existing transfer buffer.
+// Cache bytes go directly between the host and the existing transfer buffer.
 // They never pass through JSON or become a language-server request.
 #[unsafe(no_mangle)]
-pub extern "C" fn load_sdk_cache() {
-    BUFFER.with_borrow(|buf| SERVER.with_borrow_mut(|server| server.load_sdk_cache(buf)));
+pub extern "C" fn load_cache(project: bool) {
+    BUFFER.with_borrow(|buf| {
+        SERVER.with_borrow_mut(|server| {
+            if project {
+                server.load_project_cache(buf)
+            } else {
+                server.load_sdk_cache(buf)
+            }
+        })
+    });
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_sdk_cache() -> usize {
+pub extern "C" fn finish_cache(project: bool) -> usize {
     BUFFER.with_borrow_mut(|buf| {
         *buf = SERVER
-            .with_borrow_mut(Server::finish_sdk_cache)
+            .with_borrow_mut(if project {
+                Server::finish_project_cache
+            } else {
+                Server::finish_sdk_cache
+            })
             .unwrap_or_default();
         buf.len()
     })

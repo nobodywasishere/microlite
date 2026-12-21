@@ -35,18 +35,18 @@ export async function createEngine(bytes) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   return (request, cancellation) => {
-    // Keep binary SDK snapshots out of the JSON protocol.
-    if (request.method === "microlite/finishSdkCache") {
-      const size = wasm.finish_sdk_cache();
+    // Keep binary snapshots out of the JSON protocol.
+    if (request.method === "microlite/finishSdkCache" || request.method === "microlite/finishProjectCache") {
+      const size = wasm.finish_cache(request.method === "microlite/finishProjectCache");
       const result = size ? new Uint8Array(wasm.memory.buffer, wasm.response_buffer(), size).slice() : null;
       return { id: request.id, result };
     }
-    const loading = request.method === "microlite/loadSdkCache";
+    const loading = request.method === "microlite/loadSdkCache" || request.method === "microlite/loadProjectCache";
     const payload = loading ? request.params : encoder.encode(JSON.stringify(request));
     const ptr = wasm.request_buffer(payload.length);
     new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
     if (loading) {
-      wasm.load_sdk_cache();
+      wasm.load_cache(request.method === "microlite/loadProjectCache");
       return { id: request.id, result: null };
     }
     signal = cancellation instanceof Int32Array ? cancellation : undefined;

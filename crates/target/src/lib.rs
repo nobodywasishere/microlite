@@ -26,7 +26,7 @@ pub fn predefined(path: &str) -> bool {
 
 // These are analysis inputs. Crystal derives its own platform and version
 // when the optional build check runs.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Target {
     pub flags: Vec<String>,
     pub crystal_version: Option<Box<str>>,
