@@ -2095,3 +2095,38 @@ fn offline_expansions_are_supplied_at_launch_and_cannot_be_replaced_over_stdio()
     assert_eq!(client.at(&main, "definition", 1, 12)[0]["uri"], source);
     client.finish();
 }
+
+#[test]
+fn full_sync_reparse_matches_a_fresh_buffer_and_undo_at_utf16_positions() {
+    let uri = "file:///copy.cr";
+    let original = "def read(x : String)\r\n  \"💎\"; x\r\nend";
+    let draft = original.replace("  \"💎\"; x", "  # shifted\r\n  copy = x\r\n  \"💎\"; copy");
+    let column = "  \"💎\"; ".encode_utf16().count() as u32;
+    let inspect = |c: &mut Client, line| {
+        ["hover", "definition"].map(|method| c.at(uri, method, line, column))
+    };
+    let mut client = Client::init(json!({}));
+    client.open(uri, original);
+    let before = inspect(&mut client, 1);
+    assert_eq!(before[0]["contents"]["value"], "x : String");
+    // Full sync is advertised. A ranged notification must neither replace
+    // the entire buffer with its fragment nor consume the next version.
+    let at = json!({"line":1,"character":column});
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},
+        "contentChanges":[{"range":{"start":at,"end":at},"text":"copy = "}]}),
+    );
+    assert_eq!(inspect(&mut client, 1), before);
+    client.change(uri, 2, &draft);
+    let edited = inspect(&mut client, 3);
+    assert_eq!(edited[0]["contents"]["value"], "copy : String");
+    assert_eq!(edited[1][0]["range"]["start"]["line"], 2);
+    let mut fresh = Client::init(json!({}));
+    fresh.open(uri, &draft);
+    assert_eq!(inspect(&mut fresh, 3), edited);
+    fresh.finish();
+    client.change(uri, 3, original);
+    assert_eq!(inspect(&mut client, 1), before);
+    client.finish();
+}
