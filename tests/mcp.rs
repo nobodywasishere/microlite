@@ -538,3 +538,35 @@ Widget.new(active: true).enabled?
     let other = c.tool("inspect_symbol", json!({"symbol":"Widget#unrelated"}));
     assert!(other["related"].is_null(), "{other}");
 }
+
+#[test]
+fn follows_external_parameter_names_and_arbitrary_exposure_markers() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"@[Wire::Fields("v1")]
+class Packet
+  include Renderable
+  getter payload : String
+  def initialize(body @payload : String); end
+end
+Packet.new(body: "hello")
+"#,
+    );
+    let result = c.tool("inspect_symbol", json!({"symbol":"Packet#payload"}));
+    let related = &result["related"];
+    assert!(
+        related["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["role"] == "named_argument" && v["location"]["line"] == 7),
+        "{related}"
+    );
+    let warnings = related["rename_warnings"].to_string();
+    assert!(
+        warnings.contains("Wire::Fields") && warnings.contains("Renderable"),
+        "{warnings}"
+    );
+}

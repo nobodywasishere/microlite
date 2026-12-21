@@ -86,6 +86,7 @@ fn same_member(a: &Declaration, b: &Declaration) -> bool {
 
 fn same_parameter(a: &Parameter, b: &Parameter) -> bool {
     a.name == b.name
+        && a.instance_field == b.instance_field
         && a.label == b.label
         && a.ty == b.ty
         && a.kind == b.kind

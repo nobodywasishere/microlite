@@ -82,6 +82,8 @@ impl Index {
                 self.declare(doc, arg, id, &scope, kind);
                 let d = self.declarations.last_mut().unwrap();
                 d.generated = true;
+                d.instance_accessor = kind == 6;
+                d.field_restriction = restriction.is_some();
                 if kind == 8 {
                     d.name = format!("@{key}");
                 }
@@ -89,6 +91,7 @@ impl Index {
                 d.ty = ty.clone().map(Summary::Named);
             }
             params.push(Parameter {
+                instance_field: Some(format!("@{key}").into()),
                 name: key.into(),
                 label: format!("@{}", doc.source(arg)),
                 ty: restriction,

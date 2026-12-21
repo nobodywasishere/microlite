@@ -244,6 +244,7 @@ pub enum ParameterKind {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Parameter {
+    pub instance_field: Option<Box<str>>,
     pub name: String,
     pub label: String,
     pub ty: Option<crate::types::TypeRef>,
@@ -353,6 +354,7 @@ impl Declaration {
             let label = format!("value{restriction}");
             self.signature.push_str(&format!("({label})"));
             self.parameters.push(Parameter {
+                instance_field: None,
                 name: "value".into(),
                 label,
                 ty: ty.cloned(),
@@ -589,6 +591,7 @@ fn parameters(paths: &Interner, doc: &Document, method: Node) -> Vec<Parameter> 
             // so hints for later named arguments line up with the call.
             _ if method.kind() == "fun_def" && param.is_named() && !param.is_extra() => {
                 result.push(Parameter {
+                    instance_field: None,
                     name: String::new(),
                     label: doc.source(param).into(),
                     ty: Some(paths.typed(doc.source(param))),
@@ -604,6 +607,10 @@ fn parameters(paths: &Interner, doc: &Document, method: Node) -> Vec<Parameter> 
             .or_else(|| param.child_by_field_name("name"))
             .map_or("", |id| doc.source(id).trim_start_matches('@'));
         result.push(Parameter {
+            instance_field: param
+                .child_by_field_name("name")
+                .filter(|n| n.kind() == "instance_var")
+                .map(|n| doc.source(n).into()),
             name: name.into(),
             label: doc.source(param).into(),
             ty: declared_type(paths, doc, param),
