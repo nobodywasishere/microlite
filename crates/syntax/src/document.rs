@@ -4,13 +4,13 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 // Two spans per declaration add up across an entire SDK. Store just the
 // UTF-16 coordinates rather than retaining the tree or a source excerpt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Span {
     pub start: Position,
     pub end: Position,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Position {
     pub line: usize,
     pub character: usize,

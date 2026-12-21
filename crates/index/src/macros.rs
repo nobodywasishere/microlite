@@ -3,24 +3,26 @@ use super::{Document, Interner, Limits, Node, Span, Summary, declared_spelling};
 use crate::syntax::ancestors;
 use std::collections::BTreeMap;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MacroScope {
     pub template: Option<Box<str>>,
     pub yields: bool,
+    // Only used during the initial same-file visit. The generated declarations are cached.
+    #[serde(skip)]
     pub generated_type: Option<(&'static str, u8)>,
     pub forward: Option<(String, String)>,
     pub block_call: Option<(String, String)>,
     pub locals: Vec<Local>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Local {
     pub name: String,
     pub span: Span,
     pub source: Source,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     Typed(String),
     Call(String, String),

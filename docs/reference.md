@@ -152,6 +152,10 @@ VS Code shows **Microlite · Indexing…** in the status bar during the initial 
 
 Microlite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy.
 
+VS Code ships a prebuilt declaration index for the bundled SDK. For installed SDKs, VS Code keeps one snapshot in extension global storage. The native language server and `microlite inspect` share `microlite/stdlib.bin` under `XDG_CACHE_HOME` or the platform cache directory. You can delete the snapshot at any time.
+
+Each scan still reads the SDK sources. Unchanged files reuse declarations by content, even if the installation moved. Microlite reparses files with target-dependent imports or `skip_file`, along with the compiler macro API. It rebuilds missing or incompatible snapshots automatically. Workspace indexes and unsaved changes stay in memory.
+
 Hover, completion, navigation, references and searches work during the scan. They use the files indexed so far, so answers can be incomplete until the workspace and standard library scans finish. Afterwards, VS Code and native clients that support `workspace/inlayHint/refresh` request type hints again, and diagnostics are checked again. Rename waits for a complete index, and semantic diagnostics start after the scan.
 
 The prelude supplies types such as `String` and `Deque`. Add `require "http/client"` or `require "json"` to bring optional APIs into scope. Completion inside a require string searches the whole index. F12 opens the matching source in that same installation. Local shards take precedence.

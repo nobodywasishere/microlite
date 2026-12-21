@@ -18,11 +18,12 @@ For the extension, use LLVM with WebAssembly support (`clang` and `llvm-ar`) and
 rustup target add wasm32-wasip1
 WASI_SYSROOT=/path/to/wasi-sdk/share/wasi-sysroot ./wasm.sh
 node bundle-stdlib.mjs /path/to/crystal-1.22.3
+node scripts/cache-stdlib.mjs
 MICROLITE="$PWD/target/release/microlite" node --test extension/test/*.mjs
 sh extension/test/editor.sh
 ```
 
-The bundle script copies regular `.cr` files and notices from a Crystal distribution or source checkout. The paths in `stdlib.txt` set the initial load order. Regenerate the bundle after changing SDK versions.
+The bundle script copies regular `.cr` files and notices from a Crystal distribution or source checkout. The paths in `stdlib.txt` set the initial load order. Regenerate the bundle after changing SDK versions. The cache script uses the built WASM engine to produce `extension/stdlib/index.bin`. Regenerate it after changing the bundle or index format.
 
 The Node tests replay edits over native stdio and WASM, compare an incremental result with a fresh parse and exercise the worker. The editor test uses `crystal tool format` and `crystal build` from PATH and runs `code` in an isolated profile under `target/`. Set `CODE` to the VS Code CLI path if needed.
 

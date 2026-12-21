@@ -469,3 +469,31 @@ test("WASM observes cancellation during a reference search and retries the same 
   // Array.map passes the numeric index as the callback's second argument.
   assert.deepEqual([query, query].map(run).map(reply => reply.result.length), [129, 129]);
 });
+
+test("SDK snapshots follow source contents across roots and leave project files out", async t => {
+  async function scan(cache, rootUri, method) {
+    const { query, notify } = await workspace(t);
+    await query("microlite/loadSdkCache", cache);
+    const uri = rootUri + "/prelude.cr";
+    notify("microlite/stdlib", { rootUri, uri, text: "class Item\n  def " + method + "; end\nend" });
+    const main = "file:///workspace/main.cr";
+    notify("microlite/file", { uri: main, text: "class ProjectOnly; end" });
+    const bytes = await query("microlite/finishSdkCache");
+    notify("textDocument/didOpen", { textDocument: {
+      uri: main, version: 1, text: "# See `Item#" + method + "`"
+    } });
+    const [hit] = await query("textDocument/definition", {
+      textDocument: { uri: main }, position: { line: 0, character: 13 }
+    });
+    assert.equal(hit.uri, uri);
+    assert.equal(hit.range.start.line, 1);
+    return bytes;
+  }
+  const initial = await scan(new Uint8Array(), "file:///sdk", "first");
+  assert.ok(initial.length);
+  assert.ok(!new TextDecoder().decode(initial).includes("ProjectOnly"));
+  assert.equal(await scan(initial, "file:///other", "first"), null);
+  const changed = await scan(initial, "file:///sdk", "second");
+  assert.ok(changed.length);
+  assert.equal(await scan(changed, "file:///sdk", "second"), null);
+});

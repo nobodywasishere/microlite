@@ -12,6 +12,7 @@ mod native_generators;
 mod native_inputs;
 mod native_macros;
 mod scheduler;
+mod sdk_cache;
 mod transport;
 
 fn main() -> io::Result<()> {
@@ -421,8 +422,14 @@ fn inspect(location: &str) -> io::Result<()> {
     let (roots, setting) = workspace(&mut params);
     let mut inputs = native_inputs::Inputs::new(&roots);
     server.request(json!({"id":0,"method":"initialize","params":params}));
-    for (root, file) in stdlib_files(setting, roots.clone()).flatten() {
-        index(&mut server, &file, Some(&root));
+    let mut sdk = stdlib_files(setting, roots.clone()).peekable();
+    if sdk.peek().is_some() {
+        sdk_cache::load(&mut server);
+        let mut complete = true;
+        for entry in sdk {
+            complete &= entry.is_ok_and(|(root, file)| index(&mut server, &file, Some(&root)));
+        }
+        sdk_cache::save(&mut server, complete);
     }
     for file in files(roots).flatten() {
         if file != path {

@@ -788,6 +788,35 @@ const STRING: &str = "class String\n  def sparkle : String\n    self\n  end\nend
 const STRING_CALL: &str = "\"hi\".sparkle\n";
 
 #[test]
+fn native_sdk_cache_survives_restarts_and_rechecks_sources() {
+    let project = Project::new();
+    let sdk = Project::new();
+    let cache = Project::new();
+    let path = cache.0.join("microlite/stdlib.bin");
+    let source = sdk.write("string.cr", STRING);
+    project.write("main.cr", STRING_CALL);
+    let inspect = || {
+        project.inspect_with(
+            "main.cr:1:8",
+            Command::new(MICROLITE)
+                .env("MICROLITE_STDLIB_PATH", &sdk.0)
+                .env("XDG_CACHE_HOME", &cache.0),
+        )
+    };
+    let fresh = inspect();
+    assert_eq!(fresh["definition"][0]["uri"], source);
+    let initial = fs::read(&path).unwrap();
+    assert!(!initial.is_empty());
+    assert_eq!(inspect(), fresh);
+    fs::write(&path, &initial[..initial.len() / 2]).unwrap();
+    assert_eq!(inspect(), fresh);
+    assert_eq!(fs::read(&path).unwrap(), initial);
+    sdk.write("string.cr", STRING.replace("sparkle", "shimmer"));
+    assert_eq!(inspect()["definition"], json!([]));
+    assert_ne!(fs::read(&path).unwrap(), initial);
+}
+
+#[test]
 fn native_and_inspect_resolve_the_selected_standard_library_without_a_require() {
     let project = Project::new();
     let sdk = Project::new();

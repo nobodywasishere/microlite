@@ -47,7 +47,7 @@ const Uri = {
 // Exercise the actual activation module, worker and WebAssembly. Substitute
 // VS Code's event/registration surface so we can control read and reply order.
 async function activate(t, {
-  browser = true, documents = [], files = new Map(), wasm, folders = [workspaceUri],
+  browser = true, documents = [], files = new Map(), globalStorageUri, wasm, folders = [workspaceUri],
   trusted = false, manifest = [], tree = new Map(), env = {}, remoteName,
   links = new Map(), compilerOutput = "", compilerError, onFormat
 } = {}) {
@@ -81,6 +81,8 @@ async function activate(t, {
     workspaceFolders: folders.map((folder, i) => ({ uri: Uri.parse(folder), name: "files" + i })),
     textDocuments: documents,
     fs: {
+      async createDirectory(resource) { assert.equal(resource, globalStorageUri); },
+      async writeFile(resource, data) { files.set(resource.toString(), data); },
       async stat(resource) {
         probes.push(resource.toString());
         if (!files.has(resource.toString())) throw missing();
@@ -102,7 +104,7 @@ async function activate(t, {
         if (key.startsWith(root.href) && !files.has(key)) return readFile(new URL(key));
         const value = await files.get(key);
         if (value === undefined) throw missing();
-        return new TextEncoder().encode(value);
+        return value instanceof Uint8Array ? value : new TextEncoder().encode(value);
       }
     },
     async findFiles(pattern) {
@@ -241,7 +243,7 @@ async function activate(t, {
     SymbolInformation: args("name", "kind", "containerName", "location"),
     DocumentSymbol: args("name", "detail", "kind", "range", "selectionRange")
   };
-  const context = { extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
+  const context = { globalStorageUri, extensionUri: root, asAbsolutePath: name => fileURLToPath(new URL(name, root)), subscriptions: [] };
   const host = {
     window: vscode.window, files, events, providers, sent, replies, probes, reads, directories, executions,
     activity: [], shown: 0, errors: [], warnings: [], commands: [], cleared: [], delay: false, stopped: false, refreshes: 0,
@@ -1208,6 +1210,34 @@ test("a trusted workspace walks one configured SDK including compiler and platfo
   assert.ok(!host.sent.some(m => m.method === "microlite/file"), "duplicate workspace scan of SDK");
   const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
   assert.equal(definition.uri.toString(), sdk + "/string.cr");
+});
+
+test("installed SDK indexes persist across activations and refresh changed sources", async t => {
+  const sdk = workspaceUri + "/sdk";
+  const globalStorageUri = uri("memfs://editor/storage");
+  const path = Uri.joinPath(globalStorageUri, "stdlib.bin").toString();
+  const files = new Map([
+    [workspaceUri + "/.microlite.json", '{"stdlibPath":"sdk"}'],
+    [sdk + "/string.cr", "class String; def starts_with?(value); end; end"]
+  ]);
+  const main = doc(sourceUri, checkString);
+  async function open() {
+    const host = await activate(t, {
+      trusted: true, files, globalStorageUri, documents: [main], manifest: ["string.cr"]
+    });
+    await host.indexing.closed.promise;
+    const hits = await host.providers.get("definition")(main, pos(1, 6), {});
+    host.dispose();
+    return hits.map(hit => hit.uri.toString());
+  }
+  assert.deepEqual(await open(), [sdk + "/string.cr"]);
+  const snapshot = files.get(path);
+  assert.ok(snapshot instanceof Uint8Array && snapshot.length);
+  assert.deepEqual(await open(), [sdk + "/string.cr"]);
+  assert.equal(files.get(path), snapshot, "a cache hit should not rewrite the file");
+  files.set(sdk + "/string.cr", "class String; end");
+  assert.deepEqual(await open(), []);
+  assert.notDeepEqual(files.get(path), snapshot);
 });
 
 test("the bundle prioritizes core sources and waits for the worker between background batches", async t => {

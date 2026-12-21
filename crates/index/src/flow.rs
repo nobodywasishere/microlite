@@ -58,7 +58,7 @@ pub fn binding_parent(id: Node) -> Option<Node> {
 
 // Keep only the target's position in closed files. The shape on the
 // right can depend on a type supplied much later by a caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unpack {
     pos: usize,
     count: usize,
@@ -174,7 +174,7 @@ pub fn exit_tuple(node: Node) -> bool {
 }
 
 // Type tests stay symbolic until the receiver and method scope are known.
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Guard {
     Truth(bool),
     Is(String, bool),

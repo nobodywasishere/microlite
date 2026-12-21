@@ -42,11 +42,13 @@ struct Result {
     inputs_limited: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Deferred {
     source: Box<str>,
     start: usize,
+    #[serde(skip)]
     scope: Option<u32>,
+    #[serde(skip)]
     result: OnceLock<Result>,
 }
 

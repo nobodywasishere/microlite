@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod requires;
 use microlite_macro_values as macro_values;
 use microlite_syntax::{self as syntax, document, parser};
@@ -34,9 +35,11 @@ use crate::types::{Interner, PathId, TypeRef, numbers::integer_type, unions::UNK
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Index {
+    #[serde(skip, default = "Interner::decoding")]
     pub paths: crate::types::Interner,
+    #[serde(skip)]
     pub has_method_missing: bool,
     pub sites: Vec<sites::Site>,
     pub incomplete_sites: std::collections::BTreeSet<String>,
@@ -50,18 +53,24 @@ pub struct Index {
     pub template_origins: Vec<String>,
     pub guarded_templates: bool,
     pub templates: Vec<templates::Site>,
+    #[serde(skip)]
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
     // visited by a query. Method bodies are not retained here.
+    #[serde(skip)]
     pub constants: PathMap,
+    #[serde(skip)]
     pub methods: PathMap,
+    #[serde(skip)]
     by_member: std::sync::OnceLock<Vec<usize>>,
+    #[serde(skip)]
     by_mixin: std::sync::OnceLock<PathMap>,
+    #[serde(skip)]
     pub fields: PathMap,
 }
 
 // Closed files retain only the evidence needed to answer a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Summary {
     Named(TypeRef),
     // A complete method consisting of one inline macro. Its source is
@@ -214,7 +223,7 @@ impl Summary {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ParameterKind {
     Positional,
     Named,
@@ -223,7 +232,7 @@ pub enum ParameterKind {
     Block,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Parameter {
     pub name: String,
     pub label: String,
@@ -232,7 +241,7 @@ pub struct Parameter {
     pub required: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LazyField {
     OrAssign,
     Getter,
@@ -240,18 +249,19 @@ pub enum LazyField {
 
 // Most declarations need no source after indexing. Share a single
 // optional allocation for annotations, initializers and retry metadata.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct SavedSource {
     annotations: Option<Box<str>>,
     value: Option<Box<str>>,
     deferred: Option<Box<deferred::Deferred>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Declaration {
     pub start: usize,
     saved: Option<Box<SavedSource>>,
     pub name: String,
+    #[serde(skip, default = "Interner::decoding")]
     pub(crate) paths: Interner,
     owner: PathId,
     pub kind: u8,
@@ -610,20 +620,20 @@ pub fn literal_spelling(doc: &Document, node: Node) -> Option<&'static str> {
 
 // A declared restriction wins. For untyped blocks keep bounded argument
 // summaries for each yield, evaluated later against the actual receiver.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum BlockInputs {
     Unknown,
     Unused,
     Sites(Box<[YieldSite]>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct YieldSite {
     pub start: usize,
     pub values: Box<[YieldInput]>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct YieldInput {
     pub value: Summary,
     pub splat: bool,

@@ -46,15 +46,24 @@ impl Server {
         match text? {
             Some(text) => {
                 let template = self.parse_as_template(uri, language, text);
+                // The macro API needs the full syntax tree even on a cache hit.
+                let cacheable = sdk && !macro_sdk && !template;
+                let cached = self
+                    .sdk_cache
+                    .as_mut()
+                    .filter(|_| cacheable)
+                    .and_then(|cache| cache.restore(text, &self.paths));
                 // A matching save already has an index for these exact bytes.
                 // Reuse its limit flags too. Recovery and language changes
                 // still get a fresh parse before the overlay can close.
-                let (doc, index) = if let Some(file) = matching
+                let (doc, index) = if let Some(index) = cached {
+                    (None, index)
+                } else if let Some(file) = matching
                     && file.doc.template.is_some() == template
                     && file.doc.recovered_dots.is_empty()
                     && !file.doc.tree.root_node().has_error()
                 {
-                    (file.doc.clone(), file.index.clone())
+                    (Some(file.doc.clone()), file.index.clone())
                 } else {
                     let doc = if template {
                         Document::new_ecr(&mut self.parser, text.to_owned(), 0)
@@ -74,10 +83,13 @@ impl Server {
                     }
                     let index =
                         Project::collect(&paths, &self.projects, &self.default_target, &doc);
-                    (doc, index)
+                    if let Some(cache) = self.sdk_cache.as_mut().filter(|_| cacheable) {
+                        cache.record(&doc, &index);
+                    }
+                    (Some(doc), index)
                 };
                 self.disk.insert(uri.into(), index);
-                if !sdk {
+                if let Some(doc) = doc.filter(|_| !sdk) {
                     if let Some(old) = self.sources.get(uri) {
                         self.spellings.remove(uri, old);
                     }

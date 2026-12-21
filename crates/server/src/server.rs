@@ -57,6 +57,7 @@ pub struct Server {
     // Only the initial on-disk indexes share a permanent table. A replacement
     // owns its generation so discarded edits and saves can release their IDs.
     paths: crate::types::Interner,
+    sdk_cache: Option<crate::index::cache::SdkCache>,
     inputs: Mutex<inputs::Cache>,
     revisions: Revisions,
     types: TypeMemos,
@@ -94,6 +95,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             paths: Default::default(),
+            sdk_cache: None,
             inputs: Default::default(),
             revisions: Default::default(),
             types: TypeMemos::default(),
@@ -125,6 +127,15 @@ impl Default for Server {
 }
 
 impl Server {
+    // Binary snapshots are host-owned. Never deserialize them from LSP requests.
+    pub fn load_sdk_cache(&mut self, bytes: &[u8]) {
+        self.sdk_cache = Some(crate::index::cache::SdkCache::load(bytes));
+    }
+
+    pub fn finish_sdk_cache(&mut self) -> Option<Vec<u8>> {
+        self.sdk_cache.take()?.finish()
+    }
+
     pub fn begin_indexing(&mut self) {
         if self.index_state != IndexState::Scanning {
             self.invalidate(ChangeSet::Indexing);

@@ -3,7 +3,7 @@
 use crate::{document::Document, syntax::ancestors};
 use percent_encoding::percent_decode_str;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub path: String,
     pub from_dir: bool,

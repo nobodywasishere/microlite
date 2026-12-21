@@ -17,6 +17,7 @@ macro_rules! traced_type {
 }
 
 mod arena;
+mod cache;
 mod reference;
 pub use reference::TypeRef;
 pub mod generics;

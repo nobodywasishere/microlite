@@ -120,6 +120,8 @@ jobs:
           tar xzf "$RUNNER_TEMP/wasi.tar.gz" -C "$RUNNER_TEMP"
           WASI_SYSROOT="$RUNNER_TEMP/wasi-sysroot-35.0+m" ./wasm.sh
           test "$(wc -c < extension/microlite.wasm)" -le 12756369
+      - name: Prebuild the standard library index
+        run: node scripts/cache-stdlib.mjs
       - name: Package the extension
         working-directory: extension
         run: vsce package --no-dependencies --out "microlite-$VERSION.vsix"

@@ -2,13 +2,13 @@
 //! receiver at query time, including overrides from other files.
 use super::{Document, Interner, Limits, Node, Summary, TypeRef, literal_type};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Exit {
     pub source: Source,
     pub discard_nil: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     Unknown,
     Member(String),
@@ -28,7 +28,7 @@ pub enum Source {
     Literal(TypeRef),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Subscript {
     pub guarded: bool,
     pub optional: bool,
@@ -53,7 +53,7 @@ impl Subscript {
 
 // The limit on evaluating inputs need not discard any of the labels.
 // Unknown arguments have a slot but no stored expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Arguments {
     pub labels: Box<[Option<String>]>,
     pub inputs: Box<[(usize, Summary)]>,
@@ -61,7 +61,7 @@ pub struct Arguments {
 
 // Keep the labels and symbolic inputs in source order. A dynamic splat
 // leaves the layout open, while an unknown value still occupies a slot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallShape {
     pub block: bool,
     pub args: Option<Arguments>,
@@ -71,17 +71,18 @@ pub struct CallShape {
 
 // Only a competing restriction needs the reaching writes of a local.
 // Keep one bounded source fragment per such call, never a syntax tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Pending {
     source: Box<str>,
     depth: u8,
     slots: Vec<Slot>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Slot {
     index: usize,
     range: std::ops::Range<usize>,
+    #[serde(skip)]
     value: std::sync::OnceLock<(Option<Box<Summary>>, bool)>,
 }
 

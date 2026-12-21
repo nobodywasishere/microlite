@@ -266,6 +266,18 @@ async function loadLibrary(context, client) {
     } catch { /* Installation not present. */ }
   }
 
+  // Installed SDKs often share most sources with the bundle. Seed the
+  // first scan from it and retain one local snapshot for later launches.
+  const storage = root !== bundled && context.globalStorageUri;
+  const local = storage && Uri.joinPath(storage, "stdlib.bin");
+  const snapshot = async uri => {
+    try { return await workspace.fs.readFile(uri); }
+    catch { return undefined; }
+  };
+  const cache = manifest && ((local && await snapshot(local)) ?? await snapshot(Uri.joinPath(bundled, "index.bin")));
+  const caching = !!(local || cache);
+  if (caching) await client.request("microlite/loadSdkCache", cache || new Uint8Array());
+
   const rootUri = root.toString();
   let loaded = 0;
   async function send(name) {
@@ -311,6 +323,17 @@ async function loadLibrary(context, client) {
     if (client.stopped) return;
     // Even a priority-only SDK needs an acknowledgement from the worker.
     if (batch.length || (seen.size === priority.length && loaded)) await flush();
+    if (caching && !client.stopped) {
+      const bytes = await client.request("microlite/finishSdkCache");
+      if (bytes && local && !client.scanFailed) {
+        try {
+          await workspace.fs.createDirectory(storage);
+          await workspace.fs.writeFile(local, bytes);
+        } catch (error) {
+          console.warn("Microlite: could not save the SDK index", error);
+        }
+      }
+    }
     client.indexing.library(loaded, loaded);
   }
   return { rootUri, index };

@@ -47,6 +47,9 @@ The MIT text below applies to the MIT-licensed grammars above and the following 
 - aho-corasick 1.1.5 and memchr 2.8.3 — Copyright (c) 2015 Andrew Gallant
 - regex 1.13.1, regex-automata 0.4.18 and regex-syntax 0.8.11 — Copyright (c) 2014 The Rust Project Developers
 - [semver 1.0.28](https://github.com/dtolnay/semver/tree/1.0.28) — David Tolnay
+- postcard 1.2.0 — Copyright (c) 2019 Anthony James Munns
+- cobs 0.3.0 — Copyright (c) 2015 The cobs.rs Developers
+- serde 1.0.228, serde_derive 1.0.228, thiserror 2.0.21, thiserror-impl 2.0.21, proc-macro2 1.0.107, quote 1.0.47, syn 2.0.117, syn 3.0.9 and unicode-ident 1.0.27 — their respective contributors
 - serde_json 1.0.154, serde_core 1.0.228, itoa 1.0.18 and zmij 1.0.23 — their respective contributors
 - Rust standard library — Copyright the Rust Project contributors. See [Rust library sources](https://github.com/rust-lang/rust/tree/1.93.1/library) and COPYRIGHT-library.html in the Rust 1.93.1 documentation.
 - musl portions of [wasi-libc](https://github.com/WebAssembly/wasi-libc) — Copyright © 2005–2020 Rich Felker, et al. See the [wasi-libc license notices](https://github.com/WebAssembly/wasi-libc/blob/main/LICENSE).

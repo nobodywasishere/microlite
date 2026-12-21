@@ -3,7 +3,7 @@
 use super::{Document, Node, Span};
 use microlite_types::traced_type;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub owner: String,
     pub name: Option<String>,

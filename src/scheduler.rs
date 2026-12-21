@@ -364,6 +364,11 @@ impl<W: Write> Scheduler<W> {
                     self.server.begin_indexing();
                     self.scan_ok = Some(true);
                     state = State::Running;
+                    self.respond(request)?;
+                    if stdlib.peek().is_some() {
+                        super::sdk_cache::load(&mut self.server);
+                    }
+                    continue;
                 }
                 (State::Starting, _) => {
                     if let Some(id) = message.get("id") {
@@ -411,6 +416,7 @@ impl<W: Write> Scheduler<W> {
                 }
                 (_, "shutdown") if message.get("id").is_some() => {
                     self.cancel_deferred(|_| true, -32800, "Server shutting down")?;
+                    self.scan_ok = None;
                     self.indicator
                         .update(&mut self.output, self.indexed, false)?;
                     self.indicator = Progress::Off;
@@ -527,6 +533,7 @@ impl<W: Write> Scheduler<W> {
         self.indicator
             .update(&mut self.output, self.indexed, indexing)?;
         if !indexing && let Some(complete) = self.scan_ok.take() {
+            super::sdk_cache::save(&mut self.server, complete);
             self.server.finish_indexing(complete);
             let _ = writeln!(
                 io::stderr(),
