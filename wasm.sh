@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 export CC_wasm32_wasip1="${CC_wasm32_wasip1:-clang}"
 export AR_wasm32_wasip1="${AR_wasm32_wasip1:-llvm-ar}"
 export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SYSROOT -DNDEBUG"
-cargo build --locked --release --target wasm32-wasip1 -p microlite-wasm
+# Keep the extension download small while native releases optimize for speed.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build --locked --release --target wasm32-wasip1 -p microlite-wasm
 mkdir -p extension
 cp target/wasm32-wasip1/release/microlite_wasm.wasm extension/microlite.wasm

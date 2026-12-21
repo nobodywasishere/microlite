@@ -45,7 +45,7 @@ microlite-types = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 strip = true
 codegen-units = 1
