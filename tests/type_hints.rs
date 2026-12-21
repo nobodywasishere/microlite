@@ -389,3 +389,33 @@ later«Int32» = wrapped
 "#,
     );
 }
+
+#[test]
+fn assignment_condition_with_fallback() {
+    check(
+        r#"def use(input : String?) : Nil
+  unless value = input
+    value = "fallback"
+  end
+  ¦copy«String» = value¦
+end"#,
+    );
+    check(
+        r#"def use(input : String?) : Nil
+  if value = input
+    puts value
+  else
+    value = "fallback"
+  end
+  ¦copy«String» = value¦
+end"#,
+    );
+    check(
+        r#"def use(input : String?, ready : Bool) : Nil
+  unless value = input
+    value = "fallback" if ready
+  end
+  ¦copy«String?» = value¦
+end"#,
+    );
+}

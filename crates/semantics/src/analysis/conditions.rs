@@ -422,7 +422,18 @@ impl<'a> Ctx<'a> {
         let mut result = unions::Results::new(&self.paths);
         for write in writes {
             let (binding, ty) = match write {
-                Some(binding) => (binding, written(binding)),
+                Some(binding) => {
+                    let mut ty = written(binding);
+                    // A write in the test enters both arms just like a prior
+                    // binding. Apply the continuation guard if one arm replaces it.
+                    if root
+                        .child_by_field_name("cond")
+                        .is_some_and(|test| test.byte_range().contains(&binding.start_byte()))
+                    {
+                        ty = self.narrow(Some(binding), root, ty);
+                    }
+                    (binding, ty)
+                }
                 None => {
                     let Some(prev) = self.binding(root, name) else {
                         let incoming = self.capture_type(name);
