@@ -98,7 +98,9 @@ Inspection results and compact locations use one-based positions and workspace-r
 | `type_impact` | `{"symbol":"App::Item#price","proposed_type":"Decimal"}` | Up to 200 direct consumers, operations and available restrictions. A mismatch with a current restriction merits checking overloads and conversions. |
 | `batch` | `{"requests":[{"id":"a","operation":"hover","symbol":"App::Item#price"},{"id":"b","operation":"workspace_status"}]}` | Up to 32 non-nested requests on one refreshed snapshot. Each result includes the supplied ID or its zero-based request index. |
 
-When a generated declaration has an identifiable origin, definition includes the invocation and the macro. A declaration shared by several generated methods cannot identify their references. Inspect a call site in that case. A tilde marks a partial inferred type.
+When a generated declaration has an identifiable origin, definition includes the invocation and the macro. Use a qualified method name to find references and incoming calls for a generated method. When a name has several overloads, inspect a call site with enough argument information to select one. Generated methods can share a source range, so the invocation position alone can be ambiguous. A tilde marks a partial inferred type.
+
+`inspect_symbol` reports the source of the displayed type in `type_source`. The values are `declared`, `inferred`, `macro`, `specialization` and `unknown`. The separate `declared` flag describes the declaration. For example, a method with a declared generic return type may have a more specific inferred type at a call site.
 
 `inspect_symbol` includes `macro_origin` when available. A `provisional` member comes from the index, `live` means Microlite confirmed it during expansion, and `compiler` means the member came from a compiler expansion record. When inference relies on a unique generic instantiation, `specialization` identifies it. For example, a field may appear as `Array(User)` inside `Pool(User)`. If another specialization is in scope, the result may stay at `Array(T)`. An optional `incomplete_reason` describes why inference stopped.
 

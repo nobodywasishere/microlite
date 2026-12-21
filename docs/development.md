@@ -69,7 +69,7 @@ On an edit, incremental indexing and type reuse share the same check for a chang
 Use `AnalysisHost::index_source` for saved files and `apply_change` for open, replace and close notifications. `view_at` prepares the preferred program and returns a [borrowed view](../crates/analysis/src/engine/view.rs) for a zero-based UTF-16 position. Inactive code and template markup yield no view. The borrow keeps the program fixed across multiple related queries. Release it before applying another change.
 
 ```rust
-use microlite::{AnalysisHost, DocumentChange, document::Position};
+use microlite::{AnalysisHost, Answer, DocumentChange, Editor, Query, document::Position};
 
 let mut host = AnalysisHost::default();
 let uri = "file:///main.cr";
@@ -81,9 +81,17 @@ let position = Position { line: 1, character: 2 };
 let mut view = host.view_at(uri, position).unwrap().unwrap();
 assert_eq!(view.definitions()[0].range.start.line, 0);
 assert!(view.hover().unwrap().content.contains("Int32"));
+
+let request = Editor::at(uri, position, Query::Definition);
+let Answer::Locations(locations) = host.query(request).unwrap() else {
+    panic!("expected definition locations")
+};
+assert_eq!(locations[0].range.start.line, 0);
 ```
 
-Use `AnalysisHost::query` for navigation across alternate programs or recovery for an unfinished expression. The server decodes requests, sets client preferences and renders typed answers.
+Use `AnalysisHost::query` for navigation across alternate programs or recovery for an unfinished expression. The server decodes requests, sets client preferences and renders typed answers. The [analysis integration tests](../crates/analysis/tests/queries.rs) exercise these calls without a protocol session across saved files, unsaved overlays and restored indexes.
+
+The [index](../crates/index/src/lib.rs) uses `DeclarationKind` for Crystal declarations. Translate it to LSP symbol numbers only when [rendering the outline or search results](../crates/server/src/server/symbols.rs). Generated fragments must parse without recovery. A [source map](../crates/index/src/expansions.rs) projects each live or compiler declaration onto its invocation or a verbatim source arm. The workspace keeps the resulting spans and can discard the generated tree.
 
 ### Sharing semantic decisions
 
@@ -93,7 +101,7 @@ A [resolved call](../crates/semantics/src/parameters.rs) pairs the selected targ
 
 Generic substitution shares a parsed instantiation across nested slots. Compare repeated variable bindings in the same type arena and preserve source spellings for presentation. [Provisional macro indexing](../crates/index/src/provisional.rs) supplies members until live evaluation or compiler records provide stronger evidence.
 
-The [IDE call queries](../crates/ide/src/calls.rs) own traversal, cycle detection and consumer analysis. The adapter checks workspace access and renders results. Treat `SymbolId` as local to one program revision. It includes the declaration signature and qualified name because a single macro invocation can generate multiple overloads.
+The [IDE call queries](../crates/ide/src/calls.rs) own traversal, cycle detection and consumer analysis. The adapter checks workspace access and renders results. Call hierarchy checks dispatch in both directions. A declaration offered for navigation after argument matching failed cannot establish a call edge. Treat [`SymbolId`](../crates/index/src/identity.rs) as local to one program revision. It includes the declaration signature and qualified name because a single macro invocation can generate multiple overloads.
 
 Native inspection uses the server's typed symbol, definition and reference APIs. Keep locations and type evidence intact until rendering a protocol response. For changes to indexed inference, run `cargo test --locked --test compiler_conformance -- --ignored` with Crystal on PATH. The test checks small programs with `crystal build --no-codegen` and compares Microlite's answers for declarations in the same buffer, on disk and in another open buffer.
 
