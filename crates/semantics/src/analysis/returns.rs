@@ -413,6 +413,9 @@ impl<'a> Ctx<'a> {
                 if method.foreign {
                     result = self.unalias(&result)?;
                 }
+                if let Some(instance) = super::Syntax::instance(&result) {
+                    return Some(self.paths.class(instance));
+                }
                 Some(Receiver {
                     name: self.paths.resolved(ty, &result),
                     class: false,

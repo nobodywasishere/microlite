@@ -419,3 +419,25 @@ end"#,
 end"#,
     );
 }
+
+#[test]
+fn declared_metaclass_results_dispatch_on_the_class() {
+    check(
+        r#"class Driver
+  def self.key : String
+    "driver"
+  end
+  def key : Int32
+    1
+  end
+end
+def driver_class(name) : Driver.class
+  raise "unknown"
+end
+def app(name : String)
+  ¦driver«Driver» = driver_class(name).new
+  key«String» = driver_class(name).key
+  id«Int32» = driver.key¦
+end"#,
+    );
+}
