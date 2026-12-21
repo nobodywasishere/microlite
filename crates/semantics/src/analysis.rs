@@ -637,6 +637,18 @@ impl<'a> Ctx<'a> {
             {
                 continue;
             }
+            if scope.name.is_empty() {
+                if !scope.class {
+                    let mut includes = Vec::new();
+                    for module in self.global_includes() {
+                        let path = self.mixin_path("", module, &includes, None);
+                        includes.push(self.paths.instance(&path));
+                    }
+                    pending.extend(includes);
+                }
+                owners.push(scope);
+                continue;
+            }
             let Receiver { name, class } = scope;
             let mut parent = None;
             let mut fallback = match name.as_str() {
@@ -647,12 +659,6 @@ impl<'a> Ctx<'a> {
             let mut metaclass = false;
             let mut includes = vec![];
             for (_, index) in self.contributing(&name) {
-                if name.is_empty() && !class {
-                    for module in &index.global_includes {
-                        let path = self.mixin_path("", module, &includes, None);
-                        includes.push(self.paths.instance(&path));
-                    }
-                }
                 let Some(ids) = index.constants.get(&name) else {
                     continue;
                 };

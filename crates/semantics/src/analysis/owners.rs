@@ -86,6 +86,13 @@ impl<'a> Ctx<'a> {
         self.files_for_owner(name)
     }
 
+    // Changing global includes invalidates all queries. Reading them
+    // need not make a lookup depend on every top-level method or macro.
+    pub(super) fn global_includes(&self) -> impl Iterator<Item = &'a str> {
+        self.files_for_owner("")
+            .flat_map(|(_, index)| index.global_includes.iter().map(String::as_str))
+    }
+
     // Changes to type declarations invalidate all queries. This narrower
     // iterator cannot expose any members that require a separate read.
     pub(super) fn type_declarations<'b>(
