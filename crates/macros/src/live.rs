@@ -20,6 +20,7 @@ pub use effects::import_branches;
 // A hook can emit usable source even if a sibling has unbounded effects.
 #[derive(Default)]
 struct SiteEffects {
+    rendered: bool,
     open_owners: HashSet<String>,
     unbounded: bool,
 }
@@ -168,6 +169,7 @@ fn render_site(
                 site.origin,
             ) {
                 if site.hook.is_none() || site.finished() {
+                    effects.rendered = true;
                     return Some((text, None));
                 }
                 if hooks.len() + text.len() >= WORK_BYTES {
@@ -616,6 +618,7 @@ fn opaque_splice(doc: &Document) -> bool {
 // Keep diagnostic effects with that file so a replay can retire them too.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FileEffects {
+    filtered: bool,
     incomplete: bool,
     open_owners: HashSet<String>,
     // Types whose instance or class variables an expansion listed, even
@@ -772,6 +775,11 @@ impl Live {
     pub fn displaced(&mut self, uri: &str, old: &Index, next: &Index) -> Option<Self> {
         let graph = self.replay.as_ref().map_or(&*self, |old| &old.graph);
         let file = graph.paths.iter().position(|path| path == uri)?;
+        // This overlay has a different physical declaration numbering.
+        if graph.effects[file].filtered {
+            self.replay = None;
+            return Some(std::mem::take(self));
+        }
         // A field matters only if some expansion read its owner's members.
         let hidden = |d: &Declaration| {
             if d.kind == 6 {
@@ -868,7 +876,11 @@ impl Live {
         // All physical declarations are registered before the first call.
         // Earlier files can read them (including macro definition lines), but
         // cannot see later generated declarations during ordinary expansion.
-        if exact && graph.order.contains(&file) && same_definition_lines(old, next) {
+        if exact
+            && graph.order.contains(&file)
+            && same_definition_lines(old, next)
+            && !graph.effects.iter().any(|file| file.filtered)
+        {
             if let Some(old) = &mut self.replay {
                 old.changed.insert(file);
             } else {
@@ -939,6 +951,49 @@ impl Live {
         inputs: Option<super::Inputs<'_>>,
         order: Vec<usize>,
         cancelled: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        let mut conflicts = BTreeMap::new();
+        let live = self.collect_pass(files, target, inputs, order, cancelled, &mut conflicts)?;
+        if conflicts.is_empty() {
+            return Some(live);
+        }
+        // An earlier reflection or method_added hook may have observed a
+        // provisional member. Rebuild once from corrected physical indexes
+        // so those reads, handles and generated declarations agree.
+        let corrected: BTreeMap<_, _> = conflicts
+            .into_iter()
+            .map(|(i, starts)| (i, files[i].1.without_fallbacks(&starts)))
+            .collect();
+        let mut sources = files.to_vec();
+        for (&i, index) in &corrected {
+            sources[i].1 = index;
+        }
+        let mut rebuilt = Self::default().collect_pass(
+            &sources,
+            target,
+            inputs,
+            live.order,
+            cancelled,
+            &mut BTreeMap::new(),
+        )?;
+        for (i, index) in corrected {
+            rebuilt.effects[i].filtered = true;
+            rebuilt
+                .indexes
+                .entry(files[i].0.into())
+                .or_insert_with(|| Arc::new(index));
+        }
+        Some(rebuilt)
+    }
+
+    fn collect_pass(
+        &mut self,
+        files: &[(&str, &Index)],
+        target: &crate::target::Target,
+        inputs: Option<super::Inputs<'_>>,
+        order: Vec<usize>,
+        cancelled: &dyn Fn() -> bool,
+        conflicts: &mut BTreeMap<usize, HashSet<usize>>,
     ) -> Option<Self> {
         let mut replay = self
             .replay
@@ -1141,6 +1196,7 @@ impl Live {
                             continue;
                         };
                         Site {
+                            fallback: 0..0,
                             owner: owner.to_owned(),
                             name: None,
                             hook: None,
@@ -1154,7 +1210,16 @@ impl Live {
                 };
                 file.reflections.push((reads.owners, site));
             }
+            let fallback = match &job {
+                Job::Site(site) if effects.rendered && depth == 0 && !site.fallback.is_empty() => {
+                    Some(&original.declarations[site.fallback.clone()])
+                }
+                _ => None,
+            };
             if source.trim().is_empty() {
+                if fallback.is_some() {
+                    conflicts.entry(i).or_default().insert(start);
+                }
                 continue;
             }
             if !trail.charge(source.len()) {
@@ -1181,6 +1246,9 @@ impl Live {
                 }
                 continue;
             };
+            if fallback.is_some_and(|decls| !fragment.confirms_fallback(decls)) {
+                conflicts.entry(i).or_default().insert(start);
+            }
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
             }
@@ -1978,6 +2046,31 @@ end"#;
             assert!(!collect(&old).refresh("source", &old, &new));
             assert!(!collect(&new).refresh("source", &new, &old));
         }
+    }
+
+    #[test]
+    fn replacing_static_members_also_updates_reflection_and_later_edits() {
+        let lib = index("class Device\n macro getter(name)\n def actual; true; end\n end\nend");
+        let source = "class Device\n getter fake : String\n {% if @type.has_method?(:fake) %}def stale; end{% end %}\n def last; end\nend";
+        let old = index(source);
+        let next = index(&format!("\n{source}"));
+        let mut live = Live::collect(&[("main", &old), ("lib", &lib)], &DEFAULT_TARGET);
+        let check = |live: &Live, current: &Index| {
+            let (_, overlay) = live.get("main").unwrap();
+            assert_eq!(generated(live, "main"), ["actual"]);
+            assert!(!overlay.fields.contains_key("Device"));
+            assert!(overlay.declarations.iter().any(|d| d.name == "last"));
+            assert!(current.declarations.iter().any(|d| d.name == "fake"));
+        };
+        check(&live, &old);
+        assert!(!live.refresh("main", &old, &next));
+        live = live.recollect_with(
+            &[("main", &next), ("lib", &lib)],
+            &DEFAULT_TARGET,
+            None,
+            vec![1, 0],
+        );
+        check(&live, &next);
     }
 
     #[test]

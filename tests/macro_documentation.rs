@@ -198,3 +198,47 @@ end"#;
         );
     }
 }
+
+#[test]
+fn required_macros_replace_conflicting_static_declarations() {
+    for (declaration, invocation, phantom) in [
+        ("getter(name)", "getter fake : String", "Device.new.fake"),
+        (
+            "property(name)",
+            "property fake : String",
+            "Device.new.fake = 1",
+        ),
+        (
+            "record(name, field)",
+            "record Phantom, value",
+            "Device::Phantom.new",
+        ),
+    ] {
+        let macros =
+            format!("class Device\n macro {declaration}\n def actual : Bool; true; end\n end\nend");
+        let input = format!("class Device\n {invocation}\nend");
+        let definition = |call| query(&macros, &input, call, "definition");
+        assert_eq!(
+            definition("Device.new.actual")[0]["range"]["start"]["line"],
+            2,
+            "{declaration}"
+        );
+        assert_eq!(definition(phantom), json!([]), "{declaration}");
+    }
+}
+
+#[test]
+fn expansion_evidence_distinguishes_empty_unmatched_and_retyped_calls() {
+    let input = "class Device\n getter fake : String\n getter keep : String, other : Bool\nend";
+    let empty = "class Device\n macro getter(name)\n end\nend";
+    let definition = |name| query(empty, input, name, "definition");
+    assert_eq!(definition("Device.new.fake"), json!([]));
+    assert_eq!(
+        definition("Device.new.keep")[0]["range"]["start"]["line"],
+        3
+    );
+    let retyped =
+        "class Device\n macro getter(name)\n def {{name.var.id}} : Bool; true; end\n end\nend";
+    let hover = query(retyped, input, "Device.new.fake", "hover");
+    assert_eq!(hover["contents"]["value"], "def fake : Bool", "{hover}");
+}

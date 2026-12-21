@@ -5,6 +5,8 @@ use microlite_types::traced_type;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Site {
+    // Source declarations provisionally synthesized for this call.
+    pub fallback: std::ops::Range<usize>,
     pub owner: String,
     pub name: Option<String>,
     pub hook: Option<String>,
@@ -118,6 +120,7 @@ impl Site {
             doc.source(node)
         };
         Some(Self {
+            fallback: 0..0,
             owner: owner.into(),
             name: name.map(Into::into),
             hook,

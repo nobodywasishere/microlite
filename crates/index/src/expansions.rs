@@ -142,6 +142,73 @@ impl Index {
         index
     }
 
+    // Keep precise identifier spans for static declarations confirmed by
+    // the expansion. For a generated type only compare the type itself:
+    // nested sites can supply its fields and methods in a later step.
+    pub fn confirms_fallback(&self, declarations: &[Declaration]) -> bool {
+        let mut remaining = declarations;
+        while let Some((d, tail)) = remaining.split_first() {
+            if d.is_type() || d.callable() {
+                let Some(id) = self.matching_expansion(d) else {
+                    return false;
+                };
+                let actual = &self.declarations[id];
+                if d.kind != actual.kind {
+                    return false;
+                }
+                if let (Some(super::Summary::Named(expected)), Some(super::Summary::Named(result))) =
+                    (&d.ty, &actual.ty)
+                    && !same_restriction(Some(expected), Some(result))
+                {
+                    return false;
+                }
+            }
+            remaining = &tail[d.descendants..];
+        }
+        true
+    }
+
+    pub fn without_fallbacks(&self, starts: &std::collections::HashSet<usize>) -> Self {
+        let mut keep = vec![true; self.declarations.len()];
+        let mut index = Self {
+            constants: Default::default(),
+            methods: Default::default(),
+            fields: Default::default(),
+            has_method_missing: false,
+            ..self.clone()
+        };
+        // A record block can contain its own calls. Its new expansion
+        // will schedule any block contents it actually splices.
+        let mut end = 0;
+        index.sites.retain(|site| {
+            if site.start < end {
+                return false;
+            }
+            if starts.contains(&site.start) {
+                keep[site.fallback.clone()].fill(false);
+                end = site.start + site.code.len();
+            }
+            true
+        });
+        let mut offsets = vec![0usize];
+        for &retain in &keep {
+            offsets.push(offsets.last().unwrap() + usize::from(retain));
+        }
+        for site in &mut index.sites {
+            site.fallback = offsets[site.fallback.start]..offsets[site.fallback.end];
+        }
+        for (i, mut d) in std::mem::take(&mut index.declarations)
+            .into_iter()
+            .enumerate()
+        {
+            if keep[i] {
+                d.descendants = offsets[i + 1 + d.descendants] - offsets[i + 1];
+                index.push(d);
+            }
+        }
+        index
+    }
+
     pub fn same_macro_declarations(&self, next: &Self) -> bool {
         self.same_macro_declarations_with(next, |_, _, _| false)
     }

@@ -1881,6 +1881,9 @@ impl Index {
         let hidden = site.nodoc;
         self.sites.push(site);
         self.visit_node(doc, node, owner);
+        if node.kind() == "call" && self.declarations.len() > first {
+            self.sites[sites].fallback = first..self.declarations.len();
+        }
         if hidden {
             self.hide_since(first, sites);
         }
