@@ -138,7 +138,7 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
     assert_eq!(result["capabilities"], json!({"tools":{}}));
     let response = c.request("tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 12);
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -597,4 +597,38 @@ Service.new.decode(Decoder.new)
         hover["contents"]["value"], "def decode(decoder : Decoder) : Output",
         "{hover}"
     );
+}
+
+#[test]
+fn call_hierarchy_tracks_method_identity_and_bounds_recursion() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Runner
+  def run
+    helper(1)
+  end
+  def helper(n)
+    finish
+  end
+  def finish
+    run
+  end
+  def local
+    helper = 3
+    helper
+  end
+end"#,
+    );
+    let out = c.tool("call_hierarchy", json!({"symbol":"Runner#run","depth":2}));
+    assert_eq!(out["edges"][0]["callee"], "Runner#helper", "{out}");
+    assert_eq!(out["edges"][1]["callee"], "Runner#finish", "{out}");
+    assert_eq!(out["edges"].as_array().unwrap().len(), 2);
+    let inc = c.tool(
+        "call_hierarchy",
+        json!({"symbol":"Runner#helper","direction":"incoming"}),
+    );
+    assert_eq!(inc["edges"][0]["caller"], "Runner#run", "{inc}");
+    assert_eq!(inc["edges"].as_array().unwrap().len(), 1);
 }

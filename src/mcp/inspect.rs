@@ -2,7 +2,7 @@ use super::query::relative;
 use super::*;
 use std::collections::BTreeMap;
 
-fn point(root: &Path, loc: &Value) -> Value {
+pub(super) fn point(root: &Path, loc: &Value) -> Value {
     let pos = &loc["range"]["start"];
     json!({"path":relative(root,loc["uri"].as_str().unwrap()),"line":pos["line"].as_u64().unwrap()+1,"column":pos["character"].as_u64().unwrap()+1})
 }
@@ -43,7 +43,10 @@ impl Project {
         let path = path.as_deref().unwrap();
         let file = uri(path)?;
         let compact = args["compact"] == true || args["snippets"] == true;
-        if method != "inspect" && !compact && candidate.is_none() {
+        if matches!(method, "hover" | "definition" | "references")
+            && !compact
+            && candidate.is_none()
+        {
             return self.query(path, method, pos);
         }
         self.open(path)?;
@@ -75,6 +78,17 @@ impl Project {
             info["suggestion"] =
                 json!("Check the one-based UTF-16 cursor or supply a symbol name.");
             return Ok(info);
+        }
+        if method == "hierarchy" {
+            if info["location"].is_null() {
+                return Ok(json!({"status":"unresolved"}));
+            }
+            if info["callable"] != true {
+                return Ok(
+                    json!({"status":"unsupported","reason":"Expected a callable declaration"}),
+                );
+            }
+            return self.hierarchy(root, &info, args);
         }
         let locations: Vec<_> = defs.iter().map(|d| point(root, d)).collect();
         if method == "inspect" || method == "hover" {

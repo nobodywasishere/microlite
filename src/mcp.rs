@@ -1,5 +1,6 @@
 //! Read-only MCP adapter. The client can ask typed questions about project
 //! files, never supply JSON-RPC methods, change the root or execute a build.
+mod calls;
 mod inspect;
 mod query;
 use super::{config, disk_file, files, index, rpc_error, source, stdlib_files};
@@ -18,6 +19,12 @@ const VERSION: &str = "2025-11-25";
 
 // Tool name, LSP request, whether it takes a cursor position, help.
 const TOOLS: &[(&str, &str, bool, &str)] = &[
+    (
+        "call_hierarchy",
+        "hierarchy",
+        true,
+        "Follow resolved outgoing calls or incoming callers. Depth defaults to one.",
+    ),
     (
         "inspect_symbol",
         "inspect",
@@ -81,7 +88,10 @@ const TOOLS: &[(&str, &str, bool, &str)] = &[
 ];
 
 fn named(method: &str) -> bool {
-    matches!(method, "inspect" | "hover" | "definition" | "references")
+    matches!(
+        method,
+        "hierarchy" | "inspect" | "hover" | "definition" | "references"
+    )
 }
 
 fn tools() -> Value {
@@ -100,6 +110,10 @@ fn tools() -> Value {
             schema["required"]=json!([]);
             schema["oneOf"]=json!([{"required":["path","line","column"],"not":{"required":["symbol"]}},{"required":["symbol"],"not":{"anyOf":[{"required":["line"]},{"required":["column"]}]}}]);
             schema["properties"]["symbol"]=json!({"type":"string","minLength":1,"description":"Crystal name e.g. A::B#read or A::B.build. Optionally restrict to path."});
+        }
+        if *method=="hierarchy" {
+            schema["properties"]["depth"]=json!({"type":"integer","minimum":1,"maximum":3});
+            schema["properties"]["direction"]=json!({"enum":["incoming","outgoing"]});
         }
         if *method=="references" {
             schema["properties"]["compact"]=json!({"type":"boolean","description":"Group uses by file with one-based positions and separate definitions"});

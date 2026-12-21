@@ -25,6 +25,17 @@ impl<'a> Query<'a> {
                 "symbol" if named(method) && val.as_str().is_some_and(|s| !s.trim().is_empty()) => {
                 }
                 "compact" | "snippets" if *method == "references" && val.is_boolean() => (),
+                "depth"
+                    if *method == "hierarchy"
+                        && val.as_u64().is_some_and(|n| (1..=3).contains(&n)) =>
+                {
+                    ()
+                }
+                "direction"
+                    if *method == "hierarchy" && (val == "outgoing" || val == "incoming") =>
+                {
+                    ()
+                }
                 "path" if val.is_string() => (),
                 "line" | "column" if *cursor => (),
                 _ => return Err(INVALID),

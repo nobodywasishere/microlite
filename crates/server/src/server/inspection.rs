@@ -1,4 +1,5 @@
 //! Read-only native queries against the prepared program.
+mod calls;
 mod related;
 use super::*;
 use crate::index::Declaration;
@@ -100,7 +101,7 @@ fn describe(uri: &str, d: &Declaration) -> Value {
         Some(crate::index::Summary::Named(ty)) => Some(ty.as_str()),
         _ => None,
     };
-    json!({"symbol":identity(d),"backing_field":d.backing_field(),"name":d.name,"owner":d.owner(),"kind":kind,"declared":declared,
+    json!({"symbol":identity(d),"callable":d.callable() && d.macro_scope.is_none(),"backing_field":d.backing_field(),"name":d.name,"owner":d.owner(),"kind":kind,"declared":declared,
         "signature":d.signature,"documentation":d.documentation,"type":ty,"generated":d.generated,"location":location(uri,d)})
 }
 
