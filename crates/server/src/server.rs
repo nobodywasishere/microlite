@@ -324,7 +324,11 @@ impl Server {
         // An explicit require of a prelude dependency must not reorder
         // the SDK or re-expand it on every switch between standalone files.
         // Preserve the order of optional libraries outside the prelude.
-        let (mut files, mut prelude) = self.program_and_prelude(uri, &mut SearchGraphs::default());
+        let (files, prelude) = self.program_and_prelude(uri, &mut SearchGraphs::default(), None);
+        Self::sdk_scope(root, files, prelude)
+    }
+
+    fn sdk_scope<'a>(root: &str, mut files: Scope<'a>, mut prelude: Scope<'a>) -> Scope<'a> {
         prelude.retain(|(path, _)| path.starts_with(root));
         let implicit: HashSet<_> = prelude.iter().map(|(path, _)| *path).collect();
         files.retain(|(path, _)| path.starts_with(root) && !implicit.contains(path));
@@ -562,6 +566,10 @@ impl Server {
         if let Some(pair) = self.live.get(path).or_else(|| self.sdk.get(path)) {
             return Some(pair);
         }
+        self.base_index(path)
+    }
+
+    fn base_index(&self, path: &str) -> Option<(&str, &Index)> {
         if let Some(pair) = self.expanded_index(path) {
             return Some(pair);
         }
@@ -800,7 +808,11 @@ impl Server {
     }
 
     pub(crate) fn reachable_in<'a>(&'a self, uri: &str, cache: &mut SearchGraphs<'a>) -> Scope<'a> {
-        let (mut files, prelude) = self.program_and_prelude(uri, cache);
+        let (files, prelude) = self.program_and_prelude(uri, cache, None);
+        Self::with_prelude(files, prelude)
+    }
+
+    fn with_prelude<'a>(mut files: Scope<'a>, prelude: Scope<'a>) -> Scope<'a> {
         if !prelude.is_empty() {
             let mut seen: HashSet<_> = files.iter().map(|(uri, _)| *uri).collect();
             files.extend(prelude.into_iter().filter(|(uri, _)| seen.insert(*uri)));
@@ -812,6 +824,7 @@ impl Server {
         &'a self,
         uri: &str,
         cache: &mut SearchGraphs<'a>,
+        selected: Option<&str>,
     ) -> (Scope<'a>, Scope<'a>) {
         let template = self.is_template(uri);
         let project = Project::find(&self.projects, uri);
@@ -830,7 +843,10 @@ impl Server {
             && prelude
                 .as_ref()
                 .is_some_and(|files| files.iter().any(|(path, _)| *path == uri));
-        let mut files = self.program_files(uri, template || in_prelude, cache);
+        let mut files = match selected {
+            Some(root) => self.shared_graph(root.to_owned(), project, cache),
+            None => self.program_files(uri, template || in_prelude, cache),
+        };
         // ECR templates are embedded by macros, outside the require graph.
         // Include their own declarations and explicit relative imports too.
         if template && !files.iter().any(|(path, _)| *path == uri) {

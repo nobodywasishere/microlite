@@ -365,3 +365,50 @@ fn provisional_programs_follow_globs_overlays_and_disk_under_the_editor() {
     s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":root}}}));
     assert_eq!(find(&mut s), json!([]));
 }
+
+#[test]
+fn shared_calls_navigate_each_binary_without_merging_their_members() {
+    let mut s = automatic();
+    let leaf = "file:///w/shared.cr";
+    let text = "class Item; end\n\"💎\"; Item.new.cost";
+    let paths = ["file:///w/alpha.cr", "file:///w/beta.cr"];
+    for (uri, name) in paths.into_iter().zip(["cheap", "expensive"]) {
+        let src = format!(
+            "require \"./shared\"\nclass Item\n def cost; 1; end\n def {name}; end\nend\nItem.new.cost"
+        );
+        open(&mut s, uri, &src);
+    }
+    open(&mut s, leaf, text);
+    for _ in 0..2 {
+        for (uri, yes, no) in [
+            (paths[1], "expensive", "cheap"),
+            (paths[0], "cheap", "expensive"),
+        ] {
+            let defs = at(&mut s, uri, "definition", 5, 10);
+            assert_eq!(defs[0]["uri"], uri);
+            assert_eq!(defs.as_array().unwrap().len(), 1);
+            let items = at(&mut s, uri, "completion", 5, 9);
+            let has = |name: &str| {
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["label"] == name)
+            };
+            assert!(has(yes) && !has(no), "{items}");
+        }
+        let hits = at(&mut s, leaf, "definition", 1, 16);
+        assert_eq!(
+            hits.as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["uri"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            paths
+        );
+        let classes = at(&mut s, leaf, "definition", 1, 8);
+        let classes = classes.as_array().unwrap();
+        assert_eq!(classes.len(), 3);
+        assert_eq!(classes.iter().filter(|c| c["uri"] == leaf).count(), 1);
+    }
+}

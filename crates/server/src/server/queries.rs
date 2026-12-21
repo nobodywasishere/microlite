@@ -154,7 +154,28 @@ impl Server {
         };
         let result = self.query_in(request, files, &mut saved);
         self.types.keep(saved);
-        result
+        let mut answer = result?;
+        if matches!(
+            request.method,
+            Query::Definition | Query::TypeDefinition | Query::Implementation
+        ) && let Some(out) = answer.as_array_mut()
+        {
+            let mut graphs = SearchGraphs::default();
+            for root in self.alternative_roots(uri) {
+                let program = self
+                    .alternate(uri, &root, &mut graphs)
+                    .ok_or(dispatch::CANCELLED)?;
+                let extra = self.query_in(request, program.scope(), &mut None)?;
+                if let Value::Array(locations) = extra {
+                    for location in locations {
+                        if !out.contains(&location) {
+                            out.push(location);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(answer)
     }
 
     fn query_in(

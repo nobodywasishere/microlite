@@ -193,6 +193,26 @@ impl Server {
             .collect()
     }
 
+    // Navigation may have several equally applicable production programs.
+    // A test or tool consuming the library must not supply production members.
+    pub(super) fn alternative_roots(&self, uri: &str) -> Vec<String> {
+        let Some(g) = Project::find(&self.projects, uri).and_then(|p| self.discovery_for(p)) else {
+            return vec![];
+        };
+        let Some(&file) = g.ids.get(uri) else {
+            return vec![];
+        };
+        let leaf = &g.nodes[file];
+        g.memberships(uri)
+            .into_iter()
+            .skip(1)
+            .filter_map(|i| {
+                let n = &g.nodes[i];
+                (n.owner == leaf.owner && n.purpose == leaf.purpose).then(|| n.path.clone())
+            })
+            .collect()
+    }
+
     fn discover(&self, project: &Project) -> Discovery {
         let mut g = Discovery::default();
         let mut suites: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -331,6 +351,83 @@ impl Server {
             }));
         }
         json!({"raw":raw,"cycles":g.cycles.iter().map(|c|names(c)).collect::<Vec<_>>(),"files":rows})
+    }
+}
+
+// Additional programs live only for this request. Never install their
+// generated indexes, inferred types or diagnostic reports in the editor.
+pub(super) struct Alternate<'a> {
+    files: Scope<'a>,
+    live: crate::macros::Live,
+    sdk: Option<crate::macros::Live>,
+}
+
+impl Alternate<'_> {
+    pub(super) fn scope(&self) -> Scope<'_> {
+        self.files
+            .iter()
+            .map(|&(uri, index)| {
+                self.live
+                    .get(uri)
+                    .or_else(|| self.sdk.as_ref()?.get(uri))
+                    .unwrap_or((uri, index))
+            })
+            .collect()
+    }
+}
+
+impl Server {
+    pub(super) fn alternate<'a>(
+        &'a self,
+        uri: &str,
+        root: &str,
+        cache: &mut SearchGraphs<'a>,
+    ) -> Option<Alternate<'a>> {
+        use crate::macros::Live;
+        if self.cancelled() {
+            return None;
+        }
+        let target = self.target(uri);
+        let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
+        let sdk_root = self.stdlib_root.as_deref();
+        let mut sdk = None;
+        if let Some(prefix) = sdk_root
+            && self.index_state != IndexState::Scanning
+        {
+            let sdk_files = Self::sdk_scope(prefix, files.clone(), prelude.clone());
+            if !self.sdk.matches(&sdk_files, target) {
+                let raw: Scope = sdk_files
+                    .iter()
+                    .filter_map(|(path, _)| self.base_index(path))
+                    .collect();
+                let order = self.macro_order(uri, &raw, None);
+                sdk =
+                    Some(
+                        Live::default()
+                            .try_recollect_with(&raw, target, None, order, &|| self.cancelled())?,
+                    );
+            }
+        }
+        let mut files = Self::with_prelude(files, prelude);
+        for entry in &mut files {
+            let path = entry.0;
+            if sdk.is_none()
+                && let Some(file) = self.sdk.get(path)
+            {
+                *entry = file;
+            } else if let Some(file) = self.base_index(path) {
+                *entry = file;
+            }
+        }
+        let expanded: Scope = files
+            .iter()
+            .map(|&entry| sdk.as_ref().and_then(|s| s.get(entry.0)).unwrap_or(entry))
+            .collect();
+        let order = self.macro_order(uri, &expanded, sdk_root);
+        // Discovery must never schedule extra host generators.
+        let live = Live::default()
+            .try_recollect_with(&expanded, target, None, order, &|| self.cancelled())?;
+        Some(Alternate { files, live, sdk })
     }
 }
 

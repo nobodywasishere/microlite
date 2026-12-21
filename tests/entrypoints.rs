@@ -499,7 +499,8 @@ fn library_discovery_follows_the_root_manifest_only_as_a_fallback() {
         file(&mut s, "src/db", "require \"./model\"\nrequire \"../view\"");
         file(&mut s, "src/model", "class Model; end");
         open(&mut s, "Model.new");
-        let found = |s: &mut Server| at(s, "definition", 0, 2).as_array().unwrap().len() == 1;
+        // Navigation includes secondary programs. Hover uses only the preferred one.
+        let found = |s: &mut Server| !at(s, "hover", 0, 2).is_null();
         assert!(!found(&mut s));
         for text in [
             "name: ../src/db",

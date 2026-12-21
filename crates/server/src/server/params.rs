@@ -59,6 +59,7 @@ pub(super) struct Cursor<'a> {
     pub byte: usize,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Range<'a> {
     pub uri: &'a str,
     pub span: Span,
@@ -112,6 +113,7 @@ pub(super) enum Query {
     InlayHint,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Editor<'a> {
     pub method: Query,
     pub range: Range<'a>,
