@@ -1,6 +1,6 @@
 //! The embedder-facing API must agree across disk, overlay and restored indexes.
-use microlite_analysis::{AnalysisHost, Answer, DocumentChange, Editor, Query, Range};
-use microlite_syntax::document::{Position, Span};
+use microlite_analysis::{AnalysisHost, Answer, DocumentChange, Editor, Query};
+use microlite_syntax::document::Position;
 
 const LIB: &str = "file:///app/lib.cr";
 const MAIN: &str = "file:///app/main.cr";
@@ -13,14 +13,7 @@ fn verify(host: &mut AnalysisHost, expected: &str) {
         line: 2,
         character: 5,
     };
-    let request = |method| Editor {
-        method,
-        range: Range {
-            uri: MAIN,
-            span: Span { start, end: start },
-        },
-        compact_unknowns: None,
-    };
+    let request = |method| Editor::at(MAIN, start, method);
     let Answer::Locations(defs) = host.query(request(Query::Definition)).unwrap() else {
         panic!()
     };

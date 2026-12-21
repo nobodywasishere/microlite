@@ -69,18 +69,17 @@ pub(super) fn quickfixes(p: &Value) -> Reply<bool> {
 }
 
 pub(super) fn editor<'a>(method: Query, uri: &'a str, p: &Value) -> Reply<Editor<'a>> {
-    let range = if method == Query::InlayHint {
-        for_uri(uri, p)?
-    } else {
-        let start = protocol::position(&p["position"]).ok_or(INVALID)?;
-        Range {
-            uri,
-            span: Span { start, end: start },
-        }
-    };
+    let compact_unknowns = p["compactUnknowns"].as_bool();
+    if method == Query::InlayHint {
+        return Ok(Editor {
+            method,
+            range: for_uri(uri, p)?,
+            compact_unknowns,
+        });
+    }
+    let start = protocol::position(&p["position"]).ok_or(INVALID)?;
     Ok(Editor {
-        method,
-        range,
-        compact_unknowns: p["compactUnknowns"].as_bool(),
+        compact_unknowns,
+        ..Editor::at(uri, start, method)
     })
 }

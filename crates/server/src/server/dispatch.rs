@@ -248,15 +248,8 @@ impl Server {
         start: crate::document::Position,
         method: Query,
     ) -> Result<Answer, &'static str> {
-        self.editor_answer(Editor {
-            method,
-            range: Range {
-                uri,
-                span: crate::document::Span { start, end: start },
-            },
-            compact_unknowns: None,
-        })
-        .map_err(|e| error_code(e).1)
+        self.editor_answer(Editor::at(uri, start, method))
+            .map_err(|e| error_code(e).1)
     }
 
     fn editor_answer(&mut self, mut request: Editor<'_>) -> Result<Answer, AnalysisError> {

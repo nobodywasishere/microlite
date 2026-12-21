@@ -43,6 +43,19 @@ pub struct Editor<'a> {
     pub compact_unknowns: Option<bool>,
 }
 
+impl<'a> Editor<'a> {
+    pub fn at(uri: &'a str, start: crate::document::Position, method: Query) -> Self {
+        Self {
+            method,
+            range: Range {
+                uri,
+                span: Span { start, end: start },
+            },
+            compact_unknowns: None,
+        }
+    }
+}
+
 pub enum Answer {
     Locations(Vec<crate::analysis::Location>),
     Hover(Option<microlite_ide::Hover>),
