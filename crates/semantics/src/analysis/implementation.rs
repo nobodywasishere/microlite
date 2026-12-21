@@ -95,6 +95,39 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    // A local factory can promise an interface but return a concrete
+    // implementation. Use that evidence only for definition navigation.
+    pub(super) fn factory_receiver(&self, node: Node<'a>) -> Option<Receiver> {
+        let recv = node.parent()?.child_by_field_name("receiver")?;
+        let call = self.single_write(recv)?;
+        let method = call.child_by_field_name("method").unwrap_or(call);
+        let targets = self.call_edges(method);
+        let [(uri, factory)] = targets.as_slice() else {
+            return None;
+        };
+        if *uri != self.uri || factory.generated || factory.kind != DeclarationKind::Method {
+            return None;
+        }
+        let def = self.local_body(factory).value?;
+        if def.has_error()
+            || def.child_by_field_name("type").is_none()
+            || def
+                .named_children(&mut def.walk())
+                .any(|n| matches!(n.kind(), "rescue" | "ensure" | "else"))
+        {
+            return None;
+        }
+        let body = def.child_by_field_name("body")?;
+        if body.named_child_count() != 1 {
+            return None;
+        }
+        let (class, _) = self.implicit_constructor(body.named_child(0)?)?;
+        Some(Receiver {
+            name: class.name,
+            class: false,
+        })
+    }
+
     pub fn implementations_at(&self, byte: usize) -> Vec<Target<'_>> {
         let Some(node) = self.token(byte) else {
             return vec![];

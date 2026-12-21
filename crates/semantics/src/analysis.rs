@@ -1930,6 +1930,20 @@ impl<'a> Ctx<'a> {
             let mut bodies = self.implementations_at(byte);
             bodies.sort_by_key(|(uri, d)| (*uri, d.start));
             bodies.dedup_by(|a, b| a.0 == b.0 && a.1.selection == b.1.selection);
+            if bodies.len() > 1
+                && let Outcome {
+                    value: Some(receiver),
+                    reason: None,
+                } = self
+                    .queries
+                    .dependencies
+                    .capture(|| self.factory_receiver(node))
+                && bodies
+                    .iter()
+                    .any(|(_, d)| d.owner() == generics::base(&receiver.name))
+            {
+                bodies.retain(|(_, d)| d.owner() == generics::base(&receiver.name));
+            }
             targets.extend(bodies);
         }
         targets

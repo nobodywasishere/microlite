@@ -455,7 +455,7 @@ impl<'a> Ctx<'a> {
 
     // Only a compiler-created constructor establishes the exact instance.
     // A custom factory can return a subtype, even with an explicit : self.
-    fn constructed(&self, expr: Node<'a>) -> Option<Receiver> {
+    pub(super) fn implicit_constructor(&self, expr: Node<'a>) -> Option<(Receiver, Call<'a>)> {
         let call = Call::from_expr(self.doc, expr)?;
         let path = expr.child_by_field_name("receiver")?;
         if self.doc.source(call.method) != "new"
@@ -467,13 +467,21 @@ impl<'a> Ctx<'a> {
         }
         let (class, _, _) = self.dispatch(expr, 0)?;
         if !class.class
-            || !self.closed_lookup(&class)
             || self.methods(&class).any(|(_, d)| d.name == "new")
             || !self
                 .constant_targets(&class.name)
                 .iter()
                 .any(|(_, d)| !d.is_abstract() && !d.generated && (d.is_class() || d.is_struct()))
         {
+            return None;
+        }
+        Some((class, call))
+    }
+
+    fn constructed(&self, expr: Node<'a>) -> Option<Receiver> {
+        let (class, call) = self.implicit_constructor(expr)?;
+        // A diagnostic also requires complete lookup and compatible arguments.
+        if !self.closed_lookup(&class) {
             return None;
         }
         let viable = self.lookup(&class, "new", false).into_iter().any(|(_, d)| {
@@ -497,7 +505,7 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    fn single_write(&self, value: Node<'a>) -> Option<Node<'a>> {
+    pub(super) fn single_write(&self, value: Node<'a>) -> Option<Node<'a>> {
         if value.kind() != "identifier" {
             return Some(value);
         }

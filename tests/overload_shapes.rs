@@ -459,3 +459,41 @@ fn one_overload_explains_navigation_result_signature_and_diagnostics() {
         assert_eq!(report["items"], json!([]), "{report}");
     }
 }
+
+#[test]
+fn abstract_return_keeps_the_body_selected_by_the_local_factory() {
+    let source = "module Reader
+  abstract def read
+end
+class Other
+  include Reader
+  def read; 1; end
+end
+class File
+  include Reader
+  def read; 2; end
+end
+def open : Reader
+  File.new
+end
+def run
+  reader = open
+  reader.re¦ad
+end";
+    assert_eq!(definitions(source), [1, 9]);
+    assert_eq!(ask(source, "implementation").as_array().unwrap().len(), 2);
+    for expr in [
+        "flag ? File.new : Other.new",
+        "return Other.new if flag; File.new",
+        "open",
+    ] {
+        assert_eq!(definitions(&source.replace("File.new", expr)), [1, 5, 9]);
+    }
+    let custom = source.replace("class File", "class File; def self.new; Other.new; end");
+    assert_eq!(definitions(&custom), [1, 5, 9]);
+    let reassigned = source.replace("reader = open", "reader = open\n  reader = other if flag");
+    assert_eq!(
+        definitions(&format!("{reassigned}\ndef other : Reader; Other.new; end")),
+        [1, 5, 9]
+    );
+}

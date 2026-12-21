@@ -49,15 +49,11 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    pub(super) fn local_return_hint(
-        &self,
-        method: &super::Declaration,
-        call: Node<'a>,
-    ) -> Outcome<Option<Receiver>> {
+    pub(super) fn local_body(&self, method: &super::Declaration) -> Outcome<Option<Node<'a>>> {
         let Some(start) = self.doc.byte_offset(method.selection.start) else {
             return Outcome::complete(None);
         };
-        let body = *self
+        *self
             .queries
             .local_bodies
             .borrow_mut()
@@ -78,9 +74,15 @@ impl<'a> Ctx<'a> {
                     Some(node) => Outcome::complete(Some(node)),
                     None => Outcome::partial(None, Reason::MissingBody),
                 }
-            });
-        // Release the map borrow before recursively inferring this body.
-        body.map(|def| {
+            })
+    }
+
+    pub(super) fn local_return_hint(
+        &self,
+        method: &super::Declaration,
+        call: Node<'a>,
+    ) -> Outcome<Option<Receiver>> {
+        self.local_body(method).map(|def| {
             let def = def?;
             if def.child_by_field_name("type").is_some()
                 || !self.can_use_local_body(call, method, def)
