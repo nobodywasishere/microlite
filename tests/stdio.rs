@@ -2130,3 +2130,16 @@ fn full_sync_reparse_matches_a_fresh_buffer_and_undo_at_utf16_positions() {
     assert_eq!(inspect(&mut client, 1), before);
     client.finish();
 }
+
+#[test]
+fn arbitrary_script_supplies_siblings_in_a_manifestless_workspace() {
+    let project = Project::new();
+    let source = "def card(x : User)\n  x.name\nend\n";
+    let leaf = project.write("view.cr", source);
+    let user = project.write("model.cr", USER);
+    project.write("serve.cr", "require \"./model\"\nrequire \"./view\"");
+    let mut c = Client::init(json!({"rootUri":project.uri("")}));
+    c.open(&leaf, source);
+    assert_eq!(c.at(&leaf, "definition", 1, 5)[0]["uri"], user);
+    c.finish();
+}

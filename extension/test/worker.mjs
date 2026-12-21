@@ -511,3 +511,24 @@ test("private host operations cannot be invoked through JSON-RPC", async t => {
   await query({ op: "file" }, file);
   assert.equal((await query("workspace/symbol", { query: "PrivateInput" }))[0].name, "PrivateInput");
 });
+
+test("automatic roots isolate production from the workspace spec suite", async t => {
+  const { query, notify } = await workspace(t);
+  const root = "file:///workspace/";
+  const file = (name, text) => notify({ op: "file" }, { uri: root + name, text });
+  const open = name => notify("textDocument/didOpen", { textDocument: {
+    uri: root + name, version: 1, languageId: "crystal", text: "Model.new"
+  } });
+  const definition = name => query("textDocument/definition", {
+    textDocument: { uri: root + name }, position: { line: 0, character: 2 }
+  });
+  file("run.cr", 'require "./leaf"\nrequire "./production"');
+  file("production.cr", "class Model; end");
+  file("spec/support_spec.cr", 'require "./mock"');
+  file("spec/mock.cr", "class Model; end");
+  open("leaf.cr");
+  open("spec/view_spec.cr");
+  assert.equal((await definition("leaf.cr"))[0].uri, root + "production.cr");
+  assert.equal((await definition("spec/view_spec.cr"))[0].uri, root + "spec/mock.cr");
+  assert.equal((await definition("leaf.cr"))[0].uri, root + "production.cr");
+});

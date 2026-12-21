@@ -247,6 +247,7 @@ impl Server {
             }
         }
         if rev.membership == rev.now || rev.imports == rev.now {
+            self.discovery.take();
             self.graphs.get_mut().unwrap().retain(|m| {
                 m.at >= rev.membership
                     && m.value

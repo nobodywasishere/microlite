@@ -85,6 +85,7 @@ pub struct Server {
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
+    discovery: OnceLock<HashMap<String, discovery::Discovery>>,
     pub(crate) projects: Vec<Project>,
     shard_roots: HashSet<String>,
     windows_files: bool,
@@ -122,6 +123,7 @@ impl Default for Server {
             previous_sdk: None,
             macro_api: Default::default(),
             graphs: Mutex::default(),
+            discovery: OnceLock::new(),
             projects: vec![],
             shard_roots: HashSet::new(),
             windows_files: cfg!(windows),
@@ -653,7 +655,17 @@ impl Server {
     ) -> Scope<'a> {
         let mut files = Vec::new();
         let mut seen = HashSet::new();
-        let mut pending: Vec<_> = self.indexed(root).into_iter().collect();
+        let mut pending: Vec<_> = if root.ends_with('/')
+            && let Some(graph) = project.and_then(|p| self.discovery_for(p))
+        {
+            graph
+                .suite(root)
+                .rev()
+                .filter_map(|path| self.indexed(path))
+                .collect()
+        } else {
+            self.indexed(root).into_iter().collect()
+        };
         while let Some((uri, index)) = pending.pop() {
             if !seen.insert(uri) || (uri != root && index.skipped(project)) {
                 continue;
@@ -721,6 +733,9 @@ impl Server {
             let files = self.graph(&key.1, project, cache);
             let mut graphs = self.graphs.lock().unwrap();
             if !graphs.iter().any(matches) {
+                if graphs.len() >= 32 {
+                    graphs.remove(0);
+                }
                 graphs.push(self.revisions.memo(
                     (key.0.to_owned(), key.1.clone()),
                     CachedGraph {
@@ -750,6 +765,9 @@ impl Server {
         // Never merge a different target just because it shares the workspace.
         let project = Project::find(&self.projects, uri);
         if let Some(project) = project {
+            if !implicit_member && let Some(root) = self.program_roots(uri).first() {
+                return self.shared_graph(root.clone(), Some(project), cache);
+            }
             let entries = &project.program().entries;
             // An invalid configuration leaves the selected target unknown.
             cache.incomplete |= entries.is_empty();

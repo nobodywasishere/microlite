@@ -493,6 +493,9 @@ fn library_discovery_follows_the_root_manifest_only_as_a_fallback() {
         (json!({"entrypoints":[]}), false),
     ] {
         let mut s = start(settings);
+        // A second root reaches view without the model. Only a valid
+        // library anchor moves db ahead of this lexical tie-breaker.
+        file(&mut s, "src/aaa", "require \"../view\"");
         file(&mut s, "src/db", "require \"./model\"\nrequire \"../view\"");
         file(&mut s, "src/model", "class Model; end");
         open(&mut s, "Model.new");

@@ -20,6 +20,7 @@ struct Node {
     missing: Vec<String>,
     conditional: bool,
     root: Option<&'static str>,
+    priority: usize,
 }
 
 #[derive(Default)]
@@ -27,6 +28,7 @@ pub(super) struct Discovery {
     ids: HashMap<String, usize>,
     nodes: Vec<Node>,
     cycles: Vec<Vec<usize>>,
+    recent: Mutex<VecDeque<(usize, Vec<usize>)>>,
 }
 
 impl Discovery {
@@ -42,6 +44,7 @@ impl Discovery {
             missing: vec![],
             conditional: false,
             root: None,
+            priority: usize::MAX,
         });
         id
     }
@@ -126,10 +129,21 @@ impl Discovery {
         }
     }
 
+    pub(super) fn suite(&self, root: &str) -> impl DoubleEndedIterator<Item = &str> {
+        self.ids
+            .get(root)
+            .into_iter()
+            .flat_map(|&i| &self.nodes[i].out)
+            .map(|&i| self.nodes[i].path.as_str())
+    }
+
     fn memberships(&self, uri: &str) -> Vec<usize> {
         let Some(&file) = self.ids.get(uri) else {
             return vec![];
         };
+        if let Some((_, roots)) = self.recent.lock().unwrap().iter().find(|(f, _)| *f == file) {
+            return roots.clone();
+        }
         let leaf = &self.nodes[file];
         let mut roots: Vec<_> = self
             .walk(file, true)
@@ -142,15 +156,43 @@ impl Discovery {
                 n.owner != leaf.owner,
                 n.purpose != leaf.purpose,
                 n.purpose != Purpose::Production,
-                n.root != Some("anchor"),
+                n.priority,
                 i,
             )
         });
+        let mut recent = self.recent.lock().unwrap();
+        recent.push_front((file, roots.clone()));
+        recent.truncate(64);
         roots
     }
 }
 
 impl Server {
+    pub(super) fn discovery_for(&self, project: &Project) -> Option<&Discovery> {
+        if !project.discovers_library() {
+            return None;
+        }
+        self.discovery
+            .get_or_init(|| {
+                self.projects
+                    .iter()
+                    .filter(|p| p.discovers_library())
+                    .map(|p| (p.root.clone(), self.discover(p)))
+                    .collect()
+            })
+            .get(&project.root)
+    }
+
+    pub(super) fn program_roots(&self, uri: &str) -> Vec<String> {
+        let Some(g) = Project::find(&self.projects, uri).and_then(|p| self.discovery_for(p)) else {
+            return vec![];
+        };
+        g.memberships(uri)
+            .into_iter()
+            .map(|i| g.nodes[i].path.clone())
+            .collect()
+    }
+
     fn discover(&self, project: &Project) -> Discovery {
         let mut g = Discovery::default();
         let mut suites: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -178,6 +220,10 @@ impl Server {
             let key = self.shard_key(path);
             let rel = key.strip_prefix(&owner).unwrap_or(&key);
             let purpose = if path[project.root.len()..].starts_with("lib/")
+                || rel.starts_with("lib/")
+                || owner
+                    .strip_prefix(self.shard_key(&project.root).as_ref())
+                    .is_some_and(|suffix| suffix.contains("/lib/"))
                 || Project::find(&self.projects, path).is_none_or(|p| p.root != project.root)
             {
                 Purpose::Dependency
@@ -239,9 +285,16 @@ impl Server {
             }
         }
         g.roots();
-        for path in project.program().entries.iter().chain(&project.library) {
+        for (rank, path) in project
+            .program()
+            .entries
+            .iter()
+            .chain(&project.library)
+            .enumerate()
+        {
             if let Some(&i) = g.ids.get(path) {
                 g.nodes[i].root = Some("anchor");
+                g.nodes[i].priority = rank;
             }
         }
         g
@@ -284,6 +337,24 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_a_body_keeps_the_topology_until_an_import_changes() {
+        let mut s = Server::default();
+        s.request(
+            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
+        );
+        let uri = "file:///p/start.cr";
+        s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":"def one; 1; end","version":1}}}));
+        assert_eq!(s.program_roots(uri), [uri]);
+        for (version, text, kept) in [
+            (2, "def one; 2; end", true),
+            (3, "require \"./next\"", false),
+        ] {
+            s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
+            assert_eq!(s.discovery.get().is_some(), kept);
+        }
+    }
 
     #[test]
     fn cycles_and_anchors_are_independent_of_index_order() {

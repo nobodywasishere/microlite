@@ -270,3 +270,98 @@ end"#;
         }
     }
 }
+
+fn automatic() -> Server {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///w"}]}}));
+    s
+}
+
+#[test]
+fn suites_load_only_matched_specs_and_their_imports_in_each_shard() {
+    let mut s = automatic();
+    for (file, text) in [
+        (
+            "src/core.cr",
+            "class Real; def call; end; end\nReal.new.mock",
+        ),
+        (
+            "src/foo/spec/support.cr",
+            "Real.new.mock\nFixture.new\nNested.new",
+        ),
+        (
+            "spec/a_spec.cr",
+            "require \"../src/core\"\nrequire \"../src/foo/spec/support\"\nReal.new.call",
+        ),
+        ("spec/b_spec.cr", "require \"./mock\"\nReal.new.call"),
+        ("spec/mock.cr", "class Real; def mock; end; end"),
+        ("spec/fixture.cr", "class Fixture; end"),
+        ("sub/shard.yml", "name: sub"),
+        ("sub/spec/c_spec.cr", "class Nested; end"),
+    ] {
+        disk(&mut s, &format!("file:///w/{file}"), Some(text));
+    }
+    let helper = "file:///w/src/foo/spec/support.cr";
+    let core = "file:///w/src/core.cr";
+    open(&mut s, helper, "Real.new.mock\nFixture.new\nNested.new");
+    open(
+        &mut s,
+        core,
+        "class Real; def call; end; end\nReal.new.mock",
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            at(&mut s, helper, "definition", 0, 10)[0]["uri"],
+            "file:///w/spec/mock.cr"
+        );
+        for line in [1, 2] {
+            assert_eq!(at(&mut s, helper, "definition", line, 1), json!([]));
+        }
+        assert_eq!(at(&mut s, core, "definition", 1, 10), json!([]));
+        assert!(
+            !at(&mut s, core, "completion", 1, 9)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["label"] == "mock")
+        );
+    }
+    let refs=s.request(json!({"id":1,"method":"textDocument/references","params":{"textDocument":{"uri":core},"position":{"line":0,"character":17},"context":{"includeDeclaration":false}}})).unwrap();
+    assert_eq!(refs["result"].as_array().unwrap().len(), 2, "{refs}");
+    disk(&mut s, "file:///w/spec/b_spec.cr", None);
+    assert_eq!(at(&mut s, helper, "definition", 0, 10), json!([]));
+    disk(&mut s, "file:///w/spec/a_spec.cr", None);
+    assert!(s.inspect_programs()["files"].get("spec/").is_none());
+}
+
+#[test]
+fn provisional_programs_follow_globs_overlays_and_disk_under_the_editor() {
+    let mut s = automatic();
+    let leaf = "file:///w/leaf.cr";
+    let root = "file:///w/arbitrary.cr";
+    let model = "file:///w/models/a.cr";
+    let source = "require \"./leaf\"\nrequire \"./models/*\"";
+    s.begin_indexing();
+    open(&mut s, leaf, "User.new");
+    let find = |s: &mut Server| at(s, leaf, "definition", 0, 2);
+    assert_eq!(find(&mut s), json!([]));
+    disk(&mut s, root, Some(source));
+    disk(&mut s, model, Some(USER));
+    assert_eq!(find(&mut s)[0]["uri"], model);
+    open(&mut s, root, source);
+    let change = |s: &mut Server, version: i32, text: &str| {
+        s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":root,"version":version},"contentChanges":[{"text":text}]}}));
+    };
+    change(&mut s, 2, "");
+    s.finish_indexing(true);
+    assert_eq!(find(&mut s), json!([]));
+    change(&mut s, 3, source);
+    assert_eq!(find(&mut s)[0]["uri"], model);
+    disk(&mut s, model, None);
+    assert_eq!(find(&mut s), json!([]));
+    disk(&mut s, model, Some(USER));
+    disk(&mut s, root, Some(""));
+    assert_eq!(find(&mut s)[0]["uri"], model);
+    s.request(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":root}}}));
+    assert_eq!(find(&mut s), json!([]));
+}

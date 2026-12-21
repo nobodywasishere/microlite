@@ -93,10 +93,13 @@ impl Server {
                 }
             }
             let root = self.shard_key(dir);
-            if text.is_some() {
-                self.shard_roots.insert(root.into_owned());
+            let changed = if text.is_some() {
+                self.shard_roots.insert(root.into_owned())
             } else {
-                self.shard_roots.remove(root.as_ref());
+                self.shard_roots.remove(root.as_ref())
+            };
+            if changed {
+                self.invalidate(ChangeSet::Input(Some(dir)));
             }
             return;
         }
