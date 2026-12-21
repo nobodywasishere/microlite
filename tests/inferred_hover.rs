@@ -1102,3 +1102,18 @@ end"#;
         "item : More::Open"
     );
 }
+
+#[test]
+fn top_level_constants_take_precedence_over_includes() {
+    let source = "def read(value : Item)\n  val¦ue\nend";
+    let lib = "module Types\n  class Item; end\nend\ninclude Types";
+    assert_eq!(
+        hover(source, lib, true)["contents"]["value"],
+        "value : Types::Item"
+    );
+    let shadow = format!("{lib}\nclass Item; end");
+    assert_eq!(
+        hover(source, &shadow, true)["contents"]["value"],
+        "value : Item"
+    );
+}

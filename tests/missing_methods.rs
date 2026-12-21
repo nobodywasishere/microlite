@@ -1065,3 +1065,17 @@ Child.new.read("")"#;
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert!(issues[0]["message"].as_str().unwrap().contains("Unbound"));
 }
+
+#[test]
+fn annotations_can_use_top_level_includes() {
+    let source = r#"module Types
+  class Item; end
+end
+include Types
+def read(value : Item); end
+class Reader
+  def read(value : Item); end
+end"#;
+    let issues = annotation_warnings(source);
+    assert!(issues.is_empty(), "{issues:?}");
+}

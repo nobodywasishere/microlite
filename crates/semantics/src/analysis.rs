@@ -334,7 +334,7 @@ impl<'a> Ctx<'a> {
                 || (base != first && self.has_constant(&qualify(scope, base)))
         };
         let mut scope = owner;
-        while !scope.is_empty() {
+        loop {
             if declares(scope) {
                 return qualify(scope, path);
             }
@@ -355,9 +355,13 @@ impl<'a> Ctx<'a> {
                     }
                 }
             }
+            // Top-level includes belong to the empty scope. A directly
+            // declared constant there still wins over every include.
+            if scope.is_empty() {
+                return path.to_owned();
+            }
             scope = outer;
         }
-        path.to_owned()
     }
 
     fn uncached_path(
