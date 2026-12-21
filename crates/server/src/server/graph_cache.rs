@@ -55,18 +55,19 @@ impl Server {
         target: &crate::target::Target,
         inputs: Option<Inputs<'_>>,
         order: Vec<usize>,
-    ) -> Live {
+    ) -> Option<Live> {
         let Some((cache, key)) = entry else {
-            return previous.recollect_with(files, target, inputs, order);
+            return previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled());
         };
         if let Some(graph) = Live::restore(cache, key, files, target, &order) {
-            return graph;
+            return Some(graph);
         }
         self.inputs.lock().unwrap().accessed = false;
-        let graph = previous.recollect_with(files, target, inputs, order);
+        let graph =
+            previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled())?;
         if !self.inputs.lock().unwrap().accessed {
             cache.write(key, &graph);
         }
-        graph
+        Some(graph)
     }
 }

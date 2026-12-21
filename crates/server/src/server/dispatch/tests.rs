@@ -186,3 +186,31 @@ fn cancelled_queries_leave_no_partial_results_and_edits_are_never_skipped() {
     let report = server.request(result("diagnostic")).unwrap();
     assert!(!report["result"]["items"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn interrupted_macro_expansion_never_publishes_a_partial_graph() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut s = Server::default();
+    let text = (0..40)
+        .map(|i| format!("{{% if true %}}def call_{i}; end{{% end %}}\n"))
+        .collect::<String>()
+        + "call_39";
+    s.load_project_cache(&[]);
+    s.load_graph_cache(&[]);
+    s.request(json!({"method":"microlite/file","params":{"uri":URI,"text":text}}));
+    s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":URI,"text":text,"version":1}}}));
+    let query = json!({"id":1,"method":"textDocument/definition","params":{"textDocument":{"uri":URI},"position":{"line":40,"character":2}}});
+    let checks = AtomicUsize::new(0);
+    let interrupted = s
+        .request_cancellable(query.clone(), move || {
+            checks.fetch_add(1, Ordering::Relaxed) >= 12
+        })
+        .unwrap();
+    assert_eq!(interrupted["error"]["code"], -32800);
+    assert_eq!(s.live.file_count(), 0);
+    assert!(s.take_graph_cache().is_none());
+    let retry = s.request(query).unwrap();
+    assert_eq!(retry["result"][0]["range"]["start"]["line"], 39, "{retry}");
+    assert!(s.take_graph_cache().is_some());
+}

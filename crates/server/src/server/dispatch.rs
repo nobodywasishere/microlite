@@ -136,7 +136,7 @@ impl Server {
         if !self.open.contains_key(uri) {
             return Err(INVALID);
         }
-        self.prepare_live(uri);
+        self.prepare_live(uri)?;
         if self.cancelled() {
             return Err(CANCELLED);
         }

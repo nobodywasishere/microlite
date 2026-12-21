@@ -399,13 +399,25 @@ impl Server {
         self.live.matches(&files, self.target(uri)).then_some(files)
     }
 
-    fn prepare_live(&mut self, uri: &str) {
+    fn prepare_live(&mut self, uri: &str) -> dispatch::Reply<()> {
         if self.live_files(uri).is_none() {
-            self.rebuild_live(uri);
+            self.rebuild_live(uri)?;
         }
+        Ok(())
     }
 
-    fn rebuild_live(&mut self, uri: &str) {
+    fn interrupted(&mut self, cache: Option<IndexCache>) -> dispatch::Reply<()> {
+        // Retry from complete entries only. In particular a startup retry
+        // must validate the SDK key again before loading the project graph.
+        if cache.is_some() {
+            self.sdk = Default::default();
+            self.graph_cache = cache;
+        }
+        self.invalidate(ChangeSet::Scope);
+        Err(dispatch::CANCELLED)
+    }
+
+    fn rebuild_live(&mut self, uri: &str) -> dispatch::Reply<()> {
         let target = Project::find(&self.projects, uri)
             .map_or(&self.default_target, |p| &p.program().target);
         // A partial scan can answer queries, but cannot attest to a graph.
@@ -450,14 +462,17 @@ impl Server {
                 sdk_key = cache
                     .as_ref()
                     .and_then(|_| self.graph_key(uri, &files, &order, None));
-                self.sdk = self.cached_expansion(
+                let Some(graph) = self.cached_expansion(
                     cache.as_mut().zip(sdk_key),
                     outgoing,
                     &files,
                     target,
                     None,
                     order,
-                );
+                ) else {
+                    return self.interrupted(cache);
+                };
+                self.sdk = graph;
                 self.previous_sdk = previous;
             }
         }
@@ -473,14 +488,17 @@ impl Server {
         let key = cache
             .as_ref()
             .and_then(|_| self.graph_key(uri, &files, &order, Some(sdk_key?)));
-        self.live = self.cached_expansion(
+        let Some(graph) = self.cached_expansion(
             cache.as_mut().zip(key),
             previous_live,
             &files,
             target,
             self.inputs_for(uri),
             order,
-        );
+        ) else {
+            return self.interrupted(cache);
+        };
+        self.live = graph;
         if let Some(cache) = cache {
             self.graph_snapshot = cache.finish();
         }
@@ -508,6 +526,7 @@ impl Server {
             Some(changes) => self.invalidate(ChangeSet::Rebuilt(changes)),
             None => self.invalidate(ChangeSet::Scope),
         }
+        Ok(())
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
@@ -905,12 +924,12 @@ mod expression_cache {
         };
         add(&mut server, "prelude", "require \"./needed\"");
         open(&mut server, MAIN, "1");
-        server.prepare_live(MAIN);
+        server.prepare_live(MAIN).unwrap();
         assert_eq!(server.sdk.file_count(), 1);
         add(&mut server, "unrelated", "class Other; end");
         assert_eq!(server.sdk.file_count(), 1);
         add(&mut server, "needed", "class Needed; end");
-        server.prepare_live(MAIN);
+        server.prepare_live(MAIN).unwrap();
         assert_eq!(server.sdk.file_count(), 2);
         add(&mut server, "needed", "class Replacement; end");
         assert_eq!(server.sdk.file_count(), 0);
@@ -936,7 +955,7 @@ mod expression_cache {
 {% end %}"#,
         );
         let observed = |s: &mut Server| {
-            s.prepare_live(MAIN);
+            s.prepare_live(MAIN).unwrap();
             s.live
                 .get(MAIN)
                 .unwrap()
@@ -982,7 +1001,7 @@ end
             }
             rpc(&mut s, "microlite/file", json!({"uri":LIB,"text":lib}));
             open(&mut s, MAIN, &source("compiler.compile"));
-            s.prepare_live(MAIN);
+            s.prepare_live(MAIN).unwrap();
             let retained = s.indexed(LIB).unwrap().1.paths.clone();
             assert!(s.indexed(MAIN).unwrap().1.methods.get("Tool").is_some());
             for (version, expr) in ["compiler.", "compiler.compil", "compiler.compile"]
@@ -997,7 +1016,7 @@ end
                         "contentChanges":[{"text":source(expr)}]
                     }),
                 );
-                s.prepare_live(MAIN);
+                s.prepare_live(MAIN).unwrap();
                 assert!(
                     retained.shared_with(&s.indexed(LIB).unwrap().1.paths),
                     "{sdk} {expr}"
@@ -1036,7 +1055,7 @@ end
                 .iter()
                 .any(|item| item["label"] == label)
         };
-        s.prepare_live(MAIN);
+        s.prepare_live(MAIN).unwrap();
         for (version, expr) in ["item.", "item.t", "item.ti", "item."].iter().enumerate() {
             rpc(
                 &mut s,
@@ -1242,7 +1261,7 @@ end
             "{% if Item.methods.first.return_type.stringify == \"Int32\" %}def numeric; end{% end %}",
         );
         let numeric = |s: &mut Server| {
-            s.prepare_live(MAIN);
+            s.prepare_live(MAIN).unwrap();
             s.index(MAIN)
                 .unwrap()
                 .declarations
@@ -1776,7 +1795,7 @@ end"#
         // The template changes, but it generates the same method, so the
         // rebuild keeps the types.
         change(&mut server, 2, &lib("1 # one"));
-        server.prepare_live(MAIN);
+        server.prepare_live(MAIN).unwrap();
         assert!(
             server.types.get(MAIN).is_some(),
             "kept after an identical rebuild"
@@ -1784,7 +1803,7 @@ end"#
         assert_eq!(hover(&mut server), "answer : Int32");
         // Now the generated method returns something else.
         change(&mut server, 3, &lib("true"));
-        server.prepare_live(MAIN);
+        server.prepare_live(MAIN).unwrap();
         assert!(
             server.types.get(MAIN).is_none(),
             "dropped after a different rebuild"

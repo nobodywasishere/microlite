@@ -892,12 +892,25 @@ impl Live {
     }
 
     pub fn recollect_with(
-        mut self,
+        self,
         files: &[(&str, &Index)],
         target: &crate::target::Target,
         inputs: Option<super::Inputs<'_>>,
         order: Vec<usize>,
     ) -> Self {
+        self.try_recollect_with(files, target, inputs, order, &|| false)
+            .expect("uninterruptible collection")
+    }
+
+    // A partially populated owner table must never escape to later queries.
+    pub fn try_recollect_with(
+        mut self,
+        files: &[(&str, &Index)],
+        target: &crate::target::Target,
+        inputs: Option<super::Inputs<'_>>,
+        order: Vec<usize>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Self> {
         let mut replay = self
             .replay
             .take()
@@ -920,6 +933,9 @@ impl Live {
         let mut finished = Vec::new();
         let mut added = Vec::with_capacity(files.len());
         for (i, &(_, index)) in files.iter().enumerate() {
+            if cancelled() {
+                return None;
+            }
             added.push(register(&mut macros, i, index, 0));
             owners.register(i, index, 0);
         }
@@ -949,6 +965,9 @@ impl Live {
             while pending.is_empty()
                 && let Some((i, added)) = sources.pop()
             {
+                if cancelled() {
+                    return None;
+                }
                 install(&mut hooks, added);
                 let (uri, index) = files[i];
                 // The previous file and all its nested invocations are done.
@@ -1017,6 +1036,9 @@ impl Live {
                     .is_some_and(|name| !macros.contains_key(name))
             {
                 continue;
+            }
+            if cancelled() {
+                return None;
             }
             let file = &mut live.effects[i];
             let depth = trail.ancestors.len();
@@ -1232,7 +1254,7 @@ impl Live {
             }
             live.macro_names.insert(name);
         }
-        live
+        Some(live)
     }
 }
 

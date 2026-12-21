@@ -24,7 +24,7 @@ impl Server {
         if let Some(report) = f.report.get() {
             return Ok(protocol::report(report));
         }
-        self.prepare_live(uri);
+        self.prepare_live(uri)?;
         let f = &self.open[uri];
         let view = f.view(self.target(uri));
         let doc = view.map_or(&f.doc, |v| &v.doc);
@@ -147,7 +147,7 @@ impl Server {
             files
         } else {
             self.types.keep(saved);
-            self.rebuild_live(uri);
+            self.rebuild_live(uri)?;
             saved = self.types.take(uri);
             let _graph = super::profile::span("graph");
             self.reachable(uri)

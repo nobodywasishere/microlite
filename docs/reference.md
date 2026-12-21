@@ -176,7 +176,7 @@ Snapshots can contain documentation, signatures, macro bodies, generated declara
 
 Hover, completion and navigation can pass queued searches, inlay hints and diagnostic requests. Microlite preserves edit order and processes small batches so searches still make progress.
 
-Native clients can send `$/cancelRequest` or cancel the request’s work progress token. The stdin reader signals the running query as soon as it reads the cancellation. The input queue holds up to 128 messages, including up to eight larger than 64 KiB. Hitting either limit can delay that signal. Searches and type inference check for cancellation between steps. A new hover alone does not stop a running search.
+Native clients can send `$/cancelRequest` or cancel the request’s work progress token. The stdin reader signals the running query as soon as it reads the cancellation. The input queue holds up to 128 messages, including up to eight larger than 64 KiB. Hitting either limit can delay that signal. Searches, type inference and macro expansion check for cancellation between steps. An interrupted expansion never publishes a partial graph. A new hover alone does not stop a running search.
 
 The VS Code worker shares a cancellation flag on desktop and in isolated web hosts. Browsers without shared memory can cancel queued requests and discard stale replies, but a running synchronous WASM call must finish first.
 
