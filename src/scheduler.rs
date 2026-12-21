@@ -481,7 +481,7 @@ impl<W: Write> Scheduler<W> {
                     .queued
                     .front()
                     .is_some_and(|f| frame_priority(f) == Some(0));
-            for entry in stdlib.by_ref().take(if batch { 0 } else { 6 }) {
+            for entry in stdlib.by_ref().take(if batch { 0 } else { 2 }) {
                 if entry.is_ok_and(|(root, path)| index(&mut self.server, &path, Some(&root))) {
                     self.indexed += 1;
                 } else {
@@ -867,7 +867,7 @@ mod tests {
     fn incomplete_navigation_retries_on_the_current_open_buffer_only() {
         let root = std::env::temp_dir().join(format!("microlite retry {}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        for name in include_str!("../stdlib.txt").lines().take(38) {
+        for name in include_str!("../stdlib.txt").lines().take(14) {
             std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
             std::fs::write(root.join(name), "").unwrap();
         }
