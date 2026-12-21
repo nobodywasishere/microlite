@@ -8,7 +8,7 @@ use crate::{
     analysis::Problem,
     index::flow::Flow,
     parameters::coverage::{self, Candidate, Verdict},
-    parameters::{Call, SlotError, match_slots},
+    parameters::{Call, SlotError},
 };
 use microlite_types::Limits;
 
@@ -254,7 +254,7 @@ impl<'a> Ctx<'a> {
         let mut mapped = vec![];
         let mut errors = vec![];
         for (_, d) in candidates {
-            match match_slots(d, call.args.iter().map(|a| a.name), true) {
+            match call.match_arguments(d, true) {
                 Ok(slots) => mapped.push((d, slots)),
                 Err(error) => errors.push((d, error)),
             }
@@ -262,7 +262,7 @@ impl<'a> Ctx<'a> {
         if mapped.is_empty() {
             return Verdict::Contradiction(shape_problem(&call, &name, &errors));
         }
-        mapped.retain(|(d, _)| d.accepts_block() == call.block.is_some());
+        mapped.retain(|(d, _)| call.block_matches(d));
         if mapped.is_empty() {
             let reason = if call.block.is_some() {
                 "does not accept a block"

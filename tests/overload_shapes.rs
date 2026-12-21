@@ -435,3 +435,27 @@ end"#;
     let hints = ask(&source.replace("write(value)", "write(text)"), "inlayHint");
     assert!(hints.to_string().contains("text:"), "{hints}");
 }
+
+#[test]
+fn one_overload_explains_navigation_result_signature_and_diagnostics() {
+    let lib =
+        "def read(key : String) : Bool; true; end\ndef read(key : Int32) : Symbol; :ok; end\n";
+    for (literal, line, ty) in [("42", 1, "Symbol"), ("\"x\"", 0, "Bool")] {
+        let source = |expr: &str| format!("{lib}result = {expr}\nresult");
+        assert_eq!(definitions(&source(&format!("re¦ad({literal})"))), [line]);
+        let hover = ask(&format!("{lib}result = read({literal})\nres¦ult"), "hover");
+        assert_eq!(hover["contents"]["value"], format!("result : {ty}"));
+        let call = source(&format!("read({literal}¦)"));
+        let help = ask(&call, "signatureHelp");
+        let active = help["activeSignature"].as_u64().unwrap() as usize;
+        assert!(
+            help["signatures"][active]["label"]
+                .as_str()
+                .unwrap()
+                .contains(ty),
+            "{help}"
+        );
+        let report = ask(&call, "diagnostic");
+        assert_eq!(report["items"], json!([]), "{report}");
+    }
+}

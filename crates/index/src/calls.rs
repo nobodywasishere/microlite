@@ -429,7 +429,17 @@ impl<'a> Call<'a> {
         {
             return None;
         }
-        map_slots(d, self.args.iter().map(|arg| arg.name), complete)
+        self.match_arguments(d, complete).ok()
+    }
+
+    /// Shared by dispatch and diagnostics after splat expansion. A failed
+    /// mapping retains the argument responsible for the mismatch.
+    pub fn match_arguments(
+        &self,
+        d: &Declaration,
+        complete: bool,
+    ) -> Result<Vec<usize>, SlotError> {
+        match_slots(d, self.args.iter().map(|arg| arg.name), complete)
     }
 
     pub fn active_parameter(&self, d: &Declaration) -> Option<usize> {

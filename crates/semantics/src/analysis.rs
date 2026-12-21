@@ -1324,8 +1324,10 @@ impl<'a> Ctx<'a> {
             && candidates.iter().all(|(_, d)| {
                 d.name == "initialize" || !crate::parameters::accepts_call(self.doc, node, d)
             });
-        let mut dispatch = crate::parameters::Dispatch::default();
-        let matches = self.select_overloads(node, candidates, depth, &mut dispatch);
+        let crate::parameters::ResolvedCall {
+            targets: matches,
+            dispatch,
+        } = self.resolve_call(node, candidates, depth);
         if !target.class
             && self.has_missing_hooks()
             && let Some(expansion) = self.missing(node, target, name, external, &matches, depth)

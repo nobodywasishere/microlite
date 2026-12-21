@@ -1,6 +1,4 @@
-pub(crate) use crate::index::calls::{
-    Call, SlotError, accepts_call, argument_for, map_slots, match_slots,
-};
+pub(crate) use crate::index::calls::{Call, SlotError, accepts_call, argument_for, map_slots};
 use crate::{
     analysis::{Ctx, Outcome, Reason, free_parameter, macro_api::MacroApi},
     document::Position,
@@ -27,6 +25,13 @@ pub enum HintLabel<'a> {
     Compact,
     Type(String),
     Parameter(&'a str),
+}
+
+/// One decision per receiver arm. Navigation can retain fallback targets
+/// while inference consults the associated incompatibility and coverage.
+pub(crate) struct ResolvedCall<'d> {
+    pub targets: Vec<(&'d str, &'d Declaration)>,
+    pub dispatch: Dispatch<'d>,
 }
 
 #[derive(Default)]
@@ -685,27 +690,27 @@ impl<'a> Ctx<'a> {
         targets: Vec<(&'b str, &'b Declaration)>,
         depth: u8,
     ) -> Vec<(&'b str, &'b Declaration)> {
-        self.select_overloads(expr, targets, depth, &mut Dispatch::default())
+        self.resolve_call(expr, targets, depth).targets
     }
 
-    pub(crate) fn select_overloads<'b>(
+    pub(crate) fn resolve_call<'b>(
         &self,
         expr: Node<'a>,
         targets: Vec<(&'b str, &'b Declaration)>,
         depth: u8,
-        dispatch: &mut Dispatch<'b>,
-    ) -> Vec<(&'b str, &'b Declaration)> {
+    ) -> ResolvedCall<'b> {
+        let mut dispatch = Dispatch::default();
         if targets.is_empty() || targets.iter().any(|(_, d)| !d.callable()) {
-            return targets;
+            return ResolvedCall { targets, dispatch };
         }
         let expr = expr
             .parent()
             .filter(|parent| parent.child_by_field_name("method") == Some(expr))
             .unwrap_or(expr);
         let Some(call) = Call::expanded(self.doc, expr) else {
-            return targets;
+            return ResolvedCall { targets, dispatch };
         };
-        let mut matches = self.matching(&call, targets.iter().copied(), depth, dispatch, None);
+        let mut matches = self.matching(&call, targets.iter().copied(), depth, &mut dispatch, None);
         // Array#[](range) and Indexable#[](index) have the same arity.
         // A variable index is common in loops. Keep both when its type
         // is unknown, and don't treat any user-defined index as an Int.
@@ -720,7 +725,7 @@ impl<'a> Ctx<'a> {
                 _ => true,
             });
         }
-        if matches.is_empty() && !dispatch.distributed {
+        let targets = if matches.is_empty() && !dispatch.distributed {
             // Retain navigation targets without supplying a return type
             // for a failed foreign call or an incompatible block shape.
             if targets
@@ -732,7 +737,8 @@ impl<'a> Ctx<'a> {
             targets
         } else {
             matches.into_iter().map(|(uri, d, _)| (uri, d)).collect()
-        }
+        };
+        ResolvedCall { targets, dispatch }
     }
 
     fn candidates(&self, call: &Call<'a>) -> impl Iterator<Item = (&str, &Declaration)> {

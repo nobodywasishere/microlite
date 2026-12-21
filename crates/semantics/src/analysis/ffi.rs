@@ -2,7 +2,7 @@
 //! methods and exported functions still use normal overload matching.
 use super::{Ctx, Declaration, Receiver, blocks::signature, generics::base, numbers};
 use crate::index::ParameterKind;
-use crate::parameters::{Call, Dispatch, map_slots};
+use crate::parameters::{Call, ResolvedCall, map_slots};
 use crate::types::TypeRef;
 use microlite_types::Limits;
 use tree_sitter::Node;
@@ -102,8 +102,10 @@ impl<'a> Ctx<'a> {
         let index = call.args.iter().position(|a| a.node == arg)?;
         let (target, name, external) = self.dispatch(expr, depth)?;
         let declarations = self.call_targets(expr, &target, &name, external);
-        let mut dispatch = Dispatch::default();
-        let selected = self.select_overloads(expr, declarations, depth, &mut dispatch);
+        let ResolvedCall {
+            targets: selected,
+            dispatch,
+        } = self.resolve_call(expr, declarations, depth);
         let [(_, method)] = selected.as_slice() else {
             return None;
         };
