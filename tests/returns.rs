@@ -741,7 +741,15 @@ end"#;
         json!({"line":6,"character":8}),
         "{target}"
     );
-    for name in ["bad", "named", "splat", "stale"] {
+    assert_eq!(
+        query(
+            lib,
+            &format!("{prefix}result = page.named\nres¦ult\nend"),
+            "hover"
+        )["contents"]["value"],
+        "result : Bool"
+    );
+    for name in ["bad", "splat", "stale"] {
         let source = format!("{prefix}result = page.{name}\nres¦ult\nend");
         assert_eq!(
             query(lib, &source, "hover")["contents"]["value"],
@@ -788,15 +796,20 @@ end"#;
         );
         assert_eq!(target, json!([]), "{call}");
     }
-    for call in [
-        "message", "label", "number", "missing", "empty", "list", "copied",
-    ] {
+    for call in ["label", "missing", "empty"] {
         let source = format!("result = Logger.new(Sink.new).{call}\nres¦ult");
         let hover = query(lib, &source, "hover");
         assert_eq!(hover["contents"]["value"], "result : _", "{call}: {hover}");
     }
-    // Stable results don't require a choice of type variable or overload.
-    for (call, expected) in [("ok", "Bool"), ("many", "String")] {
+    // Projected calls with literal arguments can bind variables and rank overloads.
+    for (call, expected) in [
+        ("ok", "Bool"),
+        ("many", "String"),
+        ("message", "String"),
+        ("list", "Array(Int32)"),
+        ("number", "Int32"),
+        ("copied", "Int32"),
+    ] {
         let source = format!("result = Logger.new(Sink.new).{call}\nres¦ult");
         let hover = query(lib, &source, "hover");
         assert_eq!(
