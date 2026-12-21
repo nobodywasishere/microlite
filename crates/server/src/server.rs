@@ -1,4 +1,5 @@
 mod carry;
+mod discovery;
 mod dispatch;
 mod expansions;
 mod graph_cache;
