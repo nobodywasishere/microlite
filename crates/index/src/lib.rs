@@ -2387,12 +2387,7 @@ impl Index {
             form: match node.kind() {
                 "alias" => Form::Alias,
                 "lib_def" => Form::Library,
-                "abstract_method_def" => Form::Abstract,
-                "class_def" | "struct_def"
-                    if node.child(0).is_some_and(|n| n.kind() == "abstract") =>
-                {
-                    Form::Abstract
-                }
+                _ if syntax::is_abstract_declaration(node) => Form::Abstract,
                 _ => Form::Ordinary,
             },
             start: full.start_byte(),

@@ -352,7 +352,9 @@ fn operation(value: &Value, class: &str, name: &str) -> Option<Operation> {
         ) => declarations::definition_name,
         ("ClassDef", "superclass") => |p| p.optional(p.get("superclass")),
         ("ClassDef" | "ModuleDef", "type_vars" | "splat_index") => declarations::type_variables,
-        ("ClassDef" | "Def", "abstract?") => |p| Some(Bool(p.raw.starts_with("abstract "))),
+        ("ClassDef" | "Def", "abstract?") => {
+            |p| Some(Bool(microlite_syntax::is_abstract_declaration(p.node)))
+        }
         ("ClassDef", "struct?") => |p| Some(Bool(p.node.kind() == "struct_def")),
         ("CStructOrUnionDef", "union?") => |p| Some(Bool(p.node.kind() == "union_def")),
         ("EnumDef", "base_type") => |p| p.optional(p.get("type")),
@@ -754,6 +756,8 @@ mod tests {
             "private def foo; end",
             &[("visibility", "private"), ("exp.name", "foo")],
         );
+        check("abstract\tdef run", &[("abstract?", "true")]);
+        check("abstract\tclass Job; end", &[("abstract?", "true")]);
         check(
             "abstract def run(&block : ->)",
             &[

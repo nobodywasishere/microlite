@@ -33,6 +33,14 @@ fn accepts_a_method_and_recovers_after_an_edit() {
     assert!(!fixed.root_node().has_error());
 }
 
+pub fn is_abstract_declaration(node: Node) -> bool {
+    match node.kind() {
+        "abstract_method_def" => true,
+        "class_def" | "struct_def" => node.child(0).is_some_and(|n| n.kind() == "abstract"),
+        _ => false,
+    }
+}
+
 pub fn ancestors(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(Some(node), |n| n.parent())
 }
