@@ -194,7 +194,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
         try {
           await client.filesReady;
           if (signal.aborted || !enabled(root)) return;
-          const ticket = await client.request("microlite/beginExpansions", { rootUri });
+          const ticket = await client.requestHost("beginExpansions", { rootUri });
           const probe = await reflection(entry, cwd);
           if (signal.aborted || !enabled(root)) return;
           const instrumented = [...args.slice(0, -1), "--stdin-filename", entry];
@@ -208,7 +208,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
             result = undefined;
           } else {
             const records = declarations(result.stdout, probe.marker, cwd, Uri);
-            client.notify("microlite/expansions", { rootUri, ticket, records });
+            client.notifyHost("expansions", { rootUri, ticket, records });
           }
         } catch (error) {
           if (signal.aborted) return;
@@ -257,7 +257,7 @@ function register(context, vscode, settingsFor, compiler, build = runBuild, clie
 
   function remove(key, state) {
     client?.generators?.compilerMissing(key, false);
-    client?.notify("microlite/beginExpansions", { rootUri: key });
+    client?.notifyHost("beginExpansions", { rootUri: key });
     cancel(state);
     state.diagnostics.dispose();
     projects.delete(key);

@@ -55,10 +55,10 @@ function host(t, send) {
     Uri: { parse, joinPath: (base, name) => parse(base + "/" + encodeURIComponent(name)) }
   };
   const context = { subscriptions: [] };
-  const client = { notify(method, result) {
-    assert.equal(method, "microlite/macroInput");
+  const client = { notifyHost(method, result) {
+    assert.equal(method, "macroInput");
     responses.push(result);
-    send?.({ method, params: result });
+    send?.({ op: method, params: result });
   } };
   const create = new Function("require", "exports", main + "\nreturn macroInputs;")(() => vscode, {});
   const inputs = create(context, client);
@@ -207,7 +207,7 @@ test("worker only drains after a query, with a separate message for requested ho
   const fake = `export function createEngine() {
     const changes = [];
     return msg => {
-      if (msg.method === "microlite/macroRequests") return { result: changes.splice(0) };
+      if (msg.op === "macroRequests") return { result: changes.splice(0) };
       if (!msg.id) { changes.push(msg.params); return; }
       return { id: msg.id, result: [] };
     };
@@ -215,7 +215,7 @@ test("worker only drains after a query, with a separate message for requested ho
   const send = data => port.onmessage({ data });
   await send({ request: { method: "initialize", id: 1 }, bytes: [],
     url: "data:text/javascript," + encodeURIComponent(fake), macroInputs: true });
-  await send({ method: "microlite/file", params: request });
+  await send({ op: "file", params: request });
   assert.equal(messages.length, 1);
   await send({ method: "textDocument/hover", id: 2 });
   assert.deepEqual(messages.slice(1), [{ id: 2, result: [] }, { macroRequests: [request] }]);

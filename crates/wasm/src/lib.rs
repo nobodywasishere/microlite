@@ -77,3 +77,19 @@ pub extern "C" fn finish_cache(kind: u32) -> usize {
         buf.len()
     })
 }
+
+// This entry point is private to the worker. Never accept host operations
+// via dispatch(), even when a caller supplies both "op" and "method".
+#[unsafe(no_mangle)]
+pub extern "C" fn host_operation() -> usize {
+    BUFFER.with_borrow_mut(|buf| {
+        let result = serde_json::from_slice(buf)
+            .ok()
+            .and_then(|op| SERVER.with_borrow_mut(|server| server.host(op)));
+        buf.clear();
+        if let Some(value) = result {
+            serde_json::to_writer(&mut *buf, &value).unwrap();
+        }
+        buf.len()
+    })
+}

@@ -56,7 +56,7 @@ for (const [root, entry, anchor, target, signature] of [
     for (const url of sources(join(root, "src"))) {
       const uri = url.href, text = readFileSync(url, "utf8");
       const lines = text.split(/\r?\n/);
-      run({ method: "microlite/file", params: { uri, text } });
+      run({ op: "file", params: { uri, text } });
       open(uri, text);
       assert.deepEqual(query(uri, "diagnostic").items, [], uri);
       symbols += checkOutline(uri, lines, query(uri, "documentSymbol"), {
@@ -198,12 +198,12 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
     } }]
   } });
   for (const url of sources(fileURLToPath(sdk))) {
-    run({ method: "microlite/stdlib", params: {
+    run({ op: "stdlib", params: {
       rootUri: sdk.href, uri: url.href, text: readFileSync(url, "utf8")
     } });
   }
   for (const url of sources(join(ameba, "src"))) {
-    run({ method: "microlite/file", params: { uri: url.href, text: readFileSync(url, "utf8") } });
+    run({ op: "file", params: { uri: url.href, text: readFileSync(url, "utf8") } });
   }
   const file = pathToFileURL(join(ameba, "src/ameba/rule/naming/binary_operator_parameter_name.cr"));
   const uri = file.href;
@@ -309,7 +309,7 @@ test("real macro members resolve before and after deleting the method in an unsa
   const api = new URL("compiler/crystal/macros.cr", sdk);
   const lines = readFileSync(api, "utf8").split(/\r?\n/);
   send("initialize", { workspaceFolders: [crystal, ameba].map(root => ({ uri: pathToFileURL(root).href })) });
-  send("microlite/stdlib", { rootUri: sdk.href, uri: api.href, text: lines.join("\n") });
+  run({ op: "stdlib", params: { rootUri: sdk.href, uri: api.href, text: lines.join("\n") } });
 
   for (const [root, file, anchor, method, owner] of [
     [crystal, "reference.cr", "@type.instance_vars.map(&.name).sort", "name", "MetaVar"],

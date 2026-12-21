@@ -34,17 +34,19 @@ export async function createEngine(bytes) {
   const wasm = instance.exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  const load = ["microlite/loadSdkCache", "microlite/loadProjectCache", "microlite/loadGraphCache"];
-  const finish = ["microlite/finishSdkCache", "microlite/finishProjectCache", "microlite/finishGraphCache"];
+  const load = ["loadSdkCache", "loadProjectCache", "loadGraphCache"];
+  const finish = ["finishSdkCache", "finishProjectCache", "finishGraphCache"];
   return (request, cancellation) => {
     // Keep binary snapshots out of the JSON protocol.
-    const saving = finish.indexOf(request.method);
+    // Extra JSON-RPC fields must never turn an editor message into a host call.
+    const op = request.method === undefined && request.jsonrpc === undefined ? request.op : undefined;
+    const saving = finish.indexOf(op);
     if (saving >= 0) {
       const size = wasm.finish_cache(saving);
       const result = size ? new Uint8Array(wasm.memory.buffer, wasm.response_buffer(), size).slice() : null;
       return { id: request.id, result };
     }
-    const loading = load.indexOf(request.method);
+    const loading = load.indexOf(op);
     const payload = loading >= 0 ? request.params : encoder.encode(JSON.stringify(request));
     const ptr = wasm.request_buffer(payload.length);
     new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
@@ -53,10 +55,16 @@ export async function createEngine(bytes) {
       return { id: request.id, result: null };
     }
     signal = cancellation instanceof Int32Array ? cancellation : undefined;
-    const length = wasm.dispatch(!!signal);
+    const host = op !== undefined;
+    const length = host ? wasm.host_operation() : wasm.dispatch(!!signal);
     signal = undefined;
-    if (!length) return null;
+    if (host && request.id == null) return null;
+    if (!length) {
+      if (host) return { id: request.id, error: { message: "Invalid host operation: " + request.op } };
+      return null;
+    }
     const response = new Uint8Array(wasm.memory.buffer, wasm.response_buffer(), length);
-    return JSON.parse(decoder.decode(response));
+    const result = JSON.parse(decoder.decode(response));
+    return host ? { id: request.id, result } : result;
   };
 }

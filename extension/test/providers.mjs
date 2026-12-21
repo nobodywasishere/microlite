@@ -843,7 +843,7 @@ test("starting compiler reflection cannot drop an in-flight definition", async t
   await host.indexing.closed.promise;
   // The build removes the old expansion snapshot while F12 is in flight.
   const pending = host.providers.get("definition")(a, pos(2, 7), {});
-  const ticket = host.checks.client.request("microlite/beginExpansions", { rootUri });
+  const ticket = host.checks.client.requestHost("beginExpansions", { rootUri });
   assert.equal((await pending)?.[0]?.uri.toString(), b.uri.toString());
   await ticket;
 });
@@ -905,7 +905,7 @@ test("non-Crystal documents, empty changes and reads after disposal have no side
   slow.resolve(user);
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(host.stopped);
-  assert.deepEqual(host.sent.map(m => m.method), ["initialize", "initialized", "microlite/indexing"]);
+  assert.deepEqual(host.sent.map(m => m.method ?? m.op), ["initialize", "initialized", "indexing"]);
 });
 
 test("documents outside the workspace schemes, such as git: copies, are never synced", async t => {
@@ -1126,7 +1126,7 @@ test("a save during indexing releases queries without waiting for the old disk r
   assert.equal((await query).contents.value, "def ready? : Bool");
   scan.resolve(other);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(host.sent.filter(m => m.method === "microlite/file").length, 1);
+  assert.equal(host.sent.filter(m => m.op === "file").length, 1);
 });
 
 test("cancelled requests are not sent and edits or closes discard pending answers", async t => {
@@ -1210,11 +1210,11 @@ test("a trusted workspace walks one configured SDK including compiler and platfo
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(host.probes, [sdk + "/string.cr"]);
   assert.deepEqual(host.directories.sort(), [...tree.keys()].sort());
-  const sources = host.sent.filter(m => m.method === "microlite/stdlib");
+  const sources = host.sent.filter(m => m.op === "stdlib");
   assert.ok(sources.every(m => m.params.rootUri === sdk));
   assert.deepEqual(sources.map(m => m.params.uri).sort(), [...files.keys()].filter(f => f.endsWith(".cr")).sort());
   assert.ok(!host.reads.some(f => /link\.cr|ignored\.md|bundle-only\.cr/.test(f)));
-  assert.ok(!host.sent.some(m => m.method === "microlite/file"), "duplicate workspace scan of SDK");
+  assert.ok(!host.sent.some(m => m.op === "file"), "duplicate workspace scan of SDK");
   const [definition] = await host.providers.get("definition")(main, pos(1, 6), {});
   assert.equal(definition.uri.toString(), sdk + "/string.cr");
 });
@@ -1291,7 +1291,7 @@ test("the bundle reads one batch ahead while the worker indexes the current batc
   const host = await activate(t, {
     files, manifest: ["core.cr", "", ...rest], documents: [a, doc(userUri, user)]
   });
-  const indexed = () => host.sent.filter(m => m.method === "microlite/stdlib");
+  const indexed = () => host.sent.filter(m => m.op === "stdlib");
   assert.deepEqual(indexed().map(m => m.params.uri), [sdk + "/core.cr"]);
   assert.ok(host.sent.indexOf(indexed()[0]) < host.sent.findIndex(m => m.method === "textDocument/didOpen"));
   // Queries don't wait for the background batches.
@@ -1301,13 +1301,13 @@ test("the bundle reads one batch ahead while the worker indexes the current batc
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(indexed().length, 9);
   assert.equal(host.reads.filter(f => f.startsWith(sdk + "/lib/")).length, 16);
-  assert.equal(host.sent.at(-1).method, "microlite/barrier");
+  assert.equal(host.sent.at(-1).op, "barrier");
   host.delay = false;
   host.replies.shift()();
   await host.indexing.closed.promise;
   assert.equal(indexed().length, 18);
   assert.ok(indexed().every(m => m.params.rootUri === sdk));
-  assert.equal(host.sent.filter(m => m.method === "microlite/barrier").length, 3);
+  assert.equal(host.sent.filter(m => m.op === "barrier").length, 3);
   assert.deepEqual(host.directories, []);
 });
 
@@ -1598,7 +1598,7 @@ for (const [file, language, browser] of [
     host.events.get("save")(template);
     host.events.get("close")(template);
     if (browser) {
-      const saved = host.sent.find(m => m.method === "microlite/file").params;
+      const saved = host.sent.find(m => m.op === "file").params;
       assert.equal(saved.text, template.getText());
       assert.equal(saved.languageId, "html.ecr");
       assert.equal(host.sent.at(-1).method, "textDocument/didClose");
@@ -1983,10 +1983,10 @@ test("desktop rechecks unchanged callers when compiler macro overloads arrive or
     assert.deepEqual(host.diagnostics.get(main)?.map(d => d.code), expected);
   }
   await check(["argument-count"]);
-  const ticket = await client.request("microlite/beginExpansions", { rootUri });
-  client.notify("microlite/expansions", { rootUri, ticket, records: [[lib, 1, 1, "", "def probe; end"]] });
+  const ticket = await client.requestHost("beginExpansions", { rootUri });
+  client.notifyHost("expansions", { rootUri, ticket, records: [[lib, 1, 1, "", "def probe; end"]] });
   await check([]);
-  await client.request("microlite/beginExpansions", { rootUri });
+  await client.requestHost("beginExpansions", { rootUri });
   await check(["argument-count"]);
 });
 

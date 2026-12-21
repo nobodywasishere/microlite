@@ -55,23 +55,24 @@ function listen(port) {
         data = data.request;
       }
       const dispatch = await engine;
-      if (data.method === "microlite/barrier") {
+      const op = data.method === undefined && data.jsonrpc === undefined ? data.op : undefined;
+      if (op === "barrier") {
         // Backpressure for the background indexer. Earlier notifications are done.
-        port.postMessage({ jsonrpc: "2.0", id: data.id, result: null });
+        port.postMessage({ id: data.id, result: null });
         return;
       }
       const { cancellation, ...request } = data;
-      if (request.method === "microlite/loadGraphCache") cachingGraph = true;
+      if (op === "loadGraphCache") cachingGraph = true;
       const response = dispatch(request, cancellation);
       if (response) port.postMessage(response);
       // Typing and indexing notifications never wait for host I/O. Drain
       // requests after the query that actually evaluated the macro.
       if (macroInputs && response && data.method !== "initialize") {
-        const { result } = dispatch({ id: 0, method: "microlite/macroRequests", params: {} });
+        const { result } = dispatch({ id: 0, op: "macroRequests", params: {} });
         if (result?.length) port.postMessage({ macroRequests: result });
       }
       if (cachingGraph && response) {
-        const { result: graphCache } = dispatch({ id: 0, method: "microlite/finishGraphCache" });
+        const { result: graphCache } = dispatch({ id: 0, op: "finishGraphCache" });
         if (graphCache) {
           cachingGraph = false;
           port.postMessage({ graphCache });

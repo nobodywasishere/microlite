@@ -276,7 +276,7 @@ async function loadLibrary(context, client) {
   };
   const cache = manifest && ((local && await snapshot(local)) ?? await snapshot(Uri.joinPath(bundled, "index.bin")));
   const caching = !!(local || cache);
-  if (caching) await client.request("microlite/loadSdkCache", cache || new Uint8Array());
+  if (caching) await client.requestHost("loadSdkCache", cache || new Uint8Array());
 
   const rootUri = root.toString();
   let loaded = 0;
@@ -296,7 +296,7 @@ async function loadLibrary(context, client) {
   function send(batch) {
     for (const file of batch) {
       if (!file || client.stopped) continue;
-      client.notify("microlite/stdlib", file, true);
+      client.notifyHost("stdlib", file, true);
       loaded++;
     }
   }
@@ -329,16 +329,16 @@ async function loadLibrary(context, client) {
     // Keep only one batch in its queue so interactive requests can pass.
     const queue = batches();
     let next = await queue.next();
-    if (next.done && loaded && !client.stopped) await client.request("microlite/barrier");
+    if (next.done && loaded && !client.stopped) await client.requestHost("barrier");
     while (!next.done && !client.stopped) {
       send(next.value);
-      const [, following] = await Promise.all([client.request("microlite/barrier"), queue.next()]);
+      const [, following] = await Promise.all([client.requestHost("barrier"), queue.next()]);
       if (client.stopped) return;
       client.indexing.library(loaded, total);
       next = following;
     }
     if (caching && !client.stopped) {
-      const bytes = await client.request("microlite/finishSdkCache");
+      const bytes = await client.requestHost("finishSdkCache");
       if (bytes && local && !client.scanFailed) {
         try {
           await workspace.fs.createDirectory(storage);
@@ -410,7 +410,7 @@ function generatorHost(context, client) {
     p.reason = undefined;
     if (revoke) projects.delete(p.key);
     show();
-    client.notify("microlite/invalidateRuns", { rootUri: p.key });
+    client.notifyHost("invalidateRuns", { rootUri: p.key });
   }
 
   async function allow(key) {
@@ -438,7 +438,7 @@ function generatorHost(context, client) {
   async function accept(request) {
     const { rootUri, ticket } = request;
     const folder = workspace.workspaceFolders?.find(f => f.uri.toString().replace(/\/?$/, "/") === rootUri);
-    const reply = (state, text) => client.notify("microlite/macroInput", { ticket, state, text });
+    const reply = (state, text) => client.notifyHost("macroInput", { ticket, state, text });
     if (!folder) return reply("unavailable");
     const p = project(folder);
     const generation = p.generation;
@@ -553,7 +553,7 @@ function macroInputs(context, client) {
   }
 
   function send(ticket, result) {
-    client.notify("microlite/macroInput", { ticket, ...result });
+    client.notifyHost("macroInput", { ticket, ...result });
   }
 
   async function update(file) {
@@ -686,16 +686,32 @@ async function connect(context) {
     changed.fire(uri);
   }
 
-  function notify(method, params, background = false) {
+  function notify(method, params, background) {
+    send({ jsonrpc: "2.0", method, params }, background);
+  }
+
+  function notifyHost(op, params, background) {
+    send({ op, params }, background);
+  }
+
+  function send(message, background) {
     if (failure) return;
-    const message = { jsonrpc: "2.0", method, params };
+    const { params } = message;
     if (background) worker.postMessage(message);
     else refresh(params.textDocument?.uri ?? params.uri ?? params.rootUri, message);
   }
 
   function request(method, params, token) {
+    return call({ jsonrpc: "2.0", id: ++id, method, params }, token);
+  }
+
+  function requestHost(op, params) {
+    return call({ op, id: ++id, params });
+  }
+
+  function call(message, token) {
     if (failure) return Promise.reject(failure);
-    const message = { jsonrpc: "2.0", id: ++id, method, params };
+    const { method, params } = message;
     // A synchronous WASM call cannot receive another worker message. On
     // desktop and isolated web hosts it can still read this request's flag.
     const background = method === "textDocument/inlayHint" ||
@@ -711,7 +727,7 @@ async function connect(context) {
     });
     // Starting reflection removes the previous compiler snapshot, even if
     // the new build is later cancelled or cannot produce any records.
-    if (method === "microlite/beginExpansions") refresh(params.rootUri);
+    if (message.op === "beginExpansions") refresh(params.rootUri);
     function cancel() {
       const entry = pending.get(message.id);
       if (!entry) return;
@@ -740,13 +756,13 @@ async function connect(context) {
     const capabilities = { textDocument: { completion: { completionItem: { labelDetailsSupport: true } } } };
     await request("initialize", { processId: null, capabilities, workspaceFolders, microliteHost });
     notify("initialized", {});
-    notify("microlite/indexing", { active: true }, true);
+    notifyHost("indexing", { active: true }, true);
     indexing = indexingStatus();
   } finally {
     if (browser) URL.revokeObjectURL(url);
   }
   const client = {
-    notify, request, refresh, hints, changed, workspaceFolders, indexing, stale: new Set(),
+    notify, request, notifyHost, requestHost, refresh, hints, changed, workspaceFolders, indexing, stale: new Set(),
     get revision() { return revision; },
     get stopped() { return !!failure; }
   };
@@ -819,7 +835,7 @@ function syncFiles(context, client, library) {
     reading.delete(key);
     // An open buffer wins until didClose. Its watcher event can arrive
     // in the middle of a request for another file, long after the save.
-    client.notify("microlite/file", { uri: key, text }, indexing || overlaid(key));
+    client.notifyHost("file", { uri: key, text }, indexing || overlaid(key));
   }
 
   context.subscriptions.push(watcher,
@@ -832,7 +848,7 @@ function syncFiles(context, client, library) {
       // A close can arrive before the disk watcher's change event.
       reading.get(uri)?.();
       reading.delete(uri);
-      client.notify("microlite/file", { uri, text: doc.getText(), languageId: languageId(doc) }, true);
+      client.notifyHost("file", { uri, text: doc.getText(), languageId: languageId(doc) }, true);
     }),
     watcher.onDidCreate(uri => refresh(uri)),
     watcher.onDidChange(uri => refresh(uri)),
@@ -848,8 +864,8 @@ function syncFiles(context, client, library) {
       const [bytes, graph] = await Promise.all([cache, Uri.joinPath(storage, "graph.bin")]
         .map(uri => workspace.fs.readFile(uri).catch(() => new Uint8Array())));
       if (stopped || client.stopped) return;
-      await client.request("microlite/loadProjectCache", bytes);
-      await client.request("microlite/loadGraphCache", graph);
+      await client.requestHost("loadProjectCache", bytes);
+      await client.requestHost("loadGraphCache", graph);
     }
     const limit = 10000;
     const exclude = "**/{.git,node_modules}/**";
@@ -869,11 +885,11 @@ function syncFiles(context, client, library) {
     for (let i = 0; i < total && !stopped && !client.stopped; i += 8) {
       const end = Math.min(i + 8, total);
       await Promise.all(files.slice(i, end).map(uri => refresh(uri, false, true)));
-      await client.request("microlite/barrier");
+      await client.requestHost("barrier");
       client.indexing.workspace(end, total);
     }
     if (cache && !stopped && !client.stopped) {
-      const bytes = await client.request("microlite/finishProjectCache");
+      const bytes = await client.requestHost("finishProjectCache");
       if (bytes && !client.scanFailed) {
         try {
           await workspace.fs.createDirectory(storage);
@@ -1010,7 +1026,7 @@ function configureProjects(context, client) {
     client.generators.clear(folder.uri);
     if (checks) {
       checks.clear(folder.uri);
-      client.notify("microlite/beginExpansions", { rootUri: folder.uri });
+      client.notifyHost("beginExpansions", { rootUri: folder.uri });
     } else client.refresh(folder.uri);
     vscode.window.showWarningMessage(
       "Microlite: .microlite.json changed in " + folder.name + ". Reload the window to update analysis and resume build checks.",
@@ -1371,7 +1387,7 @@ exports.activate = async context => {
   client.filesReady = syncFiles(context, client, library);
   Promise.allSettled([client.filesReady, library?.index()]).then(results => {
     client.indexed = results.every(result => result.status === "fulfilled");
-    client.notify("microlite/indexing", { active: false, complete: client.indexed && !client.scanFailed }, true);
+    client.notifyHost("indexing", { active: false, complete: client.indexed && !client.scanFailed }, true);
     client.indexing.dispose();
     // Answers given during indexing used a partial index. Ask again.
     client.hints.fire();

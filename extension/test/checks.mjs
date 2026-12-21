@@ -340,12 +340,12 @@ function snapshotClient() {
   const messages = [];
   let ticket = 0;
   return { messages,
-    async request(method, { rootUri }) {
-      assert.equal(method, "microlite/beginExpansions");
+    async requestHost(method, { rootUri }) {
+      assert.equal(method, "beginExpansions");
       assert.match(rootUri, /^file:/);
       return ++ticket;
     },
-    notify(method, params) { messages.push({ method, ...params }); }
+    notifyHost(method, params) { messages.push({ method, ...params }); }
   };
 }
 
@@ -365,13 +365,13 @@ test("a trusted compiler check imports only its own valid macro records even if 
     marker + "INVALID", encode([app, -1, 4, "", "x"]), encode(record)].join("\r\n");
   check.resolve({ ...failure(frame(app, "real error")), stdout });
   await until(() => h.errors.has(app));
-  assert.deepEqual(client.messages, [{ method: "microlite/expansions", rootUri: uri(h.a).toString(),
+  assert.deepEqual(client.messages, [{ method: "expansions", rootUri: uri(h.a).toString(),
     ticket: 1, records: [[uri(app).toString(), ...record.slice(1)]] }]);
   assert.equal(h.errors.get(app)[0].message, "real error");
   assert.equal(h.calls.length, 1);
   h.enabled = false;
   h.configure();
-  assert.equal(client.messages.at(-1).method, "microlite/beginExpansions");
+  assert.equal(client.messages.at(-1).method, "beginExpansions");
 });
 
 test("a pinned target checks the selected entry with its flags and skips compiler reflection", async t => {

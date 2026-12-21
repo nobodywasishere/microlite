@@ -141,7 +141,7 @@ function host(t, { trusted = true, browser = false, remoteName } = {}) {
   const context = { subscriptions: [] };
   const client = {
     workspaceFolders: [a, b].map(f => ({ uri: String(f.uri) })), stale: new Set(),
-    notify(method, params) { messages.push({ method, ...params }); }
+    notifyHost(method, params) { messages.push({ method, ...params }); }
   };
   const load = name => {
     if (name === "vscode") return vscode;
@@ -175,7 +175,7 @@ test("session authorization is affirmative, per folder, revocable and independen
   assert.equal(h.calls.length, 0);
   await h.consent();
   assert.equal(h.items[0].visible, false);
-  assert.deepEqual(h.messages.at(-1), { method: "microlite/invalidateRuns", rootUri: String(a.uri) });
+  assert.deepEqual(h.messages.at(-1), { method: "invalidateRuns", rootUri: String(a.uri) });
   await h.accept(request());
   assert.equal(h.messages.at(-1).text, output);
   assert.equal(h.calls.length, 1);
@@ -265,7 +265,7 @@ test("invalidate on a dirty transition and on discard, without rerunning on ever
   assert.deepEqual(h.calls, []);
   h.workspace.textDocuments = [];
   h.changed(uri);
-  assert.equal(h.messages.at(-1).method, "microlite/invalidateRuns");
+  assert.equal(h.messages.at(-1).method, "invalidateRuns");
   await h.accept(request());
   assert.equal(h.messages.at(-1).text, output);
 });

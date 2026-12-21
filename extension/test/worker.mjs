@@ -11,9 +11,12 @@ async function workspace(t) {
   const bytes = await readFile(new URL("../microlite.wasm", import.meta.url));
   const url = new URL("../engine.js", import.meta.url).href;
   let id = 0;
-  const notify = (method, params) => worker.postMessage({ jsonrpc: "2.0", method, params });
-  async function query(method, params) {
-    const request = { jsonrpc: "2.0", id: ++id, method, params };
+  const message = (operation, params) => typeof operation === "string"
+    ? { jsonrpc: "2.0", method: operation, params }
+    : { ...operation, params };
+  const notify = (operation, params) => worker.postMessage(message(operation, params));
+  async function query(operation, params) {
+    const request = { ...message(operation, params), id: ++id };
     worker.postMessage(id === 1 ? { bytes, url, request } : request);
     const [response] = await once(worker, "message");
     assert.ifError(response.fatal);
@@ -38,7 +41,7 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
   const text = 'class User\n  def name : String\n    "hello"\n  end\nend\n';
   const at = character => ({ textDocument: { uri: main }, position: { line: 2, character } });
   const names = async () => (await query("textDocument/completion", at(5))).map(i => i.label);
-  notify("microlite/file", { uri: user, text });
+  notify({ op: "file" }, { uri: user, text });
   notify("textDocument/didOpen", { textDocument: {
     uri: main, version: 1, languageId: "crystal",
     text: 'require "./user"\nuser = User.new\nuser.name\n'
@@ -53,7 +56,7 @@ test("the packaged worker answers against unsaved Crystal files", { timeout: 100
     textDocument: { uri: user, version: 2 },
     contentChanges: [{ text: text.replace("name", "nickname") }]
   });
-  await query("microlite/barrier");
+  await query({ op: "barrier" });
   const changed = await names();
   assert.ok(changed.includes("nickname"));
   assert.ok(!changed.includes("name"));
@@ -66,7 +69,7 @@ test("mapped return types survive unrelated SDK constructors and follow unsaved 
   const sdk = new URL("../stdlib/", import.meta.url);
   for (const path of ["array.cr", "slice.cr", "string.cr", "yaml/from_yaml.cr"]) {
     const file = new URL(path, sdk);
-    notify("microlite/stdlib", { rootUri: sdk.href, uri: file.href, text: await readFile(file, "utf8") });
+    notify({ op: "stdlib" }, { rootUri: sdk.href, uri: file.href, text: await readFile(file, "utf8") });
   }
   const uri = "file:///workspace/app.cr";
   const dependency = "file:///workspace/chunk.cr";
@@ -76,7 +79,7 @@ test("mapped return types survive unrelated SDK constructors and follow unsaved 
     String.new(@data)
   end
 end`;
-  notify("microlite/file", { uri: dependency, text: library });
+  notify({ op: "file" }, { uri: dependency, text: library });
   const text = `require "./chunk"
 require "yaml/from_yaml"
 def read(chunks : Array(Chunk), flag : Bool)
@@ -182,7 +185,7 @@ test("the SDK forwards a missing call through a generated method after edits", {
   const { query, notify } = await workspace(t);
   const sdk = new URL("../stdlib/", import.meta.url);
   const object = new URL("object.cr", sdk);
-  notify("microlite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
+  notify({ op: "stdlib" }, { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
   const uri = "file:///workspace/reader.cr";
   const source = `require "object"
 class Row
@@ -233,7 +236,7 @@ test("Crystal's delegate preserves the receiver type through a splat and block",
   const { query, notify } = await workspace(t);
   const sdk = new URL("../stdlib/", import.meta.url);
   const object = new URL("object.cr", sdk);
-  notify("microlite/stdlib", { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
+  notify({ op: "stdlib" }, { rootUri: sdk.href, uri: object.href, text: await readFile(object, "utf8") });
   const uri = "file:///workspace/books.cr";
   const text = `require "object"
 class Book
@@ -271,7 +274,7 @@ test("macro editing follows the bundled SDK through incomplete and unsaved expre
   const sdk = new URL("../stdlib/", import.meta.url);
   const file = new URL("compiler/crystal/macros.cr", sdk);
   const text = await readFile(file, "utf8");
-  notify("microlite/stdlib", { rootUri: sdk.href, uri: file.href, text });
+  notify({ op: "stdlib" }, { rootUri: sdk.href, uri: file.href, text });
   const uri = "file:///workspace/macros.cr";
   let version = 0;
   async function at(method, source) {
@@ -349,8 +352,8 @@ end
 def show(item : Entry)
   embed("cache/output.cr")
 end`;
-  notify("microlite/file", { uri: main, text: caller });
-  notify("microlite/file", { uri: generated, text:
+  notify({ op: "file" }, { uri: main, text: caller });
+  notify({ op: "file" }, { uri: generated, text:
     '#<loc:push>(#<loc:"views/show.ecr",1,4> old.name )#<loc:pop>.to_s io' });
   notify("textDocument/didOpen", { textDocument: {
     uri, version: 1, languageId: "html.ecr", text: "<%= old.name %>"
@@ -367,7 +370,7 @@ end`;
   change(3, "\n💡<%= current. %>");
   const items = await query("textDocument/completion", at(14));
   assert.ok(items.some(i => i.label === "title"));
-  notify("microlite/file", { uri: generated, text: null });
+  notify({ op: "file" }, { uri: generated, text: null });
   assert.deepEqual(await query("textDocument/definition", at(8)), []);
 });
 
@@ -376,22 +379,22 @@ test("run results update the WASM index and expire across saves", async t => {
   const uri = "file:///workspace/main.cr";
   const tool = "file:///workspace/gen.cr";
   const target = line => query("textDocument/definition", {textDocument: {uri}, position: {line, character: 6}});
-  notify("microlite/file", {uri: tool, text: "puts ARGV.first"});
+  notify({ op: "file" }, {uri: tool, text: "puts ARGV.first"});
   notify("textDocument/didOpen", {textDocument: {uri, version: 1,
     text: 'class Box\n  {{ run("./gen", "a b", "") }}\nend\nBox.count\nBox.size'}});
   assert.deepEqual(await target(3), []);
-  const [job] = await query("microlite/macroRequests", {});
+  const [job] = await query({ op: "macroRequests" }, {});
   assert.deepEqual(job.argv, ["a b", ""]);
   assert.equal(job.uri, tool);
-  notify("microlite/macroInput", {ticket: job.ticket, state: "file", text: "def self.count; 42; end\n"});
+  notify({ op: "macroInput" }, {ticket: job.ticket, state: "file", text: "def self.count; 42; end\n"});
   assert.equal((await target(3))[0].uri, uri);
-  assert.deepEqual(await query("microlite/macroRequests", {}), []);
-  notify("microlite/invalidateRuns", {rootUri: "file:///workspace"});
-  notify("microlite/macroInput", {ticket: job.ticket, state: "file", text: "def self.count; 42; end\n"});
+  assert.deepEqual(await query({ op: "macroRequests" }, {}), []);
+  notify({ op: "invalidateRuns" }, {rootUri: "file:///workspace"});
+  notify({ op: "macroInput" }, {ticket: job.ticket, state: "file", text: "def self.count; 42; end\n"});
   assert.deepEqual(await target(3), []);
-  const [retry] = await query("microlite/macroRequests", {});
+  const [retry] = await query({ op: "macroRequests" }, {});
   assert.notEqual(retry.ticket, job.ticket);
-  notify("microlite/macroInput", {ticket: retry.ticket, state: "file", text: "def self.size; 42; end\n"});
+  notify({ op: "macroInput" }, {ticket: retry.ticket, state: "file", text: "def self.size; 42; end\n"});
   assert.equal((await target(4))[0].uri, uri);
   assert.deepEqual(await target(3), []);
 });
@@ -400,7 +403,7 @@ test("the WASM worker expands SDK ECR from live buffers without launching a gene
   const {query, notify} = await workspace(t);
   const uri = "file:///workspace/main.cr", view = "file:///workspace/view.ecr";
   const target = line => query("textDocument/definition", {textDocument: {uri}, position: {line, character: 6}});
-  notify("microlite/stdlib", {rootUri: "file:///sdk", uri: "file:///sdk/ecr/process.cr", text: "# SDK"});
+  notify({ op: "stdlib" }, {rootUri: "file:///sdk", uri: "file:///sdk/ecr/process.cr", text: "# SDK"});
   notify("textDocument/didOpen", {textDocument: {uri, version: 1,
     text: 'class Box\n  {{ run("ecr/process", "view.ecr", "io") }}\nend\nBox.count\nBox.size'}});
   notify("textDocument/didOpen", {textDocument: {uri: view, version: 1, text: "<% def self.count; end %>"}});
@@ -409,7 +412,7 @@ test("the WASM worker expands SDK ECR from live buffers without launching a gene
     contentChanges: [{text: "<% def self.size; end %>"}]});
   assert.deepEqual(await target(3), []);
   assert.equal((await target(4))[0].uri, uri);
-  assert.deepEqual(await query("microlite/macroRequests", {}), []);
+  assert.deepEqual(await query({ op: "macroRequests" }, {}), []);
 });
 
 test("interactive reads pass queued searches and reports without crossing changes or barriers", async () => {
@@ -437,7 +440,7 @@ test("interactive reads pass queued searches and reports without crossing change
   send({ id: 5, method: "textDocument/inlayHint" });
   send({ id: 6, method: "workspace/symbol" });
   send({ method: "$/cancelRequest", params: { id: 6 } });
-  send({ id: 7, method: "microlite/barrier" });
+  send({ id: 7, op: "barrier" });
   await send({ id: 8, method: "textDocument/signatureHelp" });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(messages.filter(m => !m.error).map(m => [m.id, m.result]), [
@@ -473,12 +476,12 @@ test("WASM observes cancellation during a reference search and retries the same 
 test("SDK snapshots follow source contents across roots and leave project files out", async t => {
   async function scan(cache, rootUri, method) {
     const { query, notify } = await workspace(t);
-    await query("microlite/loadSdkCache", cache);
+    await query({ op: "loadSdkCache" }, cache);
     const uri = rootUri + "/prelude.cr";
-    notify("microlite/stdlib", { rootUri, uri, text: "class Item\n  def " + method + "; end\nend" });
+    notify({ op: "stdlib" }, { rootUri, uri, text: "class Item\n  def " + method + "; end\nend" });
     const main = "file:///workspace/main.cr";
-    notify("microlite/file", { uri: main, text: "class ProjectOnly; end" });
-    const bytes = await query("microlite/finishSdkCache");
+    notify({ op: "file" }, { uri: main, text: "class ProjectOnly; end" });
+    const bytes = await query({ op: "finishSdkCache" });
     notify("textDocument/didOpen", { textDocument: {
       uri: main, version: 1, text: "# See `Item#" + method + "`"
     } });

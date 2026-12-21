@@ -17,7 +17,7 @@ function scan(dir) {
     if (item.isDirectory() && !["node_modules", ".git"].includes(item.name)) scan(file);
     if (!item.isFile() || !file.endsWith(".cr")) continue;
     const uri = pathToFileURL(file).href;
-    run({ method: "microlite/file", params: { uri, text: readFileSync(file, "utf8") } });
+    run({ op: "file", params: { uri, text: readFileSync(file, "utf8") } });
     files++;
   }
 }

@@ -1,7 +1,8 @@
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createEngine } from "../engine.js";
@@ -9,14 +10,31 @@ import { createEngine } from "../engine.js";
 // Supply identical library inputs, independent of Crystal on the test machine.
 const isolated = { capabilities: {}, initializationOptions: { stdlibPath: false } };
 
-function native(messages) {
-  const input = messages.map(message => {
+async function native(messages) {
+  const frames = messages.map(message => {
     const body = JSON.stringify(message);
     return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
-  }).join("");
-  const { status, error, stderr, stdout } = spawnSync(process.env.MICROLITE, ["--stdio"], { input, timeout: 10000 });
-  assert.ifError(error);
-  assert.equal(status, 0, stderr.toString());
+  });
+  const child = spawn(process.env.MICROLITE, ["--stdio"], { timeout: 15000 });
+  const chunks = [];
+  let stderr = "";
+  child.stdout.on("data", data => chunks.push(data));
+  child.stderr.on("data", data => {
+    stderr += data;
+    if (!child.stdin.writableEnded && stderr.includes("complete=true")) {
+      child.stdin.end(frames.slice(2).join(""));
+    }
+  });
+  // The native server reads the SDK itself. Wait for the complete scan
+  // before replaying queries that depend on non-priority sources.
+  if (messages[0].params.initializationOptions?.stdlibPath) {
+    child.stdin.write(frames.slice(0, 2).join(""));
+  } else {
+    child.stdin.end(frames.join(""));
+  }
+  const [status] = await once(child, "close");
+  assert.equal(status, 0, stderr);
+  const stdout = Buffer.concat(chunks);
   const replies = [];
   for (let rest = stdout; rest.length;) {
     const split = rest.indexOf("\r\n\r\n");
@@ -86,7 +104,7 @@ test("native and WASM agree through unsaved edits and undo", { skip: !process.en
   send("exit");
 
   const replies = messages.map(run).filter(Boolean);
-  assert.deepEqual(native(messages), replies);
+  assert.deepEqual(await native(messages), replies);
   const results = replies.map((reply, i) => {
     assert.equal(reply.id, i);
     assert.ifError(reply.error);
@@ -145,7 +163,7 @@ test("type and argument hints agree on UTF-16 positions and unsaved changes acro
     { jsonrpc: "2.0", method: "exit" }
   ];
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
   const type = (line, character, name) => ({
     position: { line, character }, kind: 1, label: ": " + name, paddingLeft: true
   });
@@ -284,7 +302,7 @@ test("navigation and editing agree across native stdio and the WASM worker as th
   }
   await send("shutdown", null, true);
   await send("exit");
-  assert.deepEqual(native(messages), replies);
+  assert.deepEqual(await native(messages), replies);
 });
 
 async function session() {
@@ -300,11 +318,11 @@ async function session() {
     replies.push(reply);
     return reply.result;
   }
-  return { send, messages, replies };
+  return { send, messages, replies, run };
 }
 
 test("bundled standard library imports and navigation agree across WASM and native", async () => {
-  const { send, messages, replies } = await session();
+  const { send, messages, replies, run } = await session();
   const library = new URL("../stdlib/", import.meta.url);
   const rootUri = library.href.slice(0, -1);
   // Only the inputs sent over the protocol should participate in these programs.
@@ -314,7 +332,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
     { path: "src/main.cr", name: "feature", flags: ["feature"] }
   ];
   send("initialize", {
-    ...isolated,
+    ...isolated, initializationOptions: { stdlibPath: fileURLToPath(library) },
     workspaceFolders: [{ uri: "memfs:///reports" }, { uri: root, microlite: { entrypoints } }],
     microliteHost: { platform: "darwin", arch: "arm64" }
   }, true);
@@ -325,7 +343,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
     const url = new URL(name, library);
     const source = { uri: url.href, text: await readFile(url, "utf8") };
     files.set(name, source);
-    send("microlite/stdlib", { ...source, rootUri });
+    run({ op: "stdlib", params: { ...source, rootUri } });
   }
   const file = name => files.get(name + ".cr");
   const textDocument = { uri: "file:///workspace/client.cr" };
@@ -549,9 +567,11 @@ test("bundled standard library imports and navigation agree across WASM and nati
   assert.equal(missing(), false); // unresolved require
   open({ ...other, text: "" });
   assert.equal(missing(), true);
-  send("microlite/indexing", { active: true });
-  assert.equal(missing(), false);
-  send("microlite/indexing", { active: false });
+  // Simulate a partial scan only on the worker, outside the LSP transcript.
+  run({ op: "indexing", params: { active: true } });
+  const partial = run({ id: "partial", method: "textDocument/diagnostic", params: { textDocument: main } });
+  assert.ok(!partial.result.items.some(d => d.code === "undefined-method"));
+  run({ op: "indexing", params: { active: false } });
   assert.equal(missing(), true);
   const edit = (version, text) => send("textDocument/didChange", {
     textDocument: { ...other, version }, contentChanges: [{ text }]
@@ -573,7 +593,7 @@ test("bundled standard library imports and navigation agree across WASM and nati
   assert.equal(missing(), false);
   send("shutdown", null, true);
   send("exit");
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
 });
 
 test("platform guards in the full prelude keep missing-method diagnostics active", async () => {
@@ -588,7 +608,7 @@ test("platform guards in the full prelude keep missing-method diagnostics active
     const send = (method, params) => run({ jsonrpc: "2.0", method, params, id: 1 }).result;
     send("initialize", { ...isolated, microliteHost: { platform, arch: "x64" },
       workspaceFolders: [{ uri: "memfs:///demo" }] });
-    for (const file of files) send("microlite/stdlib", { rootUri: "file:///sdk", ...file });
+    for (const file of files) run({ op: "stdlib", params: { rootUri: "file:///sdk", ...file } });
     const textDocument = { uri: "memfs:///demo/main.cr" };
     send("textDocument/didOpen", { textDocument: { ...textDocument, version: 1,
       text: 'class Cup; end\nCup.new.pour\n"tea".szie\n"tea".size' } });
@@ -614,7 +634,7 @@ test("Path.each_parent chooses the non-block String overload and Tuple's Enumera
     const uri = new URL(name + ".cr", root).href;
     const text = await readFile(new URL(uri), "utf8");
     lines.set(uri, text.split("\n"));
-    run({ method: "microlite/stdlib", params: { uri, rootUri: root.href.slice(0, -1), text } });
+    run({ op: "stdlib", params: { uri, rootUri: root.href.slice(0, -1), text } });
   }
   const uri = new URL("path.cr", root).href;
   const text = lines.get(uri).join("\n");
@@ -665,7 +685,7 @@ test("macro block bindings follow unsaved library edits and undo in native and W
   }
   const frames = messages.map(m => ({ jsonrpc: "2.0", ...m }));
   const replies = frames.map(m => run(m)).filter(Boolean);
-  assert.deepEqual(replies, native(frames));
+  assert.deepEqual(replies, await native(frames));
   const results = replies.slice(1).map(r => r.result);
   assert.equal(results[0][0].uri, lib);
   assert.equal(results[0][0].range.start.line, 2);
@@ -698,7 +718,7 @@ test("early return unions keep known paths through edits and undo", async () => 
   send("shutdown", null, edits.length + 1);
   send("exit", {});
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
   for (const [i, [last, expected]] of edits.entries()) {
     assert.deepEqual(replies[i + 1].result.map(h => [h.position.line, h.position.character, h.label]),
       [[0, "def unused(a : Bool)".length, ": " + expected]], last);
@@ -735,7 +755,7 @@ test("union coverage above 64 combinations follows overload edits and undo in WA
   send("shutdown", null, 4);
   send("exit", {});
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
   assert.deepEqual(replies.slice(1, 4).map(r => r.result.contents.value),
     ["result : Int32 | String", "result : ~Int32", "result : Int32 | String"]);
 });
@@ -772,7 +792,7 @@ test("structural constraints follow unsaved provider edits and undo without call
   send("shutdown", null, 7);
   send("exit", {});
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
   const results = replies.map(r => r.result);
   assert.deepEqual(results[1].map(d => [d.uri, d.range.start.line]), [[lib, 2]]);
   assert.equal(results[2].contents.value, "sink : ~FileSink");
@@ -802,7 +822,7 @@ test("member completion survives typing, closing and reopening a condition above
   send("shutdown", null, edits.length + 1);
   send("exit", {});
   const replies = messages.map(run).filter(Boolean);
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
   for (const [i, fragment] of edits.entries()) {
     const items = replies[i + 1].result;
     assert.deepEqual(items.map(item => item.label), ["title"], JSON.stringify(fragment));
@@ -841,5 +861,5 @@ test("a method missing before a condition body stays diagnosable during completi
   }
   send("shutdown", null, true);
   send("exit", {});
-  if (process.env.MICROLITE) assert.deepEqual(native(messages), replies);
+  if (process.env.MICROLITE) assert.deepEqual(await native(messages), replies);
 });
