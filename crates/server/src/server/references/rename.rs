@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 impl Server {
     fn editable(&self, uri: &str) -> bool {
-        uri != self.macro_api.uri
+        uri != self.macros.macro_api.uri
             && !self
                 .stdlib_root
                 .as_ref()

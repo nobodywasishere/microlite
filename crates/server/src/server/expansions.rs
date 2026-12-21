@@ -35,12 +35,13 @@ struct Record {
 
 impl Server {
     pub(super) fn discard_expansions(&mut self, root: &str) -> bool {
-        self.expansions.pending.remove(root);
-        if self.expansions.files.is_empty() {
+        self.macros.expansions.pending.remove(root);
+        if self.macros.expansions.files.is_empty() {
             return false;
         }
         self.clear_reflected_sdk();
-        self.expansions
+        self.macros
+            .expansions
             .files
             .retain(|uri, _| Project::find(&self.projects, uri).is_none_or(|p| p.root != root));
         true
@@ -51,22 +52,24 @@ impl Server {
     pub(super) fn clear_reflected_sdk(&mut self) {
         if let Some(root) = &self.stdlib_root
             && self
+                .macros
                 .expansions
                 .files
                 .keys()
                 .any(|uri| uri.starts_with(root))
         {
-            self.sdk = Default::default();
-            self.previous_sdk = None;
-            self.live = Default::default();
+            self.macros.sdk = Default::default();
+            self.macros.previous_sdk = None;
+            self.macros.live = Default::default();
         }
     }
 
     pub(super) fn expanded_index(&self, uri: &str) -> Option<(&str, &Index)> {
-        let (key, snapshot) = self.expansions.files.get_key_value(uri)?;
-        if !self.expansions.edited_providers.is_empty()
+        let (key, snapshot) = self.macros.expansions.files.get_key_value(uri)?;
+        if !self.macros.expansions.edited_providers.is_empty()
             && let Some(project) = Project::find(&self.projects, uri)
             && self
+                .macros
                 .expansions
                 .edited_providers
                 .values()
@@ -78,7 +81,12 @@ impl Server {
     }
 
     pub(super) fn refresh_expansions(&mut self, uri: &str) {
-        let was_edited = self.expansions.edited_providers.remove(uri).is_some();
+        let was_edited = self
+            .macros
+            .expansions
+            .edited_providers
+            .remove(uri)
+            .is_some();
         if let Some(file) = self.open.get(uri)
             && let Some(project) = Project::find(&self.projects, uri)
             && !self.matches_disk(uri, &file.doc)
@@ -89,16 +97,17 @@ impl Server {
                 .chain([&file.index])
                 .any(|idx| idx.declarations.iter().any(|d| d.macro_scope.is_some()))
         {
-            self.expansions
+            self.macros
+                .expansions
                 .edited_providers
                 .insert(uri.into(), project.root.clone());
         }
-        if was_edited != self.expansions.edited_providers.contains_key(uri)
-            || self.expansions.files.contains_key(uri)
+        if was_edited != self.macros.expansions.edited_providers.contains_key(uri)
+            || self.macros.expansions.files.contains_key(uri)
         {
             self.clear_reflected_sdk();
         }
-        let Some(snapshot) = self.expansions.files.get_mut(uri) else {
+        let Some(snapshot) = self.macros.expansions.files.get_mut(uri) else {
             return;
         };
         let saved = &self.sources[uri].text;
@@ -144,9 +153,12 @@ impl Server {
         // The installed compiler may have taken a different version arm.
         self.reflection_inputs(&root)?;
         self.invalidate(ChangeSet::BeginExpansions(&root));
-        self.expansions.next += 1;
-        self.expansions.pending.insert(root, self.expansions.next);
-        Some(self.expansions.next)
+        self.macros.expansions.next += 1;
+        self.macros
+            .expansions
+            .pending
+            .insert(root, self.macros.expansions.next);
+        Some(self.macros.expansions.next)
     }
 
     pub fn install_expansions(
@@ -157,10 +169,10 @@ impl Server {
     ) -> Option<bool> {
         let root = format!("{}/", root.trim_end_matches('/'));
         self.projects.iter().find(|p| p.root == root)?;
-        if self.expansions.pending.get(&root) != Some(&ticket) {
+        if self.macros.expansions.pending.get(&root) != Some(&ticket) {
             return Some(false);
         }
-        self.expansions.pending.remove(&root);
+        self.macros.expansions.pending.remove(&root);
         if records.len() > 32768 {
             return None;
         }
@@ -226,7 +238,8 @@ impl Server {
                 }
             }
             if !records.is_empty() {
-                self.expansions
+                self.macros
+                    .expansions
                     .files
                     .insert(uri.to_owned(), Snapshot { index, records });
             }

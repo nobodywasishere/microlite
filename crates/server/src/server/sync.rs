@@ -142,7 +142,7 @@ impl Server {
                             .as_mut()?
                             .restore::<MacroApi>(scoped_key, &self.paths)?;
                         api.uri = uri.into();
-                        self.macro_api = api;
+                        self.macros.macro_api = api;
                         return Some((index, None));
                     }
                     let cache = if sdk {
@@ -185,7 +185,7 @@ impl Server {
                             self.paths.clone()
                         };
                         if macro_sdk {
-                            self.macro_api = MacroApi::collect(&doc, uri, &paths);
+                            self.macros.macro_api = MacroApi::collect(&doc, uri, &paths);
                         }
                         let index =
                             Project::collect(&paths, &self.projects, &self.default_target, &doc);
@@ -206,7 +206,7 @@ impl Server {
                             cache.record(key, &index, source);
                         } else if sdk && let Some(cache) = &mut self.sdk_cache {
                             if macro_sdk {
-                                cache.record(key, &index, &self.macro_api);
+                                cache.record(key, &index, &self.macros.macro_api);
                             } else {
                                 cache.record(key, &index, &());
                             }
@@ -242,7 +242,7 @@ impl Server {
             }
             None => {
                 if macro_sdk {
-                    self.macro_api = Default::default();
+                    self.macros.macro_api = Default::default();
                 }
                 self.disk.remove(uri);
                 if let Some(old) = self.sources.remove(uri) {

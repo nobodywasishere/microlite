@@ -402,7 +402,7 @@ impl Alternate {
     }
 
     pub(super) fn scope<'a>(&'a self, server: &'a Server) -> Scope<'a> {
-        let sdk = self.sdk.as_ref().unwrap_or(&server.sdk);
+        let sdk = self.sdk.as_ref().unwrap_or(&server.macros.sdk);
         self.paths
             .iter()
             .filter_map(|uri| {
@@ -474,7 +474,7 @@ impl Server {
                 let order = self.macro_order(uri, &sdk_files, None);
                 sdk_key = self.graph_key(uri, &sdk_files, &order, None);
             }
-            if !self.sdk.matches(&sdk_files, target) {
+            if !self.macros.sdk.matches(&sdk_files, target) {
                 let raw: Scope = sdk_files
                     .iter()
                     .filter_map(|(path, _)| self.base_index(path))
@@ -489,12 +489,12 @@ impl Server {
                     order,
                 )?;
                 if sdk_key.is_none() {
-                    graph.share_with(&self.sdk);
+                    graph.share_with(&self.macros.sdk);
                 }
                 sdk = Some(graph);
             }
         }
-        let current = sdk.as_ref().unwrap_or(&self.sdk);
+        let current = sdk.as_ref().unwrap_or(&self.macros.sdk);
         let expanded: Scope = Self::with_prelude(files, prelude)
             .into_iter()
             .filter_map(|(path, _)| current.get(path).or_else(|| self.base_index(path)))
@@ -516,7 +516,7 @@ impl Server {
             order,
         )?;
         if key.is_none() {
-            live.share_with(&self.live);
+            live.share_with(&self.macros.live);
         }
         let paths = expanded.iter().map(|f| f.0.to_owned()).collect();
         Some(Alternate {
@@ -591,7 +591,8 @@ mod tests {
         s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":primary,"version":2},"contentChanges":[{"text":body("Account")}]}}));
         s.prepare_live(shared).unwrap();
         assert!(
-            s.live
+            s.macros
+                .live
                 .get(primary)
                 .unwrap()
                 .1

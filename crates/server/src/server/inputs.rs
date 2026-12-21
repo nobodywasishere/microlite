@@ -181,12 +181,17 @@ impl Server {
     }
 
     pub fn macro_requests(&mut self) -> Vec<MacroRequest> {
-        self.inputs.get_mut().unwrap().drain()
+        self.macros.inputs.get_mut().unwrap().drain()
     }
 
     pub fn invalidate_runs(&mut self, root: &str) -> bool {
         let root = format!("{}/", root.trim_end_matches('/'));
-        let changed = self.inputs.get_mut().unwrap().invalidate_runs(Some(&root));
+        let changed = self
+            .macros
+            .inputs
+            .get_mut()
+            .unwrap()
+            .invalidate_runs(Some(&root));
         if changed {
             self.invalidate(ChangeSet::Input(Some(&root)));
         }
@@ -194,7 +199,7 @@ impl Server {
     }
 
     pub fn macro_input(&mut self, ticket: u64, state: InputState, text: Option<&str>) -> bool {
-        let cache = self.inputs.get_mut().unwrap();
+        let cache = self.macros.inputs.get_mut().unwrap();
         if let Some(run) = cache.runs.values_mut().find(|run| run.ticket == ticket) {
             let output = text
                 .filter(|s| state == InputState::File && s.len() <= crate::macros::GENERATOR_BYTES);
@@ -242,7 +247,7 @@ impl MacroHost for Server {
         query: &dyn Fn(&crate::document::Document) -> Option<MacroValue>,
     ) -> Option<MacroValue> {
         {
-            let mut cache = self.inputs.lock().unwrap();
+            let mut cache = self.macros.inputs.lock().unwrap();
             cache.accessed = true;
             cache.indexed.insert(uri.to_owned());
         }
@@ -258,7 +263,7 @@ impl MacroHost for Server {
     }
 
     fn generator(&self, root: &str, origin: &str, path: &str) -> Option<String> {
-        self.inputs.lock().unwrap().accessed = true;
+        self.macros.inputs.lock().unwrap().accessed = true;
         if path.is_empty() || path.len() > 4096 || path.contains(['\0', '*']) {
             return None;
         }
@@ -284,7 +289,12 @@ impl MacroHost for Server {
         let project = Project::find(&self.projects, &uri)?;
         // The result depends on whether the generator has unsaved changes.
         // Saving, reverting or closing it must re-evaluate this macro.
-        self.inputs.lock().unwrap().indexed.insert(uri.clone());
+        self.macros
+            .inputs
+            .lock()
+            .unwrap()
+            .indexed
+            .insert(uri.clone());
         if project.root != root
             || !self.sources.contains_key(&uri)
             || self
@@ -297,7 +307,7 @@ impl MacroHost for Server {
         {
             return None;
         }
-        let mut cache = self.inputs.lock().unwrap();
+        let mut cache = self.macros.inputs.lock().unwrap();
         let key = (uri, argv);
         if let Some(run) = cache.runs.get(&key) {
             return run.output.clone();
@@ -329,7 +339,7 @@ impl MacroHost for Server {
     }
 
     fn read(&self, root: &str, caller: &str, name: &str, path: &str) -> Option<MacroValue> {
-        self.inputs.lock().unwrap().accessed = true;
+        self.macros.inputs.lock().unwrap().accessed = true;
         if path.is_empty() || path.len() > 4096 || path.contains('\0') {
             return None;
         }
@@ -348,7 +358,12 @@ impl MacroHost for Server {
                 .map(|f| &f.doc.text)
                 .or_else(|| self.sources.get(key).map(|s| &s.text))
             {
-                self.inputs.lock().unwrap().indexed.insert(key.clone());
+                self.macros
+                    .inputs
+                    .lock()
+                    .unwrap()
+                    .indexed
+                    .insert(key.clone());
                 return match name {
                     "file_exists?" => Some(MacroValue::Bool(true)),
                     _ if text.len() <= MAX_FILE => Some(MacroValue::Str(text.clone())),
@@ -356,7 +371,8 @@ impl MacroHost for Server {
                 };
             }
         }
-        self.inputs
+        self.macros
+            .inputs
             .lock()
             .unwrap()
             .read(root, uri.clone(), name, caller)

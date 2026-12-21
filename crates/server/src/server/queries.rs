@@ -37,8 +37,12 @@ impl Server {
         let mut analysis = self.analysis_in(uri, doc, files, false);
         if !graph.incomplete && doc.template.is_none() {
             let _evidence = super::profile::span("evidence");
-            analysis.program.method_evidence =
-                self.method_evidence(uri, &analysis.program.files, &self.live, &self.sdk);
+            analysis.program.method_evidence = self.method_evidence(
+                uri,
+                &analysis.program.files,
+                &self.macros.live,
+                &self.macros.sdk,
+            );
         }
         if view.is_none() && doc.template.is_none() {
             analysis.restore_types(saved.map(|m| m.value));
@@ -119,7 +123,7 @@ impl Server {
                 uri,
                 &ctx.program.files,
                 &program.live,
-                program.sdk.as_ref().unwrap_or(&self.sdk),
+                program.sdk.as_ref().unwrap_or(&self.macros.sdk),
             );
             issues.retain(|d| d.code != "unresolved-type" || ctx.missing_annotation(d.range));
             if !issues.iter().any(|d| d.code == "unresolved-type") {

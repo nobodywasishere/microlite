@@ -209,7 +209,7 @@ fn interrupted_macro_expansion_never_publishes_a_partial_graph() {
         })
         .unwrap();
     assert_eq!(interrupted["error"]["code"], -32800);
-    assert_eq!(s.live.file_count(), 0);
+    assert_eq!(s.macros.live.file_count(), 0);
     assert!(s.take_graph_cache().is_none());
     let retry = s.request(query).unwrap();
     assert_eq!(retry["result"][0]["range"]["start"]["line"], 39, "{retry}");

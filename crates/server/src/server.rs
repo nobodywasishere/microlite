@@ -84,6 +84,18 @@ impl Default for ClientState {
     }
 }
 
+#[derive(Default)]
+struct ExpansionState {
+    inputs: Mutex<inputs::Cache>,
+    expansions: expansions::Expansions,
+    live: crate::macros::Live,
+    // A graph an edit displaced, kept to compare with its rebuild.
+    displaced_live: Option<Box<crate::macros::Live>>,
+    sdk: crate::macros::Live,
+    previous_sdk: Option<Box<PreviousSdk>>,
+    macro_api: crate::analysis::macro_api::MacroApi,
+}
+
 pub struct Server {
     // Only the initial on-disk indexes share a permanent table. A replacement
     // owns its generation so discarded edits and saves can release their IDs.
@@ -92,15 +104,7 @@ pub struct Server {
     project_cache: Option<IndexCache>,
     graph_cache: Option<IndexCache>,
     graph_snapshot: Mutex<Option<graph_cache::GraphSnapshot>>,
-    inputs: Mutex<inputs::Cache>,
     parser: Parser,
-    expansions: expansions::Expansions,
-    live: crate::macros::Live,
-    // A graph an edit displaced, kept to compare with its rebuild.
-    displaced_live: Option<Box<crate::macros::Live>>,
-    sdk: crate::macros::Live,
-    previous_sdk: Option<Box<PreviousSdk>>,
-    pub(crate) macro_api: crate::analysis::macro_api::MacroApi,
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
@@ -119,11 +123,13 @@ pub struct Server {
     pub(crate) open: BTreeMap<String, OpenFile>,
     memo: AnalysisCache,
     client: ClientState,
+    macros: ExpansionState,
 }
 
 impl Default for Server {
     fn default() -> Self {
         Self {
+            macros: Default::default(),
             client: Default::default(),
             memo: Default::default(),
             paths: Default::default(),
@@ -131,14 +137,7 @@ impl Default for Server {
             project_cache: None,
             graph_cache: None,
             graph_snapshot: Mutex::default(),
-            inputs: Default::default(),
             parser: crate::parser(),
-            expansions: expansions::Expansions::default(),
-            live: Default::default(),
-            displaced_live: None,
-            sdk: Default::default(),
-            previous_sdk: None,
-            macro_api: Default::default(),
             graphs: Mutex::default(),
             alternates: Mutex::default(),
             discovery: OnceLock::new(),
@@ -401,11 +400,11 @@ impl Server {
         if let Some(check) = &self.client.cancellation {
             analysis.cancelled = &**check;
         }
-        analysis.use_program(&self.live);
+        analysis.use_program(&self.macros.live);
         analysis.prepare_request(
             &self.snapshot(),
             self.inputs_for(uri),
-            &self.macro_api,
+            &self.macros.macro_api,
             renaming,
         );
         analysis
@@ -455,7 +454,10 @@ impl Server {
     fn live_files(&self, uri: &str) -> Option<Scope<'_>> {
         let _check = profile::span("graph");
         let files = self.reachable(uri);
-        self.live.matches(&files, self.target(uri)).then_some(files)
+        self.macros
+            .live
+            .matches(&files, self.target(uri))
+            .then_some(files)
     }
 
     fn prepare_live(&mut self, uri: &str) -> dispatch::Reply<()> {
@@ -470,7 +472,7 @@ impl Server {
         // Retry from complete entries only. In particular a startup retry
         // must validate the SDK key again before loading the project graph.
         if cache.is_some() {
-            self.sdk = Default::default();
+            self.macros.sdk = Default::default();
             self.graph_cache = cache;
         }
         self.invalidate(ChangeSet::Scope);
@@ -486,7 +488,7 @@ impl Server {
         } else {
             None
         };
-        let mut previous_live = std::mem::take(&mut self.live);
+        let mut previous_live = std::mem::take(&mut self.macros.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
@@ -496,17 +498,17 @@ impl Server {
         // every batch. Expand it only once the scan has settled.
         if let Some(root) = sdk
             && self.index_state != IndexState::Scanning
-            && !self.sdk.matches(&self.sdk_files(uri, root), target)
+            && !self.macros.sdk.matches(&self.sdk_files(uri, root), target)
         {
             // Some alternates borrow this SDK instead of keeping their own.
             self.alternates.get_mut().unwrap().clear();
-            let mut outgoing = std::mem::take(&mut self.sdk);
-            let mut previous = self.previous_sdk.take();
+            let mut outgoing = std::mem::take(&mut self.macros.sdk);
+            let mut previous = self.macros.previous_sdk.take();
             let files = self.sdk_files(uri, root);
             if let Some(saved) = previous
                 .take_if(|saved| saved.edit.is_none() && saved.graph.matches(&files, target))
             {
-                self.sdk = saved.graph;
+                self.macros.sdk = saved.graph;
             } else {
                 let order = self.macro_order(uri, &files, None);
                 sdk_key = cache
@@ -520,9 +522,9 @@ impl Server {
                     None,
                     order,
                 ) else {
-                    self.previous_sdk = previous;
-                    self.sdk = outgoing;
-                    self.live = previous_live;
+                    self.macros.previous_sdk = previous;
+                    self.macros.sdk = outgoing;
+                    self.macros.live = previous_live;
                     return self.interrupted(cache);
                 };
                 // Prefer the larger entrypoint graph through a sequence of
@@ -537,8 +539,8 @@ impl Server {
                         edit: None,
                     }));
                 }
-                self.sdk = graph;
-                self.previous_sdk = previous;
+                self.macros.sdk = graph;
+                self.macros.previous_sdk = previous;
             }
             // A previous project must never be paired with a different SDK
             // if its replacement is cancelled.
@@ -546,7 +548,7 @@ impl Server {
         }
         drop(sdk_span);
         let _macros = profile::span("macros");
-        let displaced = self.displaced_live.take();
+        let displaced = self.macros.displaced_live.take();
         let files = self.reachable(uri);
         // After an edit displaced the graph, only what the expansions now
         // generate differently can change other results.
@@ -564,11 +566,11 @@ impl Server {
             self.inputs_for(uri),
             order,
         ) else {
-            self.displaced_live = compare;
-            self.live = previous_live;
+            self.macros.displaced_live = compare;
+            self.macros.live = previous_live;
             return self.interrupted(cache);
         };
-        self.live = graph;
+        self.macros.live = graph;
         if let Some(cache) = cache {
             *self.graph_snapshot.get_mut().unwrap() = Some(graph_cache::GraphSnapshot {
                 cache,
@@ -579,7 +581,7 @@ impl Server {
             use microlite_index::observable::Changes;
             let mut changes = Changes::None;
             for path in &paths {
-                let next = match (old.get(path), self.live.get(path)) {
+                let next = match (old.get(path), self.macros.live.get(path)) {
                     (None, None) => Changes::None,
                     (Some((_, a)), Some((_, b))) => a.observable_changes(b),
                     _ => Changes::All,
@@ -603,7 +605,12 @@ impl Server {
     }
 
     fn indexed(&self, path: &str) -> Option<(&str, &Index)> {
-        if let Some(pair) = self.live.get(path).or_else(|| self.sdk.get(path)) {
+        if let Some(pair) = self
+            .macros
+            .live
+            .get(path)
+            .or_else(|| self.macros.sdk.get(path))
+        {
             return Some(pair);
         }
         self.base_index(path)
@@ -993,7 +1000,7 @@ mod expression_cache {
             "first = plain\nanswer = generated\nanswer",
         );
         assert_eq!(hover(&mut server), "answer : _");
-        assert_eq!(server.sdk.file_count(), 0);
+        assert_eq!(server.macros.sdk.file_count(), 0);
         assert_eq!(
             rpc(
                 &mut server,
@@ -1006,7 +1013,7 @@ mod expression_cache {
         );
         server.finish_indexing(true);
         assert_eq!(hover(&mut server), "answer : Bool");
-        assert_eq!(server.sdk.file_count(), 1);
+        assert_eq!(server.macros.sdk.file_count(), 1);
         server.begin_indexing();
         assert_eq!(hover(&mut server), "answer : _");
         server.finish_indexing(false);
@@ -1026,14 +1033,14 @@ mod expression_cache {
         add(&mut server, "prelude", "require \"./needed\"");
         open(&mut server, MAIN, "1");
         server.prepare_live(MAIN).unwrap();
-        assert_eq!(server.sdk.file_count(), 1);
+        assert_eq!(server.macros.sdk.file_count(), 1);
         add(&mut server, "unrelated", "class Other; end");
-        assert_eq!(server.sdk.file_count(), 1);
+        assert_eq!(server.macros.sdk.file_count(), 1);
         add(&mut server, "needed", "class Needed; end");
         server.prepare_live(MAIN).unwrap();
-        assert_eq!(server.sdk.file_count(), 2);
+        assert_eq!(server.macros.sdk.file_count(), 2);
         add(&mut server, "needed", "class Replacement; end");
-        assert_eq!(server.sdk.file_count(), 0);
+        assert_eq!(server.macros.sdk.file_count(), 0);
     }
 
     #[test]
@@ -1057,7 +1064,8 @@ mod expression_cache {
         );
         let observed = |s: &mut Server| {
             s.prepare_live(MAIN).unwrap();
-            s.live
+            s.macros
+                .live
                 .get(MAIN)
                 .unwrap()
                 .1
@@ -1170,7 +1178,7 @@ end
                 }),
             );
             // A query can silently rebuild a discarded graph. Check before asking.
-            assert!(s.live.get(MAIN).is_some(), "{expr}");
+            assert!(s.macros.live.get(MAIN).is_some(), "{expr}");
             assert!(offers(&mut s, expr, "title"), "{expr}");
         }
         open(&mut s, LIB, &lib.replace("title", "name"));
@@ -1298,7 +1306,7 @@ end
             "require \"./lib\"\nanswer = read(1)\nanswer\n{% if true %}def retained; end{% end %}",
         );
         assert_eq!(hover(&mut s), "answer : Int32");
-        let retained = s.live.get(MAIN).unwrap().1.paths.clone();
+        let retained = s.macros.live.get(MAIN).unwrap().1.paths.clone();
         for (i, (ty, ret)) in [("Int32", "Int64"), ("String", "String"), ("Int32", "Int32")]
             .into_iter()
             .enumerate()
@@ -1330,7 +1338,7 @@ end
                 );
                 assert_eq!(definition[0]["uri"], LIB, "{definition}");
             }
-            assert!(retained.shared_with(&s.live.get(MAIN).unwrap().1.paths));
+            assert!(retained.shared_with(&s.macros.live.get(MAIN).unwrap().1.paths));
         }
     }
 

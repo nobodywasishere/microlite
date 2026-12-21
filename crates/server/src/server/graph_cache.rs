@@ -76,10 +76,10 @@ impl Server {
             profile::expansion("restored", files.first().map_or("", |f| f.0));
             return Some(graph);
         }
-        self.inputs.lock().unwrap().accessed = false;
+        self.macros.inputs.lock().unwrap().accessed = false;
         let mut graph =
             previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled())?;
-        if !self.inputs.lock().unwrap().accessed {
+        if !self.macros.inputs.lock().unwrap().accessed {
             graph.record(cache, key);
         }
         Some(graph)

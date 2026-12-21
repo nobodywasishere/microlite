@@ -119,7 +119,11 @@ impl Server {
         }
         // The macro SDK is available in every program, outside the runtime
         // require graph. Its members need macro lookup even on constants.
-        let sdk = !symbol.local && symbol.targets.iter().any(|t| t.uri == self.macro_api.uri);
+        let sdk = !symbol.local
+            && symbol
+                .targets
+                .iter()
+                .any(|t| t.uri == self.macros.macro_api.uri);
         let mut jobs = Vec::new();
         let local = query.local_method(symbol);
         let query = query.doc;
@@ -256,7 +260,7 @@ impl Server {
                 {
                     continue;
                 }
-                if self.live.matches(&context, self.target(uri)) {
+                if self.macros.live.matches(&context, self.target(uri)) {
                     Some(context)
                 } else {
                     program = self

@@ -162,15 +162,15 @@ impl Server {
                         uri,
                         self.disk.contains_key(uri) || self.open.contains_key(uri),
                     );
-                    let inputs = self.inputs.get_mut().unwrap();
+                    let inputs = self.macros.inputs.get_mut().unwrap();
                     inputs.changed(uri);
                     inputs.forget(uri);
                     // A new disk file can change which paths are reachable.
                     // prepare_live checks those again before the next query.
                     // Only a replaced input can change an existing expansion
                     // while leaving that path list identical.
-                    if (sdk || self.sdk_file(uri)) && self.sdk.contains_file(uri) {
-                        self.sdk = Default::default();
+                    if (sdk || self.sdk_file(uri)) && self.macros.sdk.contains_file(uri) {
+                        self.macros.sdk = Default::default();
                     }
                 }
                 if !current || discarded {
@@ -184,14 +184,14 @@ impl Server {
                     .revisions
                     .tree(uri, opening || self.disk.contains_key(uri));
                 if changed {
-                    let inputs = self.inputs.get_mut().unwrap();
+                    let inputs = self.macros.inputs.get_mut().unwrap();
                     if opening {
                         inputs.changed(uri);
                     } else {
                         inputs.forget(uri);
                     }
                     if self.sdk_file(uri) {
-                        self.sdk = Default::default();
+                        self.macros.sdk = Default::default();
                     }
                     self.reset_program();
                 }
@@ -201,7 +201,7 @@ impl Server {
             }
             Edit(uri, index, old) => self.replace_index(uri, std::mem::take(index), old),
             Target(root) => {
-                self.inputs.get_mut().unwrap().reset(root);
+                self.macros.inputs.get_mut().unwrap().reset(root);
                 for (uri, file) in &mut self.open {
                     if root.is_none_or(|root| uri.starts_with(root)) {
                         file.view.take();
@@ -210,9 +210,9 @@ impl Server {
                 if let Some(root) = root {
                     self.discard_expansions(root);
                 } else {
-                    self.expansions = Default::default();
+                    self.macros.expansions = Default::default();
                 }
-                self.sdk = Default::default();
+                self.macros.sdk = Default::default();
                 self.reset_program();
             }
             Input(root) => {
@@ -234,8 +234,8 @@ impl Server {
                 // During a scan only the SDK's source declarations are
                 // available. Never reuse expansions or answers across
                 // the switch between source and expanded declarations.
-                self.sdk = Default::default();
-                self.displaced_live = None;
+                self.macros.sdk = Default::default();
+                self.macros.displaced_live = None;
                 self.reset_program();
             }
             Scope => {
@@ -274,8 +274,8 @@ impl Server {
         self.memo.revisions.membership = self.memo.revisions.now;
         self.memo.revisions.program = self.memo.revisions.now;
         self.memo.revisions.types = self.memo.revisions.now;
-        self.previous_sdk = None;
-        self.live = Default::default();
+        self.macros.previous_sdk = None;
+        self.macros.live = Default::default();
     }
 
     fn replace_index(
@@ -286,89 +286,18 @@ impl Server {
     ) {
         let sdk_file = self.sdk_file(uri);
         let f = self.open.get_mut(uri).expect("editing an open document");
-        let previous = self.previous_sdk.take();
-        let imports_changed = next.requires != f.index.requires
-                || next.project_requires != f.index.project_requires
-                || next.uncertain_requires != f.index.uncertain_requires
-                // The same pair of literal paths can depend on a
-                // different input after editing only the condition.
-                || (!next.uncertain_requires.is_empty()
-                    && (f.doc.text.contains("read_file") || f.doc.text.contains("file_exists?")))
-                || next.skipped_by != f.index.skipped_by;
-        let input_changed = self.inputs.get_mut().unwrap().changed(uri);
-        self.memo.revisions.tree(uri, true);
-        if input_changed || next.skipped_by != f.index.skipped_by {
-            self.memo.revisions.membership = self.memo.revisions.now;
-        } else if imports_changed {
-            self.memo.revisions.imports = self.memo.revisions.now;
-            self.memo.revisions.files.get_mut(uri).unwrap().imports = self.memo.revisions.now;
-        }
-        let macros = super::profile::span("macros");
-        // Whether the live macro graph survives this edit, and whether it
-        // still has to be rebuilt and compared.
-        let mut kept = false;
-        let mut pending = false;
-        let mut shared_inputs_changed = imports_changed
-            || input_changed
-            || self.expansions.affects(uri, &f.index)
-            || self.expansions.affects(uri, &next);
-        if shared_inputs_changed {
-            self.live = Default::default();
-            if sdk_file {
-                self.sdk = Default::default();
-            }
-        } else if sdk_file && let Some(graph) = self.sdk.displaced(uri, &f.index, &next) {
-            self.live = Default::default();
-            if let Some(mut saved) = previous
-                && let Some((path, old)) = &saved.edit
-                && path == uri
-                && saved.graph.refresh(uri, old, &next)
-            {
-                self.sdk = saved.graph;
-            } else if graph.file_count() > 0 {
-                self.previous_sdk = Some(Box::new(PreviousSdk {
-                    graph,
-                    edit: Some((uri.to_owned(), std::mem::take(&mut f.index))),
-                }));
-            }
-        } else {
-            // A displaced graph is rebuilt on the next request, which then
-            // compares what it generates with what this one did.
-            match self.live.displaced(uri, &f.index, &next) {
-                None => kept = true,
-                Some(graph) if graph.file_count() > 0 => {
-                    kept = true;
-                    pending = true;
-                    self.displaced_live = Some(Box::new(graph));
-                }
-                Some(_) => {}
-            }
-        }
-        if self.live.file_count() == 0 && self.inputs.get_mut().unwrap().forget(uri) {
-            shared_inputs_changed = true;
-            // A constant reads inputs under its own URI, even when another
-            // file expands it. Re-evaluate those callers to renew the watches.
-            self.live = Default::default();
-        }
-        drop(macros);
-        // Other files' types read only what this file declares. Keep them
-        // when nothing they can observe changed.
-        let forced = !kept || shared_inputs_changed || sdk_file;
+        let impact = self.macros.replace_index(uri, f, &next, sdk_file);
+        self.memo.revisions.edited(uri, &impact);
+        let changes = impact.declarations;
         let programs = self.alternates.get_mut().unwrap();
-        if shared_inputs_changed || sdk_file {
+        if impact.shared_inputs {
             programs.clear();
         } else {
             programs.retain_mut(|program| {
                 std::sync::Arc::get_mut(program)
-                    .is_some_and(|program| program.refresh(uri, &f.index, &next, &self.live))
+                    .is_some_and(|program| program.refresh(uri, &f.index, &next, &self.macros.live))
             });
         }
-        let changes = if forced {
-            self.displaced_live = None;
-            Changes::All
-        } else {
-            f.index.observable_changes(&next)
-        };
         // A change confined to one method can reuse other methods' slots
         // only when the declarations they read are unchanged.
         let body = old
@@ -393,7 +322,7 @@ impl Server {
         // A pending expansion or template capture can affect references
         // without spelling the symbol in the edited method.
         let local = body.filter(|_| {
-            !pending
+            !impact.pending
                 && f.index.templates.is_empty()
                 && next.templates.is_empty()
                 && f.index.template_origins.is_empty()
@@ -414,6 +343,113 @@ impl Server {
         }
         self.memo.invalidate_types(changes);
         self.refresh_expansions(uri);
+    }
+}
+
+// The only classification of a replaced index. Graphs, alternate programs,
+// inferred types and reference searches consume different parts of it.
+struct EditImpact {
+    membership: bool,
+    imports: bool,
+    shared_inputs: bool,
+    pending: bool,
+    declarations: Changes,
+}
+
+impl ExpansionState {
+    fn replace_index(
+        &mut self,
+        uri: &str,
+        f: &mut OpenFile,
+        next: &Index,
+        sdk_file: bool,
+    ) -> EditImpact {
+        let previous = self.previous_sdk.take();
+        let imports_changed = next.requires != f.index.requires
+                || next.project_requires != f.index.project_requires
+                || next.uncertain_requires != f.index.uncertain_requires
+                // The same pair of literal paths can depend on a
+                // different input after editing only the condition.
+                || (!next.uncertain_requires.is_empty()
+                    && (f.doc.text.contains("read_file") || f.doc.text.contains("file_exists?")))
+                || next.skipped_by != f.index.skipped_by;
+        let input_changed = self.inputs.get_mut().unwrap().changed(uri);
+        let membership = input_changed || next.skipped_by != f.index.skipped_by;
+        let _macros = super::profile::span("macros");
+        // Whether the live macro graph survives this edit, and whether it
+        // still has to be rebuilt and compared.
+        let mut kept = false;
+        let mut pending = false;
+        let mut shared_inputs_changed = imports_changed
+            || input_changed
+            || self.expansions.affects(uri, &f.index)
+            || self.expansions.affects(uri, next);
+        if shared_inputs_changed {
+            self.live = Default::default();
+            if sdk_file {
+                self.sdk = Default::default();
+            }
+        } else if sdk_file && let Some(graph) = self.sdk.displaced(uri, &f.index, next) {
+            self.live = Default::default();
+            if let Some(mut saved) = previous
+                && let Some((path, old)) = &saved.edit
+                && path == uri
+                && saved.graph.refresh(uri, old, next)
+            {
+                self.sdk = saved.graph;
+            } else if graph.file_count() > 0 {
+                self.previous_sdk = Some(Box::new(PreviousSdk {
+                    graph,
+                    edit: Some((uri.to_owned(), std::mem::take(&mut f.index))),
+                }));
+            }
+        } else {
+            // A displaced graph is rebuilt on the next request, which then
+            // compares what it generates with what this one did.
+            match self.live.displaced(uri, &f.index, next) {
+                None => kept = true,
+                Some(graph) if graph.file_count() > 0 => {
+                    kept = true;
+                    pending = true;
+                    self.displaced_live = Some(Box::new(graph));
+                }
+                Some(_) => {}
+            }
+        }
+        if self.live.file_count() == 0 && self.inputs.get_mut().unwrap().forget(uri) {
+            shared_inputs_changed = true;
+            // A constant reads inputs under its own URI, even when another
+            // file expands it. Re-evaluate those callers to renew the watches.
+            self.live = Default::default();
+        }
+        // Other files' types read only what this file declares. Keep them
+        // when nothing they can observe changed.
+        let forced = !kept || shared_inputs_changed || sdk_file;
+        let changes = if forced {
+            self.displaced_live = None;
+            Changes::All
+        } else {
+            f.index.observable_changes(next)
+        };
+        EditImpact {
+            membership,
+            imports: imports_changed,
+            shared_inputs: shared_inputs_changed || sdk_file,
+            pending,
+            declarations: changes,
+        }
+    }
+}
+
+impl Revisions {
+    fn edited(&mut self, uri: &str, impact: &EditImpact) {
+        self.tree(uri, true);
+        if impact.membership {
+            self.membership = self.now;
+        } else if impact.imports {
+            self.imports = self.now;
+            self.files.get_mut(uri).unwrap().imports = self.now;
+        }
     }
 }
 
