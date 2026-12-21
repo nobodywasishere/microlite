@@ -469,14 +469,18 @@ impl Server {
                     .filter_map(|(path, _)| self.base_index(path))
                     .collect();
                 let order = self.macro_order(uri, &raw, None);
-                sdk = Some(self.cached_expansion(
+                let mut graph = self.cached_expansion(
                     snapshot.as_deref_mut().zip(sdk_key),
                     &mut Live::default(),
                     &raw,
                     target,
                     None,
                     order,
-                )?);
+                )?;
+                if sdk_key.is_none() {
+                    graph.share_with(&self.sdk);
+                }
+                sdk = Some(graph);
             }
         }
         let current = sdk.as_ref().unwrap_or(&self.sdk);
@@ -492,7 +496,7 @@ impl Server {
             ("alternate-1", root, graph).hash(&mut hash);
             Some(hash.finish())
         });
-        let live = self.cached_expansion(
+        let mut live = self.cached_expansion(
             snapshot.zip(key),
             &mut Live::default(),
             &expanded,
@@ -500,6 +504,9 @@ impl Server {
             None,
             order,
         )?;
+        if key.is_none() {
+            live.share_with(&self.live);
+        }
         let paths = expanded.iter().map(|f| f.0.to_owned()).collect();
         Some(Alternate {
             root: root.to_owned(),

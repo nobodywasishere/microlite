@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 mod effects;
 pub use effects::import_branches;
@@ -655,8 +656,8 @@ pub struct Live {
     paths: Vec<String>,
     #[serde(skip)]
     target: crate::target::Target,
-    #[serde(serialize_with = "encode_overlays")]
-    indexes: BTreeMap<String, Index>,
+    #[serde(skip)]
+    indexes: BTreeMap<String, Arc<Index>>,
     incomplete: bool,
     open_owners: HashSet<String>,
     source_gaps: HashMap<String, HashSet<String>>,
@@ -666,23 +667,36 @@ pub struct Live {
     replay: Option<Box<Replay>>,
 }
 
-// Each expansion owns its own path table. Serialize handles using the
-// table they came from, then restore into a fresh generation.
-fn encode_overlays<S: serde::Serializer>(
-    indexes: &BTreeMap<String, Index>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeMap;
-    let mut map = serializer.serialize_map(Some(indexes.len()))?;
-    for (uri, index) in indexes {
-        index
-            .paths
-            .with_cache_paths(|| map.serialize_entry(uri, index))?;
-    }
-    map.end()
-}
-
 impl Live {
+    /// Programs without a startup snapshot still share common expansions.
+    /// Compare the complete persisted representation, including generated
+    /// signatures, source locations and summaries, independently of arena IDs.
+    pub fn share_with(&mut self, base: &Self) {
+        for (path, index) in &mut self.indexes {
+            if let Some(other) = base.indexes.get(path)
+                && !Arc::ptr_eq(index, other)
+                && index.declarations.len() == other.declarations.len()
+                && let Some(bytes) = index.cache_bytes()
+                && other.cache_bytes().is_some_and(|old| bytes == old)
+            {
+                *index = other.clone();
+            }
+        }
+    }
+
+    pub fn record(&mut self, cache: &mut crate::index::cache::IndexCache, key: u64) {
+        let mut overlays = Vec::with_capacity(self.indexes.len());
+        for (i, path) in self.paths.iter().enumerate() {
+            if let Some(index) = self.indexes.get_mut(path) {
+                let Some(id) = cache.record_overlay(path, index) else {
+                    return;
+                };
+                overlays.push((i, id));
+            }
+        }
+        cache.write(key & !1, &(key, &*self, overlays));
+    }
+
     pub fn restore(
         cache: &mut crate::index::cache::IndexCache,
         key: u64,
@@ -690,15 +704,20 @@ impl Live {
         target: &crate::target::Target,
         order: &[usize],
     ) -> Option<Self> {
-        let mut live: Self =
-            crate::types::Interner::default().with_cache_paths(|| cache.read(key))?;
+        let (saved, mut live, overlays): (u64, Self, Vec<(usize, u64)>) =
+            crate::types::Interner::default().with_cache_paths(|| cache.read(key & !1))?;
+        if saved != key {
+            return None;
+        }
         live.target = target.clone();
         if !live.matches(files, target) || live.order != order || live.effects.len() != files.len()
         {
             return None;
         }
-        for index in live.indexes.values_mut() {
-            index.restore_lookups();
+        for (i, id) in overlays {
+            let path = live.paths.get(i)?;
+            live.indexes
+                .insert(path.clone(), cache.restore_overlay(id)?);
         }
         Some(live)
     }
@@ -802,7 +821,7 @@ impl Live {
             && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
         {
             if self.indexes.get_mut(uri).is_none_or(|overlay| {
-                overlay
+                Arc::make_mut(overlay)
                     .refresh_source(next, &anchors, old.declarations.len(), &pairs)
                     .is_some()
             }) {
@@ -874,7 +893,7 @@ impl Live {
     pub fn get(&self, uri: &str) -> Option<(&str, &Index)> {
         self.indexes
             .get_key_value(uri)
-            .map(|(path, index)| (path.as_str(), index))
+            .map(|(path, index)| (path.as_str(), index.as_ref()))
     }
 
     #[cfg(test)]
@@ -975,7 +994,12 @@ impl Live {
                     && let Some(old) = &replay
                 {
                     let (path, source) = files[last];
-                    let before = old.graph.indexes.get(path).unwrap_or(source);
+                    let before = old
+                        .graph
+                        .indexes
+                        .get(path)
+                        .map(Arc::as_ref)
+                        .unwrap_or(source);
                     let after = overlays[last].as_ref().unwrap_or(source);
                     if old.graph.effects[last].finished
                         || live.effects[last].finished
@@ -1237,12 +1261,14 @@ impl Live {
             live.method_tables.extend(old.graph.method_tables);
             for i in reused_files {
                 live.effects[i] = std::mem::take(&mut old.graph.effects[i]);
-                overlays[i] = old.graph.indexes.remove(files[i].0);
+                if let Some(saved) = old.graph.indexes.remove(files[i].0) {
+                    live.indexes.insert(files[i].0.to_owned(), saved);
+                }
             }
         }
         for ((uri, _), overlay) in files.iter().zip(overlays) {
             if let Some(index) = overlay {
-                live.indexes.insert((*uri).into(), index);
+                live.indexes.insert((*uri).into(), Arc::new(index));
             }
         }
         live.method_tables.extend(hooks.into_keys());
@@ -1617,6 +1643,63 @@ end"#;
             .filter(|d| d.generated)
             .map(|d| d.name.clone())
             .collect()
+    }
+
+    #[test]
+    fn programs_share_identical_overlays_but_rebase_edits_independently() {
+        use crate::index::cache::IndexCache;
+        let source = " {% if true %}def installed; end{% end %}";
+        let original = index(source);
+        let shifted = index(&format!("\n{source}"));
+        let different = index(" {% if true %}def different; end{% end %}");
+        let mut a = collect(&original);
+        let mut b = collect(&original);
+        let mut c = collect(&different);
+        let same = |a: &Live, b: &Live| Arc::ptr_eq(&a.indexes["source"], &b.indexes["source"]);
+        b.share_with(&a);
+        c.share_with(&a);
+        assert!(same(&a, &b));
+        assert!(!same(&a, &c));
+
+        let mut cache = IndexCache::default();
+        b = collect(&original);
+        a.record(&mut cache, 2);
+        b.record(&mut cache, 4);
+        c.record(&mut cache, 6);
+        assert!(same(&a, &b));
+        assert!(!same(&a, &c));
+        let mut cache = IndexCache::load(&cache.finish().unwrap());
+        assert!(
+            Live::restore(
+                &mut cache,
+                3,
+                &[("source", &original)],
+                &DEFAULT_TARGET,
+                &[0]
+            )
+            .is_none()
+        );
+        let mut restore = |key, src: &Index| {
+            Live::restore(&mut cache, key, &[("source", src)], &DEFAULT_TARGET, &[0]).unwrap()
+        };
+        let mut a = restore(2, &original);
+        let b = restore(4, &original);
+        let c = restore(6, &different);
+        assert!(same(&a, &b));
+        assert!(!same(&a, &c));
+        assert_eq!(generated(&c, "source"), ["different"]);
+        assert!(cache.finish().is_none());
+        assert!(a.refresh("source", &original, &shifted));
+        assert!(!same(&a, &b));
+        let line = |live: &Live| {
+            live.indexes["source"]
+                .declarations
+                .last()
+                .unwrap()
+                .range
+                .start_line()
+        };
+        assert_eq!((line(&a), line(&b)), (1, 0));
     }
 
     #[test]

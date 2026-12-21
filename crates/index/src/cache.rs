@@ -3,7 +3,8 @@
 use super::{Document, Index, Interner};
 use std::{
     collections::BTreeMap,
-    hash::{DefaultHasher, Hasher},
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, Weak},
 };
 
 const VERSION: &[u8] = concat!(
@@ -26,6 +27,8 @@ pub struct IndexCache {
     previous: BTreeMap<u64, Vec<u8>>,
     current: BTreeMap<u64, Vec<u8>>,
     changed: bool,
+    // Only used for graph snapshots. A snapshot must not pin evicted programs.
+    overlays: BTreeMap<u64, Weak<Index>>,
 }
 
 impl IndexCache {
@@ -97,6 +100,44 @@ impl IndexCache {
         postcard::from_bytes(data).ok()
     }
 
+    // Graph records use even keys. Their separately stored file indexes use
+    // odd keys and can be referenced by several independently validated graphs.
+    pub fn record_overlay(&mut self, uri: &str, index: &mut Arc<Index>) -> Option<u64> {
+        let bytes = index.cache_bytes()?;
+        let mut hash = DefaultHasher::new();
+        uri.hash(&mut hash);
+        hash.write(&bytes);
+        let key = hash.finish() | 1;
+        if let Some(old) = self.previous.get(&key).or_else(|| self.current.get(&key)) {
+            // A collision must never alias two different expansion results.
+            if old != &bytes {
+                return None;
+            }
+            if let Some(shared) = self.overlays.get(&key).and_then(Weak::upgrade) {
+                *index = shared;
+                return Some(key);
+            }
+            self.previous.remove(&key);
+        }
+        self.current.insert(key, bytes);
+        self.overlays.insert(key, Arc::downgrade(index));
+        Some(key)
+    }
+
+    pub fn restore_overlay(&mut self, key: u64) -> Option<Arc<Index>> {
+        if key & 1 == 0 {
+            return None;
+        }
+        if let Some(shared) = self.overlays.get(&key).and_then(Weak::upgrade) {
+            return Some(shared);
+        }
+        let mut index: Index = Interner::default().with_cache_paths(|| self.read(key))?;
+        index.restore_lookups();
+        let index = Arc::new(index);
+        self.overlays.insert(key, Arc::downgrade(&index));
+        Some(index)
+    }
+
     pub fn sdk_key(text: &str) -> u64 {
         fingerprint(text.as_bytes())
     }
@@ -127,6 +168,11 @@ impl IndexCache {
 }
 
 impl Index {
+    pub fn cache_bytes(&self) -> Option<Vec<u8>> {
+        self.paths
+            .with_cache_paths(|| postcard::to_allocvec(self).ok())
+    }
+
     pub fn restore_lookups(&mut self) {
         // Rebuild lookup maps and give each forall a fresh lexical scope.
         for declaration in std::mem::take(&mut self.declarations) {

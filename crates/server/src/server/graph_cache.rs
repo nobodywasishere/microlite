@@ -76,10 +76,10 @@ impl Server {
             return Some(graph);
         }
         self.inputs.lock().unwrap().accessed = false;
-        let graph =
+        let mut graph =
             previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled())?;
         if !self.inputs.lock().unwrap().accessed {
-            cache.write(key, &graph);
+            graph.record(cache, key);
         }
         Some(graph)
     }
