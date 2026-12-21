@@ -397,7 +397,7 @@ impl<'a> Ctx<'a> {
                     }
                     let mut candidates = self.lookup(target, name, true);
                     candidates.retain(|(_, d)| {
-                        let [param] = d.parameters.as_slice() else {
+                        let [param] = d.parameters.as_ref() else {
                             return false;
                         };
                         !d.accepts_block()

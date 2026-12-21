@@ -374,14 +374,14 @@ pub struct Declaration {
     // Insertion point for inferred types in method and constant signatures,
     // relative to the signature and before any forall clause.
     pub return_slot: Option<u32>,
-    pub documentation: Option<String>,
+    pub documentation: Option<Box<str>>,
     pub nodoc: bool,
     pub yields: bool,
     pub block_inputs: BlockInputs,
     /// A bound was reached while collecting the method's yield sites.
     pub block_inputs_limited: bool,
     pub macro_scope: Option<Box<macros::MacroScope>>,
-    pub parameters: Vec<Parameter>,
+    pub parameters: Box<[Parameter]>,
     pub ty: Option<Summary>,
     /// A limit truncated the return or initializer. An absent summary alone
     /// can simply mean there was no body or its shape was unsupported.
@@ -430,14 +430,14 @@ impl Declaration {
         if suffix == "=" {
             let label = format!("value{restriction}");
             self.signature.push_str(&format!("({label})"));
-            self.parameters.push(Parameter {
+            self.parameters = Box::new([Parameter {
                 instance_field: None,
                 name: "value".into(),
                 label,
                 ty: ty.cloned(),
                 kind: ParameterKind::Positional,
                 required: true,
-            });
+            }]);
         } else {
             self.signature.push_str(&restriction);
             // An untyped reader's result is inferred from its field,
@@ -2119,7 +2119,6 @@ impl Index {
     }
 
     fn push(&mut self, mut declaration: Declaration) {
-        declaration.parameters.shrink_to_fit();
         declaration.rebind(&self.paths);
         // Assign one binder to the whole method, including when an expansion
         // imports this declaration into a different generation.
@@ -2425,14 +2424,14 @@ impl Index {
             } else {
                 None
             },
-            documentation: docs,
+            documentation: docs.map(String::into_boxed_str),
             nodoc,
             yields,
             block_inputs,
             block_inputs_limited: block_limit.is_some(),
             summary_limited: summary_limit.is_some(),
             macro_scope: is_macro.then(|| Box::new(scope.unwrap_or_default())),
-            parameters,
+            parameters: parameters.into(),
             ty,
             range: doc.span(full),
             selection,

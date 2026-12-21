@@ -175,7 +175,7 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
             kind,
             declared,
             signature: d.signature.clone(),
-            documentation: d.documentation.clone(),
+            documentation: d.documentation.as_deref().map(str::to_owned),
             generated: d.generated,
             macro_origin: d.macro_origin,
             location: Location::new(uri, d.selection),

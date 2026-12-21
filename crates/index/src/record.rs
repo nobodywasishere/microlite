@@ -118,7 +118,7 @@ impl Index {
         init.name = "initialize".into();
         let labels = params.iter().map(|p| p.label.as_str()).collect::<Vec<_>>();
         init.signature = format!("def initialize({})", labels.join(", "));
-        init.parameters = params;
+        init.parameters = params.into();
 
         if let Some(body) = call
             .child_by_field_name("block")
