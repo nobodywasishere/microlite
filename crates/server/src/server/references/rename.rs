@@ -1,6 +1,6 @@
 //! Validate a rename against workspace sources and emit versioned edits.
-use super::super::SpanExt;
 use super::{AnalysisHost, Checked, Document};
+use crate::document::{Span, TextEdit};
 use crate::{
     analysis::{
         Ctx,
@@ -8,7 +8,15 @@ use crate::{
     },
     project::Project,
 };
-use serde_json::{Value, json};
+pub enum Rename {
+    Prepare { range: Span, placeholder: String },
+    Edits(Vec<FileEdits>),
+}
+pub struct FileEdits {
+    pub uri: String,
+    pub version: Option<i64>,
+    pub edits: Vec<TextEdit>,
+}
 use std::collections::{BTreeMap, BTreeSet};
 
 impl AnalysisHost {
@@ -24,13 +32,13 @@ impl AnalysisHost {
             && self.source(uri).is_some()
     }
 
-    pub(crate) fn rename(
+    pub fn rename(
         &self,
         uri: &str,
         doc: &Document,
         byte: usize,
         name: Option<&str>,
-    ) -> Checked<Value> {
+    ) -> Checked<Rename> {
         // A plausible provider is useful for navigation but cannot prove
         // which occurrences are safe to edit. Search with the same rule.
         let analysis = self.analysis_in(uri, doc, self.reachable(uri), true);
@@ -121,12 +129,15 @@ impl AnalysisHost {
             return Err("This symbol cannot be renamed safely");
         }
         let Some(new) = name else {
-            return Ok(json!({"range":symbol.range.json(),"placeholder":symbol.name}));
+            return Ok(Rename::Prepare {
+                range: symbol.range,
+                placeholder: symbol.name,
+            });
         };
         if new == symbol.name || !valid(new, is_constant, method) {
             return Err("Expected a different, valid Crystal name of the same kind");
         }
-        let mut edits: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        let mut edits: BTreeMap<&str, Vec<TextEdit>> = BTreeMap::new();
         let hits = self.search(&symbol, &analysis, true, Some(new))?;
         for hit in &hits {
             let uri = hit.uri.as_str();
@@ -138,18 +149,22 @@ impl AnalysisHost {
             } else {
                 new
             };
-            edits
-                .entry(uri)
-                .or_default()
-                .push(json!({"range":hit.range.json(), "newText":text}));
+            edits.entry(uri).or_default().push(TextEdit {
+                span: hit.range,
+                text: text.to_owned(),
+            });
         }
         let changes: Vec<_> = edits
             .into_iter()
             .map(|(uri, edits)| {
                 let version = self.workspace.open.get(uri).map(|f| f.doc.version);
-                json!({"textDocument":{"uri":uri, "version":version},"edits":edits})
+                FileEdits {
+                    uri: uri.to_owned(),
+                    version,
+                    edits,
+                }
             })
             .collect();
-        Ok(json!({"documentChanges":changes}))
+        Ok(Rename::Edits(changes))
     }
 }

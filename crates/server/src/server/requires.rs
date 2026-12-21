@@ -1,7 +1,6 @@
-//! Select require roots for the active program and serialize editor responses.
-use super::{AnalysisHost, Document, DocumentExt, Project};
+//! Select require roots for the active program.
+use super::{AnalysisHost, Document, Project};
 use crate::requires::{Completion, Files, Resolver};
-use serde_json::{Value, json};
 
 impl Files for AnalysisHost {
     fn contains(&self, uri: &str) -> bool {
@@ -51,22 +50,13 @@ impl AnalysisHost {
             .imports(path)
     }
 
-    pub(super) fn require_links(&self, uri: &str, doc: &Document) -> Value {
-        let resolver = self.resolver(uri, Project::find(&self.programs.projects, uri));
-        Value::Array(
-            resolver
-                .links(doc)
-                .into_iter()
-                .map(|(range, target)| {
-                    json!({
-                        "range":doc.edit_range(range.start, range.end),
-                        "target":target
-                    })
-                })
-                .collect(),
-        )
+    pub fn require_links(&self, uri: &str, doc: &Document) -> Vec<(crate::document::Span, String)> {
+        self.resolver(uri, Project::find(&self.programs.projects, uri))
+            .links(doc)
+            .into_iter()
+            .map(|(range, target)| (doc.byte_span(range.start, range.end), target))
+            .collect()
     }
-
     pub(super) fn require_completion(
         &self,
         uri: &str,

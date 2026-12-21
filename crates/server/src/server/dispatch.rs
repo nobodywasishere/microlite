@@ -101,20 +101,18 @@ impl Server {
 
     fn project_query(method: &str) -> Option<Handler> {
         Some(match method {
-            "workspace/symbol" => {
-                |s, p| Ok(s.workspace_symbols(p["query"].as_str().ok_or(INVALID)?))
-            }
+            "workspace/symbol" => |s, p| s.workspace_symbols(p["query"].as_str().ok_or(INVALID)?),
             "textDocument/documentLink" => |s, p| s.document_links(uri(p)?),
             "textDocument/documentHighlight" => |s, p| {
                 let Cursor { uri, byte } = s.cursor(p)?;
-                Ok(s.highlights(uri, byte))
+                Ok(protocol::highlights(s.highlights(uri, byte)))
             },
             "textDocument/references" => |s, p| {
                 let Cursor { uri, byte } = s.cursor(p)?;
                 let include = p["context"]["includeDeclaration"]
                     .as_bool()
                     .ok_or(INVALID)?;
-                Ok(s.references(uri, byte, include))
+                Ok(s.with_references(uri, byte, include, protocol::locations))
             },
             "textDocument/hover" => |s, p| s.editor(p, Query::Hover),
             "textDocument/definition" => |s, p| s.editor(p, Query::Definition),
@@ -144,8 +142,10 @@ impl Server {
     }
 
     fn rename_at(&self, Cursor { uri, byte }: Cursor<'_>, new_name: Option<&str>) -> Reply {
-        self.rename(uri, &self.workspace.open[uri].doc, byte, new_name)
-            .map_err(|reason| (-32803, reason))
+        let rename = self
+            .rename(uri, &self.workspace.open[uri].doc, byte, new_name)
+            .map_err(|reason| (-32803, reason))?;
+        Ok(protocol::rename(rename))
     }
 
     fn document_links(&self, uri: &str) -> Reply {
@@ -153,7 +153,12 @@ impl Server {
         let doc = file
             .view(self.target(uri))
             .map_or(&file.doc, |view| &view.doc);
-        Ok(self.require_links(uri, doc))
+        Ok(Value::Array(
+            self.require_links(uri, doc)
+                .into_iter()
+                .map(|(range, target)| json!({"range":range,"target":target}))
+                .collect(),
+        ))
     }
 
     fn on_type_formatting(&mut self, p: &Value) -> Reply {

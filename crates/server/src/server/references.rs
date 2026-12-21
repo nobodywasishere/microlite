@@ -1,12 +1,14 @@
 //! Search only workspace sources containing the spelling, one tree at a time.
 mod rename;
-use super::{AnalysisHost, Ctx, Document, Memo, protocol};
+use super::{AnalysisHost, Ctx, Document, Memo};
 use crate::analysis::{
     Location, Owners,
     references::{Checked, ReferenceFile, Symbol, offsets},
 };
 use crate::index::templates::Site;
 use percent_encoding::percent_decode_str;
+pub use rename::{FileEdits, Rename};
+#[cfg(test)]
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -479,24 +481,25 @@ impl AnalysisHost {
 
     // Cursor movement must not start a workspace search. Resolve only matching
     // tokens in this buffer against the same bindings as find references.
-    pub(crate) fn highlights(&self, uri: &str, byte: usize) -> Value {
+    pub fn highlights(&self, uri: &str, byte: usize) -> Vec<microlite_ide::Highlight> {
         let file = &self.workspace.open[uri];
         let view = file.view(self.target(uri));
         let Some(doc) = view.map_or(Some(&file.doc), |v| v.document_at(&file.doc, byte)) else {
-            return json!([]);
+            return vec![];
         };
-        protocol::highlights(microlite_ide::reference_highlights(
+        microlite_ide::reference_highlights(
             &self.analysis(uri, doc),
             byte,
             &ReferenceFile {
                 index: self.index(uri),
                 imports: &|path| self.imports(uri, path),
             },
-        ))
+        )
     }
 
-    pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
-        self.with_references(uri, byte, include, protocol::locations)
+    #[cfg(test)]
+    fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
+        self.with_references(uri, byte, include, |items| json!(items))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -515,7 +518,7 @@ impl AnalysisHost {
         })
     }
 
-    fn with_references<T>(
+    pub fn with_references<T>(
         &mut self,
         uri: &str,
         byte: usize,

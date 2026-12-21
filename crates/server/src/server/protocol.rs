@@ -250,3 +250,25 @@ pub(super) fn actions(uri: &str, version: i64, fixes: Vec<QuickFix>) -> Value {
             .collect(),
     )
 }
+
+pub(super) fn rename(rename: super::Rename) -> Value {
+    match rename {
+        super::Rename::Prepare { range, placeholder } => {
+            json!({"range":range,"placeholder":placeholder})
+        }
+        super::Rename::Edits(files) => {
+            let changes: Vec<_> = files
+                .into_iter()
+                .map(|file| {
+                    let edits: Vec<_> = file
+                        .edits
+                        .into_iter()
+                        .map(|edit| json!({"range":edit.span,"newText":edit.text}))
+                        .collect();
+                    json!({"textDocument":{"uri":file.uri,"version":file.version},"edits":edits})
+                })
+                .collect();
+            json!({"documentChanges":changes})
+        }
+    }
+}
