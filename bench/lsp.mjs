@@ -14,6 +14,7 @@ export async function connect(folder, program, args = [], options = {}) {
     cwd: root, stdio: ["pipe", "pipe", serverStderr], env: { ...process.env, ...env }
   });
 
+  options.onSpawn?.(server.pid);
   let nextId = 0, pending, failure;
   function settle(error, value) {
     if (!pending) return;

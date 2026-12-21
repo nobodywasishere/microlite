@@ -10,6 +10,7 @@ Run every command from the repository root. Use **trusted checkouts and binaries
 | [prepare.sh](prepare.sh) | Export a pinned Crystal compiler checkout and trace its call targets |
 | [definitions.mjs](definitions.mjs), [compare.mjs](compare.mjs) | Score Go to Definition against compiler-traced targets and compare two runs |
 | [phase-gate.mjs](phase-gate.mjs), [phase-baseline.sh](phase-baseline.sh) | Paired timing and accuracy comparison of two builds for a release |
+| [release-compare.mjs](release-compare.mjs) | Compare startup, query latency and peak RSS across cache states |
 | [memory-compare.mjs](memory-compare.mjs) | Compare cold and warm server memory on Ameba |
 | [stress.mjs](stress.mjs) | Long edit and save loop that checks for stale answers and tracks memory |
 | [latency.mjs](latency.mjs), [paired.mjs](paired.mjs) | Request latency while an external `crystal build` runs |
@@ -142,3 +143,22 @@ sh bench/editor.sh "$project" 30 \
 ```
 
 The script creates an isolated project and VS Code profile under `target/`. Set `MICROLITE_EXTENSION` to an extracted VSIX's `extension` directory to test a packaged build. Timings include the editor command and the WASM worker, but not UI painting.
+
+## Native release comparison
+
+Run from the repository root with the published 0.44.1 binary first. You can insert an intermediate build between the release and the candidate. This example checks the Ameba revision in `snapshot.py`.
+
+```sh
+WITH_REFERENCES=1 node bench/release-compare.mjs extension/stdlib ../ameba \
+  src/ameba/source.cr 'include Reportable' Reportable definition \
+  path/to/0.44.1 target/release/microlite > definition.jsonl
+node bench/release-compare.mjs extension/stdlib ../ameba \
+  src/ameba/source.cr 'include Reportable' Reportable references \
+  path/to/0.44.1 target/release/microlite > references.jsonl
+```
+
+The script rotates build order over three rounds. Each process waits for indexing to finish before opening the file. The release runs once per round with an empty cache. Each newer build runs with empty caches, then keeps only the SDK cache for a cold project, then keeps both caches for a warm project. The OS filesystem cache stays in place.
+
+Each JSON line includes the time from launch to indexing (`indexed`) and to the first reply (`ready`), plus individual round trips in milliseconds. The first request includes opening the file. After hover and definition, `WITH_REFERENCES=1` adds a references search to a definition-first run. The edited lookup includes an unsaved comment appended to the file. The last request checks diagnostics. Review response counts and hashes alongside timings. A faster empty result can hide a regression.
+
+`mem.peakMiB` samples the server process with `ps` every 25 ms and after the first and last replies. Short peaks can be missed. `bytes` counts the saved graph alone. Its contents depend on which operation ran first.

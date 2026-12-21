@@ -55,3 +55,44 @@ The synthetic baseline also missed after indexing. Both SDK runs on Ameba found 
 On Ameba, display uses one context, settled definition checks three production roots, and checking the declaration for rename can visit five consumers including the suite and benchmark. The time from launch through the first prepareRename reply with the SDK rose from 1.88 to 4.06 seconds cold and from 127 to 235 ms at the warm median. This includes indexing and is not a measure of rename alone. The on-disk expansion snapshot grew from about 5 to 23 MiB. Expanding several programs has a real memory and startup cost, even when the eventual locations agree.
 
 The server keeps at most 32 forward closures, 64 recent reverse lookups per workspace and four additional live programs. A cache miss recomputes the answer. These bounds do not truncate the search. A body edit can retain the import topology and independently revalidate each live expansion. A changed require can invalidate the reverse graph, and a change in file availability also invalidates negative lookups and globs. No separate persistent graph format is required.
+
+## Native comparison with 0.44.1
+
+The [release comparison](../bench/README.md#native-release-comparison) used the published macOS arm64 binary for v0.44.1 (`d09f1a5`), the build before sharing (`eebb352`) and a build with shared indexes and unresolved annotation checks. The last build preceded a correction for files outside explicitly configured entrypoints. These runs used automatic discovery throughout. Each cell gives the median of three fresh processes. All 105 launches completed indexing with the bundled SDK sources. The OS file cache stayed in place.
+
+**Launch through first definition, milliseconds.** The client waited for indexing before opening the file. Empty starts with no Microlite cache. Cold project reuses only the SDK index. Warm reuses the SDK, project and startup graph. The release had no persistent cache.
+
+| Project and symbol | 0.44.1 | Empty | Cold project | Warm | Warm time saved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ameba `7df23dba2` Reportable | 1,990 | 2,790 | 1,663 | 144 | 93% |
+| Lucky `ef466470` Action | 1,605 | 1,893 | 854 | 116 | 93% |
+| LavinMQ `4c21fb2` BaseUser | 2,287 | 2,520 | 1,452 | 147 | 94% |
+| Crystal `e7b5bc1c3` ASTNode | 4,592 | 4,530 | 3,473 | 311 | 93% |
+
+**Sampled peak server RSS, MiB.** Each session also ran hover, a repeat definition, an unsaved edit, another definition and diagnostics. Ameba additionally ran references before the edit. Sampling with `ps` every 25 ms can miss short peaks.
+
+| Project | 0.44.1 | Empty | Cold project | Warm before sharing | Warm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ameba | 134 | 185 | 164 | 208 | 165 |
+| Lucky | 125 | 172 | 148 | 141 | 118 |
+| LavinMQ | 136 | 200 | 175 | 163 | 146 |
+| Crystal | 237 | 325 | 320 | 291 | 289 |
+
+**Individual requests, milliseconds.** Each pair compares 0.44.1 with a warm process. First includes opening the file after indexing. Edited includes appending a comment and requesting definition.
+
+| Project | First | Hover | Repeat definition | Edited | Diagnostics |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ameba | 574 → 25 | 0.29 → 0.27 | 0.22 → 1.86 | 0.71 → 2.59 | 4.32 → 4.15 |
+| Lucky | 334 → 20 | 0.28 → 0.32 | 0.24 → 1.12 | 0.35 → 1.30 | 0.40 → 0.44 |
+| LavinMQ | 269 → 24 | 0.24 → 0.36 | 0.16 → 0.40 | 0.36 → 0.57 | 3.03 → 0.69 |
+| Crystal | 304 → 55 | 0.36 → 0.45 | 0.16 → 0.32 | 20.20 → 21.64 | 14.46 → 20.37 |
+
+Results matched by response hash across the two development builds. Against 0.44.1 only the Crystal definition and hover responses changed. The release returned three ASTNode locations and both development builds returned 18. These timings include that difference in work.
+
+### Why request order matters
+
+On Ameba, a warm definition-first launch took 144 ms, but references later took 1,198 ms versus 3.82 ms in 0.44.1. The startup snapshot covered the production roots. References needed additional consumers. All three builds returned the same three locations.
+
+Running references first instead populated a larger graph. The warm references request took 35 ms, or 159 ms including startup, versus 1,949 ms including startup on the release. With empty caches it took 3,900 ms including startup. Sharing identical expanded file indexes reduced that graph from 22.93 to 8.43 MiB. Peak RSS fell from 271 to 190 MiB with empty caches and from 216 to 147 MiB warm. The release used 134 MiB.
+
+Shared indexes keep separate file order and macro effects for each program. An edit detaches a shared index before mutation. Sharing reduces storage and restoration work, but cold expansion still runs for each distinct program.
