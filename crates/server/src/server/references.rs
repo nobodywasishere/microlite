@@ -69,14 +69,14 @@ impl Server {
         )
     }
 
-    fn source(&self, uri: &str) -> Option<&str> {
+    pub fn source(&self, uri: &str) -> Option<&str> {
         self.open
             .get(uri)
             .map(|f| f.doc.text.as_str())
             .or_else(|| self.sources.get(uri).map(|s| s.text.as_str()))
     }
 
-    fn workspace_indices(&self) -> impl Iterator<Item = (&str, &crate::index::Index)> {
+    pub(super) fn workspace_indices(&self) -> impl Iterator<Item = (&str, &crate::index::Index)> {
         self.disk
             .keys()
             .filter(|uri| !self.open.contains_key(*uri))

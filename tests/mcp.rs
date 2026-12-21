@@ -333,6 +333,8 @@ end"#,
     let def = c.tool("definition", args.clone());
     assert_eq!(def[0]["uri"], file, "{def}");
     assert_eq!(def[0]["range"]["start"]["line"], 3);
+    assert_eq!(def[1]["uri"], template, "{def}");
+    assert_eq!(def[1]["range"]["start"]["line"], 3);
     let hover = c.tool("hover", args);
     assert_eq!(
         hover["contents"]["value"],

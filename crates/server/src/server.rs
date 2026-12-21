@@ -6,6 +6,8 @@ mod graph_cache;
 mod host;
 pub use host::*;
 mod inputs;
+#[cfg(not(target_arch = "wasm32"))]
+mod inspection;
 mod params;
 mod profile;
 #[cfg(test)]
