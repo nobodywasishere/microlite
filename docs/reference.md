@@ -81,7 +81,26 @@ Run `microlite --mcp [ROOT]` over stdio. The root defaults to the working direct
 }
 ```
 
-The eight read-only tools are `definition`, `hover`, `completion`, `references`, `signature_help`, `symbols`, `inlay_hints` and `diagnostics`. Pass a project-relative `.cr` or `.ecr` path. Cursor tools also take a one-based line and UTF-16 column. Responses use zero-based LSP coordinates. Tools read saved files, reject symlink paths and never start a build.
+Use a separate process with an explicit root for each worktree. All tools read saved files, reject symlink paths and never start a build. Pass project-relative `.cr` or `.ecr` paths and one-based lines and UTF-16 columns.
+
+The original `definition`, `hover`, `completion`, `references`, `signature_help`, `symbols`, `inlay_hints` and `diagnostics` tools return LSP results with zero-based coordinates. For `definition`, `hover`, `references` and the investigation tools below, you can replace a cursor with a Crystal symbol. Use `A::B#read` for an instance method or `A::B.build` for a class method. Add a path to narrow the search. Ambiguous names return candidates with locations.
+
+### Investigating code
+
+Inspection results and compact locations use one-based positions and workspace-relative paths. External SDK locations retain their URIs.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `workspace_status` | `{"path":"src/app.cr"}` | Root, index readiness and entrypoints. An optional file checks program membership. A missing membership result means the graph could not establish it. |
+| `inspect_symbol` | `{"symbol":"App::Item#price"}` | Owner, declaration, documentation, hover, type evidence and direct reference count. Invalid cursors and unresolved names include a suggested lookup. |
+| `references` | `{"path":"src/item.cr","symbol":"price","compact":true,"snippets":true}` | Definitions and direct uses grouped by file. Omit snippets to save space. |
+| `call_hierarchy` | `{"symbol":"App::Item#price","direction":"incoming","depth":2}` | Resolved call sites. Defaults to outgoing and one level. Traversal stops at depth three, 32 methods or 200 edges. |
+| `type_impact` | `{"symbol":"App::Item#price","proposed_type":"Decimal"}` | Up to 200 direct consumers, operations and available restrictions. A mismatch with a current restriction merits checking overloads and conversions. |
+| `batch` | `{"requests":[{"id":"a","operation":"hover","symbol":"App::Item#price"},{"id":"b","operation":"workspace_status"}]}` | Up to 32 non-nested requests on one refreshed snapshot. Each result includes the supplied ID or its zero-based request index. |
+
+When a generated declaration has an identifiable origin, definition includes the invocation and the macro. A declaration shared by several generated methods cannot identify their references. Inspect a call site in that case. A tilde marks a partial inferred type.
+
+For fields, inspection and compact references separate backing storage, constructor parameters and resolved named arguments from direct reads. Rename warnings list annotations and mixins to review for external names, including serialization keys and template attributes. They cannot prove how a macro maps the field or whether an explicit key preserves it. These queries never edit code.
 
 ## Live diagnostics and quick fixes
 
@@ -174,7 +193,7 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 On startup Microlite reads saved Crystal and ECR files and reuses declarations and reference offsets when their contents match the previous scan. The snapshot also covers dependencies inside the workspace. Files containing compile-time guards are checked against the active target. A complete scan replaces the snapshot when files change. Files saved later in the session are checked on the next startup.
 
-The native language server and `microlite inspect` share `microlite/projects/<workspace-hash>/index.bin` under the same cache directory as the SDK. VS Code uses its per-workspace storage for trusted workspaces. The read-only MCP adapter keeps its workspace index in memory.
+The native language server and `microlite inspect` share `microlite/projects/<workspace-hash>/index.bin` under the same cache directory as the SDK. VS Code uses its per-workspace storage for trusted workspaces. The read-only MCP adapter can load validated native snapshots outside its workspace. It keeps updates in memory and never publishes cache files.
 
 The first analysis after a complete scan can save a second file, `graph.bin`, next to the workspace index. It stores the expanded SDK and project declarations separately. Later requests can extend the same snapshot with up to four additional programs. For example, a definition lookup can save the production programs and a subsequent references search can add the spec suite. Microlite stops extending the snapshot when sources, targets or macro inputs change. A cache miss still runs the full search. Reuse requires the same source contents, paths, import order and target settings. Editing a project file can still leave the SDK reusable. Microlite skips project snapshots of expansions that consult the macro host for files, generators or method bodies.
 

@@ -162,3 +162,20 @@ The script rotates build order over three rounds. Each process waits for indexin
 Each JSON line includes the time from launch to indexing (`indexed`) and to the first reply (`ready`), plus individual round trips in milliseconds. The first request includes opening the file. After hover and definition, `WITH_REFERENCES=1` adds a references search to a definition-first run. The edited lookup includes an unsaved comment appended to the file. The last request checks diagnostics. Review response counts and hashes alongside timings. A faster empty result can hide a regression.
 
 `mem.peakMiB` samples the server process with `ps` every 25 ms and after the first and last replies. Short peaks can be missed. `bytes` counts the saved graph alone. Its contents depend on which operation ran first.
+
+## MCP and paired agent runs
+
+Run `python3 bench/mcp.py probes.jsonl --root /absolute/project --binary target/release/microlite` for each pinned checkout. Each invocation starts one process. The first measurement includes startup and the handshake in `startup_ms`. All queries report elapsed milliseconds, response bytes and success against independently checked expectations. Objects match the supplied fields and lists must match exactly. A wrong result or partial index fails the run.
+
+```json
+{"id":"price","tool":"inspect_symbol","arguments":{"symbol":"App::Item#price"},"expect":{"status":"ok","type":"Float64","references":2}}
+```
+
+To compare agent sessions, alternate baseline and MCP runs on the same task, revision and model. Use fresh conversations and identical instructions. Record model usage from the provider, inclusive source line ranges from read tools, and a boolean per semantic query checked against source or compiler evidence. Grade each final answer independently. Repeat across repositories and models with a separate repeat number for each pair.
+
+Run `python3 bench/mcp.py sessions.jsonl` with one record per run. The following example shows the input format. The comparator rejects duplicate modes and incomplete pairs. It counts unique paths and includes repeated reads in the line total. A run without semantic requests has no success rate.
+
+```json
+{"repo":"example","revision":"abc","task":"trace","model":"example","repeat":1,"mode":"baseline","input_tokens":100,"cached_input_tokens":10,"reads":[{"path":"src/item.cr","start":1,"end":40}],"queries":[],"verified_correct":true}
+{"repo":"example","revision":"abc","task":"trace","model":"example","repeat":1,"mode":"mcp","input_tokens":90,"cached_input_tokens":20,"reads":[],"queries":[true,false],"verified_correct":true}
+```
