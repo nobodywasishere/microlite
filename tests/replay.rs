@@ -119,3 +119,36 @@ fn incomplete_syntax_does_not_poison_neighbors_or_disappear_from_the_outline() {
         assert_eq!(at("hover", 8, 10)["contents"]["value"], "def foo : Int32");
     }
 }
+
+#[test]
+fn cached_queries_match_a_fresh_session_across_body_signature_and_macro_edits() {
+    let mut server = open("");
+    let original = "def value : Int32; 1; end";
+    for (version, declaration) in [
+        original,
+        "def value : Int32; 2; end",
+        "def value : String; \"s\"; end",
+        "{% if true %}def value : Bool; true; end{% end %}",
+        "{% if false %}def value : Bool; true; end{% end %}",
+        original,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{declaration}\ndef read; value; end\nvalue\n");
+        server.request(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":URI,"version":version+1},
+            "contentChanges":[{"text":text}]
+        }}));
+        let mut fresh = open(&text);
+        for method in ["hover", "definition", "references", "diagnostic"] {
+            let msg = json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+                "textDocument":{"uri":URI},"position":{"line":2,"character":1},
+                "context":{"includeDeclaration":true}
+            }});
+            let expected = fresh.request(msg.clone()).unwrap();
+            assert!(expected.get("error").is_none(), "{expected}");
+            assert_eq!(server.request(msg).unwrap(), expected, "{method} at {text}");
+        }
+    }
+}

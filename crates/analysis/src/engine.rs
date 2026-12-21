@@ -61,8 +61,6 @@ enum IndexState {
 #[derive(Default)]
 struct AnalysisCache {
     types: TypeMemos,
-    // The edited file's types, carried across an edit and kept after eviction.
-    carried: Option<TypeMemo>,
     references: VecDeque<references::CachedReferences>,
     revisions: Revisions,
 }

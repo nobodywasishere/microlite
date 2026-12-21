@@ -141,20 +141,8 @@ impl AnalysisHost {
         let sdk_batch = self.workspace.index_state == IndexState::Scanning
             && matches!(&change, Disk { sdk: true, uri, .. }
                 if self.sdk_file(uri) && Project::find(&self.programs.projects, uri).is_none());
-        // Only extend a snapshot within the same saved workspace. Opening
-        // another byte-identical buffer does not change the source inputs.
-        if !matches!(change, Scope | Rebuilt(_) | Overlay { changed: false, .. }) {
-            self.programs.graph_snapshot.get_mut().unwrap().take();
-        }
-        // A primary rebuild does not change an independently validated
-        // consumer. SDK switches invalidate its borrowed prelude separately.
-        if !matches!(change, Edit(..) | Scope | Rebuilt(_)) {
-            self.programs.alternates.get_mut().unwrap().clear();
-        }
-        let edited = match &change {
-            Edit(uri, ..) => Some(*uri),
-            _ => None,
-        };
+        self.programs.before_change(&change);
+        let mut edited = None;
         self.memo.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {
@@ -205,7 +193,10 @@ impl AnalysisHost {
                     self.refresh_expansions(uri);
                 }
             }
-            Edit(uri, index, old) => self.replace_index(uri, std::mem::take(index), old),
+            Edit(uri, index, old) => {
+                edited = Some(uri);
+                self.replace_index(uri, std::mem::take(index), old);
+            }
             Target(root) => {
                 self.macros.inputs.get_mut().unwrap().reset(root);
                 for (uri, file) in &mut self.workspace.open {
@@ -241,7 +232,6 @@ impl AnalysisHost {
                 // available. Never reuse expansions or answers across
                 // the switch between source and expanded declarations.
                 self.macros.sdk = Default::default();
-                self.macros.displaced_live = None;
                 self.reset_program();
             }
             Scope => {
@@ -256,7 +246,9 @@ impl AnalysisHost {
 
         self.memo.evict_stale();
         let rev = &self.memo.revisions;
-        if rev.program == rev.now {
+        // Reports and template hosts have no complete read set, even when
+        // a local body edit lets us keep unrelated reference searches.
+        if edited.is_some() || rev.program == rev.now {
             for file in self.workspace.open.values_mut() {
                 file.hosts.take();
                 file.report.take();
@@ -269,6 +261,8 @@ impl AnalysisHost {
         self.memo.revisions.membership = self.memo.revisions.now;
         self.memo.revisions.program = self.memo.revisions.now;
         self.memo.revisions.types = self.memo.revisions.now;
+        // A displaced graph is useful only while its dependent memos survive.
+        self.macros.displaced_live = None;
         self.macros.previous_sdk = None;
         self.macros.live = Default::default();
     }
@@ -304,7 +298,7 @@ impl AnalysisHost {
             });
         if let Some((edit, old_root)) = &body {
             let new_root = f.doc.tree.root_node().id();
-            self.memo.carried = self
+            let carried = self
                 .memo
                 .types
                 .take(uri)
@@ -315,6 +309,9 @@ impl AnalysisHost {
                         .carry(*old_root, new_root, |id| keep.contains(&id))
                 })
                 .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
+            // The retained slots now belong to this tree revision and pass
+            // the same eviction check as any other current memo.
+            self.memo.types.keep(carried);
         }
         // A pending expansion or template capture can affect references
         // without spelling the symbol in the edited method.
@@ -330,11 +327,6 @@ impl AnalysisHost {
             self.memo
                 .references
                 .retain(|memo| !memo.affected_by(uri, &edit));
-            // Reports and template hosts have no complete read set.
-            for file in self.workspace.open.values_mut() {
-                file.report.take();
-                file.hosts.take();
-            }
         } else {
             self.memo.revisions.program = self.memo.revisions.now;
         }
@@ -451,6 +443,30 @@ impl Revisions {
 }
 
 impl Programs {
+    fn before_change(&mut self, change: &ChangeSet<'_>) {
+        use ChangeSet::*;
+        match change {
+            // Rebuilding the preferred program preserves independent consumers.
+            Scope | Rebuilt(_) => {}
+            // An edit validates each alternate against both indexes below.
+            Edit(..) => {
+                self.graph_snapshot.get_mut().unwrap().take();
+            }
+            // A new tree with identical bytes can still use the disk snapshot.
+            Overlay { changed: false, .. } => self.alternates.get_mut().unwrap().clear(),
+            Disk { .. }
+            | Overlay { changed: true, .. }
+            | Target(_)
+            | Input(_)
+            | BeginExpansions(_)
+            | InstalledExpansions
+            | Indexing => {
+                self.graph_snapshot.get_mut().unwrap().take();
+                self.alternates.get_mut().unwrap().clear();
+            }
+        }
+    }
+
     fn evict_stale(&mut self, rev: &Revisions, sdk_batch: bool, edited: Option<&str>) {
         if rev.membership == rev.now || rev.imports == rev.now {
             if !sdk_batch {
@@ -499,8 +515,6 @@ impl AnalysisCache {
         self.types.0.retain(|m| {
             m.at >= rev.types && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
         });
-        let carried = self.carried.take();
-        self.types.keep(carried);
         if rev.program == rev.now {
             self.references.retain(|m| m.at >= rev.program);
         }
