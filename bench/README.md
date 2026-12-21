@@ -31,6 +31,12 @@ Each build gets three fresh caches and three restarts with those caches. The scr
 
 The table reports median server RSS in MiB. Sampling starts after indexing and runs every 25 ms and at each checkpoint. The peak excludes startup and child processes. A median increase above 10% at any checkpoint exits with status 1. Repeat on an idle machine before attributing a regression to the change.
 
+## References across shared programs
+
+Run `node bench/program-references.mjs /path/to/before target/release/microlite` with two release builds. Eight roots each require the same 32 callers. Each caller uses one shared class. The script verifies the declaration and all 32 references, including identical ranges and order across runs. It reports median time for the first reference request after indexing over seven paired cold and warm launches. The fixture excludes the SDK to isolate repeated program expansion.
+
+Set `MICROLITE_PROFILE=1` for a separate run to inspect alternate cache hits, misses and restored snapshots on stderr. Timing includes logging overhead in that mode.
+
 ## Live diagnostics
 
 After [building the WASM module](../docs/development.md#build), replay the parser examples from a Crystal checkout.
