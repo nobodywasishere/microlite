@@ -5,6 +5,13 @@ use crate::types::unions::UNKNOWN;
 use crate::{index::Index, macros, parameters::Call};
 use microlite_types::Limits;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetUse {
+    Navigation,
+    Candidates,
+    CallEdge,
+}
+
 type Bindings<'a> = Vec<(String, Node<'a>)>;
 
 pub(super) struct Missing<'a, 'b> {
@@ -211,26 +218,54 @@ impl<'a> Ctx<'a> {
     // A hook explains a dynamic call, but its signature is not the call's
     // signature. Keep it out of rename, parameter hints and overload selection.
     pub fn navigation_targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
-        self.resolved_targets(node, byte, !self.options.renaming)
+        self.targets_for(
+            node,
+            byte,
+            if self.options.renaming {
+                TargetUse::Candidates
+            } else {
+                TargetUse::Navigation
+            },
+        )
+    }
+
+    pub fn call_edges(&self, node: Node<'a>) -> Vec<(&str, &Declaration)> {
+        self.targets_for(node, node.start_byte(), TargetUse::CallEdge)
+    }
+
+    pub fn candidate_targets(&self, node: Node<'a>, byte: usize) -> Vec<(&str, &Declaration)> {
+        self.targets_for(node, byte, TargetUse::Candidates)
     }
 
     // Rank overloads independently for each receiver. A typed parameter on
     // one member of a union cannot outrank a method on a different member.
-    pub fn resolved_targets(
+    fn targets_for(
         &self,
         node: Node<'a>,
         byte: usize,
-        navigation: bool,
+        purpose: TargetUse,
     ) -> Vec<(&str, &Declaration)> {
+        let navigation = purpose == TargetUse::Navigation;
+        let select = |expr, targets| {
+            let result = self.resolve_call(expr, targets, 0);
+            let decision = &result.dispatch;
+            if purpose == TargetUse::CallEdge
+                && (decision.navigation_only || decision.incompatible || decision.uncovered)
+            {
+                vec![]
+            } else {
+                result.targets
+            }
+        };
         if let Some(targets) = self.macro_targets(node) {
-            return self.narrow_overloads(node, targets, 0);
+            return select(node, targets);
         }
         if !matches!(node.kind(), "identifier" | "operator")
             || named_key(node)
             || in_text(node)
             || node.is_missing()
         {
-            return self.narrow_overloads(node, self.targets(node, byte), 0);
+            return select(node, self.targets(node, byte));
         }
         let expr = node
             .parent()
@@ -240,8 +275,7 @@ impl<'a> Ctx<'a> {
             return vec![];
         };
         let resolve = |arm: &Receiver| {
-            let methods =
-                self.narrow_overloads(expr, self.call_targets(expr, arm, &name, external), 0);
+            let methods = select(expr, self.call_targets(expr, arm, &name, external));
             if navigation
                 && self.has_missing_hooks()
                 && let Some(expansion) = self.missing(expr, arm, &name, external, &methods, 0)

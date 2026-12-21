@@ -144,7 +144,7 @@ impl<'a> Ctx<'a> {
                 })?;
                 // A subclass can inherit the layout or override it. Compare
                 // the exact declaration after overload selection in the caller.
-                let targets = caller.resolved_targets(call.method, call.method.start_byte(), false);
+                let targets = caller.candidate_targets(call.method, call.method.start_byte());
                 let [(uri, d)] = targets.as_slice() else {
                     continue;
                 };

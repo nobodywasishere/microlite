@@ -43,6 +43,8 @@ pub(crate) struct Dispatch<'a> {
     pub open_input: bool,
     pub uncovered: bool,
     pub incompatible: bool,
+    // Navigation retains declarations when no argument mapping survived.
+    pub navigation_only: bool,
 }
 
 impl<'d> Dispatch<'d> {
@@ -726,6 +728,7 @@ impl<'a> Ctx<'a> {
             });
         }
         let targets = if matches.is_empty() && !dispatch.distributed {
+            dispatch.navigation_only = true;
             // Retain navigation targets without supplying a return type
             // for a failed foreign call or an incompatible block shape.
             if targets

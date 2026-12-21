@@ -10,6 +10,7 @@ impl AnalysisHost {
     pub fn consumers(
         &self,
         sites: &[Location],
+        expected: Option<&crate::index::SymbolId>,
         impact: bool,
         proposed: Option<&str>,
     ) -> Vec<CallSite> {
@@ -28,7 +29,7 @@ impl AnalysisHost {
             results.extend(
                 sites
                     .into_iter()
-                    .filter_map(|site| calls::consumer(&ctx, site, impact, proposed)),
+                    .filter_map(|site| calls::consumer(&ctx, site, expected, impact, proposed)),
             );
         }
         results

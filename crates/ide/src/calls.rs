@@ -71,7 +71,7 @@ pub fn outgoing(ctx: &Ctx<'_>, position: Position, limit: usize) -> Option<Vec<C
             continue;
         }
         if call_expr(ctx, node).is_some() {
-            for (path, d) in ctx.resolved_targets(node, node.start_byte(), false) {
+            for (path, d) in ctx.call_edges(node) {
                 if !d.callable()
                     || d.macro_scope.is_some()
                     || (d.name != doc.source(node)
@@ -99,12 +99,21 @@ pub fn outgoing(ctx: &Ctx<'_>, position: Position, limit: usize) -> Option<Vec<C
 pub fn consumer(
     ctx: &Ctx<'_>,
     site: &Location,
+    expected: Option<&SymbolId>,
     impact: bool,
     proposed: Option<&str>,
 ) -> Option<CallSite> {
     let doc = ctx.doc;
     let id = ctx.token(doc.byte_offset(site.range.start)?)?;
     let expr = call_expr(ctx, id)?;
+    if let Some(expected) = expected
+        && !ctx
+            .call_edges(id)
+            .iter()
+            .any(|(uri, d)| expected.matches(uri, d))
+    {
+        return None;
+    }
     let caller = ancestors(id)
         .find(|n| n.kind() == "method_def")
         .and_then(|n| n.child_by_field_name("name"))

@@ -88,7 +88,7 @@ fn hints_for_call<'a>(
         return;
     }
     let matches: Vec<_> = ctx
-        .resolved_targets(call.method, call.method.start_byte(), false)
+        .candidate_targets(call.method, call.method.start_byte())
         .into_iter()
         .filter(|(_, d)| d.callable())
         .filter_map(|(_, d)| Some((d, call.mapping(d, true)?)))

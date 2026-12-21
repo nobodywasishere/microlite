@@ -41,7 +41,7 @@ impl Project {
         let truncated = uses.len() > EDGE_LIMIT;
         uses.truncate(EDGE_LIMIT);
         let mut consumers = vec![];
-        for site in self.server.consumers(&uses, true, proposed) {
+        for site in self.server.consumers(&uses, generated, true, proposed) {
             let mut item = json!({"site":point(root,&site.site),"symbol":"<top-level>"});
             if let Some(target) = site.target {
                 item["symbol"] = json!(target.symbol);
@@ -95,7 +95,12 @@ impl Project {
                         node.generated.then_some(&node.id),
                     )?;
                     truncated |= sites.len() > EDGE_LIMIT;
-                    Ok(Some(self.server.consumers(&sites, false, None)))
+                    Ok(Some(self.server.consumers(
+                        &sites,
+                        Some(&node.id),
+                        false,
+                        None,
+                    )))
                 } else {
                     Ok(self.server.outgoing(loc, remaining))
                 }

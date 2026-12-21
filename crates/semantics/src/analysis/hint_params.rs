@@ -75,7 +75,7 @@ impl<'a> Ctx<'a> {
             else {
                 continue;
             };
-            let targets = self.resolved_targets(token, start, false);
+            let targets = self.candidate_targets(token, start);
             if !targets.iter().any(|(_, d)| std::ptr::eq(*d, method)) {
                 continue;
             }
@@ -359,7 +359,7 @@ impl<'a> Ctx<'a> {
         let list = arg.parent().filter(|p| p.kind() == "argument_list")?;
         let call = Call::expanded(self.doc, list.parent()?)?;
         let index = call.args.iter().position(|a| a.node == arg)?;
-        let targets = self.resolved_targets(call.method, call.method.start_byte(), false);
+        let targets = self.candidate_targets(call.method, call.method.start_byte());
         let [(_, d)] = targets.as_slice() else {
             return None;
         };

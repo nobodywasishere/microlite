@@ -633,6 +633,9 @@ fn call_hierarchy_tracks_method_identity_and_bounds_recursion() {
   def finish
     run
   end
+  def invalid
+    helper(1,2)
+  end
   def local
     helper = 3
     helper
@@ -643,6 +646,8 @@ end"#,
     assert_eq!(out["edges"][0]["callee"], "Runner#helper", "{out}");
     assert_eq!(out["edges"][1]["callee"], "Runner#finish", "{out}");
     assert_eq!(out["edges"].as_array().unwrap().len(), 2);
+    let invalid = c.tool("call_hierarchy", json!({"symbol":"Runner#invalid"}));
+    assert_eq!(invalid["edges"], json!([]), "{invalid}");
     let inc = c.tool(
         "call_hierarchy",
         json!({"symbol":"Runner#helper","direction":"incoming"}),

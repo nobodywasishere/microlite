@@ -102,11 +102,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         None => {
             // Unresolved names (including typos) aren't evidence of a value.
             let name = obj.child_by_field_name("method").unwrap_or(obj);
-            if ctx.local_value(obj)
-                || !ctx
-                    .resolved_targets(name, name.start_byte(), false)
-                    .is_empty()
-            {
+            if ctx.local_value(obj) || !ctx.candidate_targets(name, name.start_byte()).is_empty() {
                 unknown_members(ctx, obj, out);
             }
         }
