@@ -47,13 +47,13 @@ Run **Extensions: Install from VSIX…** in VS Code and choose the resulting `ex
 
 ## Rust workspace
 
-Both hosts use the same [server](../crates/server). It owns the workspace and converts JSON requests and responses. [Editor features](../crates/ide) work with typed results from [semantic queries](../crates/semantics). Queries borrow a [snapshot](../crates/world) of the selected program. The [macro evaluator](../crates/macros) can inspect [indexed declarations](../crates/index). Syntax, types, target settings and literal macro values sit below the index.
+Both hosts use the same [server](../crates/server). Its `Server` handles client preferences and wire messages. An `AnalysisHost` owns the workspace and can also be embedded directly. [Editor features](../crates/ide) work with typed results from [semantic queries](../crates/semantics). Queries borrow a [snapshot](../crates/world) of the selected program. The [macro evaluator](../crates/macros) can inspect [indexed declarations](../crates/index). Syntax, types, target settings and literal macro values sit below the index.
 
 Run `cargo tree --workspace --depth 1` to see direct dependencies or `cargo test --locked -p microlite-types` to test one crate. The workspace root includes every member in a default test run. The native binary and integration tests use the root library's re-exports. Only [the WASM host](../crates/wasm) builds a `cdylib`.
 
 ### Following a request
 
-The native scheduler and the WASM worker share [read ordering examples](../tests/read-order.json). Each host applies pending document changes before serving a dependent read. Inside the [server](../crates/server/src/server.rs), five components own the state used for that read.
+The native scheduler and the WASM worker share [read ordering examples](../tests/read-order.json). Each host applies pending document changes before serving a dependent read. The [analysis host](../crates/server/src/server.rs) groups persistent state into four components. A cancellable request installs a callback for the duration of the read.
 
 | Component | Responsibility |
 |---|---|
@@ -61,11 +61,39 @@ The native scheduler and the WASM worker share [read ordering examples](../tests
 | `Programs` | Select entrypoints and targets, cache import graphs and refresh alternate programs. |
 | `ExpansionState` | Track macro inputs, live expansions, compiler records and reusable SDK data. |
 | `AnalysisCache` | Track revisions and reuse expression types and reference results. |
-| `ClientState` | Keep presentation preferences and the cancellation callback. |
 
 On an edit, incremental indexing and type reuse share the same check for a change confined to a method body. When replacing an open index, `ExpansionState::replace_index` compares the old and new indexes once to produce an `EditImpact`. Graph invalidation and analysis eviction use that classification. A safe local reparse alone cannot guarantee that a cached answer is still valid.
 
+### Reading without a protocol session
+
+Use `AnalysisHost::index_source` for saved files and `apply_change` for open, replace and close notifications. `view_at` prepares the preferred program and returns a [borrowed view](../crates/server/src/server/view.rs) for a zero-based UTF-16 position. Inactive code and template markup yield no view. The borrow keeps the program fixed across multiple related queries. Release it before applying another change.
+
+```rust
+use microlite::{AnalysisHost, DocumentChange, document::Position};
+
+let mut host = AnalysisHost::default();
+let uri = "file:///main.cr";
+host.apply_change(DocumentChange::Open {
+    uri, language: None, version: 1,
+    text: "def answer : Int32; 42; end\nanswer",
+}).unwrap();
+let position = Position { line: 1, character: 2 };
+let mut view = host.view_at(uri, position).unwrap().unwrap();
+assert_eq!(view.definitions()[0].range.start.line, 0);
+assert!(view.hover().unwrap().content.contains("Int32"));
+```
+
+Use the server query path when a client needs navigation across alternate programs, recovery for an unfinished expression or client-specific rendering.
+
+### Sharing semantic decisions
+
 Keep dispatch decisions in semantic analysis. For example, an indexed call like `obj.transform(&.[0])` records the outer send. Analysis selects the overload and determines the block input before looking up the subscript. For macros, check each provisional member against the rendered declarations. Several generated members can share one invocation span.
+
+A [resolved call](../crates/semantics/src/parameters.rs) pairs the selected targets with their bindings, coverage and incompatibility evidence. Navigation can show candidates for an invalid call. Inference checks that the evidence supports a result. Diagnostics use the same argument mapping and block checks, then require a contradiction before reporting a problem. Compare all four features in [the overload tests](../tests/overload_shapes.rs).
+
+Generic substitution shares a parsed instantiation across nested slots. Compare repeated variable bindings in the same type arena and preserve source spellings for presentation. [Provisional macro indexing](../crates/index/src/provisional.rs) supplies members until live evaluation or compiler records provide stronger evidence.
+
+The [IDE call queries](../crates/ide/src/calls.rs) own traversal, cycle detection and consumer analysis. The adapter checks workspace access and renders results. Treat `SymbolId` as local to one program revision. It includes the declaration signature and qualified name because a single macro invocation can generate multiple overloads.
 
 Native inspection uses the server's typed symbol, definition and reference APIs. Keep locations and type evidence intact until rendering a protocol response. For changes to indexed inference, run `cargo test --locked --test compiler_conformance -- --ignored` with Crystal on PATH. The test checks small programs with `crystal build --no-codegen` and compares Microlite's answers for declarations in the same buffer, on disk and in another open buffer.
 
@@ -82,11 +110,13 @@ The [release workflow](../.github/workflows/release.yml) checks that the tag mat
 
 ## Reusing query results
 
-[Server::invalidate](../crates/server/src/server/revisions.rs) is the single writer. Each accepted change advances the revision. Replacing a tree expires its node IDs even when the text matches. A save confirming the buffer only changes the disk fallback unless it also retires a compiler snapshot.
+[AnalysisHost::invalidate](../crates/server/src/server/revisions.rs) is the single writer. Each accepted change advances the revision. Replacing a tree expires its node IDs even when the text matches. A save confirming the buffer only changes the disk fallback unless it also retires a compiler snapshot.
 
 * Import graphs record the files they visited. Editing imports invalidates graphs that read those edges. Changes to workspace membership, skipped files, target selection or macro inputs can also change negative lookups and globs, so they invalidate all graphs.
 * References, diagnostics, ECR host captures and expression types depend on the selected program. They can read outside the import graph. A program revision covers those reads. Request-local semantic tables borrow one snapshot and expire with it.
 * Host tickets and saved compiler records are inputs. Keep subscriptions until the host drains the request queue, so a second consumer can reuse an existing watch. Live expansion can survive an edit only after comparing declarations and source anchors. At most one displaced SDK can be revalidated.
+
+When `MICROLITE_PROFILE=1` is set, `TYPES` lines report which member, owner, qualified path or name caused eviction during a selective update. A disjoint read set can survive an edit that inserts or removes one ordinary overload of an existing method. Changes to ownership or the program graph still require broader invalidation. Record negative lookups too. A structural receiver can gain a constraint when a previously absent method appears on any owner.
 
 WASM executes one request at a time. Native reference searches can borrow the snapshot on up to four scoped workers. They share the import graph cache and macro input registry, so those two locks stay in place. All workers join before the next change.
 
