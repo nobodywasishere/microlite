@@ -165,7 +165,7 @@ impl Server {
                 let program = self
                     .alternate(uri, &root, &mut graphs)
                     .ok_or(dispatch::CANCELLED)?;
-                let extra = self.query_in(request, program.scope(), &mut None)?;
+                let extra = self.query_in(request, program.scope(self), &mut None)?;
                 if let Value::Array(locations) = extra {
                     for location in locations {
                         if !out.contains(&location) {

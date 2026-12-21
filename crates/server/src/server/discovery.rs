@@ -193,6 +193,27 @@ impl Server {
             .collect()
     }
 
+    // A single safe declaration is insufficient if another compilation
+    // can bind its callers differently. Explicit targets retain their rules.
+    pub(super) fn certain_program(&self, uri: &str) -> bool {
+        let Some(g) = Project::find(&self.projects, uri).and_then(|p| self.discovery_for(p)) else {
+            return true;
+        };
+        let mut roots = g.memberships(uri);
+        if roots.is_empty() {
+            let Some(&id) = g.ids.get(uri) else {
+                return false;
+            };
+            roots.push(id);
+        }
+        roots.into_iter().all(|root| {
+            g.nodes[root].root != Some("cycle")
+                && g.walk(root, false)
+                    .iter()
+                    .all(|&i| g.nodes[i].missing.is_empty() && !g.nodes[i].conditional)
+        })
+    }
+
     // Navigation may have several equally applicable production programs.
     // A test or tool consuming the library must not supply production members.
     pub(super) fn alternative_roots(&self, uri: &str) -> Vec<String> {
@@ -354,23 +375,25 @@ impl Server {
     }
 }
 
-// Additional programs live only for this request. Never install their
+// Additional programs live only for this revision. Never install their
 // generated indexes, inferred types or diagnostic reports in the editor.
-pub(super) struct Alternate<'a> {
-    files: Scope<'a>,
+pub(super) struct Alternate {
+    root: String,
+    paths: Vec<String>,
     live: crate::macros::Live,
     sdk: Option<crate::macros::Live>,
 }
 
-impl Alternate<'_> {
-    pub(super) fn scope(&self) -> Scope<'_> {
-        self.files
+impl Alternate {
+    pub(super) fn scope<'a>(&'a self, server: &'a Server) -> Scope<'a> {
+        let sdk = self.sdk.as_ref().unwrap_or(&server.sdk);
+        self.paths
             .iter()
-            .map(|&(uri, index)| {
+            .filter_map(|uri| {
                 self.live
                     .get(uri)
-                    .or_else(|| self.sdk.as_ref()?.get(uri))
-                    .unwrap_or((uri, index))
+                    .or_else(|| sdk.get(uri))
+                    .or_else(|| server.base_index(uri))
             })
             .collect()
     }
@@ -382,10 +405,19 @@ impl Server {
         uri: &str,
         root: &str,
         cache: &mut SearchGraphs<'a>,
-    ) -> Option<Alternate<'a>> {
+    ) -> Option<std::sync::Arc<Alternate>> {
         use crate::macros::Live;
         if self.cancelled() {
             return None;
+        }
+        if let Some(program) = self
+            .alternates
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.root == root)
+        {
+            return Some(program.clone());
         }
         let target = self.target(uri);
         let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
@@ -408,26 +440,26 @@ impl Server {
                     );
             }
         }
-        let mut files = Self::with_prelude(files, prelude);
-        for entry in &mut files {
-            let path = entry.0;
-            if sdk.is_none()
-                && let Some(file) = self.sdk.get(path)
-            {
-                *entry = file;
-            } else if let Some(file) = self.base_index(path) {
-                *entry = file;
-            }
-        }
-        let expanded: Scope = files
-            .iter()
-            .map(|&entry| sdk.as_ref().and_then(|s| s.get(entry.0)).unwrap_or(entry))
+        let current = sdk.as_ref().unwrap_or(&self.sdk);
+        let expanded: Scope = Self::with_prelude(files, prelude)
+            .into_iter()
+            .filter_map(|(path, _)| current.get(path).or_else(|| self.base_index(path)))
             .collect();
         let order = self.macro_order(uri, &expanded, sdk_root);
         // Discovery must never schedule extra host generators.
         let live = Live::default()
             .try_recollect_with(&expanded, target, None, order, &|| self.cancelled())?;
-        Some(Alternate { files, live, sdk })
+        let paths = expanded.iter().map(|f| f.0.to_owned()).collect();
+        let program = std::sync::Arc::new(Alternate {
+            root: root.to_owned(),
+            paths,
+            live,
+            sdk,
+        });
+        let mut recent = self.alternates.lock().unwrap();
+        recent.push_front(program.clone());
+        recent.truncate(4);
+        Some(program)
     }
 }
 

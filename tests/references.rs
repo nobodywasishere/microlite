@@ -1759,3 +1759,61 @@ fn rescued_locals_keep_their_identity_within_the_protected_block() {
         3
     );
 }
+
+#[test]
+fn a_shared_caller_can_refer_to_each_binary_but_cannot_be_renamed_as_one() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
+    let a = "file:///app/alpha.cr";
+    let b = "file:///app/beta.cr";
+    let caller = "class Item; end\nItem.new.cost";
+    let source = "require \"./model\"\nclass Item\n  def cost; 1; end\nend";
+    open(&mut s, MODEL, caller);
+    open(&mut s, a, source);
+    open(&mut s, b, source);
+    for uri in [a, b] {
+        assert_eq!(refs(&mut s, uri, 2, 7, false), [location(MODEL, 1, 9, 13)]);
+        assert!(
+            rename(&mut s, uri, 2, 7, Some("price"))
+                .get("error")
+                .is_some()
+        );
+    }
+    assert!(rename(&mut s, MODEL, 1, 10, None).get("error").is_some());
+}
+
+#[test]
+fn shared_rename_checks_all_consumers_and_deduplicates_edits() {
+    let mut s = Server::default();
+    s.request(json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///app"}]}}));
+    let source = "require \"./model\"\nItem.new.cost";
+    let other = "file:///app/worker.cr";
+    open(
+        &mut s,
+        MODEL,
+        "class Item; def cost; 1; end; end\nItem.new.cost",
+    );
+    disk(&mut s, ENTRY, source);
+    disk(&mut s, other, source);
+    assert_eq!(refs(&mut s, MODEL, 0, 17, false).len(), 3);
+    let result = rename(&mut s, MODEL, 0, 17, Some("price"));
+    let changes = result["result"]["documentChanges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(changes.len(), 3);
+    assert_eq!(
+        changes
+            .iter()
+            .map(|c| c["edits"].as_array().unwrap().len())
+            .sum::<usize>(),
+        4
+    );
+    for extra in ["require \"./missing\"", "class Item; def price; end; end"] {
+        disk(&mut s, other, &format!("{source}\n{extra}"));
+        assert!(
+            rename(&mut s, MODEL, 0, 17, Some("price"))
+                .get("error")
+                .is_some()
+        );
+    }
+}

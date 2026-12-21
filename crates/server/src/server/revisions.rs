@@ -134,6 +134,9 @@ impl Server {
 
     pub(super) fn invalidate(&mut self, change: ChangeSet<'_>) {
         use ChangeSet::*;
+        // Alternate expansions can read the preferred SDK, negative
+        // lookups and macro inputs. Never carry them across a revision.
+        self.alternates.get_mut().unwrap().clear();
         self.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {

@@ -226,115 +226,183 @@ impl Server {
                 if self.cancelled() {
                     return Err("Request cancelled");
                 }
-                let mut candidates = offsets.clone();
-                let context = self.reachable_in(uri, &mut graphs);
-                let nested = self.is_template(uri)
-                    && symbol.targets.iter().any(|t| self.is_template(&t.uri));
-                if !sdk
-                    && !nested
-                    && !context
-                        .iter()
-                        .any(|(path, _)| symbol.targets.iter().any(|t| t.uri == *path))
-                {
-                    continue;
-                }
-                if !sdk
-                    && !guarded
-                    && new_name.is_none()
-                    && !symbol.local
-                    && !self.open.contains_key(uri)
-                {
-                    let source = &self.sources[uri];
-                    if candidates.iter().any(|&b| source.class_call(b).is_some()) {
-                        // No source nodes are read here. Scope and spelling come
-                        // from the disk index and targets from current imports.
-                        let mut env = self.analysis_in(uri, query, context.clone(), false);
-                        env.use_owners(owners);
-                        let mut possible = std::collections::HashMap::new();
-                        candidates.retain(|&b| {
-                            let Some((scope, recv)) = source.class_call(b) else {
-                                return true;
-                            };
-                            *possible
-                                .entry((scope, recv))
-                                .or_insert_with(|| env.class_candidate(symbol, scope, recv))
-                        });
-                        if candidates.is_empty() {
-                            continue;
-                        }
-                    }
-                }
-                let file = ReferenceFile {
-                    index: self.index(uri),
-                    imports: &|path| self.imports(uri, path),
-                };
-                let scan = |doc: &Document,
-                            candidates: &[usize],
-                            hits: &mut Vec<Location>|
-                 -> Checked<bool> {
-                    // Raw offsets include markup, escaped tags and ECR comments.
-                    // None can capture a local, so avoid discovering their renderers.
-                    if symbol.local
-                        && doc.template.is_some()
-                        && !candidates.iter().any(|&at| doc.in_code(at))
-                    {
-                        return Ok(true);
-                    }
-                    let mut analysis =
-                        self.analysis_in(uri, doc, context.clone(), new_name.is_some());
-                    if !symbol.local && analysis.program.files.len() > 32 {
-                        analysis.use_owners(owners);
-                    }
-                    if let Some(new) = predicate {
-                        analysis.check_predicates(&symbol.name, new)?;
-                    }
-                    let projection =
-                        analysis.scan_references(&file, symbol, candidates, sdk, new_name, hits)?;
-                    Ok(projection.is_complete())
-                };
-                let full;
-                let selected;
-                let (raw, view) = if let Some(file) = self.open.get(uri) {
-                    let view = if new_name.is_none() {
-                        file.view(self.target(uri))
-                    } else {
-                        None
-                    };
-                    (&file.doc, view)
+                // One job owns all occurrences in a file. Resolve the spelling
+                // independently in each program that can see the declaration.
+                let roots = if sdk || symbol.local || self.is_template(uri) {
+                    vec![]
                 } else {
-                    if new_name.is_none()
+                    self.program_roots(uri)
+                };
+                let start = hits.len();
+                let mut checked = 0;
+                for root in roots
+                    .iter()
+                    .map(Some)
+                    .chain(roots.is_empty().then_some(None))
+                {
+                    if self.cancelled() {
+                        return Err("Request cancelled");
+                    }
+                    let mut candidates = offsets.clone();
+                    let mut context = if let Some(root) = root {
+                        let (files, prelude) =
+                            self.program_and_prelude(uri, &mut graphs, Some(root));
+                        Self::with_prelude(files, prelude)
+                    } else {
+                        self.reachable_in(uri, &mut graphs)
+                    };
+                    let nested = self.is_template(uri)
+                        && symbol.targets.iter().any(|t| self.is_template(&t.uri));
+                    if !sdk
+                        && !nested
+                        && !context
+                            .iter()
+                            .any(|(path, _)| symbol.targets.iter().any(|t| t.uri == *path))
+                    {
+                        continue;
+                    }
+                    let before = hits.len();
+                    let program;
+                    let alternate = if let Some(root) = root
+                        && !self.live.matches(&context, self.target(uri))
+                    {
+                        program = self
+                            .alternate(uri, root, &mut graphs)
+                            .ok_or("Request cancelled")?;
+                        context = program.scope(self);
+                        true
+                    } else {
+                        false
+                    };
+                    if !sdk
                         && !guarded
-                        && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+                        && new_name.is_none()
+                        && !symbol.local
+                        && !self.open.contains_key(uri)
                     {
-                        let start = hits.len();
-                        if scan(&doc, &candidates, &mut hits)? {
-                            continue;
-                        }
-                        hits.truncate(start);
-                    }
-                    full = if new_name.is_none() && !guarded {
-                        self.sources[uri].document(&mut parser)
-                    } else if self.is_template(uri) {
-                        Document::new_ecr(&mut parser, text.to_owned(), 0)
-                    } else {
-                        Document::new(&mut parser, text.to_owned(), 0)
-                    };
-                    selected = if new_name.is_none() && guarded {
-                        crate::world::View::select(self.target(uri), &full)
-                    } else {
-                        None
-                    };
-                    (&full, selected.as_ref())
-                };
-                if sdk && let Some(view) = view {
-                    // A live guard expression is only present in the raw tree.
-                    for byte in &candidates {
-                        if let Some(doc) = view.document_at(raw, *byte) {
-                            scan(doc, std::slice::from_ref(byte), &mut hits)?;
+                        let source = &self.sources[uri];
+                        if candidates.iter().any(|&b| source.class_call(b).is_some()) {
+                            // No source nodes are read here. Scope and spelling come
+                            // from the disk index and targets from current imports.
+                            let mut env = self.analysis_in(uri, query, context.clone(), false);
+                            if !alternate {
+                                env.use_owners(owners);
+                            }
+                            let mut possible = std::collections::HashMap::new();
+                            candidates.retain(|&b| {
+                                let Some((scope, recv)) = source.class_call(b) else {
+                                    return true;
+                                };
+                                *possible
+                                    .entry((scope, recv))
+                                    .or_insert_with(|| env.class_candidate(symbol, scope, recv))
+                            });
+                            if candidates.is_empty() {
+                                continue;
+                            }
                         }
                     }
-                } else {
-                    scan(view.map_or(raw, |v| &v.doc), &candidates, &mut hits)?;
+                    let file = ReferenceFile {
+                        index: context.iter().find(|(p, _)| *p == uri).map(|f| f.1),
+                        imports: &|path| self.imports(uri, path),
+                    };
+                    let scan = |doc: &Document,
+                                candidates: &[usize],
+                                hits: &mut Vec<Location>|
+                     -> Checked<bool> {
+                        // Raw offsets include markup, escaped tags and ECR comments.
+                        // None can capture a local, so avoid discovering their renderers.
+                        if symbol.local
+                            && doc.template.is_some()
+                            && !candidates.iter().any(|&at| doc.in_code(at))
+                        {
+                            return Ok(true);
+                        }
+                        let mut analysis =
+                            self.analysis_in(uri, doc, context.clone(), new_name.is_some());
+                        if !alternate && !symbol.local && analysis.program.files.len() > 32 {
+                            analysis.use_owners(owners);
+                        }
+                        if let Some(new) = predicate {
+                            analysis.check_predicates(&symbol.name, new)?;
+                        }
+                        let projection = analysis
+                            .scan_references(&file, symbol, candidates, sdk, new_name, hits)?;
+                        Ok(projection.is_complete())
+                    };
+                    let full;
+                    let selected;
+                    let (raw, view) = if let Some(file) = self.open.get(uri) {
+                        let view = if new_name.is_none() {
+                            file.view(self.target(uri))
+                        } else {
+                            None
+                        };
+                        (&file.doc, view)
+                    } else {
+                        if new_name.is_none()
+                            && !guarded
+                            && let Some(doc) = self.sources[uri].project(&mut parser, &candidates)
+                        {
+                            let start = hits.len();
+                            if scan(&doc, &candidates, &mut hits)? {
+                                continue;
+                            }
+                            hits.truncate(start);
+                        }
+                        full = if new_name.is_none() && !guarded {
+                            self.sources[uri].document(&mut parser)
+                        } else if self.is_template(uri) {
+                            Document::new_ecr(&mut parser, text.to_owned(), 0)
+                        } else {
+                            Document::new(&mut parser, text.to_owned(), 0)
+                        };
+                        selected = if new_name.is_none() && guarded {
+                            crate::world::View::select(self.target(uri), &full)
+                        } else {
+                            None
+                        };
+                        (&full, selected.as_ref())
+                    };
+                    if sdk && let Some(view) = view {
+                        // A live guard expression is only present in the raw tree.
+                        for byte in &candidates {
+                            if let Some(doc) = view.document_at(raw, *byte) {
+                                scan(doc, std::slice::from_ref(byte), &mut hits)?;
+                            }
+                        }
+                    } else {
+                        scan(view.map_or(raw, |v| &v.doc), &candidates, &mut hits)?;
+                    }
+                    if new_name.is_some() && roots.len() > 1 {
+                        if checked > 0 {
+                            if hits[start..before] != hits[before..] {
+                                return Err("The reference binds differently across programs");
+                            }
+                            hits.truncate(before);
+                        }
+                        checked += 1;
+                    }
+                }
+                if new_name.is_some()
+                    && hits.len() > start
+                    && checked > 0
+                    && (checked != roots.len() || !self.certain_program(uri))
+                {
+                    return Err("Cannot verify a shared reference in every program");
+                }
+                if new_name.is_none() && roots.len() > 1 {
+                    hits[start..].sort_by_key(|hit| {
+                        (
+                            hit.range.start.line,
+                            hit.range.start.character,
+                            hit.range.end.line,
+                            hit.range.end.character,
+                        )
+                    });
+                    let mut distinct = hits.split_off(start);
+                    distinct.dedup();
+                    hits.extend(distinct);
                 }
             }
             Ok(hits)

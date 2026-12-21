@@ -41,6 +41,13 @@ impl Server {
             return Err("Cannot edit a standard library or external declaration");
         }
 
+        if !symbol.local {
+            for file in [uri, path] {
+                if !self.is_template(file) && !self.certain_program(file) {
+                    return Err("Rename needs unambiguous programs with resolved imports");
+                }
+            }
+        }
         let (replacement, is_constant) = if symbol.local {
             (analysis.local_replacement(&symbol, target, name)?, false)
         } else {
@@ -68,6 +75,42 @@ impl Server {
                     .any(|(source, _)| *source == path)
                     .then(|| Ctx::new(analysis.uri, analysis.doc, context, self.target(uri)))
             })?;
+            // Check the selected occurrence and conflicts against each
+            // program's own expanded declarations before preparing edits.
+            let mut graphs = crate::world::SearchGraphs::default();
+            let roots = self.program_roots(uri);
+            let consumers = self.program_roots(path);
+            if roots.iter().any(|root| !consumers.contains(root)) {
+                return Err(AMBIGUOUS);
+            }
+            for root in &consumers {
+                if roots.first() == Some(root) {
+                    continue;
+                }
+                let program = self
+                    .alternate(uri, root, &mut graphs)
+                    .ok_or("Request cancelled")?;
+                let context = self.analysis_in(uri, doc, program.scope(self), true);
+                if roots.contains(root)
+                    && self
+                        .selected_symbol(&context, byte)
+                        .is_none_or(|s| s.targets != symbol.targets)
+                {
+                    return Err(AMBIGUOUS);
+                }
+                let local = context
+                    .program
+                    .files
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .and_then(|(_, idx)| {
+                        idx.declarations
+                            .iter()
+                            .find(|d| d.name == declaration.name && selection(d) == target.range)
+                    })
+                    .ok_or(AMBIGUOUS)?;
+                context.check_declarations(local, name, std::iter::empty(), |_| None)?;
+            }
             (None, is_constant)
         };
         let method = !symbol.local && !is_constant;

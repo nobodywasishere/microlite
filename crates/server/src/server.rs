@@ -85,6 +85,7 @@ pub struct Server {
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
+    alternates: Mutex<VecDeque<std::sync::Arc<discovery::Alternate>>>,
     discovery: OnceLock<HashMap<String, discovery::Discovery>>,
     pub(crate) projects: Vec<Project>,
     shard_roots: HashSet<String>,
@@ -123,6 +124,7 @@ impl Default for Server {
             previous_sdk: None,
             macro_api: Default::default(),
             graphs: Mutex::default(),
+            alternates: Mutex::default(),
             discovery: OnceLock::new(),
             projects: vec![],
             shard_roots: HashSet::new(),
