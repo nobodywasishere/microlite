@@ -160,3 +160,21 @@ end"#;
         assert_eq!(lookup(lib, &code, "definition"), json!([]), "{code}");
     }
 }
+
+#[test]
+fn inferred_storage_and_unrestricted_writers_keep_the_argument_location() {
+    let sdk = r#"class Object
+  macro property?(name)
+    @{{name}}
+    def {{name.target}}?; @{{name.target}}; end
+    def {{name.target}}=(@{{name.target}}); end
+  end
+end"#;
+    let source = "class Config\n  property? enabled = false\nend\nConfig.new.en¦abled?";
+    let definition = lookup(sdk, source, "definition");
+    assert_eq!(
+        definition[0]["range"]["start"],
+        json!({"line":1,"character":12}),
+        "{definition}"
+    );
+}

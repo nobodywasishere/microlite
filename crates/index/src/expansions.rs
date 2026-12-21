@@ -107,7 +107,11 @@ fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
 }
 
 impl Declaration {
-    fn same_signature(&self, other: &Self) -> bool {
+    fn matches_signature(
+        &self,
+        other: &Self,
+        restriction: impl Fn(Option<&str>, Option<&str>) -> bool,
+    ) -> bool {
         self.kind == other.kind
             && self.name == other.name
             && self.owner() == other.owner()
@@ -118,7 +122,7 @@ impl Declaration {
                 // A setter's synthetic 'value' and the compiler's '@field'
                 // are the same positional argument. Named-only labels matter.
                 a.kind == b.kind
-                    && same_restriction(a.ty.as_deref(), b.ty.as_deref())
+                    && restriction(a.ty.as_deref(), b.ty.as_deref())
                     && a.required == b.required
                     && (a.kind != ParameterKind::Named || a.name == b.name)
             })
@@ -149,7 +153,12 @@ impl Index {
         let mut remaining = declarations;
         while let Some((d, tail)) = remaining.split_first() {
             if d.is_type() || d.callable() {
-                let Some(id) = self.matching_expansion(d) else {
+                // A default can imply a storage type without imposing an
+                // argument restriction on the generated writer. Only explicit
+                // restrictions must agree when confirming a source location.
+                let Some(id) = self.matching_expansion(d, |actual, expected| {
+                    (actual.is_none() && !d.field_restriction) || same_restriction(actual, expected)
+                }) else {
                     return false;
                 };
                 let actual = &self.declarations[id];
@@ -322,7 +331,11 @@ impl Index {
         Some(())
     }
 
-    fn matching_expansion(&self, d: &Declaration) -> Option<usize> {
+    fn matching_expansion(
+        &self,
+        d: &Declaration,
+        restriction: impl Fn(Option<&str>, Option<&str>) -> bool,
+    ) -> Option<usize> {
         let ids = if d.callable() {
             self.methods.get(d.owner())
         } else if matches!(d.kind, 8 | 13) {
@@ -333,7 +346,7 @@ impl Index {
         ids?.iter().copied().find(|&i| {
             let old = &self.declarations[i];
             // Reopened types may spell the same qualified path differently.
-            (d.is_type() && old.is_type()) || old.same_signature(d)
+            (d.is_type() && old.is_type()) || old.matches_signature(d, &restriction)
         })
     }
 
@@ -411,7 +424,7 @@ impl Index {
                 continue;
             }
             d.rebind(&self.paths);
-            if let Some(i) = self.matching_expansion(&d) {
+            if let Some(i) = self.matching_expansion(&d, same_restriction) {
                 // A snapshot knows the macro invocation. Live expansion can
                 // additionally locate the actual name inside a literal arm.
                 let old = &mut self.declarations[i];
