@@ -26,9 +26,13 @@ impl Index {
             || self.template_origins != next.template_origins
             || self.guarded_templates != next.guarded_templates
             || self.templates.len() != next.templates.len()
-            || self.declarations.len() != next.declarations.len()
         {
             return Changes::All;
+        }
+        let (a, b) = (&self.declarations, &next.declarations);
+        if a.len() != b.len() {
+            let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+            return single_overload(short, long).unwrap_or(Changes::All);
         }
         let mut names = BTreeSet::new();
         for (a, b) in self.declarations.iter().zip(&next.declarations) {
@@ -52,14 +56,68 @@ impl Index {
     }
 }
 
+// A single overload of an existing method cannot introduce a new owner
+// or spelling. Require every other declaration to match, including nesting.
+// The only counts allowed to shift are those of enclosing types.
+fn single_overload(short: &[Declaration], long: &[Declaration]) -> Option<Changes> {
+    if long.len() != short.len() + 1 {
+        return None;
+    }
+    let at = short
+        .iter()
+        .zip(long)
+        .position(|(a, b)| !same_declaration(a, b))
+        .unwrap_or(short.len());
+    let added = &long[at];
+    if added.kind != 6
+        || added.generated
+        || added.foreign
+        || added.macro_scope.is_some()
+        || added.descendants != 0
+        || !short.iter().any(|d| {
+            d.kind == 6
+                && d.owner() == added.owner()
+                && d.name == added.name
+                && d.class_method == added.class_method
+                && !d.generated
+                && !d.foreign
+                && d.macro_scope.is_none()
+        })
+    {
+        return None;
+    }
+    for (i, (a, b)) in short[..at].iter().zip(long).enumerate() {
+        let encloses = i + b.descendants >= at;
+        if (encloses && !b.is_type()) || b.descendants != a.descendants + usize::from(encloses) {
+            return None;
+        }
+    }
+    if !short[at..]
+        .iter()
+        .zip(&long[at + 1..])
+        .all(|(a, b)| same_member(a, b))
+    {
+        return None;
+    }
+    Some(Changes::Members(BTreeSet::from([(
+        added.owner().to_owned(),
+        added.qualified(),
+        added.name.clone(),
+    )])))
+}
+
 fn same_member(a: &Declaration, b: &Declaration) -> bool {
+    a.descendants == b.descendants && same_declaration(a, b)
+}
+
+fn same_declaration(a: &Declaration, b: &Declaration) -> bool {
+    a.kind==b.kind && a.owner()==b.owner() &&
     a.name == b.name
         && a.form == b.form
         && a.class_method == b.class_method
         && a.foreign == b.foreign
         && a.private == b.private
         && a.protected == b.protected
-        && a.descendants == b.descendants
         && a.generated == b.generated
         && a.instance_accessor == b.instance_accessor
         && a.field_restriction == b.field_restriction
@@ -122,6 +180,26 @@ mod tests {
         let index =
             |text: &str| Index::collect(&Document::new(&mut crate::parser(), text.into(), 0));
         index(old).observable_changes(&index(new))
+    }
+
+    #[test]
+    fn only_a_single_ordinary_overload_can_change_the_member_count_locally() {
+        let before = "class C\n def get(x : Int32); x; end\n def other; end\nend";
+        let after = before.replace(" def other", " def get(x : String); x; end\n def other");
+        let delta = Changes::Members(BTreeSet::from([(
+            "C".into(),
+            "C::get".into(),
+            "get".into(),
+        )]));
+        assert_eq!(changes(before, &after), delta);
+        assert_eq!(changes(&after, before), delta);
+        for changed in [
+            after.replace("get(x : String)", "self.get(x : String)"),
+            after.replace("def other", "def changed"),
+            after.replace("class C", "class C < B"),
+        ] {
+            assert_eq!(changes(before, &changed), Changes::All);
+        }
     }
 
     #[test]

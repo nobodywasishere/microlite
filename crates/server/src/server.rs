@@ -1878,6 +1878,51 @@ end"#
     }
 
     #[test]
+    fn overload_edits_keep_disjoint_readers_and_invalidate_the_previous_choice() {
+        let mut s = Server::default();
+        let app = "file:///app/reader.cr";
+        let b = "file:///app/unrelated.cr";
+        rpc(
+            &mut s,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr"}]}}]}),
+        );
+        open(
+            &mut s,
+            MAIN,
+            "require \"./lib\"\nrequire \"./reader\"\nrequire \"./unrelated\"",
+        );
+        let base = "class Table\n def get(x); true; end\n def other; 1; end\nend";
+        let extra = base.replace(" def other", " def get(x : Int32); :ok; end\n def other");
+        open(&mut s, LIB, base);
+        open(&mut s, app, "v = Table.new.get(1)\nv");
+        open(&mut s, b, "v = 123\nv");
+        let hover = |s: &mut Server, uri: &str| {
+            rpc(
+                s,
+                "textDocument/hover",
+                json!({"textDocument":{"uri":uri},"position":{"line":1,"character":0}}),
+            )["contents"]["value"]
+                .clone()
+        };
+        assert_eq!(hover(&mut s, app), "v : Bool");
+        assert_eq!(hover(&mut s, b), "v : Int32");
+        for (version, text, expected) in [(2, extra.as_str(), "v : Symbol"), (3, base, "v : Bool")]
+        {
+            s.apply_change(DocumentChange::Replace {
+                uri: LIB,
+                version,
+                text: Some(text),
+            })
+            .unwrap();
+            assert!(s.memo.types.get(app).is_none());
+            assert!(s.memo.types.get(b).is_some());
+            assert_eq!(hover(&mut s, app), expected);
+            assert!(s.memo.types.get(b).is_some());
+        }
+    }
+
+    #[test]
     fn a_rebuilt_macro_graph_keeps_types_unless_what_it_generates_changes() {
         let mut server = Server::default();
         rpc(
