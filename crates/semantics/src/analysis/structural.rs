@@ -124,16 +124,12 @@ impl<'a> Ctx<'a> {
     // declarations in program order, but check each call and charge each
     // walk separately. Keep one extra entry to detect exhaustion.
     fn operation_methods(&self, name: &str) -> Rc<[&'a Declaration]> {
-        // An open receiver searches every owner. Even an empty result can
-        // constrain the next query if a declaration gains this spelling.
-        self.depend_on_name(name);
+        let methods = self.instance_methods_named(name);
         self.queries
             .dependencies
-            .memo(&self.queries.structural.methods, name.to_owned(), |name| {
-                self.program
-                    .files
-                    .iter()
-                    .flat_map(|&(_, file)| file.instance_methods(name))
+            .memo(&self.queries.structural.methods, name.to_owned(), |_| {
+                methods
+                    .map(|(_, method)| method)
                     .take(Limits::STRUCTURAL_VISITS.max(Limits::STRUCTURAL_BLOCK_VISITS) + 1)
                     .collect()
             })

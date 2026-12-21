@@ -79,6 +79,21 @@ impl<'a> Ctx<'a> {
         });
     }
 
+    /// Open receiver and override lookups read the spelling across every
+    /// owner. Record that read before iteration, including on a memo hit or
+    /// when no owner currently provides the method.
+    pub(super) fn instance_methods_named<'b>(
+        &'b self,
+        name: &'b str,
+    ) -> impl Iterator<Item = (&'a str, &'a crate::index::Declaration)> + 'b {
+        self.depend_on_name(name);
+        self.program.files.iter().flat_map(move |&(uri, index)| {
+            index
+                .instance_methods(name)
+                .map(move |method| (uri, method))
+        })
+    }
+
     pub(super) fn contributing<'b>(
         &'b self,
         name: &str,
