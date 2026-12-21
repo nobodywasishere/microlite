@@ -583,3 +583,73 @@ fn generic_type_navigation_tracks_field_edits_without_binding_all_callers() {
         }
     }
 }
+
+#[test]
+fn inherited_proc_and_yield_results_stay_local_to_each_specialization() {
+    let mut server = Server::default();
+    disk(
+        &mut server,
+        USER,
+        r#"class Red
+  def red; end
+end
+class Blue
+  def blue; end
+end
+class Green
+  def green; end
+end
+class Source(T)
+  def initialize(@factory : Proc(T)); end
+  def take
+    @factory.call
+  end
+  def visit(& : T ->)
+    yield take
+  end
+end
+class Child(U) < Source(U); end"#,
+    );
+    let source = "require \"../user\"\ndef run(a : Child(Red), b : Child(Blue))\n  a.visit { |x| x.red }\n  b.visit { |y| y.blue }\n  result = a.take\n  other = b.take\nend";
+    open(&mut server, MAIN, source);
+    for (version, ty, line) in [(1, "Red", 0), (2, "Green", 6), (3, "Red", 0)] {
+        if version != 1 {
+            server.request(json!({"method":"textDocument/didChange","params":{
+                "textDocument":{"uri":MAIN,"version":version},
+                "contentChanges":[{"text":source.replace("Red",ty).replace(".red",&format!(".{}",ty.to_lowercase()))}]
+            }}));
+        }
+        for (row, var, expected, target) in [(2, "x", ty, line), (3, "y", "Blue", 3)] {
+            assert_eq!(
+                at(&mut server, "hover", row, 16)["contents"]["value"],
+                format!("{var} : {expected}")
+            );
+            assert_eq!(
+                at(&mut server, "typeDefinition", row, 16)[0]["range"]["start"]["line"],
+                target
+            );
+            let completion = at(&mut server, "completion", row, 18);
+            assert!(
+                completion
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["label"] == expected.to_lowercase()),
+                "{completion}"
+            );
+        }
+        let hints=server.request(json!({"method":"textDocument/inlayHint","id":1,"params":{
+            "textDocument":{"uri":MAIN},"range":{"start":{"line":4,"character":0},"end":{"line":6,"character":0}}
+        }})).unwrap();
+        for (row, expected) in [(4, ty), (5, "Blue")] {
+            assert!(
+                hints["result"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|h| h["position"]["line"] == row && h["label"] == format!(": {expected}")),
+                "{hints}"
+            );
+        }
+    }
+}
