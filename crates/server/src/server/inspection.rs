@@ -14,6 +14,10 @@ pub struct SymbolInfo {
     pub ty: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub approximate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialization: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete_reason: Option<crate::analysis::Reason>,
 }
 
 #[derive(Serialize)]
@@ -179,6 +183,8 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
         }),
         ty: ty.map(str::to_owned),
         approximate: false,
+        specialization: None,
+        incomplete_reason: None,
     }
 }
 
@@ -276,13 +282,17 @@ impl Server {
                 declaration: None,
                 ty: None,
                 approximate: false,
+                specialization: None,
+                incomplete_reason: None,
             });
-        if let Some((ty, _)) = ctx.type_at(byte)
-            && (ty != "_" || info.ty.is_none())
+        let evidence = ctx.type_evidence_at(byte);
+        info.incomplete_reason = evidence.reason;
+        if let Some(value) = evidence.value
+            && (!value.ty.is_unknown() || info.ty.is_none())
         {
-            info.approximate =
-                crate::types::unions::members(&ty).contains(&crate::types::unions::UNKNOWN);
-            info.ty = Some(crate::types::unions::compact(ty));
+            info.approximate = value.ty.has_unknown_arm();
+            info.specialization = value.specialization;
+            info.ty = Some(crate::types::unions::compact(value.ty.to_string()));
         }
         Ok(info)
     }

@@ -707,3 +707,22 @@ fn workspace_refresh_tracks_replacements_nested_membership_and_exclusions() {
     assert_eq!(status(&mut c), 3);
     assert_eq!(hover(&mut c), "v : UInt8");
 }
+
+#[test]
+fn inspection_identifies_the_specialization_used_for_navigation() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    let source = "class Pool(T)\n  @idle = [] of T\n  def run\n    copy = @idle\n    copy\n  end\nend\nclass User; end\nclass Client\n  @pool : Pool(User)\nend";
+    c.write("main.cr", source);
+    let args = json!({"path":"main.cr","line":5,"column":6});
+    let answer = c.tool("inspect_symbol", args.clone());
+    assert_eq!(answer["specialization"], "Pool(User)", "{answer}");
+    assert_eq!(answer["type"], "Array(User)");
+    c.write(
+        "main.cr",
+        &format!("{source}\nclass Other\n  @other : Pool(String) | Bool\nend"),
+    );
+    let answer = c.tool("inspect_symbol", args);
+    assert!(answer.get("specialization").is_none(), "{answer}");
+    assert_eq!(answer["type"], "Array(T)");
+}

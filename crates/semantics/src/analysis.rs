@@ -64,6 +64,25 @@ impl Location {
     }
 }
 
+/// A type under the active program, before compact display formatting.
+/// An example specialization is useful for navigation but is not a
+/// declaration-site restriction.
+pub struct TypeEvidence {
+    pub ty: TypeRef,
+    pub in_macro: bool,
+    pub specialization: Option<String>,
+}
+
+impl TypeEvidence {
+    fn new(ty: TypeRef, in_macro: bool) -> Self {
+        Self {
+            ty,
+            in_macro,
+            specialization: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Options {
     pub compact_unknowns: bool,
@@ -1624,6 +1643,17 @@ impl<'a> Ctx<'a> {
     // Use the same expression as inference. Looking up a bare method name
     // here would discard its receiver, arguments and selected overload.
     pub fn type_at(&self, byte: usize) -> Option<(String, bool)> {
+        self.resolve_type_at(byte)
+            .map(|e| (e.ty.to_string(), e.in_macro))
+    }
+
+    pub fn type_evidence_at(&self, byte: usize) -> Outcome<Option<TypeEvidence>> {
+        self.queries
+            .dependencies
+            .capture(|| self.resolve_type_at(byte))
+    }
+
+    fn resolve_type_at(&self, byte: usize) -> Option<TypeEvidence> {
         // At the start of a literal, prefer it over the preceding token.
         // At a closing delimiter, keep the name on the left, as in [item|].
         let node = self
@@ -1647,10 +1677,13 @@ impl<'a> Ctx<'a> {
         if node.kind() == "constant" {
             let path = self.path_at(node, byte);
             if in_macro && self.macro_kind_position(node) {
-                return Some((path.to_owned(), true));
+                return Some(TypeEvidence::new(self.paths.typed(path), true));
             }
             if path != self.doc.source(node) {
-                return Some((self.resolve_type(node, path), false));
+                return Some(TypeEvidence::new(
+                    self.paths.typed(&self.resolve_type(node, path)),
+                    false,
+                ));
             }
         }
         if let Some(def) = node.parent().filter(|p| {
@@ -1658,10 +1691,10 @@ impl<'a> Ctx<'a> {
                 && p.child_by_field_name("name") == Some(node)
         }) {
             let ty = match declared_spelling(self.doc, def) {
-                Some(ty) => self.resolve_type(def, ty),
-                None => self.hint_type(def)?.name.to_string(),
+                Some(ty) => self.paths.typed(&self.resolve_type(def, ty)),
+                None => self.hint_type(def)?.name,
             };
-            return Some((ty, false));
+            return Some(TypeEvidence::new(ty, false));
         }
         if !matches!(
             node.kind(),
@@ -1688,17 +1721,27 @@ impl<'a> Ctx<'a> {
             })
             .unwrap_or(node);
         if in_macro && node.kind() != "constant" {
-            return Some((self.macro_type(expr, 0)?, true));
+            return Some(TypeEvidence::new(
+                self.paths.typed(&self.macro_type(expr, 0)?),
+                true,
+            ));
         }
         let ty = self.hint_type(expr)?;
-        let name = self
-            .field_specialization(node, &ty)
-            .map_or_else(|| ty.name.to_string(), |(_, specialized)| specialized);
-        Some((name, false))
+        if let Some((owner, specialized)) = self.field_specialization(node, &ty) {
+            return Some(TypeEvidence {
+                ty: self.paths.resolved(&ty.name, &specialized),
+                in_macro: false,
+                specialization: Some(owner),
+            });
+        }
+        Some(TypeEvidence::new(ty.name, false))
     }
 
     pub fn type_targets(&self, byte: usize) -> Vec<(&str, &Declaration)> {
-        let Some((name, in_macro)) = self.type_at(byte) else {
+        let Some(TypeEvidence {
+            ty: name, in_macro, ..
+        }) = self.resolve_type_at(byte)
+        else {
             return vec![];
         };
         let mut result = Vec::new();

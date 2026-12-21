@@ -1,6 +1,7 @@
 //! A query can retain useful information even when an input is unavailable.
 //! A complete query may also have an unknown value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reason {
     Cancelled,
     MissingBody,
