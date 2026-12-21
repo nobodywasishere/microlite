@@ -180,29 +180,6 @@ impl<'a> List<'a> {
         self.items.iter().map(Syntax::text).collect()
     }
 
-    // A declaration can include visibility, a keyword and a superclass.
-    // Only the declared name's own parameters belong to this list.
-    pub fn declaration_parameters(signature: &'a str, name: &str) -> Option<Self> {
-        let header = signature.split('<').next()?.trim_end();
-        let (head, params) = header.split_once('(')?;
-        if head.split_whitespace().last()? != name {
-            return None;
-        }
-        Self::parse_items(params.strip_suffix(')')?)
-    }
-
-    // Reflection names the variable inside a variadic parameter, while
-    // substitution needs the entire parameter, including its star.
-    pub fn parameter_names(&self) -> Vec<&'a str> {
-        self.items
-            .iter()
-            .map(|param| match &param.kind {
-                Kind::Splat(inner) => inner.raw,
-                _ => param.text(),
-            })
-            .collect()
-    }
-
     pub fn parse_items(text: &'a str) -> Option<Self> {
         Self::parse(text, Limits::TYPE_PARSE_DEPTH)
     }

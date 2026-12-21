@@ -4,10 +4,6 @@ use super::{
     unions::{self, UNKNOWN},
 };
 
-pub fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
-    Some(List::declaration_parameters(signature, name)?.texts())
-}
-
 // Crystal accepts both `& : T, U -> V` and `& : Proc(T, U, V)`.
 pub fn proc_signature(restriction: &str) -> Option<(Vec<&str>, &str)> {
     let ty = Syntax::parse(restriction)?;
@@ -208,24 +204,6 @@ mod tests {
         );
         assert_eq!(destructure("{Int32}", 0, 3, Some(1)), None);
         assert_eq!(destructure("Array(Int32)", 0, 2, None), None);
-    }
-
-    #[test]
-    fn declaration_parameters_exclude_keywords_and_superclasses() {
-        assert_eq!(
-            parameters(
-                "private abstract class App::Box(T, *U) < Parent(V)",
-                "App::Box"
-            ),
-            Some(vec!["T", "*U"])
-        );
-        assert_eq!(
-            parameters("module Marker(\n T,\n K)", "Marker"),
-            Some(vec!["T", "K"])
-        );
-        assert_eq!(parameters("class Box < Parent(T)", "Box"), None);
-        assert_eq!(parameters("class Other(T)", "Box"), None);
-        assert_eq!(parameters("class Box(T,", "Box"), None);
     }
 
     #[test]

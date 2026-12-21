@@ -270,7 +270,8 @@ pub enum LazyField {
 // optional allocation for annotations, initializers and retry metadata.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct SavedSource {
-    forall: Box<[Box<str>]>,
+    // A type declaration’s parameters or a method’s forall variables.
+    bindings: Box<[Box<str>]>,
     annotations: Option<Box<str>>,
     value: Option<Box<str>>,
     deferred: Option<Box<deferred::Deferred>>,
@@ -278,7 +279,7 @@ struct SavedSource {
 
 impl SavedSource {
     fn variables(&self) -> Option<Vec<&str>> {
-        (!self.forall.is_empty()).then(|| self.forall.iter().map(AsRef::as_ref).collect())
+        (!self.bindings.is_empty()).then(|| self.bindings.iter().map(AsRef::as_ref).collect())
     }
 }
 
@@ -398,10 +399,20 @@ impl Declaration {
     }
 
     pub fn has_forall(&self) -> bool {
-        self.saved.as_ref().is_some_and(|s| !s.forall.is_empty())
+        !self.is_type() && self.saved.as_ref().is_some_and(|s| !s.bindings.is_empty())
     }
 
     pub fn forall_variables(&self) -> Option<Vec<&str>> {
+        if self.is_type() {
+            return None;
+        }
+        self.saved.as_deref()?.variables()
+    }
+
+    pub fn type_parameters(&self) -> Option<Vec<&str>> {
+        if !self.is_type() {
+            return None;
+        }
         self.saved.as_deref()?.variables()
     }
 
@@ -2344,27 +2355,34 @@ impl Index {
         } else {
             None
         };
-        let forall: Box<[Box<str>]> = node
+        let bindings: Box<[Box<str>]> = node
             .child_by_field_name("forall")
+            .or_else(|| {
+                node.child_by_field_name("name")
+                    .filter(|name| name.kind() == "generic_type" && !name.has_error())?
+                    .child_by_field_name("params")
+            })
             .filter(|clause| !clause.has_error())
             .map(|clause| {
                 clause
                     .named_children(&mut clause.walk())
-                    .filter(|n| n.kind() == "constant" && !n.is_missing())
+                    .filter(|n| !n.is_extra() && !n.is_missing())
                     .map(|n| doc.source(n).into())
                     .collect()
             })
             .unwrap_or_default();
-        let saved =
-            (!forall.is_empty() || annotations.is_some() || value.is_some() || deferred.is_some())
-                .then(|| {
-                    Box::new(SavedSource {
-                        forall,
-                        annotations,
-                        value,
-                        deferred,
-                    })
-                });
+        let saved = (!bindings.is_empty()
+            || annotations.is_some()
+            || value.is_some()
+            || deferred.is_some())
+        .then(|| {
+            Box::new(SavedSource {
+                bindings,
+                annotations,
+                value,
+                deferred,
+            })
+        });
         let declaration = Declaration {
             form: match node.kind() {
                 "alias" => Form::Alias,
@@ -2651,6 +2669,18 @@ end"#;
             assert_eq!(ty.as_str(), text);
             assert!(std::ptr::eq(ty.as_str(), dest.paths.typed(text).as_str()));
         }
+    }
+
+    #[test]
+    fn type_parameters_belong_to_the_declared_name_only() {
+        let src = "private abstract class App::Box(T, *U) < Parent(V); end\nmodule Marker(\n T,\n K); end\nclass Box < Parent(T); end";
+        let doc = Document::new(&mut crate::parser(), src.into(), 1);
+        let index = Index::collect(&doc);
+        let declarations = &index.declarations;
+        assert_eq!(declarations[0].type_parameters(), Some(vec!["T", "*U"]));
+        assert_eq!(declarations[1].type_parameters(), Some(vec!["T", "K"]));
+        assert_eq!(declarations[2].type_parameters(), None);
+        assert!(declarations.iter().all(|d| !d.has_forall()));
     }
 
     #[test]

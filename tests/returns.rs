@@ -1072,3 +1072,15 @@ end"#;
     let result = query(lib, "value = Repo.new({1 => \"a\"}).get\nval¦ue", "hover");
     assert_eq!(result["contents"]["value"], "value : Bool");
 }
+
+#[test]
+fn commented_generic_declarations_bind_all_parameters() {
+    let lib =
+        "class Catalog(\n  Item, # element\n  Key\n)\n  def value(x : Item) : Item; x; end\nend";
+    let result = query(
+        lib,
+        "value = Catalog(Int32, String).new.value(1)\nval¦ue",
+        "hover",
+    );
+    assert_eq!(result["contents"]["value"], "value : Int32");
+}

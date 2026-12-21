@@ -925,9 +925,9 @@ impl Context<'_> {
                             .collect(),
                     )
                 } else {
-                    let params = decl()
-                        .and_then(|d| List::declaration_parameters(&d.signature, &d.name))
-                        .map(|params| params.parameter_names())
+                    let params = self
+                        .definitions(path)
+                        .find_map(Declaration::type_parameters)
                         .unwrap_or_else(|| match path {
                             "Array" | "Pointer" | "Slice" | "Tuple" | "NamedTuple" => vec!["T"],
                             "StaticArray" => vec!["T", "N"],
@@ -935,7 +935,12 @@ impl Context<'_> {
                             "Proc" => vec!["T", "R"],
                             _ => vec![],
                         });
-                    Array(params.into_iter().map(|s| Id(s.into())).collect())
+                    Array(
+                        params
+                            .into_iter()
+                            .map(|s| Id(s.trim_start_matches('*').into()))
+                            .collect(),
+                    )
                 }
             }
             ("union?", []) => Bool(arms().len() > 1),
@@ -1413,7 +1418,7 @@ mod tests {
 
     #[test]
     fn declaration_reflection_names_variadic_parameters_without_their_star() {
-        let idx = index("class Pack(Head, *Tail) < Base(Head); end");
+        let idx = index("class Pack; end\nclass Pack(Head, # first\n *Tail) < Base(Head); end");
         let files = [("app.cr", &idx)];
         let ctx = context(&files);
         let pack = ctx.resolve("Pack").unwrap();

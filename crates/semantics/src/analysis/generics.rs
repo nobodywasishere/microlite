@@ -1,7 +1,7 @@
 //! Instantiate restrictions in the namespace that declared them. A derived
 //! class can bind its parent's parameters even if it has no parameters itself.
 use super::{Ctx, Receiver, TypeRef, numbers, unions};
-use crate::types::generics::{application, parameters, proc_parts};
+use crate::types::generics::{application, proc_parts};
 pub(super) use crate::types::generics::{applied, applied_name, base};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
@@ -561,7 +561,7 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn type_parameters(&self, owner: &str) -> Option<Vec<&'a str>> {
         self.type_declarations(owner)
-            .find_map(|d| parameters(&d.signature, &d.name))
+            .find_map(|d| d.type_parameters())
     }
 
     // Whether a result still names a generic type's own parameter, as the T
