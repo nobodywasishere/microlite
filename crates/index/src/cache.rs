@@ -7,7 +7,7 @@ use std::{
 };
 
 // Bump for incompatible indexing changes within the same release.
-const VERSION: &[u8] = concat!("microlite-sdk-1/", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+const VERSION: &[u8] = concat!("microlite-sdk-2/", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();

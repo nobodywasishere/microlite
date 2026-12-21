@@ -212,3 +212,47 @@ fn nilable_proc_shorthand_keeps_the_grouped_signature() {
     );
     assert_eq!(target[0]["range"]["start"]["line"], 7, "{target}");
 }
+
+#[test]
+fn implicit_block_forwarding_keeps_the_inner_parameter() {
+    let lib = "class Box\n def self.open(item, &); helper(item) { |item| yield item }; end\n protected def self.helper(item, &); v = build(item); yield v; end\n def self.build(item) : Box; new; end\nend";
+    hover(lib, "Box.open(1) { |v| consume(¦v) }", "v : Box");
+    hover(
+        lib,
+        "Box.open(1) { |v| Box.open(v) { |w| consume(¦w) } }",
+        "w : Box",
+    );
+}
+
+#[test]
+fn fields_initialized_from_another_fields_method_retain_their_type_across_exits() {
+    let lib = "class Items(T)\n def first : T; end\nend\nclass Reader\n def pos : Int64; end\nend\nstruct Int64\n def to_u32 : UInt32; end\nend\nclass Store\n @items : Items(Reader)\n def initialize; @reader = @items.first; end\nend";
+    for read in [
+        "¦pos = reader.pos.to_u32",
+        "pos = reader.pos.to_u32; if done; return; end; use(¦pos)",
+        "pos = reader.pos.to_u32; if done; pos = false; end; use(¦pos)",
+    ] {
+        let ty = if read.contains("false") {
+            "Bool | UInt32"
+        } else {
+            "UInt32"
+        };
+        hover(
+            lib,
+            &format!("class Store; def run; reader = @reader; {read}; end; end"),
+            &format!("pos : {ty}"),
+        );
+    }
+}
+
+#[test]
+fn forwarded_factory_yield_requires_a_constructor_anchor() {
+    let lib = "class Handle\n private def initialize(path, fd : Int32); end\n def self.new(path : String, mode); build(path, mode); end\n protected def self.build(path, mode); new(path, descriptor(mode)); end\n def self.open(path, &); inner(path) { |h| yield h }; end\n protected def self.inner(path, &); h = build(path, true); yield h; end\nend";
+    let call = "::Handle.open(\"file\") { |h| use(¦h) }";
+    hover(lib, call, "h : Handle");
+    hover(
+        &lib.replace("private def initialize(path, fd : Int32); end", ""),
+        call,
+        "h : _",
+    );
+}

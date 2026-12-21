@@ -936,6 +936,34 @@ impl<'a> Ctx<'a> {
                     pending.extend(arms.iter().map(|arm| (method, arm)));
                     continue;
                 }
+                // A factory may delegate through a class helper before
+                // coming back to a different new overload. Require a
+                // unique compatible helper and a real constructor anchor.
+                Summary::Send {
+                    name,
+                    args,
+                    block_result: None,
+                } if name.as_ref() != "new" => {
+                    let mut helpers =
+                        self.lookup(target, name, false)
+                            .into_iter()
+                            .filter(|(_, d)| {
+                                !d.accepts_block()
+                                    && d.macro_scope.is_none()
+                                    && map_slots(d, args.labels.iter().map(Option::as_deref), true)
+                                        .is_some()
+                            });
+                    let (_, helper) = helpers.next()?;
+                    if helpers.next().is_some() {
+                        return None;
+                    }
+                    let Some(next @ Summary::Construct(_)) = self.indexed_summary(helper) else {
+                        return None;
+                    };
+                    // Use the helper's own parameter restrictions for new.
+                    pending.push((helper, next));
+                    continue;
+                }
                 Summary::Construct(call) => call,
                 _ => return None,
             };

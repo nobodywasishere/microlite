@@ -809,8 +809,15 @@ fn summarize_input<'a>(
                 if Limits::reached("INDEX_SEND_ARGS", send.args.len() > Limits::INDEX_SEND_ARGS) {
                     return None;
                 }
-                let recv = call.child_by_field_name("receiver")?;
-                let source = summarize_input(paths, doc, method, body, recv, depth + 1, budget)?;
+                let source = match call.child_by_field_name("receiver") {
+                    Some(recv) => {
+                        summarize_input(paths, doc, method, body, recv, depth + 1, budget)?
+                    }
+                    None if call.kind() == "call" && call.child(0)?.kind() != "::" => {
+                        Summary::Receiver
+                    }
+                    None => return None,
+                };
                 return Some(Summary::Yielded {
                     source: Box::new(source),
                     name: doc.source(send.method).into(),
@@ -1616,6 +1623,9 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Sum
         "call" => projection(paths, doc, rhs, |mut receiver| {
             if receiver.kind() == "expressions" && receiver.named_child_count() == 1 {
                 receiver = receiver.named_child(0)?;
+            }
+            if matches!(receiver.kind(), "instance_var" | "class_var") {
+                return returns::collect(paths, doc, node, receiver);
             }
             initializer_type(paths, doc, receiver).map(Summary::Named)
         }),
