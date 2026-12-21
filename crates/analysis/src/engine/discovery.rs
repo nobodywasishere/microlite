@@ -422,7 +422,7 @@ pub(super) const ALTERNATE_LIMIT: usize = 4;
 pub(super) struct Alternate {
     root: String,
     pub(super) live: crate::macros::Live,
-    pub(super) sdk: Option<crate::macros::Live>,
+    pub(super) sdk: std::sync::Arc<crate::macros::Live>,
 }
 
 impl Alternate {
@@ -441,13 +441,12 @@ impl Alternate {
     }
 
     pub(super) fn scope<'a>(&'a self, server: &'a AnalysisHost) -> Scope<'a> {
-        let sdk = self.sdk.as_ref().unwrap_or(&server.macros.sdk);
         self.live
             .paths()
             .filter_map(|uri| {
                 self.live
                     .get(uri)
-                    .or_else(|| sdk.get(uri))
+                    .or_else(|| self.sdk.get(uri))
                     .or_else(|| server.base_index(uri))
             })
             .collect()
@@ -504,7 +503,7 @@ impl AnalysisHost {
         let target = self.target(uri);
         let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
         let sdk_root = self.workspace.stdlib_root.as_deref();
-        let mut sdk = None;
+        let mut sdk = self.macros.sdk.clone();
         let mut sdk_key = sdk_root.is_none().then_some(0);
         if let Some(prefix) = sdk_root
             && self.workspace.index_state != IndexState::Scanning
@@ -514,7 +513,7 @@ impl AnalysisHost {
                 let order = self.macro_order(uri, &sdk_files, None);
                 sdk_key = self.graph_key(uri, &sdk_files, &order, None);
             }
-            if !self.macros.sdk.matches(&sdk_files, target) {
+            if !sdk.matches(&sdk_files, target) {
                 let raw: Scope = sdk_files
                     .iter()
                     .filter_map(|(path, _)| self.base_index(path))
@@ -531,13 +530,12 @@ impl AnalysisHost {
                 if sdk_key.is_none() {
                     graph.share_with(&self.macros.sdk);
                 }
-                sdk = Some(graph);
+                sdk = std::sync::Arc::new(graph);
             }
         }
-        let current = sdk.as_ref().unwrap_or(&self.macros.sdk);
         let expanded: Scope = Self::with_prelude(files, prelude)
             .into_iter()
-            .filter_map(|(path, _)| current.get(path).or_else(|| self.base_index(path)))
+            .filter_map(|(path, _)| sdk.get(path).or_else(|| self.base_index(path)))
             .collect();
         let order = self.macro_order(uri, &expanded, sdk_root);
         // Keep generator-free expansions distinct from primary programs.

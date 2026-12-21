@@ -45,7 +45,7 @@ struct CachedGraph {
 // incompatible edit. An edited graph must revalidate against its old index
 // before it can participate in lookup again.
 struct PreviousSdk {
-    graph: crate::macros::Live,
+    graph: std::sync::Arc<crate::macros::Live>,
     edit: Option<(String, Index)>,
 }
 
@@ -73,7 +73,8 @@ struct ExpansionState {
     live_uri: Option<String>,
     // A graph an edit displaced, kept to compare with its rebuild.
     displaced_live: Option<Box<crate::macros::Live>>,
-    sdk: crate::macros::Live,
+    // Shared with every alternate program that uses the same SDK files.
+    sdk: std::sync::Arc<crate::macros::Live>,
     previous_sdk: Option<Box<PreviousSdk>>,
     macro_api: crate::analysis::macro_api::MacroApi,
 }
@@ -527,8 +528,6 @@ impl AnalysisHost {
             && self.workspace.index_state != IndexState::Scanning
             && !self.macros.sdk.matches(&self.sdk_files(uri, root), target)
         {
-            // Some alternates borrow this SDK instead of keeping their own.
-            self.programs.alternates.get_mut().unwrap().clear();
             let mut outgoing = std::mem::take(&mut self.macros.sdk);
             let mut previous = self.macros.previous_sdk.take();
             let files = self.sdk_files(uri, root);
@@ -541,9 +540,12 @@ impl AnalysisHost {
                 sdk_key = cache
                     .as_ref()
                     .and_then(|_| self.graph_key(uri, &files, &order, None));
+                // Only an edited SDK can be replayed, and no alternate program
+                // survives such an edit. A shared one has nothing to offer.
+                let mut unused = Default::default();
                 let Some(graph) = self.cached_expansion(
                     cache.as_mut().zip(sdk_key),
-                    &mut outgoing,
+                    std::sync::Arc::get_mut(&mut outgoing).unwrap_or(&mut unused),
                     &files,
                     target,
                     None,
@@ -566,7 +568,7 @@ impl AnalysisHost {
                         edit: None,
                     }));
                 }
-                self.macros.sdk = graph;
+                self.macros.sdk = std::sync::Arc::new(graph);
                 self.macros.previous_sdk = previous;
             }
             // A previous project must never be paired with a different SDK

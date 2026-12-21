@@ -279,6 +279,10 @@ impl AnalysisHost {
         old: Option<(&tree_sitter::Tree, usize, &str)>,
     ) {
         let sdk_file = self.sdk_file(uri);
+        if sdk_file {
+            // Release every other owner of the SDK before editing it.
+            self.programs.alternates.get_mut().unwrap().clear();
+        }
         let f = self
             .workspace
             .open
@@ -383,17 +387,23 @@ impl ExpansionState {
             if sdk_file {
                 self.sdk = Default::default();
             }
-        } else if sdk_file && let Some(graph) = self.sdk.displaced(uri, &f.index, next) {
+        } else if sdk_file
+            && let Some(graph) = match std::sync::Arc::get_mut(&mut self.sdk) {
+                Some(sdk) => sdk.displaced(uri, &f.index, next),
+                None => Some(std::mem::take(&mut self.sdk)).map(|_| Default::default()),
+            }
+        {
             self.live = Default::default();
             if let Some(mut saved) = previous
                 && let Some((path, old)) = &saved.edit
                 && path == uri
-                && saved.graph.refresh(uri, old, next)
+                && std::sync::Arc::get_mut(&mut saved.graph)
+                    .is_some_and(|graph| graph.refresh(uri, old, next))
             {
                 self.sdk = saved.graph;
             } else if graph.file_count() > 0 {
                 self.previous_sdk = Some(Box::new(PreviousSdk {
-                    graph,
+                    graph: std::sync::Arc::new(graph),
                     edit: Some((uri.to_owned(), std::mem::take(&mut f.index))),
                 }));
             }

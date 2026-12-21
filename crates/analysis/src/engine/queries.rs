@@ -179,12 +179,8 @@ impl AnalysisHost {
             }
             let program = self.alternate(uri, &root, &mut graph)?;
             let mut ctx = self.analysis_in(uri, doc, program.scope(self), &program.live, false);
-            ctx.program.method_evidence = self.method_evidence(
-                uri,
-                &ctx.program.files,
-                &program.live,
-                program.sdk.as_ref().unwrap_or(&self.macros.sdk),
-            );
+            ctx.program.method_evidence =
+                self.method_evidence(uri, &ctx.program.files, &program.live, &program.sdk);
             issues.retain(|d| d.code != "unresolved-type" || ctx.missing_annotation(d.range));
             if !issues.iter().any(|d| d.code == "unresolved-type") {
                 break;
