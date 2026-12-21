@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { connect } from "./lsp.mjs";
 import { connectWasm } from "./wasm-client.mjs";
 import { definitions, definitionMisses } from "./phase-definitions.mjs";
-import { compareTimings, measureEdits } from "./phase-stats.mjs";
+import { compareTimings, editRegressions, measureEdits } from "./phase-stats.mjs";
 
 const [, , stage, before, after, out, count = "3"] = process.argv;
 const rounds = Number(count);
@@ -96,12 +96,19 @@ for (const [sample, , wasm, native] of samples) {
     timings[label] = compareTimings(pairs, host === "native" ? native : wasm);
   }
 }
+const sources = readFileSync("bench/crystal-1.22.3.txt", "utf8").trim().split(/\r?\n/)
+  .map(row => row.split(" ")[0]);
+const slowEdits = [];
 for (const key of ["open", "references", "incomplete", "save", "reopen", "revert"]) {
   const pairs = edits.map(({ before, after }) => ({ before: before[key], after: after[key] }));
   timings[key] = compareTimings(pairs, key === "references" ? 2 * Math.ceil(cycles / 25) : cycles);
+  // References run only before and after every 25th change.
+  if (key !== "references")
+    for (const row of editRegressions(pairs, sources)) slowEdits.push({ key, ...row });
 }
-const summary = JSON.stringify({ rounds, editRounds: edits.length, sessions, accuracy, timings }, null, 2);
+const summary = JSON.stringify({ rounds, editRounds: edits.length, sessions, accuracy, timings, slowEdits }, null, 2);
 writeFileSync(join(out, "summary.json"), summary);
 console.log(summary);
+if (slowEdits.length) throw Error("Repeated edit regression at " + slowEdits[0].source);
 for (const [name, row] of Object.entries(timings))
   if (!row.pass) throw Error(name + " regressed by more than 15%");

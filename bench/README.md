@@ -159,6 +159,8 @@ node bench/release-compare.mjs extension/stdlib ../ameba \
 
 The script rotates build order over three rounds. Each process waits for indexing to finish before opening the file. The release runs once per round with an empty cache. Each newer build runs with empty caches, then keeps only the SDK cache for a cold project, then keeps both caches for a warm project. The OS filesystem cache stays in place.
 
+For two cache-aware builds put `--paired` immediately after `bench/release-compare.mjs`. Both builds then run all three states. Run timing jobs serially. The script keeps the raw JSONL and exits unsuccessfully for inconsistent replies across launches of one build or empty navigation results. It compares the final build with the first, using medians per state against the matching state in paired mode or the stock release otherwise. An increase above 15% in time to first reply or 10% in sampled peak RSS fails the comparison. Intermediate builds are informational.
+
 Each JSON line includes the time from launch to indexing (`indexed`) and to the first reply (`ready`), plus individual round trips in milliseconds. The first request includes opening the file. After hover and definition, `WITH_REFERENCES=1` adds a references search to a definition-first run. The edited lookup includes an unsaved comment appended to the file. The last request checks diagnostics. Review response counts and hashes alongside timings. A faster empty result can hide a regression.
 
 `mem.peakMiB` samples the server process with `ps` every 25 ms and after the first and last replies. Short peaks can be missed. `bytes` counts the saved graph alone. Its contents depend on which operation ran first.

@@ -7,11 +7,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { connect } from "./lsp.mjs";
+import { startupRegressions } from "./phase-stats.mjs";
 import { memory } from "./memory.mjs";
 
-const [sdk, project, file, anchor, token, first, ...builds] = process.argv.slice(2);
+const paired = process.argv[2] === "--paired";
+const [sdk, project, file, anchor, token, first, ...builds] = process.argv.slice(paired ? 3 : 2);
 if (builds.length < 2 || !["references", "definition"].includes(first)) {
-  throw Error("usage: node bench/release-compare.mjs SDK ROOT FILE ANCHOR TOKEN definition|references RELEASE [BEFORE] CURRENT");
+  throw Error("usage: node bench/release-compare.mjs [--paired] SDK ROOT FILE ANCHOR TOKEN definition|references RELEASE [BEFORE] CURRENT");
 }
 const root = realpathSync(project);
 const source = join(root, file);
@@ -72,18 +74,25 @@ async function measure(binary, cache) {
   }
 }
 
+const runs = builds.map(() => []);
 for (let round = 0; round < 3; round++) {
   for (let i = 0; i < builds.length; i++) {
     const build = (round + i) % builds.length;
     const cache = mkdtempSync(join(tmpdir(), "microlite-release-"));
     try {
-      for (const state of build ? ["empty", "cold", "warm"] : ["stock"]) {
+      for (const state of paired || build ? ["empty", "cold", "warm"] : ["stock"]) {
         if (state === "cold") rmSync(join(cache, "microlite", "projects"), { recursive: true, force: true });
         const result = await measure(builds[build], cache);
+        runs[build].push({ state, ...result });
         console.log(JSON.stringify({ project, file, first, round, binary: builds[build], state, ...result }));
       }
     } finally {
       rmSync(cache, { recursive: true, force: true });
     }
   }
+}
+
+for (const failure of startupRegressions(runs[0], runs.at(-1))) {
+  console.error("Startup regression", failure);
+  process.exitCode = 1;
 }

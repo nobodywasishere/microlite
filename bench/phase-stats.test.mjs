@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { definitions, definitionMisses } from "./phase-definitions.mjs";
 import { test } from "node:test";
-import { compareTimings, measureEdits } from "./phase-stats.mjs";
+import { compareTimings, editRegressions, measureEdits, startupRegressions } from "./phase-stats.mjs";
 
 test("edit sessions alternate builds, record wall time and load, and keep every round", () => {
   const builds = [{ name: "before" }, { name: "after" }];
@@ -104,4 +104,33 @@ test("definition reports distinguish ambiguity from missing targets and preserve
   assert.equal(groups["unanswered / implicit / macro"][0].origin, "4");
   assert.deepEqual(groups["wrong target / receiver / declaration"][0].actual, ["b.cr:3"]);
   assert.equal(groups["multiple wrong targets / receiver / declaration"][0].name, "run");
+});
+
+test("a recurring edit stall below the top five percent is detected by source", () => {
+  const sources = Array.from({ length: 24 }, (_, i) => "file:" + i);
+  const before = Array(120).fill(30);
+  const after = before.map((v, i) => i % 24 === 4 ? 950 : v + 1);
+  after[0] = 1000;
+  const pairs = [{ before, after }, { before, after }, { before, after: before }];
+  assert.ok(compareTimings(pairs, 120).pass);
+  assert.deepEqual(editRegressions(pairs, sources), [{ source: "file:4", before: 30, after: 950 }]);
+});
+
+test("startup compares like caches or stock, rejects missing and inconsistent results", () => {
+  const runs = (state, ready, peakMiB) => Array.from({ length: 3 }, () =>
+    ({ state, ms: { ready }, mem: { peakMiB }, hits: { first: 1, repeat: 1, edited: 1 }, hashes: { first: "a" } }));
+  const stock = runs("stock", 100, 100);
+  const candidate = [...runs("empty", 116, 110), ...runs("cold", 115, 111), ...runs("warm", 10, 50)];
+  const previous = structuredClone(candidate);
+  candidate[0].ms.ready = 400;
+  assert.deepEqual(startupRegressions(previous, candidate), []);
+  assert.deepEqual(startupRegressions(stock, candidate), [
+    { state: "empty", metric: "readyMs", before: 100, after: 116 },
+    { state: "cold", metric: "peakMiB", before: 100, after: 111 }
+  ]);
+  assert.throws(() => startupRegressions(stock, candidate.slice(1)), /incomplete/);
+  candidate[0].hits.first = 0;
+  assert.throws(() => startupRegressions(stock, candidate), /empty navigation/);
+  previous[0].hashes.first = "b";
+  assert.throws(() => startupRegressions(stock, previous), /responses changed/);
 });

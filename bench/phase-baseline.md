@@ -18,6 +18,8 @@ The edit comparison runs one server at a time and reverses build order after eac
 
 For every host and definition sample, and for each edit operation, compute nearest-rank p50 and p95 in each run. Compare the median of each percentile across the rounds. **The candidate fails if either median exceeds 115% of the corresponding baseline median.** Faster responses pass. The runner rejects changed samples, incomplete timings, build changes and failed requests. Review `summary.json` and the raw per-round files in the output directory. When machine load changes sharply, repeat the whole comparison and retain both results.
 
+The gate also checks each edit site separately for operations measured every cycle. It takes each site’s median within each session, then compares medians across sessions. Increases exceeding both 15% and 10 ms fail the gate and appear in `slowEdits`. References are sampled less often and retain the aggregate check. Run the [native startup and peak memory comparison](README.md#native-release-comparison) separately on an idle machine.
+
 ## Reproduce
 
 Use the [build prerequisites](../docs/development.md#build) and [benchmark setup](README.md#prepare-the-compiler-corpus) on a trusted checkout with matching shards. The runner checks the Apple Silicon probe hashes. Other compiler targets can instantiate different calls. Keep the prepared export at the same path for candidate runs since the trace stores absolute paths. Store results outside the checkout.
