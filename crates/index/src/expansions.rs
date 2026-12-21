@@ -353,6 +353,9 @@ impl Index {
                 continue;
             };
             old.rebind(&refreshed.paths);
+            if d.macro_origin == Some(super::MacroOrigin::Provisional) {
+                d.macro_origin = old.macro_origin;
+            }
             d.includes = std::mem::take(&mut old.includes);
             d.extends = std::mem::take(&mut old.extends);
             d.superclass = old.superclass.take();
@@ -446,7 +449,13 @@ impl Index {
         start: usize,
         known_types: &std::collections::HashSet<&str>,
     ) -> bool {
-        self.merge_fragment(generated, start..start, known_types, |_| span)
+        self.merge_with_origin(
+            generated,
+            start..start,
+            known_types,
+            |_| span,
+            super::MacroOrigin::Compiler,
+        )
     }
 
     pub fn merge_fragment(
@@ -455,6 +464,17 @@ impl Index {
         site: std::ops::Range<usize>,
         known_types: &std::collections::HashSet<&str>,
         map: impl Fn(super::Span) -> super::Span,
+    ) -> bool {
+        self.merge_with_origin(generated, site, known_types, map, super::MacroOrigin::Live)
+    }
+
+    fn merge_with_origin(
+        &mut self,
+        generated: Index,
+        site: std::ops::Range<usize>,
+        known_types: &std::collections::HashSet<&str>,
+        map: impl Fn(super::Span) -> super::Span,
+        origin: super::MacroOrigin,
     ) -> bool {
         let start = site.start;
         let before = self.declarations.len();
@@ -497,6 +517,7 @@ impl Index {
                 continue;
             }
             d.generated = true;
+            d.macro_origin = Some(origin);
             d.descendants = 0;
             d.start = start;
             d.range = map(d.range);
@@ -657,6 +678,7 @@ end"#;
         assert!(field.field_restriction);
         for d in &index.declarations[start..] {
             assert!(d.generated);
+            assert_eq!(d.macro_origin, Some(crate::MacroOrigin::Compiler));
             let span = Span {
                 start: Position {
                     line: 1,

@@ -1247,10 +1247,15 @@ impl Live {
                 }
                 continue;
             };
+            let owner = owner.to_owned();
             if let Some(ids) = fallback {
                 for id in ids {
-                    if !fragment.confirms_fallback(&original.declarations[id], &rendered) {
+                    let d = &original.declarations[id];
+                    if !fragment.confirms_fallback(d, &rendered) {
                         conflicts.entry(i).or_default().insert(id);
+                    } else if d.macro_origin == Some(crate::index::MacroOrigin::Provisional) {
+                        let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
+                        index.declarations[id].macro_origin = Some(crate::index::MacroOrigin::Live);
                     }
                 }
             }
@@ -1269,7 +1274,6 @@ impl Live {
             });
             // A bare include/extend in an expansion belongs to the
             // enclosing declaration, which is outside the fragment.
-            let owner = owner.to_owned();
             for site in &fragment.sites {
                 if site.owner != owner || owner.is_empty() {
                     continue;

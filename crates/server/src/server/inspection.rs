@@ -29,6 +29,8 @@ pub struct SymbolDeclaration {
     pub backing_field: Option<String>,
     pub declared: bool,
     pub generated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macro_origin: Option<crate::index::MacroOrigin>,
     pub signature: String,
     pub documentation: Option<String>,
     pub location: Location,
@@ -179,6 +181,7 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
             signature: d.signature.clone(),
             documentation: d.documentation.clone(),
             generated: d.generated,
+            macro_origin: d.macro_origin,
             location: Location::new(uri, d.selection),
         }),
         ty: ty.map(str::to_owned),

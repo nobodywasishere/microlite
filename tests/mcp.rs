@@ -335,6 +335,7 @@ end"#,
         "{by_name}"
     );
     assert!(by_name["references"].is_null());
+    assert_eq!(by_name["macro_origin"], "live");
     let args = json!({"path":"main.cr","line":6,"column":15});
     let def = c.tool("definition", args.clone());
     assert_eq!(def[0]["uri"], file, "{def}");
@@ -445,6 +446,7 @@ Other.new.rate
     assert_eq!(result["kind"], "getter", "{result}");
     assert_eq!(result["type"], "Float64", "{result}");
     assert_eq!(result["declared"], true);
+    assert_eq!(result["macro_origin"], "provisional");
     assert_eq!(result["references"], 2, "{result}");
     assert_eq!(result["definitions"][0]["line"], 3);
     let at = c.tool(

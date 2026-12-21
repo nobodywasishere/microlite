@@ -306,6 +306,16 @@ enum Form {
     Library,
 }
 
+/// Evidence for a declaration supplied by a macro. This is independent
+/// of whether the identifier has an editable physical source location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MacroOrigin {
+    Provisional,
+    Live,
+    Compiler,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Declaration {
     form: Form,
@@ -323,6 +333,7 @@ pub struct Declaration {
     pub protected: bool,
     descendants: usize,
     pub generated: bool,
+    pub macro_origin: Option<MacroOrigin>,
     /// This declaration came from an instance accessor, including when
     /// the storage type is supplied by a separate constructor.
     pub instance_accessor: bool,
@@ -1887,6 +1898,11 @@ impl Index {
         self.visit_node(doc, node, owner);
         if node.kind() == "call" && self.declarations.len() > first {
             self.sites[sites].fallback = first..self.declarations.len();
+            for d in &mut self.declarations[first..] {
+                if d.generated || d.start == node.start_byte() {
+                    d.macro_origin = Some(MacroOrigin::Provisional);
+                }
+            }
         }
         if hidden {
             self.hide_since(first, sites);
@@ -2434,6 +2450,7 @@ impl Index {
             protected: visibility == Some("protected"),
             descendants: 0,
             generated: false,
+            macro_origin: None,
             instance_accessor: false,
             field_restriction: matches!(kind, 8 | 13) && node.kind() == "type_declaration",
             lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
