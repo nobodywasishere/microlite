@@ -146,38 +146,38 @@ impl Index {
         index
     }
 
-    // Keep precise identifier spans for static declarations confirmed by
-    // the expansion. For a generated type only compare the type itself:
-    // nested sites can supply its fields and methods in a later step.
-    pub fn confirms_fallback(&self, declarations: &[Declaration]) -> bool {
-        let mut remaining = declarations;
-        while let Some((d, tail)) = remaining.split_first() {
-            if d.is_type() || d.callable() {
-                // A default can imply a storage type without imposing an
-                // argument restriction on the generated writer. Only explicit
-                // restrictions must agree when confirming a source location.
-                let Some(id) = self.matching_expansion(d, |actual, expected| {
-                    (actual.is_none() && !d.field_restriction) || same_restriction(actual, expected)
-                }) else {
-                    return false;
-                };
-                let actual = &self.declarations[id];
-                if d.kind != actual.kind {
-                    return false;
-                }
-                if let (Some(super::Summary::Named(expected)), Some(super::Summary::Named(result))) =
-                    (&d.ty, &actual.ty)
-                    && !same_restriction(Some(expected), Some(result))
-                {
-                    return false;
-                }
-            }
-            remaining = &tail[d.descendants..];
+    // Compare each provisional declaration with the rendered fragment.
+    // A type reopening supplies no evidence for its children. Preserve
+    // identifier spans independently for the members we can confirm.
+    pub fn confirms_fallback(&self, d: &Declaration) -> bool {
+        // An accessor expansion can imply storage without an explicit
+        // field declaration. Match the backing field in that case.
+        if d.kind == 8
+            && self.methods.get(d.owner()).is_some_and(|ids| {
+                ids.iter()
+                    .any(|&i| self.declarations[i].backing_field().as_deref() == Some(&d.name))
+            })
+        {
+            return true;
+        }
+        let Some(id) = self.matching_expansion(d, |actual, expected| {
+            (actual.is_none() && !d.field_restriction) || same_restriction(actual, expected)
+        }) else {
+            return false;
+        };
+        let actual = &self.declarations[id];
+        if d.kind != actual.kind {
+            return false;
+        }
+        if let (Some(super::Summary::Named(expected)), Some(super::Summary::Named(result))) =
+            (&d.ty, &actual.ty)
+        {
+            return same_restriction(Some(expected), Some(result));
         }
         true
     }
 
-    pub fn without_fallbacks(&self, starts: &std::collections::HashSet<usize>) -> Self {
+    pub fn without_fallbacks(&self, rejected: &std::collections::HashSet<usize>) -> Self {
         let mut keep = vec![true; self.declarations.len()];
         let mut index = Self {
             constants: Default::default(),
@@ -193,8 +193,10 @@ impl Index {
             if site.start < end {
                 return false;
             }
-            if starts.contains(&site.start) {
-                keep[site.fallback.clone()].fill(false);
+            if site.fallback.clone().any(|id| rejected.contains(&id)) {
+                for id in site.fallback.clone() {
+                    keep[id] = !rejected.contains(&id);
+                }
                 end = site.start + site.code.len();
             }
             true

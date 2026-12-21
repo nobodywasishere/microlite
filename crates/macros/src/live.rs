@@ -962,7 +962,7 @@ impl Live {
         // so those reads, handles and generated declarations agree.
         let corrected: BTreeMap<_, _> = conflicts
             .into_iter()
-            .map(|(i, starts)| (i, files[i].1.without_fallbacks(&starts)))
+            .map(|(i, rejected)| (i, files[i].1.without_fallbacks(&rejected)))
             .collect();
         let mut sources = files.to_vec();
         for (&i, index) in &corrected {
@@ -1212,13 +1212,13 @@ impl Live {
             }
             let fallback = match &job {
                 Job::Site(site) if effects.rendered && depth == 0 && !site.fallback.is_empty() => {
-                    Some(&original.declarations[site.fallback.clone()])
+                    Some(site.fallback.clone())
                 }
                 _ => None,
             };
             if source.trim().is_empty() {
-                if fallback.is_some() {
-                    conflicts.entry(i).or_default().insert(start);
+                if let Some(ids) = fallback {
+                    conflicts.entry(i).or_default().extend(ids);
                 }
                 continue;
             }
@@ -1246,8 +1246,12 @@ impl Live {
                 }
                 continue;
             };
-            if fallback.is_some_and(|decls| !fragment.confirms_fallback(decls)) {
-                conflicts.entry(i).or_default().insert(start);
+            if let Some(ids) = fallback {
+                for id in ids {
+                    if !fragment.confirms_fallback(&original.declarations[id]) {
+                        conflicts.entry(i).or_default().insert(id);
+                    }
+                }
             }
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
@@ -2078,8 +2082,10 @@ end"#;
         // The compiler's record CompilerConfig probe. The record and its
         // methods remain indexed while recovery drops the whole invocation.
         let lib = index(
-            r#"macro record(name, *properties)
+            r#"macro record(name, property)
   struct {{name.id}}
+    getter {{property.var.id}} : {{property.type}}
+    def initialize(@{{property.var.id}} : {{property.type}}); end
     {{yield}}
     def copy_with; end
   end

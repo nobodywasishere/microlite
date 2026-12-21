@@ -242,3 +242,28 @@ fn expansion_evidence_distinguishes_empty_unmatched_and_retyped_calls() {
     let hover = query(retyped, input, "Device.new.fake", "hover");
     assert_eq!(hover["contents"]["value"], "def fake : Bool", "{hover}");
 }
+
+#[test]
+fn a_matching_generated_type_does_not_confirm_its_members() {
+    let macros = r#"class Device
+  macro record(name, field)
+    struct {{name.id}}
+      def actual : Bool; true; end
+    end
+  end
+end"#;
+    let input = "class Device\n record Packet, fake : String\nend";
+    let definition = |call| query(macros, input, call, "definition");
+    assert_eq!(definition("Device::Packet.new.actual")[0]["uri"], URI);
+    assert_eq!(definition("Device::Packet.new.fake"), json!([]));
+}
+
+#[test]
+fn a_yielded_declaration_is_indexed_only_when_the_block_is_spliced() {
+    let input = "record Page, title : String do\n def original; end\nend";
+    for (body, count) in [("{{yield}}", 1), ("", 0)] {
+        let macros = format!("macro record(name, field)\nstruct {{{{name.id}}}}\n{body}\nend\nend");
+        let defs = query(&macros, input, "Page.new.original", "definition");
+        assert_eq!(defs.as_array().unwrap().len(), count, "{body}");
+    }
+}

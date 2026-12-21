@@ -1953,7 +1953,7 @@ impl Index {
                 }
                 return;
             }
-            "expressions" | "visibility_modifier" | "ERROR" => {
+            "expressions" | "begin" | "visibility_modifier" | "ERROR" => {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
                     self.visit(doc, child, owner);
