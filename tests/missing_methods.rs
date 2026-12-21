@@ -1037,6 +1037,11 @@ fn missing_types_across_programs() {
 fn missing_type_requires_complete_evidence() {
     let mut s = ready("def foo(a : Lost); end");
     assert!(type_warnings(&mut s, MAIN).is_empty());
+    let warnings = annotation_warnings("def foo : Lost\n x : Other = 1\nend");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+}
+
+fn annotation_warnings(source: &str) -> Vec<Value> {
     let mut s = Server::default();
     request(
         &mut s,
@@ -1044,7 +1049,19 @@ fn missing_type_requires_complete_evidence() {
         json!({"microliteHost":{"platform":"darwin","arch":"arm64"},"workspaceFolders":[{"uri":ROOT}]}),
     );
     sdk(&mut s, "prelude", SDK);
-    open(&mut s, MAIN, "def foo : Lost\n x : Other = 1\nend");
-    let warnings = type_warnings(&mut s, MAIN);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    open(&mut s, MAIN, source);
+    type_warnings(&mut s, MAIN)
+}
+
+#[test]
+fn inherited_type_parameters_are_valid_annotations() {
+    let source = r#"class Base(T); end
+class Child < Base(String)
+  def read(value : T); end
+  def missing(value : Unbound); end
+end
+Child.new.read("")"#;
+    let issues = annotation_warnings(source);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0]["message"].as_str().unwrap().contains("Unbound"));
 }

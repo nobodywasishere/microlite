@@ -364,16 +364,22 @@ impl<'a> Ctx<'a> {
             return false;
         }
         let name = self.doc.source(path).split("::").next().unwrap();
-        !name.is_empty()
-            && (self
-                .type_parameter(&crate::index::lexical_owner(self.doc, path), name)
-                .is_some()
-                || ancestors(path)
-                    .filter_map(|n| n.child_by_field_name("forall"))
-                    .any(|vars| {
-                        vars.named_children(&mut vars.walk())
-                            .any(|n| self.doc.source(n) == name)
-                    }))
+        if name.is_empty() {
+            return false;
+        }
+        if ancestors(path)
+            .filter_map(|n| n.child_by_field_name("forall"))
+            .any(|vars| {
+                vars.named_children(&mut vars.walk())
+                    .any(|n| self.doc.source(n) == name)
+            })
+        {
+            return true;
+        }
+        let owner = crate::index::lexical_owner(self.doc, path);
+        self.method_scopes(&self.paths.instance(&owner))
+            .iter()
+            .any(|scope| self.type_parameter(&scope.name, name).is_some())
     }
 
     fn required_receivers(&self, receiver: Node<'a>) -> Option<Vec<Receiver>> {
