@@ -283,3 +283,46 @@ end"#;
         "{target}"
     );
 }
+
+#[test]
+fn nested_forwarders_recover_closed_yields_without_borrowing_outer_arguments() {
+    let lib = r#"class Entry
+  def title : String?; end
+end
+class Parser
+  def initialize(input, boundary); end
+  def next(&)
+    yield Entry.new
+  end
+end
+module Reader
+  def self.parse(input, boundary, &)
+    parser = Parser.new(input, boundary)
+    while parser.has_next?
+      parser.next { |entry| yield entry }
+    end
+  end
+  def self.parse(request, &)
+    parse(request.body, request.boundary) { |entry| yield entry }
+  end
+end"#;
+    let call = "Reader.parse(1) { |entry| consume(¦entry) }";
+    hover(lib, call, "entry : Entry");
+    hover(
+        lib,
+        "Reader.parse(1) { |entry| ti¦tle = entry.title }",
+        "title : String?",
+    );
+    hover(
+        &lib.replace("yield Entry.new", "yield unknown"),
+        call,
+        "entry : _",
+    );
+    let detached = lib.replace("parser.next {", "relay(input) {").replace(
+        "module Reader",
+        "module Reader\n  def self.relay(value, &); yield value; end",
+    );
+    hover(&detached, call, "entry : _");
+    let recursive = lib.replace("parser.next {", "parse(input, boundary) {");
+    hover(&recursive, call, "entry : _");
+}

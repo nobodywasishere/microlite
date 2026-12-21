@@ -426,9 +426,8 @@ impl<'a> Ctx<'a> {
                 position,
                 count,
             } => {
-                // A detached block may itself delegate recursively. Only
-                // cross this boundary from an actual, known call site.
-                call?;
+                // Charge each forwarding hop, including detached calls.
+                // Never pass the outer caller's argument slots to the inner method.
                 *budget = Limits::consume_summary(*budget)?;
                 let recv = self.summary_result(target, method, source, call, budget)?;
                 recv.distribute(&self.paths, |arm| {
@@ -445,14 +444,7 @@ impl<'a> Ctx<'a> {
                                 .is_some()
                         })
                         .collect();
-                    self.block_input_for(
-                        None,
-                        arm,
-                        methods,
-                        *count,
-                        *position,
-                        Limits::depth_from_budget(*budget),
-                    )
+                    self.block_input_with_budget(None, arm, methods, *count, *position, budget)
                 })
             }
             Summary::Send {

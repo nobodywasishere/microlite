@@ -272,11 +272,33 @@ impl<'a> Ctx<'a> {
         &self,
         call: Option<Node<'a>>,
         recv: &Receiver,
-        mut candidates: Vec<(&str, &Declaration)>,
+        candidates: Vec<(&str, &Declaration)>,
         count: usize,
         pos: usize,
         depth: u8,
     ) -> Option<Receiver> {
+        self.block_input_with_budget(
+            call,
+            recv,
+            candidates,
+            count,
+            pos,
+            &mut Limits::summary_budget(depth)?,
+        )
+    }
+
+    // Nested forwarding may branch at each yield site or overload. Share
+    // the remaining work across all branches, even without a call node.
+    pub(super) fn block_input_with_budget(
+        &self,
+        call: Option<Node<'a>>,
+        recv: &Receiver,
+        mut candidates: Vec<(&str, &Declaration)>,
+        count: usize,
+        pos: usize,
+        budget: &mut u8,
+    ) -> Option<Receiver> {
+        let depth = Limits::depth_from_budget(*budget);
         // An abstract requirement on an included module (e.g. Enumerable(T))
         // can have a less specific block restriction than its implementation.
         if candidates
@@ -387,7 +409,7 @@ impl<'a> Ctx<'a> {
                 }
                 builder
             } else {
-                self.inferred_block_input((uri, method), call, recv, pos, count, depth)?
+                self.inferred_block_input((uri, method), call, recv, pos, count, budget)?
             };
             if let Some(prior) = result
                 && prior != ty
@@ -484,7 +506,7 @@ impl<'a> Ctx<'a> {
         recv: &Receiver,
         pos: usize,
         count: usize,
-        depth: u8,
+        budget: &mut u8,
     ) -> Option<String> {
         use crate::index::BlockInputs;
         let (inputs, limited) = method.yield_inputs();
@@ -495,7 +517,8 @@ impl<'a> Ctx<'a> {
             BlockInputs::Sites(sites) => sites,
         };
         let mut result = unions::Results::new(&self.paths);
-        let mut budget = Limits::summary_budget(depth.saturating_add(1))?;
+        let depth = Limits::depth_from_budget(*budget);
+        *budget = Limits::consume_summary(*budget)?;
         for site in sites {
             let mut infer = |slot: usize| {
                 let summary = &site.values.get(slot)?.value;
@@ -510,7 +533,7 @@ impl<'a> Ctx<'a> {
                         vars: None,
                         block_result: None,
                     }),
-                    &mut budget,
+                    budget,
                 );
                 if value.is_none()
                     && call.is_some()
