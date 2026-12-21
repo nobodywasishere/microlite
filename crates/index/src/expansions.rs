@@ -107,6 +107,37 @@ fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
 }
 
 impl Declaration {
+    fn mentions_field(&self, doc: &Document, name: &str) -> bool {
+        if self.backing_field().as_deref() == Some(name) {
+            return true;
+        }
+        if self.class_method || self.generated {
+            return false;
+        }
+        let Some(node) = doc
+            .tree
+            .root_node()
+            .named_descendant_for_byte_range(self.start, self.start)
+            .and_then(|n| crate::syntax::ancestors(n).find(|n| n.kind() == "method_def"))
+        else {
+            return false;
+        };
+        let mut pending = vec![node];
+        while let Some(n) = pending.pop() {
+            if n.kind() == "instance_var" && doc.source(n) == name {
+                return true;
+            }
+            if n != node
+                && (crate::syntax::is_namespace(n.kind())
+                    || matches!(n.kind(), "method_def" | "macro_def"))
+            {
+                continue;
+            }
+            pending.extend(n.named_children(&mut n.walk()));
+        }
+        false
+    }
+
     fn matches_signature(
         &self,
         other: &Self,
@@ -149,21 +180,18 @@ impl Index {
     // Compare each provisional declaration with the rendered fragment.
     // A type reopening supplies no evidence for its children. Preserve
     // identifier spans independently for the members we can confirm.
-    pub fn confirms_fallback(&self, d: &Declaration) -> bool {
-        // An accessor expansion can imply storage without an explicit
-        // field declaration. Match the backing field in that case.
-        if d.kind == 8
-            && self.methods.get(d.owner()).is_some_and(|ids| {
-                ids.iter()
-                    .any(|&i| self.declarations[i].backing_field().as_deref() == Some(&d.name))
-            })
-        {
-            return true;
-        }
+    pub fn confirms_fallback(&self, d: &Declaration, doc: &Document) -> bool {
         let Some(id) = self.matching_expansion(d, |actual, expected| {
             (actual.is_none() && !d.field_restriction) || same_restriction(actual, expected)
         }) else {
-            return false;
+            // Storage can be implicit, for example when a lazy reader
+            // initializes its field inside a conditional. Inspect the
+            // rendered method while its temporary tree is still available.
+            return d.kind == 8
+                && self.methods.get(d.owner()).is_some_and(|ids| {
+                    ids.iter()
+                        .any(|&i| self.declarations[i].mentions_field(doc, &d.name))
+                });
         };
         let actual = &self.declarations[id];
         if d.kind != actual.kind {
@@ -385,6 +413,15 @@ impl Index {
         source: String,
         owner: &str,
     ) -> Option<Self> {
+        Self::rendered_fragment(paths, parser, source, owner).map(|(index, _)| index)
+    }
+
+    pub fn rendered_fragment(
+        paths: &crate::types::Interner,
+        parser: &mut Parser,
+        source: String,
+        owner: &str,
+    ) -> Option<(Self, Document)> {
         let fragment = Document::new(parser, source, 0);
         let root = fragment.tree.root_node();
         if root.has_error() || !fragment.recovered_dots.is_empty() {
@@ -399,7 +436,7 @@ impl Index {
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
         #[cfg(feature = "trace-types")]
         generated.trace_types();
-        Some(generated)
+        Some((generated, fragment))
     }
 
     pub(crate) fn merge_generated(

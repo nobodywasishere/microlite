@@ -1237,7 +1237,8 @@ impl Live {
                 .as_ref()
                 .map(|index| index.paths.clone())
                 .unwrap_or_default();
-            let Some(mut fragment) = Index::fragment_in(&generated, &mut parser, source, owner)
+            let Some((mut fragment, rendered)) =
+                Index::rendered_fragment(&generated, &mut parser, source, owner)
             else {
                 if local {
                     file.open_owners.insert(owner.to_owned());
@@ -1248,11 +1249,12 @@ impl Live {
             };
             if let Some(ids) = fallback {
                 for id in ids {
-                    if !fragment.confirms_fallback(&original.declarations[id]) {
+                    if !fragment.confirms_fallback(&original.declarations[id], &rendered) {
                         conflicts.entry(i).or_default().insert(id);
                     }
                 }
             }
+            drop(rendered);
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
             }

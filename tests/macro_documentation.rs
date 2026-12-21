@@ -267,3 +267,24 @@ fn a_yielded_declaration_is_indexed_only_when_the_block_is_spliced() {
         assert_eq!(defs.as_array().unwrap().len(), count, "{body}");
     }
 }
+
+#[test]
+fn implicit_lazy_storage_survives_conditional_initialization() {
+    let macros = r#"class Device
+  macro getter(name, &block)
+    def {{name.id}}
+      if @{{name.id}}.nil?
+        @{{name.id}} = {{yield}}
+      end
+      @{{name.id}}
+    end
+  end
+end"#;
+    let input =
+        "class Device\n getter(items) { {} of String => Bool }\n def stored; @items; end\nend";
+    let hover = query(macros, input, "Device.new.stored", "hover");
+    assert_eq!(
+        hover["contents"]["value"],
+        "def stored : Hash(String, Bool)?"
+    );
+}
