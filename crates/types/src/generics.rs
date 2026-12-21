@@ -143,7 +143,7 @@ pub fn base(name: &str) -> &str {
     if name.starts_with('{') {
         return tuple(name).map_or(name, |(base, _)| base);
     }
-    if !name.contains('(') {
+    if !name.contains('(') && !name.contains("->") {
         return name;
     }
     let Some(ty) = Syntax::parse(name) else {
@@ -152,6 +152,9 @@ pub fn base(name: &str) -> &str {
     let mut inner = &ty;
     while let Kind::Nilable(value) | Kind::Metaclass(value) = &inner.kind {
         inner = value;
+    }
+    if matches!(inner.kind, Kind::Proc { .. }) {
+        return "Proc";
     }
     application(inner).map_or(name, |(base, _)| base)
 }

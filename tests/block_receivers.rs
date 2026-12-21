@@ -115,3 +115,51 @@ end"#;
     hover(&lib.replace("T -> U", "U -> T"), source, "x : _");
     hover(&lib.replace("T -> U", "Batch(U) -> T"), source, "x : _");
 }
+
+#[test]
+fn arrow_types_dispatch_to_real_proc_members() {
+    let lib = "struct Proc\n def call(*args : *T) : R; end\nend\nclass Worker\n def call : Bool; true; end\nend";
+    for (source, ty) in [
+        (
+            "def run(&factory : -> Worker); x = factory.ca¦ll; end",
+            "Worker",
+        ),
+        ("def run(f : Int32 -> Bool); x = f.ca¦ll(1); end", "Bool"),
+        (
+            "def run(&f : Int32 -> Bool); loop do; x = f.ca¦ll(1); end; end",
+            "Bool",
+        ),
+    ] {
+        let items = query(lib, &source.replace("ca¦ll", "ca¦"), "completion");
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["label"] == "call"),
+            "{items}"
+        );
+        assert_eq!(
+            query(lib, source, "definition")[0]["range"]["start"]["line"],
+            1,
+            "{source}"
+        );
+        hover(
+            lib,
+            &source.replace('¦', "").replace("x =", "¦x ="),
+            &format!("x : {ty}"),
+        );
+    }
+    assert_eq!(
+        query(lib, "def run(w : Worker); w.ca¦ll; end", "definition")[0]["range"]["start"]["line"],
+        4
+    );
+    assert_eq!(
+        query("", "def run(&f : -> Bool); f.ca¦ll; end", "definition"),
+        json!([])
+    );
+    assert_eq!(
+        query(lib, "def run(f : (-> Bool)?); f.ca¦ll; end", "definition"),
+        json!([])
+    );
+}
