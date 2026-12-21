@@ -39,6 +39,7 @@ impl ProjectImports for Index {
 pub struct Project {
     pub root: String,
     programs: Vec<Program>,
+    pub library: Option<String>,
     active: usize,
 }
 
@@ -127,6 +128,7 @@ impl Project {
         let mut project = Self {
             root: root.into(),
             programs,
+            library: None,
             active: 0,
         };
         if let Some(active) = option("activeEntrypoint") {
@@ -148,6 +150,7 @@ impl Project {
             let project =
                 Self::configured(params, &folder["microlite"], &root, id).unwrap_or_else(|| Self {
                     root,
+                    library: None,
                     active: 0,
                     programs: vec![Program {
                         id,
@@ -174,6 +177,12 @@ impl Project {
             p.target.hash(&mut key);
         }
         key.finish()
+    }
+
+    // Only conventional discovery may be supplemented by shard.yml.
+    // Explicit entries have names, invalid configurations have no entries.
+    pub fn discovers_library(&self) -> bool {
+        self.program().name.is_none() && !self.program().entries.is_empty()
     }
 
     pub fn program(&self) -> &Program {

@@ -2183,3 +2183,16 @@ test("a missing file discovered while walking the SDK keeps diagnostics syntax-o
   assert.equal(host.sent.findLast(m => m.method === "textDocument/diagnostic").params.syntaxOnly, true);
   assert.equal(host.diagnostics.get(sourceUri)[0].code, "missing-method");
 });
+
+test("a root shard name discovers a library in a differently named workspace", async t => {
+  const manifest = workspaceUri + "/shard.yml";
+  const library = workspaceUri + "/src/accounts.cr";
+  const view = doc(workspaceUri + "/view.cr", caller.replace('require "./user"', ""));
+  const files = new Map([[manifest, "name: accounts"], [library, 'require "../user"\nrequire "../view"'], [userUri, user]]);
+  const host = await activate(t, { documents: [view], files });
+  await host.indexing.closed.promise;
+  const definition = () => host.providers.get("definition")(view, pos(2, 9), {});
+  assert.equal((await definition())[0].uri.toString(), userUri);
+  await host.events.get("delete")(manifest);
+  assert.equal((await definition())?.length ?? 0, 0);
+});

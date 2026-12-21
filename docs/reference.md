@@ -115,7 +115,7 @@ With Crystal on PATH, VS Code checks files saved inside an open, trusted local w
 
 ## Project settings
 
-For live analysis, Microlite uses the active entrypoint if its `require` graph reaches the open Crystal file. With automatic discovery it tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order and uses the first match.
+For live analysis, Microlite uses the active entrypoint if its `require` graph reaches the open Crystal file. With automatic discovery it tries `src/entrypoint.cr`, `src/main.cr`, `src/<folder-name>.cr` and `main.cr` in order and uses the first match. For a library with a simple top-level `name` in the workspace’s `shard.yml` and no `targets` section, it also tries `src/<shard-name>.cr` last.
 
 If no program reaches the file, Microlite treats it as its own entrypoint. This works for one-off scripts, new library files and specs, even without an open folder. The file gets the prelude and everything it requires, including a spec helper if imported. Workspace flags and the selected Crystal version still apply. A type reopening in another file only counts if the program loads it.
 

@@ -4,7 +4,53 @@ use super::params::{Change, Open};
 use super::*;
 use crate::analysis::macro_api::MacroApi;
 
+// Accept only a simple top-level shard name. Leave target selection,
+// complex YAML and ambiguous manifests to explicit configuration.
+fn library_name(manifest: &str) -> Option<&str> {
+    let mut name = None;
+    for line in manifest.lines() {
+        let line = line.split('#').next()?.trim_end();
+        if line.is_empty() || line.starts_with(' ') || line == "---" && name.is_none() {
+            continue;
+        }
+        let (key, value) = line.split_once(':')?;
+        match key.trim_end() {
+            "targets" => return None,
+            "name" if name.is_none() && value.starts_with(char::is_whitespace) => {
+                let raw = value.trim();
+                let value = raw
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .or_else(|| raw.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                    .unwrap_or(raw);
+                if !value.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return None;
+                }
+                name = Some(value);
+            }
+            key if key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && key != "name" => {
+                ()
+            }
+            _ => return None,
+        }
+    }
+    name
+}
+
 impl Server {
+    pub fn root_manifest(&self, uri: &str) -> bool {
+        self.projects.iter().any(|p| {
+            p.discovers_library()
+                && uri
+                    .rsplit_once('/')
+                    .is_some_and(|(dir, _)| dir == p.root.trim_end_matches('/'))
+        })
+    }
+
     pub fn index_source(&mut self, uri: &str, text: Option<&str>, language: Option<&str>) {
         self.index_file(uri, text, language, false, None);
     }
@@ -21,15 +67,29 @@ impl Server {
         sdk: bool,
         root: Option<&str>,
     ) {
-        // Only the presence of a manifest matters. It is never a Crystal
-        // source and changing the boundary does not invalidate type inference.
+        // Nested manifests mark visibility boundaries only.
         if let Some((_, name)) = uri.rsplit_once('/')
             && (name == "shard.yml"
                 || (self.windows_files
                     && uri.starts_with("file://")
                     && name.eq_ignore_ascii_case("shard.yml")))
         {
-            let root = self.shard_key(&uri[..uri.len() - name.len()]);
+            let dir = &uri[..uri.len() - name.len()];
+            if let Some(project) = self
+                .projects
+                .iter_mut()
+                .find(|p| p.root == dir && p.discovers_library())
+            {
+                let library = text
+                    .and_then(library_name)
+                    .map(|name| format!("{dir}src/{name}.cr"))
+                    .filter(|entry| !project.program().entries.contains(entry));
+                if library != project.library {
+                    project.library = library;
+                    self.invalidate(ChangeSet::Target(Some(dir)));
+                }
+            }
+            let root = self.shard_key(dir);
             if text.is_some() {
                 self.shard_roots.insert(root.into_owned());
             } else {

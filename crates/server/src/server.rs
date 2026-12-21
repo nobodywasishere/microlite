@@ -728,7 +728,7 @@ impl Server {
             let entries = &project.program().entries;
             // An invalid configuration leaves the selected target unknown.
             cache.incomplete |= entries.is_empty();
-            for entry in entries {
+            for entry in entries.iter().chain(&project.library) {
                 let root = if entry.starts_with("./") {
                     self.imports(&project.root, entry)
                         .into_iter()

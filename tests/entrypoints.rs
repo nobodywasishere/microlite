@@ -483,3 +483,38 @@ fn macro_snapshots_exclude_host_file_requests() {
     assert!(!s.macro_requests().is_empty());
     assert!(s.take_graph_cache().is_none());
 }
+
+#[test]
+fn library_discovery_follows_the_root_manifest_only_as_a_fallback() {
+    let manifest = "file:///app/shard.yml";
+    for (settings, default) in [
+        (json!({}), true),
+        (json!({"entrypoints":[{"path":"other.cr"}]}), false),
+        (json!({"entrypoints":[]}), false),
+    ] {
+        let mut s = start(settings);
+        file(&mut s, "src/db", "require \"./model\"\nrequire \"../view\"");
+        file(&mut s, "src/model", "class Model; end");
+        open(&mut s, "Model.new");
+        let found = |s: &mut Server| at(s, "definition", 0, 2).as_array().unwrap().len() == 1;
+        assert!(!found(&mut s));
+        for text in [
+            "name: ../src/db",
+            "name: db\nname: other",
+            "name: db\ntargets:\n  a:\n    main: a.cr\n  b:\n    main: b.cr",
+            "name: [db]",
+            "name: absent",
+        ] {
+            s.index_source(manifest, Some(text), None);
+            assert!(!found(&mut s), "{text}");
+        }
+        s.index_source(manifest, Some("name: 'db' # library\nversion: 1.0"), None);
+        assert_eq!(found(&mut s), default);
+        s.index_source(manifest, Some("name: renamed"), None);
+        assert!(!found(&mut s));
+        s.index_source(manifest, Some("name: db"), None);
+        assert_eq!(found(&mut s), default);
+        s.index_source(manifest, None, None);
+        assert!(!found(&mut s));
+    }
+}

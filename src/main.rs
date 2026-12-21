@@ -304,7 +304,7 @@ fn disk_file(
     // Missing, non-regular and unreadable files must not retain stale declarations.
     let text = if deleted || !path.is_file() {
         None
-    } else if shard_manifest(path) {
+    } else if shard_manifest(path) && !server.root_manifest(uri) {
         // A boundary needs only the path, never the manifest contents.
         Some(String::new())
     } else {

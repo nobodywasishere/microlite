@@ -820,9 +820,12 @@ function syncFiles(context, client, library) {
     let text = null;
     if (!deleted) {
       try {
-        // A manifest marks a shard boundary. Its contents stay on the host.
+        // Only a workspace root manifest can supply a library entrypoint.
         if (/\/shard\.yml$/i.test(key)) {
-          if ((await workspace.fs.stat(uri)).type === vscode.FileType.File) text = "";
+          if ((await workspace.fs.stat(uri)).type === vscode.FileType.File) {
+            const root = key.slice(0, key.lastIndexOf("/"));
+            text = client.workspaceFolders.some(f => f.uri.replace(/\/$/, "") === root) ? await read(uri) : "";
+          }
         } else text = await read(uri);
       } catch (error) {
         if (reading.get(key) === ticket && error.code !== "FileNotFound") {
