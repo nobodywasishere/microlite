@@ -1,8 +1,8 @@
 //! Public host API for the native executable, editor probes and tests.
 pub use microlite_index as index;
 pub use microlite_server::{
-    AnalysisHost, DocumentExt, Expansion, HostOperation, IndexExt, InputState, MacroAction,
-    MacroRequest, Server, SpanExt,
+    AnalysisHost, AnalysisView, DocumentChange, DocumentExt, Expansion, HostOperation, IndexExt,
+    InputState, MacroAction, MacroRequest, Server, SpanExt,
 };
 pub use microlite_syntax::{document, parser};
 #[cfg(feature = "trace-types")]

@@ -11,6 +11,11 @@ pub(super) const CANCELLED: (i32, &str) = (-32800, "Request cancelled");
 type Handler = fn(&mut Server, &Value) -> Reply;
 
 impl Server {
+    fn sync_document(&mut self, change: DocumentChange<'_>) -> Reply {
+        self.apply_change(change).map_err(|_| INVALID)?;
+        Ok(Value::Null)
+    }
+
     // Rename edits every use, so it needs the complete index. The native
     // host holds these requests until indexing ends. Synchronous callers
     // get an error instead.
@@ -41,9 +46,9 @@ impl Server {
                 |s, p| s.select_entrypoint(root(p)?, p["name"].as_str().ok_or(INVALID)?)
             }
             "textDocument/onTypeFormatting" => Self::on_type_formatting,
-            "textDocument/didOpen" => |s, p| s.did_open(Open::parse(p)?),
-            "textDocument/didChange" => |s, p| s.did_change(Change::parse(p)?),
-            "textDocument/didClose" => |s, p| s.did_close(uri(p)?),
+            "textDocument/didOpen" => |s, p| s.sync_document(Open::parse(p)?),
+            "textDocument/didChange" => |s, p| s.sync_document(Change::parse(p)?),
+            "textDocument/didClose" => |s, p| s.sync_document(DocumentChange::Close(uri(p)?)),
             "textDocument/diagnostic" => |s, p| s.diagnostic(uri(p)?, p["syntaxOnly"] == true),
             "textDocument/codeAction" => {
                 |s, p| s.code_action(Range::parse(p)?, params::quickfixes(p)?)

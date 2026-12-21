@@ -12,17 +12,11 @@ pub(super) fn root(p: &Value) -> Reply<String> {
     Ok(format!("{}/", root.trim_end_matches('/')))
 }
 
-pub(super) struct Open<'a> {
-    pub uri: &'a str,
-    pub language: Option<&'a str>,
-    pub version: i64,
-    pub text: &'a str,
-}
-
-impl<'a> Open<'a> {
-    pub fn parse(p: &'a Value) -> Reply<Self> {
+pub(super) struct Open;
+impl Open {
+    pub fn parse(p: &Value) -> Reply<DocumentChange<'_>> {
         let file = &p["textDocument"];
-        Ok(Self {
+        Ok(DocumentChange::Open {
             uri: uri(p)?,
             language: file["languageId"].as_str(),
             version: file["version"].as_i64().ok_or(INVALID)?,
@@ -31,14 +25,9 @@ impl<'a> Open<'a> {
     }
 }
 
-pub(super) struct Change<'a> {
-    pub uri: &'a str,
-    pub version: i64,
-    pub text: Option<&'a str>,
-}
-
-impl<'a> Change<'a> {
-    pub fn parse(p: &'a Value) -> Reply<Self> {
+pub(super) struct Change;
+impl Change {
+    pub fn parse(p: &Value) -> Reply<DocumentChange<'_>> {
         // A stale notification is ignored, even with a malformed change.
         // For full sync only the last replacement matters.
         let text = p["contentChanges"]
@@ -46,7 +35,7 @@ impl<'a> Change<'a> {
             .and_then(|changes| changes.last())
             .filter(|last| last.get("range").is_none())
             .and_then(|last| last["text"].as_str());
-        Ok(Self {
+        Ok(DocumentChange::Replace {
             uri: uri(p)?,
             version: p["textDocument"]["version"].as_i64().ok_or(INVALID)?,
             text,

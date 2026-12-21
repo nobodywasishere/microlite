@@ -1,6 +1,4 @@
 //! Synchronize workspace sources and unsaved documents.
-use super::dispatch::{INVALID, Reply};
-use super::params::{Change, Open};
 use super::*;
 use crate::analysis::macro_api::MacroApi;
 
@@ -42,6 +40,23 @@ fn library_name(manifest: &str) -> Option<&str> {
         }
     }
     name
+}
+
+/// Whole-buffer synchronization. Missing text is rejected only for a
+/// current replacement so delayed invalid notifications remain harmless.
+pub enum DocumentChange<'a> {
+    Open {
+        uri: &'a str,
+        language: Option<&'a str>,
+        version: i64,
+        text: &'a str,
+    },
+    Replace {
+        uri: &'a str,
+        version: i64,
+        text: Option<&'a str>,
+    },
+    Close(&'a str),
 }
 
 impl AnalysisHost {
@@ -284,15 +299,23 @@ impl AnalysisHost {
             })
     }
 
-    pub(super) fn did_open(&mut self, file: Open<'_>) -> Reply {
-        let Open {
-            uri,
-            language,
-            version,
-            text,
-        } = file;
-        self.open_document(uri, language, version, text.to_owned());
-        Ok(Value::Null)
+    /// Returns false for an ignored version or a redundant close.
+    pub fn apply_change(&mut self, change: DocumentChange<'_>) -> Result<bool, &'static str> {
+        match change {
+            DocumentChange::Open {
+                uri,
+                language,
+                version,
+                text,
+            } => {
+                self.open_document(uri, language, version, text.into());
+                Ok(true)
+            }
+            DocumentChange::Replace { uri, version, text } => {
+                self.replace_document(uri, version, text)
+            }
+            DocumentChange::Close(uri) => Ok(self.remove_document(uri)),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -310,7 +333,7 @@ impl AnalysisHost {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn close_document(&mut self, uri: &str) {
-        let _ = self.did_close(uri);
+        self.remove_document(uri);
     }
 
     fn open_document(&mut self, uri: &str, language: Option<&str>, version: i64, text: String) {
@@ -363,11 +386,19 @@ impl AnalysisHost {
         }
     }
 
-    pub(super) fn did_change(&mut self, change: Change<'_>) -> Reply {
-        let Change { uri, version, text } = change;
-        let f = self.workspace.open.get_mut(uri).ok_or(INVALID)?;
+    fn replace_document(
+        &mut self,
+        uri: &str,
+        version: i64,
+        text: Option<&str>,
+    ) -> Result<bool, &'static str> {
+        let f = self
+            .workspace
+            .open
+            .get_mut(uri)
+            .ok_or("Invalid parameters")?;
         if version <= f.doc.version {
-            return Ok(Value::Null);
+            return Ok(false);
         }
         // Keep the old tree alive through the reparse, so node ids it
         // shares with the new tree identify reused nodes. A copy has its
@@ -381,7 +412,7 @@ impl AnalysisHost {
             let _parse = super::profile::span("parse");
             f.doc.change(
                 &mut self.workspace.parser,
-                text.ok_or(INVALID)?.to_owned(),
+                text.ok_or("Invalid parameters")?.to_owned(),
                 version,
             );
         }
@@ -402,12 +433,12 @@ impl AnalysisHost {
             &mut next,
             Some((&old.0, old.1, &old.2)),
         ));
-        Ok(Value::Null)
+        Ok(true)
     }
 
-    pub(super) fn did_close(&mut self, uri: &str) -> Reply {
+    fn remove_document(&mut self, uri: &str) -> bool {
         let Some(file) = self.workspace.open.get(uri) else {
-            return Ok(Value::Null);
+            return false;
         };
         let changed = !self.workspace.matches_disk(uri, &file.doc) && !self.foreign(uri);
         if changed && let Some(saved) = self.workspace.disk.get(uri) {
@@ -425,6 +456,6 @@ impl AnalysisHost {
             self.workspace.open.remove(uri);
             self.invalidate(ChangeSet::Overlay { uri, changed });
         }
-        Ok(Value::Null)
+        true
     }
 }

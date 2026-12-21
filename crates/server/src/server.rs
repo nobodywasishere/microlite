@@ -20,6 +20,7 @@ mod revisions;
 use revisions::{ChangeSet, Memo, Revisions, TypeMemo, TypeMemos};
 mod symbols;
 mod sync;
+mod view;
 use crate::occurrences::{Source, Spellings};
 use crate::world::{MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
 use crate::{
@@ -33,7 +34,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 pub use symbols::IndexExt;
+pub use sync::DocumentChange;
 use tree_sitter::Parser;
+pub use view::AnalysisView;
 
 type GraphMemo = Memo<(String, String), CachedGraph>;
 
