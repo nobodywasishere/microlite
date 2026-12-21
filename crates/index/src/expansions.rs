@@ -99,6 +99,14 @@ fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
             _ => None,
         }
     }
+    // A bang getter appends ? even when its declared type is already
+    // nilable. Collapse only adjacent wrappers in the same type position.
+    fn non_nilable<'s, 'a>(mut ty: &'s Syntax<'a>) -> &'s Syntax<'a> {
+        while let Kind::Nilable(next) = &ty.kind {
+            ty = next;
+        }
+        ty
+    }
     fn equivalent(a: &Syntax, b: &Syntax) -> bool {
         if a.text() == b.text() {
             return true;
@@ -107,6 +115,7 @@ fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
             return equivalent(a, b);
         }
         match (&a.kind, &b.kind) {
+            (Kind::Nilable(x), Kind::Nilable(y)) => equivalent(non_nilable(x), non_nilable(y)),
             (
                 Kind::Proc {
                     params: left,
@@ -583,6 +592,20 @@ mod tests {
     use super::*;
     use crate::Summary;
     use crate::document::{Position, Span};
+
+    #[test]
+    fn bang_accessors_preserve_already_nilable_restrictions() {
+        for (a, b, equal) in [
+            ("Arena::Index?", "Arena::Index??", true),
+            ("Int32???", "Int32?", true),
+            ("Int32?", "Int32", false),
+            ("Int32?", "String??", false),
+            ("A? -> B", "A -> B??", false),
+            ("A?*", "A*??", false),
+        ] {
+            assert_eq!(same_restriction(Some(a), Some(b)), equal, "{a} vs {b}");
+        }
+    }
 
     #[test]
     fn pointer_normalization_preserves_proc_slots_and_namespaces() {
