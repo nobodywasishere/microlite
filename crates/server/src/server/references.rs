@@ -597,14 +597,14 @@ mod tests {
 
     #[test]
     fn reuse_large_reference_lists_only_for_the_same_binding_and_mode() {
-        let mut server = super::super::Server::default();
+        let mut server = AnalysisHost::default();
         let text = format!(
             "def act(n : Int32); end\ndef act(n : String); end\nact(1)\nact(2)\nact(\"s\")\n{}",
             "act(3)\n".repeat(16)
         );
         // Use long paths to exceed 64 KiB without a large syntax tree.
         let uri = format!("file:///app/{}main.cr", "x".repeat(4096));
-        server.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":text}}}));
+        server.test_open(&uri, 1, &text);
         let at = |needle: &str| text.find(needle).unwrap();
         let first = server.references(&uri, at("act(1)"), false);
         assert_eq!(first.as_array().unwrap().len(), 18);
@@ -628,7 +628,7 @@ mod tests {
             19
         );
         assert_eq!(server.memo.references.len(), 3);
-        server.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"act(1)"}]}}));
+        server.change_text(&uri, 2, "act(1)");
         assert!(server.memo.references.is_empty());
     }
 }

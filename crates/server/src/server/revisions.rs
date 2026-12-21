@@ -520,57 +520,32 @@ mod tests {
 
     #[test]
     fn deleted_paths_retire_only_when_the_last_overlay_closes() {
-        let mut server = Server::default();
+        let mut server = AnalysisHost::default();
         let uri = "file:///app/buffer.cr";
         server.index_source(uri, Some("old"), None);
-        server
-            .dispatch(
-                "textDocument/didOpen",
-                &json!({"textDocument":{"uri":uri, "version":2,"text":"overlay"}}),
-            )
-            .unwrap();
+        server.test_open(uri, 2, "overlay");
         let revision = server.memo.revisions.now;
-        server.dispatch("textDocument/didChange",&json!({"textDocument":{"uri":uri,"version":1},"contentChanges":[{"text":"stale"}]})).unwrap();
+        server.change_text(uri, 1, "stale");
         assert_eq!(server.memo.revisions.now, revision);
         server.index_source(uri, None, None);
         assert!(server.memo.revisions.files.contains_key(uri));
-        server
-            .dispatch(
-                "textDocument/didClose",
-                &json!({"textDocument":{"uri":uri}}),
-            )
-            .unwrap();
+        server.close_document(uri);
         assert!(server.memo.revisions.files.is_empty());
     }
 
     #[test]
     fn foreign_documents_do_not_invalidate_built_programs() {
-        let mut server = Server::default();
+        let mut server = AnalysisHost::default();
         let uri = "file:///app/main.cr";
         server.index_source(uri, Some("def run; end"), None);
         let program = server.memo.revisions.program;
         // An editor's git: copy of the file differs from every disk entry.
         let copy = "git:/app/main.cr?%7B%22ref%22%3A%22HEAD%22%7D";
-        server
-            .dispatch(
-                "textDocument/didOpen",
-                &json!({"textDocument":{"uri":copy, "version":1,"text":"def old; end"}}),
-            )
-            .unwrap();
-        server
-            .dispatch(
-                "textDocument/didClose",
-                &json!({"textDocument":{"uri":copy}}),
-            )
-            .unwrap();
+        server.test_open(copy, 1, "def old; end");
+        server.close_document(copy);
         assert_eq!(server.memo.revisions.program, program);
         // An unsaved workspace buffer still changes the program.
-        server
-            .dispatch(
-                "textDocument/didOpen",
-                &json!({"textDocument":{"uri":uri, "version":1,"text":"def other; end"}}),
-            )
-            .unwrap();
+        server.test_open(uri, 1, "def other; end");
         assert!(server.memo.revisions.program > program);
     }
 }

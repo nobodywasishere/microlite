@@ -546,10 +546,8 @@ mod tests {
 
     #[test]
     fn sdk_batches_keep_workspace_roots_but_recheck_missing_imports_at_completion() {
-        let mut s = Server::default();
-        s.request(
-            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
-        );
+        let mut s = AnalysisHost::default();
+        s.setup(json!({"workspaceFolders":[{"uri":"file:///p"}]}));
         s.begin_indexing();
         let uri = "file:///p/main.cr";
         s.index_source(uri, Some("require \"extra\""), None);
@@ -566,28 +564,24 @@ mod tests {
 
     #[test]
     fn editing_a_body_keeps_the_topology_until_an_import_changes() {
-        let mut s = Server::default();
-        s.request(
-            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
-        );
+        let mut s = AnalysisHost::default();
+        s.setup(json!({"workspaceFolders":[{"uri":"file:///p"}]}));
         let uri = "file:///p/start.cr";
-        s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":"def one; 1; end","version":1}}}));
+        s.test_open(uri, 1, "def one; 1; end");
         assert_eq!(s.program_roots(uri), [uri]);
         for (version, text, kept) in [
             (2, "def one; 2; end", true),
             (3, "require \"./next\"", false),
         ] {
-            s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
+            s.change_text(uri, version, text);
             assert_eq!(s.programs.discovery.get().is_some(), kept);
         }
     }
 
     #[test]
     fn rebuilding_a_primary_macro_does_not_drop_an_independent_consumer() {
-        let mut s = Server::default();
-        s.request(
-            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
-        );
+        let mut s = AnalysisHost::default();
+        s.setup(json!({"workspaceFolders":[{"uri":"file:///p"}]}));
         let shared = "file:///p/shared.cr";
         let primary = "file:///p/a.cr";
         let body = |name: &str| {
@@ -595,12 +589,12 @@ mod tests {
         };
         s.index_source(shared, Some("User.new"), None);
         s.index_source("file:///p/b.cr", Some(&body("User")), None);
-        s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":primary,"version":1,"text":body("User")}}}));
+        s.test_open(primary, 1, &body("User"));
         s.prepare_live(shared).unwrap();
         let root = "file:///p/b.cr";
         s.alternate(shared, root, &mut SearchGraphs::default())
             .unwrap();
-        s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":primary,"version":2},"contentChanges":[{"text":body("Account")}]}}));
+        s.change_text(primary, 2, &body("Account"));
         s.prepare_live(shared).unwrap();
         assert!(
             s.macros
@@ -626,10 +620,8 @@ mod tests {
 
     #[test]
     fn alternate_expansions_validate_edits_and_drop_removed_imports() {
-        let mut s = Server::default();
-        s.request(
-            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
-        );
+        let mut s = AnalysisHost::default();
+        s.setup(json!({"workspaceFolders":[{"uri":"file:///p"}]}));
         for root in ["a", "b"] {
             s.index_source(
                 &format!("file:///p/{root}.cr"),
@@ -642,14 +634,15 @@ class User; end",
         }
         let uri = "file:///p/shared.cr";
         let source = "User.new";
-        s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":source}}}));
-        let query = |s: &mut Server| {
-            s.request(json!({"method":"textDocument/definition","id":1,"params":{"textDocument":{"uri":uri},"position":{"line":0,"character":1}}})).unwrap()["result"].clone()
+        s.test_open(uri, 1, source);
+        let query = |s: &mut AnalysisHost| match s.test_query(uri, 0, 1, Query::Definition) {
+            Answer::Locations(items) => json!(items),
+            _ => panic!(),
         };
         let expected = query(&mut s);
         assert_eq!(expected.as_array().unwrap().len(), 2);
         for (version, text) in [(2, "User.new\n# comment"), (3, source)] {
-            s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
+            s.change_text(uri, version, text);
             assert_eq!(s.programs.alternates.get_mut().unwrap().len(), 1);
             assert_eq!(query(&mut s), expected);
         }
@@ -671,10 +664,8 @@ class User; end",
             ("lib/pkg/src/pkg.cr", ""),
         ];
         for reverse in [false, true] {
-            let mut s = Server::default();
-            s.request(
-                json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
-            );
+            let mut s = AnalysisHost::default();
+            s.setup(json!({"workspaceFolders":[{"uri":"file:///p"}]}));
             let mut files = inputs;
             if reverse {
                 files.reverse();
