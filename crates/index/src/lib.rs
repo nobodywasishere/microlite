@@ -1615,6 +1615,23 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Sum
         }
         return None;
     }
+    if matches!(rhs.kind(), "if" | "unless" | "case" | "conditional") {
+        let flow = flow::Flow::expression(doc, rhs)?;
+        let mut arms = Vec::new();
+        if flow.incomplete {
+            add_alternative(&mut arms, Summary::Unknown)?;
+        }
+        for exit in flow.values {
+            let arm = match exit {
+                Some(value) => initializer_type(paths, doc, value)
+                    .map(Summary::Named)
+                    .unwrap_or(Summary::Unknown),
+                None => Summary::Named(paths.typed("Nil")),
+            };
+            add_alternative(&mut arms, arm)?;
+        }
+        return alternatives(arms);
+    }
     if let Some(ty) = initializer_type(paths, doc, rhs) {
         return Some(Summary::Named(ty));
     }
@@ -2254,34 +2271,50 @@ impl Index {
                 }
             }
         }
-        // Keep direct constructor writes and lazy defaults such as
-        // 'items = @items ||= [] of Item'. Follow the RHS only, without
-        // attributing a nested block's writes to the enclosing receiver.
+        // Keep direct constructor and setter writes. Lazy defaults can
+        // also occur inside alternatives. Never cross a block boundary.
         if kind == 6
             && class.is_none()
             && let Some(body) = body
-            && (name == "initialize" || !owner.is_empty() && doc.source(body).contains("||="))
+            && (name == "initialize"
+                || !owner.is_empty() && (name.ends_with('=') || doc.source(body).contains("||=")))
         {
-            for stmt in body.named_children(&mut body.walk()) {
-                let writes = std::iter::successors(Some(stmt), |n| match n.kind() {
-                    "assign" | "op_assign" => n.child_by_field_name("rhs"),
-                    "return" => n.named_child(0),
-                    _ => None,
-                });
-                let mut unconditional = name == "initialize";
-                for write in writes {
-                    unconditional &= write.kind() == "assign";
-                    if (unconditional
-                        || write.kind() == "op_assign"
-                            && logical_assignment(doc, write) == Some(false))
-                        && let Some(field) = write.child_by_field_name("lhs")
-                        && field.kind() == "instance_var"
-                        && !field.is_missing()
-                        && !field.byte_range().is_empty()
-                    {
-                        self.declare(doc, write, field, owner, 8);
-                        self.declarations.last_mut().unwrap().generated = true;
+            let mut pending = vec![(body, true)];
+            while let Some((node, direct)) = pending.pop() {
+                match node.kind() {
+                    "expressions" | "if" | "unless" | "then" | "else" | "elsif" | "case"
+                    | "when" | "in" | "conditional" | "return" => {
+                        let start = pending.len();
+                        pending.extend(
+                            node.named_children(&mut node.walk())
+                                .map(|child| (child, node == body)),
+                        );
+                        pending[start..].reverse();
                     }
+                    "assign" | "op_assign" => {
+                        let direct = direct && node.kind() == "assign";
+                        if let Some(rhs) = node.child_by_field_name("rhs") {
+                            pending.push((rhs, direct));
+                        }
+                        let Some(field) = node.child_by_field_name("lhs").filter(|f| {
+                            f.kind() == "instance_var"
+                                && !f.is_missing()
+                                && !f.byte_range().is_empty()
+                        }) else {
+                            continue;
+                        };
+                        let setter =
+                            direct && name.strip_suffix('=') == doc.source(field).strip_prefix('@');
+                        if (direct && name == "initialize")
+                            || setter
+                            || (node.kind() == "op_assign"
+                                && logical_assignment(doc, node) == Some(false))
+                        {
+                            self.declare(doc, node, field, owner, 8);
+                            self.declarations.last_mut().unwrap().generated = true;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

@@ -436,8 +436,11 @@ impl<'a> Ctx<'a> {
                                 .map(write_target)
                                 .filter(|t| {
                                     t.kind() == "identifier"
-                                        || write.kind() != "op_assign"
-                                            && matches!(t.kind(), "instance_var" | "class_var")
+                                        || matches!(t.kind(), "instance_var" | "class_var")
+                                            && (write.kind() != "op_assign"
+                                                || crate::index::logical_assignment(
+                                                    self.doc, write,
+                                                ) == Some(false))
                                 }),
                         );
                     }
@@ -1574,7 +1577,13 @@ impl<'a> Ctx<'a> {
         }
         let expr = node
             .parent()
-            .filter(|p| p.child_by_field_name("method") == Some(node))
+            .filter(|p| {
+                p.child_by_field_name("method") == Some(node)
+                    || node.kind() == "instance_var"
+                        && p.kind() == "op_assign"
+                        && p.child_by_field_name("lhs") == Some(node)
+                        && crate::index::logical_assignment(self.doc, *p) == Some(false)
+            })
             .unwrap_or(node);
         if in_macro && node.kind() != "constant" {
             return Some((self.macro_type(expr, 0)?, true));

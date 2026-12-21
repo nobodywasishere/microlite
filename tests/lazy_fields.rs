@@ -136,3 +136,26 @@ fn editing_a_method_can_add_and_remove_a_lazy_field_read_by_another_method() {
         assert_eq!(hover(&mut server), expected, "{body}");
     }
 }
+
+#[test]
+fn lazy_branches_and_resets_keep_field_storage_separate_from_local_writes() {
+    let lib = "class First; end\nclass Second; end\nclass Third; end\nclass Model::Base\n def initialize; @value = nil; end\n def value=(input : Third); @value = input; end\n def load; @value ||= if flag; First.new; else; Second.new; end; end\n def find; if flag; @item ||= First.new; else; @item ||= First.new; end; end\nend";
+    for (expr, ty) in [
+        ("@it¦em", "@item : First?"),
+        ("@item ||= First.new; @it¦em", "@item : First"),
+        ("@item ||= First.new; @item = nil; @it¦em", "@item : Nil"),
+        ("@val¦ue", "@value : First | Second | Third | Nil"),
+        (
+            "@value ||= First.new; @val¦ue",
+            "@value : First | Second | Third",
+        ),
+    ] {
+        assert_eq!(query(lib, "hover", expr)["contents"]["value"], ty, "{expr}");
+    }
+    for expr in ["@it¦em ||= First.new", "@item ||= First.new; @it¦em"] {
+        assert_eq!(
+            query(lib, "typeDefinition", expr)[0]["range"]["start"]["line"],
+            0
+        );
+    }
+}
