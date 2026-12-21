@@ -1007,7 +1007,18 @@ fn generic_hover_separates_field_specializations_from_the_declaration() {
             .contains("pick : Store::Record?"),
         "{h}"
     );
+    let inferred = call.replace("pick : T?; nil", "pick; @idle");
+    let h = hover(&inferred, lib, true);
+    let text = h["contents"]["value"].as_str().unwrap();
+    assert!(
+        text.contains("def pick : Array(T)") && text.contains("pick : Array(Store::Record)"),
+        "{h}"
+    );
     let two = format!("{lib}\nclass Other\n  @pool : Pool(String)\nend");
+    assert_eq!(
+        hover(&inferred, &two, true)["contents"]["value"],
+        "def pick : Array(T)"
+    );
     assert_eq!(
         hover(source, &two, true)["contents"]["value"],
         "copy : Array(T)"

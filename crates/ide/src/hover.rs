@@ -101,14 +101,13 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
                 .parent()
                 .filter(|p| p.child_by_field_name("method") == Some(node))
                 .unwrap_or(node);
-            if node.kind() == "identifier"
-                && (name == "new" || method.return_slot.is_none() && method.callable())
-            {
+            if node.kind() == "identifier" && (name == "new" || method.callable()) {
                 if call.child_by_field_name("receiver").is_none()
-                    && let Some((owner, result)) = ctx.return_specialization(node, method)
+                    && let Some((owner, result)) = ctx.return_specialization(call, method)
                 {
                     text.push_str(&format!("\n\n# In {owner}\n{name} : {result}"));
-                } else if (*uri != ctx.uri || method.is_abstract())
+                } else if (name == "new" || method.return_slot.is_none())
+                    && (*uri != ctx.uri || method.is_abstract())
                     && let Some(ty) = ctx.receiver(call, 0)
                     && !ty.name.has_unknown_arm()
                     && ty.name.contains("::")

@@ -495,19 +495,24 @@ impl<'a> Ctx<'a> {
 
     pub fn return_specialization(
         &self,
-        node: Node,
+        call: Node<'a>,
         method: &super::Declaration,
     ) -> Option<(String, String)> {
+        if method.owner() != self.owner(call) || method.signature.contains("forall") {
+            return None;
+        }
+        if method.return_slot.is_some() {
+            // An inferred result can depend on the caller's arguments or
+            // block. Only illustrate parameterless reads on the same owner.
+            if !method.parameters.is_empty() || method.accepts_block() {
+                return None;
+            }
+            return self.field_specialization(call, &self.receiver(call, 0)?);
+        }
         let super::Summary::Named(ty) = method.ty.as_ref()? else {
             return None;
         };
-        if method.owner() != self.owner(node)
-            || method.signature.contains("forall")
-            || method.return_slot.is_some()
-        {
-            return None;
-        }
-        self.specialization_example(node, ty)
+        self.specialization_example(call, ty)
     }
 
     fn specialization_example(&self, node: Node, ty: &str) -> Option<(String, String)> {
