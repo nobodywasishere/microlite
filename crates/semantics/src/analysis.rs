@@ -1847,7 +1847,7 @@ impl<'a> Ctx<'a> {
         byte: usize,
         imports: impl FnOnce(&str) -> Vec<String>,
     ) -> Vec<Location> {
-        self.definition_locations(byte, imports, true)
+        self.definition_locations(byte, imports, true, |_, _| {})
     }
 
     fn definition_locations(
@@ -1855,6 +1855,7 @@ impl<'a> Ctx<'a> {
         byte: usize,
         imports: impl FnOnce(&str) -> Vec<String>,
         include_bodies: bool,
+        selected: impl FnOnce(&str, &Declaration),
     ) -> Vec<Location> {
         let Some(node) = self.token(byte) else {
             return vec![];
@@ -1904,6 +1905,16 @@ impl<'a> Ctx<'a> {
         } else {
             self.navigation_targets(node, byte)
         };
+        // Projection to source locations loses the distinction between
+        // overloads emitted by one invocation. Keep the selected identity
+        // only when dispatch chose a single generated member.
+        if !include_bodies
+            && let [(uri, d)] = targets.as_slice()
+            && d.generated
+            && d.callable()
+        {
+            selected(uri, d);
+        }
         // An abstract signature has no executable body. Keep it first,
         // followed by the concrete dispatch alternatives for this call.
         // Reference identity and rename still use the original targets.

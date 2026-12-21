@@ -259,7 +259,7 @@ impl AnalysisHost {
         let name = doc.source(node);
         let local = Location::new(uri, doc.span(node));
         let mut info = self
-            .declaration_at(definition.unwrap_or(&local), name)
+            .declaration_at(&ctx, byte, definition.unwrap_or(&local), name)
             .unwrap_or_else(|| SymbolInfo {
                 symbol: name.into(),
                 declaration: None,
@@ -286,13 +286,28 @@ impl AnalysisHost {
         Ok(info)
     }
 
-    fn declaration_at(&self, target: &Location, name: &str) -> Option<SymbolInfo> {
+    fn declaration_at(
+        &self,
+        ctx: &Ctx<'_>,
+        byte: usize,
+        target: &Location,
+        name: &str,
+    ) -> Option<SymbolInfo> {
         let uri = &target.uri;
         let index = self.index(uri)?;
-        let d = index.declarations.iter().find(|d| {
+        let mut matches = index.declarations.iter().filter(|d| {
             (d.name == name || (name == "new" && d.name == "initialize"))
                 && d.selection == target.range
-        })?;
+        });
+        let d = matches.next()?;
+        if matches.next().is_some() {
+            let selected = self.selected_symbol(ctx, byte)?.declaration?;
+            let exact = index
+                .declarations
+                .iter()
+                .find(|d| selected.matches(uri, d))?;
+            return Some(describe(uri, exact));
+        }
         Some(describe(uri, d))
     }
 }

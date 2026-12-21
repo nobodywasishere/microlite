@@ -22,6 +22,10 @@ impl SymbolId {
         }
     }
 
+    pub fn heap_bytes(&self) -> usize {
+        self.uri.len() + self.name.len() + self.signature.len()
+    }
+
     pub fn uri(&self) -> &str {
         &self.uri
     }

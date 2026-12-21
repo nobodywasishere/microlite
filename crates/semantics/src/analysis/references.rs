@@ -208,6 +208,7 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .any(|d| d.name.rsplit("::").next() == Some(name) && selection(d) == range);
         let mut local = false;
+        let declaration = std::cell::Cell::new(None);
         let targets = if declared {
             vec![Location::new(self.uri, range)]
         } else if let Some(id) = self.local(node) {
@@ -226,7 +227,11 @@ impl<'a> Ctx<'a> {
                         .map(|(uri, d)| Location::new(uri, selection(d)))
                         .collect()
                 } else {
-                    a.definition_locations(byte, file.imports, false)
+                    a.definition_locations(byte, file.imports, false, |uri, d| {
+                        if expected.is_none() && self.hosts.len() <= 1 {
+                            declaration.set(Some(crate::index::SymbolId::new(uri, d)))
+                        }
+                    })
                 }
             };
             if self.hosts.len() > 1 {
@@ -239,7 +244,7 @@ impl<'a> Ctx<'a> {
             }
         };
         Some(Symbol {
-            declaration: None,
+            declaration: declaration.into_inner(),
             name: name.to_owned(),
             range,
             targets,

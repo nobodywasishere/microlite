@@ -30,6 +30,7 @@ impl CachedReferences {
         size_of::<Self>()
             + self.key.uri.capacity()
             + symbol.name.capacity()
+            + symbol.declaration.as_ref().map_or(0, |id| id.heap_bytes())
             + symbol.targets.capacity() * size_of::<Location>()
             + size_of_val(&*self.value)
             + symbol
@@ -59,7 +60,7 @@ impl CachedReferences {
 }
 
 impl AnalysisHost {
-    fn selected_symbol(&self, analysis: &Ctx<'_>, byte: usize) -> Option<Symbol> {
+    pub(super) fn selected_symbol(&self, analysis: &Ctx<'_>, byte: usize) -> Option<Symbol> {
         let uri = analysis.uri;
         analysis.symbol(
             byte,
@@ -593,6 +594,7 @@ impl AnalysisHost {
             r.key.include == include
                 && cached.name == symbol.name
                 && cached.local == symbol.local
+                && cached.declaration == symbol.declaration
                 && cached.targets == symbol.targets
         }) {
             return render(&hit.value);

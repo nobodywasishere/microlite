@@ -745,3 +745,38 @@ fn inspection_identifies_the_specialization_used_for_navigation() {
     assert_eq!(answer["type"], "Array(T)");
     assert_eq!(answer["type_source"], "inferred");
 }
+
+#[test]
+fn generated_calls_sharing_a_span_keep_the_selected_overload() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Reader
+  macro expose(name)
+    def {{name.id}}(n : Int32) : Int32; n; end
+    def {{name.id}}(s : String) : String; s; end
+  end
+  expose read
+  def run
+    read(1)
+    read("ok")
+  end
+end"#,
+    );
+    let args = json!({"path":"main.cr","line":9,"column":6});
+    let answer = c.tool("inspect_symbol", args.clone());
+    assert_eq!(
+        answer["signature"], "def read(s : String) : String",
+        "{answer}"
+    );
+    assert_eq!(answer["references"], 1, "{answer}");
+    let uses = c.tool("references", args);
+    assert_eq!(uses.as_array().unwrap().len(), 2, "{uses}");
+    let other = c.tool(
+        "references",
+        json!({"path":"main.cr","line":8,"column":6,"compact":true}),
+    );
+    assert_eq!(other["references"], 1, "{other}");
+    assert_eq!(other["by_file"]["main.cr"][0]["line"], 8, "{other}");
+}
