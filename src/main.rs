@@ -18,29 +18,39 @@ mod transport;
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
-        [] => serve(false),
-        [flag] if flag == "--stdio" => serve(false),
-        [flag] if flag == "--macros" => serve(true),
+        [] => serve(false, None),
+        [flag] if flag == "--stdio" => serve(false, None),
+        [flag] if flag == "--macros" => serve(true, None),
         [a, b] if (a == "--stdio" && b == "--macros") || (a == "--macros" && b == "--stdio") => {
-            serve(true)
+            serve(true, None)
+        }
+        [flag, path] if flag == "--replay-expansions" => serve(false, Some(path)),
+        [stdio, flag, path] | [flag, path, stdio]
+            if stdio == "--stdio" && flag == "--replay-expansions" =>
+        {
+            serve(false, Some(path))
         }
         [flag] if flag == "--mcp" => mcp::serve(Path::new(".")),
         [flag, root] if flag == "--mcp" => mcp::serve(Path::new(root)),
         [cmd, location] if cmd == "inspect" => inspect(location),
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "microlite [--stdio] [--macros]\n  --macros enables compiler reflection and on-demand generators. Use only with trusted workspaces.\nmicrolite --mcp [ROOT]\nmicrolite inspect PATH:LINE:COLUMN (1-based UTF-16)"
+                "microlite [--stdio] [--macros | --replay-expansions PATH]\n  --macros enables compiler reflection and on-demand generators. Use only with trusted workspaces.\n  --replay-expansions loads saved compiler records for single-workspace benchmarks.\nmicrolite --mcp [ROOT]\nmicrolite inspect PATH:LINE:COLUMN (1-based UTF-16)"
             );
             Ok(())
         }
         _ => Err(io::Error::other(
-            "usage: microlite [--stdio] [--macros] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
+            "usage: microlite [--stdio] [--macros | --replay-expansions PATH] | --mcp [ROOT] | inspect PATH:LINE:COLUMN",
         )),
     }
 }
 
-fn serve(macros: bool) -> io::Result<()> {
-    scheduler::run(macros, transport::reader(), io::stdout().lock())
+fn serve(macros: bool, snapshot: Option<&str>) -> io::Result<()> {
+    let records = match snapshot {
+        Some(path) => Some(serde_json::from_slice(&fs::read(path)?)?),
+        None => None,
+    };
+    scheduler::run(macros, records, transport::reader(), io::stdout().lock())
 }
 
 fn rpc_error(id: &Value, code: i32, reason: &str) -> Value {

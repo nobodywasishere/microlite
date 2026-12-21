@@ -12,6 +12,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+For offline definition benchmarks, set `MICROLITE_EXPANSIONS` to a JSON file containing compiler records. `bench/definitions.mjs` passes it to `--replay-expansions PATH`. Replay requires one workspace and loads the records after indexing without running the compiler.
+
 Native release builds use Rust optimization level 3. The extension build script keeps the WASM module small with optimization level `s`.
 
 For the extension, use LLVM with WebAssembly support (`clang` and `llvm-ar`) and a [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35) sysroot. Set `WASI_SYSROOT` to the directory containing `include` and `lib`. The build script accepts `CC_wasm32_wasip1` and `AR_wasm32_wasip1` for toolchain overrides.

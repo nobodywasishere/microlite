@@ -282,6 +282,7 @@ struct Scheduler<W> {
     // Set only while scanning. A failed read must still release waiting
     // queries once both iterators finish.
     scan_ok: Option<bool>,
+    replay: Option<Vec<microlite::Expansion>>,
     project_cache: Option<PathBuf>,
     queued: VecDeque<Frame>,
     // Renames held until indexing ends, answered in arrival order.
@@ -290,7 +291,12 @@ struct Scheduler<W> {
     hint_refresh: bool,
 }
 
-pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -> io::Result<()> {
+pub(super) fn run(
+    macros: bool,
+    replay: Option<Vec<microlite::Expansion>>,
+    rx: mpsc::Receiver<Frame>,
+    output: impl Write,
+) -> io::Result<()> {
     Scheduler {
         output,
         rx,
@@ -303,6 +309,7 @@ pub(super) fn run(macros: bool, rx: mpsc::Receiver<Frame>, output: impl Write) -
         indicator: Progress::Off,
         indexed: 0,
         scan_ok: None,
+        replay,
         project_cache: None,
         queued: VecDeque::new(),
         deferred: VecDeque::new(),
@@ -540,6 +547,20 @@ impl<W: Write> Scheduler<W> {
             super::cache::save_sdk(&mut self.server, complete);
             super::cache::save_project(&mut self.server, self.project_cache.as_deref(), complete);
             self.server.finish_indexing(complete);
+            // Offline benchmarks supply a snapshot at launch. Only install it
+            // once the workspace sources used to validate its records exist.
+            if let Some(records) = self.replay.take() {
+                let [root] = self.diagnostics.roots.as_slice() else {
+                    return Err(io::Error::other("expansion replay needs one workspace"));
+                };
+                let installed = self
+                    .server
+                    .begin_expansions(root)
+                    .and_then(|ticket| self.server.install_expansions(root, ticket, &records));
+                if installed != Some(true) {
+                    return Err(io::Error::other("invalid expansion snapshot or target"));
+                }
+            }
             let _ = writeln!(
                 io::stderr(),
                 "Microlite: indexed {} files, complete={complete}",
@@ -846,7 +867,7 @@ mod tests {
         }
         drop(tx);
         let mut bytes = Vec::new();
-        let result = run(false, rx, &mut bytes);
+        let result = run(false, None, rx, &mut bytes);
         std::fs::remove_dir_all(root).unwrap();
         result.unwrap();
         let mut input = bytes.as_slice();
@@ -926,7 +947,7 @@ mod tests {
         }
         drop(tx);
         let mut bytes = Vec::new();
-        let result = run(false, rx, &mut bytes);
+        let result = run(false, None, rx, &mut bytes);
         std::fs::remove_dir_all(root).unwrap();
         result.unwrap();
         let mut input = bytes.as_slice();
@@ -972,7 +993,7 @@ mod tests {
                 .unwrap();
             drop(tx);
             let mut bytes = Vec::new();
-            run(false, rx, &mut bytes).unwrap();
+            run(false, None, rx, &mut bytes).unwrap();
             let mut input = bytes.as_slice();
             let mut refreshes = 0;
             while let Some(body) = read_frame(&mut input).unwrap() {
@@ -1004,7 +1025,7 @@ mod tests {
             drop(tx);
 
             let mut bytes = Vec::new();
-            let result = run(false, rx, &mut bytes);
+            let result = run(false, None, rx, &mut bytes);
             if exit {
                 result.unwrap();
             } else {
@@ -1048,7 +1069,7 @@ mod tests {
         }
         drop(tx);
         let mut bytes = Vec::new();
-        run(false, rx, &mut bytes).unwrap();
+        run(false, None, rx, &mut bytes).unwrap();
         let mut input = bytes.as_slice();
         let mut replies = Vec::new();
         while let Some(body) = read_frame(&mut input).unwrap() {

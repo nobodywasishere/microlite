@@ -2061,3 +2061,33 @@ fn project_snapshot_restores_references_and_refreshes_disk_changes() {
     assert_eq!(run(), changed);
     assert!(fs::metadata(&path).unwrap().len() > 13);
 }
+
+#[test]
+fn offline_expansions_are_supplied_at_launch() {
+    let project = Project::new();
+    let source = project.write("widget.cr", "class Widget\n  add_fields :price\nend\n");
+    let text = "require \"./widget\"\nWidget.new.price(2)\n";
+    let main = project.write("main.cr", text);
+    let records = json!([[
+        source,
+        2,
+        3,
+        "Widget",
+        "def price(count : Int32) : Float64; 1.0; end"
+    ]]);
+    project.write("records.json", records.to_string());
+    let mut client = Client::start_with(
+        Command::new(MICROLITE)
+            .arg("--replay-expansions")
+            .arg(project.0.join("records.json")),
+    );
+    let root = project.uri("");
+    client.call(
+        "initialize",
+        json!({"rootUri":root,"initializationOptions":{"stdlibPath":false}}),
+    );
+    client.notify("initialized", json!({}));
+    client.open(&main, text);
+    assert_eq!(client.at(&main, "definition", 1, 12)[0]["uri"], source);
+    client.finish();
+}
