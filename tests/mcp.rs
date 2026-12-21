@@ -667,3 +667,43 @@ end"#,
     assert_eq!(uses[2]["operation"], "+", "{uses}");
     assert_eq!(uses[3]["operation"], "render", "{uses}");
 }
+
+#[test]
+fn workspace_refresh_tracks_replacements_nested_membership_and_exclusions() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    fs::create_dir(c.root.join("nested")).unwrap();
+    c.write(
+        "main.cr",
+        "require \"./nested/model\"\nv = Model.new.value\nv",
+    );
+    let status = |c: &mut Client| {
+        c.tool("workspace_status", json!({}))["files"]
+            .as_u64()
+            .unwrap()
+    };
+    let hover = |c: &mut Client| {
+        c.tool("hover", json!({"path":"main.cr","line":3,"column":1}))["contents"]["value"].clone()
+    };
+    assert_eq!(status(&mut c), 1);
+    c.write(
+        "nested/model.cr",
+        "class Model; def value : Int32; 1; end; end",
+    );
+    assert_eq!(hover(&mut c), "v : Int32");
+    c.write(
+        "nested/model.cr",
+        "class Model; def value : Int64; 1; end; end",
+    );
+    assert_eq!(hover(&mut c), "v : Int64");
+    c.write("nested/temp", "class Model; def value : UInt8; 1; end; end");
+    fs::rename(c.root.join("nested/temp"), c.root.join("nested/model.cr")).unwrap();
+    assert_eq!(hover(&mut c), "v : UInt8");
+    fs::rename(c.root.join("nested"), c.root.join(".cache")).unwrap();
+    assert_eq!(status(&mut c), 1);
+    c.write(".cache/ignored.cr", "class Hidden; end");
+    assert_eq!(status(&mut c), 1);
+    fs::rename(c.root.join(".cache"), c.root.join("nested")).unwrap();
+    assert_eq!(status(&mut c), 3);
+    assert_eq!(hover(&mut c), "v : UInt8");
+}

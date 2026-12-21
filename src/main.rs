@@ -287,7 +287,7 @@ fn ordered_stdlib(
             .lines()
             .map(|name| root.join(name))
             .collect();
-        let rest = walk(vec![root.clone()], true, imports);
+        let rest = walk(vec![root.clone()], true, imports, |_, _| {});
         priority
             .clone()
             .into_iter()
@@ -353,6 +353,7 @@ fn walk(
     roots: Vec<PathBuf>,
     sdk: bool,
     imports: Option<&Imports>,
+    mut observe: impl FnMut(&Path, bool),
 ) -> impl Iterator<Item = io::Result<PathBuf>> {
     let mut prioritized = false;
     let mut pending: Vec<_> = roots.into_iter().map(Ok).collect();
@@ -380,7 +381,9 @@ fn walk(
                 Ok(path) => path,
                 Err(err) => return Some(Err(err)),
             };
-            if path.is_file() {
+            let file = path.is_file();
+            observe(&path, file);
+            if file {
                 return Some(Ok(path));
             }
             let entries = match fs::read_dir(path) {
@@ -412,8 +415,15 @@ fn walk(
 }
 
 fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = io::Result<PathBuf>> {
+    observed_files(roots, |_, _| {})
+}
+
+fn observed_files(
+    roots: Vec<PathBuf>,
+    observe: impl FnMut(&Path, bool),
+) -> impl Iterator<Item = io::Result<PathBuf>> {
     const LIMIT: usize = 10_000;
-    walk(roots, false, None).scan(0, |count, path| {
+    walk(roots, false, None, observe).scan(0, |count, path| {
         if *count > LIMIT {
             return None;
         }
@@ -531,7 +541,7 @@ mod tests {
         }
         let imports = Imports::new();
         let paths = ["a.cr", "b.cr", "c.cr"].map(|name| root.join(name));
-        let mut scan = walk(paths.to_vec(), true, Some(&imports));
+        let mut scan = walk(paths.to_vec(), true, Some(&imports), |_, _| {});
         assert_eq!(scan.next().unwrap().unwrap(), paths[2]);
         imports.set(["a".to_owned()].into()).unwrap();
         assert_eq!(scan.next().unwrap().unwrap(), paths[0]);

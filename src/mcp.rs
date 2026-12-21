@@ -3,7 +3,8 @@
 mod calls;
 mod inspect;
 mod query;
-use super::{config, disk_file, files, index, rpc_error, source, stdlib_files};
+mod watch;
+use super::{config, disk_file, index, observed_files, rpc_error, source, stdlib_files};
 use microlite::Server;
 use serde_json::{Value, json};
 use std::{
@@ -137,12 +138,33 @@ fn tools() -> Value {
     json!({"tools":tools})
 }
 
+#[derive(PartialEq)]
+struct Stamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
+    Some(Stamp {
+        modified: m.modified().ok()?,
+        len: m.len(),
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
 #[derive(Default)]
 struct Project {
     server: Server,
     incomplete_sdk: bool,
     opened: Vec<String>,
-    stamps: HashMap<PathBuf, (SystemTime, u64)>,
+    stamps: HashMap<PathBuf, Stamp>,
+    watch: watch::Watch,
 }
 
 fn uri(path: &Path) -> io::Result<String> {
@@ -181,22 +203,58 @@ impl Project {
     // Agent clients edit on disk and do not send LSP file-watch messages.
     // Keep the SDK warm and reindex only new or modified workspace files.
     fn refresh(&mut self, root: &Path) -> bool {
+        let start = std::env::var_os("MICROLITE_PROFILE").map(|_| std::time::Instant::now());
+        let changes = self.watch.changes();
+        let complete = if changes
+            .as_ref()
+            .is_some_and(|paths| paths.iter().all(|path| self.refresh_path(path)))
+        {
+            !self.incomplete_sdk
+        } else {
+            self.scan(root)
+        };
+        if let Some(start) = start {
+            eprintln!(
+                "PROFILE mcp/refresh total={:.3} files={} events={:?}",
+                start.elapsed().as_secs_f64() * 1000.,
+                self.stamps.len(),
+                changes.as_ref().map(|p| p.len())
+            );
+        }
+        complete
+    }
+
+    fn refresh_path(&mut self, path: &Path) -> bool {
+        let Some(current) = stamp(path) else {
+            return false;
+        };
+        // A write event is evidence even if the timestamp is unchanged.
+        if !index(&mut self.server, path, None) {
+            return false;
+        }
+        self.stamps.insert(path.to_owned(), current);
+        true
+    }
+
+    fn scan(&mut self, root: &Path) -> bool {
+        self.watch = watch::Watch::default();
+        let mut watch = watch::Watch::start();
         let mut next = HashMap::new();
-        let mut complete = !self.incomplete_sdk;
-        for entry in files(vec![root.to_owned()]) {
+        let mut complete = true;
+        for entry in observed_files(vec![root.to_owned()], |path, file| {
+            watch.observe(path, file)
+        }) {
             let Ok(path) = entry else {
                 complete = false;
                 continue;
             };
-            let stamp = fs::symlink_metadata(&path)
-                .ok()
-                .filter(|m| m.is_file())
-                .and_then(|m| Some((m.modified().ok()?, m.len())));
-            let Some(stamp) = stamp else {
+            let Some(stamp) = stamp(&path) else {
                 complete = false;
                 continue;
             };
-            if self.stamps.remove(&path) == Some(stamp) || index(&mut self.server, &path, None) {
+            if self.stamps.remove(&path).as_ref() == Some(&stamp)
+                || index(&mut self.server, &path, None)
+            {
                 next.insert(path, stamp);
             } else {
                 complete = false;
@@ -208,6 +266,10 @@ impl Project {
             }
         }
         self.stamps = next;
+        if complete {
+            self.watch = watch;
+        }
+        complete &= !self.incomplete_sdk;
         self.server.discard_index_caches();
         self.server.finish_indexing(complete);
         complete
