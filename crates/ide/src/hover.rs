@@ -3,13 +3,13 @@ use microlite_semantics::analysis::{Ctx, hints::parameter};
 use microlite_syntax::document::Span;
 use tree_sitter::Node;
 
-pub struct Hover<'a> {
+pub struct Hover {
     pub range: Span,
     pub content: String,
-    pub documentation: Option<&'a str>,
+    pub documentation: Option<String>,
 }
 
-pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
+pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
     let node = ctx.token(byte)?;
     if node.is_missing() || microlite_syntax::in_text(node) {
         return None;
@@ -149,7 +149,7 @@ pub fn hover<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<Hover<'a>> {
     Some(Hover {
         range,
         content,
-        documentation: docs,
+        documentation: docs.map(str::to_owned),
     })
 }
 

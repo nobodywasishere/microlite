@@ -71,10 +71,10 @@ impl AnalysisHost {
 }
 
 impl AnalysisView<'_> {
-    pub fn hover(&self) -> Option<Hover<'_>> {
+    pub fn hover(&self) -> Option<Hover> {
         microlite_ide::hover(&self.ctx, self.byte)
     }
-    pub fn signature_help(&self) -> Option<SignatureHelp<'_>> {
+    pub fn signature_help(&self) -> Option<SignatureHelp> {
         microlite_ide::signature_help(&self.ctx, self.byte)
     }
     pub fn definitions(&mut self) -> Vec<Location> {

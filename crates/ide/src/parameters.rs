@@ -1,13 +1,19 @@
 use microlite_index::{ParameterKind, calls::Call};
+use microlite_semantics::analysis::Ctx;
 pub use microlite_semantics::parameters::{HintLabel, InlayHint};
-use microlite_semantics::{analysis::Ctx, parameters::Signature};
+pub struct Signature {
+    pub label: String,
+    pub documentation: Option<String>,
+    pub parameters: Vec<String>,
+    pub active_parameter: Option<usize>,
+}
 
-pub struct SignatureHelp<'a> {
-    pub signatures: Vec<Signature<'a>>,
+pub struct SignatureHelp {
+    pub signatures: Vec<Signature>,
     pub active_signature: Option<usize>,
 }
 
-pub fn signature_help<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<SignatureHelp<'a>> {
+pub fn signature_help(ctx: &Ctx<'_>, byte: usize) -> Option<SignatureHelp> {
     let call = Call::at(ctx.doc, byte)?;
     if call.method.kind() == "operator" {
         return None;
@@ -15,12 +21,25 @@ pub fn signature_help<'a>(ctx: &'a Ctx<'_>, byte: usize) -> Option<SignatureHelp
 
     let (signatures, active_signature) = ctx.signatures(call);
     (!signatures.is_empty()).then_some(SignatureHelp {
-        signatures,
+        signatures: signatures
+            .into_iter()
+            .map(|s| Signature {
+                label: s.declaration.signature.clone(),
+                documentation: s.declaration.documentation.clone(),
+                parameters: s
+                    .declaration
+                    .parameters
+                    .iter()
+                    .map(|p| p.label.clone())
+                    .collect(),
+                active_parameter: s.active_parameter,
+            })
+            .collect(),
         active_signature,
     })
 }
 
-pub fn inlay_hints<'a>(ctx: &'a Ctx<'_>, start: usize, end: usize) -> Vec<InlayHint<'a>> {
+pub fn inlay_hints(ctx: &Ctx<'_>, start: usize, end: usize) -> Vec<InlayHint> {
     let mut hints = Vec::new();
     let mut cursor = ctx.doc.tree.walk();
     loop {
@@ -54,12 +73,12 @@ pub fn inlay_hints<'a>(ctx: &'a Ctx<'_>, start: usize, end: usize) -> Vec<InlayH
     }
 }
 
-fn hints_for_call<'a, 'b>(
-    ctx: &'b Ctx<'a>,
+fn hints_for_call<'a>(
+    ctx: &Ctx<'a>,
     call: &Call<'a>,
     start: usize,
     end: usize,
-    hints: &mut Vec<InlayHint<'b>>,
+    hints: &mut Vec<InlayHint>,
 ) {
     // A lone string commonly labels the block that follows it.
     if call.block.is_some_and(|block| block.kind() == "block")
@@ -98,7 +117,7 @@ fn hints_for_call<'a, 'b>(
         }
         hints.push(InlayHint {
             position: ctx.doc.span(arg.node).start,
-            label: HintLabel::Parameter(&param.name),
+            label: HintLabel::Parameter(param.name.clone()),
         });
     }
 }

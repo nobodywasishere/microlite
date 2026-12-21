@@ -104,7 +104,7 @@ pub(super) fn selection(doc: &Document, positions: &Value) -> Option<Value> {
     Some(Value::Array(results))
 }
 
-pub(super) fn signature_help(help: Option<SignatureHelp<'_>>) -> Value {
+pub(super) fn signature_help(help: Option<SignatureHelp>) -> Value {
     let Some(help) = help else {
         return Value::Null;
     };
@@ -116,14 +116,10 @@ pub(super) fn signature_help(help: Option<SignatureHelp<'_>>) -> Value {
     }
     let mut signatures = Vec::with_capacity(help.signatures.len());
     for signature in help.signatures {
-        let d = signature.declaration;
-        let mut item = json!({"label":d.signature});
-        item["parameters"] = Value::Array(
-            d.parameters
-                .iter()
-                .map(|p| json!({"label":p.label}))
-                .collect(),
-        );
+        let d = &signature;
+        let mut item = json!({"label":d.label});
+        item["parameters"] =
+            Value::Array(d.parameters.iter().map(|p| json!({"label":p})).collect());
         if let Some(docs) = &d.documentation {
             item["documentation"] = json!({"kind":"markdown","value":docs});
         }
@@ -136,7 +132,7 @@ pub(super) fn signature_help(help: Option<SignatureHelp<'_>>) -> Value {
     result
 }
 
-pub(super) fn inlay_hints(hints: Vec<InlayHint<'_>>) -> Value {
+pub(super) fn inlay_hints(hints: Vec<InlayHint>) -> Value {
     Value::Array(
         hints
             .into_iter()
@@ -160,7 +156,7 @@ pub(super) fn inlay_hints(hints: Vec<InlayHint<'_>>) -> Value {
     )
 }
 
-pub(super) fn hover(hover: Option<Hover<'_>>) -> Value {
+pub(super) fn hover(hover: Option<Hover>) -> Value {
     let Some(hover) = hover else {
         return Value::Null;
     };

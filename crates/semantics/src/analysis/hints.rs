@@ -62,7 +62,7 @@ impl<'a> Ctx<'a> {
         node: Node<'a>,
         start: usize,
         end: usize,
-        hints: &mut Vec<InlayHint<'_>>,
+        hints: &mut Vec<InlayHint>,
     ) {
         let visible = |id: Node| {
             let byte = id.end_byte();

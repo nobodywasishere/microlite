@@ -16,15 +16,15 @@ pub struct Signature<'a> {
     pub active_parameter: Option<usize>,
 }
 
-pub struct InlayHint<'a> {
+pub struct InlayHint {
     pub position: Position,
-    pub label: HintLabel<'a>,
+    pub label: HintLabel,
 }
 
-pub enum HintLabel<'a> {
+pub enum HintLabel {
     Compact,
     Type(String),
-    Parameter(&'a str),
+    Parameter(String),
 }
 
 /// One decision per receiver arm. Navigation can retain fallback targets
