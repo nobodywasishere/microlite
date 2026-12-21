@@ -282,3 +282,89 @@ fn reopened_types_include_distinct_visible_declarations_only() {
     );
     assert_eq!(query(&mut s, &params), json!([location(MAIN, 2, 7, 4)]));
 }
+
+#[test]
+fn included_types_resolve_in_annotations_and_member_calls() {
+    let mut s = project();
+    s.index_source(
+        LIB,
+        Some(
+            "module Crystal
+  class NamedTupleLiteral
+    def entries : String; end
+  end
+end",
+        ),
+        None,
+    );
+    let source = r#"require "./model"
+class Visitor
+  include Crystal
+  def visit(node : NamedTupleLiteral)
+    node.entries
+  end
+end"#;
+    let pos = open(
+        &mut s,
+        MAIN,
+        &source.replace("NamedTupleLiteral", "Named¦TupleLiteral"),
+    );
+    let def = send(&mut s, "textDocument/definition", pos);
+    assert_eq!(def, json!([location(LIB, 1, 8, 17)]));
+    let pos = open(
+        &mut s,
+        MAIN,
+        &source.replace("node.entries", "node.ent¦ries"),
+    );
+    let hover = send(&mut s, "textDocument/hover", pos);
+    assert_eq!(hover["contents"]["value"], "def entries : String");
+    let pos = open(
+        &mut s,
+        MAIN,
+        &source.replace("node.entries", "no¦de.entries"),
+    );
+    assert_eq!(query(&mut s, &pos), def);
+}
+
+#[test]
+fn local_types_shadow_includes_which_shadow_enclosing_types() {
+    let mut s = project();
+    let lib = "module Types
+  class Item; end
+end
+module Shared
+  include Types
+end
+class Base
+  class Item; end
+end
+class Item; end";
+    s.index_source(LIB, Some(lib), None);
+    for (body, prefix, target) in [
+        ("include Shared", "", location(LIB, 1, 8, 4)),
+        ("extend Shared", "", location(LIB, 7, 8, 4)),
+        ("include Shared", "::", location(LIB, 9, 6, 4)),
+        (
+            "include Shared\n    class Item; end",
+            "",
+            location(MAIN, 5, 10, 4),
+        ),
+    ] {
+        let source = format!(
+            r#"require "./model"
+module App
+  class Item; end
+  class Visitor < Base
+    {body}
+    def visit(node : {prefix}It¦em); end
+  end
+end"#
+        );
+        let pos = open(&mut s, MAIN, &source);
+        assert_eq!(
+            send(&mut s, "textDocument/definition", pos),
+            json!([target]),
+            "{source}"
+        );
+    }
+}

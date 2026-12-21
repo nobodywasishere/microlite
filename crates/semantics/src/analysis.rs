@@ -316,7 +316,7 @@ impl<'a> Ctx<'a> {
         self.queries
             .dependencies
             .memo(&self.queries.names.paths, key, |_| {
-                traced_type!(self.uncached_path(owner, name, namespace))
+                traced_type!(self.uncached_path(owner, name, namespace, true))
             })
     }
 
@@ -326,7 +326,47 @@ impl<'a> Ctx<'a> {
             .any(|(_, index)| lookup(&index.constants).is_some())
     }
 
-    fn uncached_path(&self, owner: &str, name: &str, namespace: bool) -> String {
+    fn qualify_path(&self, owner: &str, path: &str, search_parents: bool) -> String {
+        let base = Syntax::path_head(path);
+        let first = base.split("::").next().unwrap();
+        let declares = |scope: &str| {
+            self.has_constant(&qualify(scope, first))
+                || (base != first && self.has_constant(&qualify(scope, base)))
+        };
+        let mut scope = owner;
+        while !scope.is_empty() {
+            if declares(scope) {
+                return qualify(scope, path);
+            }
+            let (outer, local) = scope.rsplit_once("::").unwrap_or(("", scope));
+            // Crystal checks the type itself, then its ancestors, before
+            // the enclosing namespace. Never search a parent's namespace.
+            if search_parents && first.starts_with(char::is_uppercase) {
+                if scope == owner && local == first {
+                    return qualify(outer, path);
+                }
+                for parent in self
+                    .method_scopes(&self.paths.instance(scope))
+                    .into_iter()
+                    .skip(1)
+                {
+                    if declares(&parent.name) {
+                        return qualify(&parent.name, path);
+                    }
+                }
+            }
+            scope = outer;
+        }
+        path.to_owned()
+    }
+
+    fn uncached_path(
+        &self,
+        owner: &str,
+        name: &str,
+        namespace: bool,
+        search_parents: bool,
+    ) -> String {
         let mut path = name.to_owned();
         let mut scope = owner;
         let mut visited = Vec::new();
@@ -335,17 +375,7 @@ impl<'a> Ctx<'a> {
                 scope = "";
                 path = path.trim_start_matches("::").to_owned();
             }
-            let base = Syntax::path_head(&path);
-            let first = base.split("::").next().unwrap();
-            while !scope.is_empty() {
-                let head = qualify(scope, first);
-                let full = qualify(scope, base);
-                if self.has_constant(&head) || (full != head && self.has_constant(&full)) {
-                    break;
-                }
-                scope = scope.rsplit_once("::").map_or("", |s| s.0);
-            }
-            let qualified = qualify(scope, &path);
+            let qualified = self.qualify_path(scope, &path, search_parents);
             let base = Syntax::path_head(&qualified);
             let mut ends = base
                 .match_indices("::")
@@ -539,6 +569,10 @@ impl<'a> Ctx<'a> {
     }
 
     fn uncached_scopes(&self, key: &Receiver) -> Vec<Receiver> {
+        // Resolve the edges lexically. Looking up inherited constants here
+        // would recursively ask for the very lineage we are building.
+        let edge =
+            |owner: &str, ty: &str| self.uncached_path(owner, generics::base(ty), false, false);
         let mut owners = Vec::new();
         let mut pending = vec![key.clone()];
         while let Some(scope) = pending.pop() {
@@ -575,21 +609,20 @@ impl<'a> Ctx<'a> {
                         // integer restriction only determines its storage.
                         parent = Some("Enum".into());
                     } else if let Some(base) = d.superclass() {
-                        parent = Some(self.resolve_in(d.owner(), generics::base(base)));
+                        parent = Some(edge(d.owner(), base));
                     }
                     if d.signature.starts_with("alias ")
                         && let Some(Summary::Named(ty)) = &d.ty
                         && !ty.contains(['|', '?'])
                     {
-                        parent = Some(self.resolve_in(d.owner(), generics::base(ty)));
+                        parent = Some(edge(d.owner(), ty));
                     }
                     metaclass |= class && d.is_type() && !d.signature.starts_with("lib ");
                     for mixin in d.mixins(class) {
                         let module = if mixin == "self" {
                             name.clone()
                         } else {
-                            self.paths
-                                .typed(&self.resolve_in(&name, generics::base(mixin)))
+                            self.paths.typed(&edge(&name, mixin))
                         };
                         includes.push(Receiver {
                             name: module,
