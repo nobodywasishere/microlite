@@ -1779,7 +1779,7 @@ impl Index {
             "method_def" | "abstract_method_def" => (6, "name"),
             "macro_def" | "fun_def" => (12, "name"),
             "type_declaration" => (8, "var"),
-            "param" => (8, "name"),
+            "param" | "block_param" => (8, "name"),
             "assign" => (8, "lhs"),
             "const_assign" => (if in_enum() { 22 } else { 14 }, "lhs"),
             "global_var" => (13, "name"),
@@ -2296,7 +2296,7 @@ impl Index {
         {
             let mut cursor = params.walk();
             for param in params.named_children(&mut cursor) {
-                if param.kind() == "param" {
+                if matches!(param.kind(), "param" | "block_param") {
                     self.visit(doc, param, owner);
                 }
             }

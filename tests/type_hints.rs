@@ -461,3 +461,26 @@ end
 item«Registry::Driver» = Factory(Registry::Driver).new.kind.new¦"#,
     );
 }
+
+#[test]
+fn captured_block_fields_keep_their_callable_signature() {
+    check(
+        r#"class Factory(T)
+  def initialize(&@build : Int32 -> T)
+  end
+  def create
+    ¦result«T» = @build.call(1)
+    wrong_arity«_» = @build.call¦
+  end
+end"#,
+    );
+    check(
+        r#"class Factory
+  def initialize(&@build : -> String)
+  end
+  def create
+    ¦result«String» = @build.call¦
+  end
+end"#,
+    );
+}
