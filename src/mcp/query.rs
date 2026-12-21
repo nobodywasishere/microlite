@@ -23,7 +23,6 @@ impl<'a> Query<'a> {
                 "id" if batch && (val.is_number() || val.is_string()) => (),
                 "operation" if batch => (),
                 "symbol" if named(method) && val.as_str().is_some_and(|s| !s.trim().is_empty()) => {
-                    ()
                 }
                 "compact" | "snippets" if *method == "references" && val.is_boolean() => (),
                 "path" if val.is_string() => (),

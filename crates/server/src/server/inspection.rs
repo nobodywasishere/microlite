@@ -158,6 +158,9 @@ impl Server {
         if let Some((ty, _)) = ctx.type_at(byte)
             && (ty != "_" || info["type"].is_null())
         {
+            if crate::types::unions::members(&ty).contains(&crate::types::unions::UNKNOWN) {
+                info["approximate"] = json!(true);
+            }
             info["type"] = json!(crate::types::unions::compact(ty));
         }
         info

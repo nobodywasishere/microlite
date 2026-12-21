@@ -380,6 +380,8 @@ end
 class Client
   @pool : Pool(User)
 "#;
+    let comment = source.replace("def read", "def read\n    # forall is not a declaration");
+    check(&format!("{comment}end"), &["User"]);
     let union = source.replace("Pool(User)", "Bool | Pool(User)");
     check(&format!("{union}end"), &["User"]);
     check(&format!("{source}  @other : Pool(Guest) | Bool\nend"), &[]);

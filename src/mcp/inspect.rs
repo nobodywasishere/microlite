@@ -101,12 +101,7 @@ impl Project {
             {
                 info["generated_by"] = json!({"invocation":locations[0],"macro":locations[1]});
             }
-            if info["type"].as_str().is_some_and(|t| {
-                t.contains('~')
-                    || t.split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .any(|part| part == "_")
-            }) || info["hover"].as_str().is_some_and(|h| h.contains(" : ~"))
-            {
+            if info["approximate"] == true {
                 info["approximation"] = json!(
                     "The inferred type has unknown alternatives. The displayed type may be incomplete."
                 );

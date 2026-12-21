@@ -501,7 +501,7 @@ impl<'a> Ctx<'a> {
         call: Node<'a>,
         method: &super::Declaration,
     ) -> Option<(String, String)> {
-        if method.owner() != self.owner(call) || method.signature.contains("forall") {
+        if method.owner() != self.owner(call) || super::forall::variables(method).is_some() {
             return None;
         }
         if method.return_slot.is_some() {
@@ -523,7 +523,7 @@ impl<'a> Ctx<'a> {
         let params = self.type_parameters(&owner)?;
         if !super::forall::any_name(ty, |part| params.contains(&part))
             || super::ancestors(node)
-                .any(|n| n.kind() == "method_def" && self.doc.source(n).contains("forall"))
+                .any(|n| n.kind() == "method_def" && n.child_by_field_name("forall").is_some())
         {
             return None;
         }
