@@ -109,7 +109,7 @@ pub enum Summary {
         source: Box<Summary>,
         name: String,
         arity: usize,
-        class_argument: Option<Box<TypeRef>>,
+        args: Option<Box<returns::Arguments>>,
         block_result: Option<Box<TypeRef>>,
     },
     Unpack {
@@ -188,13 +188,15 @@ impl Summary {
             }
             Projection {
                 source,
-                class_argument,
+                args,
                 block_result,
                 ..
             } => {
                 source.rebind(paths);
-                if let Some(ty) = class_argument {
-                    ty.rebind(paths);
+                if let Some(args) = args {
+                    for (_, arg) in &mut args.inputs {
+                        arg.rebind(paths);
+                    }
                 }
                 if let Some(ty) = block_result {
                     ty.rebind(paths);
@@ -1158,16 +1160,8 @@ fn projection<'a>(
     let method = expr.child_by_field_name("method")?;
     let name = doc.source(method).to_owned();
     let class = matches!(receiver.kind(), "constant" | "generic_instance_type");
-    let (arity, block) = if class && method.kind() == "identifier" {
+    if class && method.kind() == "identifier" {
         returns::check_block(doc, expr)?;
-        (0, false)
-    } else {
-        returns::projection_shape(doc, expr)?
-    };
-    if !(method.kind() == "identifier" || method.kind() == "operator" && arity == 0 && !block) {
-        return None;
-    }
-    if class {
         return Some(Summary::ClassCall {
             owner: paths.typed(doc.source(receiver)),
             name,
@@ -1178,18 +1172,24 @@ fn projection<'a>(
             )?),
         });
     }
-    // Preserve a metaclass argument for generic conversions such as
-    // value.data.cast(Query). Arity alone cannot bind T in T.class.
-    let class_argument = if arity == 1 && !block {
-        let args = expr.child_by_field_name("arguments")?;
-        args.named_children(&mut args.walk())
-            .find(|n| n.kind() == "constant")
-            .map(|n| Box::new(paths.typed(&format!("{}.class", doc.source(n)))))
+    returns::check_block(doc, expr)?;
+    let (arity, block, args) = if expr.child_by_field_name("arguments").is_some() {
+        let shape = returns::CallShape::new(doc, expr, returns::Evidence::Projection(paths))?;
+        let args = shape.args?;
+        let store = !args.inputs.is_empty() || args.labels.iter().any(Option::is_some);
+        (
+            args.labels.len(),
+            shape.block,
+            store.then(|| Box::new(args)),
+        )
     } else {
-        None
+        (0, expr.child_by_field_name("block").is_some(), None)
     };
+    if !(method.kind() == "identifier" || method.kind() == "operator" && arity == 0 && !block) {
+        return None;
+    }
     Some(Summary::Projection {
-        class_argument,
+        args,
         source: Box::new(source(receiver)?),
         name,
         arity,

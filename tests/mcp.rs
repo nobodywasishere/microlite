@@ -570,3 +570,31 @@ Packet.new(body: "hello")
         "{warnings}"
     );
 }
+
+#[test]
+fn projected_calls_use_argument_slots_and_distinguish_constants_from_types() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Output; end
+DEFAULT = 2
+class Decoder
+  def convert(count : Int32, into : T.class) : T forall T
+    into.new
+  end
+end
+class Service
+  def decode(decoder : Decoder)
+    decoder.convert(into: Output, count: DEFAULT)
+  end
+end
+Service.new.decode(Decoder.new)
+"#,
+    );
+    let hover = c.tool("hover", json!({"path":"main.cr","line":13,"column":15}));
+    assert_eq!(
+        hover["contents"]["value"], "def decode(decoder : Decoder) : Output",
+        "{hover}"
+    );
+}

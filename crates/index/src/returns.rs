@@ -95,6 +95,7 @@ impl Eq for Slot {}
 
 pub(super) enum Evidence<'a> {
     Shape,
+    Projection(&'a Interner),
     Factory(&'a Interner, Node<'a>, u8),
     Send(&'a Interner, Node<'a>, u8),
 }
@@ -116,6 +117,27 @@ impl CallShape {
             return Some(shape);
         }
         let mut inputs = Vec::new();
+        // Constants are paths until lookup determines whether they name a
+        // type or a value. Use the same representation as a returned constant.
+        if let Evidence::Projection(paths) = evidence {
+            if call.args.len() > Limits::INDEX_SEND_ARGS {
+                return None;
+            }
+            for (i, arg) in call.args.iter().enumerate() {
+                let value = arg.value();
+                if value.kind() == "constant" {
+                    inputs.push((
+                        i,
+                        Summary::Paths(Box::new([Exit {
+                            source: Source::Constant(paths.typed(doc.source(value))),
+                            discard_nil: false,
+                        }])),
+                    ));
+                } else if let Some(ty) = super::literal_summary(paths, doc, value) {
+                    inputs.push((i, Summary::Named(ty)));
+                }
+            }
+        }
         let factory = matches!(evidence, Evidence::Factory(..));
         if let Evidence::Factory(paths, method, depth) | Evidence::Send(paths, method, depth) =
             evidence

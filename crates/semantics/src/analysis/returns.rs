@@ -477,7 +477,7 @@ impl<'a> Ctx<'a> {
                 source,
                 name,
                 arity,
-                class_argument,
+                args,
                 block_result,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
@@ -488,21 +488,25 @@ impl<'a> Ctx<'a> {
                 }
                 let block =
                     self.indexed_block_result(target, method, call, block_result.as_deref());
-                if let Some(argument) = class_argument {
+                if let Some(args) = args {
                     *budget = Limits::consume_summary(*budget)?;
-                    let arg = self.specialize(target, method.owner(), argument)?;
-                    let instance = super::Syntax::instance(&arg)?;
-                    if self
-                        .constant_targets(instance)
-                        .iter()
-                        .any(|(_, d)| d.kind == 14)
-                    {
-                        return None;
-                    }
-                    let types = [Some(self.paths.typed(&arg))];
-                    return recv.distribute_call(&self.paths, name, Some(1), false, |arm| {
-                        self.apply(arm, method, (name, None, true), &[None], &types, budget)
-                    });
+                    let types = self.input_types(target, method, args, call, budget);
+                    return recv.distribute_call(
+                        &self.paths,
+                        name,
+                        Some(*arity),
+                        block.is_some(),
+                        |arm| {
+                            self.apply(
+                                arm,
+                                method,
+                                (name, block.as_ref(), true),
+                                &args.labels,
+                                &types,
+                                budget,
+                            )
+                        },
+                    );
                 }
                 recv.distribute_call(&self.paths, name, Some(*arity), block.is_some(), |arm| {
                     self.member_type(arm, name, true, *arity, block.as_ref(), budget)
@@ -992,8 +996,8 @@ impl<'a> Ctx<'a> {
                     source,
                     name,
                     arity,
-                    class_argument: None,
                     block_result: None,
+                    ..
                 } => {
                     let Summary::ClassCall {
                         owner,
