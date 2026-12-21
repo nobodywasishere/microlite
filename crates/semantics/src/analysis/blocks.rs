@@ -310,11 +310,8 @@ impl<'a> Ctx<'a> {
         let depth = Limits::depth_from_budget(*budget);
         // An abstract requirement on an included module (e.g. Enumerable(T))
         // can have a less specific block restriction than its implementation.
-        if candidates
-            .iter()
-            .any(|(_, d)| !d.signature.starts_with("abstract def "))
-        {
-            candidates.retain(|(_, d)| !d.signature.starts_with("abstract def "));
+        if candidates.iter().any(|(_, d)| !d.is_abstract()) {
+            candidates.retain(|(_, d)| !d.is_abstract());
         }
         if let [(_, method)] = candidates.as_slice()
             && method.macro_scope.is_some()

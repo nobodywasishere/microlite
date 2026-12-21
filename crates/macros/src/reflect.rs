@@ -233,7 +233,7 @@ fn visibility(d: &Declaration) -> Value {
     Value::Symbol(
         if d.private {
             "private"
-        } else if d.signature.starts_with("protected ") {
+        } else if d.protected {
             "protected"
         } else {
             "public"
@@ -397,7 +397,7 @@ impl Context<'_> {
                     }
                     return read(uri, d);
                 }
-                if d.signature.starts_with("alias ") {
+                if d.is_alias() {
                     let Summary::Named(target) = d.ty.as_ref()? else {
                         return None;
                     };
@@ -458,7 +458,7 @@ impl Context<'_> {
     fn default_parent(d: &Declaration) -> Option<&'static str> {
         match d.kind {
             23 => Some("Struct"),
-            5 if d.signature.contains("class ") => Some("Reference"),
+            5 if d.is_class() => Some("Reference"),
             10 => Some("Enum"),
             _ => None,
         }
@@ -539,7 +539,7 @@ impl Context<'_> {
             for d in self.definitions(ty) {
                 // A superclass can be an alias. Follow nominal targets in
                 // their declaring scope using the same cycle guard as includes.
-                if d.signature.starts_with("alias ")
+                if d.is_alias()
                     && let Some(Summary::Named(target)) = &d.ty
                     && Syntax::parse(target).is_some_and(|t| matches!(t.kind, Kind::Path { .. }))
                     && let Some(path) = self.lookup(d.owner(), target)
@@ -945,9 +945,7 @@ impl Context<'_> {
                 Bool(!class && path != "Class" && !primitive(path) && matches!(kind()?, 23 | 10))
             }
             ("class?", []) => Bool(!class && kind()? == 5),
-            ("module?", []) => Bool(
-                !class && kind()? == 2 && !decl().is_some_and(|d| d.signature.starts_with("lib ")),
-            ),
+            ("module?", []) => Bool(!class && kind()? == 2 && !decl().is_some_and(|d| d.is_lib())),
             ("abstract?", []) => Bool(
                 matches!(
                     path,
@@ -1219,7 +1217,7 @@ impl Context<'_> {
         Some(match name {
             "name" => Id(d.name.clone()),
             "visibility" => visibility(d),
-            "abstract?" => Bool(d.signature.contains("abstract def ")),
+            "abstract?" => Bool(d.is_abstract()),
             "receiver" => {
                 if d.class_method {
                     Ast("Var".into(), "self".into())
@@ -1624,6 +1622,28 @@ end"#;
             ctx.reflect(&applied, "type_vars", &[]),
             Some(Array(vec![Type("Int32".into())]))
         );
+    }
+
+    #[test]
+    fn method_flags_follow_syntax_even_with_misleading_string_defaults() {
+        let idx = index(
+            "module App\nabstract class Child\n  protected\tdef write(label = \"abstract def \"); end\n  abstract\tdef read\nend\nend",
+        );
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        let ty = ctx.resolve("Child").unwrap();
+        let Some(Array(methods)) = ctx.reflect(&ty, "methods", &[]) else {
+            panic!()
+        };
+        assert_eq!(
+            ctx.reflect(&methods[0], "visibility", &[]),
+            Some(Symbol("protected".into()))
+        );
+        assert_eq!(
+            ctx.reflect(&methods[0], "abstract?", &[]),
+            Some(Bool(false))
+        );
+        assert_eq!(ctx.reflect(&methods[1], "abstract?", &[]), Some(Bool(true)));
     }
 
     #[test]

@@ -6,12 +6,7 @@ use std::collections::BTreeSet;
 type Target<'a> = (&'a str, &'a Declaration);
 
 fn concrete_type(d: &Declaration) -> bool {
-    matches!(d.kind, 5 | 10 | 23)
-        && (d.generated
-            || d.signature
-                .split_whitespace()
-                .take(3)
-                .any(|word| matches!(word, "class" | "struct" | "enum")))
+    d.is_class() || d.is_struct() || d.kind == 10
 }
 
 impl<'a> Ctx<'a> {

@@ -54,6 +54,7 @@ impl Index {
 
 fn same_member(a: &Declaration, b: &Declaration) -> bool {
     a.name == b.name
+        && a.form == b.form
         && a.class_method == b.class_method
         && a.foreign == b.foreign
         && a.private == b.private

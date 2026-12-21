@@ -261,7 +261,7 @@ impl<'a> Ctx<'a> {
             // An inferred interface can mix shared implementations with
             // abstract requirements. Only the former have concrete targets.
             if partial {
-                methods.retain(|(_, d)| !d.signature.starts_with("abstract def "));
+                methods.retain(|(_, d)| !d.is_abstract());
             }
             // An open union may retain an arm from a guard we cannot
             // prove exits. Offer a single concrete destination, but never

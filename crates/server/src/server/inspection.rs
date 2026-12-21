@@ -86,6 +86,8 @@ fn describe(uri: &str, d: &Declaration) -> Value {
         6 | 12 => "method",
         8 => "field",
         14 => "constant",
+        _ if d.is_alias() => "alias",
+        _ if d.is_lib() => "lib",
         2 => "module",
         5 => "class",
         23 => "struct",

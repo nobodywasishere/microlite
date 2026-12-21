@@ -203,9 +203,7 @@ impl<'a> Ctx<'a> {
                 return None;
             }
             for (_, method) in methods {
-                if method.signature.starts_with("abstract def ")
-                    || origin.is_some_and(|prev| prev != method.owner())
-                {
+                if method.is_abstract() || origin.is_some_and(|prev| prev != method.owner()) {
                     return None;
                 }
                 origin = Some(method.owner());

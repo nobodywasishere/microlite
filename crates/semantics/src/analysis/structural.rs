@@ -247,7 +247,7 @@ impl<'a> Ctx<'a> {
                 index.constants.get(base).is_some_and(|ids| {
                     ids.iter().any(|&i| {
                         let d = &index.declarations[i];
-                        matches!(d.kind, 5 | 23) && !d.signature.contains("abstract ")
+                        matches!(d.kind, 5 | 23) && !d.is_abstract()
                     })
                 })
             }) {

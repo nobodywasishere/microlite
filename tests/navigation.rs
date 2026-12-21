@@ -653,3 +653,24 @@ class Child(U) < Source(U); end"#,
         }
     }
 }
+
+#[test]
+fn constant_and_constructor_lookup_ignore_declaration_formatting() {
+    for qualifier in ["alias\t", "private alias "] {
+        let mut s = Server::default();
+        open(
+            &mut s,
+            MAIN,
+            &format!(
+                "module Catalog\n  class\tEntry\n    def title; end\n  end\n  {qualifier}Row = Entry\n  Row.new.title\n  Entry.new\nend"
+            ),
+        );
+        let title = at(&mut s, "definition", 5, 11);
+        assert_eq!(
+            title[0]["range"]["start"]["line"], 2,
+            "{qualifier}: {title}"
+        );
+        let new = at(&mut s, "definition", 6, 9);
+        assert_eq!(new[0]["range"]["start"]["line"], 1, "{qualifier}: {new}");
+    }
+}

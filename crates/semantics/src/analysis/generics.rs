@@ -711,7 +711,7 @@ impl<'a> Ctx<'a> {
     fn dynamic_type(&self, ty: &str, include_modules: bool) -> bool {
         self.type_declarations(base(ty)).any(|d| {
             matches!(d.kind, 5 | 23) && d.is_abstract()
-                || include_modules && d.kind == 2 && !d.signature.starts_with("lib ")
+                || include_modules && d.kind == 2 && !d.is_lib()
         })
     }
 

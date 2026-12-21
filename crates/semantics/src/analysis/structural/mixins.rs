@@ -16,7 +16,7 @@ impl Ctx<'_> {
                 file.constants.get(name).is_some_and(|ids| {
                     ids.iter().any(|&id| {
                         let d = &file.declarations[id];
-                        d.kind == 2 && !d.signature.starts_with("lib ")
+                        d.kind == 2 && !d.is_lib()
                     })
                 })
             }) {

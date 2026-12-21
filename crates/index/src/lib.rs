@@ -282,8 +282,19 @@ impl SavedSource {
     }
 }
 
+// Several different Crystal declarations share an LSP symbol kind.
+// Keep their syntax independent of the signature rendered to the user.
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Form {
+    Ordinary,
+    Abstract,
+    Alias,
+    Library,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Declaration {
+    form: Form,
     pub start: usize,
     saved: Option<Box<SavedSource>>,
     pub name: String,
@@ -469,10 +480,19 @@ impl Declaration {
     }
 
     pub fn is_abstract(&self) -> bool {
-        self.signature
-            .split_whitespace()
-            .take(2)
-            .any(|word| word == "abstract")
+        self.form == Form::Abstract
+    }
+    pub fn is_alias(&self) -> bool {
+        self.form == Form::Alias
+    }
+    pub fn is_lib(&self) -> bool {
+        self.form == Form::Library
+    }
+    pub fn is_class(&self) -> bool {
+        self.kind == 5 && !self.foreign && !self.is_alias()
+    }
+    pub fn is_struct(&self) -> bool {
+        self.kind == 23 && !self.foreign
     }
 
     pub fn accepts_block(&self) -> bool {
@@ -2346,6 +2366,17 @@ impl Index {
                     })
                 });
         let declaration = Declaration {
+            form: match node.kind() {
+                "alias" => Form::Alias,
+                "lib_def" => Form::Library,
+                "abstract_method_def" => Form::Abstract,
+                "class_def" | "struct_def"
+                    if node.child(0).is_some_and(|n| n.kind() == "abstract") =>
+                {
+                    Form::Abstract
+                }
+                _ => Form::Ordinary,
+            },
             start: full.start_byte(),
             saved,
             superclass: node.child_by_field_name("superclass").map(type_name),

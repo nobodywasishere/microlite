@@ -407,10 +407,7 @@ impl<'a> Ctx<'a> {
                     let declarations = self.constant_targets(&target.name);
                     if declarations.is_empty()
                         || !declarations.iter().all(|(_, d)| {
-                            !d.generated
-                                && !d.is_abstract()
-                                && (d.kind == 10
-                                    || d.kind == 23 && d.signature.starts_with("struct "))
+                            !d.generated && !d.is_abstract() && (d.kind == 10 || d.is_struct())
                         })
                     {
                         return None;
@@ -426,10 +423,7 @@ impl<'a> Ctx<'a> {
             // A constant value and a type literal have different providers.
             return (ty.class
                 && self.constant_targets(&ty.name).iter().any(|(_, d)| {
-                    d.is_type()
-                        && !d.generated
-                        && matches!(d.kind, 5 | 23 | 2)
-                        && !d.signature.starts_with("alias ")
+                    d.is_type() && !d.generated && matches!(d.kind, 5 | 23 | 2) && !d.is_alias()
                 }))
             .then_some(vec![ty]);
         }
@@ -462,12 +456,10 @@ impl<'a> Ctx<'a> {
         if !class.class
             || !self.closed_lookup(&class)
             || self.methods(&class).any(|(_, d)| d.name == "new")
-            || !self.constant_targets(&class.name).iter().any(|(_, d)| {
-                matches!(d.kind, 5 | 23)
-                    && !d.is_abstract()
-                    && !d.generated
-                    && (d.signature.starts_with("class ") || d.signature.starts_with("struct "))
-            })
+            || !self
+                .constant_targets(&class.name)
+                .iter()
+                .any(|(_, d)| !d.is_abstract() && !d.generated && (d.is_class() || d.is_struct()))
         {
             return None;
         }

@@ -298,7 +298,7 @@ impl<'a> Ctx<'a> {
         self.contributing(path).find_map(|(_, index)| {
             lookup(&index.constants)?.iter().find_map(|&id| {
                 let d = &index.declarations[id];
-                if d.signature.starts_with("alias ")
+                if d.is_alias()
                     && let Some(Summary::Named(target)) = &d.ty
                 {
                     Some((d.owner(), target.as_str()))
@@ -684,13 +684,13 @@ impl<'a> Ctx<'a> {
                     } else if let Some(base) = d.superclass() {
                         parent = Some(edge(d.owner(), base));
                     }
-                    if d.signature.starts_with("alias ")
+                    if d.is_alias()
                         && let Some(Summary::Named(ty)) = &d.ty
                         && !ty.contains(['|', '?'])
                     {
                         parent = Some(edge(d.owner(), ty));
                     }
-                    metaclass |= class && d.is_type() && !d.signature.starts_with("lib ");
+                    metaclass |= class && d.is_type() && !d.is_lib();
                     for mixin in d.mixins(class) {
                         let module = if mixin == "self" {
                             name.clone()
@@ -713,13 +713,9 @@ impl<'a> Ctx<'a> {
                         // A module restriction represents an implementing
                         // object. Never insert Object ahead of a concrete
                         // class's superclass when walking its mixins.
-                        (_, 2)
-                            if owners.is_empty() && !class && !d.signature.starts_with("lib ") =>
-                        {
-                            Some("Object")
-                        }
+                        (_, 2) if owners.is_empty() && !class && !d.is_lib() => Some("Object"),
                         (_, 23) => Some("Value"),
-                        (_, 5) if d.signature.contains("class ") => Some("Reference"),
+                        (_, 5) if d.is_class() => Some("Reference"),
                         _ => fallback,
                     };
                 }
@@ -804,7 +800,7 @@ impl<'a> Ctx<'a> {
                 index.constants.get(name).is_some_and(|ids| {
                     ids.iter().any(|&id| {
                         let d = &index.declarations[id];
-                        d.kind == 2 && !d.signature.starts_with("lib ")
+                        d.kind == 2 && !d.is_lib()
                     })
                 })
             })
@@ -987,7 +983,7 @@ impl<'a> Ctx<'a> {
         }
         // Block presence matters. The annotation describes values yielded
         // by the implementation and is never itself a dispatch argument.
-        let contract = inherited.signature.starts_with("abstract def ");
+        let contract = inherited.is_abstract();
         let arguments = |d: &Declaration| {
             d.parameters.len() - usize::from(d.parameters.last().is_some_and(|p| p.kind == Block))
         };
@@ -996,7 +992,7 @@ impl<'a> Ctx<'a> {
         // long as it also accepts that ancestor's named arguments.
         let unrestricted = local.macro_scope.is_none()
             && inherited.macro_scope.is_none()
-            && !local.signature.starts_with("abstract def ")
+            && !local.is_abstract()
             && local
                 .parameters
                 .iter()
@@ -1119,11 +1115,7 @@ impl<'a> Ctx<'a> {
                             .flatten()
                             .map(move |&id| (*uri, &index.declarations[id]))
                     })
-                    .filter(|(_, d)| {
-                        matches!(d.kind, 5 | 23)
-                            && (d.signature.starts_with("class ")
-                                || d.signature.starts_with("struct "))
-                    })
+                    .filter(|(_, d)| !d.is_abstract() && (d.is_class() || d.is_struct()))
                     .collect();
             }
             // A specialized .new overload only replaces an initializer
