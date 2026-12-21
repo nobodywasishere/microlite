@@ -654,6 +654,7 @@ fn impact_reports_direct_restrictions_and_operations() {
     value + 1
     value.render
   end
+  def consume(n : String); end
 end"#,
     );
     let result = c.tool(

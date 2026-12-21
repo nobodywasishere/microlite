@@ -340,10 +340,38 @@ impl<'a> Ctx<'a> {
         let scope = crate::syntax::ancestors(expr)
             .find(|n| n.kind() == "method_def")
             .unwrap_or(self.doc.tree.root_node());
-        let bound = self.input_requirement(scope, expr)?;
+        let bound = self
+            .selected_requirement(expr)
+            .or_else(|| self.input_requirement(scope, expr))?;
         let matches =
             proposed.map(|ty| self.resolved_rank(&self.resolve_type(expr, ty), &bound) > 0);
         Some((bound, matches))
+    }
+
+    // A result already has a type, so normal overload resolution can
+    // select a slot even when parameter inference cannot assume one.
+    fn selected_requirement(&self, expr: Node<'a>) -> Option<String> {
+        let value = input_value(expr)?;
+        let arg = value
+            .parent()
+            .filter(|p| p.kind() == "named_expr")
+            .unwrap_or(value);
+        let list = arg.parent().filter(|p| p.kind() == "argument_list")?;
+        let call = Call::expanded(self.doc, list.parent()?)?;
+        let index = call.args.iter().position(|a| a.node == arg)?;
+        let targets = self.resolved_targets(call.method, call.method.start_byte(), false);
+        let [(_, d)] = targets.as_slice() else {
+            return None;
+        };
+        if d.macro_scope.is_some() || super::forall::variables(d).is_some() {
+            return None;
+        }
+        let slot = &d.parameters[call.mapping(d, true)?[index]];
+        if !matches!(slot.kind, ParameterKind::Positional | ParameterKind::Named) {
+            return None;
+        }
+        let bound = self.restriction_type(call.method, d.owner(), slot.ty.as_deref()?);
+        (bound != UNKNOWN).then_some(bound)
     }
 
     // Follow the value into its slot, without projecting a member restriction
