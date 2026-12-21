@@ -1902,7 +1902,9 @@ impl Index {
                 return;
             }
             "call" => {
-                if let Some(name) = record_name(doc, node) {
+                if let Some(name) = record_name(doc, node)
+                    && !self.local_macro_accepts(doc, node, owner, "record")
+                {
                     self.record(doc, node, name, owner);
                     return;
                 }
@@ -2008,6 +2010,20 @@ impl Index {
         Some(())
     }
 
+    // Local declarations already visited take precedence over the core
+    // expansion. The site is still available to the live macro evaluator.
+    fn local_macro_accepts(&self, doc: &Document, call: Node, owner: &str, name: &str) -> bool {
+        if call.child(0).is_some_and(|n| n.kind() == "::") && !owner.is_empty() {
+            return false;
+        }
+        self.methods.get(owner).is_some_and(|ids| {
+            ids.iter().rev().any(|&id| {
+                let d = &self.declarations[id];
+                d.macro_scope.is_some() && d.name == name && calls::accepts_call(doc, call, d)
+            })
+        })
+    }
+
     // These core macros have a fixed expansion. Keep the source location of
     // each individual argument, including for the predicate and setter.
     fn accessors(&mut self, doc: &Document, call: Node, owner: &str) {
@@ -2030,6 +2046,9 @@ impl Index {
             "property!" => &["", "?", "="],
             _ => return,
         };
+        if self.local_macro_accepts(doc, call, owner, macro_name) {
+            return;
+        }
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };

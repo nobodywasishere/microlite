@@ -150,3 +150,51 @@ fn unknown_receivers_or_incomplete_arguments_abort_the_entire_expansion() {
         );
     }
 }
+
+#[test]
+fn local_macro_calls_do_not_also_create_core_accessors() {
+    for name in ["getter", "property", "setter"] {
+        let input = format!(
+            "class Device\n  macro {name}(name)\n    def actual : Bool; true; end\n  end\n  {name} fake : String\nend"
+        );
+        let definition = |call| query("", &input, call, "definition");
+        assert_eq!(
+            definition("Device.new.actual")[0]["range"]["start"]["line"],
+            5,
+            "{name}"
+        );
+        assert_eq!(definition("Device.new.fake"), json!([]), "{name}");
+        assert_eq!(definition("Device.new.fake = 1"), json!([]), "{name}");
+    }
+}
+
+#[test]
+fn local_record_macros_do_not_also_create_structs() {
+    let input = "class Registry\n  macro record(name, field)\n    def actual : Bool; true; end\n  end\n  record Phantom, label\nend";
+    assert_eq!(
+        query("", input, "Registry.new.actual", "definition")[0]["range"]["start"]["line"],
+        5
+    );
+    assert_eq!(
+        query("", input, "Registry::Phantom.new", "definition"),
+        json!([])
+    );
+}
+
+#[test]
+fn local_macros_only_shadow_matching_calls_after_their_declaration() {
+    let input = r#"class Device
+  getter before : Bool = true
+  macro getter(a, b)
+    def actual : Bool; true; end
+  end
+  getter after : Bool = true
+end"#;
+    for (name, line) in [("before", 2), ("after", 6)] {
+        let target = query("", input, &format!("Device.new.{name}"), "definition");
+        assert_eq!(
+            target[0]["range"]["start"]["line"], line,
+            "{name}: {target}"
+        );
+    }
+}
