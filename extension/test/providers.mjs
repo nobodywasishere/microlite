@@ -49,7 +49,7 @@ const Uri = {
 async function activate(t, {
   browser = true, documents = [], files = new Map(), globalStorageUri, storageUri, wasm, folders = [workspaceUri],
   trusted = false, manifest = [], tree = new Map(), env = {}, remoteName,
-  links = new Map(), compilerOutput = "", compilerError, onFormat
+  links = new Map(), compilerOutput = "", compilerError, onFormat, onWrite
 } = {}) {
   const reads = [], probes = [], directories = [], executions = [];
   const missing = () => Object.assign(new Error("missing"), { code: "FileNotFound" });
@@ -82,7 +82,10 @@ async function activate(t, {
     textDocuments: documents,
     fs: {
       async createDirectory(resource) { assert.ok(resource === globalStorageUri || resource === storageUri); },
-      async writeFile(resource, data) { files.set(resource.toString(), data); },
+      async writeFile(resource, data) {
+        if (onWrite) await onWrite(resource.toString(), data);
+        files.set(resource.toString(), data);
+      },
       async stat(resource) {
         probes.push(resource.toString());
         if (!files.has(resource.toString())) throw missing();
@@ -1251,6 +1254,36 @@ test("workspace snapshots reuse saved declarations and respect unsaved buffers",
   assert.notDeepEqual(files.get(path), snapshot);
   files.delete(userUri);
   assert.deepEqual(await open(true), []);
+});
+
+test("later references extend the saved graph even when the first write is delayed", async t => {
+  const storageUri = uri("memfs://editor/workspaceStorage");
+  const graph = Uri.joinPath(storageUri, "graph.bin").toString();
+  const files = new Map([
+    [userUri, user], [sourceUri, caller],
+    [workspaceUri + "/spec/user_spec.cr", 'require "../user"\nUser.new.ready?']
+  ]);
+  const main = doc(userUri, user);
+  const gate = Promise.withResolvers(), writes = [];
+  const host = await activate(t, {
+    trusted: true, files, storageUri, documents: [main],
+    onWrite(path, bytes) {
+      if (path !== graph) return;
+      writes.push(bytes);
+      if (writes.length === 1) return gate.promise;
+    }
+  });
+  await host.indexing.closed.promise;
+  await host.providers.get("definition")(main, pos(2, 8), {});
+  const hits = await host.providers.get("references")(main, pos(2, 8), { includeDeclaration: true }, {});
+  assert.ok(hits.some(hit => hit.uri.toString().endsWith("user_spec.cr")));
+  await workerTurn();
+  assert.equal(writes.length, 1);
+  gate.resolve();
+  await workerTurn();
+  assert.ok(writes.length >= 2);
+  assert.ok(writes.at(-1).length > writes[0].length);
+  assert.equal(files.get(graph), writes.at(-1));
 });
 
 test("installed SDK indexes persist across activations and refresh changed sources", async t => {

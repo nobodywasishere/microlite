@@ -73,10 +73,7 @@ function listen(port) {
       }
       if (cachingGraph && response) {
         const { result: graphCache } = dispatch({ id: 0, op: "finishGraphCache" });
-        if (graphCache) {
-          cachingGraph = false;
-          port.postMessage({ graphCache });
-        }
+        if (graphCache) port.postMessage({ graphCache });
       }
     } catch (error) {
       port.postMessage({ fatal: error.message });

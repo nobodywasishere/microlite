@@ -621,6 +621,7 @@ async function connect(context) {
   const bytes = await workspace.fs.readFile(resource("microlite.wasm"));
   const pending = new Map();
   let worker, url, failure, indexing, inputs, id = 0, revision = 0;
+  let graphWrites = Promise.resolve();
 
   function fail(error) {
     if (failure) return;
@@ -636,7 +637,9 @@ async function connect(context) {
     if (message.fatal) return fail(new Error(message.fatal));
     if (message.graphCache) {
       const storage = workspace.isTrusted && context.storageUri;
-      if (storage) workspace.fs.createDirectory(storage)
+      // A slower initial write must never replace a later, fuller snapshot.
+      if (storage) graphWrites = graphWrites
+        .then(() => workspace.fs.createDirectory(storage))
         .then(() => workspace.fs.writeFile(Uri.joinPath(storage, "graph.bin"), message.graphCache))
         .catch(error => console.warn("Microlite: could not save macro graph", error));
       return;
