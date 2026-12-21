@@ -127,6 +127,7 @@ impl Server {
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
         self.query(Editor::parse(method, uri, p)?)
+            .map(queries::Answer::render)
     }
 
     fn cursor<'p>(&mut self, p: &'p Value) -> Reply<Cursor<'p>> {

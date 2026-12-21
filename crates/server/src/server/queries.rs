@@ -4,7 +4,45 @@ use super::params::{Editor, Query, Range};
 use super::*;
 use std::borrow::Cow;
 
+// Keep navigation targets typed through program aggregation. Only the
+// protocol boundary needs to allocate a JSON object for each location.
+pub(super) enum Answer {
+    Locations(Vec<crate::analysis::Location>),
+    Rendered(Value),
+}
+
+impl Answer {
+    pub(super) fn render(self) -> Value {
+        match self {
+            Self::Locations(items) => protocol::locations(&items),
+            Self::Rendered(value) => value,
+        }
+    }
+}
+
 impl Server {
+    /// Resolve navigation in the same program and alternates as LSP, without
+    /// passing symbol identity through the wire format.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn definitions(
+        &mut self,
+        uri: &str,
+        start: crate::document::Position,
+    ) -> Result<Vec<crate::analysis::Location>, &'static str> {
+        let request = Editor {
+            method: Query::Definition,
+            range: Range {
+                uri,
+                span: crate::document::Span { start, end: start },
+            },
+            compact_unknowns: None,
+        };
+        match self.query(request).map_err(|(_, reason)| reason)? {
+            Answer::Locations(items) => Ok(items),
+            Answer::Rendered(_) => unreachable!("definition always returns locations"),
+        }
+    }
+
     // Additional files can add candidates even for a known receiver.
     fn completion_list(&self, items: Value, incomplete: bool) -> Value {
         if incomplete || self.workspace.index_state != IndexState::Ready {
@@ -206,7 +244,7 @@ impl Server {
         &uri[..uri.len() - rest.len()]
     }
 
-    pub(super) fn query(&mut self, request: Editor<'_>) -> Reply {
+    pub(super) fn query(&mut self, request: Editor<'_>) -> Reply<Answer> {
         let uri = request.range.uri;
         if !self.workspace.open.contains_key(uri) {
             return Err(INVALID);
@@ -220,7 +258,7 @@ impl Server {
             && !self.is_template(uri)
         {
             let result = self.query_in(request, self.reachable(uri), &mut None)?;
-            if result.as_array().is_some_and(|items| !items.is_empty()) {
+            if matches!(&result, Answer::Locations(items) if !items.is_empty()) {
                 return Ok(result);
             }
         }
@@ -245,18 +283,14 @@ impl Server {
         if self.workspace.index_state == IndexState::Scanning {
             return Ok(answer);
         }
-        if matches!(
-            request.method,
-            Query::Definition | Query::TypeDefinition | Query::Implementation
-        ) && let Some(out) = answer.as_array_mut()
-        {
+        if let Answer::Locations(out) = &mut answer {
             let mut graphs = SearchGraphs::default();
             for root in self.alternative_roots(uri) {
                 let program = self
                     .alternate(uri, &root, &mut graphs)
                     .ok_or(dispatch::CANCELLED)?;
                 let extra = self.query_in(request, program.scope(self), &mut None)?;
-                if let Value::Array(locations) = extra {
+                if let Answer::Locations(locations) = extra {
                     for location in locations {
                         if !out.contains(&location) {
                             out.push(location);
@@ -273,7 +307,7 @@ impl Server {
         request: Editor<'_>,
         files: Scope<'_>,
         saved: &mut Option<TypeMemo>,
-    ) -> Reply {
+    ) -> Reply<Answer> {
         if self.cancelled() {
             return Err(dispatch::CANCELLED);
         }
@@ -297,15 +331,17 @@ impl Server {
             let source = view.map_or(Some(&f.doc), |v| v.document_at(&f.doc, byte));
             let Some(doc) = source.filter(|doc| doc.in_code(byte)) else {
                 return Ok(match method {
-                    Query::Definition | Query::TypeDefinition | Query::Implementation => json!([]),
-                    Query::Completion => self.completion_list(json!([]), false),
-                    _ => Value::Null,
+                    Query::Definition | Query::TypeDefinition | Query::Implementation => {
+                        Answer::Locations(vec![])
+                    }
+                    Query::Completion => Answer::Rendered(self.completion_list(json!([]), false)),
+                    _ => Answer::Rendered(Value::Null),
                 });
             };
             if method == Query::Completion
                 && let Some(items) = self.require_completion(uri, doc, byte)
             {
-                return Ok(self.completion_list(items, false));
+                return Ok(Answer::Rendered(self.completion_list(items, false)));
             }
             (doc, byte, byte)
         };
@@ -335,20 +371,22 @@ impl Server {
         }
         let answer = super::profile::span("answer");
         let result = match method {
-            Query::InlayHint => {
-                protocol::inlay_hints(microlite_ide::inlay_hints(&analysis, start, end))
+            Query::InlayHint => Answer::Rendered(protocol::inlay_hints(
+                microlite_ide::inlay_hints(&analysis, start, end),
+            )),
+            Query::SignatureHelp => Answer::Rendered(protocol::signature_help(
+                microlite_ide::signature_help(&analysis, start),
+            )),
+            Query::Hover => {
+                Answer::Rendered(protocol::hover(microlite_ide::hover(&analysis, start)))
             }
-            Query::SignatureHelp => {
-                protocol::signature_help(microlite_ide::signature_help(&analysis, start))
-            }
-            Query::Hover => protocol::hover(microlite_ide::hover(&analysis, start)),
             Query::Implementation => {
-                protocol::locations(&microlite_ide::implementation(&mut analysis, start))
+                Answer::Locations(microlite_ide::implementation(&mut analysis, start))
             }
             Query::TypeDefinition => {
-                protocol::locations(&microlite_ide::type_definition(&mut analysis, start))
+                Answer::Locations(microlite_ide::type_definition(&mut analysis, start))
             }
-            Query::Definition => protocol::locations(&microlite_ide::definition(
+            Query::Definition => Answer::Locations(microlite_ide::definition(
                 &mut analysis,
                 start,
                 |uri, path| self.imports(uri, path),
@@ -360,7 +398,7 @@ impl Server {
                         self.shard(source) == shard
                     });
                 let items = protocol::completion(items, self.client.completion_label_details);
-                self.completion_list(items, incomplete)
+                Answer::Rendered(self.completion_list(items, incomplete))
             }
         };
         drop(answer);

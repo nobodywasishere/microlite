@@ -49,7 +49,7 @@ use microlite_types::traced_type;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Location {
     pub uri: String,
     pub range: Span,

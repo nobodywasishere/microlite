@@ -14,3 +14,5 @@ pub use server::{
     DocumentExt, Expansion, HostOperation, IndexExt, InputState, MacroAction, MacroRequest, Server,
     SpanExt,
 };
+
+pub use microlite_semantics::analysis::Location;
