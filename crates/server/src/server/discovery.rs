@@ -410,30 +410,44 @@ impl Server {
         root: &str,
         cache: &mut SearchGraphs<'a>,
     ) -> Option<std::sync::Arc<Alternate>> {
-        self.navigation_program(uri, root, cache, None)
+        if self.cancelled() {
+            return None;
+        }
+        const LIMIT: usize = 4;
+        let mut snapshot = {
+            let recent = self.alternates.lock().unwrap();
+            if let Some(program) = recent.iter().find(|p| p.root == root) {
+                return Some(program.clone());
+            }
+            // The first settled request might be a caller search. Let it
+            // populate the same bounded snapshot as navigation. No worker
+            // holds a server lock while expanding a program.
+            if recent.len() < LIMIT {
+                self.graph_snapshot.lock().unwrap().take()
+            } else {
+                None
+            }
+        };
+        let program = self.expand_alternate(uri, root, cache, snapshot.as_mut());
+        if snapshot.is_some() {
+            *self.graph_snapshot.lock().unwrap() = snapshot;
+        }
+        let program = std::sync::Arc::new(program?);
+        let mut recent = self.alternates.lock().unwrap();
+        recent.push_front(program.clone());
+        recent.truncate(LIMIT);
+        Some(program)
     }
 
-    pub(super) fn navigation_program<'a>(
+    fn expand_alternate<'a>(
         &'a self,
         uri: &str,
         root: &str,
         cache: &mut SearchGraphs<'a>,
         mut snapshot: Option<&mut IndexCache>,
-    ) -> Option<std::sync::Arc<Alternate>> {
+    ) -> Option<Alternate> {
         use crate::macros::Live;
         use std::hash::{DefaultHasher, Hash, Hasher};
-        if self.cancelled() {
-            return None;
-        }
-        if let Some(program) = self
-            .alternates
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|p| p.root == root)
-        {
-            return Some(program.clone());
-        }
         let target = self.target(uri);
         let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
         let sdk_root = self.stdlib_root.as_deref();
@@ -485,16 +499,12 @@ impl Server {
             order,
         )?;
         let paths = expanded.iter().map(|f| f.0.to_owned()).collect();
-        let program = std::sync::Arc::new(Alternate {
+        Some(Alternate {
             root: root.to_owned(),
             paths,
             live,
             sdk,
-        });
-        let mut recent = self.alternates.lock().unwrap();
-        recent.push_front(program.clone());
-        recent.truncate(4);
-        Some(program)
+        })
     }
 }
 

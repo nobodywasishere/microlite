@@ -594,3 +594,32 @@ fn secondary_sdk_extensions_revalidate_their_own_sources() {
     assert_eq!(run(&bytes, "price"), (cold, None));
     assert_eq!(run(&bytes, "cost").0, json!([]));
 }
+
+#[test]
+fn caller_search_can_populate_the_first_navigation_snapshot() {
+    let load = |bytes: &[u8]| {
+        let mut s = start(json!({}));
+        s.load_project_cache(&[]);
+        s.load_graph_cache(bytes);
+        let view = "class Item; def price; 1; end; end\nItem.new.price";
+        file(&mut s, "view", view);
+        for root in ["api", "worker"] {
+            file(&mut s, root, "require \"./view\"\nItem.new.price");
+        }
+        open(&mut s, view);
+        s
+    };
+    let mut cold = load(&[]);
+    let refs = rpc(
+        &mut cold,
+        "textDocument/references",
+        json!({
+            "textDocument":{"uri":DOC},"position":{"line":0,"character":17},
+            "context":{"includeDeclaration":false}
+        }),
+    );
+    assert_eq!(refs.as_array().unwrap().len(), 3);
+    let mut warm = load(&cold.take_graph_cache().unwrap());
+    assert_eq!(at(&mut warm, "definition", 1, 10)[0]["uri"], DOC);
+    assert!(warm.take_graph_cache().is_none());
+}

@@ -139,6 +139,19 @@ impl Server {
         if !self.open.contains_key(uri) {
             return Err(INVALID);
         }
+        // During indexing a direct source definition need not wait for
+        // provisional macro expansion. Keep it out of the type cache and
+        // retain the normal expansion path for generated targets.
+        if self.index_state == IndexState::Scanning
+            && request.method == Query::Definition
+            && Project::find(&self.projects, uri).is_some_and(Project::discovers_library)
+            && !self.is_template(uri)
+        {
+            let result = self.query_in(request, self.reachable(uri), &mut None)?;
+            if result.as_array().is_some_and(|items| !items.is_empty()) {
+                return Ok(result);
+            }
+        }
         // Reuse the scope checked against live expansions. A rebuild replaces
         // indexes and can invalidate this file's memo, so let it see the memo
         // and take a fresh view of both afterwards.
@@ -165,18 +178,11 @@ impl Server {
             Query::Definition | Query::TypeDefinition | Query::Implementation
         ) && let Some(out) = answer.as_array_mut()
         {
-            let mut snapshot = self.graph_snapshot.take();
             let mut graphs = SearchGraphs::default();
-            // The host publishes the startup snapshot after this request.
-            // Bound the number of additional entries, never the answers.
-            for (i, root) in self.alternative_roots(uri).into_iter().enumerate() {
-                let program = self.navigation_program(
-                    uri,
-                    &root,
-                    &mut graphs,
-                    snapshot.as_mut().filter(|_| i < 4),
-                );
-                let program = program.ok_or(dispatch::CANCELLED)?;
+            for root in self.alternative_roots(uri) {
+                let program = self
+                    .alternate(uri, &root, &mut graphs)
+                    .ok_or(dispatch::CANCELLED)?;
                 let extra = self.query_in(request, program.scope(self), &mut None)?;
                 if let Value::Array(locations) = extra {
                     for location in locations {
@@ -186,7 +192,6 @@ impl Server {
                     }
                 }
             }
-            self.graph_snapshot = snapshot;
         }
         Ok(answer)
     }
