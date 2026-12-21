@@ -25,7 +25,7 @@ impl Server {
         sdk: Option<u64>,
     ) -> Option<u64> {
         let mut hash = DefaultHasher::new();
-        "live-2".hash(&mut hash);
+        "live".hash(&mut hash);
         sdk.hash(&mut hash);
         self.target(uri).hash(&mut hash);
         Project::target_key(&self.projects, &self.default_target).hash(&mut hash);
