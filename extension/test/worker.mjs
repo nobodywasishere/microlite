@@ -447,6 +447,14 @@ test("interactive reads pass queued searches and reports without crossing change
     [0, 0], [3, 0], [4, 0], [2, 0], [1, 0], [5, 1], [7, null], [8, 1]
   ]);
   assert.deepEqual(messages.filter(m => m.error).map(m => [m.id, m.error.code]), [[6, -32800]]);
+
+  const cases = JSON.parse(await readFile(new URL("../../tests/read-order.json", import.meta.url)));
+  for (const { queue, order } of cases) {
+    messages.length = 0;
+    queue.forEach((method, id) => send({ id, method }));
+    await send({ id: "flush", op: "barrier" });
+    assert.deepEqual(messages.map(m => m.id), [...order, "flush"]);
+  }
 });
 
 test("WASM observes cancellation during a reference search and retries the same query cleanly", async t => {

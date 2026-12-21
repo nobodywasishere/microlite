@@ -1138,6 +1138,33 @@ mod tests {
     }
 
     #[test]
+    fn native_reads_follow_the_shared_host_order() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/read-order.json")).unwrap();
+        for case in cases {
+            let mut reader = Reader::default();
+            let mut reads: Vec<_> = case["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(id, method)| {
+                    Ok(reader.decode(
+                        &serde_json::to_vec(&json!({"id":id,"method":method,"params":{}})).unwrap(),
+                    ))
+                })
+                .collect();
+            assert!(reads.iter().all(|frame| frame_priority(frame).is_some()));
+            reads.sort_by_key(frame_priority);
+            let order: Vec<_> = reads
+                .iter()
+                .map(|frame| &frame.as_ref().unwrap().as_ref().unwrap().message["id"])
+                .collect();
+            assert_eq!(json!(order), case["order"]);
+        }
+    }
+
+    #[test]
     fn interactive_requests_pass_queued_searches_but_never_edits() {
         let (tx, rx) = mpsc::channel();
         let mut reader = Reader::default();

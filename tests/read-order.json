@@ -1,0 +1,10 @@
+[
+  {
+    "queue": ["textDocument/diagnostic", "textDocument/references", "textDocument/inlayHint", "workspace/symbol", "textDocument/rename", "textDocument/documentLink", "textDocument/hover", "textDocument/completion"],
+    "order": [6, 7, 1, 3, 4, 0, 2, 5]
+  },
+  {
+    "queue": ["textDocument/documentLink", "textDocument/rename", "textDocument/definition", "textDocument/typeDefinition", "textDocument/implementation", "textDocument/signatureHelp", "textDocument/documentSymbol", "textDocument/documentHighlight"],
+    "order": [2, 3, 4, 5, 6, 7, 1, 0]
+  }
+]
