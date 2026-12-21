@@ -40,21 +40,6 @@ impl Server {
             "microlite/selectEntrypoint" => {
                 |s, p| s.select_entrypoint(root(p)?, p["name"].as_str().ok_or(INVALID)?)
             }
-            // Keep the existing host messages working while clients migrate.
-            "microlite/macroRequests" => |s, _| Ok(json!(s.macro_requests())),
-            "microlite/file"
-            | "microlite/stdlib"
-            | "microlite/indexing"
-            | "microlite/invalidateRuns"
-            | "microlite/macroInput"
-            | "microlite/beginExpansions"
-            | "microlite/expansions" => {
-                let op = method.trim_start_matches("microlite/");
-                let message = json!({"op":op,"params":params});
-                return self
-                    .host(serde_json::from_value(message).map_err(|_| INVALID)?)
-                    .ok_or(INVALID);
-            }
             "textDocument/onTypeFormatting" => Self::on_type_formatting,
             "textDocument/didOpen" => |s, p| s.did_open(Open::parse(p)?),
             "textDocument/didChange" => |s, p| s.did_change(Change::parse(p)?),

@@ -215,3 +215,30 @@ fn interrupted_macro_expansion_never_publishes_a_partial_graph() {
     assert_eq!(retry["result"][0]["range"]["start"]["line"], 39, "{retry}");
     assert!(s.take_graph_cache().is_some());
 }
+
+#[test]
+fn lsp_clients_cannot_supply_host_operations() {
+    let mut server = Server::default();
+    for name in [
+        "autoEnd",
+        "file",
+        "stdlib",
+        "indexing",
+        "macroRequests",
+        "macroInput",
+        "invalidateRuns",
+        "beginExpansions",
+        "expansions",
+        "loadSdkCache",
+        "barrier",
+    ] {
+        let reply = server
+            .request(json!({
+                "id": 1, "method": format!("microlite/{name}"), "op": "file",
+                "params": {"uri": URI, "text": "class Injected; end"}
+            }))
+            .unwrap();
+        assert_eq!(reply["error"]["code"], -32601, "{name}");
+        assert!(server.disk.is_empty());
+    }
+}

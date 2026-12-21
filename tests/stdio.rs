@@ -2063,7 +2063,7 @@ fn project_snapshot_restores_references_and_refreshes_disk_changes() {
 }
 
 #[test]
-fn offline_expansions_are_supplied_at_launch() {
+fn offline_expansions_are_supplied_at_launch_and_cannot_be_replaced_over_stdio() {
     let project = Project::new();
     let source = project.write("widget.cr", "class Widget\n  add_fields :price\nend\n");
     let text = "require \"./widget\"\nWidget.new.price(2)\n";
@@ -2088,6 +2088,10 @@ fn offline_expansions_are_supplied_at_launch() {
     );
     client.notify("initialized", json!({}));
     client.open(&main, text);
+    assert_eq!(client.at(&main, "definition", 1, 12)[0]["uri"], source);
+    client.frame(&json!({"jsonrpc":"2.0","id":"blocked","method":"microlite/beginExpansions","params":{"rootUri":root}}).to_string());
+    assert_eq!(client.recv()["error"]["code"], -32601);
+    client.notify("microlite/file", json!({"uri":source,"text":null}));
     assert_eq!(client.at(&main, "definition", 1, 12)[0]["uri"], source);
     client.finish();
 }

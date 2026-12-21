@@ -12,6 +12,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+The native host calls the Rust indexing and macro APIs directly. The VS Code worker sends private operations through the [host bridge](../crates/server/src/server/host.rs) and transfers cache bytes separately. Only editor requests go through [LSP dispatch](../crates/server/src/server/dispatch.rs).
+
 For offline definition benchmarks, set `MICROLITE_EXPANSIONS` to a JSON file containing compiler records. `bench/definitions.mjs` passes it to `--replay-expansions PATH`. Replay requires one workspace and loads the records after indexing without running the compiler.
 
 Native release builds use Rust optimization level 3. The extension build script keeps the WASM module small with optimization level `s`.

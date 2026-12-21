@@ -190,10 +190,8 @@ impl Diagnostics {
                     self.pending.remove(uri);
                 }
             }
-            "microlite/selectEntrypoint" | "microlite/beginExpansions" | "microlite/expansions" => {
-                self.invalidate(server, params["rootUri"].as_str())
-            }
-            "textDocument/didSave" | "microlite/file" => {
+            "microlite/selectEntrypoint" => self.invalidate(server, params["rootUri"].as_str()),
+            "textDocument/didSave" => {
                 self.invalidate(server, uri.or_else(|| params["uri"].as_str()))
             }
             _ => {}
@@ -685,15 +683,6 @@ impl<W: Write> Scheduler<W> {
                     )?;
                 }
             }
-        }
-        if matches!(
-            method,
-            "microlite/macroRequests" | "microlite/macroInput" | "microlite/invalidateRuns"
-        ) {
-            if let Some(id) = message.get("id") {
-                write_message(&mut self.output, &rpc_error(id, -32601, "Method not found"))?;
-            }
-            return Ok(true);
         }
         if message.get("id").is_none()
             && self.inputs.observe(

@@ -500,3 +500,14 @@ test("SDK snapshots follow source contents across roots and leave project files 
   assert.ok(changed.length);
   assert.equal(await scan(changed, "file:///sdk", "second"), null);
 });
+
+test("private host operations cannot be invoked through JSON-RPC", async t => {
+  const { query } = await workspace(t);
+  const file = { uri: "file:///workspace/private.cr", text: "class PrivateInput; end" };
+  for (const op of ["file", "loadSdkCache", "barrier"]) {
+    await assert.rejects(query({ jsonrpc: "2.0", method: "microlite/" + op, op }, file), /Unknown method/);
+  }
+  assert.deepEqual(await query("workspace/symbol", { query: "PrivateInput" }), []);
+  await query({ op: "file" }, file);
+  assert.equal((await query("workspace/symbol", { query: "PrivateInput" }))[0].name, "PrivateInput");
+});

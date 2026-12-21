@@ -142,7 +142,7 @@ Run **Microlite: Select Entrypoint** in VS Code to switch programs without savin
 
 A pin controls analysis only. It does not install or switch compilers or change the SDK sources. Save checks use the installed Crystal compiler with the selected path and custom flags. Pinned programs skip compiler reflection so a different installed version cannot add declarations from the wrong branch.
 
-Native clients can set `initializationOptions.activeEntrypoint` or send the request `microlite/selectEntrypoint` with `{"rootUri":"file:///project","name":"next"}`. A successful request returns `true`. An unknown name leaves the previous selection intact. `inspect` and MCP start from the folder’s configured selection.
+The only custom LSP method is `microlite/selectEntrypoint`. Native clients can set `initializationOptions.activeEntrypoint` or send the request `microlite/selectEntrypoint` with `{"rootUri":"file:///project","name":"next"}`. A successful request returns `true`. An unknown name leaves the previous selection intact. `inspect` and MCP start from the folder’s configured selection.
 
 The native server and trusted local VS Code sessions use an explicit `stdlibPath` or `MICROLITE_STDLIB_PATH` first. For automatic discovery they check absolute `CRYSTAL_PATH` entries, the active compiler's `crystal env CRYSTAL_PATH` result and common installation directories. The environment query is time-limited and skips project executables. It does not compile the project. Web, remote and untrusted extension sessions never spawn a compiler.
 
