@@ -2189,10 +2189,15 @@ test("a root shard name discovers a library in a differently named workspace", a
   const library = workspaceUri + "/src/accounts.cr";
   const view = doc(workspaceUri + "/view.cr", caller.replace('require "./user"', ""));
   const files = new Map([[manifest, "name: accounts"], [library, 'require "../user"\nrequire "../view"'], [userUri, user]]);
+  files.set(workspaceUri + "/aaa.cr", 'require "./view"');
   const host = await activate(t, { documents: [view], files });
   await host.indexing.closed.promise;
   const definition = () => host.providers.get("definition")(view, pos(2, 9), {});
   assert.equal((await definition())[0].uri.toString(), userUri);
+  const hover = () => host.providers.get("hover")(view, pos(2, 9), {});
+  assert.ok(await hover());
   await host.events.get("delete")(manifest);
-  assert.equal((await definition())?.length ?? 0, 0);
+  // The library loses priority but remains reachable for navigation.
+  assert.equal(await hover(), undefined);
+  assert.equal((await definition())[0].uri.toString(), userUri);
 });

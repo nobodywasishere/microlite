@@ -412,3 +412,47 @@ fn shared_calls_navigate_each_binary_without_merging_their_members() {
         assert_eq!(classes.iter().filter(|c| c["uri"] == leaf).count(), 1);
     }
 }
+
+#[test]
+fn manifest_targets_and_macro_tools_remain_separate_in_nested_shards() {
+    let mut s = automatic();
+    for owner in ["one", "two"] {
+        for (name, text) in [
+            (
+                "shard.yml",
+                "name: renamed\ntargets:\n  api:\n    main: src/api.cr\n  jobs:\n    main: src/jobs.cr",
+            ),
+            (
+                "src/api.cr",
+                "require \"./common\"\n{{ run(\"./generator.cr\") }}",
+            ),
+            ("src/jobs.cr", "require \"./common\""),
+            ("src/generator.cr", "class Generator; end"),
+            ("src/common.cr", "class Common; end"),
+            ("spec/first_spec.cr", "require \"../src/common\""),
+            ("lib/dependency/shard.yml", "name: dependency"),
+            ("lib/dependency/src/dependency.cr", "class Vendor; end"),
+        ] {
+            disk(&mut s, &format!("file:///w/{owner}/{name}"), Some(text));
+        }
+    }
+    let report = s.inspect_programs();
+    let files = &report["files"];
+    for owner in ["one", "two"] {
+        let members = |name: &str| &files[format!("{owner}/{name}")]["memberships"];
+        assert_eq!(
+            members("src/common.cr"),
+            &json!([
+                format!("{owner}/src/api.cr"),
+                format!("{owner}/src/jobs.cr"),
+                format!("{owner}/spec/")
+            ])
+        );
+        assert_eq!(
+            members("src/generator.cr"),
+            &json!([format!("{owner}/src/generator.cr")])
+        );
+        assert_eq!(members("lib/dependency/src/dependency.cr"), &json!([]));
+    }
+    assert!(s.macro_requests().is_empty());
+}
