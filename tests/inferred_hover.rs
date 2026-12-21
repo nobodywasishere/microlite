@@ -1160,7 +1160,7 @@ fn shorthand_subscripts_dispatch_the_enclosing_method() {
         for (body, expected) in [
             (": Bool; true", "Bool"),
             ("; yield self", "String"),
-            ("; yield {1}", "Int32"),
+            ("; yield({1})", "Int32"),
         ] {
             let lib = format!(
                 "class Basket\n def [](key : Int32) : String; \"x\"; end\n def {method}(&) {body}; end\nend\nclass Client\n def basket : Basket; Basket.new; end\n def run; basket.{method}(&.[0]); end\nend"
