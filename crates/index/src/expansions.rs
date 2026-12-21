@@ -14,10 +14,11 @@ pub struct RenderedFragment {
 
 impl RenderedFragment {
     pub fn confirms(&self, declaration: &Declaration) -> bool {
-        self.index.confirms_fallback(declaration, &self.document)
+        self.index
+            .confirms_fallback(declaration, Some(&self.document))
     }
-    pub fn into_parts(self) -> (Index, String) {
-        (self.index, self.document.text)
+    pub fn into_parts(self) -> (Index, Document) {
+        (self.index, self.document)
     }
     pub fn into_index(self) -> Index {
         self.index
@@ -226,13 +227,14 @@ impl Index {
     // Compare each provisional declaration with the rendered fragment.
     // A type reopening supplies no evidence for its children. Preserve
     // identifier spans independently for the members we can confirm.
-    pub fn confirms_fallback(&self, d: &Declaration, doc: &Document) -> bool {
+    pub fn confirms_fallback(&self, d: &Declaration, doc: Option<&Document>) -> bool {
         let Some(id) = self.matching_expansion(d, |actual, expected| {
             (actual.is_none() && !d.field_restriction) || same_restriction(actual, expected)
         }) else {
             // Storage can be implicit, for example when a lazy reader
             // initializes its field inside a conditional. Inspect the
             // rendered method while its temporary tree is still available.
+            let Some(doc) = doc else { return false };
             return d.kind == DeclarationKind::Field
                 && self.methods.get(d.owner()).is_some_and(|ids| {
                     ids.iter()

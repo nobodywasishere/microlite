@@ -1264,14 +1264,21 @@ impl Live {
                 .map(|index| index.paths.clone())
                 .unwrap_or_default();
             let owner = owner.to_owned();
-            let cache = fragments
-                .as_deref_mut()
-                .filter(|_| fallback.is_none() && source.len() >= 4096);
-            let mut fragment = if let Some(index) = cache
+            // A provisional field may need the method body to confirm implicit
+            // storage. All other fallback checks only consult declarations.
+            let cache = fragments.as_deref_mut().filter(|_| {
+                source.len() >= 4096
+                    && fallback.as_ref().is_none_or(|ids| {
+                        original.declarations[ids.clone()]
+                            .iter()
+                            .all(|d| d.kind != DeclarationKind::Field)
+                    })
+            });
+            let (mut fragment, document) = if let Some(index) = cache
                 .as_ref()
                 .and_then(|c| c.get(&generated, &source, &owner))
             {
-                index
+                (index, None)
             } else {
                 let Some(rendered) =
                     Index::rendered_fragment(&generated, &mut parser, source, &owner)
@@ -1283,25 +1290,23 @@ impl Live {
                     }
                     continue;
                 };
-                if let Some(ids) = fallback {
-                    for id in ids {
-                        let d = &original.declarations[id];
-                        if !rendered.confirms(d) {
-                            conflicts.entry(i).or_default().insert(id);
-                        } else if d.macro_origin == Some(crate::index::MacroOrigin::Provisional) {
-                            let index =
-                                overlays[i].get_or_insert_with(|| original.overlay(&generated));
-                            index.declarations[id].macro_origin =
-                                Some(crate::index::MacroOrigin::Live);
-                        }
+                let (index, doc) = rendered.into_parts();
+                (index, Some(doc))
+            };
+            if let Some(ids) = fallback {
+                for id in ids {
+                    let d = &original.declarations[id];
+                    if !fragment.confirms_fallback(d, document.as_ref()) {
+                        conflicts.entry(i).or_default().insert(id);
+                    } else if d.macro_origin == Some(crate::index::MacroOrigin::Provisional) {
+                        let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
+                        index.declarations[id].macro_origin = Some(crate::index::MacroOrigin::Live);
                     }
                 }
-                let (index, source) = rendered.into_parts();
-                if let Some(cache) = cache {
-                    cache.save(source, &owner, &index);
-                }
-                index
-            };
+            }
+            if let (Some(cache), Some(doc)) = (cache, document) {
+                cache.save(doc.text, &owner, &fragment);
+            }
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
             }
