@@ -151,6 +151,10 @@ impl AnalysisHost {
         if !matches!(change, Edit(..) | Scope | Rebuilt(_)) {
             self.programs.alternates.get_mut().unwrap().clear();
         }
+        let edited = match &change {
+            Edit(uri, ..) => Some(*uri),
+            _ => None,
+        };
         self.memo.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {
@@ -258,7 +262,7 @@ impl AnalysisHost {
                 file.report.take();
             }
         }
-        self.programs.evict_stale(rev, sdk_batch);
+        self.programs.evict_stale(rev, sdk_batch, edited);
     }
 
     fn reset_program(&mut self) {
@@ -447,10 +451,16 @@ impl Revisions {
 }
 
 impl Programs {
-    fn evict_stale(&mut self, rev: &Revisions, sdk_batch: bool) {
+    fn evict_stale(&mut self, rev: &Revisions, sdk_batch: bool, edited: Option<&str>) {
         if rev.membership == rev.now || rev.imports == rev.now {
             if !sdk_batch {
-                self.discovery.take();
+                // Import edges belong to every enclosing project. Membership
+                // changes can also affect external lookups and missing paths.
+                for (root, slot) in &mut self.discovery {
+                    if rev.membership == rev.now || edited.is_none_or(|uri| uri.starts_with(root)) {
+                        slot.take();
+                    }
+                }
             }
             self.graphs.get_mut().unwrap().retain(|m| {
                 m.at >= rev.membership

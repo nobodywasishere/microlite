@@ -86,7 +86,7 @@ struct Programs {
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
     alternates: Mutex<VecDeque<std::sync::Arc<discovery::Alternate>>>,
-    discovery: OnceLock<HashMap<String, discovery::Discovery>>,
+    discovery: HashMap<String, OnceLock<Box<discovery::Discovery>>>,
     projects: Vec<Project>,
     shard_roots: HashSet<String>,
     default_target: crate::target::Target,
@@ -99,7 +99,7 @@ impl Default for Programs {
             graph_snapshot: Mutex::default(),
             graphs: Mutex::default(),
             alternates: Mutex::default(),
-            discovery: OnceLock::new(),
+            discovery: HashMap::new(),
             projects: vec![],
             shard_roots: HashSet::new(),
             default_target: crate::target::Target::host_defaults(),
@@ -193,6 +193,10 @@ impl AnalysisHost {
         windows_files: bool,
     ) {
         self.invalidate(ChangeSet::Target(None));
+        self.programs.discovery = projects
+            .iter()
+            .map(|p| (p.root.clone(), OnceLock::new()))
+            .collect();
         self.programs.projects = projects;
         self.programs.default_target = target;
         self.workspace.windows_files = windows_files;

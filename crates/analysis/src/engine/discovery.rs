@@ -194,17 +194,8 @@ impl AnalysisHost {
         if !project.discovers_library() {
             return None;
         }
-        self.programs
-            .discovery
-            .get_or_init(|| {
-                self.programs
-                    .projects
-                    .iter()
-                    .filter(|p| p.discovers_library())
-                    .map(|p| (p.root.clone(), self.discover(p)))
-                    .collect()
-            })
-            .get(&project.root)
+        let slot = self.programs.discovery.get(&project.root)?;
+        Some(slot.get_or_init(|| Box::new(self.discover(project))))
     }
 
     pub(super) fn program_roots(&self, uri: &str) -> Vec<String> {
@@ -267,14 +258,11 @@ impl AnalysisHost {
     fn discover(&self, project: &Project) -> Discovery {
         let mut g = Discovery::default();
         let mut suites: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        use crate::requires::Files;
         let paths: BTreeSet<_> = self
-            .workspace
-            .disk
-            .keys()
-            .chain(self.workspace.open.keys())
+            .under(&project.root)
             .filter(|p| {
                 p.ends_with(".cr")
-                    && p.starts_with(&project.root)
                     && !self
                         .workspace
                         .stdlib_root
@@ -321,7 +309,7 @@ impl AnalysisHost {
             } else {
                 Purpose::Production
             };
-            let i = g.insert(path.clone(), owner.clone(), purpose);
+            let i = g.insert(path.to_owned(), owner.clone(), purpose);
             if purpose == Purpose::Spec
                 && rel.starts_with("spec/")
                 && rel.ends_with("_spec.cr")
@@ -598,9 +586,34 @@ mod tests {
             Some("class Extra; end"),
             Some("file:///sdk"),
         );
-        assert!(s.programs.discovery.get().is_some());
+        assert!(s.programs.discovery["file:///p/"].get().is_some());
         s.finish_indexing(true);
         assert!(s.certain_program(uri));
+    }
+
+    #[test]
+    fn discovery_is_lazy_and_import_edits_invalidate_only_containing_projects() {
+        let mut s = AnalysisHost::default();
+        s.setup(json!({"workspaceFolders":[
+            {"uri":"file:///p"}, {"uri":"file:///p/sub"}, {"uri":"file:///q"}
+        ]}));
+        let main = "file:///p/sub/main.cr";
+        let shared = "file:///p/sub/shared.cr";
+        s.test_open(main, 1, "require \"./shared\"");
+        s.index_source(shared, Some("class Shared; end"), None);
+        s.index_source("file:///q/main.cr", Some("class Other; end"), None);
+        let ready = |s: &AnalysisHost, root: &str| s.programs.discovery[root].get().is_some();
+        assert_eq!(s.program_roots(shared), [main]);
+        assert!(!ready(&s, "file:///p/"));
+        assert!(!ready(&s, "file:///q/"));
+        s.program_roots("file:///p/main.cr");
+        s.program_roots("file:///q/main.cr");
+        assert!(ready(&s, "file:///p/"));
+        s.change_text(main, 2, "class Main; end");
+        assert!(!ready(&s, "file:///p/"));
+        assert!(!ready(&s, "file:///p/sub/"));
+        assert!(ready(&s, "file:///q/"));
+        assert_eq!(s.program_roots(shared), [shared]);
     }
 
     #[test]
@@ -615,7 +628,7 @@ mod tests {
             (3, "require \"./next\"", false),
         ] {
             s.change_text(uri, version, text);
-            assert_eq!(s.programs.discovery.get().is_some(), kept);
+            assert_eq!(s.programs.discovery["file:///p/"].get().is_some(), kept);
         }
     }
 
