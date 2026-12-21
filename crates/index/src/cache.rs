@@ -48,13 +48,17 @@ impl IndexCache {
         if !self.changed && self.previous.is_empty() {
             return None;
         }
-        let entries: BTreeMap<_, _> = self
-            .current
-            .iter()
-            .map(|(k, v)| (*k, v.as_slice()))
-            .collect();
-        let data = postcard::to_allocvec(&entries).ok()?;
-        Some([VERSION, &fingerprint(&data).to_le_bytes(), &data].concat())
+        // Reserve the header and serialize directly into the final buffer.
+        // Postcard uses at most ten bytes per u64 key or length.
+        let offset = VERSION.len() + 8;
+        let capacity = offset + 10 + self.current.values().map(|v| v.len() + 20).sum::<usize>();
+        let mut bytes = Vec::with_capacity(capacity);
+        bytes.extend_from_slice(VERSION);
+        bytes.resize(offset, 0);
+        let mut bytes = postcard::to_extend(&self.current, bytes).ok()?;
+        let hash = fingerprint(&bytes[offset..]);
+        bytes[VERSION.len()..offset].copy_from_slice(&hash.to_le_bytes());
+        Some(bytes)
     }
 
     pub fn contains(&self, key: u64) -> bool {
@@ -121,6 +125,21 @@ impl Index {
 mod tests {
     use super::*;
     use crate::observable::Changes;
+
+    #[test]
+    fn single_buffer_matches_previous_snapshot_format() {
+        let mut cache = IndexCache::default();
+        cache.write(u64::MAX, &vec![42u8; 256]);
+        cache.write(0, &());
+        let entries: BTreeMap<_, _> = cache
+            .current
+            .iter()
+            .map(|(k, v)| (*k, v.as_slice()))
+            .collect();
+        let data = postcard::to_allocvec(&entries).unwrap();
+        let expected = [VERSION, &fingerprint(&data).to_le_bytes(), &data].concat();
+        assert_eq!(cache.finish().unwrap(), expected);
+    }
 
     fn snapshot(sources: &[&str]) -> Vec<u8> {
         let mut cache = IndexCache::default();
