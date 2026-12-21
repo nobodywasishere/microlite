@@ -84,7 +84,7 @@ impl Server {
         issues: &mut Vec<crate::world::Diagnostic>,
     ) -> Option<()> {
         let mut roots: Vec<_> = self.program_roots(uri).into_iter().skip(1).collect();
-        if let Some(project) = Project::find(&self.projects, uri) {
+        if let Some(project) = Project::find(&self.programs.projects, uri) {
             // Outside an explicit entrypoint, program_files falls back to
             // the file alone. That cannot prove a type is unavailable.
             if !project.discovers_library()
@@ -183,6 +183,7 @@ impl Server {
             return root;
         }
         let workspace = self
+            .programs
             .projects
             .iter()
             .find_map(|p| prefix(&p.root))
@@ -191,7 +192,7 @@ impl Server {
             .rmatch_indices('/')
             .map(|(i, _)| &uri[..=i])
             .take_while(|dir| dir.len() > workspace.len())
-            .find(|dir| self.shard_roots.contains(*dir))
+            .find(|dir| self.programs.shard_roots.contains(*dir))
             .unwrap_or(workspace);
         let mut rest = &uri[root.len()..];
         if root.is_empty()
@@ -215,7 +216,7 @@ impl Server {
         // retain the normal expansion path for generated targets.
         if self.index_state == IndexState::Scanning
             && request.method == Query::Definition
-            && Project::find(&self.projects, uri).is_some_and(Project::discovers_library)
+            && Project::find(&self.programs.projects, uri).is_some_and(Project::discovers_library)
             && !self.is_template(uri)
         {
             let result = self.query_in(request, self.reachable(uri), &mut None)?;

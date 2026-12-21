@@ -77,7 +77,7 @@ impl Server {
                     .stdlib_root
                     .as_ref()
                     .is_some_and(|root| uri.starts_with(root)))
-                || index.skipped(Project::find(&self.projects, uri))
+                || index.skipped(Project::find(&self.programs.projects, uri))
             {
                 continue;
             }

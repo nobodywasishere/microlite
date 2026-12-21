@@ -18,7 +18,8 @@ impl Server {
                 .stdlib_root
                 .as_ref()
                 .is_some_and(|root| uri.starts_with(root))
-            && (self.projects.is_empty() || Project::find(&self.projects, uri).is_some())
+            && (self.programs.projects.is_empty()
+                || Project::find(&self.programs.projects, uri).is_some())
             && self.source(uri).is_some()
     }
 

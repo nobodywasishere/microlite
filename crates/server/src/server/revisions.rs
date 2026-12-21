@@ -139,22 +139,22 @@ impl Server {
         // those at finish_indexing, before rename and diagnostics run.
         let sdk_batch = self.index_state == IndexState::Scanning
             && matches!(&change, Disk { sdk: true, uri, .. }
-                if self.sdk_file(uri) && Project::find(&self.projects, uri).is_none());
+                if self.sdk_file(uri) && Project::find(&self.programs.projects, uri).is_none());
         // Only extend a snapshot within the same saved workspace. Opening
         // another byte-identical buffer does not change the source inputs.
         if !matches!(change, Scope | Rebuilt(_) | Overlay { changed: false, .. }) {
-            self.graph_snapshot.get_mut().unwrap().take();
+            self.programs.graph_snapshot.get_mut().unwrap().take();
         }
         // A primary rebuild does not change an independently validated
         // consumer. SDK switches invalidate its borrowed prelude separately.
         if !matches!(change, Edit(..) | Scope | Rebuilt(_)) {
-            self.alternates.get_mut().unwrap().clear();
+            self.programs.alternates.get_mut().unwrap().clear();
         }
         self.memo.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {
                 let discarded = !sdk
-                    && Project::find(&self.projects, uri)
+                    && Project::find(&self.programs.projects, uri)
                         .map(|p| p.root.clone())
                         .is_some_and(|root| self.discard_expansions(&root));
                 if !current {
@@ -256,18 +256,7 @@ impl Server {
                 file.report.take();
             }
         }
-        if rev.membership == rev.now || rev.imports == rev.now {
-            if !sdk_batch {
-                self.discovery.take();
-            }
-            self.graphs.get_mut().unwrap().retain(|m| {
-                m.at >= rev.membership
-                    && m.value
-                        .paths
-                        .iter()
-                        .all(|path| rev.files.get(path).is_some_and(|file| m.at >= file.imports))
-            });
-        }
+        self.programs.evict_stale(rev, sdk_batch);
     }
 
     fn reset_program(&mut self) {
@@ -289,15 +278,13 @@ impl Server {
         let impact = self.macros.replace_index(uri, f, &next, sdk_file);
         self.memo.revisions.edited(uri, &impact);
         let changes = impact.declarations;
-        let programs = self.alternates.get_mut().unwrap();
-        if impact.shared_inputs {
-            programs.clear();
-        } else {
-            programs.retain_mut(|program| {
-                std::sync::Arc::get_mut(program)
-                    .is_some_and(|program| program.refresh(uri, &f.index, &next, &self.macros.live))
-            });
-        }
+        self.programs.refresh_alternates(
+            uri,
+            &f.index,
+            &next,
+            &self.macros.live,
+            impact.shared_inputs,
+        );
         // A change confined to one method can reuse other methods' slots
         // only when the declarations they read are unchanged.
         let body = old
@@ -449,6 +436,41 @@ impl Revisions {
         } else if impact.imports {
             self.imports = self.now;
             self.files.get_mut(uri).unwrap().imports = self.now;
+        }
+    }
+}
+
+impl Programs {
+    fn evict_stale(&mut self, rev: &Revisions, sdk_batch: bool) {
+        if rev.membership == rev.now || rev.imports == rev.now {
+            if !sdk_batch {
+                self.discovery.take();
+            }
+            self.graphs.get_mut().unwrap().retain(|m| {
+                m.at >= rev.membership
+                    && m.value
+                        .paths
+                        .iter()
+                        .all(|path| rev.files.get(path).is_some_and(|file| m.at >= file.imports))
+            });
+        }
+    }
+    fn refresh_alternates(
+        &mut self,
+        uri: &str,
+        old: &Index,
+        next: &Index,
+        live: &crate::macros::Live,
+        shared_inputs: bool,
+    ) {
+        let programs = self.alternates.get_mut().unwrap();
+        if shared_inputs {
+            programs.clear();
+        } else {
+            programs.retain_mut(|program| {
+                std::sync::Arc::get_mut(program)
+                    .is_some_and(|program| program.refresh(uri, old, next, live))
+            });
         }
     }
 }

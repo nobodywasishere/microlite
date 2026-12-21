@@ -46,7 +46,7 @@ fn library_name(manifest: &str) -> Option<&str> {
 
 impl Server {
     pub fn root_manifest(&self, uri: &str) -> bool {
-        self.projects.iter().any(|p| {
+        self.programs.projects.iter().any(|p| {
             p.discovers_library()
                 && uri
                     .rsplit_once('/')
@@ -79,6 +79,7 @@ impl Server {
         {
             let dir = &uri[..uri.len() - name.len()];
             if let Some(project) = self
+                .programs
                 .projects
                 .iter_mut()
                 .find(|p| p.root == dir && p.discovers_library())
@@ -94,9 +95,9 @@ impl Server {
             }
             let root = self.shard_key(dir);
             let changed = if text.is_some() {
-                self.shard_roots.insert(root.into_owned())
+                self.programs.shard_roots.insert(root.into_owned())
             } else {
-                self.shard_roots.remove(root.as_ref())
+                self.programs.shard_roots.remove(root.as_ref())
             };
             if changed {
                 self.invalidate(ChangeSet::Input(Some(dir)));
@@ -131,7 +132,8 @@ impl Server {
                 let keys = key.map(|key| {
                     use std::hash::{DefaultHasher, Hash, Hasher};
                     let mut h = DefaultHasher::new();
-                    let targets = Project::target_key(&self.projects, &self.default_target);
+                    let targets =
+                        Project::target_key(&self.programs.projects, &self.programs.default_target);
                     (key, targets, macro_sdk).hash(&mut h);
                     (key, h.finish())
                 });
@@ -187,8 +189,12 @@ impl Server {
                         if macro_sdk {
                             self.macros.macro_api = MacroApi::collect(&doc, uri, &paths);
                         }
-                        let index =
-                            Project::collect(&paths, &self.projects, &self.default_target, &doc);
+                        let index = Project::collect(
+                            &paths,
+                            &self.programs.projects,
+                            &self.programs.default_target,
+                            &doc,
+                        );
                         (doc, index)
                     };
                     let key = keys.map(|(k, scoped_key)| {
@@ -261,7 +267,7 @@ impl Server {
             return true;
         };
         !matches!(scheme, "file" | "untitled")
-            && !self.projects.iter().any(|p| {
+            && !self.programs.projects.iter().any(|p| {
                 p.root
                     .split_once(':')
                     .is_some_and(|(root, _)| root == scheme)
@@ -287,7 +293,12 @@ impl Server {
         } else {
             Default::default()
         };
-        let mut index = Project::collect(&paths, &self.projects, &self.default_target, &doc);
+        let mut index = Project::collect(
+            &paths,
+            &self.programs.projects,
+            &self.programs.default_target,
+            &doc,
+        );
         // Programs already use the open or saved file. A different buffer is
         // an edit of it, which only invalidates what its declarations affect.
         // Only a file that is new to every program resets them all.
@@ -339,8 +350,8 @@ impl Server {
             f.index.reindex_body(&f.doc).unwrap_or_else(|| {
                 Project::collect(
                     &Default::default(),
-                    &self.projects,
-                    &self.default_target,
+                    &self.programs.projects,
+                    &self.programs.default_target,
                     &f.doc,
                 )
             })

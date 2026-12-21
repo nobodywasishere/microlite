@@ -161,7 +161,7 @@ impl Server {
 
     fn initialize(&mut self, params: &Value) -> Reply {
         self.invalidate(ChangeSet::Target(None));
-        self.projects = Project::folders(params);
+        self.programs.projects = Project::folders(params);
         self.client.completion_label_details = params["capabilities"]["textDocument"]["completion"]
             ["completionItem"]["labelDetailsSupport"]
             .as_bool()
@@ -172,7 +172,7 @@ impl Server {
         self.client.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
             .as_bool()
             .unwrap_or(true);
-        self.default_target = crate::target::Target::detect(params, vec![], None);
+        self.programs.default_target = crate::target::Target::detect(params, vec![], None);
         Ok(json!({
             "capabilities":{"textDocumentSync":1,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,
                 "documentOnTypeFormattingProvider":{"firstTriggerCharacter":"\n"},
@@ -189,6 +189,7 @@ impl Server {
 
     fn select_entrypoint(&mut self, root: String, name: &str) -> Reply {
         let project = self
+            .programs
             .projects
             .iter_mut()
             .find(|p| p.root == root)

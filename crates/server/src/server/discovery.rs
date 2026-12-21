@@ -172,9 +172,11 @@ impl Server {
         if !project.discovers_library() {
             return None;
         }
-        self.discovery
+        self.programs
+            .discovery
             .get_or_init(|| {
-                self.projects
+                self.programs
+                    .projects
                     .iter()
                     .filter(|p| p.discovers_library())
                     .map(|p| (p.root.clone(), self.discover(p)))
@@ -184,7 +186,9 @@ impl Server {
     }
 
     pub(super) fn program_roots(&self, uri: &str) -> Vec<String> {
-        let Some(g) = Project::find(&self.projects, uri).and_then(|p| self.discovery_for(p)) else {
+        let Some(g) =
+            Project::find(&self.programs.projects, uri).and_then(|p| self.discovery_for(p))
+        else {
             return vec![];
         };
         g.memberships(uri)
@@ -196,7 +200,9 @@ impl Server {
     // A single safe declaration is insufficient if another compilation
     // can bind its callers differently. Explicit targets retain their rules.
     pub(super) fn certain_program(&self, uri: &str) -> bool {
-        let Some(g) = Project::find(&self.projects, uri).and_then(|p| self.discovery_for(p)) else {
+        let Some(g) =
+            Project::find(&self.programs.projects, uri).and_then(|p| self.discovery_for(p))
+        else {
             return true;
         };
         let mut roots = g.memberships(uri);
@@ -217,7 +223,9 @@ impl Server {
     // Navigation may have several equally applicable production programs.
     // A test or tool consuming the library must not supply production members.
     pub(super) fn alternative_roots(&self, uri: &str) -> Vec<String> {
-        let Some(g) = Project::find(&self.projects, uri).and_then(|p| self.discovery_for(p)) else {
+        let Some(g) =
+            Project::find(&self.programs.projects, uri).and_then(|p| self.discovery_for(p))
+        else {
             return vec![];
         };
         let Some(&file) = g.ids.get(uri) else {
@@ -265,7 +273,8 @@ impl Server {
                 || owner
                     .strip_prefix(self.shard_key(&project.root).as_ref())
                     .is_some_and(|suffix| suffix.contains("/lib/"))
-                || Project::find(&self.projects, path).is_none_or(|p| p.root != project.root)
+                || Project::find(&self.programs.projects, path)
+                    .is_none_or(|p| p.root != project.root)
             {
                 Purpose::Dependency
             } else if rel.starts_with("spec/") || rel.starts_with("src/") && rel.contains("/spec/")
@@ -343,7 +352,7 @@ impl Server {
 
     #[doc(hidden)]
     pub fn inspect_programs(&self) -> Value {
-        let project = &self.projects[0];
+        let project = &self.programs.projects[0];
         let g = self.discover(project);
         let relative = |s: &str| s.trim_start_matches(&project.root).to_owned();
         let names = |ids: &[usize]| {
@@ -426,14 +435,15 @@ impl Server {
             return None;
         }
         let mut snapshot = {
-            let recent = self.alternates.lock().unwrap();
+            let recent = self.programs.alternates.lock().unwrap();
             if let Some(program) = recent.iter().find(|p| p.root == root) {
                 profile::expansion("hit", root);
                 return Some(program.clone());
             }
             // Borrow across expansion without holding a lock. A later
             // references request may reach more roots than navigation did.
-            self.graph_snapshot
+            self.programs
+                .graph_snapshot
                 .lock()
                 .unwrap()
                 .take_if(|s| s.remaining > 0)
@@ -443,10 +453,10 @@ impl Server {
             self.expand_alternate(uri, root, cache, snapshot.as_mut().map(|s| &mut s.cache));
         if let Some(mut pending) = snapshot {
             pending.remaining -= 1;
-            *self.graph_snapshot.lock().unwrap() = Some(pending);
+            *self.programs.graph_snapshot.lock().unwrap() = Some(pending);
         }
         let program = std::sync::Arc::new(program?);
-        let mut recent = self.alternates.lock().unwrap();
+        let mut recent = self.programs.alternates.lock().unwrap();
         recent.push_front(program.clone());
         recent.truncate(ALTERNATE_LIMIT);
         Some(program)
@@ -547,7 +557,7 @@ mod tests {
             Some("class Extra; end"),
             Some("file:///sdk"),
         );
-        assert!(s.discovery.get().is_some());
+        assert!(s.programs.discovery.get().is_some());
         s.finish_indexing(true);
         assert!(s.certain_program(uri));
     }
@@ -566,7 +576,7 @@ mod tests {
             (3, "require \"./next\"", false),
         ] {
             s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
-            assert_eq!(s.discovery.get().is_some(), kept);
+            assert_eq!(s.programs.discovery.get().is_some(), kept);
         }
     }
 
@@ -599,7 +609,7 @@ mod tests {
                 .constants
                 .contains_key("Account")
         );
-        let programs = s.alternates.get_mut().unwrap();
+        let programs = s.programs.alternates.get_mut().unwrap();
         assert_eq!(programs.len(), 1);
         assert!(
             programs[0]
@@ -638,11 +648,11 @@ class User; end",
         assert_eq!(expected.as_array().unwrap().len(), 2);
         for (version, text) in [(2, "User.new\n# comment"), (3, source)] {
             s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
-            assert_eq!(s.alternates.get_mut().unwrap().len(), 1);
+            assert_eq!(s.programs.alternates.get_mut().unwrap().len(), 1);
             assert_eq!(query(&mut s), expected);
         }
         s.index_source("file:///p/b.cr", Some("class User; end"), None);
-        assert!(s.alternates.get_mut().unwrap().is_empty());
+        assert!(s.programs.alternates.get_mut().unwrap().is_empty());
         assert_eq!(query(&mut s).as_array().unwrap().len(), 1);
     }
 

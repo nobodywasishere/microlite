@@ -176,7 +176,7 @@ impl Server {
         Some(Inputs {
             host: self,
             origin: uri,
-            root: &Project::find(&self.projects, uri)?.root,
+            root: &Project::find(&self.programs.projects, uri)?.root,
         })
     }
 
@@ -267,7 +267,7 @@ impl MacroHost for Server {
         if path.is_empty() || path.len() > 4096 || path.contains(['\0', '*']) {
             return None;
         }
-        let project = self.projects.iter().find(|p| p.root == root)?;
+        let project = self.programs.projects.iter().find(|p| p.root == root)?;
         if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
             let relative = requires::project_path(root, path)?;
             return self
@@ -286,7 +286,7 @@ impl MacroHost for Server {
     }
 
     fn run(&self, root: &str, uri: String, argv: Vec<String>) -> Option<String> {
-        let project = Project::find(&self.projects, &uri)?;
+        let project = Project::find(&self.programs.projects, &uri)?;
         // The result depends on whether the generator has unsaved changes.
         // Saving, reverting or closing it must re-evaluate this macro.
         self.macros
@@ -348,7 +348,7 @@ impl MacroHost for Server {
             .map(|s| format!("{root}{s}"))
             .collect();
         let uri = candidates.first()?;
-        if Project::find(&self.projects, uri)?.root != root {
+        if Project::find(&self.programs.projects, uri)?.root != root {
             return None;
         }
         for key in &candidates {

@@ -25,7 +25,7 @@ impl Files for Server {
 
 impl Server {
     fn resolver<'a>(&'a self, uri: &'a str, project: Option<&'a Project>) -> Resolver<'a, Self> {
-        let target = project.map_or(&self.default_target, |p| &p.program().target);
+        let target = project.map_or(&self.programs.default_target, |p| &p.program().target);
         Resolver {
             files: self,
             uri,
@@ -45,12 +45,12 @@ impl Server {
     }
 
     pub(crate) fn imports(&self, uri: &str, path: &str) -> Vec<String> {
-        self.resolver(uri, Project::find(&self.projects, uri))
+        self.resolver(uri, Project::find(&self.programs.projects, uri))
             .imports(path)
     }
 
     pub(super) fn require_links(&self, uri: &str, doc: &Document) -> Value {
-        let resolver = self.resolver(uri, Project::find(&self.projects, uri));
+        let resolver = self.resolver(uri, Project::find(&self.programs.projects, uri));
         Value::Array(
             resolver
                 .links(doc)
@@ -71,7 +71,7 @@ impl Server {
         doc: &Document,
         byte: usize,
     ) -> Option<Value> {
-        let resolver = self.resolver(uri, Project::find(&self.projects, uri));
+        let resolver = self.resolver(uri, Project::find(&self.programs.projects, uri));
         let Completion {
             range,
             closed,

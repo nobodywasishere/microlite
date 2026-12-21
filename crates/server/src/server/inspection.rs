@@ -41,7 +41,7 @@ impl Server {
 
 impl Server {
     pub fn program_status(&self, uri: &str, check_membership: bool) -> Value {
-        let Some(project) = Project::find(&self.projects, uri) else {
+        let Some(project) = Project::find(&self.programs.projects, uri) else {
             return Value::Null;
         };
         let mut result = json!({"entrypoints":project.program().entries,

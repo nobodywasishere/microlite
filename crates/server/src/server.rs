@@ -96,22 +96,41 @@ struct ExpansionState {
     macro_api: crate::analysis::macro_api::MacroApi,
 }
 
+struct Programs {
+    graph_cache: Option<IndexCache>,
+    graph_snapshot: Mutex<Option<graph_cache::GraphSnapshot>>,
+    // Only project entrypoints and SDK preludes are shared. Keep URIs, never
+    // borrowed or stale indexes. A leaf file's own graph is short lived.
+    graphs: Mutex<Vec<GraphMemo>>,
+    alternates: Mutex<VecDeque<std::sync::Arc<discovery::Alternate>>>,
+    discovery: OnceLock<HashMap<String, discovery::Discovery>>,
+    projects: Vec<Project>,
+    shard_roots: HashSet<String>,
+    default_target: crate::target::Target,
+}
+
+impl Default for Programs {
+    fn default() -> Self {
+        Self {
+            graph_cache: None,
+            graph_snapshot: Mutex::default(),
+            graphs: Mutex::default(),
+            alternates: Mutex::default(),
+            discovery: OnceLock::new(),
+            projects: vec![],
+            shard_roots: HashSet::new(),
+            default_target: crate::target::Target::detect(&Value::Null, vec![], None),
+        }
+    }
+}
+
 pub struct Server {
     // Only the initial on-disk indexes share a permanent table. A replacement
     // owns its generation so discarded edits and saves can release their IDs.
     paths: crate::types::Interner,
     sdk_cache: Option<IndexCache>,
     project_cache: Option<IndexCache>,
-    graph_cache: Option<IndexCache>,
-    graph_snapshot: Mutex<Option<graph_cache::GraphSnapshot>>,
     parser: Parser,
-    // Only project entrypoints and SDK preludes are shared. Keep URIs, never
-    // borrowed or stale indexes. A leaf file's own graph is short lived.
-    graphs: Mutex<Vec<GraphMemo>>,
-    alternates: Mutex<VecDeque<std::sync::Arc<discovery::Alternate>>>,
-    discovery: OnceLock<HashMap<String, discovery::Discovery>>,
-    pub(crate) projects: Vec<Project>,
-    shard_roots: HashSet<String>,
     windows_files: bool,
     // Retain workspace text for on-demand reference searches, never SDK trees.
     pub(crate) sources: BTreeMap<String, Source>,
@@ -119,37 +138,30 @@ pub struct Server {
     index_state: IndexState,
     pub(crate) disk: BTreeMap<String, Index>,
     pub(crate) stdlib_root: Option<String>,
-    pub(crate) default_target: crate::target::Target,
     pub(crate) open: BTreeMap<String, OpenFile>,
     memo: AnalysisCache,
     client: ClientState,
     macros: ExpansionState,
+    programs: Programs,
 }
 
 impl Default for Server {
     fn default() -> Self {
         Self {
+            programs: Default::default(),
             macros: Default::default(),
             client: Default::default(),
             memo: Default::default(),
             paths: Default::default(),
             sdk_cache: None,
             project_cache: None,
-            graph_cache: None,
-            graph_snapshot: Mutex::default(),
             parser: crate::parser(),
-            graphs: Mutex::default(),
-            alternates: Mutex::default(),
-            discovery: OnceLock::new(),
-            projects: vec![],
-            shard_roots: HashSet::new(),
             windows_files: cfg!(windows),
             sources: BTreeMap::new(),
             spellings: Spellings::default(),
             index_state: IndexState::Ready,
             disk: BTreeMap::new(),
             stdlib_root: None,
-            default_target: crate::target::Target::detect(&Value::Null, vec![], None),
             open: BTreeMap::new(),
         }
     }
@@ -282,7 +294,7 @@ impl Server {
             disk: &self.disk,
             sources: &self.sources,
             spellings: &self.spellings,
-            projects: &self.projects,
+            projects: &self.programs.projects,
             stdlib_root: self.stdlib_root.as_deref(),
         }
     }
@@ -336,7 +348,7 @@ impl Server {
             .filter_map(|uri| {
                 Some(
                     self.index(uri)?
-                        .imports_for(Project::find(&self.projects, uri)),
+                        .imports_for(Project::find(&self.programs.projects, uri)),
                 )
             })
             .flatten()
@@ -362,7 +374,8 @@ impl Server {
     }
 
     pub(crate) fn target(&self, uri: &str) -> &crate::target::Target {
-        Project::find(&self.projects, uri).map_or(&self.default_target, |p| &p.program().target)
+        Project::find(&self.programs.projects, uri)
+            .map_or(&self.programs.default_target, |p| &p.program().target)
     }
 
     // The optional native reflection host must use the same selection as
@@ -370,6 +383,7 @@ impl Server {
     pub fn reflection_inputs(&self, root_uri: &str) -> Option<(Option<&str>, &[String])> {
         let root = root_uri.trim_end_matches('/');
         let p = self
+            .programs
             .projects
             .iter()
             .find(|p| p.root.trim_end_matches('/') == root)?
@@ -414,7 +428,7 @@ impl Server {
     // visits shared dependencies too late for some consumers. Schedule
     // expansion on DFS exit, leaving declaration and lookup IDs intact.
     fn macro_order(&self, uri: &str, files: &Scope<'_>, cached: Option<&str>) -> Vec<usize> {
-        let project = Project::find(&self.projects, uri);
+        let project = Project::find(&self.programs.projects, uri);
         let mut unseen: HashMap<_, _> = files
             .iter()
             .enumerate()
@@ -473,18 +487,18 @@ impl Server {
         // must validate the SDK key again before loading the project graph.
         if cache.is_some() {
             self.macros.sdk = Default::default();
-            self.graph_cache = cache;
+            self.programs.graph_cache = cache;
         }
         self.invalidate(ChangeSet::Scope);
         Err(dispatch::CANCELLED)
     }
 
     fn rebuild_live(&mut self, uri: &str) -> dispatch::Reply<()> {
-        let target = Project::find(&self.projects, uri)
-            .map_or(&self.default_target, |p| &p.program().target);
+        let target = Project::find(&self.programs.projects, uri)
+            .map_or(&self.programs.default_target, |p| &p.program().target);
         // A partial scan can answer queries, but cannot attest to a graph.
         let mut cache = if self.index_state == IndexState::Ready {
-            self.graph_cache.take()
+            self.programs.graph_cache.take()
         } else {
             None
         };
@@ -501,7 +515,7 @@ impl Server {
             && !self.macros.sdk.matches(&self.sdk_files(uri, root), target)
         {
             // Some alternates borrow this SDK instead of keeping their own.
-            self.alternates.get_mut().unwrap().clear();
+            self.programs.alternates.get_mut().unwrap().clear();
             let mut outgoing = std::mem::take(&mut self.macros.sdk);
             let mut previous = self.macros.previous_sdk.take();
             let files = self.sdk_files(uri, root);
@@ -572,7 +586,7 @@ impl Server {
         };
         self.macros.live = graph;
         if let Some(cache) = cache {
-            *self.graph_snapshot.get_mut().unwrap() = Some(graph_cache::GraphSnapshot {
+            *self.programs.graph_snapshot.get_mut().unwrap() = Some(graph_cache::GraphSnapshot {
                 cache,
                 remaining: discovery::ALTERNATE_LIMIT,
             });
@@ -642,7 +656,7 @@ impl Server {
         if !live.complete_for("") || !sdk.complete_for("") {
             return None;
         }
-        let project = Project::find(&self.projects, uri);
+        let project = Project::find(&self.programs.projects, uri);
         let target = self.target(uri);
         target.arch?;
         target.os?;
@@ -773,6 +787,7 @@ impl Server {
         // keys on hits and compute outside the lock for native search workers.
         let matches = |m: &GraphMemo| m.key.0 == key.0 && m.key.1 == key.1;
         let cached = self
+            .programs
             .graphs
             .lock()
             .unwrap()
@@ -792,7 +807,7 @@ impl Server {
         let files = cached.unwrap_or_else(|| {
             let prior = std::mem::take(&mut cache.incomplete);
             let files = self.graph(&key.1, project, cache);
-            let mut graphs = self.graphs.lock().unwrap();
+            let mut graphs = self.programs.graphs.lock().unwrap();
             if !graphs.iter().any(matches) {
                 if graphs.len() >= 32 {
                     graphs.remove(0);
@@ -824,7 +839,7 @@ impl Server {
     ) -> Scope<'a> {
         // A leaf file such as a view can use siblings imported by its program.
         // Never merge a different target just because it shares the workspace.
-        let project = Project::find(&self.projects, uri);
+        let project = Project::find(&self.programs.projects, uri);
         if let Some(project) = project {
             if !implicit_member && let Some(root) = self.program_roots(uri).first() {
                 return self.shared_graph(root.clone(), Some(project), cache);
@@ -880,7 +895,7 @@ impl Server {
         selected: Option<&str>,
     ) -> (Scope<'a>, Scope<'a>) {
         let template = self.is_template(uri);
-        let project = Project::find(&self.projects, uri);
+        let project = Project::find(&self.programs.projects, uri);
         let prelude = self.stdlib_root.as_ref().and_then(|root| {
             let path = format!("{root}prelude.cr");
             self.index(&path)?;
@@ -1517,7 +1532,8 @@ end
                 .collect::<Vec<_>>()
         };
         let roots = |s: &Server| {
-            s.graphs
+            s.programs
+                .graphs
                 .lock()
                 .unwrap()
                 .iter()

@@ -40,10 +40,9 @@ impl Server {
             return false;
         }
         self.clear_reflected_sdk();
-        self.macros
-            .expansions
-            .files
-            .retain(|uri, _| Project::find(&self.projects, uri).is_none_or(|p| p.root != root));
+        self.macros.expansions.files.retain(|uri, _| {
+            Project::find(&self.programs.projects, uri).is_none_or(|p| p.root != root)
+        });
         true
     }
 
@@ -67,7 +66,7 @@ impl Server {
     pub(super) fn expanded_index(&self, uri: &str) -> Option<(&str, &Index)> {
         let (key, snapshot) = self.macros.expansions.files.get_key_value(uri)?;
         if !self.macros.expansions.edited_providers.is_empty()
-            && let Some(project) = Project::find(&self.projects, uri)
+            && let Some(project) = Project::find(&self.programs.projects, uri)
             && self
                 .macros
                 .expansions
@@ -88,7 +87,7 @@ impl Server {
             .remove(uri)
             .is_some();
         if let Some(file) = self.open.get(uri)
-            && let Some(project) = Project::find(&self.projects, uri)
+            && let Some(project) = Project::find(&self.programs.projects, uri)
             && !self.matches_disk(uri, &file.doc)
             && self
                 .disk
@@ -126,8 +125,8 @@ impl Server {
             .count();
         snapshot.index = Project::collect(
             &Default::default(),
-            &self.projects,
-            &self.default_target,
+            &self.programs.projects,
+            &self.programs.default_target,
             doc,
         );
         let empty = HashSet::new();
@@ -149,7 +148,7 @@ impl Server {
 
     pub fn begin_expansions(&mut self, root: &str) -> Option<u64> {
         let root = format!("{}/", root.trim_end_matches('/'));
-        self.projects.iter().find(|p| p.root == root)?;
+        self.programs.projects.iter().find(|p| p.root == root)?;
         // The installed compiler may have taken a different version arm.
         self.reflection_inputs(&root)?;
         self.invalidate(ChangeSet::BeginExpansions(&root));
@@ -168,7 +167,7 @@ impl Server {
         records: &[Expansion],
     ) -> Option<bool> {
         let root = format!("{}/", root.trim_end_matches('/'));
-        self.projects.iter().find(|p| p.root == root)?;
+        self.programs.projects.iter().find(|p| p.root == root)?;
         if self.macros.expansions.pending.get(&root) != Some(&ticket) {
             return Some(false);
         }
@@ -181,7 +180,7 @@ impl Server {
             let uri = uri.as_str();
             if !uri.ends_with(".cr")
                 || !self.sources.contains_key(uri)
-                || Project::find(&self.projects, uri).is_none_or(|p| p.root != root)
+                || Project::find(&self.programs.projects, uri).is_none_or(|p| p.root != root)
             {
                 continue;
             }
@@ -200,7 +199,7 @@ impl Server {
             .iter()
             .filter(|(uri, _)| {
                 !self.sources.contains_key(*uri)
-                    || Project::find(&self.projects, uri).is_some_and(|p| p.root == root)
+                    || Project::find(&self.programs.projects, uri).is_some_and(|p| p.root == root)
             })
             .flat_map(|(_, idx)| {
                 idx.constants.iter().filter_map(|(name, ids)| {
@@ -214,8 +213,8 @@ impl Server {
             let doc = Document::new(&mut self.parser, self.sources[uri].text.clone(), 0);
             let mut index = Project::collect(
                 &Default::default(),
-                &self.projects,
-                &self.default_target,
+                &self.programs.projects,
+                &self.programs.default_target,
                 &doc,
             );
             let mut records = Vec::new();

@@ -13,11 +13,11 @@ pub(super) struct GraphSnapshot {
 
 impl Server {
     pub fn load_graph_cache(&mut self, bytes: &[u8]) {
-        self.graph_cache = Some(IndexCache::load(bytes));
+        self.programs.graph_cache = Some(IndexCache::load(bytes));
     }
 
     pub fn take_graph_cache(&mut self) -> Option<Vec<u8>> {
-        let snapshot = self.graph_snapshot.get_mut().unwrap();
+        let snapshot = self.programs.graph_snapshot.get_mut().unwrap();
         let pending = snapshot.as_mut()?;
         let bytes = pending.cache.checkpoint();
         if pending.remaining == 0 {
@@ -37,10 +37,10 @@ impl Server {
         "live".hash(&mut hash);
         sdk.hash(&mut hash);
         self.target(uri).hash(&mut hash);
-        Project::target_key(&self.projects, &self.default_target).hash(&mut hash);
+        Project::target_key(&self.programs.projects, &self.programs.default_target).hash(&mut hash);
         self.stdlib_root.hash(&mut hash);
         if sdk.is_some() {
-            Project::find(&self.projects, uri)
+            Project::find(&self.programs.projects, uri)
                 .map(|p| &p.root)
                 .hash(&mut hash);
         }
