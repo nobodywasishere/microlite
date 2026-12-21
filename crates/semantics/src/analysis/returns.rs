@@ -974,6 +974,33 @@ impl<'a> Ctx<'a> {
                     pending.push((helper, next));
                     continue;
                 }
+                // A fluent call can wrap a recursive factory. Follow the inner
+                // constructor only when the method preserves this exact type.
+                Summary::Projection {
+                    source,
+                    name,
+                    arity,
+                    block_result: None,
+                } => {
+                    let Summary::ClassCall {
+                        owner,
+                        name: ctor,
+                        call,
+                    } = source.as_ref()
+                    else {
+                        return None;
+                    };
+                    if ctor != "new"
+                        || self.specialize(target, method.owner(), owner)? != target.name.as_str()
+                    {
+                        return None;
+                    }
+                    let instance = self.paths.instance(&target.name);
+                    if self.member_type(&instance, name, true, *arity, None, budget)? != instance {
+                        return None;
+                    }
+                    call
+                }
                 Summary::Construct(call) => call,
                 _ => return None,
             };

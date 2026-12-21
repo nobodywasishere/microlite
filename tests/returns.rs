@@ -942,3 +942,40 @@ end"#;
         json!([])
     );
 }
+
+#[test]
+fn collection_factory_chains_keep_the_specialized_receiver() {
+    let lib = r#"class Bag(T)
+  def initialize(capacity = nil); end
+  def self.new(other : Array(T))
+    Bag(T).new(other.size).concat(other)
+  end
+  def concat(items) : self; self; end
+  def empty? : Bool; false; end
+end
+class Other
+  def unrelated; end
+end"#;
+    let result = query(
+        lib,
+        "items = Bag(String).new([\"x\"])\nitems.¦empty?",
+        "completion",
+    );
+    let items = result.as_array().unwrap();
+    assert!(items.iter().any(|i| i["label"] == "empty?"), "{result}");
+    assert!(!items.iter().any(|i| i["label"] == "unrelated"));
+
+    let different = lib.replace(
+        "concat(items) : self; self",
+        "concat(items) : Other; Other.new",
+    );
+    let result = query(
+        &different,
+        "items = Bag(String).new([\"x\"])\nitems.¦empty?",
+        "completion",
+    );
+    let items = result
+        .as_array()
+        .unwrap_or_else(|| result["items"].as_array().unwrap());
+    assert!(!items.iter().any(|i| i["label"] == "empty?"), "{result}");
+}
