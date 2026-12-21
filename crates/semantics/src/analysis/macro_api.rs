@@ -162,10 +162,9 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>, paths: &crate::typ
                     continue;
                 };
                 let body = Document::new(&mut parser, text, 0);
-                let root = body.tree.root_node();
-                if root.has_error() || !body.recovered_dots.is_empty() {
+                let Some(root) = body.complete_root() else {
                     continue;
-                }
+                };
                 // Substitution can change byte offsets even if line numbers
                 // agree. Translate each endpoint via its last literal segment.
                 let original = |byte| {

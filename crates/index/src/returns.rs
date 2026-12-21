@@ -308,8 +308,8 @@ fn static_constructor(text: &str) -> Option<CallShape> {
         return None;
     }
     let branch = Document::new(&mut crate::parser(), text.to_owned(), 0);
-    let node = branch.tree.root_node();
-    if node.has_error() || !branch.recovered_dots.is_empty() || node.named_child_count() != 1 {
+    let node = branch.complete_root()?;
+    if node.named_child_count() != 1 {
         return None;
     }
     let expr = node.named_child(0).filter(|n| n.kind() == "call")?;

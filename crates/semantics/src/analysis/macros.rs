@@ -370,10 +370,7 @@ impl<'a> Ctx<'a> {
             Site::Call(node) => (self.uri, self.expansion_site(node)),
             Site::Method(method) => (self.declaration_uri(method), method.start),
         };
-        let root = fragment.tree.root_node();
-        if root.has_error() || !fragment.recovered_dots.is_empty() {
-            return None;
-        }
+        let root = fragment.complete_root()?;
         let mut generated = self.nested(uri, fragment);
         generated.expansion = Some(Expansion {
             owner,

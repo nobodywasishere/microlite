@@ -112,8 +112,8 @@ fn syntax(text: &str) -> Document {
 }
 
 fn expression(doc: &Document) -> Option<tree_sitter::Node<'_>> {
-    let root = doc.tree.root_node();
-    if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
+    let root = doc.complete_root()?;
+    if root.named_child_count() != 1 {
         return None;
     }
     root.named_child(0)
@@ -1530,10 +1530,12 @@ mod tests {
             "App::Child",
         )
         .unwrap();
-        assert!(
-            app.merge_fragment(fragment, 13..13, &Default::default(), |_| doc
-                .byte_span(13, 21))
-        );
+        assert!(app.merge_fragment(
+            fragment,
+            13..13,
+            &Default::default(),
+            crate::index::expansions::SourceMap::Invocation(doc.byte_span(13, 21))
+        ));
         owners.register(0, &app, from);
         files.insert(0, ("app.cr", &app));
         let child = Type("App::Child".into());

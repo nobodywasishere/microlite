@@ -1377,8 +1377,8 @@ fn can_defer(method: Node) -> bool {
 }
 
 pub fn method_fragment(doc: &Document) -> Option<Node<'_>> {
-    let root = doc.tree.root_node();
-    if root.has_error() || !doc.recovered_dots.is_empty() || root.named_child_count() != 1 {
+    let root = doc.complete_root()?;
+    if root.named_child_count() != 1 {
         return None;
     }
     root.named_child(0).filter(|m| m.kind() == "method_def")

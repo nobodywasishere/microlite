@@ -5,6 +5,39 @@ use crate::DeclarationKind;
 use crate::types::parse::{Kind, Syntax};
 use tree_sitter::{Node, Parser};
 
+/// The tree is only needed while validating provisional declarations.
+/// Consume the fragment before publishing an index to the workspace.
+pub struct RenderedFragment {
+    index: Index,
+    document: Document,
+}
+
+impl RenderedFragment {
+    pub fn confirms(&self, declaration: &Declaration) -> bool {
+        self.index.confirms_fallback(declaration, &self.document)
+    }
+    pub fn into_index(self) -> Index {
+        self.index
+    }
+}
+
+/// Generated tokens either refer to an invocation or retain their exact
+/// positions inside a verbatim arm. All positions are UTF-16.
+#[derive(Clone, Copy)]
+pub enum SourceMap {
+    Invocation(super::Span),
+    Verbatim(super::Span),
+}
+
+impl SourceMap {
+    pub fn project(self, span: super::Span) -> super::Span {
+        match self {
+            Self::Invocation(anchor) => anchor,
+            Self::Verbatim(origin) => span.shifted(origin),
+        }
+    }
+}
+
 fn invocation(doc: &Document, line: usize, column: usize) -> Option<Node<'_>> {
     // Crystal counts code points, tree-sitter bytes, and LSP UTF-16 units.
     let start = *doc.line_starts().get(line.checked_sub(1)?)?;
@@ -418,7 +451,7 @@ impl Index {
         source: String,
         owner: &str,
     ) -> Option<Self> {
-        Self::rendered_fragment(paths, parser, source, owner).map(|(index, _)| index)
+        Self::rendered_fragment(paths, parser, source, owner).map(RenderedFragment::into_index)
     }
 
     pub fn rendered_fragment(
@@ -426,12 +459,9 @@ impl Index {
         parser: &mut Parser,
         source: String,
         owner: &str,
-    ) -> Option<(Self, Document)> {
+    ) -> Option<RenderedFragment> {
         let fragment = Document::new(parser, source, 0);
-        let root = fragment.tree.root_node();
-        if root.has_error() || !fragment.recovered_dots.is_empty() {
-            return None;
-        }
+        let root = fragment.complete_root()?;
         // Visit in isolation so imports, render sites and :ditto: history
         // cannot escape. Merge children even when their type already exists.
         let mut generated = Self {
@@ -441,7 +471,10 @@ impl Index {
         generated.visit(&fragment, root, owner.trim_start_matches("::"));
         #[cfg(feature = "trace-types")]
         generated.trace_types();
-        Some((generated, fragment))
+        Some(RenderedFragment {
+            index: generated,
+            document: fragment,
+        })
     }
 
     pub(crate) fn merge_generated(
@@ -455,7 +488,7 @@ impl Index {
             generated,
             start..start,
             known_types,
-            |_| span,
+            SourceMap::Invocation(span),
             super::MacroOrigin::Compiler,
         )
     }
@@ -465,7 +498,7 @@ impl Index {
         generated: Index,
         site: std::ops::Range<usize>,
         known_types: &std::collections::HashSet<&str>,
-        map: impl Fn(super::Span) -> super::Span,
+        map: SourceMap,
     ) -> bool {
         self.merge_with_origin(generated, site, known_types, map, super::MacroOrigin::Live)
     }
@@ -475,7 +508,7 @@ impl Index {
         generated: Index,
         site: std::ops::Range<usize>,
         known_types: &std::collections::HashSet<&str>,
-        map: impl Fn(super::Span) -> super::Span,
+        map: SourceMap,
         origin: super::MacroOrigin,
     ) -> bool {
         let start = site.start;
@@ -523,8 +556,8 @@ impl Index {
                     }
                 }
                 if old.generated && old.start == start && old.range == old.selection {
-                    old.range = map(d.range);
-                    old.selection = map(d.selection);
+                    old.range = map.project(d.range);
+                    old.selection = map.project(d.selection);
                 }
                 continue;
             }
@@ -532,11 +565,11 @@ impl Index {
             d.macro_origin = Some(origin);
             d.descendants = 0;
             d.start = start;
-            d.range = map(d.range);
-            d.selection = map(d.selection);
+            d.range = map.project(d.range);
+            d.selection = map.project(d.selection);
             if let Some(scope) = &mut d.macro_scope {
                 for local in &mut scope.locals {
-                    local.span = map(local.span);
+                    local.span = map.project(local.span);
                 }
             }
             self.push(d);

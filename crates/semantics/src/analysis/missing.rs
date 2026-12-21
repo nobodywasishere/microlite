@@ -156,10 +156,7 @@ impl<'a> Ctx<'a> {
             )?
             .source;
         let body = Document::new(&mut crate::parser(), source, 0);
-        let root = body.tree.root_node();
-        if root.has_error() || !body.recovered_dots.is_empty() {
-            return None;
-        }
+        let root = body.complete_root()?;
         let definition = {
             let mut cursor = root.walk();
             let mut expressions = root.named_children(&mut cursor).filter(|n| !n.is_extra());

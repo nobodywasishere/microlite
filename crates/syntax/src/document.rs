@@ -95,6 +95,13 @@ pub struct Document {
 }
 
 impl Document {
+    /// Generated code must parse without the recovery edits allowed in
+    /// interactive buffers. A recovered trailing dot can hide a missing call.
+    pub fn complete_root(&self) -> Option<Node<'_>> {
+        let root = self.tree.root_node();
+        (!root.has_error() && self.recovered_dots.is_empty()).then_some(root)
+    }
+
     /// Shared syntactic prerequisite for re-indexing and reusing cached
     /// analysis. Every changed range must belong to this same method body.
     pub fn edited_method(&self) -> Option<Node<'_>> {

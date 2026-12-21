@@ -213,8 +213,8 @@ impl Context<'_> {
 }
 
 fn macro_node(def: &Document) -> Option<Node<'_>> {
-    let root = def.tree.root_node();
-    if root.has_error() || root.named_child_count() != 1 || !def.recovered_dots.is_empty() {
+    let root = def.complete_root()?;
+    if root.named_child_count() != 1 {
         return None;
     }
     root.named_child(0).filter(|n| n.kind() == "macro_def")

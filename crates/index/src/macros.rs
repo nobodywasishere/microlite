@@ -291,10 +291,7 @@ pub(super) fn expression(paths: &Interner, doc: &Document, body: Node) -> Option
     }
     text.push_str(&doc.text[start..body.end_byte()]);
     let fragment = Document::new(&mut crate::parser(), text, 0);
-    let root = fragment.tree.root_node();
-    if root.has_error() || !fragment.recovered_dots.is_empty() {
-        return None;
-    }
+    let root = fragment.complete_root()?;
     let result = value(paths, &fragment, root, &mut slots, 0)?;
     slots.is_empty().then_some(result)
 }

@@ -43,8 +43,8 @@ fn render_site(
     let open_owners = &mut effects.open_owners;
     let macros = tables.macros;
     let doc = Document::new(parser, site.code.to_string(), 0);
-    let root = doc.tree.root_node();
-    if root.has_error() || root.named_child_count() != 1 || !doc.recovered_dots.is_empty() {
+    let root = doc.complete_root()?;
+    if root.named_child_count() != 1 {
         return None;
     }
     let call = root.named_child(0)?;
@@ -1238,8 +1238,7 @@ impl Live {
                 .as_ref()
                 .map(|index| index.paths.clone())
                 .unwrap_or_default();
-            let Some((mut fragment, rendered)) =
-                Index::rendered_fragment(&generated, &mut parser, source, owner)
+            let Some(rendered) = Index::rendered_fragment(&generated, &mut parser, source, owner)
             else {
                 if local {
                     file.open_owners.insert(owner.to_owned());
@@ -1252,7 +1251,7 @@ impl Live {
             if let Some(ids) = fallback {
                 for id in ids {
                     let d = &original.declarations[id];
-                    if !fragment.confirms_fallback(d, &rendered) {
+                    if !rendered.confirms(d) {
                         conflicts.entry(i).or_default().insert(id);
                     } else if d.macro_origin == Some(crate::index::MacroOrigin::Provisional) {
                         let index = overlays[i].get_or_insert_with(|| original.overlay(&generated));
@@ -1260,7 +1259,7 @@ impl Live {
                     }
                 }
             }
-            drop(rendered);
+            let mut fragment = rendered.into_index();
             if matches!(&job, Job::Site(site) if site.nodoc) {
                 fragment.hide_in_completion();
             }
@@ -1332,9 +1331,9 @@ impl Live {
                 Job::Site(site) if depth == 0 => start + site.code.len(),
                 _ => start,
             };
-            if index.merge_fragment(fragment, start..end, &Default::default(), |span| {
-                origin.map_or(anchor, |arm| span.shifted(arm))
-            }) {
+            use crate::index::expansions::SourceMap;
+            let map = origin.map_or(SourceMap::Invocation(anchor), SourceMap::Verbatim);
+            if index.merge_fragment(fragment, start..end, &Default::default(), map) {
                 install(&mut hooks, register(&mut macros, i, index, from));
                 owners.register(i, index, from);
                 if !in_hook {
