@@ -48,6 +48,14 @@ impl IndexCache {
         })
     }
 
+    pub fn has_writes(&self) -> bool {
+        self.changed
+    }
+
+    pub fn has_unread(&self) -> bool {
+        !self.previous.is_empty()
+    }
+
     // Drop entries for files the current scan didn't encounter. Avoid
     // rewriting the cache when the scan found the same sources.
     pub fn finish(self) -> Option<Vec<u8>> {

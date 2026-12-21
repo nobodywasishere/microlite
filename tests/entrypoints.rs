@@ -549,6 +549,13 @@ fn navigation_snapshots_validate_each_root_and_exclude_unsaved_inputs() {
                 source
             },
         );
+        if !snapshot.is_empty() {
+            at(&mut s, "hover", 1, 10);
+            assert!(
+                s.take_graph_cache().is_none(),
+                "hover must preserve unread programs"
+            );
+        }
         let result = at(&mut s, "definition", 1, 10);
         (result, s.take_graph_cache())
     };

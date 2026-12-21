@@ -140,6 +140,11 @@ impl Server {
         let sdk_batch = self.index_state == IndexState::Scanning
             && matches!(&change, Disk { sdk: true, uri, .. }
                 if self.sdk_file(uri) && Project::find(&self.projects, uri).is_none());
+        // Drop any unread warm startup bytes when the user starts editing.
+        // The persisted snapshot is still available on the next launch.
+        if matches!(change, Edit(..) | Target(..) | Indexing) {
+            self.graph_snapshot.get_mut().unwrap().take();
+        }
         // Only replace_index can validate an expansion against both
         // versions of the source. A new SDK or input needs a fresh graph.
         if !matches!(change, Edit(..)) {

@@ -10,11 +10,19 @@ impl Server {
     }
 
     pub fn take_graph_cache(&mut self) -> Option<Vec<u8>> {
-        self.graph_snapshot
-            .get_mut()
-            .unwrap()
-            .take()
-            .and_then(IndexCache::finish)
+        let snapshot = self.graph_snapshot.get_mut().unwrap();
+        let cache = snapshot.as_ref()?;
+        // A hover or diagnostic only reads the preferred program. A warm
+        // startup should neither erase the other programs on disk nor force
+        // the first navigation to rebuild them. Retire remaining bytes once
+        // navigation has had a chance to reuse them.
+        if !cache.has_writes() {
+            if !cache.has_unread() || !self.alternates.get_mut().unwrap().is_empty() {
+                snapshot.take();
+            }
+            return None;
+        }
+        snapshot.take()?.finish()
     }
 
     pub(super) fn graph_key(
