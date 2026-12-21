@@ -58,7 +58,7 @@ The native scheduler and the WASM worker share [read ordering examples](../tests
 | Component | Responsibility |
 |---|---|
 | `Workspace` | Parse open buffers and retain the disk indexes restored on close. |
-| `Programs` | Select entrypoints and targets, cache import graphs and refresh alternate programs. |
+| `Programs` | Select entrypoints and targets, cache import graphs and keep a pool of expanded programs that aren't active. |
 | `ExpansionState` | Track macro inputs, live expansions, compiler records and reusable SDK data. |
 | `AnalysisCache` | Track revisions and reuse expression types and reference results. |
 

@@ -65,6 +65,10 @@ impl Owners {
         }
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.files.len()
+    }
+
     pub fn files_for(&self, path: &str) -> &[usize] {
         self.files.get(path).map(Vec::as_slice).unwrap_or_default()
     }

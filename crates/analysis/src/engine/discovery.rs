@@ -1,5 +1,6 @@
 //! Reverse reachability is separate from the ordered, load-once traversal
 //! used for analysis. Node numbers are local to one immutable topology.
+use super::pool::{Expanded, Root};
 use super::*;
 use std::collections::BTreeSet;
 
@@ -415,93 +416,61 @@ impl AnalysisHost {
     }
 }
 
-pub(super) const ALTERNATE_LIMIT: usize = 4;
-
-// Keep alternate expansions separate. Never install their
-// generated indexes, inferred types or diagnostic reports in the editor.
-pub(super) struct Alternate {
-    root: String,
-    pub(super) live: crate::macros::Live,
-    pub(super) sdk: std::sync::Arc<crate::macros::Live>,
-}
-
-impl Alternate {
-    pub(super) fn refresh(
-        &mut self,
-        uri: &str,
-        old: &Index,
-        next: &Index,
-        base: &crate::macros::Live,
-    ) -> bool {
-        if !self.live.refresh(uri, old, next) {
-            return false;
-        }
-        self.live.share_file(uri, base);
-        true
-    }
-
-    pub(super) fn scope<'a>(&'a self, server: &'a AnalysisHost) -> Scope<'a> {
-        self.live
-            .paths()
-            .filter_map(|uri| {
-                self.live
-                    .get(uri)
-                    .or_else(|| self.sdk.get(uri))
-                    .or_else(|| server.base_index(uri))
-            })
-            .collect()
-    }
-}
-
 impl AnalysisHost {
+    /// Expand another program of this file, or reuse it from the pool.
     pub(super) fn alternate<'a>(
         &'a self,
         uri: &str,
         root: &str,
         cache: &mut SearchGraphs<'a>,
-    ) -> Option<std::sync::Arc<Alternate>> {
+    ) -> Option<std::sync::Arc<Expanded>> {
         if self.cancelled() {
             return None;
         }
-        let mut snapshot = {
-            let recent = self.programs.alternates.lock().unwrap();
-            if let Some(program) = recent.iter().find(|p| p.root == root) {
-                profile::expansion("hit", root);
-                return Some(program.clone());
-            }
-            // Borrow across expansion without holding a lock. A later
-            // references request may reach more roots than navigation did.
-            self.programs
-                .graph_snapshot
-                .lock()
-                .unwrap()
-                .take_if(|s| s.remaining > 0)
-        };
+        let project = Project::find(&self.programs.projects, uri);
+        let key = (
+            project.map_or_else(String::new, |p| p.root.clone()),
+            root.to_owned(),
+        );
+        if let Some(program) = self.programs.pool.lock().unwrap().find(&key) {
+            profile::expansion("hit", root);
+            return Some(program);
+        }
+        // Borrow across expansion without holding a lock. A later
+        // references request may reach more roots than navigation did.
+        let mut snapshot = self
+            .programs
+            .graph_snapshot
+            .lock()
+            .unwrap()
+            .take_if(|s| s.remaining > 0);
         profile::expansion("miss", root);
         let program =
-            self.expand_alternate(uri, root, cache, snapshot.as_mut().map(|s| &mut s.cache));
+            self.expand_alternate(uri, key, cache, snapshot.as_mut().map(|s| &mut s.cache));
         if let Some(mut pending) = snapshot {
             pending.remaining -= 1;
             *self.programs.graph_snapshot.lock().unwrap() = Some(pending);
         }
         let program = std::sync::Arc::new(program?);
-        let mut recent = self.programs.alternates.lock().unwrap();
-        recent.push_front(program.clone());
-        recent.truncate(ALTERNATE_LIMIT);
+        self.programs.pool.lock().unwrap().insert(
+            program.clone(),
+            &self.macros.live,
+            &self.macros.sdk,
+        );
         Some(program)
     }
 
     fn expand_alternate<'a>(
         &'a self,
         uri: &str,
-        root: &str,
+        root: Root,
         cache: &mut SearchGraphs<'a>,
         mut snapshot: Option<&mut IndexCache>,
-    ) -> Option<Alternate> {
+    ) -> Option<Expanded> {
         use crate::macros::Live;
         use std::hash::{DefaultHasher, Hash, Hasher};
         let target = self.target(uri);
-        let (files, prelude) = self.program_and_prelude(uri, cache, Some(root));
+        let (files, prelude) = self.program_and_prelude(uri, cache, Some(&root.1));
         let sdk_root = self.workspace.stdlib_root.as_deref();
         let mut sdk = self.macros.sdk.clone();
         let mut sdk_key = sdk_root.is_none().then_some(0);
@@ -514,23 +483,33 @@ impl AnalysisHost {
                 sdk_key = self.graph_key(uri, &sdk_files, &order, None);
             }
             if !sdk.matches(&sdk_files, target) {
-                let raw: Scope = sdk_files
-                    .iter()
-                    .filter_map(|(path, _)| self.base_index(path))
-                    .collect();
-                let order = self.macro_order(uri, &raw, None);
-                let mut graph = self.cached_expansion(
-                    snapshot.as_deref_mut().zip(sdk_key),
-                    &mut Live::default(),
-                    &raw,
-                    target,
-                    None,
-                    order,
-                )?;
-                if sdk_key.is_none() {
-                    graph.share_with(&self.macros.sdk);
-                }
-                sdk = std::sync::Arc::new(graph);
+                let pooled = self
+                    .programs
+                    .pool
+                    .lock()
+                    .unwrap()
+                    .sdk(|sdk| sdk.matches(&sdk_files, target));
+                sdk = if let Some(shared) = pooled {
+                    shared
+                } else {
+                    let raw: Scope = sdk_files
+                        .iter()
+                        .filter_map(|(path, _)| self.base_index(path))
+                        .collect();
+                    let order = self.macro_order(uri, &raw, None);
+                    let mut graph = self.cached_expansion(
+                        snapshot.as_deref_mut().zip(sdk_key),
+                        &mut Live::default(),
+                        &raw,
+                        target,
+                        None,
+                        order,
+                    )?;
+                    if sdk_key.is_none() {
+                        graph.share_with(&self.macros.sdk);
+                    }
+                    std::sync::Arc::new(graph)
+                };
             }
         }
         let expanded: Scope = Self::with_prelude(files, prelude)
@@ -542,7 +521,7 @@ impl AnalysisHost {
         let key = snapshot.as_ref().and_then(|_| {
             let graph = self.graph_key(uri, &expanded, &order, Some(sdk_key?))?;
             let mut hash = DefaultHasher::new();
-            ("alternate-1", root, graph).hash(&mut hash);
+            ("alternate-1", &root.1, graph).hash(&mut hash);
             Some(hash.finish())
         });
         let mut live = self.cached_expansion(
@@ -556,11 +535,7 @@ impl AnalysisHost {
         if key.is_none() {
             live.share_with(&self.macros.live);
         }
-        Some(Alternate {
-            root: root.to_owned(),
-            live,
-            sdk,
-        })
+        Some(Expanded { root, live, sdk })
     }
 }
 
@@ -654,7 +629,7 @@ mod tests {
                 .constants
                 .contains_key("Account")
         );
-        let programs = s.programs.alternates.get_mut().unwrap();
+        let programs: Vec<_> = s.programs.pool.get_mut().unwrap().iter().collect();
         assert_eq!(programs.len(), 1);
         assert!(
             programs[0]
@@ -692,11 +667,11 @@ class User; end",
         assert_eq!(expected.as_array().unwrap().len(), 2);
         for (version, text) in [(2, "User.new\n# comment"), (3, source)] {
             s.change_text(uri, version, text);
-            assert_eq!(s.programs.alternates.get_mut().unwrap().len(), 1);
+            assert_eq!(s.programs.pool.get_mut().unwrap().len(), 1);
             assert_eq!(query(&mut s), expected);
         }
         s.index_source("file:///p/b.cr", Some("class User; end"), None);
-        assert!(s.programs.alternates.get_mut().unwrap().is_empty());
+        assert!(s.programs.pool.get_mut().unwrap().len() == 0);
         assert_eq!(query(&mut s).as_array().unwrap().len(), 1);
     }
 

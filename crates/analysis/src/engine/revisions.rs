@@ -281,7 +281,7 @@ impl AnalysisHost {
         let sdk_file = self.sdk_file(uri);
         if sdk_file {
             // Release every other owner of the SDK before editing it.
-            self.programs.alternates.get_mut().unwrap().clear();
+            self.programs.pool.get_mut().unwrap().clear();
         }
         let f = self
             .workspace
@@ -291,7 +291,7 @@ impl AnalysisHost {
         let impact = self.macros.replace_index(uri, f, &next, sdk_file);
         self.memo.revisions.edited(uri, &impact);
         let changes = impact.declarations;
-        self.programs.refresh_alternates(
+        self.programs.refresh_pool(
             uri,
             &f.index,
             &next,
@@ -463,12 +463,12 @@ impl Programs {
         match change {
             // Rebuilding the preferred program preserves independent consumers.
             Scope | Rebuilt(_) => {}
-            // An edit validates each alternate against both indexes below.
+            // An edit validates each program against both indexes below.
             Edit(..) => {
                 self.graph_snapshot.get_mut().unwrap().take();
             }
             // A new tree with identical bytes can still use the disk snapshot.
-            Overlay { changed: false, .. } => self.alternates.get_mut().unwrap().clear(),
+            Overlay { changed: false, .. } => self.pool.get_mut().unwrap().clear(),
             Disk { .. }
             | Overlay { changed: true, .. }
             | Target(_)
@@ -477,7 +477,7 @@ impl Programs {
             | InstalledExpansions
             | Indexing => {
                 self.graph_snapshot.get_mut().unwrap().take();
-                self.alternates.get_mut().unwrap().clear();
+                self.pool.get_mut().unwrap().clear();
             }
         }
     }
@@ -502,7 +502,7 @@ impl Programs {
             });
         }
     }
-    fn refresh_alternates(
+    fn refresh_pool(
         &mut self,
         uri: &str,
         old: &Index,
@@ -510,14 +510,11 @@ impl Programs {
         live: &crate::macros::Live,
         shared_inputs: bool,
     ) {
-        let programs = self.alternates.get_mut().unwrap();
+        let pool = self.pool.get_mut().unwrap();
         if shared_inputs {
-            programs.clear();
+            pool.clear();
         } else {
-            programs.retain_mut(|program| {
-                std::sync::Arc::get_mut(program)
-                    .is_some_and(|program| program.refresh(uri, old, next, live))
-            });
+            pool.refresh(uri, old, next, live);
         }
     }
 }

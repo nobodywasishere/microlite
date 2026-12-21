@@ -4,6 +4,9 @@ use super::*;
 use crate::macros::{Inputs, Live};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// Other programs saved next to the active one for the next start.
+pub(super) const SECONDARY: usize = 4;
+
 // Bound the startup snapshot independently of live graph eviction or a
 // change of primary program. An additional SDK can accompany each consumer.
 pub(super) struct GraphSnapshot {

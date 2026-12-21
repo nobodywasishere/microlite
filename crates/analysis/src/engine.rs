@@ -7,6 +7,7 @@ pub use host::*;
 mod inputs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inspection;
+mod pool;
 pub mod profile;
 mod queries;
 pub use queries::{Answer, Editor, Query, Range};
@@ -73,7 +74,7 @@ struct ExpansionState {
     live_uri: Option<String>,
     // A graph an edit displaced, kept to compare with its rebuild.
     displaced_live: Option<Box<crate::macros::Live>>,
-    // Shared with every alternate program that uses the same SDK files.
+    // Shared with every pooled program that uses the same SDK files.
     sdk: std::sync::Arc<crate::macros::Live>,
     previous_sdk: Option<Box<PreviousSdk>>,
     macro_api: crate::analysis::macro_api::MacroApi,
@@ -85,7 +86,7 @@ struct Programs {
     // Only project entrypoints and SDK preludes are shared. Keep URIs, never
     // borrowed or stale indexes. A leaf file's own graph is short lived.
     graphs: Mutex<Vec<GraphMemo>>,
-    alternates: Mutex<VecDeque<std::sync::Arc<discovery::Alternate>>>,
+    pool: Mutex<pool::Pool>,
     discovery: HashMap<String, OnceLock<Box<discovery::Discovery>>>,
     projects: Vec<Project>,
     shard_roots: HashSet<String>,
@@ -98,7 +99,7 @@ impl Default for Programs {
             graph_cache: None,
             graph_snapshot: Mutex::default(),
             graphs: Mutex::default(),
-            alternates: Mutex::default(),
+            pool: Mutex::default(),
             discovery: HashMap::new(),
             projects: vec![],
             shard_roots: HashSet::new(),
@@ -535,15 +536,24 @@ impl AnalysisHost {
                 .take_if(|saved| saved.edit.is_none() && saved.graph.matches(&files, target))
             {
                 self.macros.sdk = saved.graph;
+            } else if let Some(shared) = self
+                .programs
+                .pool
+                .lock()
+                .unwrap()
+                .sdk(|sdk| sdk.matches(&files, target))
+            {
+                self.macros.sdk = shared;
+                self.macros.previous_sdk = previous;
             } else {
                 let order = self.macro_order(uri, &files, None);
                 sdk_key = cache
                     .as_ref()
                     .and_then(|_| self.graph_key(uri, &files, &order, None));
-                // Only an edited SDK can be replayed, and no alternate program
+                // Only an edited SDK can be replayed, and no pooled program
                 // survives such an edit. A shared one has nothing to offer.
                 let mut unused = Default::default();
-                let Some(graph) = self.cached_expansion(
+                let Some(mut graph) = self.cached_expansion(
                     cache.as_mut().zip(sdk_key),
                     std::sync::Arc::get_mut(&mut outgoing).unwrap_or(&mut unused),
                     &files,
@@ -568,6 +578,8 @@ impl AnalysisHost {
                         edit: None,
                     }));
                 }
+                let pool = self.programs.pool.get_mut().unwrap();
+                graph.share_among(&pool.iter().map(|p| &*p.sdk).collect::<Vec<_>>());
                 self.macros.sdk = std::sync::Arc::new(graph);
                 self.macros.previous_sdk = previous;
             }
@@ -586,7 +598,7 @@ impl AnalysisHost {
         let key = cache
             .as_ref()
             .and_then(|_| self.graph_key(uri, &files, &order, Some(sdk_key?)));
-        let Some(graph) = self.cached_expansion(
+        let Some(mut graph) = self.cached_expansion(
             cache.as_mut().zip(key),
             &mut previous_live,
             &files,
@@ -598,11 +610,15 @@ impl AnalysisHost {
             self.macros.live = previous_live;
             return self.interrupted(cache);
         };
+        {
+            let pool = self.programs.pool.lock().unwrap();
+            graph.share_among(&pool.iter().map(|p| &p.live).collect::<Vec<_>>());
+        }
         self.macros.live = graph;
         if let Some(cache) = cache {
             *self.programs.graph_snapshot.get_mut().unwrap() = Some(graph_cache::GraphSnapshot {
                 cache,
-                remaining: discovery::ALTERNATE_LIMIT,
+                remaining: graph_cache::SECONDARY,
             });
         }
         let changes = compare.map(|old| {

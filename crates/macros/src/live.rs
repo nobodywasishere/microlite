@@ -673,6 +673,35 @@ pub struct Live {
 }
 
 impl Live {
+    /// Approximate heap bytes, counting each shared file only once across
+    /// calls with the same set. Names and summaries are estimated per
+    /// declaration, since walking them would cost more than it saves.
+    pub fn weight(&self, seen: &mut HashSet<usize>) -> usize {
+        const DECLARATION: usize = std::mem::size_of::<Declaration>() + 256;
+        const ENTRY: usize = 128;
+        if !seen.insert(std::ptr::from_ref(self).addr()) {
+            return 0;
+        }
+        let files: usize = self
+            .indexes
+            .values()
+            .filter(|index| seen.insert(Arc::as_ptr(index).addr()))
+            .map(|index| index.declarations.len() * DECLARATION)
+            .sum();
+        let effects: usize = self
+            .effects
+            .iter()
+            .map(|e| {
+                e.open_owners.len()
+                    + e.field_owners.len()
+                    + e.methods.len()
+                    + e.method_names.len()
+                    + e.emitted_methods.len()
+            })
+            .sum();
+        files + (self.owners.len() + self.paths.len() + effects) * ENTRY
+    }
+
     /// Programs without a startup snapshot still share common expansions.
     /// Compare the complete persisted representation, including generated
     /// signatures, source locations and summaries, independently of arena IDs.

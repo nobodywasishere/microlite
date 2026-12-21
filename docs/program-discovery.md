@@ -54,7 +54,7 @@ The synthetic baseline also missed after indexing. Both SDK runs on Ameba found 
 
 On Ameba, display uses one context, settled definition checks three production roots, and checking the declaration for rename can visit five consumers including the suite and benchmark. The time from launch through the first prepareRename reply with the SDK rose from 1.88 to 4.06 seconds cold and from 127 to 235 ms at the warm median. This includes indexing and is not a measure of rename alone. The on-disk expansion snapshot grew from about 5 to 23 MiB. Expanding several programs has a real memory and startup cost, even when the eventual locations agree.
 
-The server keeps at most 32 forward closures, 64 recent reverse lookups per workspace and four additional live programs. A cache miss recomputes the answer. These bounds do not truncate the search. A body edit can retain the import topology and independently revalidate each live expansion. A changed require can invalidate the reverse graph, and a change in file availability also invalidates negative lookups and globs. No separate persistent graph format is required.
+The server keeps at most 32 forward closures, 64 recent reverse lookups per workspace and up to 32 additional expanded programs within an estimated 32 MiB. A cache miss recomputes the answer. These bounds do not truncate the search. A body edit can retain the import topology and independently revalidate each live expansion. A changed require can invalidate the reverse graph, and a change in file availability also invalidates negative lookups and globs. No separate persistent graph format is required.
 
 ## Native comparison with 0.44.1
 

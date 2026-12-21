@@ -60,7 +60,7 @@ impl AnalysisHost {
             self.macros.sdk = Default::default();
             self.macros.previous_sdk = None;
             self.macros.live = Default::default();
-            self.programs.alternates.get_mut().unwrap().clear();
+            self.programs.pool.get_mut().unwrap().clear();
         }
     }
 
@@ -108,7 +108,7 @@ impl AnalysisHost {
             || self.macros.expansions.files.contains_key(uri)
         {
             self.clear_reflected_sdk();
-            self.programs.alternates.get_mut().unwrap().clear();
+            self.programs.pool.get_mut().unwrap().clear();
         }
         let Some(snapshot) = self.macros.expansions.files.get_mut(uri) else {
             return;
