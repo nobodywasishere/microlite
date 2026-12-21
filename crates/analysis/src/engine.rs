@@ -70,6 +70,7 @@ struct ExpansionState {
     inputs: Mutex<inputs::Cache>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
+    live_uri: Option<String>,
     // A graph an edit displaced, kept to compare with its rebuild.
     displaced_live: Option<Box<crate::macros::Live>>,
     sdk: crate::macros::Live,
@@ -444,6 +445,13 @@ impl AnalysisHost {
 
     fn live_files(&self, uri: &str) -> Option<Scope<'_>> {
         let _check = profile::span("graph");
+        // Only this document selected the live graph. A sibling can have
+        // another preferred root even when the graph contains both files.
+        // Resolve current indexes afresh, including edits retained by Live.
+        let live = &self.macros.live;
+        if self.macros.live_uri.as_deref() == Some(uri) && live.file_count() != 0 {
+            return live.paths().map(|path| self.indexed(path)).collect();
+        }
         let files = self.reachable(uri);
         self.macros
             .live
@@ -544,7 +552,6 @@ impl AnalysisHost {
         // After an edit displaced the graph, only what the expansions now
         // generate differently can change other results.
         let compare = displaced.filter(|old| old.matches(&files, target));
-        let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
         let order = self.macro_order(uri, &files, sdk);
         let key = cache
             .as_ref()
@@ -571,7 +578,7 @@ impl AnalysisHost {
         let changes = compare.map(|old| {
             use microlite_index::observable::Changes;
             let mut changes = Changes::None;
-            for path in &paths {
+            for path in self.macros.live.paths() {
                 let next = match (old.get(path), self.macros.live.get(path)) {
                     (None, None) => Changes::None,
                     (Some((_, a)), Some((_, b))) => a.observable_changes(b),
@@ -592,6 +599,7 @@ impl AnalysisHost {
             Some(changes) => self.invalidate(ChangeSet::Rebuilt(changes)),
             None => self.invalidate(ChangeSet::Scope),
         }
+        self.macros.live_uri = Some(uri.to_owned());
         Ok(())
     }
 

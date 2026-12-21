@@ -141,6 +141,11 @@ impl AnalysisHost {
         let sdk_batch = self.workspace.index_state == IndexState::Scanning
             && matches!(&change, Disk { sdk: true, uri, .. }
                 if self.sdk_file(uri) && Project::find(&self.programs.projects, uri).is_none());
+        // Edits with new imports or membership displace the live graph.
+        // Opening an overlay can also change its language without new imports.
+        if !matches!(change, Edit(_, _, Some(_))) {
+            self.macros.live_uri = None;
+        }
         self.programs.before_change(&change);
         let mut edited = None;
         self.memo.revisions.now += 1;
