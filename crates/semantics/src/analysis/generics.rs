@@ -159,9 +159,14 @@ impl Ctx<'_> {
             Kind::Field { name, ty } => return Some(format!("{name}: {}", sub(ty)?)),
             Kind::Splat(inner) => return Some(format!("*{}", sub(inner)?)),
             Kind::Metaclass(inner) => {
-                if let Some(value) = variable(inner.text()) {
-                    return Some(traced_type!(format!("{value}.class")));
+                let value = sub(inner)?;
+                // A substituted union needs grouping so .class applies to
+                // the whole type, not just its final alternative.
+                let name = format!("{value}.class");
+                if Syntax::instance(&name).is_none() {
+                    return Some(traced_type!(format!("({value}).class")));
                 }
+                return Some(traced_type!(name));
             }
             Kind::Pointer(inner) => return Some(traced_type!(format!("Pointer({})", sub(inner)?))),
             Kind::StaticArray { element, size } => {
@@ -292,10 +297,8 @@ impl Ctx<'_> {
     fn needs_receiver(&self, owner: &str, syntax: &Syntax<'_>) -> bool {
         match &syntax.kind {
             Kind::Path { name, args: None } => self.type_parameter(owner, name).is_some(),
-            Kind::Number(_)
-            | Kind::Unknown
-            | Kind::Member { args: None, .. }
-            | Kind::Metaclass(_) => false,
+            Kind::Number(_) | Kind::Unknown | Kind::Member { args: None, .. } => false,
+            Kind::Metaclass(inner) => self.needs_receiver(owner, inner),
             _ => true,
         }
     }

@@ -441,3 +441,23 @@ def app(name : String)
 end"#,
     );
 }
+
+#[test]
+fn metaclass_results_resolve_in_the_declaring_namespace() {
+    check(
+        r#"module Registry
+  class Driver
+  end
+  def self.lookup : Driver.class
+    Driver
+  end
+end
+class Factory(T)
+  def kind : T.class
+    T
+  end
+end
+¦driver«Registry::Driver» = Registry.lookup.new
+item«Registry::Driver» = Factory(Registry::Driver).new.kind.new¦"#,
+    );
+}
