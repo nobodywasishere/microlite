@@ -484,3 +484,24 @@ end"#;
         returned(lib, &format!("Entry.new.{name}"), ty);
     }
 }
+
+#[test]
+fn nil_assertions_dispatch_overrides_on_each_receiver() {
+    let lib = r#"class Packet
+  def not_nil! : Bool; true; end
+  def not_nil!(code : Int32) : Bool; true; end
+end
+struct Nil
+  def not_nil! : NoReturn; raise "nil"; end
+  def not_nil!(code : Int32) : String; "empty"; end
+end
+def packet : Packet?
+  flag ? Packet.new : nil
+end
+def forwarded
+  packet.not_nil!
+end"#;
+    returned(lib, "packet.not_nil!", "Bool");
+    returned(lib, "forwarded", "Bool");
+    returned(lib, "packet.not_nil!(1)", "Bool | String");
+}

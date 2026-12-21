@@ -1200,7 +1200,7 @@ impl<'a> Ctx<'a> {
         let Some((target, name, external)) = self.dispatch(node, depth) else {
             return self.structural_result(node);
         };
-        let arity = if name == "call" {
+        let arity = if matches!(name.as_str(), "call" | "not_nil!") {
             crate::parameters::Call::expanded(self.doc, node).map(|call| call.args.len())
         } else {
             None

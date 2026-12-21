@@ -204,6 +204,10 @@ end"#,
             "string",
             "class String\n def starts_with?(prefix : String); end\nend",
         ),
+        (
+            "nil",
+            "struct Nil\n def not_nil! : NoReturn; raise \"nil\"; end\nend",
+        ),
         ("object", "class Object\n def not_nil!; self; end\nend"),
     ] {
         server.index_stdlib(&format!("file:///sdk/{name}.cr"), Some(text), None);

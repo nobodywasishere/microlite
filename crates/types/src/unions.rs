@@ -261,8 +261,7 @@ impl Receiver {
         })
     }
 
-    // A nil assertion removes a path before per-arm method lookup. Apply
-    // the same rule to live code and indexed projections.
+    // Live calls and indexed projections share per-arm dispatch.
     pub fn distribute_call(
         &self,
         paths: &Interner,
@@ -271,9 +270,11 @@ impl Receiver {
         block: bool,
         mut infer: impl FnMut(&Receiver) -> Option<Receiver>,
     ) -> Option<Receiver> {
-        if !block && !self.class && name == "not_nil!" && members(&self.name).contains(&"Nil") {
-            return Some(paths.member(&non_nil(&self.name)?));
-        }
+        let assertion = !block
+            && !self.class
+            && name == "not_nil!"
+            && matches!(arity, Some(0 | 1))
+            && members(&self.name).contains(&"Nil");
         self.distribute(paths, |arm| {
             // The compiler binds R for the primitive Proc#call. The SDK's
             // plain `struct Proc` declaration has no type parameters to bind.
@@ -284,7 +285,16 @@ impl Receiver {
             {
                 return (arity == Some(count)).then(|| paths.member(&result));
             }
-            infer(arm)
+            infer(arm).or_else(|| {
+                // Without the prelude, Object returns self and Nil raises.
+                assertion.then(|| {
+                    if arm.name == "Nil" {
+                        paths.member("NoReturn")
+                    } else {
+                        arm.clone()
+                    }
+                })
+            })
         })
     }
 
