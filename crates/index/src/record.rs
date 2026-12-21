@@ -62,6 +62,10 @@ impl Index {
         self.declare(doc, call, id, owner, 23);
         let record = &mut self.declarations[pos];
         record.signature = format!("struct {}", doc.source(name));
+        if let Some(params) = name.child_by_field_name("params") {
+            record.saved.get_or_insert_with(Default::default).bindings =
+                super::bindings(doc, Some(params));
+        }
         let scope = record.qualified();
 
         let args = call.child_by_field_name("arguments").unwrap();

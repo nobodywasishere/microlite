@@ -277,6 +277,19 @@ struct SavedSource {
     deferred: Option<Box<deferred::Deferred>>,
 }
 
+fn bindings(doc: &Document, clause: Option<Node>) -> Box<[Box<str>]> {
+    clause
+        .filter(|clause| !clause.has_error())
+        .map(|clause| {
+            clause
+                .named_children(&mut clause.walk())
+                .filter(|n| !n.is_extra() && !n.is_missing())
+                .map(|n| doc.source(n).into())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl SavedSource {
     fn variables(&self) -> Option<Vec<&str>> {
         (!self.bindings.is_empty()).then(|| self.bindings.iter().map(AsRef::as_ref).collect())
@@ -2355,22 +2368,14 @@ impl Index {
         } else {
             None
         };
-        let bindings: Box<[Box<str>]> = node
-            .child_by_field_name("forall")
-            .or_else(|| {
+        let bindings = bindings(
+            doc,
+            node.child_by_field_name("forall").or_else(|| {
                 node.child_by_field_name("name")
                     .filter(|name| name.kind() == "generic_type" && !name.has_error())?
                     .child_by_field_name("params")
-            })
-            .filter(|clause| !clause.has_error())
-            .map(|clause| {
-                clause
-                    .named_children(&mut clause.walk())
-                    .filter(|n| !n.is_extra() && !n.is_missing())
-                    .map(|n| doc.source(n).into())
-                    .collect()
-            })
-            .unwrap_or_default();
+            }),
+        );
         let saved = (!bindings.is_empty()
             || annotations.is_some()
             || value.is_some()
