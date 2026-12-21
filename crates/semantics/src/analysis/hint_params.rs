@@ -465,7 +465,7 @@ impl<'a> Ctx<'a> {
             let restriction = slot.ty.as_deref()?;
             if restriction == UNKNOWN
                 || callee.macro_scope.is_some()
-                || callee.signature.contains("forall")
+                || callee.has_forall()
                 || !matches!(slot.kind, ParameterKind::Positional | ParameterKind::Named)
             {
                 return None;
@@ -509,7 +509,7 @@ impl<'a> Ctx<'a> {
                 .take_while(|p| p.kind == ParameterKind::Positional)
                 .count();
             if d.accepts_block()
-                || d.signature.contains("forall")
+                || d.has_forall()
                 || pos >= fixed
                 || d.parameters[fixed..]
                     .iter()

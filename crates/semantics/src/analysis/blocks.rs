@@ -260,7 +260,7 @@ impl<'a> Ctx<'a> {
                 // independent of the wrapper's call shape, across all overloads.
                 methods.retain(|(_, d)| d.accepts_block());
                 if methods.iter().any(|(_, d)| {
-                    d.signature.contains("forall")
+                    d.has_forall()
                         || !d
                             .parameters
                             .iter()

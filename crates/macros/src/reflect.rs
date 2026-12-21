@@ -1241,25 +1241,20 @@ impl Context<'_> {
             "splat_index" => position(ParameterKind::Splat).map_or(Nil, |p| Int(p as i64)),
             "double_splat" => position(ParameterKind::Keywords).map_or(Nop, |p| Arg(f, i, p)),
             "block_arg" => position(ParameterKind::Block).map_or(Nop, |p| Arg(f, i, p)),
-            "free_vars" | "return_type" => {
+            "free_vars" => Array(
+                d.forall_variables()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|var| Id(var.into()))
+                    .collect(),
+            ),
+            "return_type" => {
                 let doc = syntax(&format!("{}\nend", d.signature));
                 let mut node = doc.tree.root_node().named_child(0)?;
                 if node.kind() == "visibility_modifier" {
                     node = node.named_child(1)?;
                 }
-                if name == "free_vars" {
-                    let Some(vars) = node.child_by_field_name("forall") else {
-                        return Some(Array(vec![]));
-                    };
-                    Array(
-                        vars.named_children(&mut vars.walk())
-                            .filter(|n| n.kind() == "constant")
-                            .map(|n| Id(doc.source(n).into()))
-                            .collect(),
-                    )
-                } else {
-                    type_expr(declared_spelling(&doc, node))
-                }
+                type_expr(declared_spelling(&doc, node))
             }
             _ => return None,
         })

@@ -1429,11 +1429,7 @@ impl<'a> Ctx<'a> {
         if method.macro_scope.is_some() && matches.len() != 1 {
             return None;
         }
-        if method
-            .signature
-            .split_whitespace()
-            .any(|word| word == "forall")
-        {
+        if method.has_forall() {
             if matches.len() != 1 {
                 return None;
             }

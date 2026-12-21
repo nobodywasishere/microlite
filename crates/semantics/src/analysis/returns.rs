@@ -92,7 +92,7 @@ impl<'a> Ctx<'a> {
         let mut recursive = None;
         for (_, method) in matches {
             let summary = self.indexed_summary(method);
-            if method.signature.contains("forall") {
+            if method.has_forall() {
                 let ty = match summary? {
                     Summary::Named(ty) => ty.as_str(),
                     Summary::Argument { index, .. } => {
@@ -905,7 +905,7 @@ impl<'a> Ctx<'a> {
         for (_, d, slots) in matches {
             dispatch.supply_arguments(d, &slots, types);
             let value = match self.indexed_summary(d) {
-                Some(Summary::Named(ty)) if d.signature.contains("forall") => {
+                Some(Summary::Named(ty)) if d.has_forall() => {
                     self.bound_return(target, d, ty, &dispatch)
                 }
                 Some(summary) => self.summary_result(

@@ -61,7 +61,7 @@ impl Index {
         // moves may come after it on the same line.
         if old.generated
             || old.descendants != 0
-            || crate::types::generics::forall(&old.signature).is_some()
+            || old.has_forall()
             || self.declarations[i + 1..]
                 .iter()
                 // Generated declarations keep positions relative to their macro.

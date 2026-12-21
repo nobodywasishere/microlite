@@ -992,3 +992,33 @@ end"#;
         .unwrap_or_else(|| result["items"].as_array().unwrap());
     assert!(!items.iter().any(|i| i["label"] == "empty?"), "{result}");
 }
+
+#[test]
+fn ordinary_signatures_can_contain_the_word_forall() {
+    let lib = r#"class Reporter
+  def forall_count : Int32
+    1
+  end
+  def label(text = "forall") : String
+    text
+  end
+  def count
+    forall_count()
+  end
+  def title
+    label()
+  end
+end"#;
+    for (method, expected) in [("count", "Int32"), ("title", "String")] {
+        let result = query(
+            lib,
+            &format!("value = Reporter.new.{method}\nval¦ue"),
+            "hover",
+        );
+        assert_eq!(
+            result["contents"]["value"],
+            format!("value : {expected}"),
+            "{method}"
+        );
+    }
+}

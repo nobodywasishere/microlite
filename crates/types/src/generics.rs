@@ -4,15 +4,6 @@ use super::{
     unions::{self, UNKNOWN},
 };
 
-pub(crate) fn types(text: &str) -> Option<Vec<&str>> {
-    Some(List::parse_items(text)?.texts())
-}
-
-pub fn forall(signature: &str) -> Option<Vec<&str>> {
-    let (_, vars) = signature.rsplit_once("forall")?;
-    types(vars)
-}
-
 pub fn parameters<'a>(signature: &'a str, name: &str) -> Option<Vec<&'a str>> {
     Some(List::declaration_parameters(signature, name)?.texts())
 }
@@ -254,7 +245,10 @@ mod tests {
         );
         assert_eq!(named_field("Foo::Bar"), None);
         assert_eq!(named_field("a: T, b: U"), None);
-        assert_eq!(types(" T, *Ts "), Some(vec!["T", "*Ts"]));
+        assert_eq!(
+            List::parse_items(" T, *Ts ").map(|items| items.texts()),
+            Some(vec!["T", "*Ts"])
+        );
         assert_eq!(applied("  Foo.ö(T)"), Some(("Foo.ö", vec!["T"])));
     }
 

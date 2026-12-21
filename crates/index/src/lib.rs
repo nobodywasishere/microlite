@@ -270,9 +270,16 @@ pub enum LazyField {
 // optional allocation for annotations, initializers and retry metadata.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct SavedSource {
+    forall: Box<[Box<str>]>,
     annotations: Option<Box<str>>,
     value: Option<Box<str>>,
     deferred: Option<Box<deferred::Deferred>>,
+}
+
+impl SavedSource {
+    fn variables(&self) -> Option<Vec<&str>> {
+        (!self.forall.is_empty()).then(|| self.forall.iter().map(AsRef::as_ref).collect())
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -377,6 +384,14 @@ impl Declaration {
                 self.return_slot = u32::try_from(self.signature.len()).ok();
             }
         }
+    }
+
+    pub fn has_forall(&self) -> bool {
+        self.saved.as_ref().is_some_and(|s| !s.forall.is_empty())
+    }
+
+    pub fn forall_variables(&self) -> Option<Vec<&str>> {
+        self.saved.as_deref()?.variables()
     }
 
     pub fn annotations(&self) -> Option<&str> {
@@ -2128,7 +2143,10 @@ impl Index {
         // Assign one binder to the whole method, including when an expansion
         // imports this declaration into a different generation.
         if declaration.kind == 6
-            && let Some(vars) = crate::types::generics::forall(&declaration.signature)
+            && let Some(vars) = declaration
+                .saved
+                .as_deref()
+                .and_then(SavedSource::variables)
             && let Some(scope) = self.paths.next_scope()
         {
             for ty in declaration
@@ -2306,13 +2324,27 @@ impl Index {
         } else {
             None
         };
-        let saved = (annotations.is_some() || value.is_some() || deferred.is_some()).then(|| {
-            Box::new(SavedSource {
-                annotations,
-                value,
-                deferred,
+        let forall: Box<[Box<str>]> = node
+            .child_by_field_name("forall")
+            .filter(|clause| !clause.has_error())
+            .map(|clause| {
+                clause
+                    .named_children(&mut clause.walk())
+                    .filter(|n| n.kind() == "constant" && !n.is_missing())
+                    .map(|n| doc.source(n).into())
+                    .collect()
             })
-        });
+            .unwrap_or_default();
+        let saved =
+            (!forall.is_empty() || annotations.is_some() || value.is_some() || deferred.is_some())
+                .then(|| {
+                    Box::new(SavedSource {
+                        forall,
+                        annotations,
+                        value,
+                        deferred,
+                    })
+                });
         let declaration = Declaration {
             start: full.start_byte(),
             saved,

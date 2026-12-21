@@ -99,7 +99,7 @@ impl Deferred {
                         Limits::isolated(|| super::summarize(&d.paths, &doc, method));
                     if let Some(Summary::Named(name)) = &mut ty
                         && let Some(scope) = self.scope
-                        && let Some(vars) = crate::types::generics::forall(&d.signature)
+                        && let Some(vars) = d.forall_variables()
                     {
                         name.bind(scope, &vars);
                     }

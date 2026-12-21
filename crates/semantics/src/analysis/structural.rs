@@ -449,7 +449,7 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             if let Some(crate::index::Summary::Named(ty)) = self.indexed_summary(d)
-                && !d.signature.contains("forall")
+                && !d.has_forall()
                 && !seen.insert((d.owner(), ty.as_str()))
             {
                 continue;

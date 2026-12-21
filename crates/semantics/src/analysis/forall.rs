@@ -28,7 +28,7 @@ pub(super) fn any_name(ty: &str, test: impl Fn(&str) -> bool) -> bool {
 }
 
 pub(super) fn variables(method: &Declaration) -> Option<Vec<&str>> {
-    crate::types::generics::forall(&method.signature)
+    method.forall_variables()
 }
 
 // Some optimized implementations (e.g. Array#map_with_index) leave the
@@ -55,7 +55,7 @@ pub(super) fn contract<'a>(
             && parent.accepts_block()
             && !parent.private
             && parent.macro_scope.is_none()
-            && parent.signature.contains("forall")
+            && parent.has_forall()
             && parent.parameters.len() == implementation.parameters.len())
         .then_some(parent)
     });
@@ -374,7 +374,7 @@ impl<'a> Ctx<'a> {
         if !recv.class
             || recv.name != d.owner()
             || !(d.name == "initialize" || d.class_method)
-            || d.signature.contains("forall")
+            || d.has_forall()
         {
             return None;
         }
@@ -430,7 +430,7 @@ impl<'a> Ctx<'a> {
         wanted: &str,
         whole: Option<&str>,
     ) -> Option<(u8, Vec<(usize, String)>)> {
-        if !decl.signature.contains("forall") && decl.name != "initialize" && !decl.class_method {
+        if !decl.has_forall() && decl.name != "initialize" && !decl.class_method {
             return None;
         }
         let recv = receiver();
