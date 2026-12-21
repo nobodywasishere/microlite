@@ -109,6 +109,7 @@ pub enum Summary {
         source: Box<Summary>,
         name: String,
         arity: usize,
+        class_argument: Option<Box<TypeRef>>,
         block_result: Option<Box<TypeRef>>,
     },
     Unpack {
@@ -187,10 +188,14 @@ impl Summary {
             }
             Projection {
                 source,
+                class_argument,
                 block_result,
                 ..
             } => {
                 source.rebind(paths);
+                if let Some(ty) = class_argument {
+                    ty.rebind(paths);
+                }
                 if let Some(ty) = block_result {
                     ty.rebind(paths);
                 }
@@ -1134,7 +1139,18 @@ fn projection<'a>(
             )?),
         });
     }
+    // Preserve a metaclass argument for generic conversions such as
+    // value.data.cast(Query). Arity alone cannot bind T in T.class.
+    let class_argument = if arity == 1 && !block {
+        let args = expr.child_by_field_name("arguments")?;
+        args.named_children(&mut args.walk())
+            .find(|n| n.kind() == "constant")
+            .map(|n| Box::new(paths.typed(&format!("{}.class", doc.source(n)))))
+    } else {
+        None
+    };
     Some(Summary::Projection {
+        class_argument,
         source: Box::new(source(receiver)?),
         name,
         arity,

@@ -345,3 +345,37 @@ end"#,
         template
     );
 }
+
+#[test]
+fn generated_method_preserves_generic_calls_on_projected_receivers() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class K::Query; end
+class K::Data
+  def cast(typ : T.class) : T forall T
+    typ.new
+  end
+end
+class K::Message
+  getter data : Data
+end
+class K::Widget
+  macro def_input(expr)
+    def read_{{expr.var}}(msg : Message)
+      msg.data.cast({{expr.type}})
+    end
+  end
+  def_input input : Query
+  def run(msg : Message)
+    query = read_input(msg)
+  end
+end"#,
+    );
+    let hover = c.tool("hover", json!({"path":"main.cr","line":18,"column":15}));
+    assert_eq!(
+        hover["contents"]["value"],
+        "def read_input(msg : Message) : K::Query"
+    );
+}

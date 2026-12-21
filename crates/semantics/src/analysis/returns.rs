@@ -467,8 +467,8 @@ impl<'a> Ctx<'a> {
                 self.apply(
                     target,
                     method,
-                    (name, output.as_ref()),
-                    args,
+                    (name, output.as_ref(), false),
+                    &args.labels,
                     &types,
                     budget,
                 )
@@ -477,6 +477,7 @@ impl<'a> Ctx<'a> {
                 source,
                 name,
                 arity,
+                class_argument,
                 block_result,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
@@ -487,6 +488,22 @@ impl<'a> Ctx<'a> {
                 }
                 let block =
                     self.indexed_block_result(target, method, call, block_result.as_deref());
+                if let Some(argument) = class_argument {
+                    *budget = Limits::consume_summary(*budget)?;
+                    let arg = self.specialize(target, method.owner(), argument)?;
+                    let instance = super::Syntax::instance(&arg)?;
+                    if self
+                        .constant_targets(instance)
+                        .iter()
+                        .any(|(_, d)| d.kind == 14)
+                    {
+                        return None;
+                    }
+                    let types = [Some(self.paths.typed(&arg))];
+                    return recv.distribute_call(&self.paths, name, Some(1), false, |arm| {
+                        self.apply(arm, method, (name, None, true), &[None], &types, budget)
+                    });
+                }
                 recv.distribute_call(&self.paths, name, Some(*arity), block.is_some(), |arm| {
                     self.member_type(arm, name, true, *arity, block.as_ref(), budget)
                 })
@@ -802,8 +819,8 @@ impl<'a> Ctx<'a> {
         &self,
         target: &Receiver,
         caller: &Declaration,
-        (name, block): (&str, Option<&Receiver>),
-        args: &Arguments,
+        (name, block, external): (&str, Option<&Receiver>, bool),
+        labels: &[Option<String>],
         types: &[Option<crate::types::TypeRef>],
         budget: &mut u8,
     ) -> Option<Receiver> {
@@ -811,11 +828,11 @@ impl<'a> Ctx<'a> {
         let applicable = |scope: &Receiver| {
             let mut private = vec![];
             let mut ordinary = vec![];
-            for (uri, d) in self.lookup(scope, name, false) {
+            for (uri, d) in self.lookup(scope, name, external) {
                 if d.accepts_block() != block.is_some() || d.macro_scope.is_some() {
                     continue;
                 }
-                let Some(map) = map_slots(d, args.labels.iter().map(Option::as_deref), true) else {
+                let Some(map) = map_slots(d, labels.iter().map(Option::as_deref), true) else {
                     continue;
                 };
                 if scope.name.is_empty() && d.private {
@@ -837,7 +854,7 @@ impl<'a> Ctx<'a> {
         };
         let (target, (matches, mut dispatch)) = if let Some(found) = applicable(target) {
             (target, found)
-        } else if !target.name.is_empty() {
+        } else if !external && !target.name.is_empty() {
             (&global, applicable(&global)?)
         } else {
             return None;
@@ -975,6 +992,7 @@ impl<'a> Ctx<'a> {
                     source,
                     name,
                     arity,
+                    class_argument: None,
                     block_result: None,
                 } => {
                     let Summary::ClassCall {

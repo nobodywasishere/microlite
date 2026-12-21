@@ -76,10 +76,14 @@ fn summary(value: &Summary) {
         } => summary(operand),
         Projection {
             source,
+            class_argument,
             block_result,
             ..
         } => {
             summary(source);
+            if let Some(ty) = class_argument.as_deref() {
+                record(ty);
+            }
             if let Some(ty) = block_result.as_deref() {
                 record(ty);
             }
