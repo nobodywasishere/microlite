@@ -24,7 +24,7 @@ pub struct SymbolInfo {
 #[derive(Serialize)]
 pub struct SymbolDeclaration {
     #[serde(skip)]
-    pub id: microlite_ide::calls::SymbolId,
+    pub id: crate::index::SymbolId,
     pub name: String,
     pub owner: String,
     pub kind: SymbolKind,
@@ -165,7 +165,7 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
     SymbolInfo {
         symbol: d.symbol_name(),
         declaration: Some(SymbolDeclaration {
-            id: microlite_ide::calls::SymbolId::new(uri, d),
+            id: crate::index::SymbolId::new(uri, d),
             callable: d.callable() && d.macro_scope.is_none(),
             backing_field: d.backing_field(),
             name: d.name.clone(),

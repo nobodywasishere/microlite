@@ -4,28 +4,7 @@ use microlite_index::Declaration;
 use microlite_syntax::{ancestors, document::Position, in_text};
 use tree_sitter::Node;
 
-/// Scoped to one program revision. An invocation may yield several names
-/// and even overloads of the same name at exactly the same source span.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct SymbolId {
-    uri: String,
-    start: Position,
-    end: Position,
-    name: String,
-    signature: String,
-}
-
-impl SymbolId {
-    pub fn new(uri: &str, d: &Declaration) -> Self {
-        Self {
-            uri: uri.into(),
-            start: d.selection.start,
-            end: d.selection.end,
-            name: d.symbol_name(),
-            signature: d.signature.clone(),
-        }
-    }
-}
+pub use microlite_index::SymbolId;
 
 pub struct CallTarget {
     pub id: SymbolId,

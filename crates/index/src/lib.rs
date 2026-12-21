@@ -10,6 +10,8 @@ use microlite_types::{Limits, traced_type};
 mod begin;
 pub mod calls;
 pub mod conditions;
+mod identity;
+pub use identity::SymbolId;
 mod deferred;
 mod enums;
 pub mod expansions;
