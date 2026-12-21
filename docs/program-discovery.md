@@ -89,10 +89,28 @@ The [release comparison](../bench/README.md#native-release-comparison) used the 
 
 Results matched by response hash across the two development builds. Against 0.44.1 only the Crystal definition and hover responses changed. The release returned three ASTNode locations and both development builds returned 18. These timings include that difference in work.
 
-### Why request order matters
+### Request order before incremental graph saves
 
 On Ameba, a warm definition-first launch took 144 ms, but references later took 1,198 ms versus 3.82 ms in 0.44.1. The startup snapshot covered the production roots. References needed additional consumers. All three builds returned the same three locations.
 
 Running references first instead populated a larger graph. The warm references request took 35 ms, or 159 ms including startup, versus 1,949 ms including startup on the release. With empty caches it took 3,900 ms including startup. Sharing identical expanded file indexes reduced that graph from 22.93 to 8.43 MiB. Peak RSS fell from 271 to 190 MiB with empty caches and from 216 to 147 MiB warm. The release used 134 MiB.
 
 Shared indexes keep separate file order and macro effects for each program. An edit detaches a shared index before mutation. Sharing reduces storage and restoration work, but cold expansion still runs for each distinct program.
+
+### Saving additional consumers after navigation
+
+With incremental saves, a definition lookup can populate the production graphs and a later references search can add the spec and benchmark consumers. Both native and VS Code hosts can save the extended snapshot. The startup cache accepts up to four alternate expansions, independently of eviction from the live program cache. Editing a source file stops the server extending that startup snapshot. A full search remains available on a miss.
+
+A fresh three-round comparison used the same Ameba probe with `WITH_REFERENCES=1`. The client opened the file, requested definition, hover, definition and references, then edited the buffer and requested definition and diagnostics. Response hashes matched across all 21 launches. Times are medians in milliseconds.
+
+| Build and cache | Launch to first definition | References | Next edit and definition | Peak RSS (MiB) | Graph (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.44.1 | 2,048 | 3.73 | 0.65 | 134 | — |
+| Before (`63a7eaf`), cold project | 1,741 | 1,208 | 2.69 | 164 | 6.57 |
+| After (`90f1c9c`), cold project | 1,673 | 1,256 | 9.81 | 168 | 8.43 |
+| Before, warm | 130 | 1,206 | 2.58 | 167 | 6.57 |
+| After, warm | 132 | 13.22 | 2.48 | 148 | 8.43 |
+
+Warm references took 99% less time. Cold references still have to expand the additional programs. The native server writes the extended graph after sending the references response, so a request sent immediately afterward can include that work. With empty caches the next edit and definition went from 2.91 to 9.26 ms. A fully restored graph requires no rewrite.
+
+Lucky served as a control without a references request. Its warm time to first definition went from 117 to 118 ms. Peak RSS remained at 119 MiB and the graph stayed at 4.99 MiB. All 21 launches returned matching responses.
