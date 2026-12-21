@@ -1028,3 +1028,19 @@ fn qualified_type_paths_follow_included_constants() {
         "item : Client::Frames::Open"
     );
 }
+
+#[test]
+fn private_parameter_examples_are_local_to_resolved_calls() {
+    let source =
+        "class Store\n  private def put(item)\n    it¦em\n  end\n  def run\n    put(1)\n  end\nend";
+    let h = hover(source, "", true);
+    assert!(
+        h["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("item : Int32"),
+        "{h}"
+    );
+    let two = source.replace("put(1)", "put(1)\n    put(false)");
+    assert_eq!(hover(&two, "", true)["contents"]["value"], "item : _");
+}

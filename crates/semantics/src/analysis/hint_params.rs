@@ -39,6 +39,59 @@ fn input_value(mut value: Node) -> Option<Node> {
 }
 
 impl<'a> Ctx<'a> {
+    /// Show an example separately from the declaration type. Same-file
+    /// calls cannot establish the contract of a reopened class.
+    pub fn private_argument_example(&self, node: Node<'a>) -> Option<Receiver> {
+        let id = self.binding(node, self.doc.source(node))?;
+        let param = id.parent()?;
+        if param.kind() != "param" || param.child_by_field_name("type").is_some() {
+            return None;
+        }
+        let def = param.parent()?.parent()?;
+        let method = self.declared_method(def.child_by_field_name("name")?)?;
+        if !method.private || method.generated || method.name == "initialize" {
+            return None;
+        }
+        let slot = method
+            .parameters
+            .iter()
+            .position(|p| p.name == self.doc.source(id))?;
+        let mut example = None;
+        for (i, (start, name)) in self.doc.text.match_indices(&method.name).enumerate() {
+            if i >= 64 || (self.cancelled)() {
+                return None;
+            }
+            let Some(token) = self
+                .doc
+                .tree
+                .root_node()
+                .named_descendant_for_byte_range(start, start + name.len())
+            else {
+                continue;
+            };
+            let Some(call) = token
+                .parent()
+                .filter(|p| p.kind() == "call" && p.child_by_field_name("method") == Some(token))
+            else {
+                continue;
+            };
+            let targets = self.resolved_targets(token, start, false);
+            if !targets.iter().any(|(_, d)| std::ptr::eq(*d, method)) {
+                continue;
+            }
+            if targets.len() != 1 {
+                return None;
+            }
+            let arg = crate::parameters::argument_for(self.doc, call, method, slot)??;
+            let ty = self.hint_type(arg)?;
+            if ty.name.has_unknown_arm() || example.as_ref().is_some_and(|old| old != &ty) {
+                return None;
+            }
+            example = Some(ty);
+        }
+        example
+    }
+
     pub(super) fn hint_parameter(&self, param: Node<'a>) -> Option<Receiver> {
         let params = param.parent()?;
         let method = params.parent()?;
