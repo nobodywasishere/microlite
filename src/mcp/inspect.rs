@@ -168,32 +168,23 @@ impl Project {
                 json!("Inspect a call site for references to this generated method.");
             return Ok(info);
         }
-        let refs = self.query(path, "references", pos)?;
+        let refs = self
+            .server
+            .reference_locations(&file, position, true)
+            .map_err(io::Error::other)?;
         if method == "references" && !compact {
-            return Ok(refs);
+            return Ok(json!(refs));
         }
         let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        for loc in refs
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| !defs.contains(r))
-        {
-            let mut p = point(root, loc);
-            let path = p.as_object_mut().unwrap().remove("path").unwrap();
+        for loc in refs.iter().filter(|r| !targets.contains(r)) {
+            let start = loc.range.start;
+            let mut p = json!({"line":start.line+1,"column":start.character+1});
             if args["snippets"] == true
-                && let Some(text) = self.server.source(loc["uri"].as_str().unwrap())
+                && let Some(text) = self.server.source(&loc.uri)
             {
-                p["snippet"] = json!(
-                    text.lines()
-                        .nth(p["line"].as_u64().unwrap() as usize - 1)
-                        .map(str::trim)
-                );
+                p["snippet"] = json!(text.lines().nth(start.line).map(str::trim));
             }
-            groups
-                .entry(path.as_str().unwrap().into())
-                .or_default()
-                .push(p);
+            groups.entry(relative(root, &loc.uri)).or_default().push(p);
         }
         info.as_object_mut().unwrap().remove("location");
         info["status"] = json!("ok");

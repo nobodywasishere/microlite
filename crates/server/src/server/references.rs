@@ -496,28 +496,50 @@ impl Server {
     }
 
     pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
+        self.with_references(uri, byte, include, protocol::locations)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reference_locations(
+        &mut self,
+        uri: &str,
+        position: crate::document::Position,
+        include: bool,
+    ) -> Result<Vec<Location>, &'static str> {
+        let doc = &self.live_file(uri).map_err(|(_, reason)| reason)?.doc;
+        let byte = doc.byte_offset(position).ok_or("Invalid parameters")?;
+        Ok(self.with_references(uri, byte, include, <[Location]>::to_vec))
+    }
+
+    fn with_references<T>(
+        &mut self,
+        uri: &str,
+        byte: usize,
+        include: bool,
+        render: impl FnOnce(&[Location]) -> T,
+    ) -> T {
         if let Some(hit) = self
             .memo
             .references
             .iter()
             .find(|r| r.key.uri == uri && r.key.byte == byte && r.key.include == include)
         {
-            return protocol::locations(&hit.value);
+            return render(&hit.value);
         }
         let file = &self.workspace.open[uri];
         let doc = match file.view(self.target(uri)) {
             Some(view) => match view.document_at(&file.doc, byte) {
                 Some(doc) => doc,
-                None => return json!([]),
+                None => return render(&[]),
             },
             None => &file.doc,
         };
         let analysis = self.analysis(uri, doc);
         let Some(symbol) = self.selected_symbol(&analysis, byte) else {
-            return json!([]);
+            return render(&[]);
         };
         if symbol.targets.is_empty() {
-            return json!([]);
+            return render(&[]);
         }
         if let Some(hit) = self.memo.references.iter().find(|r| {
             let cached = &r.key.symbol;
@@ -526,13 +548,13 @@ impl Server {
                 && cached.local == symbol.local
                 && cached.targets == symbol.targets
         }) {
-            return protocol::locations(&hit.value);
+            return render(&hit.value);
         }
         let Ok(hits) = self.search(&symbol, &analysis, include, None) else {
             // Interrupted searches must never cache a partial or empty result.
-            return json!([]);
+            return render(&[]);
         };
-        let result = protocol::locations(&hits);
+        let result = render(&hits);
         // Charge the whole cache, so a large list can use free space while
         // preserving the original 2 MiB ceiling.
         const LIMIT: usize = 2 * 1024 * 1024;

@@ -113,7 +113,7 @@ impl Server {
         self.workspace.open.get(uri(p)?).ok_or(INVALID)
     }
 
-    fn live_file(&mut self, uri: &str) -> Reply<&OpenFile> {
+    pub(super) fn live_file(&mut self, uri: &str) -> Reply<&OpenFile> {
         if !self.workspace.open.contains_key(uri) {
             return Err(INVALID);
         }
