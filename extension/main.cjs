@@ -268,8 +268,8 @@ async function loadLibrary(context, client) {
 
   // Installed SDKs often share most sources with the bundle. Seed the
   // first scan from it and retain one local snapshot for later launches.
-  const storage = root !== bundled && context.globalStorageUri;
-  const local = storage && Uri.joinPath(storage, "stdlib.bin");
+  const storage = context.globalStorageUri;
+  const local = storage && Uri.joinPath(storage, root === bundled ? "bundled.bin" : "stdlib.bin");
   const snapshot = async uri => {
     try { return await workspace.fs.readFile(uri); }
     catch { return undefined; }
@@ -620,6 +620,13 @@ async function connect(context) {
 
   function receive(message) {
     if (message.fatal) return fail(new Error(message.fatal));
+    if (message.graphCache) {
+      const storage = workspace.isTrusted && context.storageUri;
+      if (storage) workspace.fs.createDirectory(storage)
+        .then(() => workspace.fs.writeFile(Uri.joinPath(storage, "graph.bin"), message.graphCache))
+        .catch(error => console.warn("Microlite: could not save macro graph", error));
+      return;
+    }
     if (message.macroRequests) {
       for (const item of message.macroRequests) inputs.accept(item);
       return;
@@ -816,9 +823,11 @@ function syncFiles(context, client, library) {
     const storage = workspace.isTrusted && context.storageUri;
     const cache = storage && Uri.joinPath(storage, "index.bin");
     if (cache) {
-      const bytes = await workspace.fs.readFile(cache).catch(() => new Uint8Array());
+      const [bytes, graph] = await Promise.all([cache, Uri.joinPath(storage, "graph.bin")]
+        .map(uri => workspace.fs.readFile(uri).catch(() => new Uint8Array())));
       if (stopped || client.stopped) return;
       await client.request("microlite/loadProjectCache", bytes);
+      await client.request("microlite/loadGraphCache", graph);
     }
     const limit = 10000;
     const exclude = "**/{.git,node_modules}/**";

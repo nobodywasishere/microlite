@@ -1,7 +1,7 @@
 // VS Code's web extension host creates classic workers. Use dynamic imports in
 // both hosts so this worker can also run as an ES module in Node.
 function listen(port) {
-  let engine, macroInputs;
+  let engine, macroInputs, cachingGraph = false;
   const waiting = [];
   const background = ["textDocument/diagnostic", "textDocument/inlayHint", "textDocument/documentLink"];
   const searches = ["workspace/symbol", "textDocument/references", "textDocument/rename"];
@@ -61,6 +61,7 @@ function listen(port) {
         return;
       }
       const { cancellation, ...request } = data;
+      if (request.method === "microlite/loadGraphCache") cachingGraph = true;
       const response = dispatch(request, cancellation);
       if (response) port.postMessage(response);
       // Typing and indexing notifications never wait for host I/O. Drain
@@ -68,6 +69,13 @@ function listen(port) {
       if (macroInputs && response && data.method !== "initialize") {
         const { result } = dispatch({ id: 0, method: "microlite/macroRequests", params: {} });
         if (result?.length) port.postMessage({ macroRequests: result });
+      }
+      if (cachingGraph && response) {
+        const { result: graphCache } = dispatch({ id: 0, method: "microlite/finishGraphCache" });
+        if (graphCache) {
+          cachingGraph = false;
+          port.postMessage({ graphCache });
+        }
       }
     } catch (error) {
       port.postMessage({ fatal: error.message });

@@ -57,31 +57,35 @@ impl IndexCache {
         Some([VERSION, &fingerprint(&data).to_le_bytes(), &data].concat())
     }
 
+    pub fn contains(&self, key: u64) -> bool {
+        self.previous.contains_key(&key) || self.current.contains_key(&key)
+    }
+
     pub fn restore<T: serde::de::DeserializeOwned>(
         &mut self,
         key: u64,
         paths: &Interner,
     ) -> Option<(Index, T)> {
+        let (mut index, extra): (Index, T) = paths.with_cache_paths(|| self.read(key))?;
+        index.restore_lookups();
+        Some((index, extra))
+    }
+
+    pub fn read<T: serde::de::DeserializeOwned>(&mut self, key: u64) -> Option<T> {
         if let Some(data) = self.previous.remove(&key) {
             self.current.insert(key, data);
         }
         let data = self.current.get(&key)?;
-        let (mut index, extra): (Index, T) =
-            paths.with_cache_paths(|| postcard::from_bytes(data)).ok()?;
-        // Rebuild lookup maps and give each forall a fresh lexical scope.
-        for declaration in std::mem::take(&mut index.declarations) {
-            index.push(declaration);
-        }
-        Some((index, extra))
+        postcard::from_bytes(data).ok()
     }
 
     pub fn sdk_key(text: &str) -> u64 {
         fingerprint(text.as_bytes())
     }
 
-    pub fn cacheable(doc: &Document) -> bool {
+    pub fn target_independent(doc: &Document) -> bool {
         // Project::collect evaluates top-level conditional imports and
-        // skip_file against the active targets. Never freeze those choices.
+        // skip_file against the active targets. These need a scoped key.
         let root = doc.tree.root_node();
         !(doc.text.contains("skip_file")
             || (doc.text.contains("require")
@@ -91,12 +95,24 @@ impl IndexCache {
     }
 
     pub fn record(&mut self, key: u64, index: &Index, extra: &impl serde::Serialize) {
-        if let Ok(data) = index
+        index
             .paths
-            .with_cache_paths(|| postcard::to_allocvec(&(index, extra)))
-        {
+            .with_cache_paths(|| self.write(key, &(index, extra)));
+    }
+
+    pub fn write(&mut self, key: u64, value: &impl serde::Serialize) {
+        if let Ok(data) = postcard::to_allocvec(value) {
             self.current.insert(key, data);
             self.changed = true;
+        }
+    }
+}
+
+impl Index {
+    pub fn restore_lookups(&mut self) {
+        // Rebuild lookup maps and give each forall a fresh lexical scope.
+        for declaration in std::mem::take(&mut self.declarations) {
+            self.push(declaration);
         }
     }
 }
@@ -111,7 +127,7 @@ mod tests {
         let mut parser = crate::parser();
         for text in sources {
             let doc = Document::new(&mut parser, text.to_string(), 0);
-            if IndexCache::cacheable(&doc) {
+            if IndexCache::target_independent(&doc) {
                 cache.record(IndexCache::sdk_key(text), &Index::collect(&doc), &());
             }
         }

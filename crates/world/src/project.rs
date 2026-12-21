@@ -163,6 +163,19 @@ impl Project {
         folders
     }
 
+    // Import and skip_file decisions are stored by program ID, including
+    // inactive entrypoints. The same target list can serve different roots.
+    pub fn target_key(projects: &[Self], fallback: &Target) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        fallback.hash(&mut key);
+        for p in projects.iter().flat_map(|p| &p.programs) {
+            p.id.hash(&mut key);
+            p.target.hash(&mut key);
+        }
+        key.finish()
+    }
+
     pub fn program(&self) -> &Program {
         &self.programs[self.active]
     }

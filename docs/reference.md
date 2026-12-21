@@ -152,9 +152,9 @@ VS Code shows **Microlite · Indexing…** in the status bar during the initial 
 
 Microlite indexes every `.cr` source in the selected Crystal installation, including nested modules, platform bindings and compiler sources. VS Code falls back to a bundled copy of Crystal 1.22.3 with 1,646 sources. Untrusted workspaces always use that copy.
 
-VS Code ships a prebuilt declaration index for the bundled SDK. For installed SDKs, VS Code keeps one snapshot in extension global storage. The native language server and `microlite inspect` share `microlite/stdlib.bin` under `XDG_CACHE_HOME` or the platform cache directory. You can delete the snapshot at any time.
+VS Code ships a prebuilt declaration index for the bundled SDK. VS Code keeps separate snapshots for bundled and installed SDKs in extension global storage. The native language server and `microlite inspect` share `microlite/stdlib.bin` under `XDG_CACHE_HOME` or the platform cache directory. You can delete the snapshot at any time.
 
-Each scan still reads the SDK sources. Unchanged files reuse declarations by content, even if the installation moved. Microlite reparses files with target-dependent imports or `skip_file`, along with the compiler macro API. It rebuilds missing or incompatible snapshots automatically.
+Each scan still reads the SDK sources. Unchanged files reuse declarations by content, even if the installation moved. Microlite also caches the compiler macro API. Files with conditional imports or `skip_file` require matching compiler settings for all configured entrypoints. It rebuilds missing or incompatible snapshots automatically.
 
 Hover, completion, navigation, references and searches work during the scan. They use the files indexed so far, so answers can be incomplete until the workspace and standard library scans finish. Afterwards, VS Code and native clients that support `workspace/inlayHint/refresh` request type hints again, and diagnostics are checked again. Rename waits for a complete index, and semantic diagnostics start after the scan.
 
@@ -164,11 +164,13 @@ For paths such as `c/string`, Microlite uses the project's architecture and plat
 
 ## Workspace index cache
 
-On startup Microlite reads saved Crystal and ECR files and reuses declarations and reference offsets when their contents match the previous scan. The snapshot also covers dependencies inside the workspace. Files containing compile-time guards are checked against the active target. Conditional imports and `skip_file` are evaluated again. A complete scan replaces the snapshot when files change. Files saved later in the session are checked on the next startup.
+On startup Microlite reads saved Crystal and ECR files and reuses declarations and reference offsets when their contents match the previous scan. The snapshot also covers dependencies inside the workspace. Files containing compile-time guards are checked against the active target. A complete scan replaces the snapshot when files change. Files saved later in the session are checked on the next startup.
 
 The native language server and `microlite inspect` share `microlite/projects/<workspace-hash>/index.bin` under the same cache directory as the SDK. VS Code uses its per-workspace storage for trusted workspaces. The read-only MCP adapter keeps its workspace index in memory.
 
-Snapshots can contain documentation, signatures, macro bodies and other fragments of saved code. Unsaved edits, inferred types and resolved import graphs stay in memory. You can remove the snapshot to force a fresh scan. Missing, damaged and incompatible snapshots fall back to normal indexing.
+The first analysis after a complete scan can save a second file, `graph.bin`, next to the workspace index. It stores the expanded SDK and project declarations separately. Reuse requires the same source contents, paths, import order and target settings. Editing a project file can still leave the SDK reusable. Microlite skips project snapshots of expansions that consult the macro host for files, generators or method bodies.
+
+Snapshots can contain documentation, signatures, macro bodies, generated declarations and other fragments of saved code. Unsaved edits and inferred types stay in memory. You can remove the snapshot to force a fresh scan. Missing, damaged and incompatible snapshots fall back to normal indexing.
 
 ## Cancellation
 

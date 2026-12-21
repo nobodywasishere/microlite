@@ -52,28 +52,28 @@ pub extern "C" fn response_buffer() -> *const u8 {
 // Cache bytes go directly between the host and the existing transfer buffer.
 // They never pass through JSON or become a language-server request.
 #[unsafe(no_mangle)]
-pub extern "C" fn load_cache(project: bool) {
+pub extern "C" fn load_cache(kind: u32) {
     BUFFER.with_borrow(|buf| {
-        SERVER.with_borrow_mut(|server| {
-            if project {
-                server.load_project_cache(buf)
-            } else {
-                server.load_sdk_cache(buf)
-            }
+        SERVER.with_borrow_mut(|server| match kind {
+            0 => server.load_sdk_cache(buf),
+            1 => server.load_project_cache(buf),
+            2 => server.load_graph_cache(buf),
+            _ => (),
         })
     });
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_cache(project: bool) -> usize {
+pub extern "C" fn finish_cache(kind: u32) -> usize {
     BUFFER.with_borrow_mut(|buf| {
-        *buf = SERVER
-            .with_borrow_mut(if project {
-                Server::finish_project_cache
-            } else {
-                Server::finish_sdk_cache
-            })
-            .unwrap_or_default();
+        let bytes = SERVER.with_borrow_mut(|server| match kind {
+            0 => server.finish_sdk_cache(),
+            1 => server.finish_project_cache(),
+            2 => server.take_graph_cache(),
+            _ => None,
+        });
+        let Some(data) = bytes else { return 0 };
+        *buf = data;
         buf.len()
     })
 }

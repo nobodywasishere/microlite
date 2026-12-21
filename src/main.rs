@@ -423,20 +423,20 @@ fn inspect(location: &str) -> io::Result<()> {
     let mut inputs = native_inputs::Inputs::new(&roots);
     server.request(json!({"id":0,"method":"initialize","params":params}));
     let mut sdk = stdlib_files(setting, roots.clone()).peekable();
+    let mut complete = true;
     if sdk.peek().is_some() {
         cache::load_sdk(&mut server);
-        let mut complete = true;
         for entry in sdk {
             complete &= entry.is_ok_and(|(root, file)| index(&mut server, &file, Some(&root)));
         }
         cache::save_sdk(&mut server, complete);
     }
     let cache = cache::load_project(&mut server, &roots);
-    let mut complete = true;
     for file in files(roots) {
         complete &= file.is_ok_and(|file| index(&mut server, &file, None));
     }
-    cache::save_project(&mut server, cache, complete);
+    cache::save_project(&mut server, cache.as_deref(), complete);
+    server.finish_indexing(complete);
     server.request(
         json!({"method":"textDocument/didOpen","params":{"textDocument":{
             "uri":uri.as_str(), "text":text, "version":1, "languageId":"crystal"
@@ -451,6 +451,9 @@ fn inspect(location: &str) -> io::Result<()> {
             return Err(io::Error::other(error.to_string()));
         }
         result[method] = response["result"].clone();
+    }
+    if complete {
+        cache::save_graph(&mut server, cache.as_deref());
     }
     println!("{result:#}");
     Ok(())

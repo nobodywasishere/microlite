@@ -1,6 +1,7 @@
 mod carry;
 mod dispatch;
 mod expansions;
+mod graph_cache;
 mod inputs;
 mod params;
 mod profile;
@@ -59,6 +60,8 @@ pub struct Server {
     paths: crate::types::Interner,
     sdk_cache: Option<IndexCache>,
     project_cache: Option<IndexCache>,
+    graph_cache: Option<IndexCache>,
+    graph_snapshot: Option<Vec<u8>>,
     inputs: Mutex<inputs::Cache>,
     revisions: Revisions,
     types: TypeMemos,
@@ -98,6 +101,8 @@ impl Default for Server {
             paths: Default::default(),
             sdk_cache: None,
             project_cache: None,
+            graph_cache: None,
+            graph_snapshot: None,
             inputs: Default::default(),
             revisions: Default::default(),
             types: TypeMemos::default(),
@@ -403,11 +408,18 @@ impl Server {
     fn rebuild_live(&mut self, uri: &str) {
         let target = Project::find(&self.projects, uri)
             .map_or(&self.default_target, |p| &p.program().target);
+        // A partial scan can answer queries, but cannot attest to a graph.
+        let mut cache = if self.index_state == IndexState::Ready {
+            self.graph_cache.take()
+        } else {
+            None
+        };
         let previous_live = std::mem::take(&mut self.live);
         // SDK declarations depend only on SDK inputs and target flags.
         // An ordinary keystroke should never re-expand the entire prelude.
         let sdk = self.stdlib_root.as_deref();
         let sdk_span = profile::span("sdk");
+        let mut sdk_key = sdk.is_none().then_some(0);
         // While the SDK is arriving, its require graph can change in
         // every batch. Expand it only once the scan has settled.
         if let Some(root) = sdk
@@ -434,11 +446,17 @@ impl Server {
                         edit: None,
                     }));
                 }
-                self.sdk = outgoing.recollect_with(
+                let order = self.macro_order(uri, &files, None);
+                sdk_key = cache
+                    .as_ref()
+                    .and_then(|_| self.graph_key(uri, &files, &order, None));
+                self.sdk = self.cached_expansion(
+                    cache.as_mut().zip(sdk_key),
+                    outgoing,
                     &files,
                     target,
                     None,
-                    self.macro_order(uri, &files, None),
+                    order,
                 );
                 self.previous_sdk = previous;
             }
@@ -451,12 +469,21 @@ impl Server {
         // generate differently can change other results.
         let compare = displaced.filter(|old| old.matches(&files, target));
         let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
-        self.live = previous_live.recollect_with(
+        let order = self.macro_order(uri, &files, sdk);
+        let key = cache
+            .as_ref()
+            .and_then(|_| self.graph_key(uri, &files, &order, Some(sdk_key?)));
+        self.live = self.cached_expansion(
+            cache.as_mut().zip(key),
+            previous_live,
             &files,
             target,
             self.inputs_for(uri),
-            self.macro_order(uri, &files, sdk),
+            order,
         );
+        if let Some(cache) = cache {
+            self.graph_snapshot = cache.finish();
+        }
         let changes = compare.map(|old| {
             use microlite_index::observable::Changes;
             let mut changes = Changes::None;

@@ -41,6 +41,9 @@ pub struct Index {
     pub paths: crate::types::Interner,
     #[serde(skip)]
     pub has_method_missing: bool,
+    // Only assigned to the on-disk index during a cache-enabled scan.
+    #[serde(skip)]
+    pub source_key: Option<u64>,
     pub sites: Vec<sites::Site>,
     pub incomplete_sites: std::collections::BTreeSet<String>,
     pub declarations: Vec<Declaration>,

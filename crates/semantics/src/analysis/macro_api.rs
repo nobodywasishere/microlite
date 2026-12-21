@@ -10,8 +10,9 @@ use tree_sitter::Node;
 
 const MODULE: &str = "Crystal::Macros";
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MacroApi {
+    #[serde(skip)]
     pub uri: String,
     methods: BTreeMap<String, Vec<Declaration>>,
     types: BTreeMap<String, Declaration>,

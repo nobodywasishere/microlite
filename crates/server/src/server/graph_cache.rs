@@ -1,0 +1,72 @@
+//! One startup snapshot per workspace. The SDK and project have separate
+//! keys so editing a project file can still reuse the expanded prelude.
+use super::*;
+use crate::macros::{Inputs, Live};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+impl Server {
+    pub fn load_graph_cache(&mut self, bytes: &[u8]) {
+        self.graph_cache = Some(IndexCache::load(bytes));
+    }
+
+    pub fn take_graph_cache(&mut self) -> Option<Vec<u8>> {
+        self.graph_snapshot.take()
+    }
+
+    pub(super) fn graph_key(
+        &self,
+        uri: &str,
+        files: &Scope<'_>,
+        order: &[usize],
+        sdk: Option<u64>,
+    ) -> Option<u64> {
+        let mut hash = DefaultHasher::new();
+        "live-1".hash(&mut hash);
+        sdk.hash(&mut hash);
+        self.target(uri).hash(&mut hash);
+        Project::target_key(&self.projects, &self.default_target).hash(&mut hash);
+        self.stdlib_root.hash(&mut hash);
+        if sdk.is_some() {
+            Project::find(&self.projects, uri)
+                .map(|p| &p.root)
+                .hash(&mut hash);
+        }
+        order.hash(&mut hash);
+        for &(path, _) in files {
+            if self.expanded_index(path).is_some()
+                || self
+                    .open
+                    .get(path)
+                    .is_some_and(|open| !self.matches_disk(path, &open.doc))
+            {
+                return None;
+            }
+            path.hash(&mut hash);
+            self.disk.get(path)?.source_key?.hash(&mut hash);
+        }
+        Some(hash.finish())
+    }
+
+    pub(super) fn cached_expansion(
+        &self,
+        entry: Option<(&mut IndexCache, u64)>,
+        previous: Live,
+        files: &Scope<'_>,
+        target: &crate::target::Target,
+        inputs: Option<Inputs<'_>>,
+        order: Vec<usize>,
+    ) -> Live {
+        let Some((cache, key)) = entry else {
+            return previous.recollect_with(files, target, inputs, order);
+        };
+        if let Some(graph) = Live::restore(cache, key, files, target, &order) {
+            return graph;
+        }
+        self.inputs.lock().unwrap().accessed = false;
+        let graph = previous.recollect_with(files, target, inputs, order);
+        if !self.inputs.lock().unwrap().accessed {
+            cache.write(key, &graph);
+        }
+        graph
+    }
+}

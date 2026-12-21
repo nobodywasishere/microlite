@@ -447,3 +447,29 @@ fn combining_macro_collections_preserves_both_sides_after_reassignment() {
         assert_eq!(labels(&items).contains(&"args"), rhs == "unknown");
     }
 }
+
+#[test]
+fn cached_macro_api_follows_the_installed_sdk() {
+    let run = |root: &str, cache: &[u8]| {
+        let mut s = Server::default();
+        send(
+            &mut s,
+            "initialize",
+            json!({"workspaceFolders":[{"uri":"file:///app"}]}),
+        );
+        s.load_sdk_cache(cache);
+        let uri = format!("{root}/compiler/crystal/macros.cr");
+        send(
+            &mut s,
+            "microlite/stdlib",
+            json!({"rootUri":root,"uri":uri,"text":DOCS}),
+        );
+        let bytes = s.finish_sdk_cache();
+        let hit = body(&mut s, "{{ foo.id.cam¦elcase }}", "definition");
+        assert_eq!(hit[0]["uri"], uri);
+        assert_eq!(hit[0]["range"]["start"]["line"], 11);
+        bytes
+    };
+    let bytes = run("file:///sdk", &[]).unwrap();
+    assert!(run("file:///other", &bytes).is_none());
+}

@@ -55,15 +55,24 @@ pub fn load_project(server: &mut Server, roots: &[PathBuf]) -> Option<PathBuf> {
         .join(format!("{:016x}", hash.finish()));
     let data = fs::read(dir.join("index.bin")).unwrap_or_default();
     server.load_project_cache(&data);
+    server.load_graph_cache(&fs::read(dir.join("graph.bin")).unwrap_or_default());
     Some(dir)
 }
 
-pub fn save_project(server: &mut Server, dir: Option<PathBuf>, complete: bool) {
+pub fn save_project(server: &mut Server, dir: Option<&Path>, complete: bool) {
     if let Some(dir) = dir
         && let Some(data) = server.finish_project_cache()
         && complete
     {
-        let _ = publish(&dir, "index.bin", &data);
+        let _ = publish(dir, "index.bin", &data);
+    }
+}
+
+pub fn save_graph(server: &mut Server, dir: Option<&Path>) {
+    if let Some(data) = server.take_graph_cache()
+        && let Some(dir) = dir
+    {
+        let _ = publish(dir, "graph.bin", &data);
     }
 }
 

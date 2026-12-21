@@ -56,6 +56,8 @@ struct Invocation {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    // External reads must be replayed so the host reinstalls its watches.
+    pub(super) accessed: bool,
     next: u64,
     requests: Vec<Value>,
     watches: HashMap<String, Watch>,
@@ -215,7 +217,11 @@ impl MacroHost for Server {
         uri: &str,
         query: &dyn Fn(&crate::document::Document) -> Option<MacroValue>,
     ) -> Option<MacroValue> {
-        self.inputs.lock().unwrap().indexed.insert(uri.to_owned());
+        {
+            let mut cache = self.inputs.lock().unwrap();
+            cache.accessed = true;
+            cache.indexed.insert(uri.to_owned());
+        }
         if let Some(open) = self.open.get(uri) {
             return query(&open.doc);
         }
@@ -228,6 +234,7 @@ impl MacroHost for Server {
     }
 
     fn generator(&self, root: &str, origin: &str, path: &str) -> Option<String> {
+        self.inputs.lock().unwrap().accessed = true;
         if path.is_empty() || path.len() > 4096 || path.contains(['\0', '*']) {
             return None;
         }
@@ -292,6 +299,7 @@ impl MacroHost for Server {
     }
 
     fn read(&self, root: &str, caller: &str, name: &str, path: &str) -> Option<MacroValue> {
+        self.inputs.lock().unwrap().accessed = true;
         if path.is_empty() || path.len() > 4096 || path.contains('\0') {
             return None;
         }

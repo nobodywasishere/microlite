@@ -26,11 +26,12 @@ pub(super) struct Reads {
 
 // Narrow lookups to files that can contribute a declaration. Macros may
 // append members to an earlier file after later files have been registered.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Owners {
     files: HashMap<String, Vec<usize>>,
     // Active only while collecting declarations. Interactive readers can
     // share the frozen index without recording further dependencies.
+    #[serde(skip)]
     reads: std::sync::Mutex<Option<Reads>>,
 }
 

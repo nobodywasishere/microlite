@@ -439,3 +439,70 @@ fn workspace_snapshot_respects_new_compiler_flags_and_imports() {
     let updated = run(&old, true).unwrap();
     assert!(run(&updated, true).is_none());
 }
+
+#[test]
+fn macro_snapshots_require_the_same_sources_target_and_saved_buffers() {
+    let run = |snapshot: &[u8], preview: bool, sdk: &str, disk: &str, buffer: &str| {
+        let flags = if preview { vec!["preview"] } else { vec![] };
+        let mut s = start(json!({"entrypoints":[{"path":"view.cr","flags":flags}]}));
+        s.load_sdk_cache(&[]);
+        s.load_project_cache(&[]);
+        s.load_graph_cache(snapshot);
+        rpc(
+            &mut s,
+            "microlite/stdlib",
+            json!({"rootUri":"file:///sdk", "uri":"file:///sdk/prelude.cr", "text":sdk}),
+        );
+        file(&mut s, "view", disk);
+        open(&mut s, buffer);
+        let hit = at(&mut s, "definition", 1, 6);
+        let local = at(&mut s, "definition", 2, 6);
+        (hit, local, s.take_graph_cache())
+    };
+    let sdk = "class Box\n{% unless flag?(:preview) %}def self.ready; end{% end %}\nend";
+    let source = "class App; {% if true %}def self.local; end{% end %}; end\nBox.ready\nApp.local";
+    let (hit, local, cache) = run(&[], false, sdk, source, source);
+    assert_eq!(hit[0]["uri"], "file:///sdk/prelude.cr");
+    assert_eq!(local[0]["uri"], DOC);
+    let cache = cache.unwrap();
+    let (warm, restored, saved) = run(&cache, false, sdk, source, source);
+    assert_eq!((warm, restored), (hit.clone(), local));
+    assert!(saved.is_none());
+    assert_eq!(run(&cache, true, sdk, source, source).0, json!([]));
+    assert_eq!(
+        run(&cache, false, "class Box; end", source, source).0,
+        json!([])
+    );
+    let changed = source.replace("self.local", "self.changed");
+    assert_eq!(run(&cache, false, sdk, &changed, &changed).1, json!([]));
+    let dirty = run(&cache, false, sdk, source, &changed);
+    assert_eq!(dirty.1, json!([]));
+    assert!(
+        !dirty
+            .2
+            .unwrap_or_default()
+            .windows(7)
+            .any(|w| w == b"changed")
+    );
+    let repaired = run(&cache[..cache.len() / 2], false, sdk, source, source);
+    assert_eq!(repaired.0, hit);
+    assert!(repaired.2.is_some());
+}
+
+#[test]
+fn macro_snapshots_exclude_host_file_requests() {
+    let mut s = start(json!({"entrypoints":[{"path":"view.cr"}]}));
+    s.load_project_cache(&[]);
+    s.load_graph_cache(&[]);
+    let text = "class Box\n  {% begin %}def self.{{read_file(\"data.txt\").strip.id}}; end{% end %}\nend\nBox.first";
+    file(&mut s, "view", text);
+    open(&mut s, text);
+    at(&mut s, "definition", 3, 5);
+    assert!(
+        !rpc(&mut s, "microlite/macroRequests", json!({}))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(s.take_graph_cache().is_none());
+}

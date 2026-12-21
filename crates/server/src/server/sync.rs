@@ -2,6 +2,7 @@
 use super::dispatch::{INVALID, Reply};
 use super::params::{Change, DiskFile, Open};
 use super::*;
+use crate::analysis::macro_api::MacroApi;
 
 impl Server {
     pub(super) fn index_file(&mut self, file: DiskFile<'_>) -> Reply {
@@ -46,27 +47,47 @@ impl Server {
             Some(text) => {
                 let template = self.parse_as_template(uri, language, text);
                 let key = if sdk {
-                    (self.sdk_cache.is_some() && !macro_sdk && !template)
-                        .then(|| IndexCache::sdk_key(text))
+                    (self.sdk_cache.is_some() && !template).then(|| IndexCache::sdk_key(text))
                 } else {
                     self.project_cache
                         .as_ref()
                         .map(|_| Source::cache_key(text, template, self.target(uri)))
                 };
-                let cached = key.and_then(|key| {
+                // Share declarations across targets unless collecting the
+                // file evaluated an import guard or skip_file directive.
+                let keys = key.map(|key| {
+                    use std::hash::{DefaultHasher, Hash, Hasher};
+                    let mut h = DefaultHasher::new();
+                    let targets = Project::target_key(&self.projects, &self.default_target);
+                    (key, targets, macro_sdk).hash(&mut h);
+                    (key, h.finish())
+                });
+                let cached = keys.and_then(|(key, scoped_key)| {
+                    if macro_sdk {
+                        let (index, mut api) = self
+                            .sdk_cache
+                            .as_mut()?
+                            .restore::<MacroApi>(scoped_key, &self.paths)?;
+                        api.uri = uri.into();
+                        self.macro_api = api;
+                        return Some((index, None));
+                    }
+                    let cache = if sdk {
+                        self.sdk_cache.as_mut()?
+                    } else {
+                        self.project_cache.as_mut()?
+                    };
+                    let key = if cache.contains(key) { key } else { scoped_key };
                     if sdk {
-                        let (index, ()) = self.sdk_cache.as_mut()?.restore(key, &self.paths)?;
+                        let (index, ()) = cache.restore(key, &self.paths)?;
                         Some((index, None))
                     } else {
-                        let (index, mut source) = self
-                            .project_cache
-                            .as_mut()?
-                            .restore::<Source>(key, &self.paths)?;
+                        let (index, mut source) = cache.restore::<Source>(key, &self.paths)?;
                         source.restore(text, self.target(uri));
                         Some((index, Some(source)))
                     }
                 });
-                let (index, source) = cached.unwrap_or_else(|| {
+                let (mut index, source) = cached.unwrap_or_else(|| {
                     // A matching save already has an index for these exact bytes.
                     // Reuse its limit flags too. Recovery and language changes
                     // still get a fresh parse before the overlay can close.
@@ -91,14 +112,19 @@ impl Server {
                             self.paths.clone()
                         };
                         if macro_sdk {
-                            self.macro_api =
-                                crate::analysis::macro_api::MacroApi::collect(&doc, uri, &paths);
+                            self.macro_api = MacroApi::collect(&doc, uri, &paths);
                         }
                         let index =
                             Project::collect(&paths, &self.projects, &self.default_target, &doc);
                         (doc, index)
                     };
-                    let key = key.filter(|_| IndexCache::cacheable(&doc));
+                    let key = keys.map(|(k, scoped_key)| {
+                        if macro_sdk || !IndexCache::target_independent(&doc) {
+                            scoped_key
+                        } else {
+                            k
+                        }
+                    });
                     let source = (!sdk).then(|| Source::collect(doc, self.target(uri)));
                     if let Some(key) = key {
                         if let Some(source) = &source
@@ -106,11 +132,16 @@ impl Server {
                         {
                             cache.record(key, &index, source);
                         } else if sdk && let Some(cache) = &mut self.sdk_cache {
-                            cache.record(key, &index, &());
+                            if macro_sdk {
+                                cache.record(key, &index, &self.macro_api);
+                            } else {
+                                cache.record(key, &index, &());
+                            }
                         }
                     }
                     (index, source)
                 });
+                index.source_key = key;
                 self.disk.insert(uri.into(), index);
                 if let Some(source) = source {
                     if let Some(old) = self.sources.get(uri) {

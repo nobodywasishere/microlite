@@ -1215,22 +1215,30 @@ test("a trusted workspace walks one configured SDK including compiler and platfo
 test("workspace snapshots reuse saved declarations and respect unsaved buffers", async t => {
   const storageUri = uri("memfs://editor/workspaceStorage");
   const path = Uri.joinPath(storageUri, "index.bin").toString();
+  const graph = Uri.joinPath(storageUri, "graph.bin").toString();
   const files = new Map([[sourceUri, caller], [userUri, user]]);
   const main = doc(sourceUri, caller);
   async function open(trusted, ...documents) {
     const host = await activate(t, { trusted, files, storageUri, documents: [main, ...documents] });
     await host.indexing.closed.promise;
     const hits = await host.providers.get("definition")(main, pos(2, 8), {});
+    // Graph snapshots are delivered after the query response.
+    await host.providers.get("definition")(main, pos(2, 8), {});
     host.dispose();
     return hits.map(hit => hit.uri.toString());
   }
   assert.deepEqual(await open(false), [userUri]);
   assert.ok(!files.has(path));
+  assert.ok(!files.has(graph));
   assert.deepEqual(await open(true, doc(userUri, other)), []);
   const snapshot = files.get(path);
   assert.ok(snapshot instanceof Uint8Array && snapshot.length);
   assert.deepEqual(await open(true), [userUri]);
   assert.equal(files.get(path), snapshot);
+  const saved = files.get(graph);
+  assert.ok(saved instanceof Uint8Array && saved.length);
+  assert.deepEqual(await open(true), [userUri]);
+  assert.equal(files.get(graph), saved);
   files.set(userUri, other);
   assert.deepEqual(await open(true), []);
   assert.notDeepEqual(files.get(path), snapshot);

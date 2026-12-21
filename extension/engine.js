@@ -34,19 +34,22 @@ export async function createEngine(bytes) {
   const wasm = instance.exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  const load = ["microlite/loadSdkCache", "microlite/loadProjectCache", "microlite/loadGraphCache"];
+  const finish = ["microlite/finishSdkCache", "microlite/finishProjectCache", "microlite/finishGraphCache"];
   return (request, cancellation) => {
     // Keep binary snapshots out of the JSON protocol.
-    if (request.method === "microlite/finishSdkCache" || request.method === "microlite/finishProjectCache") {
-      const size = wasm.finish_cache(request.method === "microlite/finishProjectCache");
+    const saving = finish.indexOf(request.method);
+    if (saving >= 0) {
+      const size = wasm.finish_cache(saving);
       const result = size ? new Uint8Array(wasm.memory.buffer, wasm.response_buffer(), size).slice() : null;
       return { id: request.id, result };
     }
-    const loading = request.method === "microlite/loadSdkCache" || request.method === "microlite/loadProjectCache";
-    const payload = loading ? request.params : encoder.encode(JSON.stringify(request));
+    const loading = load.indexOf(request.method);
+    const payload = loading >= 0 ? request.params : encoder.encode(JSON.stringify(request));
     const ptr = wasm.request_buffer(payload.length);
     new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
-    if (loading) {
-      wasm.load_cache(request.method === "microlite/loadProjectCache");
+    if (loading >= 0) {
+      wasm.load_cache(loading);
       return { id: request.id, result: null };
     }
     signal = cancellation instanceof Int32Array ? cancellation : undefined;

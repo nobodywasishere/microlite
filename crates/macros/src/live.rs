@@ -611,7 +611,7 @@ fn opaque_splice(doc: &Document) -> bool {
 
 // Declarations and nested expansions stay in the file of the invocation.
 // Keep diagnostic effects with that file so a replay can retire them too.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FileEffects {
     incomplete: bool,
     open_owners: HashSet<String>,
@@ -640,7 +640,7 @@ fn same_definition_lines(old: &Index, next: &Index) -> bool {
         .all(|(a, b)| a.macro_scope.is_none() || a.range.start_line() == b.range.start_line())
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Live {
     // Reflection and runtime lookup share the same require order and
     // generated declarations. File positions belong to this graph only.
@@ -649,17 +649,56 @@ pub struct Live {
     macro_names: HashSet<String>,
     location_macros: HashSet<String>,
     paths: Vec<String>,
+    #[serde(skip)]
     target: crate::target::Target,
+    #[serde(serialize_with = "encode_overlays")]
     indexes: BTreeMap<String, Index>,
     incomplete: bool,
     open_owners: HashSet<String>,
     source_gaps: HashMap<String, HashSet<String>>,
     effects: Vec<FileEffects>,
     order: Vec<usize>,
+    #[serde(skip)]
     replay: Option<Box<Replay>>,
 }
 
+// Each expansion owns its own path table. Serialize handles using the
+// table they came from, then restore into a fresh generation.
+fn encode_overlays<S: serde::Serializer>(
+    indexes: &BTreeMap<String, Index>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(indexes.len()))?;
+    for (uri, index) in indexes {
+        index
+            .paths
+            .with_cache_paths(|| map.serialize_entry(uri, index))?;
+    }
+    map.end()
+}
+
 impl Live {
+    pub fn restore(
+        cache: &mut crate::index::cache::IndexCache,
+        key: u64,
+        files: &[(&str, &Index)],
+        target: &crate::target::Target,
+        order: &[usize],
+    ) -> Option<Self> {
+        let mut live: Self =
+            crate::types::Interner::default().with_cache_paths(|| cache.read(key))?;
+        live.target = target.clone();
+        if !live.matches(files, target) || live.order != order || live.effects.len() != files.len()
+        {
+            return None;
+        }
+        for index in live.indexes.values_mut() {
+            index.restore_lookups();
+        }
+        Some(live)
+    }
+
     fn reflections(&self) -> impl Iterator<Item = &(HashSet<String>, Site)> {
         self.order
             .iter()

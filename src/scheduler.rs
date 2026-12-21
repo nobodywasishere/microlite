@@ -538,7 +538,7 @@ impl<W: Write> Scheduler<W> {
             .update(&mut self.output, self.indexed, indexing)?;
         if !indexing && let Some(complete) = self.scan_ok.take() {
             super::cache::save_sdk(&mut self.server, complete);
-            super::cache::save_project(&mut self.server, self.project_cache.take(), complete);
+            super::cache::save_project(&mut self.server, self.project_cache.as_deref(), complete);
             self.server.finish_indexing(complete);
             let _ = writeln!(
                 io::stderr(),
@@ -790,6 +790,7 @@ impl<W: Write> Scheduler<W> {
             }
             write_message(&mut self.output, &response)?;
         }
+        super::cache::save_graph(&mut self.server, self.project_cache.as_deref());
         Ok(())
     }
 }
