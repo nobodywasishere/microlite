@@ -1117,3 +1117,20 @@ fn top_level_constants_take_precedence_over_includes() {
         "value : Item"
     );
 }
+
+#[test]
+fn earlier_includes_qualify_later_includes_without_reentering_lineage() {
+    let lib = r#"module Outer
+  module Inner
+    class Item; end
+    include Outer
+  end
+end
+include Outer
+include Inner"#;
+    let source = "def read(value : Item)\n  val¦ue\nend";
+    assert_eq!(
+        hover(source, lib, true)["contents"]["value"],
+        "value : Outer::Inner::Item"
+    );
+}

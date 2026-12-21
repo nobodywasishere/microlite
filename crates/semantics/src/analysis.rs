@@ -598,9 +598,35 @@ impl<'a> Ctx<'a> {
             })
     }
 
+    // While building a lineage, searching the owner's full method scopes
+    // would re-enter this query and make later includes visible too early.
+    fn mixin_path(
+        &self,
+        owner: &str,
+        mixin: &str,
+        previous: &[Receiver],
+        superclass: Option<&str>,
+    ) -> String {
+        let path = generics::base(mixin);
+        if !path.starts_with("::") {
+            let first = path.split("::").next().unwrap();
+            let declares = |scope: &str| self.has_constant(&qualify(scope, first));
+            if !declares(owner)
+                && let Some(scope) = previous
+                    .iter()
+                    .rev()
+                    .map(|m| m.name.as_str())
+                    .chain(superclass)
+                    .find(|scope| declares(scope))
+            {
+                return self.uncached_path("", &qualify(scope, path), false, false);
+            }
+        }
+        self.uncached_path(owner, path, false, false)
+    }
+
     fn uncached_scopes(&self, key: &Receiver) -> Vec<Receiver> {
-        // Resolve the edges lexically. Looking up inherited constants here
-        // would recursively ask for the very lineage we are building.
+        // Superclasses and aliases are resolved outside the new type.
         let edge =
             |owner: &str, ty: &str| self.uncached_path(owner, generics::base(ty), false, false);
         let mut owners = Vec::new();
@@ -623,10 +649,8 @@ impl<'a> Ctx<'a> {
             for (_, index) in self.contributing(&name) {
                 if name.is_empty() && !class {
                     for module in &index.global_includes {
-                        includes.push(
-                            self.paths
-                                .instance(generics::base(module).trim_start_matches("::")),
-                        );
+                        let path = self.mixin_path("", module, &includes, None);
+                        includes.push(self.paths.instance(&path));
                     }
                 }
                 let Some(ids) = index.constants.get(&name) else {
@@ -652,7 +676,12 @@ impl<'a> Ctx<'a> {
                         let module = if mixin == "self" {
                             name.clone()
                         } else {
-                            self.paths.typed(&edge(&name, mixin))
+                            self.paths.typed(&self.mixin_path(
+                                &name,
+                                mixin,
+                                &includes,
+                                parent.as_deref(),
+                            ))
                         };
                         includes.push(Receiver {
                             name: module,

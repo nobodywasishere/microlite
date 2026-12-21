@@ -1079,3 +1079,26 @@ end"#;
     let issues = annotation_warnings(source);
     assert!(issues.is_empty(), "{issues:?}");
 }
+
+#[test]
+fn include_targets_see_only_previously_included_namespaces() {
+    let source = r#"module Outer
+  module Inner
+    class Item; end
+  end
+end
+class Consumer
+  include Outer
+  include Inner
+  def read(value : Item); end
+end"#;
+    let issues = annotation_warnings(source);
+    assert!(issues.is_empty(), "{issues:?}");
+    let reversed = source.replace(
+        "include Outer\n  include Inner",
+        "include Inner\n  include Outer",
+    );
+    assert_eq!(annotation_warnings(&reversed).len(), 1);
+    let absolute = source.replace("include Inner", "include ::Inner");
+    assert_eq!(annotation_warnings(&absolute).len(), 1);
+}
