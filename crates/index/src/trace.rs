@@ -66,7 +66,8 @@ fn summary(value: &Summary) {
                 args.inputs.iter().for_each(|(_, arg)| summary(arg));
             }
         }
-        Operator { operand, .. }
+        ArrayOf(operand)
+        | Operator { operand, .. }
         | Unpack {
             source: operand, ..
         }

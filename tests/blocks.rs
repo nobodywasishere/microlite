@@ -1151,3 +1151,72 @@ fn implicit_yields_and_captured_blocks_both_override_a_block_contract() {
         }
     }
 }
+
+#[test]
+fn closed_array_typeof_uses_the_callers_block_and_the_library_helper() {
+    let lib = r#"
+module Enumerable(T)
+  def flat_map(& : T -> _)
+    ary = [] of typeof(flat_map_type(yield Enumerable.element_type(self)))
+    each do |e|
+      case v = yield e
+      when Array, Iterator
+        ary.concat(v)
+      else
+        ary.push(v)
+      end
+    end
+    ary
+  end
+  private def flat_map_type(elem)
+    case elem
+    when Array, Iterator
+      elem.first
+    else
+      elem
+    end
+  end
+  def first : T; end
+end
+module Iterator(T)
+  include Enumerable(T)
+end
+class Array(T)
+  include Enumerable(T)
+end
+class CorpusTest; end
+class CorpusFile
+  def tests
+    corpus_tests = [] of CorpusTest
+    corpus_tests
+  end
+end
+def files : Array(String); end
+def numbers : Iterator(Int32); end
+def wrap(value)
+  [] of typeof(value, 1)
+end
+def collect(& : String -> _)
+  [] of typeof((yield "text"))
+end
+"#;
+    for (expr, expected) in [
+        ("wrap(true)", "Array(Bool | Int32)"),
+        ("collect { |s| s }", "Array(String)"),
+        ("collect { missing }", "Array(_)"),
+        ("files.flat_map { numbers }", "Array(Int32)"),
+        (
+            "files.flat_map { |file| CorpusFile.new(file).tests }",
+            "Array(CorpusTest)",
+        ),
+        ("files.flat_map { |file| file }", "Array(String)"),
+        ("files.flat_map { |file| [1] }", "Array(Int32)"),
+    ] {
+        let result = query_with(lib, "hover", &format!("te¦sts = {expr}"));
+        assert_eq!(
+            result["contents"]["value"],
+            format!("tests : {expected}"),
+            "{expr}"
+        );
+    }
+}

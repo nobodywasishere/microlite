@@ -81,6 +81,8 @@ pub enum Summary {
     InlineMacro(Box<str>),
     Receiver,
     BlockResult,
+    // Keep the element expression of [] of typeof(...) until the call site.
+    ArrayOf(Box<Summary>),
     Operator {
         name: String,
         operand: Box<Summary>,
@@ -179,7 +181,7 @@ impl Summary {
                     }
                 }
             }
-            Operator { operand, .. } => operand.rebind(paths),
+            ArrayOf(operand) | Operator { operand, .. } => operand.rebind(paths),
             Unpack { source, .. } | Yielded { source, .. } | Guarded { source, .. } => {
                 source.rebind(paths)
             }
@@ -1203,6 +1205,10 @@ fn receiver_projection(
         return None;
     }
     match expr.kind() {
+        "yield" => Some(Summary::BlockResult),
+        "expressions" if expr.named_child_count() == 1 => {
+            receiver_projection(paths, doc, method, expr.named_child(0)?, depth + 1)
+        }
         "identifier" => {
             let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
             let writes = conditions::writes_before(
@@ -1277,6 +1283,28 @@ fn summarize_value(
         && let Some(ty) = cast_type(paths, doc, expr)
     {
         return Some(Summary::Named(ty));
+    }
+    if expr.kind() == "array"
+        && let Some(ty) = expr
+            .children_by_field_name("of", &mut expr.walk())
+            .find(|n| n.kind() == "typeof")
+    {
+        if ty.has_error()
+            || Limits::reached(
+                "LITERAL_ITEMS",
+                ty.named_child_count() > Limits::LITERAL_ITEMS,
+            )
+        {
+            return None;
+        }
+        let mut arms = Vec::new();
+        for operand in ty.named_children(&mut ty.walk()).filter(|n| !n.is_extra()) {
+            let input = receiver_projection(paths, doc, method, operand, depth + 1);
+            add_alternative(&mut arms, input.unwrap_or(Summary::Unknown))?;
+        }
+        return Some(Summary::ArrayOf(Box::new(
+            alternatives(arms).unwrap_or(Summary::Unknown),
+        )));
     }
     match expr.kind() {
         "call" | "index_call" if returns::index_call(doc, expr).is_some() => {

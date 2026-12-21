@@ -362,6 +362,11 @@ impl<'a> Ctx<'a> {
                     self.detached_result(target, &candidates, budget)
                 })
             }
+            Summary::ArrayOf(element) => {
+                let ty = self.summary_result(target, method, element, call, budget);
+                let name = format!("Array({})", crate::types::display(ty));
+                Limits::fits_type(&name).then(|| self.paths.instance(&name))
+            }
             Summary::BlockResult => {
                 if let Some(value) = call?.block_result {
                     return Some(value.clone());
@@ -480,6 +485,11 @@ impl<'a> Ctx<'a> {
                 block_result,
             } => {
                 let recv = self.summary_result(target, method, source, call, budget)?;
+                // A guard can exclude the receiver on this branch. No
+                // member lookup is needed on a path that cannot run.
+                if !recv.class && recv.name == "NoReturn" {
+                    return Some(recv);
+                }
                 let block =
                     self.indexed_block_result(target, method, call, block_result.as_deref());
                 recv.distribute_call(&self.paths, name, Some(*arity), block.is_some(), |arm| {
