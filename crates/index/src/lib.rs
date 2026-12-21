@@ -546,6 +546,19 @@ impl Declaration {
         matches!(self.kind, 2 | 5 | 10 | 11 | 23)
     }
 
+    pub fn symbol_name(&self) -> String {
+        if self.callable() && !self.owner().is_empty() {
+            format!(
+                "{}{}{}",
+                self.owner(),
+                if self.class_method { "." } else { "#" },
+                self.name
+            )
+        } else {
+            self.qualified()
+        }
+    }
+
     pub fn qualified(&self) -> String {
         qualify(self.owner(), &self.name)
     }

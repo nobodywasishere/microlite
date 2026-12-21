@@ -1,39 +1,61 @@
 use super::{inspect::point, query::relative, *};
-use std::collections::{HashSet, VecDeque};
-
-const EDGES: usize = 200;
-const METHODS: usize = 32;
+use microlite_server::{
+    Location,
+    calls::{self, CallTarget, EDGE_LIMIT},
+};
 
 impl Project {
-    fn usages(&mut self, path: &Path, pos: Value, defs: &[Value]) -> io::Result<Vec<Value>> {
-        let refs = self.query(path, "references", pos)?;
-        Ok(refs
-            .as_array()
+    fn usages(
+        &mut self,
+        uri: &str,
+        pos: microlite::document::Position,
+        defs: &[Location],
+    ) -> io::Result<Vec<Location>> {
+        Ok(self
+            .server
+            .reference_locations(uri, pos, true)
+            .map_err(io::Error::other)?
             .into_iter()
-            .flatten()
             .filter(|site| !defs.contains(site))
-            .take(EDGES + 1)
-            .cloned()
+            .take(EDGE_LIMIT + 1)
             .collect())
     }
 
     pub(super) fn impact(
         &mut self,
         root: &Path,
-        path: &Path,
-        pos: Value,
-        defs: &[Value],
+        uri: &str,
+        pos: microlite::document::Position,
+        defs: &[Location],
         proposed: Option<&str>,
     ) -> io::Result<Value> {
-        let mut uses = self.usages(path, pos, defs)?;
-        let truncated = uses.len() > EDGES;
-        uses.truncate(EDGES);
-        let mut consumers = self.server.consumers(&uses, true, proposed);
-        for item in &mut consumers {
-            item["site"] = point(root, &item["site"]);
-            if !item["location"].is_null() {
-                item["location"] = point(root, &item["location"]);
+        let mut uses = self.usages(uri, pos, defs)?;
+        let truncated = uses.len() > EDGE_LIMIT;
+        uses.truncate(EDGE_LIMIT);
+        let mut consumers = vec![];
+        for site in self.server.consumers(&uses, true, proposed) {
+            let mut item = json!({"site":point(root,&site.site),"symbol":"<top-level>"});
+            if let Some(target) = site.target {
+                item["symbol"] = json!(target.symbol);
+                item["location"] = point(root, &target.location);
+                item["generated"] = json!(target.generated);
             }
+            if let Some(details) = site.impact {
+                if let Some((bound, matches)) = details.requirement {
+                    item["restriction"] = json!(bound);
+                    if let Some(matched) = matches {
+                        item["matches_restriction"] = json!(matched);
+                    }
+                }
+                if let Some(context) = details.context {
+                    item["context"] = json!(context);
+                }
+                if let Some(operation) = details.operation {
+                    item["operation"] = json!(operation);
+                }
+                item["snippet"] = json!(details.snippet);
+            }
+            consumers.push(item);
         }
         Ok(
             json!({"proposed_type":proposed,"consumers":consumers,"truncated":truncated,"scope":"Direct uses only. A restriction mismatch needs review against other overloads and conversions."}),
@@ -43,64 +65,34 @@ impl Project {
     pub(super) fn hierarchy(
         &mut self,
         root: &Path,
-        info: &Value,
+        start: CallTarget,
         args: &Value,
     ) -> io::Result<Value> {
+        let symbol = start.symbol.clone();
         let incoming = args["direction"] == "incoming";
-        let depth = args["depth"].as_u64().unwrap_or(1);
-        let mut queue = VecDeque::from([(info.clone(), 0)]);
-        let mut visited = HashSet::new();
-        let mut edges = Vec::new();
+        let depth = args["depth"].as_u64().unwrap_or(1) as usize;
         let mut truncated = false;
-        let mut unavailable = vec![];
-        while let Some((node, level)) = queue.pop_front() {
-            let loc = &node["location"];
-            if level == depth || loc.is_null() || !visited.insert(loc.to_string()) {
-                continue;
-            }
-            if visited.len() > METHODS || edges.len() >= EDGES {
-                truncated = true;
-                break;
-            }
-            let path = relative(root, loc["uri"].as_str().unwrap());
-            let Ok(path) = resolve(root, &path) else {
-                unavailable.push(node["symbol"].clone());
-                continue;
-            };
-            if incoming && self.server.macro_origin(loc).is_some() {
-                unavailable.push(node["symbol"].clone());
-                continue;
-            }
-            let children = if incoming {
-                let sites = self.usages(
-                    &path,
-                    loc["range"]["start"].clone(),
-                    std::slice::from_ref(loc),
-                )?;
-                truncated |= sites.len() > EDGES;
-                self.server.consumers(&sites, false, None)
-            } else if let Some(children) = self.server.outgoing(loc, EDGES - edges.len()) {
-                children
-            } else {
-                unavailable.push(node["symbol"].clone());
-                continue;
-            };
-            for next in children {
-                if edges.len() == EDGES {
-                    truncated = true;
-                    break;
-                }
-                let (caller, callee) = if incoming {
-                    (&next, &node)
-                } else {
-                    (&node, &next)
+        let result =
+            calls::hierarchy(start, incoming, depth, |node, remaining| -> io::Result<_> {
+                let loc = &node.location;
+                let Ok(path) = resolve(root, &relative(root, &loc.uri)) else {
+                    return Ok(None);
                 };
-                edges.push(json!({"caller":caller["symbol"],"callee":callee["symbol"],"site":point(root,&next["site"]),"depth":level+1}));
-                queue.push_back((next, level + 1));
-            }
-        }
+                if incoming {
+                    if self.server.origin_at(loc).is_some() {
+                        return Ok(None);
+                    }
+                    let uri = self.open(&path)?;
+                    let sites = self.usages(&uri, loc.range.start, std::slice::from_ref(loc))?;
+                    truncated |= sites.len() > EDGE_LIMIT;
+                    Ok(Some(self.server.consumers(&sites, false, None)))
+                } else {
+                    Ok(self.server.outgoing(loc, remaining))
+                }
+            })?;
+        let edges:Vec<_>=result.edges.into_iter().map(|e|json!({"caller":e.caller,"callee":e.callee,"site":point(root,&e.site),"depth":e.depth})).collect();
         Ok(
-            json!({"status":"ok","symbol":info["symbol"],"edges":edges,"truncated":truncated,"unavailable":unavailable}),
+            json!({"status":"ok","symbol":symbol,"edges":edges,"truncated":truncated||result.truncated,"unavailable":result.unavailable}),
         )
     }
 }

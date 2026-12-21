@@ -15,6 +15,7 @@ pub use server::{
     SpanExt,
 };
 
+pub use microlite_ide::calls;
 pub use microlite_semantics::analysis::Location;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::inspection::{InspectionError, SymbolDeclaration, SymbolInfo, SymbolKind};

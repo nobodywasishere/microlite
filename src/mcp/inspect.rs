@@ -2,7 +2,11 @@ use super::query::relative;
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) fn point(root: &Path, loc: &Value) -> Value {
+pub(super) fn point(root: &Path, loc: &microlite_server::Location) -> Value {
+    let pos = loc.range.start;
+    json!({"path":relative(root,&loc.uri),"line":pos.line+1,"column":pos.character+1})
+}
+fn json_point(root: &Path, loc: &Value) -> Value {
     let pos = &loc["range"]["start"];
     json!({"path":relative(root,loc["uri"].as_str().unwrap()),"line":pos["line"].as_u64().unwrap()+1,"column":pos["character"].as_u64().unwrap()+1})
 }
@@ -25,7 +29,7 @@ impl Project {
                 hits.truncate(100);
                 let mut hits: Vec<_> = hits.into_iter().map(|item| json!(item)).collect();
                 for hit in &mut hits {
-                    hit["location"] = point(root, &hit["location"]);
+                    hit["location"] = json_point(root, &hit["location"]);
                 }
                 return Ok(
                     json!({"status":if count==0 {"unresolved"} else {"ambiguous"},"count":count,"candidates":hits,
@@ -62,7 +66,7 @@ impl Project {
         for i in 0..targets.len() {
             if let Some(loc) = self.server.origin_at(&targets[i]) {
                 if i == 0 {
-                    origin = Some(json!(loc));
+                    origin = Some(loc.clone());
                 }
                 if !targets.contains(&loc) {
                     targets.push(loc);
@@ -86,8 +90,7 @@ impl Project {
         };
         let declaration = symbol.declaration.as_ref();
         let mut info = json!(symbol);
-        let definitions: Vec<_> = targets.iter().map(|loc| json!(loc)).collect();
-        let defs = definitions.as_slice();
+        let defs = targets.as_slice();
         if at_invocation && matches!(method, "references" | "impact") {
             return Ok(
                 json!({"status":"unsupported","reason":"The declaration is a macro invocation. Use a method call site to distinguish generated symbols."}),
@@ -103,15 +106,18 @@ impl Project {
                 );
             }
             if method == "hierarchy" {
-                return self.hierarchy(root, &info, args);
+                return self.hierarchy(
+                    root,
+                    microlite_server::calls::CallTarget {
+                        symbol: symbol.symbol.clone(),
+                        location: decl.location.clone(),
+                        generated: decl.generated,
+                    },
+                    args,
+                );
             }
-            info["impact"] = self.impact(
-                root,
-                path,
-                pos.clone(),
-                defs,
-                args["proposed_type"].as_str(),
-            )?;
+            info["impact"] =
+                self.impact(root, &file, position, defs, args["proposed_type"].as_str())?;
         }
         let locations: Vec<_> = defs.iter().map(|d| point(root, d)).collect();
         if method == "inspect" || method == "hover" {
@@ -151,7 +157,7 @@ impl Project {
         {
             let mut related = self.server.related_field(&decl.owner, field);
             for item in related["locations"].as_array_mut().unwrap() {
-                item["location"] = point(root, &item["location"]);
+                item["location"] = json_point(root, &item["location"]);
             }
             info["related"] = related;
         }

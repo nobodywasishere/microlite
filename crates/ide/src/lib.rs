@@ -15,3 +15,4 @@ pub use navigation::{
 };
 mod completion;
 pub use completion::{Completion, CompletionKind, completion};
+pub mod calls;

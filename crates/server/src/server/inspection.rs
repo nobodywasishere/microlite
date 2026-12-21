@@ -62,10 +62,6 @@ pub enum SymbolKind {
     Declaration,
 }
 
-fn location(uri: &str, d: &Declaration) -> Value {
-    json!({"uri":uri,"range":d.selection.json()})
-}
-
 impl Server {
     pub fn macro_origin(&self, target: &Value) -> Option<Value> {
         let at = Location::new(
@@ -131,19 +127,6 @@ impl Server {
     }
 }
 
-fn identity(d: &Declaration) -> String {
-    if d.callable() && !d.owner().is_empty() {
-        format!(
-            "{}{}{}",
-            d.owner(),
-            if d.class_method { "." } else { "#" },
-            d.name
-        )
-    } else {
-        d.qualified()
-    }
-}
-
 fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
     let kind = match d.kind {
         _ if d.instance_accessor && d.name.ends_with('=') => SymbolKind::Setter,
@@ -170,7 +153,7 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
         _ => None,
     };
     SymbolInfo {
-        symbol: identity(d),
+        symbol: d.symbol_name(),
         declaration: Some(SymbolDeclaration {
             callable: d.callable() && d.macro_scope.is_none(),
             backing_field: d.backing_field(),
@@ -220,7 +203,7 @@ impl Server {
             }
             for d in &index.declarations {
                 if d.name.rsplit("::").next() == Some(short)
-                    && (name == short || identity(d) == name)
+                    && (name == short || d.symbol_name() == name)
                 {
                     found.push(describe(uri, d));
                 }

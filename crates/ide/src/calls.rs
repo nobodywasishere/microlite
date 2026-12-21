@@ -1,0 +1,211 @@
+//! Call relationships in one selected program. The host provides file access.
+use crate::analysis::{Ctx, Location};
+use microlite_index::Declaration;
+use microlite_syntax::{ancestors, document::Position, in_text};
+use tree_sitter::Node;
+
+pub struct CallTarget {
+    pub symbol: String,
+    pub location: Location,
+    pub generated: bool,
+}
+
+impl CallTarget {
+    pub fn new(uri: &str, d: &Declaration) -> Self {
+        Self {
+            symbol: d.symbol_name(),
+            location: Location::new(uri, d.selection),
+            generated: d.generated,
+        }
+    }
+}
+
+pub struct CallSite {
+    pub target: Option<CallTarget>,
+    pub site: Location,
+    pub impact: Option<Impact>,
+}
+
+pub struct Impact {
+    pub requirement: Option<(String, Option<bool>)>,
+    pub context: Option<&'static str>,
+    pub operation: Option<String>,
+    pub snippet: Option<String>,
+}
+
+fn call_expr<'a>(ctx: &Ctx<'a>, id: Node<'a>) -> Option<Node<'a>> {
+    if !matches!(id.kind(), "identifier" | "operator") || in_text(id) {
+        return None;
+    }
+    let parent = id.parent()?;
+    if parent.kind() == "call" && parent.child_by_field_name("method") == Some(id) {
+        return Some(parent);
+    }
+    if id.kind() != "identifier"
+        || parent.child_by_field_name("name") == Some(id)
+        || parent.kind() == "named_expr" && parent.named_child(0) == Some(id)
+        || ctx.local_value(id)
+    {
+        return None;
+    }
+    Some(id)
+}
+
+pub fn outgoing(ctx: &Ctx<'_>, position: Position, limit: usize) -> Option<Vec<CallSite>> {
+    let doc = ctx.doc;
+    let id = ctx.token(doc.byte_offset(position)?)?;
+    let def = id
+        .parent()
+        .filter(|n| n.kind() == "method_def" && n.child_by_field_name("name") == Some(id))?;
+    let mut stack: Vec<_> = def.child_by_field_name("body").into_iter().collect();
+    let mut edges = vec![];
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            "method_def" | "macro_def" | "annotation" | "comment"
+        ) {
+            continue;
+        }
+        if call_expr(ctx, node).is_some() {
+            for (path, d) in ctx.resolved_targets(node, node.start_byte(), false) {
+                if !d.callable()
+                    || d.macro_scope.is_some()
+                    || (d.name != doc.source(node)
+                        && !(d.name == "initialize" && doc.source(node) == "new"))
+                {
+                    continue;
+                }
+                let edge = CallSite {
+                    target: Some(CallTarget::new(path, d)),
+                    site: Location::new(ctx.uri, doc.span(node)),
+                    impact: None,
+                };
+                edges.push(edge);
+                if edges.len() > limit {
+                    return Some(edges);
+                }
+            }
+        }
+        stack.extend(node.named_children(&mut node.walk()));
+    }
+    edges.reverse();
+    Some(edges)
+}
+
+pub fn consumer(
+    ctx: &Ctx<'_>,
+    site: &Location,
+    impact: bool,
+    proposed: Option<&str>,
+) -> Option<CallSite> {
+    let doc = ctx.doc;
+    let id = ctx.token(doc.byte_offset(site.range.start)?)?;
+    let expr = call_expr(ctx, id)?;
+    let caller = ancestors(id)
+        .find(|n| n.kind() == "method_def")
+        .and_then(|n| n.child_by_field_name("name"))
+        .and_then(|n| ctx.declared_method(n));
+
+    let impact = impact.then(|| {
+        let mut details = Impact {
+            requirement: ctx.result_requirement(expr, proposed),
+            context: expr.parent().map(|p| p.kind()),
+            operation: None,
+            snippet: doc
+                .text
+                .lines()
+                .nth(id.start_position().row)
+                .map(|s| s.trim().into()),
+        };
+        if let Some(parent) = expr.parent() {
+            details.operation = ancestors(parent)
+                .take_while(|n| {
+                    matches!(
+                        n.kind(),
+                        "argument_list" | "named_expr" | "call" | "expressions"
+                    )
+                })
+                .find_map(|n| n.child_by_field_name("method"))
+                .map(|method| doc.source(method).to_owned());
+        }
+        details
+    });
+    Some(CallSite {
+        target: caller.map(|d| CallTarget::new(ctx.uri, d)),
+        site: site.clone(),
+        impact,
+    })
+}
+
+pub struct Edge {
+    pub caller: String,
+    pub callee: String,
+    pub site: Location,
+    pub depth: usize,
+}
+
+#[derive(Default)]
+pub struct Hierarchy {
+    pub edges: Vec<Edge>,
+    pub truncated: bool,
+    pub unavailable: Vec<String>,
+}
+
+pub const EDGE_LIMIT: usize = 200;
+
+/// Hosts decide which documents can be opened. None means unavailable,
+/// an empty vector means the target was examined and has no neighbors.
+pub fn hierarchy<E>(
+    start: CallTarget,
+    incoming: bool,
+    depth: usize,
+    mut expand: impl FnMut(&CallTarget, usize) -> Result<Option<Vec<CallSite>>, E>,
+) -> Result<Hierarchy, E> {
+    use std::collections::{HashSet, VecDeque};
+    let mut result = Hierarchy::default();
+    let mut queue = VecDeque::from([(start, 0)]);
+    let mut seen = HashSet::new();
+    while let Some((node, level)) = queue.pop_front() {
+        let pos = node.location.range.start;
+        if level == depth
+            || !seen.insert((
+                node.location.uri.clone(),
+                pos.line,
+                pos.character,
+                node.symbol.clone(),
+            ))
+        {
+            continue;
+        }
+        if seen.len() > 32 || result.edges.len() >= EDGE_LIMIT {
+            result.truncated = true;
+            break;
+        }
+        let Some(children) = expand(&node, EDGE_LIMIT - result.edges.len())? else {
+            result.unavailable.push(node.symbol);
+            continue;
+        };
+        for child in children {
+            if result.edges.len() == EDGE_LIMIT {
+                result.truncated = true;
+                break;
+            }
+            let other = child.target.as_ref().map_or("<top-level>", |t| &t.symbol);
+            let (caller, callee) = if incoming {
+                (other, node.symbol.as_str())
+            } else {
+                (node.symbol.as_str(), other)
+            };
+            result.edges.push(Edge {
+                caller: caller.into(),
+                callee: callee.into(),
+                site: child.site,
+                depth: level + 1,
+            });
+            if let Some(target) = child.target {
+                queue.push_back((target, level + 1))
+            }
+        }
+    }
+    Ok(result)
+}
