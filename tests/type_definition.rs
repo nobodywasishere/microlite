@@ -368,3 +368,27 @@ end"#
         );
     }
 }
+
+#[test]
+fn generic_field_navigation_requires_agreement_across_union_arms() {
+    let source = r#"class Pool(T)
+  @item : T
+  def read
+    @it¦em
+  end
+end
+class Client
+  @pool : Pool(User)
+"#;
+    let union = source.replace("Pool(User)", "Bool | Pool(User)");
+    check(&format!("{union}end"), &["User"]);
+    check(&format!("{source}  @other : Pool(Guest) | Bool\nend"), &[]);
+    check(
+        &format!("{source}  @other : Bool | Pool(User)\nend"),
+        &["User"],
+    );
+    check(
+        &format!("{source}  @other : Array(Pool(Guest))\nend"),
+        &["User"],
+    );
+}

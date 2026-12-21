@@ -527,6 +527,7 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
+        let local = owner.rsplit("::").next()?;
         let mut found = None;
         for (_, field) in self.declarations() {
             if !field.name.starts_with('@') {
@@ -535,23 +536,28 @@ impl<'a> Ctx<'a> {
             let Some(super::Summary::Named(raw)) = &field.ty else {
                 continue;
             };
-            if !raw.contains('(') || base(raw).rsplit("::").next() != owner.rsplit("::").next() {
+            let union = raw.contains('|') || raw.starts_with("Union(");
+            if !union && (!raw.contains('(') || !raw.contains(local)) {
                 continue;
             }
             if (self.cancelled)() {
                 return None;
             }
-            let concrete = self.resolve_in(field.owner(), raw);
-            if base(&concrete) != owner {
-                continue;
+            // Resolve in the field's namespace before comparing alternatives.
+            // A union inside a type argument belongs to that specialization.
+            let resolved = self.resolve_in(field.owner(), raw);
+            for arm in unions::members(&resolved) {
+                if !arm.ends_with(')') || base(arm) != owner {
+                    continue;
+                }
+                if found.as_deref().is_some_and(|prior| prior != arm)
+                    || self.type_parameters(field.owner()).is_some()
+                    || self.leaks_parameters(arm)
+                {
+                    return None;
+                }
+                found = Some(arm.to_owned());
             }
-            if found.as_ref().is_some_and(|prior| prior != &concrete)
-                || self.type_parameters(field.owner()).is_some()
-                || self.leaks_parameters(&concrete)
-            {
-                return None;
-            }
-            found = Some(concrete);
         }
         let concrete = found?;
         let result = self.specialize(&self.paths.instance(&concrete), &owner, ty)?;
