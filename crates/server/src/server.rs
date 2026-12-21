@@ -293,6 +293,30 @@ impl Server {
         self.indexed(uri).map(|(_, index)| index)
     }
 
+    /// First path components to prioritize in the SDK walk. Names are
+    /// hints only and must never be opened as paths.
+    pub fn sdk_imports(&self) -> HashSet<String> {
+        self.open
+            .keys()
+            .chain(self.disk.keys())
+            .filter(|uri| {
+                !self
+                    .stdlib_root
+                    .as_ref()
+                    .is_some_and(|root| uri.starts_with(root))
+            })
+            .filter_map(|uri| {
+                Some(
+                    self.index(uri)?
+                        .imports_for(Project::find(&self.projects, uri)),
+                )
+            })
+            .flatten()
+            .filter(|name| !name.starts_with('.'))
+            .filter_map(|name| name.split('/').next().map(str::to_owned))
+            .collect()
+    }
+
     fn sdk_files(&self, uri: &str, root: &str) -> Scope<'_> {
         // An explicit require of a prelude dependency must not reorder
         // the SDK or re-expand it on every switch between standalone files.

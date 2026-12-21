@@ -42,3 +42,8 @@ env.cr
 kernel.cr
 string/builder.cr
 time/span.cr
+concurrent.cr
+fiber.cr
+channel.cr
+mutex.cr
+sync/mutex.cr

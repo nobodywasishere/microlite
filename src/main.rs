@@ -260,9 +260,19 @@ fn stdlib_root(setting: &Value, workspaces: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.join("string.cr").is_file())
 }
 
+type Imports = std::cell::OnceCell<std::collections::HashSet<String>>;
+
 fn stdlib_files(
     setting: Value,
     workspaces: Vec<PathBuf>,
+) -> impl Iterator<Item = io::Result<(Url, PathBuf)>> {
+    ordered_stdlib(setting, workspaces, None)
+}
+
+fn ordered_stdlib(
+    setting: Value,
+    workspaces: Vec<PathBuf>,
+    imports: Option<&Imports>,
 ) -> impl Iterator<Item = io::Result<(Url, PathBuf)>> {
     // Defer discovery until after initialize. Yield the prelude and common
     // types first, then walk the rest of this SDK lazily without a file cap.
@@ -272,12 +282,12 @@ fn stdlib_files(
         root.is_dir().then_some((root, uri))
     })
     .flatten()
-    .flat_map(|(root, uri)| {
+    .flat_map(move |(root, uri)| {
         let priority: Vec<_> = include_str!("../stdlib.txt")
             .lines()
             .map(|name| root.join(name))
             .collect();
-        let rest = walk(vec![root.clone()], true);
+        let rest = walk(vec![root.clone()], true, imports);
         priority
             .clone()
             .into_iter()
@@ -335,7 +345,12 @@ fn indexed_file(path: &Path, sdk: bool) -> bool {
 
 // Surface workspace read failures so an incomplete scan cannot enable rename.
 // Preserve the lazy walk and skip symlinks without treating them as errors.
-fn walk(roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = io::Result<PathBuf>> {
+fn walk(
+    roots: Vec<PathBuf>,
+    sdk: bool,
+    imports: Option<&Imports>,
+) -> impl Iterator<Item = io::Result<PathBuf>> {
+    let mut first = true;
     let mut pending: Vec<_> = roots.into_iter().map(Ok).collect();
     std::iter::from_fn(move || {
         while let Some(next) = pending.pop() {
@@ -369,6 +384,21 @@ fn walk(roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = io::Result<PathB
                     }
                 }
             }
+            // Pop directly required libraries and core top-level files
+            // before walking unrelated SDK subtrees (e.g. the compiler).
+            if std::mem::take(&mut first)
+                && let Some(names) = imports.and_then(Imports::get)
+            {
+                pending.sort_by_key(|entry| {
+                    entry.as_ref().ok().map(|path| {
+                        let name = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
+                        (names.contains(name), path.extension().is_some())
+                    })
+                });
+            }
         }
         None
     })
@@ -376,7 +406,7 @@ fn walk(roots: Vec<PathBuf>, sdk: bool) -> impl Iterator<Item = io::Result<PathB
 
 fn files(roots: Vec<PathBuf>) -> impl Iterator<Item = io::Result<PathBuf>> {
     const LIMIT: usize = 10_000;
-    walk(roots, false).scan(0, |count, path| {
+    walk(roots, false, None).scan(0, |count, path| {
         if *count > LIMIT {
             return None;
         }

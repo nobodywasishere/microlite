@@ -1,7 +1,7 @@
 //! Run native requests serially, interleaving edits with indexing and background work.
 use super::{
     Server, Url, Value, disk_file, file_path, files, index, indexed_file, json, native_inputs,
-    native_macros, rpc_error, stdlib_files,
+    native_macros, ordered_stdlib, rpc_error,
     transport::{Frame, Request, write_message},
     workspace,
 };
@@ -283,7 +283,9 @@ struct Scheduler<W> {
     replay: Option<Vec<microlite::Expansion>>,
     project_cache: Option<PathBuf>,
     queued: VecDeque<Frame>,
-    // Renames held until indexing ends, answered in arrival order.
+    // Renames wait for the scan. Incomplete navigation gets one short
+    // retry window, sharing the same cancellation and edit handling.
+    retry_until: Option<Instant>,
     deferred: VecDeque<Request>,
     // Ask the client to request hints again once indexing finishes.
     hint_refresh: bool,
@@ -311,6 +313,7 @@ pub(super) fn run(
         project_cache: None,
         queued: VecDeque::new(),
         deferred: VecDeque::new(),
+        retry_until: None,
         hint_refresh: false,
     }
     .run()
@@ -326,8 +329,12 @@ impl<W: Write> Scheduler<W> {
         let mut state = State::Starting;
         let mut register_watchers = false;
         let mut pending = files(Vec::new()).peekable();
-        let mut stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
+        let imports = super::Imports::new();
+        let mut stdlib = ordered_stdlib(Value::Bool(false), vec![], Some(&imports)).peekable();
         while let Some((mut request, indexing)) = self.next(&mut stdlib, &mut pending)? {
+            if indexing && self.indexed >= 32 {
+                imports.get_or_init(|| self.server.sdk_imports());
+            }
             let message = &mut request.message;
             #[cfg(windows)]
             if let Some(params) = message.get_mut("params") {
@@ -366,12 +373,12 @@ impl<W: Write> Scheduler<W> {
                             native_macros::Folder::all(&message["params"]);
                         self.builds = native_macros::Builds::new(&message["params"]);
                     }
-                    stdlib = stdlib_files(setting, roots.clone()).peekable();
+                    stdlib = ordered_stdlib(setting, roots.clone(), Some(&imports)).peekable();
 
                     self.server.begin_indexing();
                     self.scan_ok = Some(true);
                     state = State::Running;
-                    self.respond(request)?;
+                    self.respond(request, false)?;
                     self.project_cache = super::cache::load_project(&mut self.server, &roots);
                     pending = files(roots).peekable();
                     if stdlib.peek().is_some() {
@@ -434,7 +441,7 @@ impl<W: Write> Scheduler<W> {
                     self.inputs = native_inputs::Inputs::default();
                     self.diagnostics = Diagnostics::default();
                     pending = files(Vec::new()).peekable();
-                    stdlib = stdlib_files(Value::Bool(false), vec![]).peekable();
+                    stdlib = ordered_stdlib(Value::Bool(false), vec![], Some(&imports)).peekable();
                 }
                 _ if (indexing || !self.deferred.is_empty()) && Server::waits_for_index(method) => {
                     if message.get("id").is_some() {
@@ -445,7 +452,7 @@ impl<W: Write> Scheduler<W> {
                 _ if self.observe(method, message)? => continue,
                 _ => {}
             }
-            self.respond(request)?;
+            self.respond(request, indexing)?;
         }
         Ok(())
     }
@@ -458,14 +465,30 @@ impl<W: Write> Scheduler<W> {
         pending: &mut Peekable<impl Iterator<Item = io::Result<PathBuf>>>,
     ) -> io::Result<Option<(Request, bool)>> {
         loop {
-            for entry in stdlib.by_ref().take(2) {
+            if self.retry_until.is_some_and(|end| Instant::now() >= end) {
+                self.retry_until = None;
+                while let Some(i) = self.deferred.iter().position(|r| {
+                    !Server::waits_for_index(r.message["method"].as_str().unwrap_or_default())
+                }) {
+                    let request = self.deferred.remove(i).unwrap();
+                    self.respond(request, false)?;
+                }
+            }
+            // Reuse the same partial graph across a bounded burst of reads.
+            // Indexing between them would invalidate every query's caches.
+            let batch = self.scan_ok.is_some()
+                && self
+                    .queued
+                    .front()
+                    .is_some_and(|f| frame_priority(f) == Some(0));
+            for entry in stdlib.by_ref().take(if batch { 0 } else { 6 }) {
                 if entry.is_ok_and(|(root, path)| index(&mut self.server, &path, Some(&root))) {
                     self.indexed += 1;
                 } else {
                     self.scan_ok = Some(false);
                 }
             }
-            for file in pending.by_ref().take(8) {
+            for file in pending.by_ref().take(if batch { 0 } else { 8 }) {
                 if file.is_ok_and(|path| index(&mut self.server, &path, None)) {
                     self.indexed += 1;
                 } else {
@@ -487,7 +510,7 @@ impl<W: Write> Scheduler<W> {
                     Ok(message) => message?,
                     Err(_) if !indexing => {
                         let request = self.deferred.pop_front().unwrap();
-                        self.respond(request)?;
+                        self.respond(request, false)?;
                         continue;
                     }
                     Err(mpsc::TryRecvError::Empty) => continue,
@@ -519,6 +542,9 @@ impl<W: Write> Scheduler<W> {
                 )?;
                 continue;
             };
+            if indexing && !queued && request.cancelled.is_some() && priority(&request) == 0 {
+                self.queued.extend(self.rx.try_iter().take(23));
+            }
             if !queued && !indexing && priority(&request) > 0 {
                 // Never wait for a batch to fill. Drain it before starting the
                 // next so a stream of hovers can't starve an older search.
@@ -749,10 +775,9 @@ impl<W: Write> Scheduler<W> {
         Ok(false)
     }
 
-    fn respond(&mut self, request: Request) -> io::Result<()> {
-        let Request {
-            message, cancelled, ..
-        } = request;
+    fn respond(&mut self, mut request: Request, indexing: bool) -> io::Result<()> {
+        let message = &request.message;
+        let cancelled = &request.cancelled;
         if cancelled
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
@@ -777,13 +802,41 @@ impl<W: Write> Scheduler<W> {
                 json!({"kind":"begin","title":"Microlite · Finding references…","cancellable":true}),
             )?;
         }
-        let response = self
-            .inputs
-            .request_cancellable(&mut self.server, message, cancelled);
+        let retry = indexing
+            && self.deferred.len() < 32
+            && matches!(
+                message["method"].as_str(),
+                Some(
+                    "textDocument/definition"
+                        | "textDocument/typeDefinition"
+                        | "textDocument/hover"
+                )
+            );
+        let message = if retry {
+            message.clone()
+        } else {
+            std::mem::take(&mut request.message)
+        };
+        let response =
+            self.inputs
+                .request_cancellable(&mut self.server, message, cancelled.clone());
         if let Some(token) = &reference_token {
             work_done(&mut self.output, token, json!({"kind":"end"}))?;
         }
         if let Some(mut response) = response {
+            if retry
+                && let Some(result) = response.get("result")
+                && (result.is_null()
+                    || result.as_array().is_some_and(Vec::is_empty)
+                    || result["contents"]["value"]
+                        .as_str()
+                        .is_some_and(|v| v.ends_with(" : _")))
+            {
+                self.retry_until
+                    .get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
+                self.deferred.push_back(request);
+                return Ok(());
+            }
             if initialize {
                 let capabilities = &mut response["result"]["capabilities"];
                 capabilities["referencesProvider"] = json!({"workDoneProgress":true});
@@ -809,6 +862,58 @@ impl<W: Write> Scheduler<W> {
 mod tests {
     use super::*;
     use crate::transport::{Reader, read_frame};
+
+    #[test]
+    fn incomplete_navigation_retries_on_the_current_open_buffer_only() {
+        let root = std::env::temp_dir().join(format!("microlite retry {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for name in include_str!("../stdlib.txt").lines().take(38) {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        std::fs::write(root.join("prelude.cr"), "require \"exception\"").unwrap();
+        std::fs::write(root.join("exception.cr"), "class Later; end").unwrap();
+        let doc = json!({"uri":"file:///editor.cr"});
+        let at = json!({"textDocument":doc,"position":{"line":0,"character":2}});
+        let (tx, rx) = mpsc::channel();
+        let mut reader = Reader::default();
+        for frame in [
+            json!({"id":0,"method":"initialize","params":{"initializationOptions":{"stdlibPath":root}}}),
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":doc["uri"],"version":1,"text":"Missing"}}}),
+            json!({"id":1,"method":"textDocument/definition","params":at}),
+            json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":doc["uri"],"version":2},"contentChanges":[{"text":"Later"}]}}),
+            json!({"id":2,"method":"textDocument/hover","params":at}),
+            json!({"method":"$/cancelRequest","params":{"id":2}}),
+            json!({"id":"early","method":"textDocument/definition","params":at}),
+            json!({"method":"initialized"}),
+            json!({"id":"late","method":"textDocument/definition","params":at}),
+        ] {
+            tx.send(Ok(reader.decode(&serde_json::to_vec(&frame).unwrap())))
+                .unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        run(false, None, rx, &mut bytes).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let mut input = bytes.as_slice();
+        let mut replies = BTreeMap::new();
+        while let Some(body) = read_frame(&mut input).unwrap() {
+            let r: Value = serde_json::from_slice(&body).unwrap();
+            assert!(replies.insert(r["id"].to_string(), r).is_none());
+        }
+        assert_eq!(replies["1"]["error"]["code"], -32801);
+        assert_eq!(replies["2"]["error"]["code"], -32800);
+        assert_eq!(
+            replies["\"early\""]["result"],
+            replies["\"late\""]["result"]
+        );
+        assert!(
+            replies["\"early\""]["result"][0]["uri"]
+                .as_str()
+                .unwrap()
+                .ends_with("/exception.cr")
+        );
+    }
 
     #[test]
     fn queries_are_answered_in_order_between_scan_batches() {
