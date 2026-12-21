@@ -1905,14 +1905,7 @@ impl Index {
                 return;
             }
             "call" => {
-                if let Some(name) = record_name(doc, node)
-                    && !self.local_macro_accepts(doc, node, owner, "record")
-                {
-                    self.record(doc, node, name, owner);
-                    return;
-                }
-                self.accessors(doc, node, owner);
-                self.generated_type(doc, node, owner);
+                self.macro_call(doc, node, owner);
                 return;
             }
             "include" if owner.is_empty() => {
@@ -1988,55 +1981,62 @@ impl Index {
         self.declare(doc, node, id, owner, kind);
     }
 
-    // Expand only unambiguous, same-file calls with a literal constant.
-    fn generated_type(&mut self, doc: &Document, call: Node, owner: &str) -> Option<()> {
+    // Match previously declared macros before using a core expansion.
+    // The live evaluator still handles the full invocation across files.
+    fn macro_call(&mut self, doc: &Document, call: Node, owner: &str) -> Option<()> {
         if call.child_by_field_name("receiver").is_some() {
             return None;
         }
-        let id = call.child_by_field_name("arguments")?.named_child(0)?;
-        if id.kind() != "constant" || id.is_missing() || doc.source(id).contains([':', '{']) {
-            return None;
-        }
         let name = doc.source(call.child_by_field_name("method")?);
-        let mut macros = self.methods.get(owner)?.iter().filter_map(|&idx| {
-            let d = &self.declarations[idx];
-            d.macro_scope.as_ref().filter(|_| d.name == name)
-        });
-        let (keyword, kind) = macros.next()?.generated_type?;
-        if macros.next().is_some() {
-            return None;
+        let scope = if call.child(0)?.kind() == "::" {
+            ""
+        } else {
+            owner
+        };
+        if let Some(ids) = self.methods.get(scope) {
+            let mut candidates = ids
+                .iter()
+                .filter_map(|&idx| {
+                    let d = &self.declarations[idx];
+                    (d.name == name && d.macro_scope.is_some()).then_some(d)
+                })
+                .peekable();
+            if candidates.peek().is_some()
+                && let Some(args) = calls::Call::expanded(doc, call)
+            {
+                let mut matches = candidates.filter_map(|d| Some((d, args.mapping(d, true)?)));
+                if let Some((d, mapping)) = matches.next() {
+                    // Only a unique expansion can associate a type with a
+                    // specific argument, including reordered named arguments.
+                    let (keyword, kind, slot) = d.macro_scope.as_ref()?.generated_type?;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    let id = args.args[mapping.iter().position(|&i| i == slot)?].value();
+                    if id.kind() != "constant"
+                        || id.is_missing()
+                        || doc.source(id).contains([':', '{'])
+                    {
+                        return None;
+                    }
+                    self.declare(doc, call, id, owner, kind);
+                    let d = self.declarations.last_mut()?;
+                    d.generated = true;
+                    d.signature = format!("{keyword} {}", d.name);
+                    return Some(());
+                }
+            }
         }
-        self.declare(doc, call, id, owner, kind);
-        let d = self.declarations.last_mut()?;
-        d.generated = true;
-        d.signature = format!("{keyword} {}", d.name);
+        if let Some(id) = record_name(doc, call) {
+            self.record(doc, call, id, owner);
+        } else if !owner.is_empty() {
+            self.accessors(doc, call, owner, name);
+        }
         Some(())
     }
 
-    // Local declarations already visited take precedence over the core
-    // expansion. The site is still available to the live macro evaluator.
-    fn local_macro_accepts(&self, doc: &Document, call: Node, owner: &str, name: &str) -> bool {
-        if call.child(0).is_some_and(|n| n.kind() == "::") && !owner.is_empty() {
-            return false;
-        }
-        self.methods.get(owner).is_some_and(|ids| {
-            ids.iter().rev().any(|&id| {
-                let d = &self.declarations[id];
-                d.macro_scope.is_some() && d.name == name && calls::accepts_call(doc, call, d)
-            })
-        })
-    }
-
-    // These core macros have a fixed expansion. Keep the source location of
-    // each individual argument, including for the predicate and setter.
-    fn accessors(&mut self, doc: &Document, call: Node, owner: &str) {
-        if owner.is_empty() || call.child_by_field_name("receiver").is_some() {
-            return;
-        }
-        let Some(id) = call.child_by_field_name("method") else {
-            return;
-        };
-        let macro_name = doc.source(id);
+    // Keep the source location of each individual accessor argument.
+    fn accessors(&mut self, doc: &Document, call: Node, owner: &str, macro_name: &str) {
         let class = macro_name.starts_with("class_");
         let name = macro_name.strip_prefix("class_").unwrap_or(macro_name);
         let suffixes: &[&str] = match name {
@@ -2049,9 +2049,6 @@ impl Index {
             "property!" => &["", "?", "="],
             _ => return,
         };
-        if self.local_macro_accepts(doc, call, owner, macro_name) {
-            return;
-        }
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };

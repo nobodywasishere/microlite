@@ -341,3 +341,28 @@ fn expression_macros_feed_chains_in_uncalled_code_across_files() {
         assert_eq!(query("definition", &code(expr)), json!([]), "{expr}");
     }
 }
+
+#[test]
+fn generated_type_navigation_uses_the_bound_macro_parameter() {
+    for (params, call) in [
+        ("name, base", "declare(base: Reference, name: Widget)"),
+        ("base, name", "declare Reference, Widget"),
+        ("base, *, type name", "declare Reference, type: Widget"),
+    ] {
+        let src = format!(
+            "macro declare({params})\n class {{{{name.id}}}} <\t{{{{base.id}}}}\n end\nend\n{call}\nWid¦get.new"
+        );
+        let target = query("definition", &src);
+        assert_eq!(
+            target[0]["range"]["start"],
+            json!({"line":5,"character":call.find("Widget").unwrap()}),
+            "{call}: {target}"
+        );
+    }
+}
+
+#[test]
+fn inapplicable_macros_cannot_declare_types() {
+    let src = "macro declare(name, base)\n class {{name.id}} < {{base.id}}\n end\nend\ndeclare Widget\nWid¦get.new";
+    assert_eq!(query("definition", src), json!([]));
+}
