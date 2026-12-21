@@ -833,3 +833,34 @@ fn a_rebuilt_macro_graph_keeps_types_unless_what_it_generates_changes() {
     assert_eq!(hover(&mut server), "answer : Int32");
     assert!(released(), "a changed expansion evicted the caller's types");
 }
+
+#[test]
+fn opening_a_saved_file_keeps_disk_cache_keys_and_unsaved_edits_separate() {
+    let mut host = AnalysisHost::default();
+    host.load_project_cache(&[]);
+    let text = "class Packet\n def read : Int32; 1; end\nend\nanswer = Packet.new.read\nanswer";
+    host.index_source(MAIN, Some(text), None);
+    let key = host.workspace.disk[MAIN].source_key.unwrap();
+    host.open_indexed(MAIN).unwrap();
+    assert_eq!(host.workspace.open[MAIN].index.source_key, None);
+    assert_eq!(hover_at(&mut host, MAIN, 4, 1), "answer : Int32");
+    host.change_text(MAIN, 2, &text.replace("Int32; 1", "Bool; true"));
+    assert_eq!(hover_at(&mut host, MAIN, 4, 1), "answer : Bool");
+    host.close_document(MAIN);
+    assert_eq!(host.workspace.disk[MAIN].source_key, Some(key));
+    host.open_indexed(MAIN).unwrap();
+    assert_eq!(hover_at(&mut host, MAIN, 4, 1), "answer : Int32");
+}
+
+#[test]
+fn opening_an_unchanged_guarded_source_observes_new_target_flags() {
+    let mut host = AnalysisHost::default();
+    let text = "{% skip_file if flag?(:device) %}\nclass Stub; end";
+    host.index_source(MAIN, Some(text), None);
+    assert!(host.workspace.disk[MAIN].skipped_by.is_empty());
+    let mut target = crate::target::Target::host_defaults();
+    target.flags.push("device".into());
+    host.configure(vec![], target, false);
+    host.open_indexed(MAIN).unwrap();
+    assert_eq!(host.workspace.open[MAIN].index.skipped_by, vec![None]);
+}

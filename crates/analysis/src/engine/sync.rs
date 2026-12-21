@@ -344,17 +344,27 @@ impl AnalysisHost {
         };
         let saved = self.workspace.matches_disk(uri, &doc);
         let changed = (self.workspace.open.contains_key(uri) || !saved) && !self.foreign(uri);
-        let paths = if saved {
-            self.workspace.disk[uri].paths.clone()
+        // The overlay needs its own syntax tree, but declarations contain
+        // source spans, not tree IDs. Reuse the unexpanded disk index only
+        // for identical bytes and language, with no recovery or target reads.
+        let disk = saved.then(|| &self.workspace.disk[uri]);
+        let mut index = if let Some(index) = disk
+            && !index.incomplete
+            && doc.complete_root().is_some()
+            && IndexCache::target_independent(&doc)
+        {
+            let mut copy = index.clone();
+            copy.source_key = None;
+            copy
         } else {
-            Default::default()
+            let paths = disk.map(|index| index.paths.clone()).unwrap_or_default();
+            Project::collect(
+                &paths,
+                &self.programs.projects,
+                &self.programs.default_target,
+                &doc,
+            )
         };
-        let mut index = Project::collect(
-            &paths,
-            &self.programs.projects,
-            &self.programs.default_target,
-            &doc,
-        );
         // Programs already use the open or saved file. A different buffer is
         // an edit of it, which only invalidates what its declarations affect.
         // Only a file that is new to every program resets them all.
