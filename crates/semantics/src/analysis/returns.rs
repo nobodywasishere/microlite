@@ -568,14 +568,17 @@ impl<'a> Ctx<'a> {
                         let [(_, indexer)] = indexers.as_slice() else {
                             return None;
                         };
-                        if let Some(element) = self.index_element(arm, indexer) {
+                        let result = self.detached_result(arm, &indexers, budget);
+                        if result.as_ref().is_none_or(|ty| ty.name.has_unknown_arm())
+                            && let Some(element) = self.index_element(arm, indexer)
+                        {
                             return Some(self.paths.member(&if subscript.optional {
                                 unions::optional(&element)?
                             } else {
                                 element
                             }));
                         }
-                        self.detached_result(arm, &indexers, budget)
+                        result
                     })
                 })
             }

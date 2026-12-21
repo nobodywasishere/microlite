@@ -132,6 +132,11 @@ impl TypeRef {
         }
     }
 
+    pub fn has_typeof_argument(&self) -> bool {
+        matches!(self.id.and_then(|id| self.paths.get(id)), Some(Ty::Path(_, args))
+            if args.iter().any(|&id| matches!(self.paths.get(id), Some(Ty::TypeOf(_)))))
+    }
+
     pub fn rebind(&mut self, paths: &Interner) {
         if !self.paths.shared_with(paths) {
             *self = paths.typed(self.as_str());

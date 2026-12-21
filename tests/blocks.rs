@@ -856,6 +856,9 @@ end"#
 fn zip_arrays_use_the_same_tuple_as_the_block_overload() {
     let lib = format!(
         r#"{LIB}
+class Array(T)
+  def initialize(capacity : Int32); end
+end
 module Indexable(T)
   include Enumerable(T)
 end

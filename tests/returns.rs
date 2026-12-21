@@ -1022,3 +1022,37 @@ end"#;
         );
     }
 }
+
+#[test]
+fn indexed_calls_use_the_selected_indexer_return_type() {
+    let lib = r#"class Hash(K, V)
+  def [](key : Int32) : Bool
+    true
+  end
+end
+class Repo
+  def get(source : Hash(Int32, String))
+    source[1]
+  end
+end"#;
+    let result = query(
+        lib,
+        "def test(source : Hash(Int32, String))\nvalue = Repo.new.get(source)\nval¦ue\nend",
+        "hover",
+    );
+    assert_eq!(result["contents"]["value"], "value : Bool");
+}
+
+#[test]
+fn variadic_calls_use_the_selected_body_before_collection_fallbacks() {
+    let lib = r#"module Enumerable(T)
+  def zip(*others : Indexable | Iterable | Iterator)
+    self
+  end
+end
+class Batch
+  include Enumerable(String)
+end"#;
+    let result = query(lib, "value = Batch.new.zip\nval¦ue", "hover");
+    assert_eq!(result["contents"]["value"], "value : Batch");
+}

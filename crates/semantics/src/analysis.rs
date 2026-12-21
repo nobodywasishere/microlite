@@ -1427,10 +1427,6 @@ impl<'a> Ctx<'a> {
             }
             return self.forall_result(node, target, method, dispatch, depth + 1);
         }
-        if matches.len() == 1 && !method.accepts_block() && blocks::enumerable_zip(method) {
-            let item = self.variadic_tuple(node, method, 0, depth, Some(target))?;
-            return Some(self.paths.instance(&format!("Array({})", item.name)));
-        }
         let indexed = self.call_summary_result(target, method, (node, dispatch), depth);
         // A partial body summary can identify a fallback block but miss
         // the element returned on a hit. Prefer the collection contract then.
@@ -1470,6 +1466,18 @@ impl<'a> Ctx<'a> {
             if indexed.as_ref().is_none_or(|ty| local.refines(ty)) {
                 return Some(local);
             }
+        }
+        // The SDK constructs an array whose element is a typeof expression
+        // over the block overload. It still needs the caller's arguments.
+        if matches.len() == 1
+            && !method.accepts_block()
+            && blocks::enumerable_zip(method)
+            && indexed
+                .as_ref()
+                .is_none_or(|ty| ty.name.has_unknown_arm() || ty.name.has_typeof_argument())
+        {
+            let item = self.variadic_tuple(node, method, 0, depth, Some(target))?;
+            return Some(self.paths.instance(&format!("Array({})", item.name)));
         }
         indexed
     }
