@@ -517,10 +517,14 @@ impl<'a> Ctx<'a> {
                     && uri == self.uri
                     && !method.generated
                     && self.expansion.is_none()
-                    && matches!(summary, Summary::Unknown | Summary::Projection { .. })
+                    && matches!(
+                        summary,
+                        Summary::Unknown | Summary::Projection { .. } | Summary::Yielded { .. }
+                    )
                 {
-                    // A stored projection knows a block exists but cannot
-                    // infer its body. The current document still has it.
+                    // The index can lose the block body or the arguments
+                    // needed to select a forwarded call's overload. Both
+                    // are available at the original yield in this document.
                     self.local_yield_value(site.start, slot)
                 } else {
                     value

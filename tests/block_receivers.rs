@@ -256,3 +256,30 @@ fn forwarded_factory_yield_requires_a_constructor_anchor() {
         "h : _",
     );
 }
+
+#[test]
+fn forwarded_yields_use_local_arguments_when_the_index_cannot_choose_an_overload() {
+    let source = r#"class Item
+  def price; end
+end
+class Store
+  def visit(&)
+    each(1) { |item| yield item }
+  end
+  def each(n : Int32, &)
+    yield Item.new
+  end
+  def each(n : String, &)
+    yield n
+  end
+  def run
+    visit { |item| item.pr¦ice }
+  end
+end"#;
+    let target = query("", source, "definition");
+    assert_eq!(
+        target[0]["range"]["start"],
+        json!({"line":2,"character":6}),
+        "{target}"
+    );
+}
