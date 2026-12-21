@@ -61,3 +61,12 @@ pub(super) fn expansion(event: &str, root: &str) {
         eprintln!("EXPANSION {event} {root}");
     }
 }
+
+pub(super) fn dependency(uri: &str, hit: Option<(&str, crate::analysis::inference::Dependency)>) {
+    if enabled() {
+        match hit {
+            Some((name, why)) => eprintln!("TYPES evict {uri} {why:?} {name}"),
+            None => eprintln!("TYPES retain {uri} disjoint"),
+        }
+    }
+}

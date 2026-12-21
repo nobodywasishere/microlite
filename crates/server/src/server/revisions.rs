@@ -501,9 +501,13 @@ impl AnalysisCache {
             Changes::None => {}
             // Only types whose queries looked up one of these members.
             Changes::Members(changed) => self.types.0.retain(|m| {
-                !changed
-                    .iter()
-                    .any(|(owner, qualified, name)| m.value.depends_on(owner, qualified, name))
+                let hit = changed.iter().find_map(|(owner, qualified, name)| {
+                    m.value
+                        .dependency(owner, qualified, name)
+                        .map(|why| (qualified.as_str(), why))
+                });
+                profile::dependency(&m.key, hit);
+                hit.is_none()
             }),
             Changes::All => self.revisions.types = self.revisions.now,
         }

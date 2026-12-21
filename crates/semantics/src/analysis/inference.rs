@@ -89,18 +89,40 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Why a declaration change invalidates this expression cache. Member
+/// reads include misses, since a later edit can satisfy the original lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dependency {
+    AllMembers,
+    Name,
+    Owner,
+    QualifiedPath,
+    Member,
+}
+
 impl CachedTypes {
-    /// Whether these types could depend on a member declaration.
-    pub fn depends_on(&self, owner: &str, qualified: &str, name: &str) -> bool {
+    pub fn dependency(&self, owner: &str, qualified: &str, name: &str) -> Option<Dependency> {
         let deps = &self.deps;
-        deps.all_members
-            || deps.names.contains(name)
-            || deps.owners.contains(owner)
-            || deps.owners.contains(qualified)
-            || deps
-                .members
-                .get(owner)
-                .is_some_and(|names| names.contains(name))
+        if deps.all_members {
+            Some(Dependency::AllMembers)
+        } else if deps.names.contains(name) {
+            Some(Dependency::Name)
+        } else if deps.owners.contains(owner) {
+            Some(Dependency::Owner)
+        } else if deps.owners.contains(qualified) {
+            Some(Dependency::QualifiedPath)
+        } else if deps
+            .members
+            .get(owner)
+            .is_some_and(|names| names.contains(name))
+        {
+            Some(Dependency::Member)
+        } else {
+            None
+        }
+    }
+    pub fn depends_on(&self, owner: &str, qualified: &str, name: &str) -> bool {
+        self.dependency(owner, qualified, name).is_some()
     }
 
     /// Carry the slots of nodes that an incremental reparse reused into
