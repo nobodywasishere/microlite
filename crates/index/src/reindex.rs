@@ -3,6 +3,7 @@
 //! or remove a declaration, macro site or template falls back to a full
 //! collection.
 use super::{BlockInputs, Index, lexical_owner};
+use crate::DeclarationKind;
 use crate::document::{Document, Position, Span};
 #[cfg(test)]
 use tree_sitter::Node;
@@ -30,7 +31,7 @@ impl Index {
         let i = self
             .declarations
             .iter()
-            .position(|d| d.kind == 6 && d.start == full.start_byte())?;
+            .position(|d| d.kind == DeclarationKind::Method && d.start == full.start_byte())?;
         let old = &self.declarations[i];
         // Nothing else may be declared inside the method, and nothing that
         // moves may come after it on the same line.

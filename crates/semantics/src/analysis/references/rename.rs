@@ -7,6 +7,7 @@ use crate::{
     syntax::ancestors,
     types::Receiver,
 };
+use microlite_index::DeclarationKind;
 
 pub type Checked<T> = Result<T, &'static str>;
 pub const AMBIGUOUS: &str = "Rename requires one unambiguous workspace declaration";
@@ -71,7 +72,10 @@ impl Ctx<'_> {
         scope_for: impl Fn(&'a str) -> Option<Ctx<'a>>,
     ) -> Checked<bool> {
         let is_type = constant(target);
-        if target.generated || (!is_type && target.kind != 6) || target.kind == 22 {
+        if target.generated
+            || (!is_type && target.kind != DeclarationKind::Method)
+            || target.kind == DeclarationKind::EnumMember
+        {
             return Err("Cannot rename a generated or special declaration");
         }
         fn base(d: &Declaration) -> &str {

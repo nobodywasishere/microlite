@@ -1,6 +1,7 @@
 use super::{Ctx, Outcome, Reason, Receiver, Summary, returns::Results};
 use crate::index::flow::Flow;
 use crate::types::unions::UNKNOWN;
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use tree_sitter::Node;
 
@@ -106,7 +107,7 @@ impl<'a> Ctx<'a> {
             .get(&owner.name)?
             .iter()
             .map(|&i| &index.declarations[i])
-            .find(|d| d.kind == 6 && !d.generated && d.selection == selection)
+            .find(|d| d.kind == DeclarationKind::Method && !d.generated && d.selection == selection)
     }
 
     pub(super) fn inferred_return(&self, method: Node<'a>) -> Option<Receiver> {

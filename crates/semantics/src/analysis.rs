@@ -1,3 +1,4 @@
+use microlite_index::DeclarationKind;
 mod blocks;
 mod collections;
 mod conditions;
@@ -137,7 +138,11 @@ pub struct Ctx<'a> {
 }
 
 pub fn constant(d: &Declaration) -> bool {
-    d.is_type() || matches!(d.kind, 14 | 22)
+    d.is_type()
+        || matches!(
+            d.kind,
+            DeclarationKind::Constant | DeclarationKind::EnumMember
+        )
 }
 
 // A reopened enum can supply its own zero-argument method in another
@@ -696,7 +701,7 @@ impl<'a> Ctx<'a> {
                 };
                 for id in ids {
                     let d = &index.declarations[*id];
-                    if d.kind == 10 {
+                    if d.kind == DeclarationKind::Enum {
                         // EnumType inherits Enum on both sides. The optional
                         // integer restriction only determines its storage.
                         parent = Some("Enum".into());
@@ -732,9 +737,13 @@ impl<'a> Ctx<'a> {
                         // A module restriction represents an implementing
                         // object. Never insert Object ahead of a concrete
                         // class's superclass when walking its mixins.
-                        (_, 2) if owners.is_empty() && !class && !d.is_lib() => Some("Object"),
-                        (_, 23) => Some("Value"),
-                        (_, 5) if d.is_class() => Some("Reference"),
+                        (_, DeclarationKind::Module)
+                            if owners.is_empty() && !class && !d.is_lib() =>
+                        {
+                            Some("Object")
+                        }
+                        (_, DeclarationKind::Struct) => Some("Value"),
+                        (_, DeclarationKind::Class) if d.is_class() => Some("Reference"),
                         _ => fallback,
                     };
                 }
@@ -819,7 +828,7 @@ impl<'a> Ctx<'a> {
                 index.constants.get(name).is_some_and(|ids| {
                     ids.iter().any(|&id| {
                         let d = &index.declarations[id];
-                        d.kind == 2 && !d.is_lib()
+                        d.kind == DeclarationKind::Module && !d.is_lib()
                     })
                 })
             })
@@ -1462,7 +1471,7 @@ impl<'a> Ctx<'a> {
             && matches.len() == 1
             && matches[0].0 == self.uri
             && !method.generated
-            && method.kind == 6
+            && method.kind == DeclarationKind::Method
             && method.name == name
             && (indexed.is_none()
                 || matches!(
@@ -1542,7 +1551,7 @@ impl<'a> Ctx<'a> {
                     index.methods.get(&name)?.iter().find_map(|&i| {
                         let d = &index.declarations[i];
                         (d.generated
-                            && d.kind == 6
+                            && d.kind == DeclarationKind::Method
                             && d.parameters.is_empty()
                             && d.start == full.start_byte()
                             && d.range == self.doc.span(full))
@@ -1888,7 +1897,9 @@ impl<'a> Ctx<'a> {
         // Reference identity and rename still use the original targets.
         if include_bodies
             && !targets.is_empty()
-            && targets.iter().all(|(_, d)| d.kind == 6 && d.is_abstract())
+            && targets
+                .iter()
+                .all(|(_, d)| d.kind == DeclarationKind::Method && d.is_abstract())
             && !node
                 .parent()
                 .is_some_and(|p| p.child_by_field_name("name") == Some(node))

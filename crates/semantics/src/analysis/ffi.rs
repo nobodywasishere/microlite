@@ -4,6 +4,7 @@ use super::{Ctx, Declaration, Receiver, blocks::signature, generics::base, numbe
 use crate::index::ParameterKind;
 use crate::parameters::{Call, ResolvedCall, map_slots};
 use crate::types::TypeRef;
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use tree_sitter::Node;
 
@@ -37,7 +38,7 @@ impl<'a> Ctx<'a> {
             || self
                 .constant_targets(ty)
                 .iter()
-                .any(|(_, d)| d.kind == 10 || d.foreign)
+                .any(|(_, d)| d.kind == DeclarationKind::Enum || d.foreign)
     }
 
     // No named restriction is available to rank a variadic argument.
@@ -70,7 +71,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn out_element(&self, method: &Declaration, slot: usize) -> Option<Receiver> {
-        if !method.foreign || method.kind != 12 {
+        if !method.foreign || method.kind != DeclarationKind::Function {
             return None;
         }
         let ty = method.parameters.get(slot)?.ty.as_deref()?;
@@ -124,7 +125,7 @@ impl<'a> Ctx<'a> {
         actual: &str,
         wanted: &str,
     ) -> bool {
-        if !method.foreign || method.kind != 12 {
+        if !method.foreign || method.kind != DeclarationKind::Function {
             return false;
         }
         let original = self.resolve_in(method.owner(), wanted);

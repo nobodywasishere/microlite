@@ -4,6 +4,7 @@
 use super::{
     CompilerTarget, Context, Document, HashMap, HashSet, Index, Live, Macros, Node, Site, Tables,
 };
+use microlite_index::DeclarationKind;
 
 fn method<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     Some(
@@ -303,13 +304,13 @@ impl Projection<'_> {
                 // New macro definitions can affect existing invocations.
                 return None;
             }
-            if d.is_type() || d.kind == 14 {
+            if d.is_type() || d.kind == DeclarationKind::Constant {
                 self.owners.insert(d.qualified());
             }
             if !d.is_type() && !d.owner().is_empty() {
                 self.owners.insert(d.owner().to_owned());
             }
-            if d.kind == 6 && !d.class_method {
+            if d.kind == DeclarationKind::Method && !d.class_method {
                 self.templates(self.tables.hooks.get(d.owner()), d.owner(), None)?;
             }
         }

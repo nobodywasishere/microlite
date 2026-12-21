@@ -1,5 +1,6 @@
 //! Bare names, qualified paths and identifiers inside a macro or template.
 use super::{Candidates, CompletionKind::*, Ctx};
+use microlite_index::DeclarationKind;
 use microlite_semantics::analysis::{MACRO_VARIABLES, constant};
 use microlite_syntax::{ancestors, word};
 use microlite_types::Receiver;
@@ -148,11 +149,11 @@ fn declarations(
             };
             if visible {
                 let kind = match d.kind {
-                    2 => Module,
-                    10 => Enum,
-                    14 => Constant,
-                    22 => EnumMember,
-                    23 => Struct,
+                    DeclarationKind::Module => Module,
+                    DeclarationKind::Enum => Enum,
+                    DeclarationKind::Constant => Constant,
+                    DeclarationKind::EnumMember => EnumMember,
+                    DeclarationKind::Struct => Struct,
                     _ => Class,
                 };
                 out.add(leaf, kind, &d.signature, d.documentation.as_deref());
@@ -163,7 +164,9 @@ fn declarations(
             if scope.is_empty() && d.owner().is_empty() && d.callable() {
                 out.method(d);
             }
-        } else if d.kind == 8 && owner.is_some_and(|r| !r.class && r.name == d.owner()) {
+        } else if d.kind == DeclarationKind::Field
+            && owner.is_some_and(|r| !r.class && r.name == d.owner())
+        {
             out.add(&d.name, Field, &d.signature, d.documentation.as_deref());
         } else if d.callable() && d.owner().is_empty() && owner.is_some() {
             out.method(d);

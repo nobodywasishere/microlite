@@ -1,6 +1,7 @@
 //! Structural requirements come from operations on one binding in this
 //! method. The visible program supplies possible implementations, never a
 //! closed universe of types. Even a unique witness stays partial.
+use microlite_index::DeclarationKind;
 mod blocks;
 mod forward;
 mod mixins;
@@ -250,7 +251,8 @@ impl<'a> Ctx<'a> {
                 index.constants.get(base).is_some_and(|ids| {
                     ids.iter().any(|&i| {
                         let d = &index.declarations[i];
-                        matches!(d.kind, 5 | 23) && !d.is_abstract()
+                        matches!(d.kind, DeclarationKind::Class | DeclarationKind::Struct)
+                            && !d.is_abstract()
                     })
                 })
             }) {
@@ -277,8 +279,12 @@ impl<'a> Ctx<'a> {
                     && self.type_parameters(name).is_none()
                     && self.contributing(name).any(|(_, index)| {
                         index.constants.get(name).is_some_and(|ids| {
-                            ids.iter()
-                                .any(|&i| matches!(index.declarations[i].kind, 5 | 23))
+                            ids.iter().any(|&i| {
+                                matches!(
+                                    index.declarations[i].kind,
+                                    DeclarationKind::Class | DeclarationKind::Struct
+                                )
+                            })
                         })
                     })
             })
@@ -381,7 +387,9 @@ impl<'a> Ctx<'a> {
             let mut selected = Vec::new();
             for req in &requirements {
                 let mut methods = self.lookup(&recv, &req.name, true);
-                methods.retain(|(_, d)| !d.protected && !d.is_abstract() && d.kind == 6);
+                methods.retain(|(_, d)| {
+                    !d.protected && !d.is_abstract() && d.kind == DeclarationKind::Method
+                });
                 let methods = self.applicable_overloads(req.expr, &recv, methods);
                 if methods.is_empty() {
                     continue 'candidate;

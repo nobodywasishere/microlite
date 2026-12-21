@@ -10,6 +10,7 @@ use crate::{
     parameters::coverage::{self, Candidate, Verdict},
     parameters::{Call, SlotError},
 };
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 
 impl<'a> Ctx<'a> {
@@ -244,10 +245,12 @@ impl<'a> Ctx<'a> {
             Limits::hit("DIAGNOSTIC_OVERLOADS");
             return Verdict::Unknown;
         }
-        if candidates
-            .iter()
-            .any(|(_, d)| d.kind != 6 || d.generated || d.is_abstract() || d.macro_scope.is_some())
-        {
+        if candidates.iter().any(|(_, d)| {
+            d.kind != DeclarationKind::Method
+                || d.generated
+                || d.is_abstract()
+                || d.macro_scope.is_some()
+        }) {
             return Verdict::Unknown;
         }
 
@@ -407,7 +410,9 @@ impl<'a> Ctx<'a> {
                     let declarations = self.constant_targets(&target.name);
                     if declarations.is_empty()
                         || !declarations.iter().all(|(_, d)| {
-                            !d.generated && !d.is_abstract() && (d.kind == 10 || d.is_struct())
+                            !d.generated
+                                && !d.is_abstract()
+                                && (d.kind == DeclarationKind::Enum || d.is_struct())
                         })
                     {
                         return None;
@@ -423,7 +428,15 @@ impl<'a> Ctx<'a> {
             // A constant value and a type literal have different providers.
             return (ty.class
                 && self.constant_targets(&ty.name).iter().any(|(_, d)| {
-                    d.is_type() && !d.generated && matches!(d.kind, 5 | 23 | 2) && !d.is_alias()
+                    d.is_type()
+                        && !d.generated
+                        && matches!(
+                            d.kind,
+                            DeclarationKind::Class
+                                | DeclarationKind::Struct
+                                | DeclarationKind::Module
+                        )
+                        && !d.is_alias()
                 }))
             .then_some(vec![ty]);
         }

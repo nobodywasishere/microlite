@@ -1,4 +1,5 @@
 use super::{Declaration, Document, Index, Limits, Node};
+use crate::DeclarationKind;
 use crate::macro_values::{MAX_BYTES, Value};
 use std::collections::HashMap;
 use tree_sitter::{Parser, Range};
@@ -289,7 +290,8 @@ impl<'a> Primitives<'a, '_> {
             let [method] = parsed.declarations.as_slice() else {
                 return None;
             };
-            if method.kind != 6 || method.class_method || method.ty.is_none() {
+            if method.kind != DeclarationKind::Method || method.class_method || method.ty.is_none()
+            {
                 return None;
             }
             self.signatures.insert(text, method.clone());

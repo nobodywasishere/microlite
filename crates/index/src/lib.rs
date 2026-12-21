@@ -319,6 +319,22 @@ pub enum MacroOrigin {
     Compiler,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum DeclarationKind {
+    Intrinsic,
+    Module,
+    Class,
+    Method,
+    Field,
+    Enum,
+    Annotation,
+    Function,
+    Variable,
+    Constant,
+    EnumMember,
+    Struct,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Declaration {
     form: Form,
@@ -328,7 +344,7 @@ pub struct Declaration {
     #[serde(skip, default = "Interner::decoding")]
     pub(crate) paths: Interner,
     owner: PathId,
-    pub kind: u8,
+    pub kind: DeclarationKind,
     pub class_method: bool,
     /// A C type, function or field declared in a lib, including field accessors.
     pub foreign: bool,
@@ -378,9 +394,9 @@ impl Declaration {
             return Some(format!("@{}", self.name.trim_end_matches(['?', '='])));
         }
         let name = match (self.kind, self.ty.as_ref()) {
-            (8, _) => &self.name,
-            (6, Some(Summary::NonNilGetter(field))) => field,
-            (6, Some(Summary::Paths(paths))) => {
+            (DeclarationKind::Field, _) => &self.name,
+            (DeclarationKind::Method, Some(Summary::NonNilGetter(field))) => field,
+            (DeclarationKind::Method, Some(Summary::Paths(paths))) => {
                 let [
                     returns::Exit {
                         source: returns::Source::Member(field),
@@ -527,10 +543,10 @@ impl Declaration {
         self.form == Form::Library
     }
     pub fn is_class(&self) -> bool {
-        self.kind == 5 && !self.foreign && !self.is_alias()
+        self.kind == DeclarationKind::Class && !self.foreign && !self.is_alias()
     }
     pub fn is_struct(&self) -> bool {
-        self.kind == 23 && !self.foreign
+        self.kind == DeclarationKind::Struct && !self.foreign
     }
 
     pub fn accepts_block(&self) -> bool {
@@ -542,11 +558,21 @@ impl Declaration {
     }
 
     pub fn callable(&self) -> bool {
-        matches!(self.kind, 6 | 12)
+        matches!(
+            self.kind,
+            DeclarationKind::Method | DeclarationKind::Function
+        )
     }
 
     pub fn is_type(&self) -> bool {
-        matches!(self.kind, 2 | 5 | 10 | 11 | 23)
+        matches!(
+            self.kind,
+            DeclarationKind::Module
+                | DeclarationKind::Class
+                | DeclarationKind::Enum
+                | DeclarationKind::Annotation
+                | DeclarationKind::Struct
+        )
     }
 
     pub fn symbol_name(&self) -> String {
@@ -564,14 +590,6 @@ impl Declaration {
 
     pub fn qualified(&self) -> String {
         qualify(self.owner(), &self.name)
-    }
-
-    pub fn symbol_kind(&self) -> u8 {
-        match self.kind {
-            6 if self.owner().is_empty() => 12, // top-level function
-            6 if self.name == "initialize" && !self.class_method => 9,
-            other => other,
-        }
     }
 }
 
@@ -1957,20 +1975,27 @@ impl Index {
                 self.incomplete = true;
                 return;
             }
-            "class_def" | "alias" | "type_def" => (5, "name"),
-            "struct_def" | "c_struct_def" | "union_def" => (23, "name"),
-            "enum_def" => (10, "name"),
-            "module_def" | "lib_def" => (2, "name"),
-            "annotation_def" => (11, "name"),
-            "method_def" | "abstract_method_def" => (6, "name"),
-            "macro_def" | "fun_def" => (12, "name"),
-            "type_declaration" => (8, "var"),
-            "param" | "block_param" => (8, "name"),
-            "assign" => (8, "lhs"),
-            "const_assign" => (if in_enum() { 22 } else { 14 }, "lhs"),
-            "global_var" => (13, "name"),
+            "class_def" | "alias" | "type_def" => (DeclarationKind::Class, "name"),
+            "struct_def" | "c_struct_def" | "union_def" => (DeclarationKind::Struct, "name"),
+            "enum_def" => (DeclarationKind::Enum, "name"),
+            "module_def" | "lib_def" => (DeclarationKind::Module, "name"),
+            "annotation_def" => (DeclarationKind::Annotation, "name"),
+            "method_def" | "abstract_method_def" => (DeclarationKind::Method, "name"),
+            "macro_def" | "fun_def" => (DeclarationKind::Function, "name"),
+            "type_declaration" => (DeclarationKind::Field, "var"),
+            "param" | "block_param" => (DeclarationKind::Field, "name"),
+            "assign" => (DeclarationKind::Field, "lhs"),
+            "const_assign" => (
+                if in_enum() {
+                    DeclarationKind::EnumMember
+                } else {
+                    DeclarationKind::Constant
+                },
+                "lhs",
+            ),
+            "global_var" => (DeclarationKind::Variable, "name"),
             "constant" if in_enum() => {
-                self.declare(doc, node, node, owner, 22);
+                self.declare(doc, node, node, owner, DeclarationKind::EnumMember);
                 return;
             }
             "c_struct_fields" | "union_fields" => {
@@ -1979,7 +2004,7 @@ impl Index {
                     .children_by_field_name("name", &mut cursor)
                     .filter(|n| n.is_named())
                 {
-                    self.declare(doc, node, id, owner, 8);
+                    self.declare(doc, node, id, owner, DeclarationKind::Field);
                 }
                 return;
             }
@@ -2003,9 +2028,9 @@ impl Index {
             return;
         };
         let kind = match (kind, id.kind()) {
-            (8, "class_var") => 13,
-            (8, "instance_var") => 8,
-            (8, _) => return,
+            (DeclarationKind::Field, "class_var") => DeclarationKind::Variable,
+            (DeclarationKind::Field, "instance_var") => DeclarationKind::Field,
+            (DeclarationKind::Field, _) => return,
             _ => kind,
         };
         self.declare(doc, node, id, owner, kind);
@@ -2023,7 +2048,7 @@ impl Index {
                 .copied()
                 .filter(|&i| {
                     let d = &self.declarations[i];
-                    d.kind == 6
+                    d.kind == DeclarationKind::Method
                         && !d.class_method
                         && !d.private
                         && !d.owner().is_empty()
@@ -2068,7 +2093,7 @@ impl Index {
         declaration.rebind(&self.paths);
         // Assign one binder to the whole method, including when an expansion
         // imports this declaration into a different generation.
-        if declaration.kind == 6
+        if declaration.kind == DeclarationKind::Method
             && let Some(vars) = declaration
                 .saved
                 .as_deref()
@@ -2094,10 +2119,18 @@ impl Index {
         self.has_method_missing |=
             declaration.name == "method_missing" && declaration.macro_scope.is_some();
         let pos = self.declarations.len();
-        if declaration.is_type() || matches!(declaration.kind, 14 | 22) {
+        if declaration.is_type()
+            || matches!(
+                declaration.kind,
+                DeclarationKind::Constant | DeclarationKind::EnumMember
+            )
+        {
             self.constants
                 .push(&self.paths, &declaration.qualified(), pos);
-        } else if matches!(declaration.kind, 8 | 13) {
+        } else if matches!(
+            declaration.kind,
+            DeclarationKind::Field | DeclarationKind::Variable
+        ) {
             self.fields.push_id(&self.paths, declaration.owner, pos);
         } else if declaration.callable() {
             self.methods.push_id(&self.paths, declaration.owner, pos);
@@ -2105,7 +2138,14 @@ impl Index {
         self.declarations.push(declaration);
     }
 
-    fn declare(&mut self, doc: &Document, node: Node, id: Node, owner: &str, kind: u8) {
+    fn declare(
+        &mut self,
+        doc: &Document,
+        node: Node,
+        id: Node,
+        owner: &str,
+        kind: DeclarationKind,
+    ) {
         self.declare_as(doc, node, id, owner, kind, None);
     }
 
@@ -2115,7 +2155,7 @@ impl Index {
         node: Node,
         id: Node,
         owner: &str,
-        kind: u8,
+        kind: DeclarationKind,
         alias: Option<&str>,
     ) {
         if id.is_missing() || id.start_byte() == id.end_byte() {
@@ -2155,11 +2195,11 @@ impl Index {
                 .filter(|name| name.as_str() != UNKNOWN)
                 .map(Summary::Named)
                 .or_else(|| {
-                    if kind == 6 {
+                    if kind == DeclarationKind::Method {
                         summarize(&self.paths, doc, node)
                     } else if node.kind() == "macro_def" {
                         macros::expression(&self.paths, doc, body?)
-                    } else if matches!(kind, 8 | 13) {
+                    } else if matches!(kind, DeclarationKind::Field | DeclarationKind::Variable) {
                         field_initializer(&self.paths, doc, node)
                     } else if node.kind() == "const_assign" {
                         returns::constant(&self.paths, doc, node, owner)
@@ -2204,7 +2244,14 @@ impl Index {
             let extra = text[":ditto:".len()..].trim_start_matches('\n');
             let combined = format!("{previous}\n\n{extra}");
             docs = (!combined.trim().is_empty()).then(|| combined.trim_matches('\n').to_owned());
-        } else if matches!(kind, 6 | 12 | 14 | 22) || node.kind() == "type_declaration" {
+        } else if matches!(
+            kind,
+            DeclarationKind::Method
+                | DeclarationKind::Function
+                | DeclarationKind::Constant
+                | DeclarationKind::EnumMember
+        ) || node.kind() == "type_declaration"
+        {
             self.last_doc = Some(self.declarations.len());
         }
         let is_macro = node.kind() == "macro_def";
@@ -2216,7 +2263,7 @@ impl Index {
         } else {
             None
         };
-        let parameters = if matches!(kind, 6 | 12) {
+        let parameters = if matches!(kind, DeclarationKind::Method | DeclarationKind::Function) {
             parameters(&self.paths, doc, node)
         } else {
             vec![]
@@ -2243,7 +2290,15 @@ impl Index {
         let value = node
             .child_by_field_name("rhs")
             .or_else(|| node.child_by_field_name("value"))
-            .filter(|_| matches!(kind, 8 | 13 | 14 | 22))
+            .filter(|_| {
+                matches!(
+                    kind,
+                    DeclarationKind::Field
+                        | DeclarationKind::Variable
+                        | DeclarationKind::Constant
+                        | DeclarationKind::EnumMember
+                )
+            })
             .map(|rhs| doc.source(rhs).into());
         let deferred = if summary_limit.is_some() || block_limit.is_some() {
             deferred::Deferred::new(doc, node)
@@ -2295,8 +2350,10 @@ impl Index {
             generated: false,
             macro_origin: None,
             instance_accessor: false,
-            field_restriction: matches!(kind, 8 | 13) && node.kind() == "type_declaration",
-            lazy_field: (kind == 8 && node.kind() == "op_assign").then_some(LazyField::OrAssign),
+            field_restriction: matches!(kind, DeclarationKind::Field | DeclarationKind::Variable)
+                && node.kind() == "type_declaration",
+            lazy_field: (kind == DeclarationKind::Field && node.kind() == "op_assign")
+                .then_some(LazyField::OrAssign),
             implicit_enum_method: false,
             literal_enum: node.kind() == "enum_def"
                 && !node.has_error()
@@ -2305,7 +2362,8 @@ impl Index {
                         child.is_extra() || matches!(child.kind(), "constant" | "const_assign")
                     })
                 }),
-            class_method: class.is_some() || (kind == 12 && !owner.is_empty()),
+            class_method: class.is_some()
+                || (kind == DeclarationKind::Function && !owner.is_empty()),
             foreign: matches!(
                 node.kind(),
                 "c_struct_fields" | "union_fields" | "c_struct_def" | "union_def" | "type_def"
@@ -2316,7 +2374,7 @@ impl Index {
                     .is_some_and(|n| n.kind() == "lib_def"),
             signature: signature.to_string(),
             return_slot: if (node.kind() == "method_def"
-                || kind == 14 && node.kind() == "const_assign")
+                || kind == DeclarationKind::Constant && node.kind() == "const_assign")
                 && node.child_by_field_name("type").is_none()
             {
                 return_anchor(node, id)
@@ -2343,20 +2401,27 @@ impl Index {
         self.push(declaration);
         // External variables and C fields expose a reader and writer at
         // the field's declaration. The '$' belongs only to the variable.
-        if self.declarations[pos].foreign && matches!(kind, 8 | 13) {
+        if self.declarations[pos].foreign
+            && matches!(kind, DeclarationKind::Field | DeclarationKind::Variable)
+        {
             for suffix in ["", "="] {
                 let mut accessor = self.declarations[pos].clone();
-                accessor.kind = 6;
+                accessor.kind = DeclarationKind::Method;
                 accessor.selection = doc.span(id);
                 let ty = match &self.declarations[pos].ty {
                     Some(Summary::Named(ty)) => Some(ty),
                     _ => None,
                 };
-                accessor.accessor(doc.source(id), suffix, kind == 13, ty);
+                accessor.accessor(
+                    doc.source(id),
+                    suffix,
+                    kind == DeclarationKind::Variable,
+                    ty,
+                );
                 self.push(accessor);
             }
         }
-        if kind == 6
+        if kind == DeclarationKind::Method
             && class.is_none()
             && let Some(params) = node.child_by_field_name("params")
         {
@@ -2369,7 +2434,7 @@ impl Index {
         }
         // Keep direct constructor and setter writes. Lazy defaults can
         // also occur inside alternatives. Never cross a block boundary.
-        if kind == 6
+        if kind == DeclarationKind::Method
             && class.is_none()
             && let Some(body) = body
             && (name == "initialize"
@@ -2406,7 +2471,7 @@ impl Index {
                             || (node.kind() == "op_assign"
                                 && logical_assignment(doc, node) == Some(false))
                         {
-                            self.declare(doc, node, field, owner, 8);
+                            self.declare(doc, node, field, owner, DeclarationKind::Field);
                             self.declarations.last_mut().unwrap().generated = true;
                         }
                     }
@@ -2417,7 +2482,7 @@ impl Index {
         if let (Some(owner), Some(body)) = (nested, body) {
             let sites = self.sites.len();
             self.visit(doc, body, &owner);
-            if kind == 10 {
+            if kind == DeclarationKind::Enum {
                 self.implicit_enum_methods(doc, full, body, id, &owner);
             }
             if nodoc {
@@ -2427,7 +2492,7 @@ impl Index {
         self.declarations[pos].descendants = self.declarations.len() - pos - 1;
         // Missing an 'end' can leave the next method inside this body.
         // Recover it as a sibling. Crystal methods cannot nest.
-        if kind == 6
+        if kind == DeclarationKind::Method
             && doc.tree.root_node().has_error()
             && let Some(body) = body
         {

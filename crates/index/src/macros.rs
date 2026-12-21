@@ -9,7 +9,7 @@ pub struct MacroScope {
     pub yields: bool,
     // Only used during the initial same-file visit. The generated declarations are cached.
     #[serde(skip)]
-    pub generated_type: Option<(&'static str, u8, usize)>,
+    pub generated_type: Option<(&'static str, super::DeclarationKind, usize)>,
     pub forward: Option<(String, String)>,
     pub block_call: Option<(String, String)>,
     pub locals: Vec<Local>,
@@ -50,7 +50,10 @@ impl MacroScope {
 
     // Recognize a literal "class {{name.id}}" header where the invocation
     // supplies the name. Dynamic member names and nested templates are opaque.
-    fn type_header(doc: &Document, body: Node) -> Option<(&'static str, u8, usize)> {
+    fn type_header(
+        doc: &Document,
+        body: Node,
+    ) -> Option<(&'static str, super::DeclarationKind, usize)> {
         let splice = body
             .named_children(&mut body.walk())
             .find(|p| p.kind() != "macro_content")?;
@@ -58,9 +61,9 @@ impl MacroScope {
             return None;
         }
         let kind = match doc.text[body.start_byte()..splice.start_byte()].trim() {
-            "class" => ("class", 5),
-            "struct" => ("struct", 23),
-            "module" => ("module", 2),
+            "class" => ("class", super::DeclarationKind::Class),
+            "struct" => ("struct", super::DeclarationKind::Struct),
+            "module" => ("module", super::DeclarationKind::Module),
             _ => return None,
         };
         let params = body.parent()?.child_by_field_name("params")?;

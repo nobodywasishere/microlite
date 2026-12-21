@@ -5,6 +5,7 @@ use crate::types::generics::{application, proc_parts};
 pub(super) use crate::types::generics::{applied, applied_name, base};
 use crate::types::parse::{Kind, List, Syntax};
 use crate::types::unions::UNKNOWN;
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
@@ -772,8 +773,8 @@ impl<'a> Ctx<'a> {
 
     fn dynamic_type(&self, ty: &str, include_modules: bool) -> bool {
         self.type_declarations(base(ty)).any(|d| {
-            matches!(d.kind, 5 | 23) && d.is_abstract()
-                || include_modules && d.kind == 2 && !d.is_lib()
+            matches!(d.kind, DeclarationKind::Class | DeclarationKind::Struct) && d.is_abstract()
+                || include_modules && d.kind == DeclarationKind::Module && !d.is_lib()
         })
     }
 

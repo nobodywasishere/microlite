@@ -2,6 +2,7 @@ use super::{Ctx, Declaration, Receiver, Summary, unions};
 use crate::index::returns::{Arguments, CallShape, Exit, Source, Subscript};
 use crate::parameters::{Dispatch, Mapped, Rank, map_slots, select};
 use crate::types::unions::UNKNOWN;
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use microlite_types::traced_type;
 use tree_sitter::Node;
@@ -1169,7 +1170,7 @@ impl<'a> Ctx<'a> {
                             .flatten()
                             .map(move |&id| (*uri, &index.declarations[id]))
                     })
-                    .filter(|(_, d)| d.kind == 14);
+                    .filter(|(_, d)| d.kind == DeclarationKind::Constant);
                 let (uri, value) = constants.next()?;
                 if constants.next().is_some() {
                     return None;

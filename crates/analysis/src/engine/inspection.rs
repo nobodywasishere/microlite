@@ -1,4 +1,5 @@
 //! Read-only native queries against the prepared program.
+use microlite_index::DeclarationKind;
 mod calls;
 mod related;
 use super::*;
@@ -69,10 +70,9 @@ impl AnalysisHost {
     pub fn origin_at(&self, target: &Location) -> Option<Location> {
         let uri = target.uri.as_str();
         let index = self.index(uri)?;
-        let generated = index
-            .declarations
-            .iter()
-            .find(|d| d.generated && d.kind == 6 && d.selection == target.range)?;
+        let generated = index.declarations.iter().find(|d| {
+            d.generated && d.kind == DeclarationKind::Method && d.selection == target.range
+        })?;
         let site =
             self.base_index(uri)?.1.sites.iter().find(|s| {
                 s.anchor == generated.selection && s.name.is_some() && s.hook.is_none()
@@ -142,18 +142,18 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
         _ if d.instance_accessor && d.name.ends_with('=') => SymbolKind::Setter,
         _ if d.instance_accessor => SymbolKind::Getter,
         _ if d.macro_scope.is_some() => SymbolKind::Macro,
-        6 | 12 => SymbolKind::Method,
-        8 => SymbolKind::Field,
-        14 => SymbolKind::Constant,
+        DeclarationKind::Method | DeclarationKind::Function => SymbolKind::Method,
+        DeclarationKind::Field => SymbolKind::Field,
+        DeclarationKind::Constant => SymbolKind::Constant,
         _ if d.is_alias() => SymbolKind::Alias,
         _ if d.is_lib() => SymbolKind::Lib,
-        2 => SymbolKind::Module,
-        5 => SymbolKind::Class,
-        23 => SymbolKind::Struct,
-        10 => SymbolKind::Enum,
+        DeclarationKind::Module => SymbolKind::Module,
+        DeclarationKind::Class => SymbolKind::Class,
+        DeclarationKind::Struct => SymbolKind::Struct,
+        DeclarationKind::Enum => SymbolKind::Enum,
         _ => SymbolKind::Declaration,
     };
-    let declared = if d.instance_accessor || d.kind == 8 {
+    let declared = if d.instance_accessor || d.kind == DeclarationKind::Field {
         d.field_restriction
     } else {
         d.callable() && d.return_slot.is_none()

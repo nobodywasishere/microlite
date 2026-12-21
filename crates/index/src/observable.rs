@@ -1,6 +1,7 @@
 //! What other files can observe of an index, ignoring positions. An edit
 //! that leaves this unchanged cannot change another file's inferred types.
 use super::{BlockInputs, Declaration, Index, Parameter};
+use crate::DeclarationKind;
 use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -69,13 +70,13 @@ fn single_overload(short: &[Declaration], long: &[Declaration]) -> Option<Change
         .position(|(a, b)| !same_declaration(a, b))
         .unwrap_or(short.len());
     let added = &long[at];
-    if added.kind != 6
+    if added.kind != DeclarationKind::Method
         || added.generated
         || added.foreign
         || added.macro_scope.is_some()
         || added.descendants != 0
         || !short.iter().any(|d| {
-            d.kind == 6
+            d.kind == DeclarationKind::Method
                 && d.owner() == added.owner()
                 && d.name == added.name
                 && d.class_method == added.class_method

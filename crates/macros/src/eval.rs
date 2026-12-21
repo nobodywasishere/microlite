@@ -2,6 +2,7 @@
 //! to the expansion boundary. In particular it cannot select an else arm.
 use super::{CompilerTarget, Document, Eval, Node, Value, rows};
 use Value::*;
+use microlite_index::DeclarationKind;
 
 fn read_argument<'a>(doc: &Document, call: Node<'a>, name: &str) -> Option<Node<'a>> {
     if call.kind() != "call"
@@ -332,10 +333,11 @@ impl Eval<'_> {
             .enumerate()
             .find(|(_, (uri, _))| *uri == self.ctx.uri)?;
         let span = self.caller.span(id);
-        let i = index
-            .declarations
-            .iter()
-            .position(|d| d.kind == 6 && d.name == self.caller.source(id) && d.selection == span)?;
+        let i = index.declarations.iter().position(|d| {
+            d.kind == DeclarationKind::Method
+                && d.name == self.caller.source(id)
+                && d.selection == span
+        })?;
         Some(Method(f, i))
     }
 

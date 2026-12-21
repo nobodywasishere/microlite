@@ -3,6 +3,7 @@
 use super::{
     Document, Index, Node, Parameter, ParameterKind, Summary, declared_type, literal_type, mixins,
 };
+use crate::DeclarationKind;
 
 fn field_name(field: Node) -> Option<Node> {
     let id = match field.kind() {
@@ -59,7 +60,7 @@ impl Index {
         } else {
             name
         };
-        self.declare(doc, call, id, owner, 23);
+        self.declare(doc, call, id, owner, DeclarationKind::Struct);
         let record = &mut self.declarations[pos];
         record.signature = format!("struct {}", doc.source(name));
         if let Some(params) = name.child_by_field_name("params") {
@@ -82,13 +83,16 @@ impl Index {
                 .clone()
                 .or_else(|| literal_type(&self.paths, doc, arg.child_by_field_name("rhs")?));
             let suffix = ty.as_ref().map_or(String::new(), |ty| format!(" : {ty}"));
-            for (kind, prefix) in [(6, "def "), (8, "@")] {
+            for (kind, prefix) in [
+                (DeclarationKind::Method, "def "),
+                (DeclarationKind::Field, "@"),
+            ] {
                 self.declare(doc, arg, id, &scope, kind);
                 let d = self.declarations.last_mut().unwrap();
                 d.generated = true;
-                d.instance_accessor = kind == 6;
+                d.instance_accessor = kind == DeclarationKind::Method;
                 d.field_restriction = restriction.is_some();
-                if kind == 8 {
+                if kind == DeclarationKind::Field {
                     d.name = format!("@{key}");
                 }
                 d.signature = format!("{prefix}{key}{suffix}");
@@ -103,7 +107,7 @@ impl Index {
                 required: arg.kind() != "assign" && arg.child_by_field_name("value").is_none(),
             });
         }
-        self.declare(doc, id, id, &scope, 6);
+        self.declare(doc, id, id, &scope, DeclarationKind::Method);
         let init = self.declarations.last_mut().unwrap();
         init.generated = true;
         init.name = "initialize".into();

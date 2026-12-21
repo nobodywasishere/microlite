@@ -1,12 +1,13 @@
 //! Go to implementation follows the current program's declarations. The
 //! receiver selects possible runtime types, then each type dispatches the call.
 use super::{Ctx, Declaration, Node, Receiver, generics, in_text, named_key, super_calls, unions};
+use microlite_index::DeclarationKind;
 use std::collections::BTreeSet;
 
 type Target<'a> = (&'a str, &'a Declaration);
 
 fn concrete_type(d: &Declaration) -> bool {
-    d.is_class() || d.is_struct() || d.kind == 10
+    d.is_class() || d.is_struct() || d.kind == DeclarationKind::Enum
 }
 
 impl<'a> Ctx<'a> {
@@ -142,7 +143,7 @@ impl<'a> Ctx<'a> {
                 .iter()
                 .filter(|(uri, _)| *uri == self.uri)
                 .flat_map(|(_, index)| &index.declarations)
-                .find(|d| d.kind == 6 && d.selection == selected)
+                .find(|d| d.kind == DeclarationKind::Method && d.selection == selected)
             else {
                 return vec![];
             };
@@ -160,7 +161,7 @@ impl<'a> Ctx<'a> {
                             .typed(&format!("{}({})", child.name, params.join(", ")));
                 }
                 for (uri, d) in self.lookup(&child, &base.name, false) {
-                    if d.kind == 6
+                    if d.kind == DeclarationKind::Method
                         && !d.is_abstract()
                         && !d.private
                         && (!d.protected || base.protected)
@@ -206,7 +207,7 @@ impl<'a> Ctx<'a> {
             }
             for child in candidates {
                 let mut methods = self.call_targets(expr, &child, &name, external);
-                methods.retain(|(_, d)| d.kind == 6 && !d.is_abstract());
+                methods.retain(|(_, d)| d.kind == DeclarationKind::Method && !d.is_abstract());
                 hits.extend(self.applicable_overloads(expr, &child, methods));
             }
         }

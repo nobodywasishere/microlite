@@ -449,7 +449,7 @@ end"
     let methods: Vec<_> = index
         .declarations
         .iter()
-        .filter(|d| d.kind == 6)
+        .filter(|d| d.kind == microlite::index::DeclarationKind::Method)
         .map(|d| (d.name.as_str(), d.owner(), d.class_method, d.private))
         .collect();
     assert_eq!(

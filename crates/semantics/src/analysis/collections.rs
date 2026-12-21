@@ -1,6 +1,7 @@
 use super::{Ctx, Receiver, unions};
 use crate::types::{collection_literal, generics, named_collection};
 use crate::{index::Declaration, parameters::argument_for};
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use tree_sitter::Node;
 
@@ -34,7 +35,7 @@ impl<'a> Ctx<'a> {
         if !self
             .constant_targets(owner)
             .iter()
-            .any(|(_, d)| matches!(d.kind, 5 | 23))
+            .any(|(_, d)| matches!(d.kind, DeclarationKind::Class | DeclarationKind::Struct))
         {
             return None;
         }

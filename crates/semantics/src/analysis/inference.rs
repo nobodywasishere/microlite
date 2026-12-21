@@ -7,6 +7,7 @@ use super::{
     unions::{self, UNKNOWN},
 };
 use crate::types::{Interner, display};
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use std::collections::HashSet;
 use std::{
@@ -556,7 +557,7 @@ impl<'a> Ctx<'a> {
                             .map(|i| &index.declarations[*i])
                             .find(|d| !d.is_type())
                     {
-                        if d.kind == 22 {
+                        if d.kind == DeclarationKind::EnumMember {
                             return value(d.owner());
                         }
                         return self.constant_result(

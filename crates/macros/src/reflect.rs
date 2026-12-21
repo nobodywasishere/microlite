@@ -12,6 +12,7 @@ use crate::{
         unions,
     },
 };
+use microlite_index::DeclarationKind;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -73,14 +74,21 @@ impl Owners {
             self.add("", file);
         }
         for d in index.declarations.iter().skip(from) {
-            if d.is_type() || matches!(d.kind, 14 | 22) {
+            if d.is_type()
+                || matches!(
+                    d.kind,
+                    DeclarationKind::Constant | DeclarationKind::EnumMember
+                )
+            {
                 let path = d.qualified();
                 self.add(
                     path.rsplit_once("::").map_or("", |(parent, _)| parent),
                     file,
                 );
                 self.add(&path, file);
-            } else if d.callable() || matches!(d.kind, 8 | 13) {
+            } else if d.callable()
+                || matches!(d.kind, DeclarationKind::Field | DeclarationKind::Variable)
+            {
                 self.add(d.owner(), file);
             }
         }
@@ -186,21 +194,26 @@ fn field<'a>(item: &Syntax<'a>) -> Option<(&'a str, &'a str)> {
 
 // Root types Crystal::Program installs even before loading the prelude.
 // Keep lexical lookup first: App::String can shadow ::String.
-pub fn builtin(name: &str) -> Option<(u8, Option<&'static str>)> {
+pub fn builtin(name: &str) -> Option<(DeclarationKind, Option<&'static str>)> {
     Some(match name {
-        "Object" => (5, None),
-        "Reference" => (5, Some("Object")),
-        "String" | "Array" | "Hash" | "Regex" | "Exception" => (5, Some("Reference")),
-        "Value" => (23, Some("Object")),
+        "Object" => (DeclarationKind::Class, None),
+        "Reference" => (DeclarationKind::Class, Some("Object")),
+        "String" | "Array" | "Hash" | "Regex" | "Exception" => {
+            (DeclarationKind::Class, Some("Reference"))
+        }
+        "Value" => (DeclarationKind::Struct, Some("Object")),
         "Nil" | "Bool" | "Char" | "Symbol" | "Number" | "Struct" | "Enum" | "Class" => {
-            (23, Some("Value"))
+            (DeclarationKind::Struct, Some("Value"))
         }
         "Range" | "Slice" | "Pointer" | "Tuple" | "NamedTuple" | "StaticArray" | "Proc" => {
-            (23, Some("Struct"))
+            (DeclarationKind::Struct, Some("Struct"))
         }
-        "Enumerable" | "Indexable" | "Crystal" | "GC" => (2, None),
-        "Void" | "NoReturn" | "Union" => (0, None),
-        _ => (23, Some(crate::types::numbers::parent(name)?)),
+        "Enumerable" | "Indexable" | "Crystal" | "GC" => (DeclarationKind::Module, None),
+        "Void" | "NoReturn" | "Union" => (DeclarationKind::Intrinsic, None),
+        _ => (
+            DeclarationKind::Struct,
+            Some(crate::types::numbers::parent(name)?),
+        ),
     })
 }
 
@@ -268,7 +281,7 @@ impl Context<'_> {
         let d = self.files.get(f)?.1.declarations.get(i)?;
         // Iterating a method table need not inspect every signature. Record
         // the handle when a macro actually reads the method or an argument.
-        if d.kind == 6
+        if d.kind == DeclarationKind::Method
             && let Some(owners) = self.owners
             && let Some(reads) = owners.reads.lock().unwrap().as_mut()
         {
@@ -457,9 +470,9 @@ impl Context<'_> {
 
     fn default_parent(d: &Declaration) -> Option<&'static str> {
         match d.kind {
-            23 => Some("Struct"),
-            5 if d.is_class() => Some("Reference"),
-            10 => Some("Enum"),
+            DeclarationKind::Struct => Some("Struct"),
+            DeclarationKind::Class if d.is_class() => Some("Reference"),
+            DeclarationKind::Enum => Some("Enum"),
             _ => None,
         }
     }
@@ -471,7 +484,11 @@ impl Context<'_> {
         let mut types = Vec::new();
         for &(uri, index) in self.files {
             for d in &index.declarations {
-                if !matches!(d.kind, 5 | 10 | 23) || !self.visible(uri, d) {
+                if !matches!(
+                    d.kind,
+                    DeclarationKind::Class | DeclarationKind::Enum | DeclarationKind::Struct
+                ) || !self.visible(uri, d)
+                {
                     continue;
                 }
                 let name = d.qualified();
@@ -565,7 +582,10 @@ impl Context<'_> {
         self.files_for(owner).any(|(_, uri, index)| {
             index.methods.get(owner).into_iter().flatten().any(|&id| {
                 let d = &index.declarations[id];
-                d.kind == 6 && d.class_method && d.name == name && self.visible(uri, d)
+                d.kind == DeclarationKind::Method
+                    && d.class_method
+                    && d.name == name
+                    && self.visible(uri, d)
             })
         })
     }
@@ -609,14 +629,14 @@ impl Context<'_> {
                         continue;
                     }
                     if fields {
-                        if (d.kind == 13) != (name == "class_vars")
+                        if (d.kind == DeclarationKind::Variable) != (name == "class_vars")
                             || !d.name.starts_with('@')
                             || !seen.insert(&d.name)
                         {
                             continue;
                         }
                         out.push(Value::Field(f, i));
-                    } else if d.kind == 6 && d.class_method == class {
+                    } else if d.kind == DeclarationKind::Method && d.class_method == class {
                         if name == "has_method?" {
                             if key(args.first()?)? == d.name {
                                 return Some(Value::Bool(true));
@@ -649,7 +669,13 @@ impl Context<'_> {
         }
         for (_, uri, index) in self.files_for(owner) {
             for d in &index.declarations {
-                if !(d.is_type() || matches!(d.kind, 14 | 22)) || !self.visible(uri, d) {
+                if !(d.is_type()
+                    || matches!(
+                        d.kind,
+                        DeclarationKind::Constant | DeclarationKind::EnumMember
+                    ))
+                    || !self.visible(uri, d)
+                {
                     continue;
                 }
                 let name = if d.name.contains("::") {
@@ -809,9 +835,9 @@ impl Context<'_> {
                         .map(|d| d.kind)
                         .or_else(|| builtin(path).map(|p| p.0));
                     match kind {
-                        Some(10) => continue,
-                        Some(5) => return Some(true),
-                        Some(23) => {
+                        Some(DeclarationKind::Enum) => continue,
+                        Some(DeclarationKind::Class) => return Some(true),
+                        Some(DeclarationKind::Struct) => {
                             let Value::Array(fields) =
                                 self.members(path, false, "instance_vars", &[])?
                             else {
@@ -946,11 +972,16 @@ impl Context<'_> {
             ("union?", []) => Bool(arms().len() > 1),
             ("nilable?", []) => Bool(arms().contains(&"Nil")),
             ("union_types", []) => Array(arms().into_iter().map(|a| Type(a.into())).collect()),
-            ("struct?", []) => {
-                Bool(!class && path != "Class" && !primitive(path) && matches!(kind()?, 23 | 10))
-            }
-            ("class?", []) => Bool(!class && kind()? == 5),
-            ("module?", []) => Bool(!class && kind()? == 2 && !decl().is_some_and(|d| d.is_lib())),
+            ("struct?", []) => Bool(
+                !class
+                    && path != "Class"
+                    && !primitive(path)
+                    && matches!(kind()?, DeclarationKind::Struct | DeclarationKind::Enum),
+            ),
+            ("class?", []) => Bool(!class && kind()? == DeclarationKind::Class),
+            ("module?", []) => Bool(
+                !class && kind()? == DeclarationKind::Module && !decl().is_some_and(|d| d.is_lib()),
+            ),
             ("abstract?", []) => Bool(
                 matches!(
                     path,

@@ -1,6 +1,7 @@
 //! Crystal emits a zero-argument predicate for each literal enum member.
 //! The generated method points at that member, even for assigned values.
 use super::{Document, Index, Node, Summary};
+use crate::DeclarationKind;
 use std::collections::BTreeMap;
 
 // Match String#underscore, including HTTPStatus, HTTP_CLIENT and I2C.
@@ -40,14 +41,18 @@ impl Index {
         self.constants.get(owner).is_some_and(|ids| {
             ids.iter().any(|&id| {
                 let decl = &self.declarations[id];
-                if decl.kind != 10 {
+                if decl.kind != DeclarationKind::Enum {
                     return false;
                 }
                 let wanted = predicate(word);
                 self.declarations[id + 1..]
                     .iter()
                     .take(decl.descendants)
-                    .any(|d| d.kind == 22 && d.owner() == owner && predicate(&d.name) == wanted)
+                    .any(|d| {
+                        d.kind == DeclarationKind::EnumMember
+                            && d.owner() == owner
+                            && predicate(&d.name) == wanted
+                    })
             })
         })
     }
@@ -93,7 +98,7 @@ impl Index {
                 if self.constants.contains_key(&super::qualify(owner, name)) {
                     continue;
                 }
-                self.declare_as(doc, id, id, owner, 22, Some(name));
+                self.declare_as(doc, id, id, owner, DeclarationKind::EnumMember, Some(name));
                 let d = self.declarations.last_mut().unwrap();
                 d.generated = true;
                 d.signature = name.into();
@@ -105,13 +110,24 @@ impl Index {
         if let Some(methods) = self.methods.get(owner) {
             for &i in methods {
                 let d = &self.declarations[i];
-                if d.kind == 6 && !d.class_method && d.parameters.is_empty() && !d.yields {
+                if d.kind == DeclarationKind::Method
+                    && !d.class_method
+                    && d.parameters.is_empty()
+                    && !d.yields
+                {
                     readers.remove(&d.name);
                 }
             }
         }
         for (name, (member, ty)) in readers {
-            self.declare_as(doc, member, member, owner, 6, Some(&name));
+            self.declare_as(
+                doc,
+                member,
+                member,
+                owner,
+                DeclarationKind::Method,
+                Some(&name),
+            );
             let d = self.declarations.last_mut().unwrap();
             d.generated = true;
             d.implicit_enum_method = true;

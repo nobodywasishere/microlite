@@ -2,6 +2,7 @@
 //! Keep assumptions about SDK macros here and in record.rs. A successful
 //! rendering reconciles each declaration separately, even at a shared site.
 use super::*;
+use crate::DeclarationKind;
 
 // The block of an untyped getter supplies an initial value. A property
 // setter is still unrestricted.
@@ -133,7 +134,7 @@ impl Index {
                 stored.map(Summary::Named)
             });
             if let Some(storage) = storage {
-                self.declare(doc, call, id, owner, 8);
+                self.declare(doc, call, id, owner, DeclarationKind::Field);
                 let field = self.declarations.last_mut().unwrap();
                 field.generated = true;
                 field.field_restriction = arg.kind() == "type_declaration";
@@ -150,7 +151,7 @@ impl Index {
                     || (lazy.is_some() && default_limit.is_some());
             }
             for suffix in suffixes {
-                self.declare(doc, call, id, owner, 6);
+                self.declare(doc, call, id, owner, DeclarationKind::Method);
                 let d = self.declarations.last_mut().unwrap();
                 let (ty, optional_limit) = Limits::capture(|| {
                     if *suffix == "?" && name.ends_with('!') {

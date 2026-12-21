@@ -10,6 +10,7 @@ use crate::{
         sites::{Site, escapes_owner},
     },
 };
+use microlite_index::DeclarationKind;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -414,7 +415,7 @@ fn schedule(
             .any(|d| d.name == "method_added" && d.macro_scope.is_some());
     let scan = if installed { 0 } else { from };
     'methods: for (method, d) in index.declarations.iter().enumerate().skip(scan) {
-        if d.kind != 6 || d.class_method {
+        if d.kind != DeclarationKind::Method || d.class_method {
             continue;
         }
         let Some(candidates) = hooks.get(d.owner()) else {
@@ -505,7 +506,7 @@ fn anchors(
             return None;
         }
         order.push((a.start, b.start));
-        if a.kind == 6
+        if a.kind == DeclarationKind::Method
             && !a.generated
             && anchors
                 .insert(a.start, (b.start, a.selection, b.selection))
@@ -553,7 +554,7 @@ fn possible_owners(
         for d in fragment.declarations {
             if d.is_type() {
                 owners.insert(d.qualified());
-            } else if d.kind == 6 && d.macro_scope.is_none() {
+            } else if d.kind == DeclarationKind::Method && d.macro_scope.is_none() {
                 owners.insert(d.owner().to_owned());
             } else {
                 return None;
@@ -782,7 +783,7 @@ impl Live {
         }
         // A field matters only if some expansion read its owner's members.
         let hidden = |d: &Declaration| {
-            if d.kind == 6 {
+            if d.kind == DeclarationKind::Method {
                 // Parser recovery can temporarily drop ordinary methods. A
                 // local type keeps this file registered for its owner even
                 // when its last method disappears.
@@ -1323,7 +1324,7 @@ impl Live {
                 fragment
                     .declarations
                     .iter()
-                    .filter(|d| d.kind == 6)
+                    .filter(|d| d.kind == DeclarationKind::Method)
                     .map(|d| d.qualified()),
             );
             let from = index.declarations.len();

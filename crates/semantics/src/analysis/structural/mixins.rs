@@ -1,6 +1,7 @@
 //! A class can satisfy a contract entirely through its parent and mixins,
 //! without declaring any of the methods itself.
 use super::{BTreeSet, Ctx};
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 
 impl Ctx<'_> {
@@ -16,7 +17,7 @@ impl Ctx<'_> {
                 file.constants.get(name).is_some_and(|ids| {
                     ids.iter().any(|&id| {
                         let d = &file.declarations[id];
-                        d.kind == 2 && !d.is_lib()
+                        d.kind == DeclarationKind::Module && !d.is_lib()
                     })
                 })
             }) {
@@ -39,7 +40,7 @@ impl Ctx<'_> {
                         None
                     })?;
                     let owner = decl.qualified();
-                    if candidates.insert(owner.clone()) && decl.kind == 2 {
+                    if candidates.insert(owner.clone()) && decl.kind == DeclarationKind::Module {
                         // A module can itself be included by other owners.
                         pending.push(owner);
                     }

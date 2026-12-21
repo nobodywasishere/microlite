@@ -1,4 +1,5 @@
 use super::*;
+use crate::DeclarationKind;
 
 #[cfg(target_pointer_width = "64")]
 #[test]
@@ -133,7 +134,7 @@ fn class_call_shape_keeps_every_slot_without_charging_for_unused_inputs() {
         assert_eq!(args.labels.len(), Limits::INDEX_SEND_ARGS + 2);
         assert_eq!(args.labels.last().unwrap().as_deref(), Some("last"));
         assert!(!d.summary_limited, "{}", d.name);
-        if d.kind == 14 {
+        if d.kind == DeclarationKind::Constant {
             assert!(args.inputs.is_empty());
         }
     }

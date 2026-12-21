@@ -1,6 +1,7 @@
 //! Import declarations from live or host-compiled macro expansions. The generated text is
 //! transient. All editor locations point into the original document.
 use super::{Declaration, Document, Index, ParameterKind};
+use crate::DeclarationKind;
 use crate::types::parse::{Kind, Syntax};
 use tree_sitter::{Node, Parser};
 
@@ -187,7 +188,7 @@ impl Index {
             // Storage can be implicit, for example when a lazy reader
             // initializes its field inside a conditional. Inspect the
             // rendered method while its temporary tree is still available.
-            return d.kind == 8
+            return d.kind == DeclarationKind::Field
                 && self.methods.get(d.owner()).is_some_and(|ids| {
                     ids.iter()
                         .any(|&i| self.declarations[i].mentions_field(doc, &d.name))
@@ -279,7 +280,7 @@ impl Index {
                 && ((a.name == b.name
                     && a.signature == b.signature
                     && a.accepts_block() == b.accepts_block())
-                    || (a.kind == 6 && !a.generated && unobserved(i, a, b)))
+                    || (a.kind == DeclarationKind::Method && !a.generated && unobserved(i, a, b)))
                 && a.documentation == b.documentation
                 && a.nodoc == b.nodoc
                 && a.generated == b.generated
@@ -290,12 +291,13 @@ impl Index {
                 && a.mixins(true).eq(b.mixins(true))
                 && a.annotations() == b.annotations()
                 && a.initializer() == b.initializer()
-                && (a.kind == 6 || a.ty == b.ty)
+                && (a.kind == DeclarationKind::Method || a.ty == b.ty)
                 && a.macro_scope.as_ref().map(|s| &s.template)
                     == b.macro_scope.as_ref().map(|s| &s.template)
         };
         let skip = |d: &Declaration| {
-            (matches!(d.kind, 8 | 13) || (d.kind == 6 && !d.generated && d.macro_scope.is_none()))
+            (matches!(d.kind, DeclarationKind::Field | DeclarationKind::Variable)
+                || (d.kind == DeclarationKind::Method && !d.generated && d.macro_scope.is_none()))
                 && hidden(d)
         };
         let (old, new) = (&self.declarations, &next.declarations);
@@ -371,7 +373,7 @@ impl Index {
     ) -> Option<usize> {
         let ids = if d.callable() {
             self.methods.get(d.owner())
-        } else if matches!(d.kind, 8 | 13) {
+        } else if matches!(d.kind, DeclarationKind::Field | DeclarationKind::Variable) {
             self.fields.get(d.owner())
         } else {
             self.constants.get(&d.qualified())
@@ -499,7 +501,7 @@ impl Index {
                 }
                 // A verbatim name can already be indexed inside a macro
                 // begin. Its RHS still needs the bindings of the whole site.
-                if d.kind == 14
+                if d.kind == DeclarationKind::Constant
                     && site.contains(&old.start)
                     && let Some(value) = d.saved.as_mut().and_then(|s| s.value.take())
                 {

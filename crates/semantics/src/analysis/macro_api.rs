@@ -4,6 +4,7 @@ use crate::{
     document::Document,
     index::{Declaration, Index},
 };
+use microlite_index::DeclarationKind;
 use microlite_types::Limits;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
@@ -46,7 +47,7 @@ impl MacroApi {
                 if !d.private && !d.generated {
                     api.types.entry(short(&d.qualified()).into()).or_insert(d);
                 }
-            } else if d.kind == 6 && !d.private && !d.class_method {
+            } else if d.kind == DeclarationKind::Method && !d.private && !d.class_method {
                 // The SDK prefixes names that are reserved Crystal syntax.
                 // Retain the spelling's physical selection for navigation.
                 if let Some(name) = d.name.strip_prefix("__crystal_pseudo_") {
@@ -173,7 +174,11 @@ fn shared_methods(doc: &Document, out: &mut Vec<Declaration>, paths: &crate::typ
                     source + (byte - start)
                 };
                 for mut d in Index::collect_in(&body, paths).declarations {
-                    if d.kind != 6 || !d.owner().is_empty() || d.generated || d.private {
+                    if d.kind != DeclarationKind::Method
+                        || !d.owner().is_empty()
+                        || d.generated
+                        || d.private
+                    {
                         continue;
                     }
                     let Some(method) = root.named_descendant_for_byte_range(d.start, d.start + 1)

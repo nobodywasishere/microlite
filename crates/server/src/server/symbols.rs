@@ -2,7 +2,7 @@
 use super::SpanExt;
 use crate::{
     Server,
-    index::{Declaration, Index, outline},
+    index::{Declaration, DeclarationKind, Index, outline},
 };
 use serde_json::{Value, json};
 
@@ -17,7 +17,7 @@ impl IndexExt for Index {
             let mut result = Vec::new();
             for (item, children) in outline(declarations) {
                 let mut symbol = json!({
-                    "name": item.name, "kind": item.symbol_kind(), "detail": item.signature,
+                    "name": item.name, "kind": symbol_kind(item), "detail": item.signature,
                     "range": item.range.json(), "selectionRange": item.selection.json()
                 });
                 if !children.is_empty() {
@@ -39,11 +39,29 @@ impl Server {
                 .into_iter()
                 .map(|(uri, d)| {
                     json!({
-                        "name":d.name,"kind":d.symbol_kind(),"containerName":d.owner(),
+                        "name":d.name,"kind":symbol_kind(d),"containerName":d.owner(),
                         "location":{"uri":uri,"range":d.selection.json()}
                     })
                 })
                 .collect(),
         ))
+    }
+}
+
+fn symbol_kind(d: &Declaration) -> u8 {
+    match d.kind {
+        DeclarationKind::Method if d.owner().is_empty() => 12, // top-level function
+        DeclarationKind::Method if d.name == "initialize" && !d.class_method => 9,
+        DeclarationKind::Module => 2,
+        DeclarationKind::Class | DeclarationKind::Intrinsic => 5,
+        DeclarationKind::Method => 6,
+        DeclarationKind::Field => 8,
+        DeclarationKind::Enum => 10,
+        DeclarationKind::Annotation => 11,
+        DeclarationKind::Function => 12,
+        DeclarationKind::Variable => 13,
+        DeclarationKind::Constant => 14,
+        DeclarationKind::EnumMember => 22,
+        DeclarationKind::Struct => 23,
     }
 }

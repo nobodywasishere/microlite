@@ -1,4 +1,5 @@
 use microlite_index::Declaration;
+use microlite_index::DeclarationKind;
 use microlite_semantics::analysis::{Ctx, hints::parameter};
 use microlite_syntax::document::Span;
 use tree_sitter::Node;
@@ -173,10 +174,12 @@ fn signature<'a>(
                 .unwrap_or(name);
             ctx.receiver(call, 0)
         };
-        if ty.is_some() || method.kind == 14 {
+        if ty.is_some() || method.kind == DeclarationKind::Constant {
             let slot = slot as usize;
             let mut label = format!(" : {}", ctx.type_label(ty));
-            if method.kind == 14 && signature[slot..].trim_start().starts_with('=') {
+            if method.kind == DeclarationKind::Constant
+                && signature[slot..].trim_start().starts_with('=')
+            {
                 let tail = signature[slot..].trim_start();
                 let end = signature.len() - tail.len();
                 label.push(' ');
