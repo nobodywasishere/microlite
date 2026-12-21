@@ -160,6 +160,11 @@ impl Server {
         self.project_cache.take()?.finish()
     }
 
+    pub fn discard_index_caches(&mut self) {
+        self.sdk_cache = None;
+        self.project_cache = None;
+    }
+
     pub fn begin_indexing(&mut self) {
         if self.index_state != IndexState::Scanning {
             self.invalidate(ChangeSet::Indexing);

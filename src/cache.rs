@@ -44,15 +44,45 @@ pub fn save_sdk(server: &mut Server, complete: bool) {
     }
 }
 
-pub fn load_project(server: &mut Server, roots: &[PathBuf]) -> Option<PathBuf> {
+fn project_dir(roots: &[PathBuf]) -> Option<PathBuf> {
     if roots.is_empty() {
         return None;
     }
     let mut hash = DefaultHasher::new();
     roots.hash(&mut hash);
-    let dir = directory()?
-        .join("projects")
-        .join(format!("{:016x}", hash.finish()));
+    Some(
+        directory()?
+            .join("projects")
+            .join(format!("{:016x}", hash.finish())),
+    )
+}
+
+// The MCP process only consumes snapshots from the native host. Missing
+// entries go through normal indexing without starting a cache writer.
+pub fn read_snapshots(server: &mut Server, root: &Path) {
+    let Some(base) = directory() else { return };
+    let read = |path: PathBuf| {
+        let path = path.canonicalize().ok()?;
+        if path.starts_with(root) || !path.is_file() {
+            return None;
+        }
+        fs::read(path).ok()
+    };
+    if let Some(data) = read(base.join("stdlib.bin")) {
+        server.load_sdk_cache(&data);
+    }
+    if let Some(dir) = project_dir(&[root.to_owned()]) {
+        if let Some(data) = read(dir.join("index.bin")) {
+            server.load_project_cache(&data);
+        }
+        if let Some(data) = read(dir.join("graph.bin")) {
+            server.load_graph_cache(&data);
+        }
+    }
+}
+
+pub fn load_project(server: &mut Server, roots: &[PathBuf]) -> Option<PathBuf> {
+    let dir = project_dir(roots)?;
     let data = fs::read(dir.join("index.bin")).unwrap_or_default();
     server.load_project_cache(&data);
     server.load_graph_cache(&fs::read(dir.join("graph.bin")).unwrap_or_default());

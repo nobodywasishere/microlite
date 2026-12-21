@@ -146,6 +146,7 @@ impl Project {
             .as_str()
             .and_then(|s| fs::canonicalize(s).ok())
             .filter(|p| p.starts_with(root));
+        super::cache::read_snapshots(&mut project.server, root);
         for entry in stdlib_files(json!(sdk), vec![root.to_owned()]) {
             if !entry.is_ok_and(|(sdk, file)| index(&mut project.server, &file, Some(&sdk))) {
                 project.incomplete_sdk = true;
@@ -184,6 +185,7 @@ impl Project {
             }
         }
         self.stamps = next;
+        self.server.discard_index_caches();
         self.server.finish_indexing(complete);
         complete
     }
