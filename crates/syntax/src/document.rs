@@ -95,6 +95,43 @@ pub struct Document {
 }
 
 impl Document {
+    /// Shared syntactic prerequisite for re-indexing and reusing cached
+    /// analysis. Every changed range must belong to this same method body.
+    pub fn edited_method(&self) -> Option<Node<'_>> {
+        let root = self.tree.root_node();
+        if root.has_error() || !self.recovered_dots.is_empty() || self.template.is_some() {
+            return None;
+        }
+        let (start, _, end) = self.last_edit?;
+        let method = Self::enclosing_method(root, start, end)?;
+        let edited = self.edited.as_ref()?;
+        let previous = edited
+            .root_node()
+            .named_descendant_for_byte_range(method.start_byte(), method.end_byte())?;
+        if previous.kind() != "method_def"
+            || previous.byte_range() != method.byte_range()
+            || edited
+                .changed_ranges(&self.tree)
+                .any(|r| Self::enclosing_method(root, r.start_byte, r.end_byte) != Some(method))
+        {
+            return None;
+        }
+        Some(method)
+    }
+
+    // The method whose body strictly contains the range, not its header.
+    pub fn enclosing_method(root: Node, from: usize, to: usize) -> Option<Node> {
+        let mut node = root.descendant_for_byte_range(from, to.max(from))?;
+        loop {
+            if node.kind() == "method_def" {
+                let body = node.child_by_field_name("body")?;
+                return (body.start_byte() <= from && to <= node.end_byte().saturating_sub(3))
+                    .then_some(node);
+            }
+            node = node.parent()?;
+        }
+    }
+
     pub fn project_guards(
         parser: &mut Parser,
         original: &str,

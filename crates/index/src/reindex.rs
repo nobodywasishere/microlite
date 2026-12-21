@@ -4,51 +4,26 @@
 //! collection.
 use super::{BlockInputs, Index, lexical_owner};
 use crate::document::{Document, Position, Span};
+#[cfg(test)]
 use tree_sitter::Node;
 
 impl Index {
     /// The index after an edit inside one method body, or None when only a
-    /// full collection is safe. `method` is that method in the new tree and
-    /// `edit` is the change as (start, old end, new end) byte offsets.
-    pub fn reindex_body(
-        &self,
-        doc: &Document,
-        method: Node,
-        edit: (usize, usize, usize),
-    ) -> Option<Self> {
-        let (_, old_end, new_end) = edit;
+    /// full collection is safe.
+    pub fn reindex_body(&self, doc: &Document) -> Option<Self> {
+        let method = doc.edited_method()?;
+        let (_, old_end, new_end) = doc.last_edit?;
         let delta = new_end as isize - old_end as isize;
         let full = method
             .parent()
             .filter(|n| n.kind() == "visibility_modifier")
             .unwrap_or(method);
         if self.incomplete
-            || doc.tree.root_node().has_error()
-            || !doc.recovered_dots.is_empty()
-            || doc.template.is_some()
             // An enclosing macro site can retain the entire method as input.
             || crate::syntax::ancestors(full).skip(1).any(|n| {
                 !crate::syntax::is_namespace(n.kind())
                     && !matches!(n.kind(), "expressions" | "visibility_modifier")
             })
-        {
-            return None;
-        }
-        // The reparse must not have restructured anything outside the body.
-        let edited = doc.edited.as_ref()?;
-        let previous = edited
-            .root_node()
-            .named_descendant_for_byte_range(method.start_byte(), method.end_byte())?;
-        if previous.kind() != "method_def" || previous.byte_range() != method.byte_range() {
-            return None;
-        }
-        let body = method.child_by_field_name("body")?;
-        let inside =
-            |from: usize, to: usize| body.start_byte() <= from && to + 3 <= method.end_byte();
-        if !inside(edit.0, new_end)
-            || edited
-                .changed_ranges(&doc.tree)
-                .any(|r| !inside(r.start_byte, r.end_byte))
         {
             return None;
         }
@@ -245,26 +220,14 @@ mod tests {
                 let old = Index::collect(&doc);
                 doc.change(&mut parser, edited, 2);
                 edits += 1;
-                let Some(edit) = doc.last_edit else { continue };
-                let Some(method) = doc
-                    .tree
-                    .root_node()
-                    .descendant_for_byte_range(edit.0, edit.2.max(edit.0))
-                    .and_then(|n| {
-                        std::iter::successors(Some(n), |n| n.parent())
-                            .find(|n| n.kind() == "method_def")
-                    })
-                else {
-                    continue;
-                };
-                let Some(partial) = old.reindex_body(&doc, method, edit) else {
+                let Some(partial) = old.reindex_body(&doc) else {
                     continue;
                 };
                 applied += 1;
                 if let Err(why) = same(&partial, &Index::collect(&doc)) {
                     panic!(
                         "{why}\n--- edited method ---\n{}",
-                        &doc.text[method.byte_range()]
+                        doc.source(doc.edited_method().unwrap())
                     );
                 }
             }

@@ -19,24 +19,14 @@ pub(super) struct BodyEdit<'a> {
 
 impl<'a> BodyEdit<'a> {
     pub(super) fn new(old: &'a Tree, old_text: &'a str, doc: &'a Document) -> Option<Self> {
-        if old.root_node().has_error()
-            || doc.tree.root_node().has_error()
-            || !doc.recovered_dots.is_empty()
-            || doc.template.is_some()
-        {
+        if old.root_node().has_error() {
             return None;
         }
         let (start, old_end, new_end) = doc.last_edit?;
-        let before = enclosing_method(old.root_node(), start, old_end)?;
-        let root = doc.tree.root_node();
-        let after = enclosing_method(root, start, new_end)?;
+        let before = Document::enclosing_method(old.root_node(), start, old_end)?;
+        let after = doc.edited_method()?;
         if before.start_byte() != after.start_byte()
             || before.end_byte() - old_end != after.end_byte() - new_end
-            || doc
-                .edited
-                .as_ref()?
-                .changed_ranges(&doc.tree)
-                .any(|r| enclosing_method(root, r.start_byte, r.end_byte) != Some(after))
         {
             return None;
         }
@@ -67,19 +57,6 @@ impl<'a> BodyEdit<'a> {
             pending.extend(node.children(&mut node.walk()));
         }
         Some(keep)
-    }
-}
-
-// The method whose body strictly contains the range, not its header.
-fn enclosing_method(root: Node, from: usize, to: usize) -> Option<Node> {
-    let mut node = root.descendant_for_byte_range(from, to.max(from))?;
-    loop {
-        if node.kind() == "method_def" {
-            let body = node.child_by_field_name("body")?;
-            return (body.start_byte() <= from && to <= node.end_byte().saturating_sub(3))
-                .then_some(node);
-        }
-        node = node.parent()?;
     }
 }
 
