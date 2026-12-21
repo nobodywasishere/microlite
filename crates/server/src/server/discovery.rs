@@ -375,7 +375,7 @@ impl Server {
     }
 }
 
-// Additional programs live only for this revision. Never install their
+// Keep alternate expansions separate. Never install their
 // generated indexes, inferred types or diagnostic reports in the editor.
 pub(super) struct Alternate {
     root: String,
@@ -385,6 +385,10 @@ pub(super) struct Alternate {
 }
 
 impl Alternate {
+    pub(super) fn refresh(&mut self, uri: &str, old: &Index, next: &Index) -> bool {
+        self.live.refresh(uri, old, next)
+    }
+
     pub(super) fn scope<'a>(&'a self, server: &'a Server) -> Scope<'a> {
         let sdk = self.sdk.as_ref().unwrap_or(&server.sdk);
         self.paths
@@ -483,6 +487,40 @@ mod tests {
             s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
             assert_eq!(s.discovery.get().is_some(), kept);
         }
+    }
+
+    #[test]
+    fn alternate_expansions_validate_edits_and_drop_removed_imports() {
+        let mut s = Server::default();
+        s.request(
+            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
+        );
+        for root in ["a", "b"] {
+            s.index_source(
+                &format!("file:///p/{root}.cr"),
+                Some(
+                    "require \"./shared\"
+class User; end",
+                ),
+                None,
+            );
+        }
+        let uri = "file:///p/shared.cr";
+        let source = "User.new";
+        s.request(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":source}}}));
+        let query = |s: &mut Server| {
+            s.request(json!({"method":"textDocument/definition","id":1,"params":{"textDocument":{"uri":uri},"position":{"line":0,"character":1}}})).unwrap()["result"].clone()
+        };
+        let expected = query(&mut s);
+        assert_eq!(expected.as_array().unwrap().len(), 2);
+        for (version, text) in [(2, "User.new\n# comment"), (3, source)] {
+            s.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}}));
+            assert_eq!(s.alternates.get_mut().unwrap().len(), 1);
+            assert_eq!(query(&mut s), expected);
+        }
+        s.index_source("file:///p/b.cr", Some("class User; end"), None);
+        assert!(s.alternates.get_mut().unwrap().is_empty());
+        assert_eq!(query(&mut s).as_array().unwrap().len(), 1);
     }
 
     #[test]

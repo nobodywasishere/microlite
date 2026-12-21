@@ -134,9 +134,11 @@ impl Server {
 
     pub(super) fn invalidate(&mut self, change: ChangeSet<'_>) {
         use ChangeSet::*;
-        // Alternate expansions can read the preferred SDK, negative
-        // lookups and macro inputs. Never carry them across a revision.
-        self.alternates.get_mut().unwrap().clear();
+        // Only replace_index can validate an expansion against both
+        // versions of the source. A new SDK or input needs a fresh graph.
+        if !matches!(change, Edit(..)) {
+            self.alternates.get_mut().unwrap().clear();
+        }
         self.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {
@@ -346,6 +348,15 @@ impl Server {
         // when nothing they can observe changed.
         let forced =
             !kept || imports_changed || input_changed || sdk_file || self.expansions.involves(uri);
+        let programs = self.alternates.get_mut().unwrap();
+        if forced || pending {
+            programs.clear();
+        } else {
+            programs.retain_mut(|program| {
+                std::sync::Arc::get_mut(program)
+                    .is_some_and(|program| program.refresh(uri, &f.index, &next))
+            });
+        }
         let changes = if forced {
             self.displaced_live = None;
             Changes::All
