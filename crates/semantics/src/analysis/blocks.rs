@@ -426,16 +426,16 @@ impl<'a> Ctx<'a> {
             // The primary enumerable sets the length. Only secondary
             // collections can run short and produce Nil in zip?.
             let owners = unions::members(method.parameters[slot].ty.as_deref()?);
-            fields.push(self.specialize(main, method.owner(), "T")?);
+            fields.push(self.element_argument(main, method.owner())?);
             for (_, actual) in values {
                 let element = actual.and_then(|value| {
                     value.distribute(&self.paths, |arm| {
                         if arm.class {
                             return None;
                         }
-                        let ty = owners.iter().find_map(|owner| {
-                            self.specialize(arm, owner, "T").filter(|name| name != "T")
-                        })?;
+                        let ty = owners
+                            .iter()
+                            .find_map(|owner| self.element_argument(arm, owner))?;
                         Some(self.paths.member(&ty))
                     })
                 });

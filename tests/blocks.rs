@@ -1305,3 +1305,32 @@ end"#;
         assert_eq!(result["contents"]["value"], expected, "{call}");
     }
 }
+
+#[test]
+fn collection_elements_are_independent_of_parameter_spelling() {
+    let lib = r#"class Element; end
+module Indexable(Element)
+  include Enumerable(Element)
+  def [](index : Int); fetch(index) { raise "bounds" }; end
+end
+module Enumerable(Row)
+  def zip(*others : Indexable | Iterable | Iterator, &); yield missing; end
+end
+class List(Value)
+  include Indexable(Value)
+end"#;
+    let hint = query_with(
+        lib,
+        "hover",
+        "def run(rows : List(Element))\nresult = rows[0]\nres¦ult\nend",
+    );
+    assert_eq!(hint["contents"]["value"], "result : Element");
+    for (expr, expected) in [
+        ("rows.zip(other) { |pair| pa¦ir }", "pair : {Int32, String}"),
+        ("result = rows[0]\nres¦ult", "result : Int32"),
+    ] {
+        let code = format!("def run(rows : List(Int32), other : List(String))\n{expr}\nend");
+        let hint = query_with(lib, "hover", &code);
+        assert_eq!(hint["contents"]["value"], expected, "{expr}");
+    }
+}

@@ -85,6 +85,20 @@ impl<'a> Ctx<'a> {
         kind
     }
 
+    // These collection interfaces expose their element in their sole type
+    // argument. Follow the include edges to obtain its actual binding.
+    pub(super) fn element_argument(&self, target: &Receiver, owner: &str) -> Option<String> {
+        if target.class {
+            return None;
+        }
+        let concrete = self.as_ancestor(&target.name, owner)?;
+        let (_, args) = generics::applied(&concrete)?;
+        let [element] = args.as_slice() else {
+            return None;
+        };
+        Some((*element).to_owned())
+    }
+
     pub(super) fn index_element(&self, target: &Receiver, method: &Declaration) -> Option<String> {
         // The SDK delegates indexed reads to fetch. A miss either raises,
         // returns Nil, or contributes the value of a fallback argument/block.
@@ -94,11 +108,7 @@ impl<'a> Ctx<'a> {
                     || (method.parameters.len() == 1
                         && method.parameters[0].ty.as_deref() == Some("Int")) =>
             {
-                let ty = self.specialize(target, method.owner(), "T")?;
-                if ty == "T" {
-                    return None;
-                }
-                ty
+                self.element_argument(target, method.owner())?
             }
             "Hash" => self.collection_element(target)?,
             _ => return None,
