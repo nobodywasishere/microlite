@@ -134,6 +134,12 @@ impl Server {
 
     pub(super) fn invalidate(&mut self, change: ChangeSet<'_>) {
         use ChangeSet::*;
+        // SDK sources aren't nodes of the workspace graph. While scanning,
+        // only their availability for require checks can change. Recompute
+        // those at finish_indexing, before rename and diagnostics run.
+        let sdk_batch = self.index_state == IndexState::Scanning
+            && matches!(&change, Disk { sdk: true, uri, .. }
+                if self.sdk_file(uri) && Project::find(&self.projects, uri).is_none());
         // Only replace_index can validate an expansion against both
         // versions of the source. A new SDK or input needs a fresh graph.
         if !matches!(change, Edit(..)) {
@@ -252,7 +258,9 @@ impl Server {
             }
         }
         if rev.membership == rev.now || rev.imports == rev.now {
-            self.discovery.take();
+            if !sdk_batch {
+                self.discovery.take();
+            }
             self.graphs.get_mut().unwrap().retain(|m| {
                 m.at >= rev.membership
                     && m.value

@@ -350,10 +350,28 @@ fn walk(
     sdk: bool,
     imports: Option<&Imports>,
 ) -> impl Iterator<Item = io::Result<PathBuf>> {
-    let mut first = true;
+    let mut prioritized = false;
     let mut pending: Vec<_> = roots.into_iter().map(Ok).collect();
     std::iter::from_fn(move || {
-        while let Some(next) = pending.pop() {
+        while !pending.is_empty() {
+            // Pop directly required libraries and core top-level files
+            // before walking unrelated SDK subtrees (e.g. the compiler).
+            if !prioritized
+                && pending.len() > 1
+                && let Some(names) = imports.and_then(Imports::get)
+            {
+                prioritized = true;
+                pending.sort_by_key(|entry| {
+                    entry.as_ref().ok().map(|path| {
+                        let name = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
+                        (names.contains(name), path.extension().is_some())
+                    })
+                });
+            }
+            let next = pending.pop()?;
             let path = match next {
                 Ok(path) => path,
                 Err(err) => return Some(Err(err)),
@@ -388,21 +406,6 @@ fn walk(
                         pending.push(Ok(path));
                     }
                 }
-            }
-            // Pop directly required libraries and core top-level files
-            // before walking unrelated SDK subtrees (e.g. the compiler).
-            if std::mem::take(&mut first)
-                && let Some(names) = imports.and_then(Imports::get)
-            {
-                pending.sort_by_key(|entry| {
-                    entry.as_ref().ok().map(|path| {
-                        let name = path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or_default();
-                        (names.contains(name), path.extension().is_some())
-                    })
-                });
             }
         }
         None
@@ -518,6 +521,22 @@ mod tests {
             params["workspaceFolders"][0]["microlite"],
             json!({"stdlibPath":root.join("sdk")})
         );
+    }
+
+    #[test]
+    fn sdk_walk_prioritizes_imports_learned_mid_scan() {
+        let root = env::temp_dir().join(format!("microlite late imports {}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for name in ["a.cr", "b.cr", "c.cr"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        let imports = Imports::new();
+        let paths = ["a.cr", "b.cr", "c.cr"].map(|name| root.join(name));
+        let mut scan = walk(paths.to_vec(), true, Some(&imports));
+        assert_eq!(scan.next().unwrap().unwrap(), paths[2]);
+        imports.set(["a".to_owned()].into()).unwrap();
+        assert_eq!(scan.next().unwrap().unwrap(), paths[0]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

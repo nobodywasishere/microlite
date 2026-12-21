@@ -515,6 +515,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sdk_batches_keep_workspace_roots_but_recheck_missing_imports_at_completion() {
+        let mut s = Server::default();
+        s.request(
+            json!({"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///p"}]}}),
+        );
+        s.begin_indexing();
+        let uri = "file:///p/main.cr";
+        s.index_source(uri, Some("require \"extra\""), None);
+        assert!(!s.certain_program(uri));
+        s.index_stdlib(
+            "file:///sdk/extra.cr",
+            Some("class Extra; end"),
+            Some("file:///sdk"),
+        );
+        assert!(s.discovery.get().is_some());
+        s.finish_indexing(true);
+        assert!(s.certain_program(uri));
+    }
+
+    #[test]
     fn editing_a_body_keeps_the_topology_until_an_import_changes() {
         let mut s = Server::default();
         s.request(

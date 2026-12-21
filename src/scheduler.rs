@@ -331,10 +331,7 @@ impl<W: Write> Scheduler<W> {
         let mut pending = files(Vec::new()).peekable();
         let imports = super::Imports::new();
         let mut stdlib = ordered_stdlib(Value::Bool(false), vec![], Some(&imports)).peekable();
-        while let Some((mut request, indexing)) = self.next(&mut stdlib, &mut pending)? {
-            if indexing && self.indexed >= 32 {
-                imports.get_or_init(|| self.server.sdk_imports());
-            }
+        while let Some((mut request, indexing)) = self.next(&mut stdlib, &mut pending, &imports)? {
             let message = &mut request.message;
             #[cfg(windows)]
             if let Some(params) = message.get_mut("params") {
@@ -463,6 +460,7 @@ impl<W: Write> Scheduler<W> {
         &mut self,
         stdlib: &mut Peekable<impl Iterator<Item = io::Result<(Url, PathBuf)>>>,
         pending: &mut Peekable<impl Iterator<Item = io::Result<PathBuf>>>,
+        imports: &super::Imports,
     ) -> io::Result<Option<(Request, bool)>> {
         loop {
             if self.retry_until.is_some_and(|end| Instant::now() >= end) {
@@ -473,6 +471,9 @@ impl<W: Write> Scheduler<W> {
                     let request = self.deferred.remove(i).unwrap();
                     self.respond(request, false)?;
                 }
+            }
+            if self.scan_ok.is_some() && self.indexed >= 32 {
+                imports.get_or_init(|| self.server.sdk_imports());
             }
             // Reuse the same partial graph across a bounded burst of reads.
             // Indexing between them would invalidate every query's caches.
