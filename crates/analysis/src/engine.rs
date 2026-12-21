@@ -387,7 +387,11 @@ impl AnalysisHost {
         }
         // Owner positions are relative to this program's require order.
         // Alternate programs already built their own table during expansion.
-        analysis.use_program(live);
+        // For templates this also enables the open document's host cache,
+        // whose captures belong only to the preferred program.
+        if doc.template.is_none() || std::ptr::eq(live, &self.macros.live) {
+            analysis.use_program(live);
+        }
         analysis.prepare_request(
             &self.snapshot(),
             self.inputs_for(uri),
