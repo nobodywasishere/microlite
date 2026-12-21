@@ -10,11 +10,11 @@ Microlite adapts behavior from the [Crystal macro interpreter and methods](https
 
 ## Crystal grammar and scanner
 
-Microlite uses the grammar and scanner from [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/a780745bb662af96b40bf5413070c444167209fe), MIT, Copyright (c) 2021 Gabriel Holodak.
+Microlite uses the grammar and scanner from [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/4158d5bc44e100a873d83258d827572b49a5519d), MIT, Copyright (c) 2021 Gabriel Holodak.
 
 Some grammar and scanner changes are adapted from Tristan Yang's fork, [TunkShif/tree-sitter-crystal](https://github.com/TunkShif/tree-sitter-crystal), under the same license.
 
-The scanner includes [src/unicode.c](https://github.com/crystal-lang-tools/tree-sitter-crystal/blob/a780745bb662af96b40bf5413070c444167209fe/src/unicode.c). Its UTF-8 and UTF-32 conversion routines are adaptations of [Stack Overflow answer 70760522](https://stackoverflow.com/a/70760522/910109) and [Code Review question 197548 and its replies](https://codereview.stackexchange.com/q/197548) by their respective contributors. The grammar authors changed function signatures and variable names. These adapted routines remain licensed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
+The scanner includes [src/unicode.c](https://github.com/crystal-lang-tools/tree-sitter-crystal/blob/4158d5bc44e100a873d83258d827572b49a5519d/src/unicode.c). Its UTF-8 and UTF-32 conversion routines are adaptations of [Stack Overflow answer 70760522](https://stackoverflow.com/a/70760522/910109) and [Code Review question 197548 and its replies](https://codereview.stackexchange.com/q/197548) by their respective contributors. The grammar authors changed function signatures and variable names. These adapted routines remain licensed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
 
 ## Crystal TextMate grammar
 

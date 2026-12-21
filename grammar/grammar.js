@@ -71,17 +71,12 @@ module.exports = grammar({
 
     $.unary_plus,
     $.unary_minus,
-    $.binary_plus,
-    $.binary_minus,
-
-    $.unary_wrapping_plus,
-    $.unary_wrapping_minus,
-    $.binary_wrapping_plus,
-    $.binary_wrapping_minus,
+    $._binary_additive,
+    $._unary_wrapping_sign,
 
     $._pointer_star,
     $._unary_star,
-    $._binary_star,
+    $._binary_multiplicative,
     $._unary_double_star,
     $._binary_double_star,
 
@@ -91,8 +86,6 @@ module.exports = grammar({
     $._beginless_range_operator,
 
     $._regex_start,
-    $._binary_slash,
-    $._binary_double_slash,
 
     $._regular_if_keyword,
     $._modifier_if_keyword,
@@ -106,8 +99,6 @@ module.exports = grammar({
     $._regular_ensure_keyword,
     $._modifier_ensure_keyword,
 
-    $._modulo_operator,
-
     $._start_of_symbol,
     $.unquoted_symbol_content,
 
@@ -117,8 +108,10 @@ module.exports = grammar({
     // A literal like `/\s:\s/` or `' : '` in the grammar causes problems with
     // other leading whitespace.
     $._type_field_colon,
+    $._method_return_colon,
     $._keyword_type_name,
     $._keyword_argument_name,
+    $._keyword_external_name,
     $._named_argument_colon,
     $._start_of_pseudo_call_arguments,
 
@@ -137,10 +130,10 @@ module.exports = grammar({
 
     $._string_percent_literal_start,
     $._continued_percent_string_start,
+    $._continued_string_start,
     $._command_percent_literal_start,
     $._string_array_percent_literal_start,
     $._symbol_array_percent_literal_start,
-    $._regex_percent_literal_start,
     $._percent_literal_end,
     $._delimited_array_element_start,
     $._delimited_array_element_end,
@@ -191,7 +184,15 @@ module.exports = grammar({
 
   word: $ => $.identifier,
 
+  // Keep the next declaration visible after an unfinished parameter list.
+  // Keywords are still legal as external parameter names.
+  reserved: {
+    global: $ => [],
+    parameter: $ => ['def', 'end'],
+  },
+
   inline: $ => [
+    $._argument,
     $._statement,
     $._terminator,
     $._string_literal_content,
@@ -271,12 +272,14 @@ module.exports = grammar({
     [
       'brace_block_call',
       'no_block_call',
+      'parenless_call',
     ],
 
     // Ensure `a b() do 1 end` parses as `a(b()) do 1 end`
     [
       'no_block_call',
       'do_end_block_call',
+      'parenless_call',
     ],
 
     // Ensure `a b &c` parses as `a b(&c)`
@@ -289,6 +292,7 @@ module.exports = grammar({
     [
       'ampersand_block_call',
       'no_block_call',
+      'parenless_call',
     ],
 
     // Ensure `[] of A | B` parses as `[] of (A | B)`
@@ -313,6 +317,11 @@ module.exports = grammar({
     [
       $._expression,
       $.type_declaration,
+    ],
+    // In `cond ? render String : fallback`, the colon ends the then branch.
+    [
+      $._expression,
+      $._constant_assignment_argument,
     ],
     // Ensure `fun foo() end` parses `()` as empty params instead of a nil body.
     [
@@ -358,7 +367,7 @@ module.exports = grammar({
     //   -> : ( A , B -> ) do ... end
     //   -> : ( A , B ) -> do ... end
     [
-      $._bare_type, $.proc_type, $.parenthesized_proc_type,
+      $._bare_type, $.proc_type, $._proc_type_params,
     ],
 
     // Determining when to end a proc type is very complex. For instance, when
@@ -375,17 +384,7 @@ module.exports = grammar({
     // `lookahead_start_of_type`) but some parsing decisions don't invoke the
     // scanner. The way tree-sitter resolves this conflict may not exactly
     // match the behavior of Crystal's parser, but hopefully it's good enough.
-    [
-      $.proc_type,
-    ],
-
-    // Similar conflicts for the other proc type variations
-    [
-      $.no_args_proc_type,
-    ],
-    [
-      $.parenthesized_proc_type,
-    ],
+    [$._proc_type_tail],
 
     // When the parser is in this state:
     //   lib Foo
@@ -603,7 +602,6 @@ module.exports = grammar({
       $.command,
       alias($.command_percent_literal, $.command),
       $.regex,
-      alias($.regex_percent_literal, $.regex),
 
       // Groupings
       alias($.empty_parens, $.nil),
@@ -758,7 +756,7 @@ module.exports = grammar({
     char: $ => seq(
       '\'',
       choice(
-        alias(token.immediate(prec(1, /[^\\]/)), $.literal_content),
+        alias(token.immediate(prec(1, /[^\\']/)), $.literal_content),
         alias($.char_escape_sequence, $.escape_sequence),
       ),
       token.immediate('\''),
@@ -816,11 +814,17 @@ module.exports = grammar({
     // not actually included here because it doesn't play with `extras`, see
     // https://github.com/tree-sitter/tree-sitter/issues/1950
     chained_string: $ => choice(
-      seq($.string, repeat1($.string)),
+      seq($.string, repeat1(alias($._continued_string, $.string))),
       seq(
         alias($.string_percent_literal, $.string),
         repeat1(alias($._continued_percent_string, $.string)),
       ),
+    ),
+
+    _continued_string: $ => seq(
+      alias($._continued_string_start, '"'),
+      optional($._string_literal_content),
+      alias($._string_literal_end, '"'),
     ),
 
     _continued_percent_string: $ => seq(
@@ -885,10 +889,21 @@ module.exports = grammar({
 
     string_array_percent_literal: $ => seq(
       alias($._string_array_percent_literal_start, '['),
-      repeat(
+      repeat(choice(
         alias($.percent_literal_array_word, $.string),
-      ),
+        alias($._word_array_splat, $.splat),
+      )),
       alias($._percent_literal_end, ']'),
+    ),
+
+    // A splat must occupy the entire interpolated word.
+    _word_array_splat: $ => seq(
+      $._delimited_array_element_start,
+      token(prec(1, '#{')),
+      alias($._unary_star, '*'),
+      $._expression,
+      '}',
+      $._delimited_array_element_end,
     ),
 
     symbol_array_percent_literal: $ => seq(
@@ -987,13 +1002,6 @@ module.exports = grammar({
       optional($.regex_modifier),
     ),
 
-    regex_percent_literal: $ => seq(
-      alias($._regex_percent_literal_start, '/'),
-      optional($._regex_content),
-      alias($._percent_literal_end, '/'),
-      optional($.regex_modifier),
-    ),
-
     _regex_content: $ => repeat1(choice(
       $.interpolation,
       alias($._delimited_string_contents, $.literal_content),
@@ -1025,6 +1033,12 @@ module.exports = grammar({
       )
     },
 
+    _hash_entries: $ => seq(
+      $.hash_entry,
+      repeat(seq(',', $.hash_entry)),
+      optional($._trailing_comma),
+    ),
+
     hash: $ => {
       const of_type = seq(
         'of',
@@ -1036,9 +1050,8 @@ module.exports = grammar({
       return choice(
         seq(
           alias($._start_of_hash_or_tuple, '{'),
-          $.hash_entry,
-          repeat(seq(',', $.hash_entry)),
-          $._trailing_curly_end,
+          $._hash_entries,
+          '}',
           optional(of_type),
         ),
         seq(
@@ -1071,7 +1084,7 @@ module.exports = grammar({
 
     range: $ => {
       const begin = field('begin', $._expression)
-      const range_op = field('operator', alias(choice('..', '...'), $.operator))
+      const range_op = field('operator', alias(token(choice('..', '...')), $.operator))
       const end = field('end', $._expression)
 
       return prec.left('range_operator', seq(
@@ -1093,25 +1106,16 @@ module.exports = grammar({
       ))
     },
 
-    proc: $ => {
-      const params = seq(
-        '(',
-        field('params', optional(alias($.proc_param_list, $.param_list))),
-        ')',
-      )
-      const return_type = field('type', seq(/:\s/, $._bare_type))
-      const block = field('block', choice(
-        alias($.do_end_block, $.block),
-        alias($.brace_block, $.block),
-      ))
+    _proc_head: $ => seq(
+      '->',
+      optional(seq('(', field('params', optional(alias($.proc_param_list, $.param_list))), ')')),
+      optional(field('type', seq(/:\s/, $._bare_type))),
+    ),
 
-      return seq(
-        '->',
-        optional(params),
-        optional(return_type),
-        block,
-      )
-    },
+    proc: $ => seq(
+      $._proc_head,
+      field('block', choice(alias($.do_end_block, $.block), alias($.brace_block, $.block))),
+    ),
 
     proc_param_list: $ => seq(
       $.param,
@@ -1119,7 +1123,7 @@ module.exports = grammar({
       optional(','),
     ),
 
-    method_proc: $ => {
+    _method_proc_target: $ => {
       const receiver = field('receiver', choice(
         $.identifier,
         $.instance_var,
@@ -1144,6 +1148,10 @@ module.exports = grammar({
         )),
       )
 
+      return prec.right(choice(seq(receiver, '.', method), plain_method))
+    },
+
+    method_proc: $ => {
       const param_types = seq(
         '(',
         field('params', alias($.type_instance_param_list, $.param_list)),
@@ -1152,10 +1160,7 @@ module.exports = grammar({
 
       return prec.right(seq(
         '->',
-        choice(
-          seq(receiver, '.', method),
-          plain_method,
-        ),
+        $._method_proc_target,
         optional(param_types),
       ))
     },
@@ -1181,20 +1186,16 @@ module.exports = grammar({
       )
     },
 
-    // Same as argument_list_with_parens, except without `token.immediate`
-    annotation_argument_list: $ => {
-      const args = choice($._expression, $.splat, $.double_splat, $.named_expr, $.out)
-
-      return seq(
-        '(',
-        optional(seq(
-          args,
-          repeat(seq(',', args)),
-          optional(','),
-        )),
-        ')',
-      )
-    },
+    // An annotation allows whitespace before the opening parenthesis.
+    annotation_argument_list: $ => seq(
+      '(',
+      optional(seq(
+        $._argument,
+        repeat(seq(',', $._argument)),
+        optional(','),
+      )),
+      ')',
+    ),
 
     module_def: $ => seq(
       'module',
@@ -1205,7 +1206,7 @@ module.exports = grammar({
     _class_body_end: $ => seq(
       field('name', choice($.constant, $.generic_type)),
       optional(seq(
-        '<', field('superclass', choice($.constant, $.generic_instance_type)),
+        '<', field('superclass', choice($.constant, $.generic_instance_type, $.self)),
       )),
       $._statement_body_end,
     ),
@@ -1242,62 +1243,43 @@ module.exports = grammar({
       'end',
     ),
 
-    _base_fun_def: $ => {
-      const name = field('name', choice(
-        $.identifier,
-        alias($.identifier_method_call, $.identifier),
-      ))
-      const real_name = seq('=',
-        field('real_name', choice($.identifier, $.constant, $.string)),
-      )
-      const params = seq(
-        '(', optional(field('params', alias($.fun_param_list, $.param_list))), ')',
-      )
-      const return_type = field('type', seq($._type_field_separator, $._bare_type))
+    _fun_name: $ => field('name', choice(
+      $.identifier,
+      alias($.identifier_method_call, $.identifier),
+    )),
 
-      return prec.right(seq(
-        'fun',
-        name,
-        optional(real_name),
-        optional(params),
-        optional(return_type),
-      ))
-    },
+    _fun_real_name: $ => seq('=', field('real_name', choice($.identifier, $.constant, $.string))),
 
-    top_level_fun_def: $ => {
-      return seq(
-        $._base_fun_def,
-        $._statement_body_end,
-      )
-    },
+    _fun_params: $ => seq(
+      '(',
+      optional(field('params', alias($.fun_param_list, $.param_list))),
+      ')',
+    ),
 
-    fun_def: $ => {
-      const name = field('name', choice(
-        $.identifier,
-        alias($.identifier_method_call, $.identifier),
-        $.constant,
-      ))
-      const real_name = seq('=',
-        field('real_name', choice($.identifier, $.constant, $.string)),
-      )
-      const params = seq(
-        optional($._line_break),
-        '(',
-        optional(field('params',
-          alias($.fun_type_param_list, $.param_list),
-        )),
-        ')',
-      )
-      const return_type = field('type', seq($._type_field_separator, $._bare_type))
+    _base_fun_def: $ => prec.right(seq(
+      'fun',
+      $._fun_name,
+      optional($._fun_real_name),
+      optional($._fun_params),
+      optional(field('type', seq($._type_field_separator, $._bare_type))),
+    )),
 
-      return seq(
-        'fun',
-        name,
-        optional(real_name),
-        optional(params),
-        optional(return_type),
-      )
-    },
+    top_level_fun_def: $ => seq($._base_fun_def, $._statement_body_end),
+
+    _lib_fun_params: $ => seq(
+      optional($._line_break),
+      '(',
+      optional(choice('...', field('params', alias($.fun_type_param_list, $.param_list)))),
+      ')',
+    ),
+
+    fun_def: $ => seq(
+      'fun',
+      choice($._fun_name, field('name', $.constant)),
+      optional($._fun_real_name),
+      optional($._lib_fun_params),
+      optional(field('type', seq($._type_field_separator, $._bare_type))),
+    ),
 
     fun_param_list: $ => {
       return seq(
@@ -1322,8 +1304,7 @@ module.exports = grammar({
 
     _fun_proc_type: $ => prec('proc_type', seq(
       $._parenthesized_type,
-      '->',
-      optional(prec.dynamic(10, field('return', $._type))),
+      $._proc_type_tail,
     )),
 
     fun_param: $ => {
@@ -1459,34 +1440,53 @@ module.exports = grammar({
 
     _method_params: $ => seq('(', field('params', optional($.param_list)), ')'),
 
-    _base_method_def: $ => {
+    // Crystal 1.22 advances one token after def before reading the
+    // method name. Normally that token is whitespace. A location pragma
+    // is transparent to the lexer, so the token can be an identifier.
+    _def_separator: $ => token.immediate(choice(
+      /\s+/,
+      seq(ident_start, repeat(ident_part)),
+      ...operator_tokens,
+    )),
+
+    _method_head: $ => {
       const klass = field('class', seq(
-        choice($.constant, $.self),
+        choice($.constant, $.self, $.identifier),
         '.',
       ))
-      const return_type = field('type', seq($._type_field_separator, $._bare_type))
-      const forall = field('forall', $.forall)
-
-      return prec.right(seq(
+      return seq(
         'def',
+        choice($._def_separator, $._line_continuation),
         optional(klass),
         $._method_name,
-        optional($._method_params),
-        optional(return_type),
-        optional(forall),
-      ))
+      )
     },
 
+    _method_return_type: $ => field('type', seq(alias($._method_return_colon, ':'), $._bare_type)),
+
+    // Without parameters or a return type, a method name must be followed
+    // by a statement separator. After a signature the body may start inline.
+    _base_method_def: $ => prec.right(seq(
+      $._method_head,
+      choice(
+        seq($._method_params, optional($._method_return_type)),
+        $._method_return_type,
+      ),
+      optional(field('forall', $.forall)),
+    )),
+
     method_def: $ => seq(
-      $._base_method_def,
-      optional($._terminator),
+      choice(
+        seq($._method_head, $._terminator),
+        seq($._base_method_def, optional($._terminator)),
+      ),
       $._exception_handled_block_end,
     ),
 
     // The enclosing statement list consumes the separator after the signature.
     abstract_method_def: $ => prec.left(seq(
       'abstract',
-      $._base_method_def,
+      choice($._method_head, $._base_method_def),
     )),
 
     _macro_signature: $ => {
@@ -1557,10 +1557,7 @@ module.exports = grammar({
     },
 
     param_list: $ => {
-      // Splat and double splat params have restrictions on where they can appear in the parameter
-      // list: https://crystal-lang.org/reference/1.4/syntax_and_semantics/default_values_named_arguments_splats_tuples_and_overloading.html
-      // However, it's much simpler for the grammar to treat them interchangably. (Otherwise the
-      // repeats and comma placement would be ugly.) We'll leave the rest up to the compiler.
+      // Keep the list intact while parameters are reordered. The compiler checks splat placement.
       const param = choice($.param, $.splat_param, $.double_splat_param)
 
       return choice(
@@ -1574,9 +1571,11 @@ module.exports = grammar({
     },
 
     param: $ => {
-      const extern_name = field('extern_name', $.identifier)
+      const extern_name = field('extern_name', choice(
+        $.identifier, $.string, alias($._keyword_external_name, $.identifier),
+      ))
       const name = field('name', choice(
-        $.identifier,
+        reserved('parameter', $.identifier),
         alias($.identifier_method_call, $.identifier),
         $.instance_var,
         $.class_var,
@@ -1657,14 +1656,13 @@ module.exports = grammar({
       )
     },
 
-    typeof: $ => seq(
-      'typeof',
-      '(',
+    _expression_list: $ => seq(
       $._expression,
       repeat(seq(',', $._expression)),
       optional(','),
-      ')',
     ),
+
+    typeof: $ => seq('typeof', '(', $._expression_list, ')'),
 
     pointerof: $ => seq(
       'pointerof',
@@ -1767,11 +1765,7 @@ module.exports = grammar({
       const exp = seq(
         optional($._start_of_macro_var_exps),
         token.immediate('{'),
-        optional(seq(
-          $._expression,
-          repeat(seq(',', $._expression)),
-          optional(','),
-        )),
+        optional($._expression_list),
         '}',
       )
 
@@ -1867,7 +1861,7 @@ module.exports = grammar({
       $.union_type,
       $.tuple_type,
       $.named_tuple_type,
-      alias($.no_args_proc_type, $.proc_type),
+      alias($._proc_type_tail, $.proc_type),
       alias($.parenthesized_proc_type, $.proc_type),
       $.class_type,
       $.underscore,
@@ -1908,32 +1902,27 @@ module.exports = grammar({
     proc_type: $ => prec('proc_type', seq(
       $._splattable_type,
       repeat(seq(',', $._splattable_type)),
+      $._proc_type_tail,
+    )),
+
+    // All proc forms share the arrow and prefer a return type when one parses.
+    _proc_type_tail: $ => prec('proc_type', seq(
       '->',
-      // use dynamic precedence so a valid return type is prefered
       optional(prec.dynamic(10, field('return', $._type))),
     )),
 
-    no_args_proc_type: $ => prec('proc_type', seq(
-      '->',
-      optional(prec.dynamic(10, field('return', $._type))),
-    )),
+    _proc_type_params: $ => seq(
+      '(',
+      optional(choice(
+        seq($._splattable_type, repeat1(seq(',', $._splattable_type)), optional(',')),
+        seq($._bare_type, ','),
+      )),
+      ')',
+    ),
 
     parenthesized_proc_type: $ => prec('proc_type', seq(
-      '(',
-      choice(
-        seq(
-          $._splattable_type,
-          repeat1(seq(',', $._splattable_type)),
-          optional(','),
-        ),
-        seq(
-          $._bare_type,
-          ',',
-        ),
-      ),
-      ')',
-      '->',
-      optional(prec.dynamic(10, field('return', $._type))),
+      $._proc_type_params,
+      $._proc_type_tail,
     )),
 
     splat_type: $ => prec('splat_type', seq(
@@ -1944,12 +1933,12 @@ module.exports = grammar({
       alias($._unary_double_star, '**'), $._type,
     )),
 
-    tuple_type: $ => seq(
-      alias($._start_of_tuple_type, '{'),
+    tuple_type: $ => seq(alias($._start_of_tuple_type, '{'), $._tuple_types, '}'),
+
+    _tuple_types: $ => seq(
       $._splattable_type,
       repeat(seq(',', $._splattable_type)),
       optional(','),
-      '}',
     ),
 
     named_type: $ => {
@@ -1968,12 +1957,12 @@ module.exports = grammar({
       )
     },
 
-    named_tuple_type: $ => seq(
-      alias($._start_of_named_tuple_type, '{'),
+    named_tuple_type: $ => seq(alias($._start_of_named_tuple_type, '{'), $._named_types, '}'),
+
+    _named_types: $ => seq(
       $.named_type,
       repeat(seq(',', $.named_type)),
       optional(','),
-      '}',
     ),
 
     // `generic_type` is used for generic class/module/struct definitions, e.g.
@@ -1984,7 +1973,7 @@ module.exports = grammar({
     generic_type: $ => seq(
       $.constant,
       token.immediate('('),
-      field('params', optional(alias($.type_param_list, $.param_list))),
+      optional(field('params', alias($.type_param_list, $.param_list))),
       ')',
     ),
 
@@ -2050,15 +2039,11 @@ module.exports = grammar({
       return prec('dot_operator', seq(receiver, '.', method))
     },
 
-    bracket_argument_list: $ => {
-      const args = choice($._expression, $.splat, $.double_splat, $.named_expr, $.out)
-
-      return seq(
-        args,
-        repeat(seq(',', args)),
-        optional(','),
-      )
-    },
+    bracket_argument_list: $ => seq(
+      $._argument,
+      repeat(seq(',', $._argument)),
+      optional(','),
+    ),
 
     _macro_node: $ => choice(
       $.macro_expression,
@@ -2072,9 +2057,26 @@ module.exports = grammar({
 
     macro_expression: $ => seq(
       choice('{{', alias($._macro_interpolation_eval_start, '{{')),
-      choice($.splat, $.double_splat, $._expression, $._inline_statement),
+      $._macro_expression_body,
       choice('}}', alias($._macro_interpolation_eval_end, '}}')),
     ),
+
+    _macro_expression_body: $ => choice(
+      $.splat,
+      $.double_splat,
+      $._expression,
+      $._inline_statement,
+      alias($._macro_nil_call, $.call),
+    ),
+
+    // Within a macro, nil? can be an ordinary method with arguments.
+    _macro_nil_call: $ => seq(
+      optional(seq(field('receiver', $._expression), '.')),
+      field('method', alias('nil?', $.identifier)),
+      field('arguments', alias($._macro_nil_args, $.argument_list)),
+    ),
+
+    _macro_nil_args: $ => seq('(', $._parenthesized_arguments, ')'),
 
     macro_statement: $ => seq(
       '{%',
@@ -2160,22 +2162,14 @@ module.exports = grammar({
       $._macro_end_keyword,
     ),
 
-    macro_if: $ => seq(
-      $._macro_if_cond,
-      optional($._trimmed_macro_then),
-      optional(
-        field('else', choice($.macro_elsif, $.macro_else)),
-      ),
-      $._macro_end_keyword,
+    _macro_if_branch: $ => choice(
+      seq($._trimmed_macro_then, optional(field('else', choice($.macro_elsif, $.macro_else)))),
+      field('else', choice($.macro_elsif, $.macro_else)),
     ),
 
-    macro_elsif: $ => seq(
-      $._macro_elsif_cond,
-      optional($._trimmed_macro_then),
-      optional(
-        field('else', choice($.macro_elsif, $.macro_else)),
-      ),
-    ),
+    macro_if: $ => seq($._macro_if_cond, optional($._macro_if_branch), $._macro_end_keyword),
+
+    macro_elsif: $ => seq($._macro_elsif_cond, optional($._macro_if_branch)),
 
     macro_else: $ => seq(
       $._macro_else_keyword,
@@ -2254,11 +2248,11 @@ module.exports = grammar({
     // - arguments
     // - block arg
     call: $ => {
-      const receiver_call = choice(
-        $._dot_call,
+      const explicit_method = choice(
         field('method', alias($.identifier_method_call, $.identifier)),
         $._global_method,
       )
+      const receiver_call = choice($._dot_call, explicit_method)
       const ambiguous_call = field('method', $.identifier)
 
       const argument_list = field('arguments', choice(
@@ -2276,8 +2270,21 @@ module.exports = grammar({
       const special_argument = field('arguments', alias($.special_argument_list, $.argument_list))
 
       return choice(
-        prec('no_block_call', seq(receiver_call, optional(argument_list))),
-        prec('no_block_call', seq(ambiguous_call, argument_list)),
+        prec('no_block_call', receiver_call),
+        prec('no_block_call', seq(
+          choice(receiver_call, ambiguous_call),
+          field('arguments', alias($.argument_list_with_parens, $.argument_list)),
+        )),
+        // In a b c do ... end, b receives the block. With a dotted
+        // receiver (a b.c d do ... end), the block belongs to a.
+        prec('no_block_call', seq(
+          $._dot_call,
+          field('arguments', alias($.argument_list_no_parens, $.argument_list)),
+        )),
+        prec('parenless_call', seq(
+          choice(ambiguous_call, explicit_method),
+          field('arguments', alias($.argument_list_no_parens, $.argument_list)),
+        )),
         prec('no_block_call', seq(choice(receiver_call, ambiguous_call), special_argument)),
 
         prec('brace_block_call',
@@ -2328,7 +2335,7 @@ module.exports = grammar({
 
     _constant_assignment_argument: $ => prec.right('assignment_operator', seq(
       field('lhs', $.constant),
-      optional(field('type', seq($._type_field_separator, $._bare_type))),
+      optional(field('type', seq(':', token.immediate(/\s/), $._bare_type))),
       '=',
       field('rhs', $._expression),
     )),
@@ -2542,13 +2549,7 @@ module.exports = grammar({
     )),
 
     additive_operator: $ => {
-      const operator = choice(
-        $.binary_plus,
-        $.binary_minus,
-        $.binary_wrapping_plus,
-        $.binary_wrapping_minus,
-      )
-
+      const operator = $._binary_additive
       const receiver = field('receiver', $._expression)
       const method = field('method', alias(operator, $.operator))
       const arg = field('arguments', alias($._expression, $.argument_list))
@@ -2562,8 +2563,7 @@ module.exports = grammar({
       const operator = choice(
         $.unary_plus,
         $.unary_minus,
-        $.unary_wrapping_plus,
-        $.unary_wrapping_minus,
+        $._unary_wrapping_sign,
       )
 
       return prec('unary_operator', seq(
@@ -2573,14 +2573,7 @@ module.exports = grammar({
     },
 
     multiplicative_operator: $ => {
-      const operator = choice(
-        $._binary_star,
-        '&*',
-        $._binary_slash,
-        $._binary_double_slash,
-        $._modulo_operator,
-      )
-
+      const operator = choice($._binary_multiplicative, '&*')
       const receiver = field('receiver', $._expression)
       const method = field('method', alias(operator, $.operator))
       const arg = field('arguments', alias($._expression, $.argument_list))
@@ -2635,7 +2628,7 @@ module.exports = grammar({
     },
 
     binary_or_operator: $ => {
-      const operator = choice('|', '^')
+      const operator = token(choice('|', '^'))
       const receiver = field('receiver', $._expression)
       const method = field('method', alias(operator, $.operator))
       const arg = field('arguments', alias($._expression, $.argument_list))
@@ -2646,7 +2639,7 @@ module.exports = grammar({
     },
 
     equality_operator: $ => {
-      const operator = choice('==', '!=', '=~', '!~', '===')
+      const operator = token(choice('==', '!=', '=~', '!~', '==='))
       const receiver = field('receiver', $._expression)
       const method = field('method', alias(operator, $.operator))
       const arg = field('arguments', alias($._expression, $.argument_list))
@@ -2657,7 +2650,8 @@ module.exports = grammar({
     },
 
     comparison_operator: $ => {
-      const operator = choice('<', '<=', '>', '>=', '<=>')
+      // Keep < separate for error recovery at malformed <<- heredoc openers.
+      const operator = choice('<', token(choice('<=', '>', '>=', '<=>')))
       const receiver = field('receiver', $._expression)
       const method = field('method', alias(operator, $.operator))
       const arg = field('arguments', alias($._expression, $.argument_list))
@@ -2713,76 +2707,75 @@ module.exports = grammar({
       $._expression,
     )),
 
-    named_expr: $ => {
-      const name = field('name', choice(
+    _named_argument_key: $ => seq(
+      field('name', choice(
         $.identifier,
         alias($._keyword_argument_name, $.identifier),
         alias($._constant_segment, $.identifier),
         alias($.identifier_method_call, $.identifier),
         $.string,
         alias($.string_percent_literal, $.string),
-      ))
+      )),
+      alias($._named_argument_colon, ':'),
+    ),
 
-      return seq(
-        name,
-        alias($._named_argument_colon, ':'),
-        choice($._expression, $.out),
-      )
-    },
+    named_expr: $ => seq($._named_argument_key, choice($._expression, $.out)),
 
-    argument_list_no_parens: $ => {
-      const args = choice($._expression, $.splat, $.double_splat, $.named_expr, $.out)
+    argument_list_no_parens: $ => prec.right(seq(
+      optional($._start_of_parenless_args),
+      $._argument,
+      repeat(prec('comma', seq(',', $._argument))),
+    )),
 
-      return prec.right(seq(
-        optional($._start_of_parenless_args),
-        args,
-        repeat(prec('comma', seq(',', args))),
-      ))
-    },
+    argument_list_no_parens_with_block: $ => prec.right(seq(
+      optional($._start_of_parenless_args),
+      optional(seq(
+        $._argument,
+        repeat(prec('comma', seq(',', $._argument))),
+        ',',
+      )),
+      $.block_argument,
+    )),
 
-    argument_list_no_parens_with_block: $ => {
-      const args = choice($._expression, $.splat, $.double_splat, $.named_expr, $.out)
-
-      return prec.right(seq(
-        optional($._start_of_parenless_args),
-        optional(seq(
-          args,
-          repeat(prec('comma', seq(',', args))),
-          ',',
-        )),
-        $.block_argument,
-      ))
-    },
-
-    _parenthesized_argument: $ => choice(
+    _argument: $ => choice(
       $._expression,
-      alias($._constant_assignment_argument, $.const_assign),
-      $.underscore,
       $.splat,
       $.double_splat,
       $.named_expr,
       $.out,
+      $.underscore,
+    ),
+
+    _parenthesized_argument: $ => choice(
+      $._argument,
+      alias($._constant_assignment_argument, $.const_assign),
       // A method definition can be an argument, as in `memoize(def foo ... end)`.
       $.method_def,
     ),
 
+    // Reduce the list before the closing delimiter so its states can be
+    // shared across call sites. A block argument requires a literal comma.
+    _parenthesized_arguments: $ => seq(
+      $._parenthesized_argument,
+      repeat(seq(',', $._parenthesized_argument)),
+      optional($._trailing_comma),
+    ),
+
+    _arguments_before_block: $ => seq(
+      $._parenthesized_argument,
+      repeat(seq(',', $._parenthesized_argument)),
+      ',',
+    ),
+
     argument_list_with_parens: $ => prec.right(seq(
       token.immediate('('),
-      optional(seq(
-        $._parenthesized_argument,
-        repeat(seq(',', $._parenthesized_argument)),
-        optional($._trailing_comma),
-      )),
+      optional($._parenthesized_arguments),
       ')',
     )),
 
     argument_list_with_parens_and_block: $ => prec.right(seq(
       token.immediate('('),
-      optional(seq(
-        $._parenthesized_argument,
-        repeat(seq(',', $._parenthesized_argument)),
-        ',',
-      )),
+      optional($._arguments_before_block),
       $.block_argument,
       ')',
     )),
@@ -2797,6 +2790,10 @@ module.exports = grammar({
       ),
     ),
 
+    _empty_index_target: $ => seq(
+      field('receiver', $._expression), '.', field('method', alias('[]', $.operator)),
+    ),
+
     assign: $ => {
       const lhs = field('lhs', choice(
         $.underscore,
@@ -2808,11 +2805,12 @@ module.exports = grammar({
         $.index_call,
         alias($.index_operator, $.index_call),
         $.special_variable,
+        alias($._empty_index_target, $.index_call),
       ))
-      const rhs = field('rhs', $._expression)
-
-      return prec('assignment_operator', seq(
-        lhs, '=', rhs,
+      const splat = field('rhs', $.splat)
+      return prec('assignment_operator', choice(
+        seq(lhs, '=', field('rhs', $._expression)),
+        seq(field('lhs', $.assign_call), '=', choice(splat, seq('(', splat, ')'))),
       ))
     },
 
@@ -2990,26 +2988,16 @@ module.exports = grammar({
       )
     },
 
-    do_end_block: $ => {
-      const params = seq('|', field('params', alias($.block_param_list, $.param_list)), '|')
+    _block_params: $ => seq('|', field('params', alias($.block_param_list, $.param_list)), '|'),
 
-      return seq(
-        'do',
-        optional(params),
-        $._exception_handled_block_end,
-      )
-    },
+    do_end_block: $ => seq('do', optional($._block_params), $._exception_handled_block_end),
 
-    brace_block: $ => {
-      const params = seq('|', field('params', alias($.block_param_list, $.param_list)), '|')
-
-      return seq(
-        alias($._start_of_brace_block, '{'),
-        optional(params),
-        field('body', seq(optional(alias($._statements, $.expressions)))),
-        '}',
-      )
-    },
+    brace_block: $ => seq(
+      alias($._start_of_brace_block, '{'),
+      optional($._block_params),
+      field('body', optional(alias($._statements, $.expressions))),
+      '}',
+    ),
 
     block_argument: $ => {
       return prec('block_ampersand', seq(
@@ -3103,13 +3091,13 @@ module.exports = grammar({
 
     until: $ => seq('until', $._loop_tail),
 
-    if: $ => seq(
-      alias($._regular_if_keyword, 'if'),
+    _if_branch: $ => seq(
       $._conditional_head,
       optional(field('then', $.then)),
       optional(field('else', choice($.elsif, $.else))),
-      'end',
     ),
+
+    if: $ => seq(alias($._regular_if_keyword, 'if'), $._if_branch, 'end'),
 
     unless: $ => seq(
       alias($._regular_unless_keyword, 'unless'),
@@ -3121,17 +3109,7 @@ module.exports = grammar({
 
     then: $ => seq($._statements),
 
-    elsif: $ => {
-      const then = field('then', $.then)
-      const else_ = field('else', choice($.elsif, $.else))
-
-      return seq(
-        'elsif',
-        $._conditional_head,
-        optional(then),
-        optional(else_),
-      )
-    },
+    elsif: $ => seq('elsif', $._if_branch),
 
     else: $ => seq(
       'else',
@@ -3176,28 +3154,13 @@ module.exports = grammar({
       )
     },
 
-    case: $ => {
-      const cond = field('cond', $._expression)
+    _case_head: $ => seq('case', repeat(';')),
+    _case_condition: $ => seq(field('cond', $._expression), repeat(';')),
+    _when_clauses: $ => seq(repeat($.when), optional($.else), 'end'),
 
-      return seq(
-        'case',
-        repeat(';'),
-        optional(seq(cond, repeat(';'))),
-        repeat($.when),
-        optional($.else),
-        'end',
-      )
-    },
+    case: $ => seq($._case_head, optional($._case_condition), $._when_clauses),
 
-    select: $ => {
-      return seq(
-        'select',
-        repeat(';'),
-        repeat($.when),
-        optional($.else),
-        'end',
-      )
-    },
+    select: $ => seq('select', repeat(';'), $._when_clauses),
 
     in: $ => {
       const cond = field('cond', choice(
@@ -3215,18 +3178,7 @@ module.exports = grammar({
       )
     },
 
-    exhaustive_case: $ => {
-      const cond = field('cond', $._expression)
-
-      return seq(
-        'case',
-        repeat(';'),
-        cond,
-        repeat(';'),
-        repeat1($.in),
-        'end',
-      )
-    },
+    exhaustive_case: $ => seq($._case_head, $._case_condition, repeat1($.in), 'end'),
 
     asm: $ => seq(
       'asm',

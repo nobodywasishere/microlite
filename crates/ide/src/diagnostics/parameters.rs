@@ -71,35 +71,52 @@ fn header_error(doc: &Document, def: Node) -> Option<Problem> {
     if def.kind() != "method_def" || def.has_error() {
         return None;
     }
-    // A missing space can turn the return restriction into a symbol, which
-    // tree-sitter accepts as the first statement in the body.
-    let next = def
-        .child_by_field_name("body")
-        .or_else(|| def.child(def.child_count().checked_sub(1)?))?;
-    let previous = next.prev_sibling()?;
-    let at = next.start_byte();
-    if !doc.text[previous.end_byte()..at]
+    // The grammar includes the colon in the return type even when the
+    // following space is missing. A symbol in the body has no type field.
+    let colon = def.child_by_field_name("type")?;
+    (colon.kind() == ":" && colon.next_sibling()?.start_byte() == colon.end_byte()).then(|| {
+        Problem::new(
+            colon.byte_range(),
+            "invalid-definition",
+            "Insert a space after ':' before the return type",
+        )
+    })
+}
+
+// Without a signature the grammar requires a separator after the name.
+// Recovery can wrap the stray argument or the entire 'def f end' in ERROR.
+pub(super) fn missing_separator(doc: &Document, error: Node) -> Option<Problem> {
+    let (name, next) = if error.child(0).is_some_and(|n| n.kind() == "def") {
+        // ERROR exposes field names by child index only.
+        let i = error.child_count().checked_sub(2)?;
+        let name = error.child(i)?;
+        let next = error.child(i + 1)?;
+        if error.field_name_for_child(i as u32) != Some("name") || next.kind() != "end" {
+            return None;
+        }
+        (name, next)
+    } else {
+        let def = error.parent()?;
+        if def.kind() != "method_def" {
+            return None;
+        }
+        let name = def.child_by_field_name("name")?;
+        if error.prev_sibling()? != name {
+            return None;
+        }
+        (name, error.named_child(0).unwrap_or(error))
+    };
+    if !doc.text[name.end_byte()..next.start_byte()]
         .trim_matches([' ', '\t'])
         .is_empty()
     {
         return None;
     }
-    if (previous == name || previous.kind() == ")") && doc.source(next).starts_with(':') {
-        return Some(Problem::new(
-            at..at + 1,
-            "invalid-definition",
-            "Insert a space after ':' before the return type",
-        ));
-    }
-    if previous == name {
-        let first = next.named_child(0).unwrap_or(next);
-        return Some(Problem::new(
-            first.byte_range(),
-            "invalid-definition",
-            "Use parentheses for parameters or start the body after a newline or ';'",
-        ));
-    }
-    None
+    Some(Problem::new(
+        next.byte_range(),
+        "invalid-definition",
+        "Use parentheses for parameters or start the body after a newline or ';'",
+    ))
 }
 
 fn type_variables(doc: &Document, list: Node, issues: &mut Vec<Problem>) {

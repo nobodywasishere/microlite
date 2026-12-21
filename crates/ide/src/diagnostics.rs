@@ -479,6 +479,9 @@ fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Pr
     }
 
     let limit = doc.code_end(at)?;
+    if let Some(problem) = parameters::missing_separator(doc, node) {
+        return Some(problem);
+    }
     let end = node.end_byte().min(limit);
     // ERROR nodes sometimes start on the LF within a CRLF pair.
     let raw = doc.text.get(at..end)?;
