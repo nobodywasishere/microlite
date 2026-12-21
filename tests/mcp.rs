@@ -138,11 +138,11 @@ fn handshakes_lists_readonly_tools_and_recovers_from_malformed_or_oversized_requ
     assert_eq!(result["capabilities"], json!({"tools":{}}));
     let response = c.request("tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 10);
     for tool in tools {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-        assert_eq!(tool["inputSchema"]["required"][0], "path");
+        assert!(tool["inputSchema"]["required"].is_array());
     }
     c.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}));
     assert_eq!(c.request("ping", json!({}))["result"], json!({}));
@@ -378,4 +378,38 @@ end"#,
         hover["contents"]["value"],
         "def read_input(msg : Message) : K::Query"
     );
+}
+
+#[test]
+fn batches_share_a_workspace_and_isolate_errors() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        ".microlite.json",
+        r#"{"entrypoints":[{"name":"app","path":"main.cr"}]}"#,
+    );
+    c.write("main.cr", "class Example; end\nExample.new");
+    c.write("other.cr", "class Other; end");
+    let answers = c.tool(
+        "batch",
+        json!({"requests":[
+            {"operation":"workspace_status","path":"main.cr"},
+            {"operation":"workspace_status","path":"other.cr"},
+            {"operation":"batch"},
+            {"operation":"symbols","path":"../outside.cr"},
+            {"operation":"definition","id":"target","path":"main.cr","line":2,"column":1}
+        ]}),
+    );
+    assert_eq!(
+        answers[0]["result"]["program"]["connected"], true,
+        "{answers}"
+    );
+    assert_eq!(
+        answers[1]["result"]["program"]["connected"], false,
+        "{answers}"
+    );
+    assert!(answers[2]["error"].is_string() && answers[3]["error"].is_string());
+    assert_eq!(answers[4]["id"], "target");
+    assert_eq!(answers[4]["result"][0]["range"]["start"]["line"], 0);
+    assert_eq!(c.tool("workspace_status", json!({}))["root"], json!(c.root));
 }

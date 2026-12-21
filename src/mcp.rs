@@ -1,5 +1,6 @@
 //! Read-only MCP adapter. The client can ask typed questions about project
 //! files, never supply JSON-RPC methods, change the root or execute a build.
+mod query;
 use super::{config, disk_file, files, index, rpc_error, source, stdlib_files};
 use microlite::Server;
 use serde_json::{Value, json};
@@ -16,6 +17,12 @@ const VERSION: &str = "2025-11-25";
 
 // Tool name, LSP request, whether it takes a cursor position, help.
 const TOOLS: &[(&str, &str, bool, &str)] = &[
+    (
+        "workspace_status",
+        "status",
+        false,
+        "Show root, indexing readiness and entrypoints. Pass a path to check membership.",
+    ),
     (
         "definition",
         "definition",
@@ -67,11 +74,12 @@ const TOOLS: &[(&str, &str, bool, &str)] = &[
 ];
 
 fn tools() -> Value {
-    let tools: Vec<_> = TOOLS.iter().map(|(name, _, cursor, description)| {
+    let mut tools: Vec<_> = TOOLS.iter().map(|(name, _, cursor, description)| {
         let mut schema = json!({
             "type":"object", "additionalProperties":false, "required":["path"],
             "properties":{"path":{"type":"string","description":"Workspace-relative .cr or .ecr source path"}}
         });
+        if *name=="workspace_status" {schema["required"]=json!([]);}
         if *cursor {
             schema["required"] = json!(["path","line","column"]);
             schema["properties"]["line"] = json!({"type":"integer","minimum":1,"description":"1-based line"});
@@ -80,6 +88,9 @@ fn tools() -> Value {
         json!({"name":name,"description":description,"inputSchema":schema,
             "annotations":{"readOnlyHint":true,"openWorldHint":false}})
     }).collect();
+    tools.push(json!({"name":"batch","description":"Run up to 32 independent queries on one snapshot. Each item has operation, optional id and the tool arguments.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["requests"],"properties":{"requests":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["operation"],"properties":{"operation":{"enum":TOOLS.iter().map(|t|t.0).collect::<Vec<_>>()}}}}}},
+        "annotations":{"readOnlyHint":true,"openWorldHint":false}}));
     json!({"tools":tools})
 }
 
@@ -87,6 +98,7 @@ fn tools() -> Value {
 struct Project {
     server: Server,
     incomplete_sdk: bool,
+    opened: Vec<String>,
     stamps: HashMap<PathBuf, (SystemTime, u64)>,
 }
 
@@ -156,9 +168,26 @@ impl Project {
         complete
     }
 
+    fn close(&mut self) {
+        for uri in self.opened.drain(..) {
+            self.server.request(
+                json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}),
+            );
+        }
+    }
+
     fn query(&mut self, path: &Path, method: &str, position: Value) -> io::Result<Value> {
         let uri = uri(path)?;
-        let text = fs::read_to_string(path)?;
+        if !self.opened.contains(&uri) {
+            let text = self
+                .server
+                .source(&uri)
+                .ok_or_else(|| io::Error::other("File missing from workspace index"))?;
+            self.server.request(json!({"method":"textDocument/didOpen",
+                "params":{"textDocument":{"uri":uri, "text":text, "version":1}}}));
+            self.opened.push(uri.clone());
+        }
+        let text = self.server.source(&uri).unwrap();
         let mut params = json!({"textDocument":{"uri":uri}});
         match method {
             "inlayHint" => {
@@ -178,8 +207,6 @@ impl Project {
         if !position.is_null() {
             params["position"] = position;
         }
-        self.server.request(json!({"method":"textDocument/didOpen",
-            "params":{"textDocument":{"uri":uri, "text":text, "version":1}}}));
         let reply = self
             .server
             .request(json!({"id":1,"method":format!("textDocument/{method}"), "params":params}));
@@ -195,9 +222,6 @@ impl Project {
                 }
             }
         }
-        self.server.request(
-            json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}),
-        );
         if let Some(error) = reply["error"]["message"].as_str() {
             return Err(io::Error::other(error.to_owned()));
         }
@@ -211,7 +235,7 @@ fn resolve(root: &Path, relative: &str) -> io::Result<PathBuf> {
     for component in Path::new(relative).components() {
         match component {
             Component::CurDir => continue,
-            Component::Normal(name) if name != ".git" && name != "node_modules" => path.push(name),
+            Component::Normal(name) if !super::excluded_directory(name) => path.push(name),
             _ => return Err(invalid()),
         }
         if path.is_symlink() {
@@ -238,50 +262,6 @@ struct Session {
 }
 
 impl Session {
-    fn call(&mut self, params: &Value) -> Result<Value, (i32, &'static str)> {
-        let (_, method, cursor, _) = TOOLS
-            .iter()
-            .find(|(name, ..)| params["name"] == *name)
-            .ok_or((-32602, "Unknown tool"))?;
-        let args = &params["arguments"];
-        let invalid = (
-            -32602,
-            "Expected path and, for cursor tools, 1-based line and UTF-16 column",
-        );
-        let path = args["path"].as_str().ok_or(invalid)?;
-        let coordinate = |key: &str| {
-            args[key]
-                .as_u64()
-                .and_then(|v| v.checked_sub(1))
-                .ok_or(invalid)
-        };
-        let position = if *cursor {
-            json!({"line":coordinate("line")?,"character":coordinate("column")?})
-        } else {
-            Value::Null
-        };
-        if args.as_object().map(|a| a.len()) != Some(if *cursor { 3 } else { 1 }) {
-            return Err(invalid);
-        }
-        let result = (|| -> io::Result<Value> {
-            let path = resolve(&self.root, path)?;
-            if self.project.is_none() {
-                self.project = Some(Project::load(&self.root)?);
-            }
-            let project = self.project.as_mut().unwrap();
-            let complete = project.refresh(&self.root);
-            let answer = project.query(&path, method, position)?;
-            let mut content = vec![json!({"type":"text","text":answer.to_string()})];
-            if !complete {
-                content.push(json!({"type":"text","text":"Partial workspace index. Some files were unreadable or exceeded the scan limit."}));
-            }
-            Ok(json!({"content":content}))
-        })();
-        Ok(result.unwrap_or_else(
-            |e| json!({"isError":true,"content":[{"type":"text","text":e.to_string()}]}),
-        ))
-    }
-
     fn respond(&mut self, msg: Value) -> Option<Value> {
         let invalid = || rpc_error(&Value::Null, -32600, "Invalid request");
         let Some(method) = msg["method"].as_str() else {

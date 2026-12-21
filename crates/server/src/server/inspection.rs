@@ -36,3 +36,29 @@ impl Server {
         Some(location(path, d))
     }
 }
+
+impl Server {
+    pub fn program_status(&self, uri: &str, check_membership: bool) -> Value {
+        let Some(project) = Project::find(&self.projects, uri) else {
+            return Value::Null;
+        };
+        let mut result = json!({"entrypoints":project.program().entries,
+            "discovery":project.discovers_library()});
+        if check_membership {
+            let mut graphs = SearchGraphs::default();
+            self.program_files(uri, false, &mut graphs);
+            let root = graphs
+                .roots
+                .iter()
+                .find(|(_, files)| files.iter().any(|(path, _)| *path == uri));
+            if let Some(((_, path), _)) = root {
+                result["program_root"] = json!(path);
+                result["connected"] = json!(true);
+            } else if !graphs.roots.is_empty() && !graphs.incomplete {
+                result["connected"] = json!(false);
+            }
+            result["graph_incomplete"] = json!(graphs.incomplete);
+        }
+        result
+    }
+}
