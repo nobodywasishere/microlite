@@ -677,25 +677,41 @@ impl Live {
     /// Compare the complete persisted representation, including generated
     /// signatures, source locations and summaries, independently of arena IDs.
     pub fn share_with(&mut self, base: &Self) {
+        self.share_among(&[base]);
+    }
+
+    /// Reuse the first equal copy of each file. The bases already share
+    /// their files with each other, so most have one candidate in total.
+    pub fn share_among(&mut self, bases: &[&Self]) {
         for (path, index) in &mut self.indexes {
-            Self::share_index(index, path, base);
+            Self::share_index(index, path, bases);
         }
     }
 
     pub fn share_file(&mut self, path: &str, base: &Self) {
         if let Some(index) = self.indexes.get_mut(path) {
-            Self::share_index(index, path, base);
+            Self::share_index(index, path, &[base]);
         }
     }
 
-    fn share_index(index: &mut Arc<Index>, path: &str, base: &Self) {
-        if let Some(other) = base.indexes.get(path)
-            && !Arc::ptr_eq(index, other)
-            && index.declarations.len() == other.declarations.len()
-            && let Some(bytes) = index.cache_bytes()
-            && other.cache_bytes().is_some_and(|old| bytes == old)
-        {
-            *index = other.clone();
+    fn share_index(index: &mut Arc<Index>, path: &str, bases: &[&Self]) {
+        let mut bytes = None;
+        let mut tried: Vec<*const Index> = Vec::new();
+        for other in bases.iter().filter_map(|base| base.indexes.get(path)) {
+            if Arc::ptr_eq(index, other) {
+                return;
+            }
+            if index.declarations.len() != other.declarations.len()
+                || tried.contains(&Arc::as_ptr(other))
+            {
+                continue;
+            }
+            tried.push(Arc::as_ptr(other));
+            let own = bytes.get_or_insert_with(|| index.cache_bytes());
+            if own.is_some() && *own == other.cache_bytes() {
+                *index = other.clone();
+                return;
+            }
         }
     }
 
