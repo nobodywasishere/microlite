@@ -173,9 +173,9 @@ fn cancelled_queries_leave_no_partial_results_and_edits_are_never_skipped() {
             .unwrap();
         assert_eq!(response["id"], "active");
         assert_eq!(response["error"]["code"], -32800, "{method}: {response}");
-        assert!(server.references.is_empty());
+        assert!(server.memo.references.is_empty());
         assert!(server.open[URI].report.get().is_none());
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
     }
 
     let result =

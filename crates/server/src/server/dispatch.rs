@@ -162,14 +162,14 @@ impl Server {
     fn initialize(&mut self, params: &Value) -> Reply {
         self.invalidate(ChangeSet::Target(None));
         self.projects = Project::folders(params);
-        self.completion_label_details = params["capabilities"]["textDocument"]["completion"]
+        self.client.completion_label_details = params["capabilities"]["textDocument"]["completion"]
             ["completionItem"]["labelDetailsSupport"]
             .as_bool()
             .unwrap_or(false);
         self.windows_files = params["microliteHost"]["platform"]
             .as_str()
             .map_or(cfg!(windows), |host| host == "win32");
-        self.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
+        self.client.compact_unknowns = params["initializationOptions"]["compactUnknowns"]
             .as_bool()
             .unwrap_or(true);
         self.default_target = crate::target::Target::detect(params, vec![], None);

@@ -150,7 +150,7 @@ impl Server {
         if !matches!(change, Edit(..) | Scope | Rebuilt(_)) {
             self.alternates.get_mut().unwrap().clear();
         }
-        self.revisions.now += 1;
+        self.memo.revisions.now += 1;
         match change {
             Disk { uri, sdk, current } => {
                 let discarded = !sdk
@@ -158,7 +158,7 @@ impl Server {
                         .map(|p| p.root.clone())
                         .is_some_and(|root| self.discard_expansions(&root));
                 if !current {
-                    self.revisions.tree(
+                    self.memo.revisions.tree(
                         uri,
                         self.disk.contains_key(uri) || self.open.contains_key(uri),
                     );
@@ -180,7 +180,8 @@ impl Server {
             Overlay { uri, changed } => {
                 // Even a byte-identical reopen creates a different tree.
                 let opening = self.open.contains_key(uri);
-                self.revisions
+                self.memo
+                    .revisions
                     .tree(uri, opening || self.disk.contains_key(uri));
                 if changed {
                     let inputs = self.inputs.get_mut().unwrap();
@@ -238,25 +239,18 @@ impl Server {
                 self.reset_program();
             }
             Scope => {
-                self.revisions.program = self.revisions.now;
-                self.revisions.types = self.revisions.now;
+                self.memo.revisions.program = self.memo.revisions.now;
+                self.memo.revisions.types = self.memo.revisions.now;
             }
             Rebuilt(changes) => {
-                self.revisions.program = self.revisions.now;
-                self.invalidate_types(changes);
+                self.memo.revisions.program = self.memo.revisions.now;
+                self.memo.invalidate_types(changes);
             }
         }
 
-        // Evict immediately. A stale entry could otherwise retain the last
-        // program's interner until the editor asks another question.
-        let rev = &self.revisions;
-        self.types.0.retain(|m| {
-            m.at >= rev.types && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
-        });
-        let carried = self.carried.take();
-        self.types.keep(carried);
+        self.memo.evict_stale();
+        let rev = &self.memo.revisions;
         if rev.program == rev.now {
-            self.references.retain(|m| m.at >= rev.program);
             for file in self.open.values_mut() {
                 file.hosts.take();
                 file.report.take();
@@ -277,9 +271,9 @@ impl Server {
     }
 
     fn reset_program(&mut self) {
-        self.revisions.membership = self.revisions.now;
-        self.revisions.program = self.revisions.now;
-        self.revisions.types = self.revisions.now;
+        self.memo.revisions.membership = self.memo.revisions.now;
+        self.memo.revisions.program = self.memo.revisions.now;
+        self.memo.revisions.types = self.memo.revisions.now;
         self.previous_sdk = None;
         self.live = Default::default();
     }
@@ -302,12 +296,12 @@ impl Server {
                     && (f.doc.text.contains("read_file") || f.doc.text.contains("file_exists?")))
                 || next.skipped_by != f.index.skipped_by;
         let input_changed = self.inputs.get_mut().unwrap().changed(uri);
-        self.revisions.tree(uri, true);
+        self.memo.revisions.tree(uri, true);
         if input_changed || next.skipped_by != f.index.skipped_by {
-            self.revisions.membership = self.revisions.now;
+            self.memo.revisions.membership = self.memo.revisions.now;
         } else if imports_changed {
-            self.revisions.imports = self.revisions.now;
-            self.revisions.files.get_mut(uri).unwrap().imports = self.revisions.now;
+            self.memo.revisions.imports = self.memo.revisions.now;
+            self.memo.revisions.files.get_mut(uri).unwrap().imports = self.memo.revisions.now;
         }
         let macros = super::profile::span("macros");
         // Whether the live macro graph survives this edit, and whether it
@@ -384,7 +378,8 @@ impl Server {
             });
         if let Some((edit, old_root)) = &body {
             let new_root = f.doc.tree.root_node().id();
-            self.carried = self
+            self.memo.carried = self
+                .memo
                 .types
                 .take(uri)
                 .and_then(|saved| {
@@ -393,7 +388,7 @@ impl Server {
                         .value
                         .carry(*old_root, new_root, |id| keep.contains(&id))
                 })
-                .map(|value| self.revisions.memo(uri.to_owned(), value));
+                .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
         }
         // A pending expansion or template capture can affect references
         // without spelling the symbol in the edited method.
@@ -406,17 +401,35 @@ impl Server {
         f.index = next;
         f.view.take();
         if let Some((edit, _)) = local {
-            self.references.retain(|memo| !memo.affected_by(uri, &edit));
+            self.memo
+                .references
+                .retain(|memo| !memo.affected_by(uri, &edit));
             // Reports and template hosts have no complete read set.
             for file in self.open.values_mut() {
                 file.report.take();
                 file.hosts.take();
             }
         } else {
-            self.revisions.program = self.revisions.now;
+            self.memo.revisions.program = self.memo.revisions.now;
         }
-        self.invalidate_types(changes);
+        self.memo.invalidate_types(changes);
         self.refresh_expansions(uri);
+    }
+}
+
+impl AnalysisCache {
+    fn evict_stale(&mut self) {
+        // Evict immediately. A stale entry could otherwise retain the last
+        // program's interner until the editor asks another question.
+        let rev = &self.revisions;
+        self.types.0.retain(|m| {
+            m.at >= rev.types && rev.files.get(&m.key).is_some_and(|file| m.at >= file.tree)
+        });
+        let carried = self.carried.take();
+        self.types.keep(carried);
+        if rev.program == rev.now {
+            self.references.retain(|m| m.at >= rev.program);
+        }
     }
 
     fn invalidate_types(&mut self, changes: Changes) {
@@ -448,18 +461,18 @@ mod tests {
                 &json!({"textDocument":{"uri":uri, "version":2,"text":"overlay"}}),
             )
             .unwrap();
-        let revision = server.revisions.now;
+        let revision = server.memo.revisions.now;
         server.dispatch("textDocument/didChange",&json!({"textDocument":{"uri":uri,"version":1},"contentChanges":[{"text":"stale"}]})).unwrap();
-        assert_eq!(server.revisions.now, revision);
+        assert_eq!(server.memo.revisions.now, revision);
         server.index_source(uri, None, None);
-        assert!(server.revisions.files.contains_key(uri));
+        assert!(server.memo.revisions.files.contains_key(uri));
         server
             .dispatch(
                 "textDocument/didClose",
                 &json!({"textDocument":{"uri":uri}}),
             )
             .unwrap();
-        assert!(server.revisions.files.is_empty());
+        assert!(server.memo.revisions.files.is_empty());
     }
 
     #[test]
@@ -467,7 +480,7 @@ mod tests {
         let mut server = Server::default();
         let uri = "file:///app/main.cr";
         server.index_source(uri, Some("def run; end"), None);
-        let program = server.revisions.program;
+        let program = server.memo.revisions.program;
         // An editor's git: copy of the file differs from every disk entry.
         let copy = "git:/app/main.cr?%7B%22ref%22%3A%22HEAD%22%7D";
         server
@@ -482,7 +495,7 @@ mod tests {
                 &json!({"textDocument":{"uri":copy}}),
             )
             .unwrap();
-        assert_eq!(server.revisions.program, program);
+        assert_eq!(server.memo.revisions.program, program);
         // An unsaved workspace buffer still changes the program.
         server
             .dispatch(
@@ -490,6 +503,6 @@ mod tests {
                 &json!({"textDocument":{"uri":uri, "version":1,"text":"def other; end"}}),
             )
             .unwrap();
-        assert!(server.revisions.program > program);
+        assert!(server.memo.revisions.program > program);
     }
 }

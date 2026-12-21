@@ -489,6 +489,7 @@ impl Server {
 
     pub(crate) fn references(&mut self, uri: &str, byte: usize, include: bool) -> Value {
         if let Some(hit) = self
+            .memo
             .references
             .iter()
             .find(|r| r.key.uri == uri && r.key.byte == byte && r.key.include == include)
@@ -510,7 +511,7 @@ impl Server {
         if symbol.targets.is_empty() {
             return json!([]);
         }
-        if let Some(hit) = self.references.iter().find(|r| {
+        if let Some(hit) = self.memo.references.iter().find(|r| {
             let cached = &r.key.symbol;
             r.key.include == include
                 && cached.name == symbol.name
@@ -527,7 +528,7 @@ impl Server {
         // Charge the whole cache, so a large list can use free space while
         // preserving the original 2 MiB ceiling.
         const LIMIT: usize = 2 * 1024 * 1024;
-        let entry = self.revisions.memo(
+        let entry = self.memo.revisions.memo(
             ReferenceKey {
                 uri: uri.to_owned(),
                 byte,
@@ -538,15 +539,16 @@ impl Server {
         );
         if entry.size() <= LIMIT {
             let mut used = self
+                .memo
                 .references
                 .iter()
                 .map(CachedReferences::size)
                 .sum::<usize>()
                 + entry.size();
-            while self.references.len() >= 32 || used > LIMIT {
-                used -= self.references.pop_front().unwrap().size();
+            while self.memo.references.len() >= 32 || used > LIMIT {
+                used -= self.memo.references.pop_front().unwrap().size();
             }
-            self.references.push_back(entry);
+            self.memo.references.push_back(entry);
         }
         result
     }
@@ -570,8 +572,8 @@ mod tests {
         let first = server.references(&uri, at("act(1)"), false);
         assert_eq!(first.as_array().unwrap().len(), 18);
         assert_eq!(server.references(&uri, at("act(2)"), false), first);
-        assert_eq!(server.references.len(), 1);
-        assert!(server.references[0].size() > 64 * 1024);
+        assert_eq!(server.memo.references.len(), 1);
+        assert!(server.memo.references[0].size() > 64 * 1024);
         assert_eq!(
             server
                 .references(&uri, at("act(\""), false)
@@ -588,8 +590,8 @@ mod tests {
                 .len(),
             19
         );
-        assert_eq!(server.references.len(), 3);
+        assert_eq!(server.memo.references.len(), 3);
         server.request(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"act(1)"}]}}));
-        assert!(server.references.is_empty());
+        assert!(server.memo.references.is_empty());
     }
 }

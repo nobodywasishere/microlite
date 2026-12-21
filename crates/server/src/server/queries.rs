@@ -28,7 +28,7 @@ impl Server {
         let f = &self.open[uri];
         let view = f.view(self.target(uri));
         let doc = view.map_or(&f.doc, |v| &v.doc);
-        let saved = self.types.take(uri);
+        let saved = self.memo.types.take(uri);
         let mut graph = SearchGraphs::default();
         let files = {
             let _graph = super::profile::span("graph");
@@ -64,8 +64,8 @@ impl Server {
         if view.is_none() {
             let memo = analysis
                 .into_cached_types()
-                .map(|value| self.revisions.memo(uri.to_owned(), value));
-            self.types.keep(memo);
+                .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
+            self.memo.types.keep(memo);
         }
         Ok(response)
     }
@@ -222,18 +222,18 @@ impl Server {
         // Reuse the scope checked against live expansions. A rebuild replaces
         // indexes and can invalidate this file's memo, so let it see the memo
         // and take a fresh view of both afterwards.
-        let mut saved = self.types.take(uri);
+        let mut saved = self.memo.types.take(uri);
         let files = if let Some(files) = self.live_files(uri) {
             files
         } else {
-            self.types.keep(saved);
+            self.memo.types.keep(saved);
             self.rebuild_live(uri)?;
-            saved = self.types.take(uri);
+            saved = self.memo.types.take(uri);
             let _graph = super::profile::span("graph");
             self.reachable(uri)
         };
         let result = self.query_in(request, files, &mut saved);
-        self.types.keep(saved);
+        self.memo.types.keep(saved);
         let mut answer = result?;
         // Membership and the SDK can change with every scan batch. Keep
         // opening results provisional until the index settles.
@@ -282,7 +282,7 @@ impl Server {
         let view = f.view(self.target(uri));
         // Display preferences are per request. They never change
         // the selected program or invalidate live macro expansion.
-        let compact = compact_unknowns.unwrap_or(self.compact_unknowns);
+        let compact = compact_unknowns.unwrap_or(self.client.compact_unknowns);
         let (doc, start, end) = if method == Query::InlayHint {
             let doc = view.map_or(&f.doc, |v| &v.doc);
             let (start, end) = range.offsets(doc)?;
@@ -354,7 +354,7 @@ impl Server {
                     microlite_ide::completion(&mut analysis, start, |source| {
                         self.shard(source) == shard
                     });
-                let items = protocol::completion(items, self.completion_label_details);
+                let items = protocol::completion(items, self.client.completion_label_details);
                 self.completion_list(items, incomplete)
             }
         };
@@ -365,7 +365,7 @@ impl Server {
         if cacheable {
             *saved = analysis
                 .into_cached_types()
-                .map(|value| self.revisions.memo(uri.to_owned(), value));
+                .map(|value| self.memo.revisions.memo(uri.to_owned(), value));
         }
         Ok(result)
     }

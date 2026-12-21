@@ -59,6 +59,31 @@ enum IndexState {
     Incomplete,
 }
 
+#[derive(Default)]
+struct AnalysisCache {
+    types: TypeMemos,
+    // The edited file's types, carried across an edit and kept after eviction.
+    carried: Option<TypeMemo>,
+    references: VecDeque<references::CachedReferences>,
+    revisions: Revisions,
+}
+
+struct ClientState {
+    compact_unknowns: bool,
+    completion_label_details: bool,
+    cancellation: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self {
+            compact_unknowns: true,
+            completion_label_details: false,
+            cancellation: None,
+        }
+    }
+}
+
 pub struct Server {
     // Only the initial on-disk indexes share a permanent table. A replacement
     // owns its generation so discarded edits and saves can release their IDs.
@@ -68,15 +93,7 @@ pub struct Server {
     graph_cache: Option<IndexCache>,
     graph_snapshot: Mutex<Option<graph_cache::GraphSnapshot>>,
     inputs: Mutex<inputs::Cache>,
-    revisions: Revisions,
-    types: TypeMemos,
-    // The edited file's types, carried across an edit and kept after eviction.
-    carried: Option<TypeMemo>,
-    references: VecDeque<references::CachedReferences>,
     parser: Parser,
-    compact_unknowns: bool,
-    completion_label_details: bool,
-    cancellation: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
     // A graph an edit displaced, kept to compare with its rebuild.
@@ -100,25 +117,22 @@ pub struct Server {
     pub(crate) stdlib_root: Option<String>,
     pub(crate) default_target: crate::target::Target,
     pub(crate) open: BTreeMap<String, OpenFile>,
+    memo: AnalysisCache,
+    client: ClientState,
 }
 
 impl Default for Server {
     fn default() -> Self {
         Self {
+            client: Default::default(),
+            memo: Default::default(),
             paths: Default::default(),
             sdk_cache: None,
             project_cache: None,
             graph_cache: None,
             graph_snapshot: Mutex::default(),
             inputs: Default::default(),
-            revisions: Default::default(),
-            types: TypeMemos::default(),
-            carried: None,
-            references: VecDeque::new(),
             parser: crate::parser(),
-            compact_unknowns: true,
-            completion_label_details: false,
-            cancellation: None,
             expansions: expansions::Expansions::default(),
             live: Default::default(),
             displaced_live: None,
@@ -193,14 +207,17 @@ impl Server {
         if message.get("id").is_none() || !Self::is_query(message["method"].as_str()?) {
             return self.request(message);
         }
-        self.cancellation = Some(Box::new(cancelled));
+        self.client.cancellation = Some(Box::new(cancelled));
         let reply = self.request(message);
-        self.cancellation = None;
+        self.client.cancellation = None;
         reply
     }
 
     fn cancelled(&self) -> bool {
-        self.cancellation.as_ref().is_some_and(|check| check())
+        self.client
+            .cancellation
+            .as_ref()
+            .is_some_and(|check| check())
     }
 
     pub fn request(&mut self, message: Value) -> Option<Value> {
@@ -381,7 +398,7 @@ impl Server {
     ) -> Ctx<'a> {
         let _setup = profile::span("setup");
         let mut analysis = Ctx::new(uri, doc, files, self.target(uri));
-        if let Some(check) = &self.cancellation {
+        if let Some(check) = &self.client.cancellation {
             analysis.cancelled = &**check;
         }
         analysis.use_program(&self.live);
@@ -773,7 +790,7 @@ impl Server {
                 if graphs.len() >= 32 {
                     graphs.remove(0);
                 }
-                graphs.push(self.revisions.memo(
+                graphs.push(self.memo.revisions.memo(
                     (key.0.to_owned(), key.1.clone()),
                     CachedGraph {
                         paths: files.iter().map(|(path, _)| (*path).to_owned()).collect(),
@@ -1100,9 +1117,9 @@ end
                         "contentChanges":[{"text":source(expr)}]
                     }),
                 );
-                s.cancellation = Some(Box::new(|| true));
+                s.client.cancellation = Some(Box::new(|| true));
                 assert_eq!(s.prepare_live(MAIN), Err(dispatch::CANCELLED));
-                s.cancellation = None;
+                s.client.cancellation = None;
                 s.prepare_live(MAIN).unwrap();
                 assert!(
                     retained.shared_with(&s.indexed(LIB).unwrap().1.paths),
@@ -1360,9 +1377,9 @@ end
         let lib = "def read(value); false; end";
         open(&mut server, MAIN, source);
         assert_eq!(hover(&mut server), "answer : _");
-        assert!(server.types.get(MAIN).is_some());
+        assert!(server.memo.types.get(MAIN).is_some());
         server.index_source(LIB, Some(lib), None);
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Bool");
         assert_eq!(hover(&mut server), "answer : Bool");
         open(
@@ -1370,9 +1387,9 @@ end
             LIB,
             &format!("{lib}\ndef read(value : Int32); 42; end"),
         );
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Int32");
-        let released = server.types.get(MAIN).unwrap().value.release_probe();
+        let released = server.memo.types.get(MAIN).unwrap().value.release_probe();
         assert!(!released());
         rpc(
             &mut server,
@@ -1380,7 +1397,7 @@ end
             json!({"textDocument":{"uri":LIB,"version":2},
             "contentChanges":[{"text":"def read(value); :ok; end"}]}),
         );
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         assert!(released());
         assert_eq!(hover(&mut server), "answer : Symbol");
         rpc(
@@ -1390,7 +1407,7 @@ end
         );
         assert_eq!(hover(&mut server), "answer : Bool");
         server.index_source(LIB, None, None);
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         assert_eq!(hover(&mut server), "answer : _");
     }
 
@@ -1401,13 +1418,13 @@ end
         server.index_source(MAIN, Some(disk), None);
         open(&mut server, MAIN, disk);
         assert_eq!(hover(&mut server), "answer : Int32");
-        assert!(server.types.get(MAIN).is_some());
+        assert!(server.memo.types.get(MAIN).is_some());
         rpc(
             &mut server,
             "textDocument/didClose",
             json!({"textDocument":{"uri":MAIN}}),
         );
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         open(&mut server, MAIN, disk);
         assert_eq!(hover(&mut server), "answer : Int32");
         rpc(
@@ -1416,7 +1433,7 @@ end
             json!({"textDocument":{"uri":MAIN,"version":2},
             "contentChanges":[{"text":"\nanswer = true\nanswer"}]}),
         );
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         assert_eq!(hover(&mut server), "answer : Bool");
     }
 
@@ -1436,7 +1453,7 @@ end
             "{% if flag?(:feature) %}\nanswer = 1\nanswer\n{% end %}",
         );
         assert_eq!(hover(&mut server), "answer : Int32");
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         let view = "file:///app/view.ecr";
         open(&mut server, view, "<% answer = true %>\n<%= answer %>");
         let result = rpc(
@@ -1445,7 +1462,7 @@ end
             json!({"textDocument":{"uri":view},"position":{"line":1,"character":6}}),
         );
         assert_eq!(result["contents"]["value"], "answer : Bool");
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
     }
 
     #[test]
@@ -1472,9 +1489,9 @@ end
                 "microlite/selectEntrypoint",
                 json!({"rootUri":"file:///app","name":name}),
             );
-            assert!(server.types.is_empty());
+            assert!(server.memo.types.is_empty());
             assert_eq!(hover(&mut server), format!("answer : {expected}"));
-            assert!(server.types.get(MAIN).is_some());
+            assert!(server.memo.types.get(MAIN).is_some());
         }
     }
 
@@ -1530,7 +1547,7 @@ end
         server.index_source(LIB, Some(""), None);
         open(&mut server, MAIN, source);
         assert_eq!(hover(&mut server), "answer : Int32");
-        let at = server.types.get(MAIN).unwrap().at;
+        let at = server.memo.types.get(MAIN).unwrap().at;
         open(&mut server, LIB, "");
         rpc(
             &mut server,
@@ -1538,16 +1555,16 @@ end
             json!({"textDocument":{"uri":LIB}}),
         );
         server.index_source(MAIN, Some(source), None);
-        assert_eq!(server.types.get(MAIN).unwrap().at, at);
+        assert_eq!(server.memo.types.get(MAIN).unwrap().at, at);
         assert_eq!(hover(&mut server), "answer : Int32");
         open(&mut server, MAIN, source);
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
     }
 
     #[test]
     fn switching_between_files_keeps_each_files_types() {
         let mut server = Server::default();
-        let at = |s: &Server, uri: &str| s.types.get(uri).map(|m| m.at);
+        let at = |s: &Server, uri: &str| s.memo.types.get(uri).map(|m| m.at);
         let hover_in = |s: &mut Server, uri: &str| {
             rpc(
                 s,
@@ -1593,7 +1610,7 @@ end
             json!({"textDocument":{"uri":LIB,"version":3},
             "contentChanges":[{"text":"def read; 1; end\nanswer = :ok\nanswer"}]}),
         );
-        assert!(server.types.is_empty());
+        assert!(server.memo.types.is_empty());
         assert_eq!(hover_in(&mut server, MAIN), "answer : Int32");
         // Only the most recent files stay cached.
         let files: Vec<String> = (0..TypeMemos::FILES + 1)
@@ -1614,7 +1631,7 @@ end
         for uri in &files {
             assert_eq!(hover_in(&mut server, uri), "answer : Int32");
         }
-        assert_eq!(server.types.len(), TypeMemos::FILES);
+        assert_eq!(server.memo.types.len(), TypeMemos::FILES);
         assert!(at(&server, &files[0]).is_none());
         assert!(at(&server, files.last().unwrap()).is_some());
     }
@@ -1630,7 +1647,7 @@ end
             "require \"./lib\"\nanswer = read\nanswer",
         );
         assert_eq!(hover(&mut server), "answer : Int32");
-        let graphs = server.revisions.membership;
+        let graphs = server.memo.revisions.membership;
         // A body change keeps every import graph.
         open(&mut server, LIB, "def read; true; end");
         assert_eq!(hover(&mut server), "answer : Bool");
@@ -1642,11 +1659,11 @@ end
             json!({"textDocument":{"uri":LIB}}),
         );
         assert_eq!(hover(&mut server), "answer : Int32");
-        assert_eq!(server.revisions.membership, graphs);
+        assert_eq!(server.memo.revisions.membership, graphs);
         // A changed require still invalidates the graphs that read it.
-        let imports = server.revisions.imports;
+        let imports = server.memo.revisions.imports;
         open(&mut server, LIB, "require \"./other\"\ndef read; :ok; end");
-        assert!(server.revisions.imports > imports);
+        assert!(server.memo.revisions.imports > imports);
         assert_eq!(hover(&mut server), "answer : Symbol");
         rpc(
             &mut server,
@@ -1684,16 +1701,16 @@ end
         };
         // The edit stays inside `read`, so `size` keeps its types.
         change(&mut server, 2, &source("text = :a"));
-        assert!(server.types.get(MAIN).is_some(), "carried");
+        assert!(server.memo.types.get(MAIN).is_some(), "carried");
         assert_eq!(hover_at(&mut server, 3, 5), "count : Int32");
         assert_eq!(hover_at(&mut server, 7, 5), "text : Symbol");
         // Writing an instance variable can change every method's types.
         change(&mut server, 3, &source("@text = :a"));
-        assert!(server.types.get(MAIN).is_none());
+        assert!(server.memo.types.get(MAIN).is_none());
         assert_eq!(hover_at(&mut server, 3, 5), "count : Int32");
         // So can an edit outside any method.
         change(&mut server, 4, &format!("X = 1\n{}", source("@text = :a")));
-        assert!(server.types.get(MAIN).is_none());
+        assert!(server.memo.types.get(MAIN).is_none());
         assert_eq!(hover_at(&mut server, 4, 5), "count : Int32");
     }
 
@@ -1722,7 +1739,7 @@ end"#
             "require \"./lib\"\nanswer = projected\nanswer",
         );
         assert_eq!(hover(&mut server), "answer : Nil");
-        assert!(server.types.get(MAIN).is_some());
+        assert!(server.memo.types.get(MAIN).is_some());
         for (version, name, ty) in [(2, "label", "String"), (3, "other", "Nil")] {
             rpc(
                 &mut server,
@@ -1776,7 +1793,7 @@ end"#
         for name in ["a", "b", "c"] {
             assert_eq!(hover_in(&mut server, &file(name)), "answer : Int32");
         }
-        let cached = |s: &Server, name: &str| s.types.get(&file(name)).is_some();
+        let cached = |s: &Server, name: &str| s.memo.types.get(&file(name)).is_some();
         rpc(
             &mut server,
             "textDocument/didChange",
@@ -1840,7 +1857,7 @@ end"#
         change(&mut server, 2, &lib("1 # one"));
         server.prepare_live(MAIN).unwrap();
         assert!(
-            server.types.get(MAIN).is_some(),
+            server.memo.types.get(MAIN).is_some(),
             "kept after an identical rebuild"
         );
         assert_eq!(hover(&mut server), "answer : Int32");
@@ -1848,19 +1865,22 @@ end"#
         change(&mut server, 3, &lib("true"));
         server.prepare_live(MAIN).unwrap();
         assert!(
-            server.types.get(MAIN).is_none(),
+            server.memo.types.get(MAIN).is_none(),
             "dropped after a different rebuild"
         );
         assert_eq!(hover(&mut server), "answer : Bool");
 
         // The first editor request after an edit may itself trigger the
         // rebuild. It must participate in the same invalidation check.
-        let released = server.types.get(MAIN).unwrap().value.release_probe();
+        let released = server.memo.types.get(MAIN).unwrap().value.release_probe();
         change(&mut server, 4, &lib("true # still true"));
         assert_eq!(hover(&mut server), "answer : Bool");
         assert!(!released(), "a matching expansion kept the caller's types");
         change(&mut server, 5, &lib("1"));
-        assert!(server.types.get(MAIN).is_some(), "rebuild still pending");
+        assert!(
+            server.memo.types.get(MAIN).is_some(),
+            "rebuild still pending"
+        );
         assert_eq!(hover(&mut server), "answer : Int32");
         assert!(released(), "a changed expansion evicted the caller's types");
     }
